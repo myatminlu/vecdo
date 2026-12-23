@@ -279,7 +279,7 @@ const stateClass = (state: RunState) =>
 /** How a run is, with the marks of the tasks; a time that started nothing has a dashed ring. */
 function RunMark({ state }: { state: RunState }) {
   if (state === 'skipped') return <span className={styles.skipped} title="Skipped" />
-  return <TaskMark status={state} colour="var(--status-running)" />
+  return <TaskMark status={state} colour="var(--status-running)" done="var(--status-done)" />
 }
 
 function LastRun({ state, words }: { state: RunState; words: string }) {

@@ -798,7 +798,7 @@ export function AutomationEditor({
                     {how === 'skipped' ? (
                       <span className={styles.skipped} />
                     ) : (
-                      <TaskMark status={how} colour="var(--status-running)" />
+                      <TaskMark status={how} colour="var(--status-running)" done="var(--status-done)" />
                     )}
                     <span className={run.nothing ? styles.whatQuiet : styles.what}>
                       {runTime(run)}

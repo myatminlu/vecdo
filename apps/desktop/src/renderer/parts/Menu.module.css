@@ -94,6 +94,29 @@
   text-align: left;
 }
 
+/* A row that says more under its name, like where a repository is. */
+.tall {
+  height: auto;
+  min-height: 44px;
+  padding-block: 5px;
+}
+
+.lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.wholeName {
+  composes: uiMedium main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.under {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
 .highlighted {
   background: var(--bg-control);
 }

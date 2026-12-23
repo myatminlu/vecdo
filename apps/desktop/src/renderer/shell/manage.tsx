@@ -6,6 +6,7 @@ import iconCheck from '../assets/icon-check-16.svg'
 import iconHide from '../assets/icon-hide.svg'
 import iconRestore from '../assets/icon-restore.svg'
 import iconShow from '../assets/icon-show.svg'
+import iconEdit from '../assets/icon-square-pen.svg'
 import iconTrash from '../assets/icon-trash.svg'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
@@ -13,11 +14,15 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { Dot } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { canToggleRead, isUnreadChat, keptNote, type Task } from './plan.ts'
+import { RenameProject } from './RenameProject.tsx'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** What waits for the user's yes: deleting a task, or having Vecdo forget a project. */
-type Asking = { kind: 'delete'; task: Task } | { kind: 'remove'; project: Project; tasks: number }
+/** What waits for the user: a yes to deleting a task or having Vecdo forget a project, or the new name of one. */
+type Asking =
+  | { kind: 'delete'; task: Task }
+  | { kind: 'remove'; project: Project; tasks: number }
+  | { kind: 'rename'; project: Project }
 
 /**
  * What the user does to have a task or a project out of the way, from the sidebar, the ··· menu of a task and the page
@@ -122,6 +127,16 @@ export function useManage({
     const hide = (hidden: boolean) => run(client.request('project.hide', { id: project.id, hidden }))
     const projectUnread = unreadTasks.filter(({ workspace }) => workspace.projectId === project.id)
     return [
+      ...(project.computer
+        ? []
+        : [
+            {
+              key: 'rename',
+              icon: iconEdit,
+              name: 'Rename…',
+              onPick: () => setAsking({ kind: 'rename', project }),
+            },
+          ]),
       ...(projectUnread.length > 0
         ? [
             {
@@ -158,6 +173,16 @@ export function useManage({
 
   const close = () => setAsking(null)
   let dialog: ReactNode = null
+  if (asking?.kind === 'rename') {
+    const { project } = asking
+    dialog = (
+      <RenameProject
+        project={project}
+        onRename={(name) => client.request('project.rename', { id: project.id, name })}
+        onClose={close}
+      />
+    )
+  }
   if (asking?.kind === 'delete') {
     const { workspace, chat } = asking.task
     // A chat of This computer has no folder of the user, only its own.

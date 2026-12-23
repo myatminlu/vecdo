@@ -51,6 +51,10 @@ export type About = z.infer<typeof About>
 export const ATTACHMENT_BYTES = 10 * 1024 * 1024
 /** All the files of one message together. */
 export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+/** At most this many files go with one message, ten until the owner asked for more on 2026-12-23. */
+export const MESSAGE_FILES = 20
+/** At most this many folders go with one message. */
+export const MESSAGE_FOLDERS = 10
 
 /** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
 export const AttachmentUpload = z.object({
@@ -3815,14 +3819,17 @@ export const methods = {
       /** A question about lines of a file. The agent is told which ones, and the chat shows them. */
       about: About.nullable().optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
-      attachments: z.array(AttachmentUpload).max(10).optional(),
+      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES).optional(),
       /** Folders on this computer that the agent reads where they are, by their whole paths. */
-      folders: z.array(z.string().min(1).max(4096)).max(10).optional(),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS).optional(),
       /**
        * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
        * this message, outside the words, or over another, is left out.
        */
-      chips: z.array(TextChip).max(20).optional(),
+      chips: z
+        .array(TextChip)
+        .max(MESSAGE_FILES + MESSAGE_FOLDERS)
+        .optional(),
     }),
     result: Turn,
   },
@@ -4186,9 +4193,9 @@ export const methods = {
     params: z.object({
       id: Id,
       text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(20),
-      attachments: z.array(AttachmentUpload).max(10),
-      folders: z.array(z.string().min(1).max(4096)).max(10),
+      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_FOLDERS),
+      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS),
       projectId: Id.nullable(),
     }),
     result: Idea,

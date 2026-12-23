@@ -60,7 +60,7 @@ export function ProjectPage({
         key: other.id,
         icon: iconRepository,
         name: other.name,
-        detail: shortPath(other.path, bridge?.home ?? null),
+        under: shortPath(other.path, bridge?.home ?? null),
         onPick: () => setRepositories([...project.repositories, other.path]),
       })),
     ...(bridge ? [{ key: 'open', icon: iconFolderOpen, name: 'Open a folder', onPick: () => void addFolder() }] : []),

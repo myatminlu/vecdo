@@ -344,6 +344,7 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
 
   const projMenu = projectRowsFn(vecdo, 3)
   expect(projMenu.map((r) => r.name)).toEqual([
+    'Rename…',
     'Mark all read',
     'Clean up finished tasks…',
     'Hide from the sidebar',
@@ -355,6 +356,7 @@ test('Task context menu offers Mark as read, Mark as unread, Mark all read, and 
   // Hidden projects on ProjectHome get Mark all read for their own unread tasks.
   const hiddenProjMenu = projectRowsFn(hiddenProj, 1)
   expect(hiddenProjMenu.map((r) => r.name)).toEqual([
+    'Rename…',
     'Mark all read',
     'Clean up finished tasks…',
     'Show in the sidebar',

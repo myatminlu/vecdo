@@ -13,6 +13,10 @@ test('the keys of the app, with ⌘ on a Mac and Ctrl elsewhere, also with a Bur
   expect(shortcutOf(press('n', 'KeyN'), false)).toBeNull()
   expect(shortcutOf(press('n', 'KeyN', { metaKey: false, ctrlKey: true }), false)).toBe('new')
   expect(shortcutOf(press('ည', 'KeyN'), true)).toBe('new') // by the place of the key
+  // In a chat ⌘N opens a tab beside it; ⇧⌘N always shows the screen New conversation.
+  expect(shortcutOf(press('N', 'KeyN', { shiftKey: true }), true)).toBe('newScreen')
+  expect(shortcutOf(press('ည', 'KeyN', { shiftKey: true }), true)).toBe('newScreen')
+  expect(shortcutOf(press('N', 'KeyN', { shiftKey: true, metaKey: false, ctrlKey: true }), false)).toBe('newScreen')
   expect(shortcutOf(press('k', 'KeyK'), true)).toBe('search')
   expect(shortcutOf(press('i', 'KeyI'), true)).toBe('decisions')
   expect(shortcutOf(press(',', 'Comma'), true)).toBe('settings')

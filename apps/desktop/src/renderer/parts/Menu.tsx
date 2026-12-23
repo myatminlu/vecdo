@@ -23,6 +23,11 @@ export interface MenuRow {
   /** The colour of the icon, like that of the logo of an agent: the quiet grey unless given, `null` for its own colours. */
   iconColour?: string | null
   name: string
+  /**
+   * Quiet, under its name, like where a repository is. The name of such a row is never cut: it takes the lines it needs,
+   * because the user chooses by it, as the owner asked on 2026-12-23.
+   */
+  under?: string
   /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
   selected?: boolean
@@ -295,7 +300,9 @@ function Panel({
     .map((section) => ({
       ...section,
       rows:
-        section.searched && wanted ? section.rows.filter((r) => r.name.toLowerCase().includes(wanted)) : section.rows,
+        section.searched && wanted
+          ? section.rows.filter((r) => `${r.name}\n${r.under ?? ''}`.toLowerCase().includes(wanted))
+          : section.rows,
     }))
     .filter((section) => section.rows.length > 0 || (section.note && !wanted))
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
@@ -360,7 +367,7 @@ function Panel({
       {section.rows.map((row) => {
         const index = rows.indexOf(row)
         const lit = index === at || opened === row.key
-        const className = `${styles.row} ${lit && !row.disabled ? styles.highlighted : ''}`
+        const className = `${styles.row} ${row.under === undefined ? '' : styles.tall} ${lit && !row.disabled ? styles.highlighted : ''}`
         const enter = () => {
           if (row.disabled) return
           setHighlighted(index)
@@ -370,9 +377,16 @@ function Panel({
           <>
             {row.icon && <Icon src={row.icon} colour={row.iconColour} />}
             {row.lead}
-            <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
-              {row.name}
-            </span>
+            {row.under === undefined ? (
+              <span className={row.danger ? styles.dangerName : row.quiet ? styles.quietName : styles.name}>
+                {row.name}
+              </span>
+            ) : (
+              <span className={styles.lines}>
+                <span className={styles.wholeName}>{row.name}</span>
+                <span className={styles.under}>{row.under}</span>
+              </span>
+            )}
             <span className={styles.space} />
             {row.badge && <span className={row.badge.quiet ? styles.quietBadge : styles.badge}>{row.badge.text}</span>}
             {row.detail && <span className={styles.detail}>{row.detail}</span>}

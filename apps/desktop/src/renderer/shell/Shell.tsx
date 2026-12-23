@@ -916,6 +916,7 @@ export function Shell({ client }: { client: EngineClient }) {
       }
       if (shortcut === 'search') setSearching((open) => !open)
       else if (shortcut === 'new') added()
+      else if (shortcut === 'newScreen') open({ kind: 'new', projectId: null })
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })

@@ -170,10 +170,11 @@ export const Sidebar = memo(function Sidebar({
   // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
   const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
   const { listed, hidden, tasks: unfiltered } = sidebarOf(shownProjects, tasks)
-  /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
+  /** The colour of the account of a chat's last turn, for Pixel V while it works and its check when it is done. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
-    return account ? accountColour(account) : 'var(--status-running)'
+    if (account) return accountColour(account)
+    return chat.status === 'finished' ? 'var(--status-done)' : 'var(--status-running)'
   }
   const filters = taskFiltersOf(unfiltered, data.accounts)
   const view = viewOf(kept, listed, filters)
@@ -256,7 +257,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className={`${styles.menuRow} ${route.kind === 'new' ? styles.selected : ''}`}
-          data-shortcut="⌘N"
+          data-shortcut="⇧⌘N"
           onClick={() => onRoute({ kind: 'new', projectId: null })}
         >
           <Icon src={iconPlus} />

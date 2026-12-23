@@ -21,6 +21,7 @@ import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon, projectIcon } from '../parts/parts.tsx'
+import { shortPath } from '../settings/plan.ts'
 import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
 import { recentProjects, repositoryName } from '../shell/plan.ts'
@@ -28,6 +29,7 @@ import type { EngineState } from '../state/engine-state.ts'
 import type { StartData } from '../state/same.ts'
 import type { PendingTask } from '../task/StartingTaskView.tsx'
 import { thisComputer } from '../where.ts'
+import { keepPlace, readPlace } from './kept-place.ts'
 import styles from './NewConversation.module.css'
 import {
   alsoChosen,
@@ -48,6 +50,9 @@ import {
 } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** For paths with the home folder as ~. */
+const home = bridge?.home ?? null
 
 /** The ids of one task while it is being made, so that trying again makes nothing twice. */
 interface Ids {
@@ -78,7 +83,7 @@ export const NewConversation = memo(function NewConversation({
 }: {
   state: EngineState
   data: StartData
-  /** The project of the "+" that opened the screen, else the one used last. */
+  /** The project of the "+" that opened the screen, else the one chosen last, else the one used last. */
   projectId: string | null
   inTab?: boolean
   storageKey?: string
@@ -93,13 +98,16 @@ export const NewConversation = memo(function NewConversation({
   onCommand: (command: Command) => void
 }) {
   const { client } = state
-  const [chosen, setChosen] = useState(projectId)
-  const [place, setPlace] = useState<Place>(initialPlace ?? FROM_CURRENT)
+  // What the user chose here last, also when nothing was sent then.
+  const [kept] = useState(() => readPlace(data.projects))
+  const [chosen, setChosen] = useState(projectId ?? kept?.projectId ?? null)
+  const keptHere = kept && kept.projectId === chosen ? kept : null
+  const [place, setPlace] = useState<Place>(initialPlace ?? keptHere?.place ?? FROM_CURRENT)
   // What is typed and not sent yet stays: on this screen, and in a new tab of each project.
   const [text, setText] = useDraft(storageKey)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'also' | null>(null)
   /** The other repositories of the project that the task may change too. */
-  const [also, setAlso] = useState<readonly string[]>(initialAlso ?? [])
+  const [also, setAlso] = useState<readonly string[]>(initialAlso ?? keptHere?.also ?? [])
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -133,7 +141,19 @@ export const NewConversation = memo(function NewConversation({
   const branchButton = useRef<HTMLButtonElement>(null)
   const alsoButton = useRef<HTMLButtonElement>(null)
 
-  useEffect(() => setChosen(projectId), [projectId])
+  // Opened again for another project while it is shown, like with the "+" of one in the sidebar.
+  const openedFor = useRef(projectId)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when it is opened for another one
+  useEffect(() => {
+    if (openedFor.current === projectId) return
+    openedFor.current = projectId
+    const last = readPlace(data.projects)
+    const next = projectId ?? last?.projectId ?? null
+    if (next === project?.id) return
+    setChosen(next)
+    setPlace(last?.projectId === next ? last.place : FROM_CURRENT)
+    setAlso(last?.projectId === next ? last.also : [])
+  }, [projectId])
   useEffect(() => {
     if (text.trim()) handedOff.current = null
   }, [text])
@@ -168,7 +188,37 @@ export const NewConversation = memo(function NewConversation({
     setPlace(FROM_CURRENT)
     setAlso([])
     setProblem(null)
+    keepPlace({ projectId: next.id, place: FROM_CURRENT, also: [] })
   }
+  const choosePlace = (next: Place) => {
+    setPlace(next)
+    if (project) keepPlace({ projectId: project.id, place: next, also })
+  }
+  /** The latest choice, also for a repository that was still being cloned while something else was chosen. */
+  const latest = useRef({ place, also })
+  latest.current = { place, also }
+  const chooseAlso = (change: (now: readonly string[]) => readonly string[]) => {
+    const next = change(latest.current.also)
+    latest.current = { ...latest.current, also: next }
+    setAlso(next)
+    if (project) keepPlace({ projectId: project.id, place: latest.current.place, also: next })
+  }
+
+  // A branch kept from another time may be gone since: then a new branch starts from the current one, as at first.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only what was kept, once
+  useEffect(() => {
+    const wanted = keptHere && !initialPlace ? keptHere.place : FROM_CURRENT
+    if (!project?.git || !wanted.branch) return
+    client.request('project.branches', { projectId: project.id }).then(
+      (found) => {
+        const free = found.some(
+          ({ name, checkedOutIn }) => name === wanted.branch && (wanted.kind === 'from' || !checkedOutIn),
+        )
+        if (!free) setPlace((now) => (now === wanted ? FROM_CURRENT : now))
+      },
+      () => {},
+    )
+  }, [])
 
   /** This computer, for a chat about no folder: made the first time it is chosen. */
   const chooseComputer = async () => {
@@ -208,12 +258,7 @@ export const NewConversation = memo(function NewConversation({
     setProblem(null)
     try {
       await client.request('project.repositories', { projectId: project.id, paths: [...project.repositories, path] })
-      setAlso((now) =>
-        toggleAlso(
-          now.filter((other) => other !== path),
-          path,
-        ),
-      )
+      chooseAlso((now) => [...now.filter((other) => other !== path), path])
     } catch (error) {
       setProblem(messageOf(error))
     }
@@ -227,12 +272,7 @@ export const NewConversation = memo(function NewConversation({
     setCloningNow((now) => [...now, repo.url])
     try {
       await client.request('project.clone', { id: crypto.randomUUID(), url: repo.url, path, repositoryOf: project.id })
-      setAlso((now) =>
-        toggleAlso(
-          now.filter((other) => other !== path),
-          path,
-        ),
-      )
+      chooseAlso((now) => [...now.filter((other) => other !== path), path])
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
@@ -281,6 +321,8 @@ export const NewConversation = memo(function NewConversation({
     }
     ids.current = these
     const repositories = alsoChosen(also, project)
+    // The next one starts in the same folder. The branch of this task has its folder then, so it is not kept.
+    keepPlace({ projectId: project.id, place: place.kind === 'on' ? FROM_CURRENT : place, also: repositories })
     if (onStart) {
       handedOff.current = text
       ids.current = null
@@ -335,6 +377,11 @@ export const NewConversation = memo(function NewConversation({
     key: p.id,
     icon: projectIcon(p),
     name: p.name,
+    // Two folders with the same name, like "backend", say where they are.
+    under: folders.some((other) => other.id !== p.id && other.name.toLowerCase() === p.name.toLowerCase())
+      ? shortPath(p.path, home)
+      : undefined,
+    title: p.path,
     detail: p.git ? (p.branch ?? undefined) : 'No git',
     selected: p.id === project?.id,
     onPick: () => choose(p),
@@ -397,7 +444,7 @@ export const NewConversation = memo(function NewConversation({
     name: branch.name,
     detail: section === 'from' && branch.current ? 'Checked out' : relativeDay(branch.updatedAt),
     selected: isPicked(place, section, branch, project?.branch ?? null),
-    onPick: () => setPlace(pick(section, branch)),
+    onPick: () => choosePlace(pick(section, branch)),
   })
   const branchMenu: MenuSection[] = [
     {
@@ -455,12 +502,13 @@ export const NewConversation = memo(function NewConversation({
         key: path,
         icon: iconRepository,
         name: path.split('/').filter(Boolean).at(-1) ?? path,
-        // The folder it is in, short enough to leave room for the name.
-        detail: index === 0 ? 'main' : path.split('/').filter(Boolean).at(-2),
+        // The whole name, and where it is under it: repositories of different products are often called alike.
+        under: shortPath(path, home),
+        detail: index === 0 ? 'main' : undefined,
         // The main one, where the task works, always: only the others can be chosen.
         selected: index === 0 || also.includes(path),
         toggles: true,
-        onPick: () => index > 0 && setAlso((now) => toggleAlso(now, path)),
+        onPick: () => index > 0 && chooseAlso((now) => toggleAlso(now, path)),
       })),
     },
     {
@@ -471,7 +519,7 @@ export const NewConversation = memo(function NewConversation({
         key: `mac:${other.id}`,
         icon: iconPlus,
         name: other.name,
-        detail: other.path.split('/').filter(Boolean).at(-2),
+        under: shortPath(other.path, home),
         toggles: true,
         onPick: () => void addRepository(other.path),
       })),
@@ -501,7 +549,9 @@ export const NewConversation = memo(function NewConversation({
           key: `github:${repo.url}`,
           icon: iconPlus,
           name: repo.name,
-          detail: cloningNow.includes(repo.url) ? 'Cloning…' : repo.private ? 'Private' : ago(repo.pushedAt),
+          under: cloningNow.includes(repo.url)
+            ? 'Cloning…'
+            : [repo.private ? 'Private' : null, `pushed ${ago(repo.pushedAt)} ago`].filter(Boolean).join(' · '),
           toggles: true,
           onPick: () => void cloneRepository(repo),
         })),
@@ -619,13 +669,25 @@ export const NewConversation = memo(function NewConversation({
   const menus = (
     <>
       {menu === 'folders' && (
-        <Menu anchor={folderButton} search="Search folders" sections={folderSections} onClose={() => setMenu(null)} />
+        <Menu
+          anchor={folderButton}
+          search="Search folders"
+          width={360}
+          sections={folderSections}
+          onClose={() => setMenu(null)}
+        />
       )}
       {menu === 'branches' && (
         <Menu anchor={branchButton} search="Search branches" sections={branchMenu} onClose={() => setMenu(null)} />
       )}
       {menu === 'also' && (
-        <Menu anchor={alsoButton} search="Search repositories" sections={alsoMenu} onClose={() => setMenu(null)} />
+        <Menu
+          anchor={alsoButton}
+          search="Search repositories"
+          width={400}
+          sections={alsoMenu}
+          onClose={() => setMenu(null)}
+        />
       )}
       {cleaning !== null && project && (
         <CleanUp client={client} projectId={project.id} names={cleaning} onClose={() => setCleaning(null)} />
