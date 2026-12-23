@@ -17,6 +17,8 @@ export interface SessionParts {
   openMicrophone: OpenMicrophone
   /** Where the user is when the engine hears of it. */
   here: () => VoiceHere
+  /** Until then the engine still writes down what was said before, so that it hears of this only after that. */
+  after: Promise<void>
   /** The microphone is open. */
   opened: () => void
   /** It closed by itself, like when the headset was taken away. */
@@ -31,6 +33,7 @@ export class Session {
   readonly id = crypto.randomUUID()
   readonly client: EngineClient
   readonly #parts: SessionParts
+  readonly #ends = Promise.withResolvers<void>()
   #microphone: Microphone | null = null
   /** The sound that waits for the engine, `null` once that listens. */
   #waiting: string[] | null = []
@@ -47,6 +50,11 @@ export class Session {
   /** Nothing of it counts any more. */
   get over(): boolean {
     return this.#over
+  }
+
+  /** Comes once nothing of it counts any more. */
+  get ended(): Promise<void> {
+    return this.#ends.promise
   }
 
   /** Whether the microphone was open, so that the user may have said something. */
@@ -98,6 +106,7 @@ export class Session {
     if (this.#over) return
     this.#over = true
     this.#microphone?.close()
+    this.#ends.resolve()
   }
 
   async #listen(): Promise<void> {
@@ -112,9 +121,10 @@ export class Session {
   }
 
   async #tell(): Promise<void> {
-    const { bridge, client, kind, here } = this.#parts
+    const { bridge, client, kind, here, after } = this.#parts
     const lent = await bridge.lendKey()
     if (lent !== 'lent') return this.#fail(lent === 'none' ? 'no key' : lent)
+    await after
     if (this.#over) return
     await client.request('voice.start', { id: this.id, kind, here: here() })
     // Cancelled while it was asked.

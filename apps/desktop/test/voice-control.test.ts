@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { RequestError } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { VoiceControl } from '../src/renderer/voice/control.ts'
 import type { Lent } from '../src/shared/voice.ts'
 import { app, box, engine, microphone, voice } from './voice-setup.ts'
 
@@ -16,6 +17,9 @@ afterEach(() => {
 /** Lets everything happen that waits for nothing. */
 const settle = () => vi.advanceTimersByTimeAsync(0)
 
+/** What the user dictated last, while it is not over. */
+const now = (control: VoiceControl) => control.state().dictating.at(-1)
+
 /** A window that listens to a box already. */
 async function listening(options: { kept?: boolean; refuse?: Record<string, Error> } = {}) {
   const [here, mic, one] = [engine(options.refuse), microphone(), box(options)]
@@ -29,7 +33,7 @@ async function listening(options: { kept?: boolean; refuse?: Record<string, Erro
 
 test('what is said shows while it is heard, and goes into the box once the user finished', async () => {
   const { control, engine, mic, one } = await listening()
-  expect(control.state().dictating).toMatchObject({ box: one.box, phase: 'listening', heard: '' })
+  expect(now(control)).toMatchObject({ box: one.box, phase: 'listening', heard: '' })
   expect(document.activeElement?.tagName).toBe('TEXTAREA')
   expect(engine.of('voice.start')).toMatchObject([
     { kind: 'dictate', here: { workspaceId: null, projectId: null, start: null } },
@@ -39,10 +43,10 @@ test('what is said shows while it is heard, and goes into the box once the user 
   mic.hears('AAAA', 0.2)
   engine.says({ kind: 'ready' })
   engine.says({ kind: 'hearing', text: 'login page ကို' })
-  expect(control.state().dictating?.heard).toBe('login page ကို')
+  expect(now(control)?.heard).toBe('login page ကို')
   expect(one.words).toEqual([])
   control.toggle(one.box)
-  expect(control.state().dictating?.phase).toBe('finishing')
+  expect(now(control)?.phase).toBe('finishing')
   // The last word is still said while the button is pressed.
   mic.hears('BBBB', 0.3)
   expect(mic.close).not.toHaveBeenCalled()
@@ -54,7 +58,7 @@ test('what is said shows while it is heard, and goes into the box once the user 
   engine.says({ kind: 'words', text: ' login page ကို ပြင်ပေး ' })
   engine.says({ kind: 'ended', why: 'done' })
   expect(one.words).toEqual(['login page ကို ပြင်ပေး'])
-  expect(control.state()).toEqual({ dictating: null, problem: null })
+  expect(control.state()).toEqual({ dictating: [], problem: null })
   expect(louds).toEqual([0.2, 0.3])
   quiet()
   // What comes after the end is nothing any more.
@@ -93,7 +97,7 @@ test('only Cancel throws away what was said', async () => {
   control.cancel()
   expect(mic.close).toHaveBeenCalled()
   expect(engine.methods().at(-1)).toBe('voice.stop')
-  expect(control.state()).toEqual({ dictating: null, problem: null })
+  expect(control.state()).toEqual({ dictating: [], problem: null })
   engine.says({ kind: 'words', text: 'delete everything' })
   expect([...one.words, ...one.draft]).toEqual([])
 })
@@ -200,7 +204,7 @@ test('what was said to a chat goes to its draft when the user went to another on
   const second = box()
   control.enter(second.box)
   // The microphone is off for the user, and what they said is still written down.
-  expect(control.state().dictating).toBeNull()
+  expect(control.state().dictating).toEqual([])
   await vi.advanceTimersByTimeAsync(300)
   expect(mic.close).toHaveBeenCalled()
   engine.says({ kind: 'words', text: 'for the first chat.' })
@@ -214,25 +218,30 @@ test('what was said to a chat goes to its draft when the user went to another on
   expect(loose.engine.methods().at(-1)).toBe('voice.stop')
 })
 
-test('speaking to another box finishes with the first one, whose words go in as they were heard', async () => {
-  const { control, engine, one } = await listening()
+test('speaking to another box finishes with the first one, whose last words still come', async () => {
+  const { control, engine, mic, one } = await listening()
   engine.says({ kind: 'hearing', text: 'the first' })
   const second = box()
   control.enter(second.box)
   control.toggle(second.box)
   await settle()
-  expect(one.words).toEqual(['the first'])
-  expect(engine.methods().filter((method) => method !== 'voice.sound')).toEqual([
-    ...['voice.start', 'voice.stop', 'voice.start'],
+  // Both show where they belong: one is written, and the other listens.
+  expect(control.state().dictating).toMatchObject([
+    { box: one.box, phase: 'finishing', heard: 'the first' },
+    { box: second.box, phase: 'listening', heard: '' },
   ])
-  const [first, last] = engine.of('voice.start')
-  // The end of the first one says nothing about the second.
-  engine.says({ kind: 'words', text: 'the first' }, first?.id as string)
-  engine.says({ kind: 'ended', why: 'cancelled' }, first?.id as string)
-  expect(control.state().dictating?.box).toBe(second.box)
-  engine.says({ kind: 'words', text: 'the second' }, last?.id as string)
+  mic.hears('CCCC')
+  expect(engine.methods()).toEqual(['voice.start', 'voice.done'])
+  engine.says({ kind: 'words', text: 'the first one' })
+  engine.says({ kind: 'ended', why: 'done' })
+  await settle()
+  expect(one.words).toEqual(['the first one'])
+  // Only now the engine hears of the second, from its first word on.
+  expect(engine.methods().slice(2)).toEqual(['voice.start', 'voice.sound'])
+  expect(control.state().dictating).toMatchObject([{ box: second.box, phase: 'listening' }])
+  engine.says({ kind: 'words', text: 'the second' })
   expect(second.words).toEqual(['the second'])
-  expect(one.words).toEqual(['the first'])
+  expect(one.words).toEqual(['the first one'])
 })
 
 test('the keys of the app speak into the box with the cursor, else into the newest, and finish', async () => {
@@ -246,47 +255,96 @@ test('the keys of the app speak into the box with the cursor, else into the newe
   control.enter(left.box)
   const leaveRight = control.enter(right.box)
   control.toggleHere()
-  expect(control.state().dictating?.box).toBe(right.box)
+  expect(now(control)?.box).toBe(right.box)
   await settle()
   control.toggleHere()
-  expect(control.state().dictating?.phase).toBe('finishing')
+  expect(now(control)?.phase).toBe('finishing')
   control.cancel()
   left.element.querySelector('textarea')?.focus()
   control.toggleHere()
-  expect(control.state().dictating?.box).toBe(left.box)
+  expect(now(control)?.box).toBe(left.box)
   control.cancel()
   leaveRight()
   ;(document.activeElement as HTMLElement).blur()
   control.toggleHere()
-  expect(control.state().dictating?.box).toBe(left.box)
+  expect(now(control)?.box).toBe(left.box)
 })
 
-test('while the last words still come, the next press begins the next thing', async () => {
+test('while the last words still come, the next press begins the next thing, and loses none of them', async () => {
   for (const again of ['toggle', 'toggleHere'] as const) {
-    const { control, engine, one } = await listening()
+    const { control, engine, mic, one } = await listening()
     engine.says({ kind: 'hearing', text: 'the first' })
     control.finish()
-    expect(control.state().dictating?.phase).toBe('finishing')
+    expect(now(control)?.phase).toBe('finishing')
     control[again](one.box)
     await settle()
-    expect(one.words).toEqual(['the first'])
-    expect(control.state().dictating).toMatchObject({ phase: 'listening', heard: '' })
-    expect(engine.of('voice.start')).toHaveLength(2)
+    expect(now(control)).toMatchObject({ phase: 'listening', heard: '' })
+    mic.hears('CCCC')
+    // Finished before the first one is over, and also that one still says all.
+    control.finish()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(engine.of('voice.start')).toHaveLength(1)
+    engine.says({ kind: 'words', text: 'the first sentence' })
+    engine.says({ kind: 'ended', why: 'done' })
+    await settle()
+    expect(engine.methods().slice(-3)).toEqual(['voice.start', 'voice.sound', 'voice.done'])
     engine.says({ kind: 'words', text: 'the second' })
-    expect(one.words).toEqual(['the first', 'the second'])
-    control.cancel()
+    engine.says({ kind: 'ended', why: 'done' })
+    expect(one.words).toEqual(['the first sentence', 'the second'])
+    expect(control.state()).toEqual({ dictating: [], problem: null })
     document.body.replaceChildren()
   }
+})
+
+test('the next thing does not wait long when the last words do not come', async () => {
+  const { control, engine, one } = await listening()
+  engine.says({ kind: 'hearing', text: 'the first' })
+  const [first] = engine.of('voice.start')
+  control.finish()
+  control.toggle(one.box)
+  await vi.advanceTimersByTimeAsync(3_900)
+  expect(engine.of('voice.start')).toHaveLength(1)
+  await vi.advanceTimersByTimeAsync(200)
+  // The engine listens to one thing at a time, so that this ends the first one.
+  expect(engine.of('voice.start')).toHaveLength(2)
+  engine.says({ kind: 'ended', why: 'cancelled' }, first?.id as string)
+  expect(one.words).toEqual(['the first'])
+  expect(control.state()).toMatchObject({ dictating: [{ phase: 'listening' }], problem: null })
+})
+
+test('Cancel throws away only what was said last, and what went wrong before the next thing is not said', async () => {
+  const { control, engine, one } = await listening()
+  engine.says({ kind: 'hearing', text: 'the first' })
+  control.finish()
+  control.toggle(one.box)
+  await settle()
+  control.cancel(one.box)
+  expect(now(control)).toMatchObject({ phase: 'finishing', heard: 'the first' })
+  control.toggle(one.box)
+  await settle()
+  engine.says({ kind: 'ended', why: 'network' })
+  await settle()
+  expect(one.words).toEqual(['the first'])
+  expect(control.state()).toMatchObject({ dictating: [{ phase: 'listening' }], problem: null })
+  // The one that was cancelled never came to the engine.
+  expect(engine.of('voice.start')).toHaveLength(2)
+  // Finishing in one box says nothing of the other.
+  const other = box()
+  control.enter(other.box)
+  control.finish(other.box)
+  expect(now(control)?.phase).toBe('listening')
+  control.cancel()
+  expect(control.state().dictating).toEqual([])
 })
 
 test('nobody speaks to a box that a panel went over: what was said until then goes in', async () => {
   const { control, engine, mic, one } = await listening()
   engine.says({ kind: 'hearing', text: 'before the panel' })
   control.look()
-  expect(control.state().dictating?.phase).toBe('listening')
+  expect(now(control)?.phase).toBe('listening')
   one.element.checkVisibility = () => false
   control.look()
-  expect(control.state().dictating?.phase).toBe('finishing')
+  expect(now(control)?.phase).toBe('finishing')
   await vi.advanceTimersByTimeAsync(300)
   expect(mic.close).toHaveBeenCalled()
   engine.says({ kind: 'words', text: 'before the panel' })
@@ -307,7 +365,7 @@ test('what was heard is in the draft when the window ends, and when the engine e
   off.engine.says({ kind: 'hearing', text: 'still mine' })
   off.engine.says({ kind: 'ended', why: 'cancelled' })
   expect(off.one.words).toEqual(['still mine'])
-  expect(off.control.state()).toEqual({ dictating: null, problem: null })
+  expect(off.control.state()).toEqual({ dictating: [], problem: null })
 })
 
 test('to keep what is written while the user speaks into it only finishes, and only there', async () => {
@@ -315,9 +373,9 @@ test('to keep what is written while the user speaks into it only finishes, and o
   const [part, other] = [document.body, document.body.appendChild(document.createElement('aside'))]
   expect(control.finishIn(other)).toBe(false)
   expect(control.finishIn(null)).toBe(false)
-  expect(control.state().dictating?.phase).toBe('listening')
+  expect(now(control)?.phase).toBe('listening')
   expect(control.finishIn(part)).toBe(true)
-  expect(control.state().dictating?.phase).toBe('finishing')
+  expect(now(control)?.phase).toBe('finishing')
   // The words are not there yet.
   expect(control.finishIn(part)).toBe(true)
   await vi.advanceTimersByTimeAsync(300)
@@ -335,9 +393,9 @@ test('letting go before the microphone is open says nothing, and closes it as so
   control.enter(one.box)
   control.toggle(one.box)
   await settle()
-  expect(control.state().dictating?.phase).toBe('opening')
+  expect(now(control)?.phase).toBe('opening')
   control.finish()
-  expect(control.state()).toEqual({ dictating: null, problem: null })
+  expect(control.state()).toEqual({ dictating: [], problem: null })
   expect(here.methods().at(-1)).toBe('voice.stop')
   opened()
   await settle()

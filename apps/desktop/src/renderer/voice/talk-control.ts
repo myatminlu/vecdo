@@ -73,8 +73,8 @@ export interface TalkParts {
   openTask: (workspaceId: string) => void
   /** How loud each piece of sound is, for the bars. */
   loud: (loud: number) => void
-  /** There is one microphone: what the user dictates goes in first. */
-  before: () => void
+  /** There is one microphone: what the user dictates is finished. Comes once its last words are there. */
+  before: () => Promise<void>
 }
 
 export class TalkControl {
@@ -167,13 +167,13 @@ export class TalkControl {
   begin(place: Place | null = null): void {
     const client = this.#client
     if (!client) return
-    this.#parts.before()
+    const after = this.#parts.before()
     this.end()
     this.#chosen = place ?? this.#places.find((one) => one.element()?.contains(document.activeElement)) ?? null
     this.look()
     const { bridge, openMicrophone, loud } = this.#parts
     const session: Session = new Session({
-      ...{ kind: 'talk', client, bridge, openMicrophone, loud, here: () => this.#here },
+      ...{ kind: 'talk', client, bridge, openMicrophone, loud, after, here: () => this.#here },
       opened: () => {
         const { phase } = this.#state.talk ?? BEGINS
         this.#change({ since: Date.now(), phase: phase === 'opening' ? 'connecting' : phase })

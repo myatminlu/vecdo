@@ -33,28 +33,29 @@ export interface Dictating {
 }
 
 export interface VoiceState {
-  dictating: Dictating | null
+  /** The newest last. Only that one may still hear the user: the last words of those before it still come. */
+  dictating: readonly Dictating[]
   /** What went wrong, beside the box that it is about. */
   problem: (Problem & { box: Box }) | null
 }
 
-const QUIET: VoiceState = { dictating: null, problem: null }
+const QUIET: VoiceState = { dictating: [], problem: null }
 
 /** The microphone stays open this long after the user finished: people press the button with their last word. */
 const LAST_MS = 250
+/** The next thing waits this long at most for the last words of the one before, which then goes in as it was heard. */
+const WAITS_MS = 4_000
 /** Where the user is matters only for Talk. */
 const NOWHERE: VoiceHere = { workspaceId: null, projectId: null, start: null }
 
-interface Dictation {
+interface Dictation extends Omit<Dictating, 'box'> {
   session: Session
+  /** `null` once it is gone, or shows something else. */
+  box: Box | null
   /** Takes the words: the box, or its draft once the box is gone. */
   put: (words: string) => void
-  /** What was heard and did not go in yet. */
-  heard: string
   /** Words went in. */
   said: boolean
-  /** The user finished. The microphone closes a moment later. */
-  finished: boolean
 }
 
 /** What the voice of a window works with. Tests make them up. */
@@ -72,7 +73,8 @@ export class VoiceControl {
   readonly #parts: VoiceParts
   #client: EngineClient | null = null
   #state: VoiceState = QUIET
-  #dictation: Dictation | null = null
+  /** As in the state, and those whose box is gone. */
+  #dictations: Dictation[] = []
   readonly #boxes: Box[] = []
   readonly #listeners = new Set<() => void>()
   readonly #levels = new Set<(loud: number) => void>()
@@ -87,11 +89,12 @@ export class VoiceControl {
     this.#client = client
     const stopTalk = this.talk.use(client)
     const stop = client.onVoice(({ id, event }) => {
-      const dictation = this.#dictation
-      if (dictation?.session.id === id && dictation.session.client === client) this.#hears(dictation, event)
+      const dictation = this.#dictations.find(({ session }) => session.id === id && session.client === client)
+      if (dictation) this.#hears(dictation, event)
     })
     const lost = () => {
-      if (this.#dictation?.session.client === client) this.#fail(this.#dictation, 'engine')
+      const own = this.#dictations.filter(({ session }) => session.client === client)
+      for (const dictation of own) this.#fail(dictation, 'engine')
     }
     void client.closed.then(lost)
     return () => {
@@ -125,25 +128,34 @@ export class VoiceControl {
     return () => {
       const at = this.#boxes.indexOf(box)
       if (at !== -1) this.#boxes.splice(at, 1)
-      if (this.#state.problem?.box === box) this.#set({ problem: null })
-      const dictation = this.#dictation
-      if (!dictation || this.#state.dictating?.box !== box) return
-      if (!box.keep) return this.cancel()
-      dictation.put = box.keep
-      this.#set({ dictating: null })
-      this.#finish(dictation)
+      if (this.#state.problem?.box === box) this.#changed(null)
+      for (const dictation of this.#dictations.filter((one) => one.box === box)) {
+        if (!box.keep) {
+          this.#cancel(dictation)
+          continue
+        }
+        dictation.put = box.keep
+        dictation.box = null
+        this.#changed()
+        this.#finish(dictation)
+      }
     }
   }
 
-  /** Whether the user speaks into this box now. Not once they finished: the next press begins the next thing. */
+  /** Whether the user speaks now, into this box. Not once they finished: the next press begins the next thing. */
   #speaks(box?: Box): boolean {
-    const { dictating } = this.#state
-    return dictating !== null && dictating.phase !== 'finishing' && (!box || dictating.box === box)
+    const newest = this.#newest(box)
+    return newest !== undefined && newest.phase !== 'finishing'
+  }
+
+  /** What was dictated last, into this box. */
+  #newest(box?: Box): Dictation | undefined {
+    return this.#dictations.findLast((one) => !box || one.box === box)
   }
 
   /** The button of a box: begins to write down what the user says, or finishes. */
   toggle(box: Box): void {
-    if (this.#speaks(box)) this.finish()
+    if (this.#speaks(box)) this.finish(box)
     else this.dictate(box)
   }
 
@@ -161,27 +173,32 @@ export class VoiceControl {
   dictate(box: Box): void {
     const client = this.#client
     if (!client) return
-    this.#leave()
+    const after = this.#leave()
     this.talk.end()
     box.focus()
     const { bridge, openMicrophone } = this.#parts
     const session: Session = new Session({
-      ...{ kind: 'dictate', client, bridge, openMicrophone, here: () => NOWHERE, loud: this.#loud },
-      opened: () => this.#dictating({ phase: 'listening', since: Date.now() }),
+      ...{ kind: 'dictate', client, bridge, openMicrophone, after, here: () => NOWHERE, loud: this.#loud },
+      opened: () => {
+        dictation.phase = 'listening'
+        dictation.since = Date.now()
+        this.#changed()
+      },
       gone: () => this.#finish(dictation),
       failed: (trouble) => this.#fail(dictation, trouble),
     })
     const dictation: Dictation = {
-      ...{ session, put: (words) => box.put(words), heard: '', said: false, finished: false },
+      ...{ session, box, put: (words) => box.put(words), phase: 'opening', heard: '', since: null, said: false },
     }
-    this.#dictation = dictation
-    this.#set({ dictating: { box, phase: 'opening', heard: '', since: null }, problem: null })
+    this.#dictations = [...this.#dictations, dictation]
+    this.#changed(null)
     void session.open()
   }
 
-  /** The user has said all. The words come a moment later. */
-  finish(): void {
-    if (this.#dictation) this.#finish(this.#dictation)
+  /** The user has said all, into this box. The words come a moment later. */
+  finish(box?: Box): void {
+    const dictation = this.#newest(box)
+    if (dictation) this.#finish(dictation)
   }
 
   /**
@@ -189,10 +206,9 @@ export class VoiceControl {
    * finishes, as Send does: they see the words before they keep them.
    */
   finishIn(part: HTMLElement | null): boolean {
-    const element = this.#state.dictating?.box.element()
-    if (!element || !part?.contains(element)) return false
-    this.finish()
-    return true
+    const inside = this.#dictations.filter(({ box }) => part?.contains(box?.element() ?? null))
+    for (const dictation of inside) this.#finish(dictation)
+    return inside.length > 0
   }
 
   /** The user went away from the computer: the microphone closes. What they said until then still counts. */
@@ -204,36 +220,35 @@ export class VoiceControl {
   /** Looks again what is on the screen, like after a panel went over the chat: nobody speaks to a box they do not see. */
   look(): void {
     this.talk.look()
-    const { dictating } = this.#state
-    if (dictating && !onScreen(dictating.box)) this.finish()
+    for (const dictation of this.#dictations) if (dictation.box && !onScreen(dictation.box)) this.#finish(dictation)
   }
 
   /** The window ends now, so that nothing comes any more: what was heard goes in, where the next window finds it. */
   close(): void {
-    const { dictating } = this.#state
-    if (this.#dictation && dictating?.box.keep) this.#dictation.put = dictating.box.keep
-    this.#leave()
+    for (const dictation of this.#dictations) {
+      if (dictation.box?.keep) dictation.put = dictation.box.keep
+      this.#put(dictation, dictation.heard)
+      this.#cancel(dictation)
+    }
     this.talk.end()
   }
 
-  /** Throws away what was said. */
-  cancel(): void {
-    const dictation = this.#dictation
-    if (!dictation) return
-    this.#end(dictation, null)
-    dictation.session.stop()
+  /** Throws away what was said last, into this box. */
+  cancel(box?: Box): void {
+    const dictation = this.#newest(box)
+    if (dictation) this.#cancel(dictation)
   }
 
   /** Puts away what went wrong. */
   dismiss(): void {
-    this.#set({ problem: null })
+    this.#changed(null)
   }
 
   #hears(dictation: Dictation, event: VoiceEvent): void {
     if (dictation.session.over) return
     if (event.kind === 'hearing') {
       dictation.heard = event.text
-      this.#dictating({ heard: event.text })
+      this.#changed()
     } else if (event.kind === 'words') this.#put(dictation, event.text)
     else if (event.kind === 'ended') {
       const { why } = event
@@ -244,17 +259,23 @@ export class VoiceControl {
     }
   }
 
-  #finish(dictation: Dictation): void {
+  /** `lastMs`: so long the microphone still hears. */
+  #finish(dictation: Dictation, lastMs = LAST_MS): void {
     const { session } = dictation
-    if (dictation.finished || session.over) return
+    if (dictation.phase === 'finishing' || session.over) return
     // Before the microphone was open nothing was said.
     if (!session.listened) {
-      this.cancel()
+      this.#cancel(dictation)
       return
     }
-    dictation.finished = true
-    this.#dictating({ phase: 'finishing' })
-    setTimeout(() => session.done(), LAST_MS)
+    dictation.phase = 'finishing'
+    this.#changed()
+    setTimeout(() => session.done(), lastMs)
+  }
+
+  #cancel(dictation: Dictation): void {
+    this.#end(dictation, null)
+    dictation.session.stop()
   }
 
   /** Something here went wrong, so that the engine says nothing of it: what was heard until now is what there is. */
@@ -264,12 +285,12 @@ export class VoiceControl {
     this.#end(dictation, trouble)
   }
 
-  /** Another thing is said now. What was heard until then goes in as it is. */
-  #leave(): void {
-    const dictation = this.#dictation
-    if (!dictation) return
-    this.#put(dictation, dictation.heard)
-    this.cancel()
+  /** Another thing is said now, and the last words of this still go where they belong. Comes once they are there. */
+  async #leave(): Promise<void> {
+    for (const dictation of this.#dictations) this.#finish(dictation, 0)
+    if (this.#dictations.length === 0) return
+    const ended = Promise.all(this.#dictations.map(({ session }) => session.ended))
+    await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, WAITS_MS))])
   }
 
   #put(dictation: Dictation, words: string): void {
@@ -280,25 +301,26 @@ export class VoiceControl {
   }
 
   #end(dictation: Dictation, trouble: Trouble | null): void {
-    if (dictation.session.over) return
-    dictation.session.end()
-    if (this.#dictation !== dictation) return
-    this.#dictation = null
-    const box = this.#state.dictating?.box
-    this.#set({ dictating: null, problem: box && trouble ? { box, ...problemOf(trouble, dictation.said) } : null })
-  }
-
-  #dictating(changes: Partial<Dictating>): void {
-    const { dictating } = this.#state
-    if (dictating) this.#set({ dictating: { ...dictating, ...changes } })
+    const { session, box, said } = dictation
+    if (session.over) return
+    session.end()
+    // The user already says the next thing: what went wrong with it, they see there.
+    const newer = this.#newest() !== dictation
+    this.#dictations = this.#dictations.filter((one) => one !== dictation)
+    if (newer) this.#changed()
+    else this.#changed(box && trouble ? { box, ...problemOf(trouble, said) } : null)
   }
 
   readonly #loud = (loud: number): void => {
     for (const listener of this.#levels) listener(loud)
   }
 
-  #set(changes: Partial<VoiceState>): void {
-    this.#state = { ...this.#state, ...changes }
+  /** Tells what is dictated now. `problem`: what went wrong from now on, else as it was. */
+  #changed(problem = this.#state.problem): void {
+    const dictating = this.#dictations.flatMap(({ box, phase, heard, since }) =>
+      box ? [{ box, phase, heard, since }] : [],
+    )
+    this.#state = { dictating, problem }
     for (const listener of [...this.#listeners]) listener()
   }
 }

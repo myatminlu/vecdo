@@ -11,7 +11,7 @@ import styles from './Voice.module.css'
 /** Held longer than this, letting go of the button finishes: hold it and speak, or press it, speak and press again. */
 const HOLD_MS = 400
 
-const NOTHING: VoiceState = { dictating: null, problem: null }
+const NOTHING: VoiceState = { dictating: [], problem: null }
 const NEVER = () => () => {}
 
 /** What a composer has of the microphone. */
@@ -65,11 +65,11 @@ export function useDictate({
     }
   }, [control, draft])
   if (!voice || !box || !voice.settings.dictate) return null
-  const dictating = state.dictating?.box === box ? state.dictating : null
+  const dictating = state.dictating.findLast((one) => one.box === box) ?? null
   const problem = state.problem?.box === box ? state.problem : null
   return {
     on: dictating !== null,
-    finish: () => voice.control.finish(),
+    finish: () => voice.control.finish(box),
     strip: dictating ? (
       <Strip control={voice.control} dictating={dictating} />
     ) : problem ? (
@@ -109,7 +109,7 @@ function DictateButton({ control, box, live }: { control: VoiceControl; box: Box
       }}
       onPointerUp={(event) => {
         const { at, began } = press.current ?? { at: 0, began: true }
-        if (press.current && (!began || event.timeStamp - at > HOLD_MS)) control.finish()
+        if (press.current && (!began || event.timeStamp - at > HOLD_MS)) control.finish(box)
         press.current = null
       }}
       onPointerCancel={() => {
@@ -125,7 +125,7 @@ function DictateButton({ control, box, live }: { control: VoiceControl; box: Box
 
 /** What is heard while the user speaks. */
 function Strip({ control, dictating }: { control: VoiceControl; dictating: Dictating }) {
-  const { phase, heard, since } = dictating
+  const { box, phase, heard, since } = dictating
   const words = useRef<HTMLSpanElement>(null)
   // The end of a long sentence shows, which is what was just said.
   // biome-ignore lint/correctness/useExhaustiveDependencies: new words are what move it
@@ -142,7 +142,7 @@ function Strip({ control, dictating }: { control: VoiceControl; dictating: Dicta
         {heard || waits}
       </span>
       {finishing ? <span className={styles.time}>Writing it…</span> : <Clock since={since} />}
-      <button type="button" className={styles.act} title="Throw away what you said" onClick={() => control.cancel()}>
+      <button type="button" className={styles.act} title="Throw away what you said" onClick={() => control.cancel(box)}>
         <Icon src={iconClose} size={12} colour="currentColor" />
         <span className={styles.actName}>Cancel</span>
       </button>
@@ -151,7 +151,7 @@ function Strip({ control, dictating }: { control: VoiceControl; dictating: Dicta
           type="button"
           className={styles.act}
           title="The words go into the message. You send it."
-          onClick={() => control.finish()}
+          onClick={() => control.finish(box)}
         >
           <Icon src={iconCheck} size={14} colour="currentColor" />
           <span className={styles.actName}>Done</span>
