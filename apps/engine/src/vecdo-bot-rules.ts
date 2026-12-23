@@ -3,6 +3,7 @@ import {
   BOT_DEFAULTS,
   type BotSettings,
   botEfforts,
+  EFFORT_NAMES,
   type Effort,
   type Family,
   isBotModel,
@@ -71,15 +72,28 @@ export function opusOf({ info }: Account): string | null {
   return (models.find(({ older }) => !older) ?? models[0])?.id ?? null
 }
 
+/** With what Vecdo Bot works, and why it is not what the user chose. */
+interface Worker {
+  account: Account
+  model: string
+  effort: Effort | null
+  instead: string | null
+}
+
+/** "Saya · Opus 5.6", for the user. */
+export const workerName = ({ account, model }: Pick<Worker, 'account' | 'model'>): string =>
+  `${account.label} · ${account.info?.models.find(({ id }) => id === model)?.name ?? model}`
+
 /**
  * The login, model and effort that Vecdo Bot works with now: what the user chose for it (`BotSettings.worksOn`) while
  * that may be used, else of the ticked logins of Claude the one with the most left. The choice goes around nothing: it is
- * one of the same logins, an Opus, and above what is kept.
+ * one of the same logins, an Opus, and above what is kept. `instead`: why it is not what the user chose, as far as it is
+ * not, so that nothing changes without a word.
  */
 export function botWorker(
   store: Store,
   { byUser = false, except = new Set<string>(), now = Date.now() } = {},
-): { account: Account; model: string; effort: Effort | null } | { problem: string } {
+): Worker | { problem: string } {
   const settings = botSettings(store.getSettings())
   const rules = { ...settings, keep: byUser ? 0 : settings.keep }
   const ticked = store.listAccounts().filter((a) => a.family === BOT_FAMILY && settings.logins.includes(a.id))
@@ -96,7 +110,25 @@ export function botWorker(
   const [best] = looked
     .filter(({ closed, account }) => closed === null && !except.has(account.id))
     .toSorted((a, b) => Number(b.chosen) - Number(a.chosen) || b.left - a.left)
-  if (best?.model) return { account: best.account, model: best.model, effort: best.effort }
+  if (best?.model) {
+    const { account, model, effort } = best
+    const wanted = settings.worksOn
+    if (!wanted) return { account, model, effort, instead: null }
+    if (!best.chosen) {
+      const chosen = store.listAccounts().find(({ id }) => id === wanted.accountId)
+      const why =
+        chosen && (looked.find((one) => one.account.id === chosen.id)?.closed ?? closedFor(chosen, null, rules))
+      const instead = chosen ? `${chosen.label} ${why ?? 'cannot be used now'}.` : 'The login that you chose is gone.'
+      return { account, model, effort, instead: instead.replace('kept for the owner', 'kept for you') }
+    }
+    const missing =
+      wanted.model !== model
+        ? `the model ${wanted.model}`
+        : wanted.effort !== effort
+          ? `the effort ${wanted.effort && EFFORT_NAMES[wanted.effort]}`
+          : null
+    return { account, model, effort, instead: missing && `${account.label} does not offer ${missing} any more.` }
+  }
   const why = looked.map(({ account, closed }) => `${account.label} ${closed ?? 'was tried already'}`)
   return { problem: `It has no login to work on now: ${why.join('; ')}.` }
 }

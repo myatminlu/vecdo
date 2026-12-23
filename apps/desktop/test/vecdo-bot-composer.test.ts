@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import { type Account, BOT_DEFAULTS, type Model, type Project, type Settings, type VecdoBot } from '@vecdo/protocol'
+import {
+  type Account,
+  BOT_DEFAULTS,
+  type BotSettings,
+  type Model,
+  type Project,
+  type Settings,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test } from 'vitest'
-import { botAccounts, botPicker, choiceHeld } from '../src/renderer/bot/choice.ts'
+import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
 import { chipParts, rowKey, typedAt } from '../src/renderer/composer/mentions.ts'
@@ -186,8 +194,72 @@ test('the bot itself is offered only ticked logins of Claude with an Opus, and t
   if (picker.choice) picker.onChoose({ ...picker.choice, effort: 'low' })
   picker.own?.automatic.onPick()
   expect(kept).toEqual([{ accountId: all.saya.id, model: 'opus', effort: 'low' }, null])
+})
+
+test('the default stands in words also while it cannot be used, and a turn that runs says that it ends as it began', () => {
+  const all = world()
+  const pick = (vecdoBot: Partial<BotSettings>, bot = all.bot) =>
+    botPicker(
+      { bot, accounts: all.data.accounts, settings: { ...all.settings, vecdoBot: { ...all.rules, ...vecdoBot } } },
+      () => {},
+    )
+  expect(choiceWords({}, pick({}).choice)).toEqual({ who: 'Vecdo chooses', how: 'Saya now · Opus 5.6 · High' })
+  // Its next message goes to Saya, but the default stays what the user chose, so that a new effort does not move it.
   const worksOn = { accountId: all.low.id, model: 'opus', effort: null }
-  expect(choiceHeld({ worksOn }, picker.choice, all.data.accounts)).toContain('YEC Employee cannot be used now')
+  const held = pick({ worksOn }, { ...all.bot, instead: 'YEC Employee is paused.' })
+  expect(choiceWords({ worksOn }, held.choice)).toEqual({ who: 'YEC Employee', how: 'Opus 5.6 · Automatic effort' })
+  expect(held.own?.note).toContain('YEC Employee is paused.')
+  const unticked = pick({ worksOn, logins: [all.saya.id] })
+  expect(choiceWords({ worksOn }, unticked.choice).who).toBe('Your choice cannot be used')
+
+  const chat = (status: string, effort: string) =>
+    [{ id: 'bot-chat', lastTurn: { status, accountId: all.saya.id, model: 'opus', effort } }] as never
+  const notes = (status: string, effort: string) => choiceNotes(all.bot, chat(status, effort), all.data.accounts)
+  expect(notes('running', 'low')).toEqual([expect.stringContaining('counts from its next turn')])
+  expect([notes('running', 'high'), notes('finished', 'low')]).toEqual([[], []])
+})
+
+test.each([
+  ['on', {}],
+  ['off', { on: false }],
+  ['stopped', { stopped: { at: 0, by: 'user', tasks: 0, kept: 0, events: 0 } }],
+])('its board shows the default and changes the one setting while the bot is %s', async (_, more) => {
+  const all = world()
+  const asked: unknown[] = []
+  const client = {
+    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {} },
+    request: async (method: string, params: unknown) => {
+      if (method === 'settings.set') asked.push(params)
+      return null
+    },
+  } as unknown as EngineClient
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const nothing = () => {}
+  const bot = { ...all.bot, ...more, instead: 'YEC Employee is paused.' } as VecdoBot
+  await act(async () =>
+    root.render(
+      createElement(BotPage, {
+        ...{ state: new EngineState(client), data: { ...all.data, bot }, bot, board: true, room: true, busy: false },
+        ...{ onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing, onOpenProject: nothing },
+        onSettings: nothing,
+      }),
+    ),
+  )
+  const board = holder.querySelector('aside')
+  expect(board?.textContent).toContain('Saya now · Opus 5.6 · High')
+  expect(board?.textContent).toContain('YEC Employee is paused.')
+  const click = (find: (text: string) => boolean) =>
+    act(async () => {
+      const all = [...document.querySelectorAll<HTMLButtonElement>('button')]
+      all.find((one) => find(one.getAttribute('aria-label') ?? one.textContent ?? ''))?.click()
+    })
+  await click((text) => text.startsWith('Works on'))
+  await click((text) => text.startsWith('Effort'))
+  await click((text) => text.startsWith('Low'))
+  expect(asked).toEqual([{ vecdoBot: { worksOn: { accountId: all.saya.id, model: 'opus', effort: 'low' } } }])
 })
 
 let BotPage: typeof import('../src/renderer/bot/BotPage.tsx').BotPage

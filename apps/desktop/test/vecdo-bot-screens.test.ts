@@ -415,7 +415,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   }
   const holder = await draw(
     createElement(app.Board, {
-      ...{ bot: { ...bot, board }, keep: 20, onOpenLink: () => {} },
+      ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
       onOpenTask: (id: string) => opened.push(id),
     }),
   )

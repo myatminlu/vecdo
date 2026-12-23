@@ -1,10 +1,10 @@
 import type { About, BotSettings, Reference, VecdoBot } from '@vecdo/protocol'
-import { EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
-import { Composer } from '../composer/Composer.tsx'
+import { Composer, type Picker } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
 import { useDraft } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
@@ -20,7 +20,7 @@ import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
 import { BotIcon } from './BotMark.tsx'
 import styles from './BotPage.module.css'
-import { botPicker } from './choice.ts'
+import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { goneIn } from './mentions.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
@@ -56,7 +56,22 @@ interface PageProps {
  * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer.
  */
 export function BotPage(props: PageProps) {
-  const { bot, board, room, onRoom, data, onOpenTask, onSettings } = props
+  const { state, bot, board, room, onRoom, data, onOpenTask, onSettings } = props
+  const { client } = state
+  const { settings } = data
+  /** With what the bot itself works: one setting, for its composer, its board and its settings. */
+  const [choiceProblem, setChoiceProblem] = useState<string | null>(null)
+  /** The last choice on its way to the settings. */
+  const choosing = useRef<Promise<void> | null>(null)
+  const choose = (worksOn: BotSettings['worksOn']) => {
+    setChoiceProblem(null)
+    choosing.current = client.request('settings.set', { vecdoBot: { worksOn: worksOn ?? null } }).then(
+      () => {},
+      (error: unknown) => setChoiceProblem(messageOf(error)),
+    )
+  }
+  const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
+  const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const { chatId } = bot
   const page = useRef<HTMLDivElement>(null)
   const told = useRef(onRoom)
@@ -96,12 +111,22 @@ export function BotPage(props: PageProps) {
     )
   return (
     <div ref={page} className={styles.page}>
-      <BotChat key={chatId} {...props} chatId={chatId} />
+      <BotChat
+        key={chatId}
+        {...props}
+        chatId={chatId}
+        picker={picker}
+        choose={choose}
+        choosing={choosing}
+        choiceProblem={choiceProblem}
+      />
       {board && (
         <div className={room ? styles.side : styles.over}>
           <Board
             bot={bot}
-            keep={data.settings?.vecdoBot?.keep ?? 0}
+            own={settings?.vecdoBot ?? BOT_DEFAULTS}
+            picker={picker}
+            notes={notes}
             onOpenTask={onOpenTask}
             onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
           />
@@ -122,7 +147,18 @@ function BotChat({
   onOpenSkill,
   onOpenProject,
   onSettings,
-}: PageProps & { chatId: string }) {
+  board,
+  picker,
+  choose,
+  choosing,
+  choiceProblem,
+}: PageProps & {
+  chatId: string
+  picker: Picker | null
+  choose: (worksOn: BotSettings['worksOn']) => void
+  choosing: RefObject<Promise<void> | null>
+  choiceProblem: string | null
+}) {
   const { client } = state
   const chat = data.chats.find(({ id }) => id === chatId)
   // It is woken for months: only the newest part of its chat is read, and more of it when the user asks.
@@ -266,18 +302,9 @@ function BotChat({
   }, [])
 
   const mentions = useBotMentions(client, data, text)
-  /** The last choice on its way to the settings. */
-  const choosing = useRef<Promise<void> | null>(null)
-  const choose = (worksOn: BotSettings['worksOn']) => {
-    setProblem(null)
-    choosing.current = client.request('settings.set', { vecdoBot: { worksOn: worksOn ?? null } }).then(
-      () => {},
-      (error: unknown) => setProblem(messageOf(error)),
-    )
-  }
-  const { settings } = data
-  const picker = settings ? botPicker({ bot, accounts: data.accounts, settings }, choose) : null
-  const next = picker?.choice ?? null
+  // The button says with what it answers the next message, which is not the default while that cannot be used.
+  const next = picker ? botChoice(bot, picker.accounts) : null
+  const notes = choiceNotes(bot, data.chats, data.allAccounts)
   const nextModel = next?.account.info?.models.find(({ id }) => id === next.model)
   const opens = useRef((_: Reference) => {})
   opens.current = ({ kind, id }) => {
@@ -448,6 +475,12 @@ function BotChat({
                   : undefined
               }
             />
+            {/* The board says it already, beside the chat. */}
+            {(board ? [] : notes).map((note) => (
+              <p key={note} className={styles.hindered} role="status">
+                {note}
+              </p>
+            ))}
             {bot.problem && !stopped && (
               <p className={styles.hindered}>
                 {bot.problem}
@@ -465,7 +498,7 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {(problem ?? choiceProblem) && <p className={styles.problem}>{problem ?? choiceProblem}</p>}
       </div>
     </div>
   )

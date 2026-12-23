@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BotSettings, Reference, TextChip } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import { BOT_TOOLS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
 import { PATIENTLY, setup, tool, type World } from './vecdo-bot-setup.ts'
 
@@ -289,19 +289,30 @@ test('it works itself on the login, the Opus and the effort that the user chose,
   await choose({ accountId: idOf('YEC'), model: 'sonnet', effort: 'high' })
   await send(world, { text: 'Two' })
   expect(last()).toMatchObject({ model: 'opus', effort: null })
+  expect((await get()).instead).toContain('YEC does not offer the model sonnet any more.')
 
   // Below what is kept it still answers the user there, whom it is kept for, but nothing wakes it on it.
   await choose({ accountId: idOf('YEC'), model: 'opus', effort: 'low' })
   plan.used.set('YEC', 91)
   await client().request('account.check', { id: idOf('YEC') })
   expect(await get()).toMatchObject({ worksOn: { accountId: idOf('Saya') }, next: { accountId: idOf('YEC') } })
+  expect((await get()).instead).toMatch(
+    /^YEC has 9% left, and 20% are kept for you\. It still answers your messages there/,
+  )
   plan.used.set('YEC', 100)
   await client().request('account.check', { id: idOf('YEC') })
   await send(world, { text: 'Three' })
   expect(last()).toEqual({ model: 'opus', effort: null, account: idOf('Saya') })
 
+  // Said in the settings and once in the chat, never silent: the choice stays for when it can be used again.
+  expect((await get()).instead).toMatch(/^YEC has nothing left now\. Until that changes, it works on Saya · /)
+  const said = () => chat.events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(said()).toEqual([expect.stringMatching(/^YEC has nothing left now\. So this works on Saya · /)])
+  await send(world, { text: 'Four' })
+  expect(said()).toHaveLength(1)
+
   await choose(null)
-  expect((await get()).next?.accountId).toBe(idOf('Saya'))
+  expect(await get()).toMatchObject({ next: { accountId: idOf('Saya') }, instead: null })
   // Never a key.
   const key = randomUUID()
   await client().request('account.add', {
@@ -309,6 +320,28 @@ test('it works itself on the login, the Opus and the effort that the user chose,
     key: { secret: 'sk-test-1234567890', budget: 5 },
   })
   await expect(choose({ accountId: key, model: 'opus', effort: null })).rejects.toThrow()
+})
+
+test('what the user changes while the bot works leaves that turn alone and counts from the next, and no tool changes it', async () => {
+  const world = await setup()
+  const { client, idOf, chat, botInputs, get } = world
+  const lastTurn = async () => (await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.lastTurn
+  await client().request('settings.set', {
+    vecdoBot: { worksOn: { accountId: idOf('Saya'), model: 'opus', effort: 'low' } },
+  })
+  const release = await world.busy()
+  await client().request('settings.set', {
+    vecdoBot: { worksOn: { accountId: idOf('YEC'), model: 'opus', effort: 'high' } },
+  })
+  expect((await get()).next).toEqual({ accountId: idOf('YEC'), model: 'opus', effort: 'high' })
+  expect(await lastTurn()).toMatchObject({ accountId: idOf('Saya'), effort: 'low', status: 'running' })
+  await release()
+  expect(await lastTurn()).toMatchObject({ accountId: idOf('Saya'), effort: 'low' })
+  await send(world, { text: 'Next' })
+  expect(botInputs().at(-1)).toMatchObject({ model: 'opus', effort: 'high' })
+  expect((await lastTurn())?.accountId).toBe(idOf('YEC'))
+  // It is a setting of the user: the bot has no tool for it.
+  expect(JSON.stringify(BOT_TOOLS)).not.toMatch(/worksOn|settings\.set/)
 })
 
 test('two projects of one name are told apart by their ids', async () => {

@@ -47,7 +47,7 @@ import {
 } from './vecdo-bot-board.ts'
 import { addedShort } from './vecdo-bot-files.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
-import { botSettings, botWorker, workingForBot } from './vecdo-bot-rules.ts'
+import { botSettings, botWorker, workerName, workingForBot } from './vecdo-bot-rules.ts'
 import {
   answeringText,
   BOT_WAKE_STATUS,
@@ -251,6 +251,7 @@ export class VecdoBot implements BotWakes {
       halted,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
       next: 'problem' in next ? null : { accountId: next.account.id, model: next.model, effort: next.effort },
+      instead: insteadWords(worker, next),
       problem,
       board: makeBoard(this.#store, { pulls: this.#pulls.list(dayStart(now)), brakes, todo: this.notes.todo }, now),
       ...(this.#gate ? { learned: this.#gate.learned.get() } : {}),
@@ -453,6 +454,7 @@ export class VecdoBot implements BotWakes {
       // The runner puts the files of the message and then its words after it.
       this.#state(ready, account, named, said.text),
     )
+    this.#tellInstead(turn, last, worker)
     this.#gate?.reads(turn.id, said.from)
     const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
     this.#store.changeWakes(
@@ -460,6 +462,23 @@ export class VecdoBot implements BotWakes {
       told,
     )
     return turn
+  }
+
+  /**
+   * Says in the chat that a turn works on something else than the user chose for the bot, and why. Once, where that
+   * begins: not again while the turns after it stay there.
+   */
+  #tellInstead(
+    turn: Turn | undefined,
+    before: Turn | null,
+    worker: Exclude<ReturnType<typeof botWorker>, { problem: string }>,
+  ) {
+    const same = before?.accountId === worker.account.id && before.model === worker.model
+    if (!turn || !worker.instead || same) return
+    this.#store.append(turn, {
+      type: 'notice',
+      text: `${worker.instead} So this works on ${workerName(worker)}. Your choice stays, and counts again when it can.`,
+    })
   }
 
   /** What the user chose from the lists in a message of theirs. */
@@ -581,6 +600,7 @@ export class VecdoBot implements BotWakes {
       return this.#delays.laterMs
     }
     const { account, model, effort } = worker
+    const before = this.#store.getChat(chatId).lastTurn
     const turnId = randomUUID()
     const tasks = ready
       .filter(({ news }) => !news.kind.startsWith('bot.'))
@@ -622,6 +642,7 @@ export class VecdoBot implements BotWakes {
       this.#store.changeWakes(rows, { turnId: null })
       return this.#delays.laterMs
     }
+    this.#tellInstead(this.#store.findTurn(turnId), before, worker)
     this.#store.changeWakes(rows, { status: 'sent', endedAt: now })
     return null
   }
@@ -1107,4 +1128,14 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.`
   })
   return lines.join('\n')
+}
+
+/**
+ * Why the bot does not work with what the user chose for it, and with what instead. What is kept of a login is kept for
+ * the user, so their own messages may still go to it while nothing wakes the bot there.
+ */
+function insteadWords(wakes: ReturnType<typeof botWorker>, own: ReturnType<typeof botWorker>): string | null {
+  if (!('problem' in own) && own.instead) return `${own.instead} Until that changes, it works on ${workerName(own)}.`
+  if ('problem' in wakes || !wakes.instead) return null
+  return `${wakes.instead} It still answers your messages there. When Vecdo wakes it, it works on ${workerName(wakes)}.`
 }

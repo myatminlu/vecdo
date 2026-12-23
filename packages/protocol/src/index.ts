@@ -1900,8 +1900,9 @@ export const BotSettings = z.object({
   answers: z.boolean().optional(),
   /**
    * With what it works itself, as the user chose it in its composer or its settings: one of the ticked logins of Claude,
-   * an Opus of it, and how much it thinks. `null` or missing: the login with the most left and its newest Opus. While
-   * nothing may start on it, like below what is kept, it works on the others as if nothing was chosen.
+   * an Opus of it, and how much it thinks. `null` or missing: the login with the most left and its newest Opus. It
+   * counts from its next turn on. While nothing may start on it, like below what is kept, it works on the others, and
+   * `VecdoBot.instead` says so.
    */
   worksOn: z
     .object({ accountId: Id, model: z.string().min(1).max(200), effort: Effort.nullable() })
@@ -3263,6 +3264,11 @@ export const VecdoBot = z.object({
    * login is kept for them. `null`: it cannot. Older engines do not say it.
    */
   next: z.object({ accountId: Id, model: z.string(), effort: Effort.nullable() }).nullable().optional(),
+  /**
+   * Why it does not work with what the user chose for it (`BotSettings.worksOn`), and with what instead, in words for
+   * them. `null`: it does, or nothing is chosen. Older engines do not say it.
+   */
+  instead: z.string().nullable().optional(),
   /** Why it cannot work now although it is on, like that no login is ticked. */
   problem: z.string().nullable(),
   board: BotBoard,

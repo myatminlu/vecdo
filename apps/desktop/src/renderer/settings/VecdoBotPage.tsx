@@ -1,7 +1,6 @@
 import { BOT_DEFAULTS, BOT_WAKES_A_DAY, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
-import iconChevronDown from '../assets/icon-chevron-down.svg'
-import { botPicker, choiceHeld } from '../bot/choice.ts'
+import { botPicker, choiceNotes } from '../bot/choice.ts'
 import {
   botLogins,
   haltedWords,
@@ -11,10 +10,9 @@ import {
   typedNumber,
   type WakeChoice,
   wakeChoiceOf,
-  worksOnWords,
 } from '../bot/plan.ts'
-import { ModelMenu } from '../composer/ModelMenu.tsx'
-import { Button, CheckBox, Icon, Segmented, Tile, Toggle } from '../parts/parts.tsx'
+import { WorksOn } from '../bot/WorksOn.tsx'
+import { Button, CheckBox, Segmented, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
@@ -68,8 +66,6 @@ export function VecdoBotPage({
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   /** "Custom" was chosen, also while the number is still the usual one. */
   const [custom, setCustom] = useState(false)
-  const chooser = useRef<HTMLButtonElement>(null)
-  const [choosing, setChoosing] = useState(false)
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
 
   if (!bot)
@@ -146,31 +142,10 @@ export function VecdoBotPage({
             name="Works on"
             wrap
             detail={
-              choiceHeld(own, picker.choice, data.accounts) ??
-              'The bot itself, not its tasks: an Opus of a Claude login that you tick, never an API key. Left to Vecdo, it is the one with the most left. The same choice stands in its composer.'
+              choiceNotes(bot, data.chats, data.allAccounts).join(' ') ||
+              'The default account, model and effort of the bot itself, not of its tasks: an Opus of a Claude login that you tick, never an API key. Change it any time, here, on its board or in its message box. It counts from its next turn. Left to Vecdo, it is the login with the most left.'
             }
-            control={
-              picker.accounts.length > 0 ? (
-                <>
-                  <button
-                    ref={chooser}
-                    type="button"
-                    className={styles.worksOn}
-                    aria-label="Works on"
-                    aria-haspopup="menu"
-                    aria-expanded={choosing}
-                    onClick={() => setChoosing(!choosing)}
-                  >
-                    {own.worksOn ? '' : 'Vecdo chooses · '}
-                    {worksOnWords(bot, data.allAccounts)}
-                    <Icon src={iconChevronDown} size={12} />
-                  </button>
-                  {choosing && <ModelMenu anchor={chooser} {...picker} onClose={() => setChoosing(false)} />}
-                </>
-              ) : (
-                <FixedValue>{worksOnWords(bot, data.allAccounts)}</FixedValue>
-              )
-            }
+            control={<WorksOn own={own} picker={picker} />}
           />
         </SettingsList>
         {hindered && <p className={styles.hindered}>{hindered}</p>}
