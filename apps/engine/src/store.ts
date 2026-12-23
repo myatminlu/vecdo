@@ -2249,9 +2249,9 @@ export class Store {
 
   /**
    * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
-   * task, an automation or a follow-up wrote in their place.
+   * task, an automation or a follow-up wrote in their place. `byVoice`: they said it, and Talk wrote it down.
    */
-  ownerWords(chatId: string, most: number): { at: number; text: string }[] {
+  ownerWords(chatId: string, most: number): { at: number; text: string; byVoice: boolean }[] {
     const rows = this.#db
       .select({ event: events.event, at: events.at })
       .from(events)
@@ -2264,7 +2264,7 @@ export class Store {
         (event.type === 'turn.started' && !event.woke) || event.type === 'message.added'
           ? event.byCorrection
             ? []
-            : [{ at, text: event.text }]
+            : [{ at, text: event.text, byVoice: event.byVoice === true }]
           : [],
       )
       .toReversed()

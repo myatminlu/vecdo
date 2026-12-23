@@ -78,7 +78,7 @@ export class Checker {
     if (this.#closed || stop.aborted) return unsure('It was stopped.')
     if ('problem' in worker) return unsure('There was no login to check it with.')
     const words = this.#words(turn.chatId, decision.chatId)
-    if (!words) return unsure('You wrote nothing that it could be compared with.')
+    if (!words.written) return unsure('You wrote nothing that it could be compared with.')
     const { account, model } = worker
     const { family } = account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
@@ -114,28 +114,36 @@ export class Checker {
     }
   }
 
-  /** What the user wrote themselves to the bot and in the task, the oldest first, as much as fits. */
-  #words(botChatId: string, chatId: string): string {
+  /**
+   * What the user wrote themselves to the bot and in the task, the oldest first, as much as fits, and apart from it what
+   * they said to Talk: a model wrote that down, so it is no proof of what they asked for.
+   */
+  #words(botChatId: string, chatId: string): { written: string; heard: string } {
     const said = [botChatId, chatId].flatMap((id) =>
-      this.#store.ownerWords(id, WORDS).map(({ at, text }) => ({ at, text: this.#store.quoted(id, text) })),
+      this.#store.ownerWords(id, WORDS).map((word) => ({ ...word, text: this.#store.quoted(id, word.text) })),
     )
-    const parts: string[] = []
+    const parts: { byVoice: boolean; part: string }[] = []
     let letters = 0
-    for (const { at, text } of said.toSorted((a, b) => b.at - a.at)) {
+    for (const { at, text, byVoice } of said.toSorted((a, b) => b.at - a.at)) {
       const part = `(${clock(at)}) ${withoutSecrets(text).trim()}`
       letters += part.length
       if (letters > LETTERS && parts.length > 0) break
-      parts.push(part.slice(0, LETTERS))
+      parts.push({ byVoice, part: part.slice(0, LETTERS) })
     }
-    return parts.toReversed().join('\n\n')
+    const those = (voice: boolean) => parts.flatMap(({ byVoice, part }) => (byVoice === voice ? [part] : []))
+    return {
+      written: those(false).toReversed().join('\n\n'),
+      heard: those(true).toReversed().join('\n\n'),
+    }
   }
 
-  #text(decision: Decision, words: string, rule: RuleTold | null): string {
+  #text(decision: Decision, words: { written: string; heard: string }, rule: RuleTold | null): string {
     const { workspaceId } = this.#store.getChat(decision.chatId)
     const { branch, projectId } = this.#store.getWorkspace(workspaceId)
     const { access } = toldAccess(this.#store, projectId, decision.chatId)
     return checkText({
-      words,
+      words: words.written,
+      heard: words.heard,
       command: withoutSecrets(decision.detail ?? decision.title),
       kinds: [decision, ...decision.also].map(({ category, title }) => `${category}: ${title}`),
       project: this.#store.getProject(projectId).name,
