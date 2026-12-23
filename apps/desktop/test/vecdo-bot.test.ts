@@ -39,7 +39,6 @@ import {
   sideOf,
   stoppedWords,
   typedNumber,
-  wakeChoiceOf,
   whileBotLooks,
   withoutBot,
   worksOnWords,
@@ -75,7 +74,7 @@ function task(of: Project, title: string, leadChatId: string | null = null, stat
 const board: VecdoBot['board'] = {
   ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
   ...{ logins: [], goals: [] },
-  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 31, of: 200 } },
+  brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 31, of: null } },
 }
 
 /** This computer with the chat of the bot, and a project with a task that it started, one that this split off, and one of the user. */
@@ -360,12 +359,6 @@ test('while it is stopped, the banner says by whom, when, and what is held', () 
     rest: 'No task of it worked · what happens is still kept for it',
     action: 'Resume the bot',
   })
-  // Vecdo's own stop, when something went in circles, holds no task.
-  expect(by({ by: 'vecdo', tasks: 0, events: 12 })).toMatchObject({
-    strong: 'Vecdo Bot is not woken any more · 2:02 pm',
-    action: 'Wake it again',
-  })
-  expect(by({ by: 'vecdo', events: 12 }).rest).toContain('Its tasks work on · 12 events kept for it')
 })
 
 test('what the stop of the bot holds is not told or resumed with "Resume all"', () => {
@@ -463,7 +456,6 @@ test('its log has a name for every kind, also for one of a newer engine, and its
     'Todo list',
     'Plan: shop',
   ])
-  expect([wakeChoiceOf(200, 200), wakeChoiceOf(null, 200), wakeChoiceOf(50, 200)]).toEqual(['usual', 'none', 'own'])
   expect([typedNumber(' 12 ', 1, 20), typedNumber('99', 1, 20), typedNumber('0', 1, 20)]).toEqual([12, 20, 1])
   expect([
     typedNumber('', 1, 20),

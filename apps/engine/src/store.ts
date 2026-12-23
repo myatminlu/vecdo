@@ -185,8 +185,8 @@ export interface BotState {
   chatId: string | null
   workspaceId: string | null
   /**
-   * Since when it is stopped, by the user with its button or by Vecdo, which had woken it too often. `chatIds`: the
-   * tasks that the button paused, which go on when it does. Only the user's stop holds its tasks.
+   * Since when it is stopped, by the user with its button. `chatIds`: the tasks that the button paused, which go on when
+   * it does. `vecdo`: only in what an engine before 2026-12-23 left, which ends when this one starts.
    */
   stopped: { at: number; by: 'user' | 'vecdo'; chatIds: string[] } | null
   /** When the engine last looked at the clock, so that it knows for how long nothing ran. */
@@ -385,7 +385,8 @@ export class Store {
     // A switch that came later is missing in what was stored before.
     const askBefore = { ...ASK_BEFORE, ...(stored.askBefore as object | undefined) }
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
-    const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined) }
+    // A limit of wake-ups that was saved before 2026-12-23 counts no more, nor one that an older window sends.
+    const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
     return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot })
   }
 
@@ -2978,27 +2979,11 @@ export class Store {
     return this.#db.select({ id: wakes.id }).from(wakes).where(told).all().length
   }
 
-  /** How often a chat was woken since a time: the turns that told it something. */
-  wokenSince(chatId: string, since: number): number {
-    const sent = and(
-      eq(wakes.chatId, chatId),
-      eq(wakes.status, 'sent'),
-      gt(wakes.endedAt, since),
-      isNotNull(wakes.turnId),
-    )
-    return this.#db.selectDistinct({ turnId: wakes.turnId }).from(wakes).where(sent).all().length
-  }
-
   /**
-   * When the user last wrote in a chat themselves, in a message or while it worked. Not what Vecdo, the Decider, an
+   * When the user last wrote themselves within some events, like those of one turn. Not what Vecdo, the Decider, an
    * automation, a follow-up or the agent of another task wrote, nor the words with which Vecdo goes on when the user
    * resumes what they paused. `null`: never.
    */
-  userWroteAt(chatId: string): number | null {
-    return this.#userWroteLast(eq(events.chatId, chatId))
-  }
-
-  /** The same within some events, like those of one turn. */
   #userWroteLast(within: SQL): number | null {
     const row = this.#db
       .select({ at: max(events.at) })

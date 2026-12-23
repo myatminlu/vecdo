@@ -1,11 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { dirname } from 'node:path'
-import { PERMISSION, WAKES_AN_HOUR } from '@vecdo/protocol'
+import { dirname, join } from 'node:path'
+import { PERMISSION } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/vecdo-bot.ts'
 import { ended } from './helpers.ts'
-import { atLimit, DAY, fails, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import {
+  atLimit,
+  DAY,
+  fails,
+  MINUTE,
+  PATIENTLY,
+  replies,
+  type Script,
+  settled,
+  setup,
+  tool,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // What holds Vecdo Bot instead of questions, as the owner decided on 2026-12-19 (R2): its brakes, the logins that the
 // user ticked, and the one button. Each with the side on which it does not hold.
@@ -112,91 +125,134 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   expect(nameOf(botInputs().at(-1)?.account.id)).toBe('YEC')
 })
 
-test('the wake-ups of a day have their limit, but questions and the user always wake it', async () => {
-  const { tell, project, has, wakesOf, woken, get, task, start, client, answer, clock } = await setup({
-    bot: { wakesADay: 10 },
-  })
-  // Ten wake-ups, each in another hour, so that only the limit of the day holds.
-  const noon = new Date()
-  noon.setHours(1, 0, 0, 0)
-  clock.ahead += noon.getTime() + DAY - Date.now()
-  await settled()
-  const before = wakesOf().length
-  for (let n = before; n < 10; n++) {
-    await tell('Go', newTask(project, `Task ${n}`))
-    await woken(n + 1)
-    clock.ahead += 8 * MINUTE
-  }
-  expect((await get()).board.brakes.wakes).toEqual({ used: 10, of: 10 })
-  expect((await get()).problem).toContain('It was woken 10 times today.')
-  await tell('Go', newTask(project, 'One more'))
-  await has('One more', 'finished')
-  await settled()
-  expect(wakesOf()).toHaveLength(10)
-  const asks = await task('Asks')
-  await client().request('bot.hand', { workspaceId: asks.workspaceId, to: true })
-  await start(asks.id, 'ask Which? | A | B')
-  // It takes along what else has waited.
-  await woken(11)
-  expect(
-    wakesOf()
-      .at(-1)
-      ?.tasks.map(({ kind }) => kind)
-      .sort(),
-  ).toEqual(['task.asks', 'task.finished', 'task.handed'])
-  await answer('A')
-  // Unlimited, as the user may choose.
-  await client().request('settings.set', { vecdoBot: { wakesADay: null } })
-  await woken(12)
-})
+/** More in one hour than the 20 that Vecdo allowed until 2026-12-23. The test after this one goes on after 300 more. */
+const MANY = 25
 
-test('woken too often in an hour it is no longer woken, until the user writes to it', async () => {
-  const { tell, project, wakesOf, get, chat, plan, eventsOf, chatNamed } = await setup({
-    bot: { wakesADay: null },
-    wakes: { finishedMs: 20 },
-  })
-  // In a circle: at each wake-up it goes on with another of its three tasks, whose end wakes it again.
-  plan.bot.push(newTask(project, 'Round 1'), newTask(project, 'Round 2'))
-  for (let n = 0; n < WAKES_AN_HOUR + 5; n++)
-    plan.bot.push(tool('message_task', { task: `Round ${n % 3}`, message: 'Once more' }))
-  await tell('Go', newTask(project, 'Round 0'))
-  await vi.waitFor(async () => expect((await get()).stopped).toMatchObject({ by: 'vecdo' }), {
-    ...PATIENTLY,
-    timeout: 100_000,
-  })
-  await settled()
-  expect(wakesOf()).toHaveLength(WAKES_AN_HOUR)
-  const notes = chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
-  expect(notes).toEqual([expect.stringContaining(`Vecdo Bot was woken ${WAKES_AN_HOUR} times in the last hour.`)])
-  // Its tasks work on: nothing was paused, and what it wrote at the last wake-up was done.
-  expect((await get()).stopped).toMatchObject({ tasks: 0 })
-  const rounds = await Promise.all([0, 1, 2].map((n) => chatNamed(`Round ${n}`)))
-  const worked = (await Promise.all(rounds.map((chat) => eventsOf(chat?.id ?? '')))).flat()
-  expect(rounds.map((chat) => chat?.status)).toEqual(['finished', 'finished', 'finished'])
-  expect(worked.filter(({ event }) => event.type === 'turn.started')).toHaveLength(WAKES_AN_HOUR + 1)
-  plan.bot.length = 0
-  await tell('What happened?')
-  expect((await get()).stopped).toBeNull()
-  expect(wakesOf().length).toBeGreaterThanOrEqual(WAKES_AN_HOUR)
+test('nothing limits how often it is woken, in an hour or in a day', async () => {
+  const { led, start, woken, get, chat, log, clock } = await setup({ wakes: { finishedMs: 20 } })
+  // So that midnight does not come in between, which would begin the count of the day again.
+  const noon = new Date()
+  noon.setHours(12, 0, 0, 0)
+  clock.ahead += noon.getTime() + DAY - Date.now()
+  const one = await led('One')
+  await woken(1)
+  for (let n = 2; n <= MANY; n++) {
+    await start(one.id, `Step ${n}`)
+    await woken(n)
+  }
+  expect(await get()).toMatchObject({ stopped: null, problem: null })
+  // Only a count.
+  expect((await get()).board.brakes.wakes).toEqual({ used: MANY, of: null })
+  expect(await log('stopped')).toEqual([])
+  expect(chat.events.filter(({ event }) => event.type === 'notice')).toEqual([])
 }, 180_000)
 
-test('many tasks that the user hands over one after the other are no circle, and wake it together', async () => {
-  const { task, client, wakesOf, woken, get } = await setup({ delays: { soonMs: 30 } })
+test('a saved limit and a stop of an engine before that one end with the update, and what was kept is told', async () => {
+  const { led, start, has, woken, wakesOf, get, restart, client, data } = await setup({
+    wakes: { finishedMs: 10 * MINUTE },
+  })
+  const one = await led('One')
+  await woken(1)
+  await start(one.id, 'Done')
+  await has('One', 'finished')
+  await settled()
+  expect(wakesOf()).toHaveLength(1)
+  /** What the engine before left: a limit of 10 a day, 300 wake-ups in this hour, and who stopped it. */
+  const left = (by: 'user' | 'vecdo') => () => {
+    const database = new Database(join(data, 'data.db'))
+    const now = Date.now()
+    database.exec("update setting set value = json_set(value, '$.wakesADay', 10) where key = 'vecdoBot'")
+    const stopped = JSON.stringify({ at: now, by, chatIds: [] })
+    database
+      .prepare("update setting set value = json_set(value, '$.stopped', json(?)) where key = 'vecdoBotState'")
+      .run(stopped)
+    const wake = database.prepare("insert into bot_log (id, kind, text, at) values (?, 'wake', 'Vecdo woke it.', ?)")
+    for (let n = 0; n < 300; n++) wake.run(randomUUID(), now)
+    database.exec("update wake set due_at = 0 where status = 'waiting'")
+    database.close()
+  }
+  // What the user stopped themselves stays stopped, with what is kept for it.
+  await restart(left('user'))
+  await settled()
+  expect((await get()).stopped).toMatchObject({ by: 'user', events: 1 })
+  expect(wakesOf()).toHaveLength(1)
+  // What Vecdo stopped goes on without a press.
+  await restart(left('vecdo'))
+  await woken(2)
+  expect(wakesOf()[1]?.tasks).toMatchObject([{ name: 'One', kind: 'task.finished' }])
+  expect(await get()).toMatchObject({ stopped: null, problem: null })
+  expect((await client().request('settings.get', {})).vecdoBot?.wakesADay).toBeNull()
+  expect(await client().request('grant.unproven', {})).toEqual([])
+  // Nor does a limit count that a window from before the update still sends.
+  await client().request('settings.set', { vecdoBot: { wakesADay: 10 } })
+  expect((await client().request('settings.get', {})).vecdoBot?.wakesADay).toBeNull()
+  await start(one.id, 'ask Which? | A | B')
+  await woken(3)
+})
+
+test('a wake-up that fails before its agent read it is tried again after a while, not at once, and loses nothing', async () => {
+  const { led, start, plan, woken, wakesOf, has } = await setup({ wakes: { finishedMs: 20, laterMs: 10 * MINUTE } })
+  const one = await led('One')
+  await woken(1)
+  plan.bot.push(fails, fails, fails)
+  await start(one.id, 'Done')
+  await woken(2)
+  // It would fail again and again meanwhile, without a pause.
+  await settled()
+  expect(wakesOf()).toHaveLength(2)
+  // Something new does not wait for that, and takes along what nobody read.
+  plan.bot.length = 0
+  await start((await led('Two')).id, 'Done too')
+  await has('Two', 'finished')
+  await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThan(2), PATIENTLY)
+  expect(wakesOf()[2]?.tasks).toContainEqual(expect.objectContaining({ name: 'One', kind: 'task.finished' }))
+})
+
+test('all that happens while it works wakes it once, and a question that it prepared meanwhile not at all', async () => {
+  const { led, start, plan, woken, wakesOf, has, busy, decided, tell } = await setup({
+    ...{ answers: true, wakes: { finishedMs: 20 } },
+  })
+  const tasks = [await led('One'), await led('Two'), await led('Three')]
+  await vi.waitFor(() => expect(wakesOf().flatMap((woke) => woke.tasks)).toHaveLength(3), PATIENTLY)
+  await settled()
+  const before = wakesOf().length
+  const release = await busy()
+  for (const { id } of tasks) await start(id, 'Done')
+  for (const name of ['One', 'Two', 'Three']) await has(name, 'finished')
+  await settled()
+  expect(wakesOf()).toHaveLength(before)
+  await release()
+  await woken(before + 1)
+  expect(wakesOf().at(-1)?.tasks).toHaveLength(3)
+  // A task asks for what only the user decides while the bot works, which prepares it before Vecdo told it.
+  const prepares: Script = async function* (input, stopped) {
+    await start(tasks[0]?.id ?? '', 'run git push origin HEAD:main')
+    const { id } = await decided('', ({ status }) => status === 'waiting')
+    await settled()
+    const said = { answer: PERMISSION.once, changes: 'main gets a commit.', back: 'A revert.' }
+    yield* replies(said)(
+      { ...input, text: `x asks for what only the owner decides (decision ${id.slice(0, 8)},` },
+      stopped,
+    )
+  }
+  await tell('Go', prepares)
+  expect(await decided('', ({ status }) => status === 'waiting')).toMatchObject({ bot: { did: 'prepared' } })
+  await settled()
+  expect(wakesOf()).toHaveLength(before + 1)
+  expect(plan.bot).toEqual([])
+})
+
+test('tasks that the user hands over one after the other wake it together', async () => {
+  const { task, client, wakesOf, woken } = await setup({ delays: { soonMs: 30 } })
   const made: string[] = []
-  for (let n = 1; n <= WAKES_AN_HOUR + 7; n++) made.push((await task(`Task ${n}`)).workspaceId)
-  const hand = (workspaceId: string) => client().request('bot.hand', { workspaceId, to: true })
-  await Promise.all(made.slice(0, 5).map(hand))
+  for (let n = 1; n <= 5; n++) made.push((await task(`Task ${n}`)).workspaceId)
+  await Promise.all(made.map((workspaceId) => client().request('bot.hand', { workspaceId, to: true })))
   await woken(1)
   expect(wakesOf()[0]?.tasks).toHaveLength(5)
-  for (const [n, workspaceId] of made.slice(5).entries()) {
-    await hand(workspaceId)
-    await woken(n + 2)
-  }
-  expect((await get()).stopped).toBeNull()
 })
 
 test('a task that fails again and again is started again only so often, then only by the user', async () => {
-  const { tell, plan, project, has, start } = await setup({ bot: { wakesADay: null } })
+  const { tell, plan, project, has, start } = await setup()
   plan.tasks.set('Break', fails)
   plan.tasks.set('Again', fails)
   await tell('Go', tool('new_task', { project: project.name, name: 'Break', task: 'Break it' }))
@@ -500,7 +556,7 @@ test('a task that the user handed over while it works without a guard takes noth
 })
 
 test('two tasks of it that write to each other do not go on without an end', async () => {
-  const { tell, project, has, client, log, chatNamed } = await setup({ bot: { tasksADay: 100, wakesADay: 10 } })
+  const { tell, project, has, client, log, chatNamed } = await setup({ bot: { tasksADay: 100 } })
   await client().request('project.access', { id: project.id, access: 'full' })
   await tell('Go', newTask(project, 'Pong'))
   await has('Pong', 'finished')

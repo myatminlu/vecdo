@@ -144,10 +144,6 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
   'pull.green': 'has a pull request whose checks are all green',
 }
 
-/** What its chat says when Vecdo stops waking it, because something must be wrong. */
-export const botBrake = (times: number) =>
-  `Vecdo Bot was woken ${times} times in the last hour. That many means that something goes in circles, so Vecdo, the app, stopped waking it. Its tasks work on. Look at what happened, and press Resume or write here to go on.`
-
 /** What its chat says when a trip wire was touched and it answers nothing any more (authority.ts). */
 export const botHalted = (why: string) =>
   `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and what they ask comes to you. Look at what happened, and let it answer again in Settings › Vecdo Bot.`

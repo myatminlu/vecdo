@@ -813,10 +813,6 @@ const oneLineOf = (text: string, most: number) => {
 export const WOKE_ASKED =
   'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.'
 
-/** What a chat says when Vecdo stops waking it, once: only the user goes on from there. */
-export const wakeBrake = (times: number, waiting: number) =>
-  `Vecdo woke this chat ${times} times in the last hour, so it stopped waking it. ${waiting === 1 ? 'One of its tasks has' : `${waiting} of its tasks have`} news that it was not told. Send a message here to go on.`
-
 /** What the agent that started a task is told about hearing of it, so that it neither waits nor polls: only what is true. */
 export const WAKE_TELLS = {
   here: 'Vecdo wakes this chat when it finishes, asks the user or fails, and tells you which. So do not wait for it and do not poll it with read_task or follow_up: go on with other work, or end your answer.',

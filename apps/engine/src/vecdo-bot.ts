@@ -17,7 +17,6 @@ import {
   type Result,
   type Turn,
   type VecdoBot as VecdoBotState,
-  WAKES_AN_HOUR,
   type Woke,
   type Workspace,
   wokeLine,
@@ -48,7 +47,6 @@ import { botSettings, botWorker, workingForBot } from './vecdo-bot-rules.ts'
 import {
   answeringText,
   BOT_WAKE_STATUS,
-  botBrake,
   botInstructions,
   NOBODY_WRITES,
   OWNER_WRITES,
@@ -62,9 +60,10 @@ import type { Workspaces } from './workspaces.ts'
 // Vecdo Bot, as the owner decided on 2026-12-19: one chat of This computer that leads tasks in every project and
 // changes no code itself. It is off until the user turns it on. It does not loop: the engine wakes it on what happened,
 // through the wake queue (wakes.ts), and now and then while work is open, each time in a new session that reads what
-// the engine made from its database (vecdo-bot-board.ts). Its brakes are counted from what is written down before it
-// happens (`bot_log`), so they hold when the engine ends in the middle or the clock jumps, and only the user changes
-// them. One button stops it and pauses everything that it started.
+// the engine made from its database (vecdo-bot-board.ts). Nothing limits how often it is woken, as the owner
+// decided on 2026-12-23. Its brakes, how many agents work at once and how many tasks it starts a day, are counted from
+// what is written down before it happens (`bot_log`), so they hold when the engine ends in the middle or the clock
+// jumps, and only the user changes them. One button stops it and pauses everything that it started.
 
 const HOUR_MS = 60 * 60_000
 
@@ -181,7 +180,9 @@ export class VecdoBot implements BotWakes {
     this.#awakeSince = now
     this.#store.forgetBotLog(now - LOG_MS)
     this.#store.onChange((change) => this.#heardChange(change))
-    const { chatId, seenAt } = this.#store.getBot()
+    const { chatId, seenAt, stopped } = this.#store.getBot()
+    // An engine before 2026-12-23 stopped it itself when it was woken often. What the user stopped stays stopped.
+    if (stopped?.by === 'vecdo') this.#store.changeBot({ stopped: null })
     if (chatId && this.#isOn()) {
       if (seenAt !== null && now - seenAt >= this.#delays.awayMs + SEEN_MS) this.#away(seenAt, now, 'off')
       const last = this.#store.findChat(chatId)?.lastTurn
@@ -219,14 +220,7 @@ export class VecdoBot implements BotWakes {
     const place = workspaceId ? this.#store.findWorkspace(workspaceId) : undefined
     const worker = botWorker(this.#store, { now })
     const brakes = this.#brakes(vecdoBot, now)
-    const spent = brakes.wakes.of !== null && brakes.wakes.used >= brakes.wakes.of
-    const problem = !vecdoBot.on
-      ? null
-      : 'problem' in worker
-        ? worker.problem
-        : spent
-          ? `It was woken ${brakes.wakes.used} times today. Until midnight only your messages and the questions of its tasks wake it.`
-          : null
+    const problem = vecdoBot.on && 'problem' in worker ? worker.problem : null
     const paused = (stopped?.chatIds ?? []).filter((id) => this.#store.findChat(id)?.lastTurn?.status === 'paused')
     return {
       on: vecdoBot.on,
@@ -309,7 +303,7 @@ export class VecdoBot implements BotWakes {
     this.#gate?.release()
     const { chatId } = this.#store.getBot()
     if (chatId) {
-      const waiting = this.#store.listWakes({ chatId, status: ['waiting', 'held'] })
+      const waiting = this.#store.listWakes({ chatId, status: ['waiting'] })
       const dropped = { status: 'dropped' as const, reason: 'Vecdo Bot was turned off.', endedAt: this.#now() }
       this.#store.changeWakes(
         waiting.map(({ id }) => id),
@@ -424,8 +418,6 @@ export class VecdoBot implements BotWakes {
     if (!this.#isOn())
       throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings › Vecdo Bot to write to it.')
     const { stopped } = this.#store.getBot()
-    // Vecdo had stopped waking it, because something went in circles. The user looks at it now, so it goes on.
-    if (stopped?.by === 'vecdo') this.#store.changeBot({ stopped: null })
     const last = this.#store.getChat(chatId).lastTurn
     if (last?.status === 'running') return this.#runner.start(params)
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
@@ -505,6 +497,9 @@ export class VecdoBot implements BotWakes {
     const { chatId, turnId, away, pull, decisionId } = wake.about
     // The engine answers it by a rule of the user, and only checks it first: the bot is told when that did not let it go.
     if (wake.kind === 'task.asks' && decisionId && this.#gate?.isBusy(decisionId)) return { later: true }
+    // It read every question that waited when its last turn began, so it may have prepared this one before it was told.
+    const asked = wake.kind === 'task.asks' && decisionId ? this.#store.findDecision(decisionId) : undefined
+    if (asked && triedBefore(asked)) return { gone: 'Vecdo Bot has left it to the user already.' }
     if (wake.kind.startsWith('bot.')) {
       const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
@@ -532,29 +527,12 @@ export class VecdoBot implements BotWakes {
   }
 
   /**
-   * Wakes the bot once for all that waits, when its brakes allow it. `null` when it was woken, else in how many
+   * Wakes the bot once for all that waits, when a login of it may work. `null` when it was woken, else in how many
    * milliseconds to look again.
    */
   tell(chatId: string, ready: Ready[]): number | null {
     const now = this.#now()
-    const settings = botSettings(this.#store.getSettings())
     if (!this.isAwake()) return this.#delays.laterMs
-    // Not more than this in an hour, also without a limit for the day: then something goes in circles.
-    const since = Math.max(now - HOUR_MS, this.#freshSince(chatId))
-    if (this.#store.countBotLog(['wake'], since) >= WAKES_AN_HOUR) {
-      this.#store.changeBot({ stopped: { at: now, by: 'vecdo', chatIds: [] } })
-      this.#log(
-        'stopped',
-        `Vecdo Bot was woken ${WAKES_AN_HOUR} times in an hour, so Vecdo, the app, stopped waking it.`,
-      )
-      const last = this.#store.findChat(chatId)?.lastTurn
-      if (last) this.#store.append(last, { type: 'notice', text: botBrake(WAKES_AN_HOUR), needsYou: true })
-      this.#gate?.release()
-      return this.#delays.laterMs
-    }
-    const { used, of } = this.#brakes(settings, now).wakes
-    // Questions of its tasks always wake it, because someone waits there, and take along what else there is.
-    if (of !== null && used >= of && !ready.some(({ news }) => news.kind === 'task.asks')) return this.#delays.laterMs
     const worker = botWorker(this.#store, { now })
     if ('problem' in worker) {
       // What waits for its answer is the user's meanwhile.
@@ -680,7 +658,7 @@ export class VecdoBot implements BotWakes {
     return {
       agents: { used: this.#working().length + this.#starting, of: settings.agents },
       tasks: { used: this.#store.countBotLog(['start'], today) + this.#startingTasks, of: settings.tasksADay },
-      wakes: { used: this.#store.countBotLog(['wake'], today), of: settings.wakesADay },
+      wakes: { used: this.#store.countBotLog(['wake'], today), of: null },
     }
   }
 
@@ -941,15 +919,6 @@ export class VecdoBot implements BotWakes {
   #isOpen(chatId: string): boolean {
     const status = this.#store.findChat(chatId)?.status
     return status === 'running' || status === 'waiting' || status === 'failed' || status === 'interrupted'
-  }
-
-  /**
-   * From when its wake-ups of the last hour count: since the user did something there themselves, like wrote, turned or
-   * pressed it on again or handed a task over, because what they cause does not go in circles.
-   */
-  #freshSince(chatId: string): number {
-    const pressed = this.#store.listBotLog(200).find(({ kind }) => ['on', 'resumed', 'handed'].includes(kind))
-    return Math.max(this.#store.userWroteAt(chatId) ?? 0, pressed?.at ?? 0)
   }
 
   /** What its work looks like, so that a heartbeat can tell whether anything is different. */
