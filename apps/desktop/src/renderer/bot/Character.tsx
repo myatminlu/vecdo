@@ -32,6 +32,9 @@ const FRINGE = [13, 9, 11, 7, 9, 6, 8, 6, 9, 7, 11, 9, 13]
 /** What it lets off when it is angry, and the mark of anger that comics draw at the head. */
 const STEAM = 'M0 0a4 4 0 0 1 3.4-5.2 5.4 5.4 0 0 1 9.8-1.2A4.6 4.6 0 0 1 14 2.4H2.6A2.6 2.6 0 0 1 0 0z'
 const VEIN = 'M-7-2.6Q-2.6-2.6-2.6-7M2.6-7Q2.6-2.6 7-2.6M7 2.6Q2.6 2.6 2.6 7M-2.6 7Q-2.6 2.6-7 2.6'
+/** When it cries they run down its screen, and drops fly off. */
+const TEARS = 'M38.5 43V70M61.5 43V70'
+const DROP = 'M7-8.5C9.2-4.7 11.5-2.3 11.5.6a4.5 4.5 0 0 1-9 0C2.5-2.3 4.8-4.7 7-8.5z'
 
 const STILL = { transform: 'none' }
 const to = (transform: string, offset?: number): Keyframe =>
@@ -337,6 +340,14 @@ export const Character = memo(function Character({
                     <rect key={at} x={20.8 + at * 4.5} y="14" width="4" height={length + 3} rx="1" />
                   ))}
                 </g>
+                {play === 'cries' && (
+                  <g clipPath={url('screen')}>
+                    <g className={styles.look}>
+                      <path className={styles.tears} d={TEARS} />
+                      <path className={styles.runs} d={TEARS} />
+                    </g>
+                  </g>
+                )}
                 <g className={styles.look}>
                   <Eye x={38.5} />
                   <Eye x={61.5} />
@@ -348,6 +359,12 @@ export const Character = memo(function Character({
                   )}
                   {(play === 'sulks' || play === 'angry') && (
                     <path className={`${styles.line} ${styles.scowl}`} d="M30.5 31.5 44.5 37M69.5 31.5 55.5 37" />
+                  )}
+                  {play === 'cries' && (
+                    <>
+                      <path className={`${styles.line} ${styles.woe}`} d="M31.8 33.2 43 29M68.2 33.2 57 29" />
+                      <path className={styles.line} d="M33.2 42.5H43.8M56.2 42.5H66.8" />
+                    </>
                   )}
                 </g>
                 {!small && (
@@ -364,6 +381,9 @@ export const Character = memo(function Character({
                         className={`${styles.line} ${styles.grit}`}
                         d="M42.5 57.6l3.75-3.8 3.75 3.8 3.75-3.8 3.75 3.8"
                       />
+                    )}
+                    {play === 'cries' && (
+                      <path className={`${styles.line} ${styles.grit}`} d="M45 58.6Q50 50.6 55 58.6Z" />
                     )}
                   </g>
                 )}
@@ -394,17 +414,13 @@ export const Character = memo(function Character({
           </g>
         </g>
       </g>
-      {play === 'angry' && (
-        <>
-          <g transform="translate(86 29)">
-            <path className={styles.puff} d={STEAM} />
+      {(play === 'angry' || play === 'cries') &&
+        ['translate(86 29)', 'translate(14 29) scale(-1 1)'].map((side) => (
+          <g key={side} transform={side}>
+            <path className={styles.puff} d={play === 'angry' ? STEAM : DROP} />
           </g>
-          <g transform="translate(14 29) scale(-1 1)">
-            <path className={styles.puff} d={STEAM} />
-          </g>
-          <path className={styles.vein} transform="translate(18 5)" d={VEIN} />
-        </>
-      )}
+        ))}
+      {play === 'angry' && <path className={styles.vein} transform="translate(18 5)" d={VEIN} />}
       <circle className={styles.spark} data-part="spark" cx="50" cy="77" r="5" />
       {mood === 'asleep' && !small && !play && (
         <g className={styles.sleep}>

@@ -56,19 +56,23 @@ export function justFinished(before: readonly Seen[], after: readonly Seen[], le
 }
 
 /** What it does when it is clicked: it laughs, or it has had enough. */
-export type Play = 'laughs' | 'sulks' | 'angry' | 'peeks'
+export type Play = 'laughs' | 'sulks' | 'angry' | 'cries' | 'peeks'
 
-/** With so many clicks in a row it turns its face away, and with so many it is angry. */
-const SULKS_AT = 5
-const ANGRY_AT = 9
+/** With so many clicks in a row it turns its face away, then it is angry, and who still goes on makes it cry. */
+const TOO_MANY: readonly (readonly [number, Play])[] = [
+  [15, 'cries'],
+  [9, 'angry'],
+  [5, 'sulks'],
+]
 
 /** What so many clicks in a row do. Asleep it does not laugh but looks with one eye who that is. */
 export const playOf = (clicks: number, mood: Mood): Play =>
-  clicks >= ANGRY_AT ? 'angry' : clicks >= SULKS_AT ? 'sulks' : mood === 'asleep' ? 'peeks' : 'laughs'
+  TOO_MANY.find(([many]) => clicks >= many)?.[1] ?? (mood === 'asleep' ? 'peeks' : 'laughs')
 
 /** Left alone it calms down by itself: what comes next, and after how long. Then the clicks count anew. */
 export const CALMS: Record<Play, { to: Play | null; ms: number }> = {
   laughs: { to: null, ms: 1_300 },
+  cries: { to: 'sulks', ms: 5_000 },
   angry: { to: 'sulks', ms: 3_800 },
   sulks: { to: 'peeks', ms: 3_400 },
   peeks: { to: null, ms: 1_700 },

@@ -11,7 +11,7 @@ import {
 } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { botAccounts, botPicker, choiceNotes, choiceWords } from '../src/renderer/bot/choice.ts'
 import { botRows, chipOfRef, firstProject, goneIn } from '../src/renderer/bot/mentions.ts'
 import { type Chip, forChat, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
@@ -422,4 +422,64 @@ test('in the empty chat its character looks at the box while the user writes, an
   // Its timer began before this one.
   await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 1_600))))
   expect(listens()).toBe(false)
+})
+
+test('once its chat has messages its character sits on the box, and hides from what is read higher up', async () => {
+  const all = world()
+  const client = {
+    ...{ onTerminal: () => {}, watch: async () => {}, unwatch: async () => {}, request: async () => null },
+  } as unknown as EngineClient
+  const sizes = new Map<Element, () => void>()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      changed: () => void
+      constructor(changed: () => void) {
+        this.changed = changed
+      }
+      observe(box: Element) {
+        sizes.set(box, this.changed)
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  unmounts.push(() => vi.unstubAllGlobals())
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  const nothing = () => {}
+  const chats = all.data.chats.map((chat) => (chat.id === 'bot-chat' ? { ...chat, lastSeq: 9 } : chat))
+  await act(async () =>
+    root.render(
+      createElement(BotPage, {
+        ...{ state: new EngineState(client), data: { ...all.data, chats }, bot: all.bot, board: false, room: true },
+        ...{ busy: false, onRoom: nothing, onResume: nothing, onOpenTask: nothing, onOpenSkill: nothing },
+        ...{ onOpenProject: nothing, onSettings: nothing },
+      }),
+    ),
+  )
+  const drawn = holder.querySelectorAll('svg[data-mood]')
+  expect([...drawn].map((one) => one.getAttribute('width'))).toEqual(['52'])
+  const hides = () => drawn[0]?.closest('[data-hides]') !== null
+  // The box over the composer, of 300 pixels in which 900 scroll.
+  const scroller = [...sizes.keys()].find((box) => box.previousElementSibling === null && box.nextElementSibling)
+  if (!scroller) throw new Error('nothing scrolls')
+  Object.defineProperties(scroller, { scrollHeight: { value: 900 }, clientHeight: { value: 300 } })
+  const read = (scrollTop: number) =>
+    act(async () => {
+      scroller.scrollTop = scrollTop
+      scroller.dispatchEvent(new Event('scroll', { bubbles: true }))
+    })
+  await read(600)
+  expect(hides()).toBe(false)
+  await read(580)
+  expect(hides()).toBe(true)
+  // The box grows with the message: the end of the chat stays over it, but not while the user reads higher up.
+  sizes.get(scroller)?.()
+  expect(scroller.scrollTop).toBe(900)
+  await read(200)
+  sizes.get(scroller)?.()
+  expect(scroller.scrollTop).toBe(200)
 })

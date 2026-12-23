@@ -74,6 +74,7 @@ test('the clock alone changes its mood when it was glad long enough and when it 
 let Character: typeof import('../src/renderer/bot/Character.tsx')['Character']
 let mood: typeof import('../src/renderer/bot/BotMood.tsx')
 let BotIcon: typeof import('../src/renderer/bot/BotIcon.tsx')['BotIcon']
+let Perch: typeof import('../src/renderer/bot/Perch.tsx')['Perch']
 /** The parts that were moved, in order. */
 const moved: (string | undefined)[] = []
 
@@ -88,6 +89,7 @@ beforeAll(async () => {
   ;({ Character } = await import('../src/renderer/bot/Character.tsx'))
   mood = await import('../src/renderer/bot/BotMood.tsx')
   ;({ BotIcon } = await import('../src/renderer/bot/BotIcon.tsx'))
+  ;({ Perch } = await import('../src/renderer/bot/Perch.tsx'))
 }, 60_000)
 
 beforeEach(() => void vi.useFakeTimers())
@@ -96,6 +98,7 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   vi.useRealTimers()
   moved.length = 0
+  localStorage.clear()
   delete document.documentElement.dataset.motion
   Reflect.deleteProperty(document, 'hidden')
 })
@@ -172,7 +175,7 @@ function leftAlone(svg: SVGSVGElement) {
   return does
 }
 
-test('clicked too often it sulks and then it is angry, and left alone it calms down by itself', () => {
+test('clicked too often it sulks, then it is angry and in the end it cries, and left alone it calms down', () => {
   const { svg, show, click } = draw('quiet')
   const clicked = (times: number) => {
     for (let at = 0; at < times; at++) click()
@@ -183,16 +186,21 @@ test('clicked too often it sulks and then it is angry, and left alone it calms d
   expect(clicked(3)).toBe('sulks')
   expect(clicked(1)).toBe('angry')
   expect(leftAlone(svg)).toEqual(['angry', 'sulks', 'peeks', undefined])
+  // Only who goes on while it is angry makes it cry.
+  expect(clicked(14)).toBe('angry')
+  expect(clicked(1)).toBe('cries')
+  expect(clicked(5)).toBe('cries')
+  expect(leftAlone(svg)).toEqual(['cries', 'sulks', 'peeks', undefined])
   // It has forgotten all of it, and clicks with a rest between them never are too many.
   for (let at = 0; at < 12; at++) {
     expect(clicked(1)).toBe('laughs')
     wait(1400)
   }
-  // Over a permission it is never angry, so that nobody answers one because of that.
-  expect(clicked(9)).toBe('angry')
+  // Over a permission it is never angry and never cries, so that nobody answers one because of that.
+  expect(clicked(15)).toBe('cries')
   show('serious')
   expect(svg.dataset.play).toBeUndefined()
-  expect(clicked(12)).toBeUndefined()
+  expect(clicked(20)).toBeUndefined()
   // Asleep it does not laugh.
   show('asleep')
   expect(clicked(1)).toBe('peeks')
@@ -270,6 +278,69 @@ test('a click on it leaves the keys in the message that the user writes', () => 
   const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
   act(() => void svg.dispatchEvent(press))
   expect(press.defaultPrevented).toBe(true)
+})
+
+/** Its character on a box that leaves it 200 pixels to be dragged along. */
+function sitting() {
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  const unmount = () => act(() => root.unmount())
+  unmounts.push(unmount, () => holder.remove())
+  const show = (hides: boolean) => {
+    const children = createElement(Character, { mood: 'quiet', size: 52, playful: true })
+    act(() => root.render(createElement(Perch, { hides, children })))
+  }
+  show(false)
+  const button = holder.querySelector('button') as HTMLButtonElement
+  const seat = button.parentElement as HTMLElement
+  Object.defineProperty(seat, 'offsetWidth', { value: 52 })
+  Object.defineProperty(seat.parentElement, 'clientWidth', { value: 252 })
+  const send = (to: EventTarget, type: string, clientX: number) =>
+    act(() => void to.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX })))
+  return {
+    ...{ seat, show, unmount },
+    place: () => seat.style.getPropertyValue('--place'),
+    plays: () => holder.querySelector('svg')?.dataset.play,
+    /** Presses it, moves the pointer from one place to the next and lets it go, which the browser takes for a click. */
+    drag: (...along: number[]) => {
+      send(button, 'pointerdown', 0)
+      for (const x of along) send(window, 'pointermove', x)
+      const { held } = seat.dataset
+      send(window, 'pointerup', along.at(-1) ?? 0)
+      send(button, 'click', along.at(-1) ?? 0)
+      wait(1)
+      return held
+    },
+  }
+}
+
+test('on the message box it is dragged to either side and stays there, and a drag is no click on it', () => {
+  const first = sitting()
+  expect(first.place()).toBe('1')
+  expect(first.drag(-20, -50)).toBe('true')
+  expect(first.place()).toBe('0.75')
+  expect(first.plays()).toBeUndefined()
+  expect(first.seat.dataset.held).toBeUndefined()
+  expect(document.body.dataset.dragging).toBeUndefined()
+  // Not over the ends of the box.
+  first.drag(-900)
+  expect(first.place()).toBe('0')
+  first.drag(900)
+  expect(first.place()).toBe('1')
+  first.drag(-60)
+  first.unmount()
+  const again = sitting()
+  expect(again.place()).toBe('0.7')
+  // A hand that shakes a little still clicks it.
+  expect(again.drag(2, -3)).toBeUndefined()
+  expect(again.place()).toBe('0.7')
+  expect(again.plays()).toBe('laughs')
+  again.show(true)
+  expect(again.seat.dataset.hides).toBe('true')
+  localStorage.setItem('vecdo.botPlace', 'x')
+  again.unmount()
+  expect(sitting().place()).toBe('1')
 })
 
 test('a task that starts sends a light off, once', () => {
