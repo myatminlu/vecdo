@@ -117,7 +117,9 @@ test.skipIf(process.platform === 'win32')(
     let ahead = 0
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + ahead)
     onTestFinished(() => clock.mockRestore())
-    const opened = openEngine({ node: nodeAfter(`: > '${begun}'; until [ -e '${goOn}' ]; do sleep 0.1; done`) })
+    // It ends with the folder of the test, so that nothing goes on when the test fails.
+    const waits = `: > '${begun}'; until [ -e '${goOn}' ]; do [ -e '${begun}' ] || exit 1; sleep 0.1; done`
+    const opened = openEngine({ node: nodeAfter(waits) })
     await vi.waitFor(() => expect(existsSync(begun)).toBe(true), 20_000)
     ahead = 30_000
     await new Promise((resolve) => setTimeout(resolve, 500))
