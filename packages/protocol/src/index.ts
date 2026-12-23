@@ -450,9 +450,6 @@ export const Woke = z.object({
 })
 export type Woke = z.infer<typeof Woke>
 
-/** How often Vecdo wakes one chat in an hour at most. Above it, it stops and says so, until the user writes there. */
-export const WAKES_AN_HOUR = 20
-
 const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.finished': ['task finished', 'tasks finished'],
   'task.asks': ['asks', 'ask'],
@@ -1872,9 +1869,6 @@ export const Preference = z.object({
 })
 export type Preference = z.infer<typeof Preference>
 
-/** How often Vecdo Bot is woken in a day at most, unless the user chose another number or no limit. */
-export const BOT_WAKES_A_DAY = 200
-
 /**
  * Settings › Vecdo Bot: whether it is on, and its brakes, as the owner decided on 2026-12-19. Only the user changes
  * them, through a client: Vecdo Bot has no tool for it, nor has any other agent.
@@ -1894,8 +1888,8 @@ export const BotSettings = z.object({
   /** How many tasks it starts in a day at most. */
   tasksADay: z.int().min(1).max(500),
   /**
-   * How often Vecdo wakes it in a day at most, `null`: no limit. Over it, only the user's messages and the questions of
-   * its tasks wake it. More than `WAKES_AN_HOUR` in an hour always stop it, also without a limit.
+   * Nothing limits how often it is woken, as the owner decided on 2026-12-23, so the engine always says `null` and reads
+   * no number that was saved. Still here for windows and engines from before that, which expect it.
    */
   wakesADay: z.int().min(10).max(5_000).nullable(),
   /**
@@ -1925,7 +1919,7 @@ export const botEfforts = ({ efforts }: Pick<Model, 'efforts'>): Effort[] =>
   efforts.filter((effort) => effort !== 'ultracode')
 
 export const BOT_DEFAULTS: BotSettings = {
-  ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: BOT_WAKES_A_DAY },
+  ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
 }
 
 export const Settings = z.object({
@@ -3236,6 +3230,7 @@ export const BotBoard = z.object({
   failed: z.array(BotTask),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
+  /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
   brakes: z.object({ agents: Used, tasks: Used, wakes: Used.extend({ of: z.int().min(0).nullable() }) }),
   goals: z.array(BotGoal),
 })
@@ -3248,8 +3243,8 @@ export const VecdoBot = z.object({
   workspaceId: Id.nullable(),
   chatId: Id.nullable(),
   /**
-   * It is not woken and what it started is paused, until `bot.resume`. `by`: the user, or Vecdo itself, after it was
-   * woken more than `WAKES_AN_HOUR` times in an hour: then its tasks work on. `tasks`: how many of its tasks are paused
+   * It is not woken and what it started is paused, until `bot.resume`. `by`: the user. Engines before
+   * 2026-12-23 also stopped it themselves (`vecdo`), when it was woken often. `tasks`: how many of its tasks are paused
    * by it. `kept`: how many questions are kept. `events`: how much happened meanwhile that it will be told.
    */
   stopped: z

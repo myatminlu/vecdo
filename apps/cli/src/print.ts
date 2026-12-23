@@ -48,7 +48,6 @@ import {
   shownSoFar,
   type TurnEvent,
   triggerWords,
-  WAKES_AN_HOUR,
   type Workspace,
   waitingFor,
   wokeLine,
@@ -495,7 +494,7 @@ export function describeNonstop(
       ? 'A task that a shutdown cut off goes on when Vecdo runs again.'
       : 'A task that a shutdown cut off waits for you: vecdo continue',
     (wakeLeads ?? true)
-      ? `A chat is woken when a task it split off finishes, asks or fails, with the same login, at most ${WAKES_AN_HOUR} times an hour.`
+      ? 'A chat is woken when a task it split off finishes, asks or fails, with the same login.'
       : 'A chat is not told about the tasks it split off.',
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
