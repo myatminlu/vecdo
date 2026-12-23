@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
-import { afterAll, expect, test, vi } from 'vitest'
+import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
 import { temporaryRepository } from './helpers.ts'
 
 // The launcher reads where the engine is from VECDO_HOME when it is loaded, and the engine it starts gets it too.
@@ -97,5 +97,39 @@ test.skipIf(process.platform === 'win32')(
             ?.slice(1)
     // The tests run in the repository: an engine that took their folder would be elsewhere (H3).
     expect(cwd).toBe(home)
+  },
+)
+
+/** A program that runs the engine like Node.js, after `first` in the shell. */
+function nodeAfter(first: string): string {
+  const program = join(home, 'node-after')
+  writeFileSync(program, `#!/bin/sh\n${first}\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 })
+  return program
+}
+
+test.skipIf(process.platform === 'win32')(
+  'an engine that takes long to start on a busy computer is waited for, and one that ends is told at once',
+  async () => {
+    await stopEngine()
+    // Its engine begins only once the launcher has waited for it for 30 s, by a clock that the test puts ahead.
+    const [begun, goOn] = [join(home, 'begun'), join(home, 'go-on')]
+    const now = Date.now
+    let ahead = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now() + ahead)
+    onTestFinished(() => clock.mockRestore())
+    const opened = openEngine({ node: nodeAfter(`: > '${begun}'; until [ -e '${goOn}' ]; do sleep 0.1; done`) })
+    await vi.waitFor(() => expect(existsSync(begun)).toBe(true), 20_000)
+    ahead = 30_000
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    writeFileSync(goOn, '')
+    const client = await opened
+    expect(await client.request('engine.status', {})).toEqual({ running: 0 })
+    client.close()
+    clock.mockRestore()
+
+    await stopEngine()
+    const started = performance.now()
+    await expect(openEngine({ node: nodeAfter('exit 3') })).rejects.toThrow('The engine did not start. See ')
+    expect(performance.now() - started).toBeLessThan(30_000)
   },
 )

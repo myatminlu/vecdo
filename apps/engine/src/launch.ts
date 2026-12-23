@@ -13,7 +13,12 @@ import { spawn } from './processes.ts'
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
 // clients share one engine.
 
-const START_TIMEOUT_MS = 15_000
+/**
+ * How long an engine may take until it answers. One that ends or cannot be started is told at once, so this is only for
+ * one that hangs. On a Mac with far more work than processors a start took 6 to 8 s, and 53 s with the priority of
+ * work in the background: after the 15 s of before, "The engine did not start" was said of one that was still starting.
+ */
+const START_TIMEOUT_MS = 60_000
 /** How long an engine that was told to stop may take for its turns and its database. */
 const STOP_TIMEOUT_MS = 10_000
 

@@ -122,13 +122,14 @@ test('a task waits for the user and goes on after the answer', async () => {
 test('what the user has to do outside Vecdo is among the decisions until it is done', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
-  const task = vecdo('new', 'job 60000 Watch the keychain | Allow the dialog of macOS')
+  // Longer than this test may take: the job ends with the engine, never by itself while the commands still look.
+  const task = vecdo('new', 'job 600000 Watch the keychain | Allow the dialog of macOS')
   const waits = async () =>
     expect((await vecdo('decisions')).output).toContain('Allow the dialog of macOS\nFor you to do\n')
   await vi.waitFor(waits, { timeout: SLOW_MS, interval: 300 })
   // There is nothing to answer.
   expect((await vecdo('decisions')).output).not.toContain('Answer with')
-  expect((await vecdo('tasks')).output).toMatch(/job-60000\S* +waiting/)
+  expect((await vecdo('tasks')).output).toMatch(/job-600000\S* +waiting/)
   await vecdo('quit')
   await task
   expect((await vecdo('decisions')).output).toContain('Nobody waits for you')
