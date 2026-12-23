@@ -2877,9 +2877,11 @@ export class Store {
     return backup
   }
 
+  /** Clients hear of it only when they knew it: not of one that was still made. */
   dropKept(id: string): void {
+    const known = this.findKept(id)?.status !== 'making'
     const { changes } = this.#db.delete(keptBackups).where(eq(keptBackups.id, id)).run()
-    if (changes > 0) this.#changed({ kind: 'removed', what: 'backup', id })
+    if (changes > 0 && known) this.#changed({ kind: 'removed', what: 'backup', id })
   }
 
   /** What a project has on this computer for its work, the first seen first (`local-setup.ts`). */
