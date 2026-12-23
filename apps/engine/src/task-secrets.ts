@@ -165,6 +165,11 @@ export class TaskSecrets {
   readonly #root: string
   readonly #most: number
   readonly #remembered = new Map<string, Remembered>()
+  /**
+   * Whether a value has the client secret of Gmail or Google Calendar in Vecdo in it, which only the keychain keeps
+   * (`McpServers.hasClientSecret`): no task gets it, wherever its agent has it from.
+   */
+  isClientSecret: (value: string) => boolean = () => false
 
   /** `most`: as many secrets as a task can have. */
   constructor(root: string, { most = MOST_SECRETS }: { most?: number } = {}) {
@@ -288,8 +293,8 @@ export class TaskSecrets {
    * Keeps a value and gives its name. The same value keeps the name it has. `replace`: a secret of this name gets the new
    * value, like a password that the agent made again, but only one that the same side kept: a secret that the user gave
    * is never written over by an agent, nor one of the agent by the user, since nothing else has its value. Then, and
-   * without `replace`, the name gets a number, like password-2. Never a sign-in of Claude, ChatGPT or Google, nor a
-   * value that has one in it, which the app does not keep.
+   * without `replace`, the name gets a number, like password-2. Never a sign-in of Claude, ChatGPT or Google, nor the
+   * client secret of Vecdo's own servers of Google, nor a value that has one of them in it.
    */
   keep(
     chatId: string,
@@ -303,6 +308,11 @@ export class TaskSecrets {
     if (isSignIn(value)) {
       throw new SecretRefused(
         'This is the sign-in of Claude, ChatGPT or Google, which Vecdo never keeps. Sign in with the CLI of the account.',
+      )
+    }
+    if (this.isClientSecret(value)) {
+      throw new SecretRefused(
+        'This is the client secret of Gmail and Google Calendar in Vecdo, which only the keychain keeps.',
       )
     }
     const base = secretName(secret.name) || 'secret'

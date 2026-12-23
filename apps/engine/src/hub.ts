@@ -282,10 +282,14 @@ export class Hub {
   ): Promise<void> {
     const url = new URL(request.url ?? '/', this.#url)
     if (url.pathname === '/callback') {
-      const waited = this.#servers.callback(url.searchParams)
-      response.writeHead(waited ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
+      const came = this.#servers.callback(url.searchParams)
+      response.writeHead(came ? 200 : 404, { 'content-type': 'text/html; charset=utf-8' })
       response.end(
-        waited ? '<p>Signed in. You can close this page and go back to Vecdo.</p>' : '<p>Nobody waits for this.</p>',
+        came === 'code'
+          ? '<p>You can close this page and go back to Vecdo, which says whether it is signed in.</p>'
+          : came
+            ? '<p>Not signed in. You can close this page and go back to Vecdo.</p>'
+            : '<p>Nobody waits for this.</p>',
       )
       return
     }

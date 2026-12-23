@@ -1,4 +1,11 @@
-import type { Account, FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
+import {
+  type Account,
+  type FoundMcpServer,
+  GOOGLE_SERVERS,
+  googleServerAt,
+  type McpServer,
+  type Skill,
+} from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
@@ -6,6 +13,7 @@ import { bridge } from '../engine.ts'
 import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { DirectLogins } from './DirectLogins.tsx'
+import { AddGoogle, RemovedAtGoogle, WaitingForBrowser } from './GoogleServers.tsx'
 import page from './page.module.css'
 import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
 import { FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -36,6 +44,32 @@ export function SkillsPage({
   const [opened, setOpened] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  /** The server whose sign-in is open in the browser now. */
+  const [signingIn, setSigningIn] = useState<McpServer | null>(null)
+  const cancelled = useRef(false)
+
+  /** Signs in to each, one after the other, since each opens a page in the browser. One that fails ends it. */
+  const signIn = async (servers: McpServer[]) => {
+    setProblem(null)
+    cancelled.current = false
+    try {
+      for (const server of servers) {
+        setSigningIn(server)
+        await client.request('mcp.login', { id: server.id })
+        if (cancelled.current) break
+      }
+    } catch (error) {
+      if (!cancelled.current) setProblem(messageOf(error))
+    } finally {
+      setSigningIn(null)
+    }
+  }
+  const cancelSignIn = (server: McpServer) => {
+    cancelled.current = true
+    client
+      .request('mcp.stopLogin', { id: server.id, all: true })
+      .catch((error: unknown) => setProblem(messageOf(error)))
+  }
 
   // The skills in .agents/skills of each project, besides those for every project, also after one was added.
   // biome-ignore lint/correctness/useExhaustiveDependencies: asked again when the skills for every project change
@@ -68,13 +102,24 @@ export function SkillsPage({
           title="MCP servers"
           note={`${data.servers.length}`}
           action={
-            <Button look="secondary" onClick={() => setAdding(true)} disabled={adding}>
+            <Button look="secondary" onClick={() => setAdding(true)} disabled={adding || signingIn !== null}>
               Add server
             </Button>
           }
         />
         <SettingsList label="MCP servers">
-          {adding && <AddServer state={state} onDone={() => setAdding(false)} />}
+          {adding && (
+            <AddServer
+              state={state}
+              servers={data.servers}
+              onDone={() => setAdding(false)}
+              onSignIn={(servers) => {
+                setAdding(false)
+                void signIn(servers)
+              }}
+            />
+          )}
+          {signingIn && <WaitingForBrowser server={signingIn} onCancel={() => cancelSignIn(signingIn)} />}
           {!adding && data.servers.length === 0 && (
             <p className={styles.empty}>
               No MCP servers yet. Those of your other agents come in by themselves, and every agent on every account
@@ -90,6 +135,8 @@ export function SkillsPage({
               open={opened === server.id}
               onToggle={() => setOpened(opened === server.id ? null : server.id)}
               onProblem={setProblem}
+              signingIn={signingIn}
+              onSignIn={() => void signIn([server])}
             />
           ))}
         </SettingsList>
@@ -214,6 +261,8 @@ function ServerRow({
   open,
   onToggle,
   onProblem,
+  signingIn,
+  onSignIn,
 }: {
   state: EngineState
   server: McpServer
@@ -221,11 +270,15 @@ function ServerRow({
   open: boolean
   onToggle: () => void
   onProblem: (problem: string | null) => void
+  /** The server whose sign-in is open in the browser now, this one or another. */
+  signingIn: McpServer | null
+  onSignIn: () => void
 }) {
   const { client } = state
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
-  const status = serverStatus(server)
+  const waits = signingIn?.id === server.id
+  const status = waits ? { text: 'Waiting…', tone: 'off' as const } : serverStatus(server)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove
   useEffect(() => setSure(false), [open])
@@ -370,19 +423,13 @@ function ServerRow({
           {server.status !== 'direct' && (
             <div className={styles.buttons}>
               {hasSignIn(server) && (
-                <Button
-                  look="secondary"
-                  disabled={busy !== null}
-                  onClick={() => void act('login', () => client.request('mcp.login', { id: server.id }))}
-                >
-                  {busy === 'login'
-                    ? 'Waiting for the browser…'
-                    : server.status === 'login'
-                      ? 'Sign in'
-                      : 'Sign in again'}
+                <Button look="secondary" disabled={busy !== null || signingIn !== null} onClick={onSignIn}>
+                  {waits ? 'Waiting for the browser…' : server.status === 'login' ? 'Sign in' : 'Sign in again'}
                 </Button>
               )}
-              <span className={styles.space} />
+              <span className={styles.space}>
+                {sure && googleServerAt(server.url, GOOGLE_SERVERS) && <RemovedAtGoogle />}
+              </span>
               {removeButton}
             </div>
           )}
@@ -392,10 +439,24 @@ function ServerRow({
   )
 }
 
-/** Adds an MCP server: a program that the engine starts, or the address of one that runs elsewhere. */
-function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }) {
+/**
+ * Adds an MCP server: a program that the engine starts, the address of one that runs elsewhere, or Gmail or Google
+ * Calendar with an OAuth client of the user's own, as the owner decided on 2026-12-09.
+ */
+function AddServer({
+  state,
+  servers,
+  onDone,
+  onSignIn,
+}: {
+  state: EngineState
+  servers: McpServer[]
+  onDone: () => void
+  /** These were added, and the user signs in to them now. */
+  onSignIn: (servers: McpServer[]) => void
+}) {
   const [name, setName] = useState('')
-  const [way, setWay] = useState<'program' | 'address'>('program')
+  const [way, setWay] = useState<'program' | 'address' | 'google'>('program')
   const [command, setCommand] = useState('')
   const [address, setAddress] = useState('')
   const [header, setHeader] = useState('')
@@ -429,6 +490,28 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
     }
   }
 
+  const ways = (
+    <fieldset className={styles.ways} aria-label="What it is">
+      {(['program', 'address', 'google'] as const).map((each) => (
+        <button
+          key={each}
+          type="button"
+          aria-pressed={way === each}
+          className={way === each ? styles.waySelected : styles.way}
+          onClick={() => setWay(each)}
+        >
+          {each === 'program' ? 'A program' : each === 'address' ? 'An address' : 'Gmail or Calendar'}
+        </button>
+      ))}
+    </fieldset>
+  )
+  if (way === 'google') {
+    return (
+      <AddGoogle state={state} servers={servers} onCancel={onDone} onAdded={onSignIn}>
+        {ways}
+      </AddGoogle>
+    )
+  }
   return (
     <form
       className={styles.add}
@@ -437,6 +520,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
         void add()
       }}
     >
+      {ways}
       <label className={styles.field}>
         <span className={styles.label}>Name</span>
         <input
@@ -448,19 +532,6 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
           onChange={(event) => setName(event.target.value)}
         />
       </label>
-      <fieldset className={styles.ways} aria-label="What it is">
-        {(['program', 'address'] as const).map((each) => (
-          <button
-            key={each}
-            type="button"
-            aria-pressed={way === each}
-            className={way === each ? styles.waySelected : styles.way}
-            onClick={() => setWay(each)}
-          >
-            {each === 'program' ? 'A program' : 'An address'}
-          </button>
-        ))}
-      </fieldset>
       {way === 'program' ? (
         <label className={styles.field}>
           <span className={styles.label}>Command</span>

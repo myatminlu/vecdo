@@ -154,13 +154,9 @@ export const RECIPES: Recipe[] = [
   {
     ...{ name: 'Inbox to zero', glyph: '@', colour: 'var(--status-running)', mode: 'ask', computer: true },
     ...{ schedule: { days: WEEKDAYS, times: ['08:00'] }, when: 'Every weekday at 8:00 am', needs: ['Gmail'] },
-    steps: [
-      'Read the new email',
-      'Sort it: bugs, customers, invoices, the rest',
-      'Draft replies, which wait for my OK',
-    ],
+    steps: ['Read the new email', 'Sort it: bugs, customers, invoices, the rest', 'Write replies for me to send'],
     prompt:
-      'Read my new email. Sort it into bugs, customers, invoices and the rest. Draft replies for the customers; they wait for my OK.',
+      'Read my new email. Sort it into bugs, customers, invoices and the rest. Write a reply for each customer in your answer, for me to send.',
   },
   {
     ...{ name: 'Morning brief', glyph: '☀', colour: 'var(--status-progress)', mode: 'report', computer: true },
@@ -221,10 +217,10 @@ export const RECIPES: Recipe[] = [
     steps: [
       'Check whether it is known',
       'Make an issue in GitHub or Linear, after asking',
-      'Draft a reply to the customer',
+      'Write a reply for me to send',
     ],
     prompt:
-      'Check whether the bug is known. Make an issue for it in GitHub or Linear, and draft a reply to the customer.',
+      'Check whether the bug is known. Make an issue for it in GitHub or Linear, and write a reply to the customer in your answer, for me to send.',
   },
   {
     ...{ name: 'Before each meeting', glyph: '▤', colour: 'var(--status-done)', mode: 'report', computer: true },
@@ -333,8 +329,6 @@ export const SERVICES: {
   /** What the place of each event is, as a hint in its field. `null`: it has none. */
   where: Partial<Record<ServiceEvent, string>>
   server: RegExp
-  /** Its server signs in only with an OAuth client of the user's own, which comes with the next update. */
-  soon?: true
 }[] = [
   {
     ...{ name: 'Sentry', glyph: 'S', colour: 'var(--status-danger)', events: ['sentryNewIssue'] },
@@ -346,11 +340,11 @@ export const SERVICES: {
   },
   {
     ...{ name: 'Gmail', glyph: '@', colour: 'var(--status-running)', events: ['gmailNewMail'] },
-    ...{ where: { gmailNewMail: 'A search, like from:@customer.com' }, server: /gmail|mail/i, soon: true },
+    ...{ where: { gmailNewMail: 'A search, like from:@customer.com' }, server: /gmail|mail/i },
   },
   {
     ...{ name: 'Google Calendar', glyph: '▤', colour: 'var(--status-done)', events: ['calendarSoon'] },
-    ...{ where: {}, server: /calendar/i, soon: true },
+    ...{ where: {}, server: /calendar/i },
   },
 ]
 
@@ -382,9 +376,7 @@ export const GITHUB_FIRST: AutomationTrigger = { kind: 'github', event: 'checkFa
 export const GITHUB_EVENTS = GithubEvent.options
 
 /** Whether a recipe can be used already: on its times, or with a watcher that Vecdo has. */
-export const canUse = (recipe: Recipe) =>
-  recipe.schedule !== null ||
-  (recipe.trigger !== undefined && (recipe.trigger.kind !== 'service' || !serviceOf(recipe.trigger.event).soon))
+export const canUse = (recipe: Recipe) => recipe.schedule !== null || recipe.trigger !== undefined
 
 /** What the editor of an automation holds while it is changed. */
 export interface AutomationForm {

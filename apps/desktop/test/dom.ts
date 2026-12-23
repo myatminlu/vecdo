@@ -242,6 +242,7 @@ export class HTMLTextAreaElement extends HTMLElement {
   setSelectionRange() {}
 }
 export class HTMLInputElement extends HTMLElement {
+  type = 'text'
   value = ''
   defaultValue = ''
   checked = false
