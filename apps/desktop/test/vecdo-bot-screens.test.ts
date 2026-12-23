@@ -297,7 +297,7 @@ test('after the computer slept, its chat has a card of that time, and links of p
   expect(opened).toEqual([started.workspace.id])
 })
 
-test('the sidebar has the bot on top and its mark on its tasks, and hides This computer while only the bot is there', async () => {
+test('the sidebar has the bot below New conversation and its mark on its tasks, and hides This computer while only the bot is there', async () => {
   const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
   const { listsOf } = await import('../src/renderer/state/same.ts')
   const { data, started, split, mine } = world()
@@ -316,6 +316,7 @@ test('the sidebar has the bot on top and its mark on its tasks, and hides This c
   const row = holder.querySelector<HTMLButtonElement>('button[aria-label^="Vecdo Bot."]')
   expect(row?.getAttribute('aria-label')).toBe('Vecdo Bot. 1 question of its tasks waits for you')
   expect(row?.textContent).toBe('Vecdo Bot1')
+  expect(row?.previousElementSibling?.textContent).toBe('New conversation')
   if (row) await click(row)
   expect(routes).toEqual([{ kind: 'bot' }])
   const marked = (title: string) =>

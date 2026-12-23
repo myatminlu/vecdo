@@ -162,7 +162,7 @@ vecdo decider log                     # what it thought, and what you answered
 
 ## Vecdo Bot
 
-Vecdo Bot is one chat for all your projects, at the top of the sidebar. You tell it a goal. It splits it into tasks, starts them in the right projects, watches them, and comes back to you when something needs you. It writes no code and runs no command itself: the work is done in tasks like any other, which you open, write to and stop as always. A small orange square marks those that it leads.
+Vecdo Bot is one chat for all your projects, below **New conversation** in the sidebar. You tell it a goal. It splits it into tasks, starts them in the right projects, watches them, and comes back to you when something needs you. It writes no code and runs no command itself: the work is done in tasks like any other, which you open, write to and stop as always. A small orange square marks those that it leads.
 
 It is off until you turn it on in Settings › Vecdo Bot, where you tick the logins that it and its tasks may use. It works itself on a Claude login with Opus: the ticked one with the most left, or the one that you choose, with the effort: at its message box, on its board or in its settings, which are one choice and can be changed at any time. It counts from its next turn, and when it cannot be used, Vecdo says why and with what the bot works meanwhile. An API key, a login that you did not tick and one that you paused are never used.
 

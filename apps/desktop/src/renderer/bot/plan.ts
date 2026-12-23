@@ -30,7 +30,7 @@ export const BOT_NAME = 'Vecdo Bot'
 
 /**
  * The data as everything but the page of Vecdo Bot shows it: without its own chat, which is no task. It has its own
- * place at the top of the sidebar and its own page. The lists stay the same objects when there is nothing to leave out.
+ * place in the sidebar and its own page. The lists stay the same objects when there is nothing to leave out.
  */
 export function withoutBot<T extends Pick<EngineData, 'bot' | 'workspaces' | 'chats'>>(data: T): T {
   const own = data.bot?.workspaceId
