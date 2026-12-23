@@ -282,11 +282,16 @@ function engine(events: Record<string, ChatEvent[]>) {
     client: {
       request: async (method: string, params: Record<string, unknown>) => {
         asked.push({ method, params })
-        return method === 'skill.list' ? [] : method.startsWith('workspace.') ? { files: [] } : null
+        return method === 'skill.list' || method === 'decision.list'
+          ? []
+          : method.startsWith('workspace.')
+            ? { files: [] }
+            : null
       },
     },
     browsed: { subscribe: () => () => {}, tabs: () => tabs },
     subscribeEvents: () => () => {},
+    onDecision: () => () => {},
     events: (chatId: string) => events[chatId] ?? none,
     eventsProblem: () => null,
     readFrom: (_chatId: string, seq: number) => void read.push(seq),

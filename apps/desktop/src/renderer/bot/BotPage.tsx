@@ -19,10 +19,12 @@ import { LatestTab } from '../task/LatestTab.tsx'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
-import { BotIcon } from './BotMark.tsx'
+import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
+import { cursorPoint, type Point } from './gaze.ts'
 import { goneIn } from './mentions.ts'
+import { Perch } from './Perch.tsx'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 
@@ -34,6 +36,14 @@ const LATEST_PX = 160
 
 /** How wide the page must be for the board beside the chat. */
 const BOARD_FROM = 760
+
+/** How large its character is in the empty chat, and then on the message box. */
+const CHARACTER_PX = 112
+const PERCH_PX = 52
+/** So far above its end the chat has words where the character sits. */
+const HIDES_PX = 12
+/** How long it looks at the last letter after it was written. */
+const LISTENS_MS = 1_500
 
 interface PageProps {
   state: EngineState
@@ -94,7 +104,9 @@ export function BotPage(props: PageProps) {
     return (
       <div className={styles.page}>
         <div className={styles.empty}>
-          <BotIcon />
+          <div className={styles.character}>
+            <BotCharacter size={CHARACTER_PX} playful />
+          </div>
           <h1 className={styles.emptyTitle}>One chat for all your projects</h1>
           <p className={styles.emptyText}>
             Tell Vecdo Bot a goal. It splits it into tasks, starts them in the right projects, watches them and comes
@@ -187,6 +199,7 @@ function BotChat({
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const [away, setAway] = useState(false)
+  const [higher, setHigher] = useState(false)
   const seen = useRef(0)
 
   const nameOf: NameOf = (id) => {
@@ -230,6 +243,19 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, folded])
+  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  // The box grows with the message that the user writes: the end of the chat stays over it, and the character over no
+  // words.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the empty chat has nothing to scroll
+  useEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    const watch = new ResizeObserver(() => {
+      if (following.current) box.scrollTop = box.scrollHeight
+    })
+    watch.observe(box)
+    return () => watch.disconnect()
+  }, [empty])
 
   const toLatest = () => {
     const box = scroller.current
@@ -381,9 +407,11 @@ function BotChat({
           </Button>
         </div>
       )}
-      {blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 ? (
+      {empty ? (
         <div className={styles.empty}>
-          <BotIcon />
+          <div className={styles.character}>
+            <Listener size={CHARACTER_PX} words={text} on={bot.on} />
+          </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
             Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
@@ -398,6 +426,7 @@ function BotChat({
             const box = event.currentTarget
             const below = box.scrollHeight - box.scrollTop - box.clientHeight
             following.current = below < FOLLOW_PX
+            setHigher(below > HIDES_PX)
             if (below > LATEST_PX === away) return
             if (!away) seen.current = blocks.length
             setAway(!away)
@@ -446,6 +475,11 @@ function BotChat({
       )}
 
       <div className={styles.dock}>
+        {!empty && (
+          <Perch hides={higher}>
+            <Listener size={PERCH_PX} words={text} on={bot.on} />
+          </Perch>
+        )}
         {away && (
           <LatestTab
             fresh={Math.max(0, blocks.length - seen.current)}
@@ -534,4 +568,22 @@ function BotChat({
       </div>
     </div>
   )
+}
+
+/**
+ * Its character in its chat. While the user writes it looks at the last letter, and while they write or move the pointer
+ * it does not sleep, unless it is off.
+ */
+function Listener({ size, words, on }: { size: number; words: string; on: boolean }) {
+  const [letter, setLetter] = useState<Point | null>(null)
+  const last = useRef(words)
+  useEffect(() => {
+    if (last.current === words) return
+    last.current = words
+    // Without a cursor it looks down, where the box is.
+    setLetter(cursorPoint() ?? { x: window.innerWidth / 2, y: window.innerHeight })
+    const timer = setTimeout(() => setLetter(null), LISTENS_MS)
+    return () => clearTimeout(timer)
+  }, [words])
+  return <BotCharacter size={size} playful wakes={on} awake={on && words !== ''} looksAt={on ? letter : null} />
 }

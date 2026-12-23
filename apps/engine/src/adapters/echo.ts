@@ -114,9 +114,12 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             text = 'Noted.'
           } else if (verb === 'job') {
             // "job <ms> <what>": ends its answer while a job of its own runs in the background, and goes on after it.
+            // With " | <what to do>" at the end it leaves that to the user in its status, and only watches for it.
             const [ms = '1000', ...what] = rest.split(' ')
-            const jobs = [{ id: 'job-1', title: what.join(' ') || 'A job', since: Date.now() }]
-            for (const word of 'It runs in the background.'.split(/(?<= )/)) {
+            const [title, todo] = what.join(' ').split(' | ')
+            const jobs = [{ id: 'job-1', title: title || 'A job', since: Date.now() }]
+            const left = todo ? `\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: [todo] } })}\n\`\`\`` : ''
+            for (const word of `It runs in the background.${left}`.split(/(?<= )/)) {
               await sleep(delayMs, undefined, { signal: abort.signal })
               yield { type: 'text.delta' as const, text: word }
             }

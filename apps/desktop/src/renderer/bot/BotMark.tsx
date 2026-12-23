@@ -8,12 +8,3 @@ export function BotMark({ led = false }: { led?: boolean }) {
     <span className={styles.mark} aria-hidden />
   )
 }
-
-/** The same square as the icon of Vecdo Bot itself. */
-export function BotIcon() {
-  return (
-    <span className={styles.icon} aria-hidden>
-      <span className={styles.mark} />
-    </span>
-  )
-}

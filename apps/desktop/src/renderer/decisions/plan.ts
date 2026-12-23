@@ -1,4 +1,4 @@
-import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION } from '@vecdo/protocol'
+import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION, trashChosen } from '@vecdo/protocol'
 
 // What the Decision Box page shows, without React, so that tests can check it.
 
@@ -21,8 +21,25 @@ export function countedOnce({
   fromTerminal,
 }: Pick<Decision, 'category' | 'answer' | 'fromTerminal'>): string | null {
   if (!fromTerminal || answer !== PERMISSION.once) return null
-  return category === 'question' || category === 'signIn' || category === 'spend' ? null : 'Allow — counted once'
+  return isPermission({ category }) ? 'Allow — counted once' : null
 }
+
+/** Whether a decision lets an agent do something, like run a command: no question, sign-in or budget. */
+export const isPermission = ({ category }: Pick<Decision, 'category'>): boolean =>
+  category !== 'question' && category !== 'signIn' && category !== 'spend'
+
+/** The answers that allow what a permission asks. */
+const YES = new Set<string>([
+  ...[PERMISSION.once, PERMISSION.forTask, PERMISSION.always, PERMISSION.everything, FULL_ACCESS],
+])
+
+/** Whether a permission was allowed, all of it or, for a move to the Trash, some. Every other answer to one means no. */
+export const allows = ({ answer, trash }: Pick<Decision, 'answer' | 'trash'>): boolean =>
+  answer !== null && (YES.has(answer) || (trash !== null && trashChosen(answer, trash) !== null))
+
+/** Whether an answer to a permission is the user's own words, which the agent hears, and not one of the buttons. */
+export const inOwnWords = (decision: Pick<Decision, 'answer' | 'trash'>): boolean =>
+  decision.answer !== null && decision.answer !== PERMISSION.no && !allows(decision)
 
 /** What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”" or "Allowed up to $2". */
 export function resultOf(decision: Decision): string {
@@ -47,11 +64,15 @@ export function resultOf(decision: Decision): string {
       return 'Allowed for the task'
     case PERMISSION.always:
       return 'Always allowed'
+    case PERMISSION.everything:
+      return 'Everything allowed in the task'
     case PERMISSION.no:
       return 'Not allowed'
     case FULL_ACCESS:
       return 'Full access for the project'
     default:
+      // Only some of what would go to the Trash.
+      if (allows(decision)) return 'Allowed in part'
       // Every other answer to a permission means no, and the agent hears what it says.
       return `Answered ${quoted(answer)}`
   }
