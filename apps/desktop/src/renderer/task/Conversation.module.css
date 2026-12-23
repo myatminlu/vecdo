@@ -473,6 +473,17 @@
   text-align: right;
 }
 
+/* A permission that was answered: what was allowed, on the side of the user. */
+.permission {
+  align-self: flex-end;
+  display: flex;
+  width: min(80%, 460px);
+  padding: 9px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
 /* The answers to questions asked one after another, in one card on the side of the user. */
 .answers {
   align-self: flex-end;

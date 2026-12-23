@@ -210,6 +210,15 @@ The first three are on at first, and in Settings › General or with `vecdo nons
 
 When a limit stops a task that split work off, its card offers to go on with another account or another agent together with the tasks of it that stopped too. The account, the model and the effort can also be changed while an agent works: it finishes the step that runs, and the next one goes on from there.
 
+## When a task waits for you
+
+A task that waits for you stands in the **Decision Box** of the sidebar, and its tab has an amber dot:
+
+- A question or a permission of its agent, which you answer in its chat. After that the chat says what you allowed or refused, with the command in one line; a click opens all of it.
+- Something that you have to do outside the chat, like allowing a dialog of macOS, while the agent has ended its answer and only watches for it. The Decision Box says what it is, the chat says **Waiting for you** instead of a clock, and it counts on the Dock and comes as one notification. When it is done, the agent goes on by itself and the task leaves the Decision Box.
+
+An agent that has answered and only waits for its own commands, like a long test run, needs nothing from you: its new answer has a blue dot until you read it, without a notification. In the terminal, `vecdo decisions` and `vecdo tasks` say the same.
+
 ## Follow-ups
 
 Some work can only be judged later, like the logs of a server a week after a release. An agent plans that itself, with the time, what to look at and what you decide with it, and its chat shows it as a card where you change, start or cancel it. At its time Vecdo goes on in the same chat, and you get the answer as a notification. Follow-ups only read and report; one that may change something asks you first when it is planned. A chat has at most five that wait, they run with logins only, and a time that passed while Vecdo did not run starts when it is back. All of them are on the page **Automations**.

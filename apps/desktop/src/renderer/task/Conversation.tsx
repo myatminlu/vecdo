@@ -49,7 +49,7 @@ import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
 import { runOfDecision, runOfMessage } from '../decider/plan.ts'
 import type { Rate } from '../decider/Rating.tsx'
-import { countedOnce, FROM_TERMINAL } from '../decisions/plan.ts'
+import { countedOnce, FROM_TERMINAL, inOwnWords, isPermission } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import type { TaskFile } from '../panel/files.ts'
@@ -85,6 +85,7 @@ import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { PagePreview } from './PagePreview.tsx'
+import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
@@ -116,6 +117,8 @@ import { WakeLine } from './WakeLine.tsx'
 
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
+/** The same while nothing was answered in a chat, or its decisions have not come yet. */
+const NONE_ANSWERED: ReadonlyMap<string, Decision> = new Map()
 
 /** The name of an account, also of one that was removed. */
 export type NameOf = (accountId: string) => { name: string; account: Account | null }
@@ -141,6 +144,7 @@ export function Conversation({
   decider,
   fromTerminal = NO_DECISIONS,
   byBot = NO_DECISIONS,
+  answered = NONE_ANSWERED,
   onArtifact,
   beside = null,
   onOpenTask,
@@ -160,7 +164,7 @@ export function Conversation({
    * The turn that runs now, how long it has really worked, whether it waits for the user, and the colour of the agent
    * that runs it. `waitsFor`: what stands there while it waits for somebody else. `null` when none runs.
    */
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string } | null
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string; todo?: boolean } | null
   /** What the agent of the running turn runs in the background, and whether the turn waits for it. */
   jobs?: { jobs: Job[]; waiting: boolean } | null
   /** Stops the turn that runs, with what it runs in the background. */
@@ -193,6 +197,8 @@ export function Conversation({
   fromTerminal?: Decision[]
   /** Those that Vecdo Bot answered in the user's place, with why. */
   byBot?: Decision[]
+  /** The answered decisions of the chat and of its tasks, by their id, so that a permission says what was allowed. */
+  answered?: ReadonlyMap<string, Decision>
   /** Opens a page that the agent showed beside the chat, as a tab of the tool panel. */
   onArtifact?: (artifact: PageTab) => void
   /** The name of the page that the open panel shows beside the chat, whose card here says so. */
@@ -270,7 +276,15 @@ export function Conversation({
         {shown.map((block) => {
           switch (block.type) {
             case 'answers':
-              return <AnswersCard key={block.key} answers={block.answers} terminal={terminal} />
+              return (
+                <AnswersCard
+                  key={block.key}
+                  answers={block.answers}
+                  terminal={terminal}
+                  answered={answered}
+                  folder={folder}
+                />
+              )
             case 'user': {
               // Vecdo woke the chat about its tasks: its own quiet line, never a message of the user.
               if (block.woke)
@@ -485,6 +499,7 @@ export function Conversation({
                   onQuestion={onQuestion}
                   read={readAttachment}
                   locatorOf={locatorOf}
+                  answered={answered}
                 />
               )
             case 'split':
@@ -525,6 +540,33 @@ export function Conversation({
               if (run?.status === 'decided' && decider)
                 return <DeciderAnswer key={block.key} run={run} question={block.question} onRate={decider.onRate} />
               const from = terminal.get(block.decisionId)
+              const permission = permissionOf(answered, block.decisionId)
+              if (permission) {
+                // Their own words mean no, and the agent hears them: they stand under it as what the user wrote.
+                const words = inOwnWords(permission)
+                return (
+                  <div key={block.key} className={styles.answered}>
+                    <div className={styles.permission}>
+                      <PermissionAnswer decision={permission} folder={folder} />
+                    </div>
+                    {words ? (
+                      <UserMessage
+                        text={block.answer}
+                        at={block.at}
+                        reference={null}
+                        added={null}
+                        fromTerminal={from !== undefined}
+                      />
+                    ) : (
+                      <PermissionFoot
+                        at={block.at}
+                        copy={copyOfPermission(permission, folder)}
+                        fromTerminal={from !== undefined}
+                      />
+                    )}
+                  </div>
+                )
+              }
               return (
                 <div key={block.key} className={styles.answered}>
                   {block.question && <p className={styles.question}>{block.question}</p>}
@@ -657,7 +699,7 @@ function Working({
   nameOf,
 }: {
   blocks: Block[]
-  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string }
+  turn: { worked: Worked; waiting: boolean; colour: string; label?: string; waitsFor?: string; todo?: boolean }
   jobs: { jobs: Job[]; waiting: boolean } | null
   onStop: (() => void) | undefined
   folder: string | null
@@ -682,13 +724,19 @@ function Working({
   if (waitsForJobs && jobs) {
     const [only] = jobs.jobs
     const many = jobs.jobs.length > 1
+    // The user has something to do, which the status of the answer above says: no clock runs as if the agent worked.
+    const todo = turn.todo === true
     return (
       <div className={styles.waitsBlock} aria-live="polite" data-copy="skip">
         <div className={styles.working}>
-          <PixelV colour={turn.colour} />
-          <span ref={clock} className={styles.clock}>
-            {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
-          </span>
+          <PixelV colour={turn.colour} waiting={todo} />
+          {todo ? (
+            <span className={styles.workingWaiting}>Waiting for you</span>
+          ) : (
+            <span ref={clock} className={styles.clock}>
+              {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
+            </span>
+          )}
           <button
             type="button"
             className={styles.waitsFor}
@@ -696,7 +744,11 @@ function Working({
             disabled={!many}
             onClick={() => setListed(!listed)}
           >
-            {many ? (
+            {todo ? (
+              <span className={styles.inBackground}>
+                {many ? `· ${jobs.jobs.length} jobs` : `· ${only?.title}`} in the background
+              </span>
+            ) : many ? (
               `Waiting for ${jobs.jobs.length} jobs it started`
             ) : (
               <>
@@ -1071,18 +1123,58 @@ function useLaterThanJustNow(at: number): void {
   }, [at])
 }
 
+/** The permission that an answer was given to, once its decision has come. `null` for a question. */
+function permissionOf(answered: ReadonlyMap<string, Decision>, decisionId: string): Decision | null {
+  const decision = answered.get(decisionId)
+  return decision && isPermission(decision) ? decision : null
+}
+
+/** Under an answered permission: when, and Copy, like under a message of the user. */
+function PermissionFoot({ at, copy, fromTerminal }: { at: number; copy: string; fromTerminal: boolean }) {
+  const [copied, setCopied] = useState(false)
+  useLaterThanJustNow(at)
+  return (
+    <div className={styles.metadata} data-copy="skip">
+      {fromTerminal && <span className={styles.fromTerminal}>{FROM_TERMINAL}</span>}
+      <span className={styles.meta}>{sentAt(at)}</span>
+      <button
+        type="button"
+        className={styles.copy}
+        onClick={() =>
+          void navigator.clipboard.writeText(copy).then(() => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 1500)
+          })
+        }
+      >
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  )
+}
+
 /** The answers of the user to questions asked one after another, in one card, numbered like the questions. */
 function AnswersCard({
   answers,
   terminal,
+  answered,
+  folder,
 }: {
   answers: AnswerBlock[]
+  answered: ReadonlyMap<string, Decision>
+  /** The folder of the task, which its commands do not say again. */
+  folder: string | null
   /** The decisions that were answered with `vecdo` in a terminal, by their id. */
   terminal: ReadonlyMap<string, Decision>
 }) {
   const [copied, setCopied] = useState(false)
   const copy = () => {
-    const text = answers.map(({ question, answer }, index) => `${index + 1}. ${question}\n${answer}`).join('\n\n')
+    const text = answers
+      .map(({ decisionId, question, answer }, index) => {
+        const permission = permissionOf(answered, decisionId)
+        return `${index + 1}. ${permission ? copyOfPermission(permission, folder) : `${question}\n${answer}`}`
+      })
+      .join('\n\n')
     void navigator.clipboard.writeText(text).then(() => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
@@ -1100,6 +1192,24 @@ function AnswersCard({
       {answers.map(({ key, decisionId, question, answer }, index) => {
         const from = terminal.get(decisionId)
         const { words, recommended } = answerWords((from && countedOnce(from)) ?? answer)
+        const permission = permissionOf(answered, decisionId)
+        if (permission)
+          return (
+            <div key={key} className={styles.answerRow}>
+              <span className={styles.answerNumber}>{index + 1}</span>
+              <PermissionAnswer decision={permission} folder={folder} />
+              {(from || inOwnWords(permission)) && (
+                <span className={styles.answerWords}>
+                  {inOwnWords(permission) && <Linked text={words} />}
+                  {from && (
+                    <span className={styles.fromTerminal} data-copy="skip">
+                      {FROM_TERMINAL}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+          )
         return (
           <div
             key={key}
@@ -1706,8 +1816,10 @@ function MemberLine({
   onQuestion,
   read,
   locatorOf,
+  answered,
 }: {
   line: FamilyLine
+  answered: ReadonlyMap<string, Decision>
   onArtifact?: (artifact: PageTab) => void
   onQuestion?: (order: number) => void
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
@@ -1760,7 +1872,20 @@ function MemberLine({
           </button>
         </div>
       )
-    case 'answered':
+    case 'answered': {
+      const permission = line.byBot ? null : permissionOf(answered, line.decisionId)
+      if (permission)
+        return (
+          <div className={styles.memberLine}>
+            <TaskNumber member={line.member} tone="quiet" />
+            <div className={styles.memberAnswered}>
+              <PermissionAnswer decision={permission} folder={null} />
+              <span className={styles.memberTime} data-copy="skip">
+                {timeOfDay(line.at)}
+              </span>
+            </div>
+          </div>
+        )
       return (
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
@@ -1777,6 +1902,7 @@ function MemberLine({
           </p>
         </div>
       )
+    }
     case 'artifact':
       return (
         <div className={styles.memberLine}>
