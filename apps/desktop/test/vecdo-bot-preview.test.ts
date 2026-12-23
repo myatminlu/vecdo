@@ -3,7 +3,7 @@ import type { EngineClient } from '@vecdo/client'
 import type { Account, Attachment, Chat, ChatEvent, Decision, Project, VecdoBot, Workspace } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { BOARD, type BotPages, COMPUTER, closeTabs, tabOfPage } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES, openPage, showPage } from '../src/renderer/panel/pages.ts'
 
@@ -271,6 +271,38 @@ test('in a narrow window the page lies over the chat, with a way back to the que
   await click('Preview')
   await click(`Close ${PAGE}`)
   expect(holder.querySelector('[aria-label="Board of Vecdo Bot"]')).toBeNull()
+})
+
+test('⌘L and ⌘↓ bring the chat back from under the tabs first, and then do what they do there', async () => {
+  const command = { metaKey: true }
+  const scrolled = vi.spyOn(HTMLElement.prototype, 'scrollTo')
+  onTestFinished(() => scrolled.mockRestore())
+  // In a wide window and in a narrow one, where the tabs lie over the chat without being asked to.
+  for (const width of [1200, 600]) {
+    room = width
+    const { holder, click, press, flush } = await shown()
+    const covered = () => holder.querySelector('[data-covered]') !== null
+    const cover = async () => {
+      await click('Preview')
+      if (width === 1200) await click('Over the whole window')
+      expect(covered()).toBe(true)
+      expect(holder.querySelector('[data-composer]')).not.toBe(document.activeElement)
+    }
+    await cover()
+    await press('l', { ...command, code: 'KeyL' })
+    await flush()
+    expect(covered()).toBe(false)
+    expect(document.activeElement).toBe(holder.querySelector('[data-composer]'))
+
+    await cover()
+    scrolled.mockClear()
+    await press('ArrowDown', { ...command, code: 'ArrowDown' })
+    await flush()
+    expect(covered()).toBe(false)
+    expect(scrolled).toHaveBeenCalled()
+    for (const unmount of unmounts.splice(0)) unmount()
+    holder.remove()
+  }
 })
 
 test('tabs that close together leave the one shown, else the one whose menu it was, at last the board', () => {

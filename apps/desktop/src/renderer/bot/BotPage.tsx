@@ -152,6 +152,13 @@ export function BotPage(props: PageProps) {
   const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
   /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
   const covered = board && tabs && (whole || !room)
+  /** What happens in the chat: when that is under the tabs it comes back first, because nothing there takes the keys. */
+  const inChat = (then: () => void) => {
+    if (!covered) return then()
+    if (whole) onWhole(false)
+    else onBoard?.(null)
+    requestAnimationFrame(then)
+  }
   // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
   useLayoutEffect(() => {
     if (covered && view.current?.contains(document.activeElement))
@@ -204,6 +211,7 @@ export function BotPage(props: PageProps) {
             choose={choose}
             choosing={choosing}
             choiceProblem={choiceProblem}
+            inChat={inChat}
             onPreview={(shown, projectId) => open(tabOfPage(shown, projectId))}
           />
         </div>
@@ -230,10 +238,7 @@ export function BotPage(props: PageProps) {
                 pages={pages}
                 onPages={(change) => onPages?.(change)}
                 beside={room}
-                onBack={() => {
-                  onBoard?.(null)
-                  requestAnimationFrame(() => focusComposer(false))
-                }}
+                onBack={() => inChat(() => focusComposer(false))}
                 whole={tabs && whole}
                 onWhole={onWhole}
                 news={news}
@@ -274,6 +279,7 @@ function BotChat({
   choose,
   choosing,
   choiceProblem,
+  inChat,
   onPreview,
 }: PageProps & {
   chatId: string
@@ -281,6 +287,8 @@ function BotChat({
   choose: (worksOn: BotSettings['worksOn']) => void
   choosing: RefObject<Promise<void> | null>
   choiceProblem: string | null
+  /** Does something in the chat, which comes back first when it is under the tabs. */
+  inChat: (then: () => void) => void
   /** Opens the page that a task of a project showed for its question. */
   onPreview: (page: ShownPage, projectId: string) => void
 }) {
@@ -423,19 +431,19 @@ function BotChat({
       : Promise.resolve(false)
 
   // ⌘L writes to the bot, ⌘. stops what it does now, ⌘↓ goes to the latest message, like in a task.
-  const keys = useRef({ running, stop, latest: toLatest })
-  keys.current = { running, stop, latest: toLatest }
+  const keys = useRef({ running, stop, latest: toLatest, inChat })
+  keys.current = { running, stop, latest: toLatest, inChat }
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const { running, stop, latest } = keys.current
+      const { running, stop, latest, inChat } = keys.current
       const inWords = hasWords(document.activeElement)
       const key = taskKeyOf(shortcutOf(event, mac), { running, folded: false, inWords })
       if (!key) return
       event.preventDefault()
       if (key === 'stop') stop()
-      else if (key === 'latest') latest()
-      else focusComposer(false)
+      else if (key === 'latest') inChat(latest)
+      else inChat(() => focusComposer(false))
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
