@@ -457,7 +457,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   // What is left of a login is kept for the user, in words to them.
   expect(holder.querySelector('[title*="kept for you"]')?.textContent).toContain('12% left')
   expect(holder.querySelector('[title="This brake holds it now"]')?.textContent).toBe('Tasks started40 / 40')
-  expect(holder.textContent).toContain('Wake-ups31 · no limit')
+  expect(holder.textContent).toContain('Tasks started40 / 40Wake-ups31TODO')
   const goals = [...holder.querySelectorAll<HTMLButtonElement>('button[title="SIM"]')]
   expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
 })
@@ -621,8 +621,8 @@ test('its settings tick only logins, send only what changed, and turn it on with
   expect(holder.textContent).not.toContain('Its notes')
 
   await click(holder.querySelector<HTMLElement>(`[id="bot-${saya.id}"]`) as HTMLElement)
-  const unlimited = [...holder.querySelectorAll('label')].find((one) => one.textContent === 'Unlimited')
-  await click(unlimited?.querySelector('input') as HTMLElement)
+  // Nothing limits how often it is woken, so there is nothing to set.
+  expect(holder.textContent).not.toContain('Wake-ups')
   const keep = holder.querySelector<HTMLInputElement>('input[aria-label="Percent kept for you"]') as HTMLInputElement
   const type = (words: string) =>
     act(async () => {
@@ -636,11 +636,7 @@ test('its settings tick only logins, send only what changed, and turn it on with
   // Letters are no number: it stays as it was.
   await type('many')
   await act(async () => keep.blur())
-  expect(of('settings.set')).toEqual([
-    { vecdoBot: { logins: [saya.id] } },
-    { vecdoBot: { wakesADay: null } },
-    { vecdoBot: { keep: 90 } },
-  ])
+  expect(of('settings.set')).toEqual([{ vecdoBot: { logins: [saya.id] } }, { vecdoBot: { keep: 90 } }])
 
   const toggle = holder.querySelector<HTMLElement>('[role="switch"]') as HTMLElement
   await click(toggle)
