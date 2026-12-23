@@ -3864,6 +3864,8 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
   const named = special(ran.path) ? ran.path : verb !== undefined && special(verb) ? verb : undefined
   // Nothing to read in the words: not the line either.
   if (named === undefined && !call.words.some((word) => variable.test(word))) return undefined
+  // With / on Windows too, as sh has it there: a \ would only take its meaning from the letter after it.
+  const folder = homedir().replaceAll('\\', '/')
   const home = !touches('HOME', line)
   // A line that sets IFS splits values at its letters, like IFS=,; X=push,--force,…; git $X (B7).
   const ifs = touches('IFS', line) ? (setsOtherwise('IFS', line) ? null : valuesOf('IFS', line).at(-1)) : ' \t\n'
@@ -3873,11 +3875,11 @@ function namedByVariableOf(call: Call, line: string): string | null | undefined 
   const value = (word: string, all: boolean) =>
     word.replace(/\$(\w+)|\$\{(\w+)\}|\$\{[^}]*\}|\$\(|`/g, (whole, bare?: string, braced?: string) => {
       const name = bare ?? braced
-      if (name === 'HOME' && home) return all ? homedir() : whole
+      if (name === 'HOME' && home) return all ? folder : whole
       const set = name === undefined || setsOtherwise(name, line) ? undefined : valuesOf(name, line).at(-1)
       // The program with the home folder in it, like A="$HOME/Library/Android/sdk/platform-tools/adb" before "$A" shell
       // …. Not in other words: what sets up a shell, like export PATH="$PYENV_ROOT/bin:$PATH", is known as it is written.
-      const given = all && home ? set?.replace(/\$HOME(?=\/|$)|\$\{HOME\}/g, homedir()) : set
+      const given = all && home ? set?.replace(/\$HOME(?=\/|$)|\$\{HOME\}/g, folder) : set
       if (given === undefined || variable.test(given) || splits === null) {
         if (all) unknown = true
         return whole
