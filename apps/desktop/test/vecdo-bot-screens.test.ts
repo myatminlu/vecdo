@@ -324,11 +324,36 @@ test('the sidebar has the bot on top and its mark on its tasks, and hides This c
       .some((one) => one.querySelector('[aria-label="Led by Vecdo Bot"]'))
   expect([marked('Checkout'), marked('ကိုယ်ပိုင် အလုပ်')]).toEqual([true, false])
   expect(holder.textContent).not.toContain('This computer')
-
   // An engine from before it: no row, and nothing is hidden.
   const older = await draw(sidebar({ ...data, bot: null }))
   expect(older.querySelector('button[aria-label^="Vecdo Bot."]')).toBeNull()
   expect(older.textContent).toContain('This computer')
+})
+
+test('a task in the Decision Box has its menu there, where it is handed over, and does not open by that', async () => {
+  const { sideOf, withoutBot } = await import('../src/renderer/bot/plan.ts')
+  const { listsOf } = await import('../src/renderer/state/same.ts')
+  const { data, mine } = world()
+  const waits = { ...mine, chat: { ...mine.chat, status: 'waiting' as const } }
+  const done: string[] = []
+  const holder = await draw(
+    createElement(app.Sidebar, {
+      data: listsOf(undefined, withoutBot(data), [waits], sideOf(data, false)).sidebar,
+      ...{ tasks: [waits], route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
+      onRoute: () => done.push('opened'),
+      ...{ onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {}, onKeepIdea: () => {} },
+      ...{ onHide: () => {}, projectActions: () => [], onShowProject: () => {} },
+      taskActions: ({ workspace }: Task) => [
+        { key: 'bot', name: 'Hand to Vecdo Bot', onPick: () => done.push(workspace.id) },
+      ],
+    } as Parameters<typeof app.Sidebar>[0]),
+  )
+  const box = holder.querySelector('[aria-label="Decision Box"]')
+  const row = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.includes(mine.chat.title))
+  await act(async () => void row?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })))
+  const hand = [...document.querySelectorAll('button')].find((one) => one.textContent?.includes('Hand to Vecdo Bot'))
+  if (hand) await click(hand)
+  expect(done).toEqual([mine.workspace.id])
 })
 
 const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unknown> = {}) =>
