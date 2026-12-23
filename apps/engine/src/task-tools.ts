@@ -51,7 +51,7 @@ import {
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
-import { accessOf, botSettings, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -857,7 +857,7 @@ export class TaskTools {
 
   /** Throws when a task of Vecdo Bot names a login that the user did not tick for the bot, or one that is kept. */
   #ledMayUse(caller: Caller, account: Account, model: string): void {
-    const closed = this.#isLed(caller) && closedFor(account, model, botSettings(this.#store.getSettings()))
+    const closed = this.#isLed(caller) && closedFor(account, model, botRules(this.#store))
     if (closed)
       throw new Refused(`${account.label} ${closed}, and Vecdo Bot leads this task. Name another login, or none.`)
   }
@@ -968,7 +968,7 @@ export class TaskTools {
 
   /** Whether an account starts nothing now: it was removed or paused, or its limits are known to be used up. */
   #cannotWork(caller: Caller, account: Account, model: string): boolean {
-    if (this.#isLed(caller)) return closedFor(account, model, botSettings(this.#store.getSettings())) !== null
+    if (this.#isLed(caller)) return closedFor(account, model, botRules(this.#store)) !== null
     if (account.removedAt !== null || isPaused(account)) return true
     const { left, sure } = leftNow(account, model)
     return account.kind === 'login' && sure && left === 0

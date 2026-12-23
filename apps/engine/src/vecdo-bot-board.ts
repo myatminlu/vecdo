@@ -18,7 +18,7 @@ import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
-import { botSettings, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
+import { botRules, closedFor, lendable, taskModelOf } from './vecdo-bot-rules.ts'
 
 // What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
 // wrote itself. Every part has a limit of its own, so that a chat that lives for months costs as much at every wake-up
@@ -208,7 +208,7 @@ function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
 
 /** The logins that the user ticked, each with what is left and why nothing starts on it now. */
 function loginsOf(store: Store, now: number): BotLogin[] {
-  const rules = botSettings(store.getSettings())
+  const rules = botRules(store, now)
   return store
     .listAccounts()
     .filter(({ id, kind }) => kind === 'login' && rules.logins.includes(id))
@@ -216,7 +216,12 @@ function loginsOf(store: Store, now: number): BotLogin[] {
       const model = taskModelOf(store, account)
       const { left } = leftNow(account, model, now)
       const { id: accountId, label, family } = account
-      return { accountId, label, family, left, closed: closedFor(account, model, rules, now) }
+      const offer = lendable(account, model, rules, now)
+      return {
+        ...{ accountId, label, family, left, closed: closedFor(account, model, rules, now) },
+        lend: 'until' in offer ? { until: offer.until } : null,
+        lentUntil: rules.lent?.get(accountId) ?? null,
+      }
     })
 }
 
@@ -350,13 +355,21 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     : kept.join('\n')
 }
 
+const pad = (n: number) => String(n).padStart(2, '0')
+
+/** A time as the user's clock shows it. */
+export function clock(at: number): string {
+  const day = new Date(at)
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())} ${pad(day.getHours())}:${pad(day.getMinutes())}`
+}
+
 /** The brakes and the logins in words, for the bot. */
 export function authorityText({ brakes, logins }: BotBoard, worksOn: string | null): string {
   const { agents, tasks, wakes } = brakes
   const open = logins.filter(({ closed }) => closed === null)
   const closed = logins.filter(({ closed }) => closed !== null)
-  const named = ({ label, family, left }: BotLogin) =>
-    `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`})`
+  const named = ({ label, family, left, lentUntil }: BotLogin) =>
+    `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
     `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
     `- Tasks started today: ${tasks.used} of ${tasks.of}.`,

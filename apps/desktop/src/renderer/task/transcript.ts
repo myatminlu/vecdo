@@ -181,6 +181,8 @@ export type Block =
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks that the user asked it to lead. */
   | { type: 'lead.asked'; key: string; workspaceIds: string[]; text: string }
+  /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
+  | { type: 'lend.asked'; key: string; accountId: string; text: string }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -500,6 +502,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'lead.asked':
+      case 'lend.asked':
         blocks.push({ ...event, key })
         break
       case 'artifact':
