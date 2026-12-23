@@ -276,7 +276,7 @@ test('a task that stands still wakes it once', async () => {
 
 test('a task whose checks wait for their turn does not stand still', async () => {
   let busy = true
-  const { client, tell, project, has, woken, wakesOf, plan, eventsOf, clock } = await setup({
+  const { client, tell, project, has, woken, wakesOf, plan, eventsOf, clock, idOf } = await setup({
     delays: { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs: 24 * HOUR },
     checkQueue: { crowded: () => busy, lookMs: 20 },
   })
@@ -290,6 +290,11 @@ test('a task whose checks wait for their turn does not stand still', async () =>
   const { id } = await has('Write', 'running')
   const events = await eventsOf(id)
   await vi.waitFor(() => expect(events.at(-1)?.event.type).toBe('check.waiting'), PATIENTLY)
+  // What the user writes meanwhile waits too, and does not make it look as if the turn stood still.
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: id, accountId: idOf('Saya'), model: 'x', text: 'And the footer' },
+  })
+  await vi.waitFor(() => expect(events.at(-1)?.event.type).toBe('message.added'), PATIENTLY)
   // Much longer than a standstill, and the bot has looked at the clock since: it could do nothing about it.
   clock.ahead += 30 * MINUTE
   await settled()

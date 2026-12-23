@@ -616,18 +616,6 @@ export class Store {
     return row?.at ?? null
   }
 
-  /** Whether the checks of a turn wait for their turn now, see `CheckQueue`. */
-  waitsToCheck(turnId: string): boolean {
-    const [last] = this.#db
-      .select({ event: events.event })
-      .from(events)
-      .where(eq(events.turnId, turnId))
-      .orderBy(desc(events.seq))
-      .limit(1)
-      .all()
-    return last?.event.type === 'check.waiting'
-  }
-
   /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}

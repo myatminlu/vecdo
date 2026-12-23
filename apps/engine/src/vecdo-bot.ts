@@ -826,7 +826,7 @@ export class VecdoBot implements BotWakes {
     const stood = moved === null ? 0 : now - Math.max(moved, this.#awakeSince)
     if (stood < this.#delays.stuckMs) return null
     // Its checks wait for those of other tasks, which always goes on by itself (check-queue.ts).
-    if (this.#store.waitsToCheck(turnId)) return null
+    if (this.#runner.waitsToCheck(turnId)) return null
     const told = this.#store.countWakes('task.stuck', turnId)
     return stood >= this.#delays.stuckMs * 2 ** told ? `stuck:${turnId}:${moved}` : null
   }

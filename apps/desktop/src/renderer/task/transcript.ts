@@ -63,7 +63,7 @@ export interface CheckStep {
 }
 
 /** The checks of the turn wait until they may run, and for what. */
-export type ChecksWait = Omit<Extract<TurnEvent, { type: 'check.waiting' }>, 'type'>
+export type ChecksWait = Omit<Extract<TurnEvent, { type: 'check.waiting' }>, 'type'> & { turnId: string }
 
 export interface ReviewStep {
   accountId: string
@@ -305,19 +305,19 @@ export function transcript(events: ChatEvent[]): Block[] {
     if (step) step.unfinished = true
     reviewing[which] = null
   }
-  /** Where the checks wait for their turn now. */
-  let checksWait: Extract<Block, { type: 'activity' }> | null = null
+  /** Where the checks of a turn wait for their turn now, by its id: those of a merge may wait beside the next turn. */
+  const checksWait = new Map<string, Extract<Block, { type: 'activity' }>>()
   /** They no longer wait: they go on in `next`, or the turn has ended. Where nothing else happened, nothing is left. */
-  const noLongerWait = (next: Block | null) => {
-    const block = checksWait
-    checksWait = null
-    if (!block) return
+  const noLongerWait = (turnId: string, next: Block | null) => {
+    const block = checksWait.get(turnId)
+    checksWait.delete(turnId)
+    if (block?.waits?.turnId !== turnId) return
     delete block.waits
     const empty = !block.tools.length && !block.checks.length && !block.review && !block.thoughts?.length
     if (empty && block !== next) blocks.splice(blocks.indexOf(block), 1)
   }
-  const ended = () => {
-    noLongerWait(null)
+  const ended = (turnId: string) => {
+    noLongerWait(turnId, null)
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
@@ -340,7 +340,7 @@ export function transcript(events: ChatEvent[]): Block[] {
     )
       endedAt.set(turnId, seq)
     const key = String(seq)
-    work.add({ at, event })
+    work.add({ at, turnId, event })
     reviews.add(event)
     if (event.type !== 'thinking') {
       if (thinking) thinking.thought.ms = Math.max(0, at - thinking.since)
@@ -384,7 +384,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'turn.finished': {
-        ended()
+        ended(turnId)
         const ms = work.worked?.ms
         if (ms !== undefined) blocks.push({ type: 'worked', key, ms, ...reviews.outcome })
         // What the agent left to the user in its status: a card of its own under the answer, mostly optional.
@@ -447,13 +447,14 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'check.waiting': {
-        checksWait ??= activity(key)
-        checksWait.waits = { checks: event.checks, waitsFor: event.waitsFor, running: event.running }
+        const block = checksWait.get(turnId) ?? activity(key)
+        checksWait.set(turnId, block)
+        block.waits = { turnId, checks: event.checks, waitsFor: event.waitsFor, running: event.running }
         break
       }
       case 'check.started': {
         const block = activity(key)
-        noLongerWait(block)
+        noLongerWait(turnId, block)
         block.checks.push({ name: event.name, command: event.command, ok: null, output: '' })
         break
       }
@@ -530,7 +531,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         if (event.merge.state !== 'checking' || (review && !['waiting', 'running'].includes(review.state)))
           unanswered('merge')
         // Nor do its checks wait any more, when it was stopped before their turn came.
-        if (event.merge.state !== 'checking') noLongerWait(null)
+        if (event.merge.state !== 'checking') noLongerWait(turnId, null)
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
@@ -563,15 +564,15 @@ export function transcript(events: ChatEvent[]): Block[] {
         note(key, { kind: 'notice', text: goesOnAt(event.until) })
         break
       case 'turn.failed':
-        ended()
+        ended(turnId)
         note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
         break
       case 'turn.stopped':
-        ended()
+        ended(turnId)
         note(key, { kind: 'stopped', by: event.by, ...worked() })
         break
       case 'turn.paused':
-        ended()
+        ended(turnId)
         note(key, { kind: 'paused', by: event.by, at, detail: pausedDetail(event), ...worked() })
         break
       case 'retry':
@@ -852,7 +853,6 @@ export function activityLine(
  * check or the review that runs, else what it did so far.
  */
 export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (accountId: string) => string): string {
-  if (block.waits) return `Waiting to check · ${checksWaitFor(block.waits)}`
   const tool = block.tools.findLast((step) => step.ok === null)
   if (tool) {
     const verb = {
@@ -1002,10 +1002,24 @@ export function sentAt(at: number, now = Date.now()): string {
   return `${DAY.format(date)}, ${timeOfDay(at)}`
 }
 
-/** The checks of the last turn, for the tool panel: those after the last message of the user. */
+/**
+ * The checks of the last turn, for the tool panel: those after the last message of the user, and those that wait for
+ * their turn, also when the user has written since they began to wait.
+ */
 export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
-  return blocks.slice(start + 1).flatMap((block) => (block.type === 'activity' ? checksIn(block) : []))
+  return blocks.flatMap((block, n) =>
+    block.type === 'activity' ? checksIn(n > start ? block : { ...block, checks: [] }) : [],
+  )
+}
+
+/**
+ * What the working line says while the checks of a turn wait for their turn, else `null`. It is looked for in all of the
+ * chat: a message of the user or a note that came after they began to wait does not mean that anything works.
+ */
+export function checksWaitLine(blocks: Block[], turnId: string | undefined): string | null {
+  const block = blocks.findLast((block) => block.type === 'activity' && block.waits?.turnId === turnId)
+  return block?.type === 'activity' && block.waits ? `Waiting to check · ${checksWaitFor(block.waits)}` : null
 }
 
 /** The checks of an activity: those that ran or run, and those that wait for their turn. */

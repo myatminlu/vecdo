@@ -174,7 +174,7 @@ async function setup(
   const events = await collect(client, chat.id)
   const start = (text = 'Write the code') =>
     client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'writer', text })
-  return { client, engine, accountId, told, guard, chat, project, workspace, events, start }
+  return { client, engine, told, guard, chat, project, workspace, events, start }
 }
 
 const kinds = (events: ChatEvent[]) =>

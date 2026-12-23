@@ -792,6 +792,7 @@ export function TaskView({
                   turn={
                     chat.lastTurn?.status === 'running'
                       ? {
+                          id: chat.lastTurn.id,
                           // Until its events have come, since it started.
                           worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
                           waiting: ownDecisions.length > 0,

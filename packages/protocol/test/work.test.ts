@@ -12,9 +12,9 @@ const answered = (decisionId: string): TurnEvent => ({ type: 'decision.answered'
 const tool: TurnEvent = { type: 'tool.started', id: 't1', kind: 'command', title: 'cd apps/api && sed -i …' }
 const jobs: TurnEvent = { type: 'jobs', jobs: [{ id: 'j1', title: 'pnpm build', since: 0 }], waiting: true }
 
-const clockOf = (events: [number, TurnEvent][]) => {
+const clockOf = (events: [number, TurnEvent, string?][]) => {
   const clock = new WorkClock()
-  for (const [at, event] of events) clock.add({ at, event })
+  for (const [at, event, turnId = 't1'] of events) clock.add({ at, turnId, event })
   return clock.worked
 }
 
@@ -94,6 +94,13 @@ test('the time that the checks wait for their turn is no work', () => {
     ms: 5 * MINUTE,
     since: null,
   })
+  // Nor do they stop the clock of the next turn, which an automation started beside them.
+  const beside: [number, TurnEvent, string?][] = [
+    [0, started, 't2'],
+    [MINUTE, waits, 't1'],
+    [4 * MINUTE, check, 't1'],
+  ]
+  expect(clockOf(beside)).toEqual({ ms: 0, since: 0 })
   // Stopped while they wait.
   expect(
     clockOf([

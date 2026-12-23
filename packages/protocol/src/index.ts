@@ -1336,27 +1336,32 @@ export class WorkClock {
   readonly #asked = new Set<string>()
   /** The checks of the turn wait for their turn, which is no work. */
   #waitsToCheck = false
+  /** The turn that the clock is of. The checks of a merge of an earlier one may wait beside it. */
+  #turnId = ''
   /** When the last event of the turn came. */
   #last = 0
 
-  add({ at, event }: Pick<ChatEvent, 'at' | 'event'>): void {
+  add({ at, turnId, event }: Pick<ChatEvent, 'at' | 'turnId' | 'event'>): void {
     const last = this.#last
     this.#last = at
     if (event.type === 'turn.started') {
       this.#worked = { ms: 0, since: at }
       this.#asked.clear()
       this.#waitsToCheck = false
+      this.#turnId = turnId
     } else if (event.type === 'decision.asked') {
       this.#stop(at)
       this.#asked.add(event.decisionId)
     } else if (event.type === 'decision.answered') {
       if (this.#worked && this.#asked.delete(event.decisionId) && this.#asked.size === 0) this.#worked.since = at
     } else if (event.type === 'check.waiting') {
-      // Not of a merge of the Decider, which checks after the turn has ended.
-      if (this.#worked?.since != null) this.#waitsToCheck = true
+      // Not of a merge of the Decider, which checks after its turn has ended, maybe beside the next one.
+      if (this.#worked?.since == null || turnId !== this.#turnId) return
+      this.#waitsToCheck = true
       this.#stop(at)
     } else if (event.type === 'check.started') {
-      if (this.#worked && this.#waitsToCheck) this.#worked.since = at
+      if (!this.#worked || !this.#waitsToCheck || turnId !== this.#turnId) return
+      this.#worked.since = at
       this.#waitsToCheck = false
     } else if (
       event.type === 'turn.finished' ||
@@ -1394,7 +1399,7 @@ export function checksWaitFor({
 }
 
 /** How long the last turn of a chat has worked, from its events. `null` when it has none. */
-export function workOf(events: readonly Pick<ChatEvent, 'at' | 'event'>[]): Worked | null {
+export function workOf(events: readonly Pick<ChatEvent, 'at' | 'turnId' | 'event'>[]): Worked | null {
   const clock = new WorkClock()
   const start = events.findLastIndex(({ event }) => event.type === 'turn.started')
   for (const record of start < 0 ? [] : events.slice(start)) clock.add(record)

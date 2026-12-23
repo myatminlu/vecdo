@@ -202,6 +202,8 @@ class App {
   #worker: Account | undefined
   #turn: Pick<Turn, 'id' | 'createdAt'> | null = null
   #doing = ''
+  /** What the checks of the turn wait for, until they start, whatever comes in between, like a message. */
+  #checksWait = ''
   #waiting: Decision[] = []
   #highlighted = 0
   /** While a list is open. */
@@ -330,7 +332,7 @@ class App {
     // Only the time it really worked: while it waits for the user, the question says for how long.
     const time = duration(this.#transcript.workedUntil(Date.now()))
     const waits = this.#decision && strongAmber(botLooks(this.#decision) ? 'Vecdo Bot looks first' : 'Waiting for you')
-    const doing = waits ?? `${blue(frame)} ${this.#doing || 'Working'}`
+    const doing = waits ?? `${blue(frame)} ${this.#checksWait || this.#doing || 'Working'}`
     return [ends(` ${doing}`, quiet(`${time} · esc to stop `), width)]
   }
 
@@ -579,6 +581,7 @@ class App {
     this.#reading.open(task.chat.id)
     this.#turn = null
     this.#doing = ''
+    this.#checksWait = ''
     this.#highlighted = 0
     this.#transcript.rule(taskName(task.workspace))
     this.#tui.terminal.setTitle(`${APP.name} · ${taskName(task.workspace)}`)
@@ -634,14 +637,22 @@ class App {
     }
     if (event.type === 'tool.started' && event.kind === 'command')
       this.#doing = `Running ${event.title.split('\n')[0]?.slice(0, 60)}`
-    if (event.type === 'check.waiting') this.#doing = `Waiting to check · ${checksWaitFor(event)}`
-    if (event.type === 'check.started') this.#doing = `Checking ${event.name}`
+    // Not those of a merge, which checks after its turn has ended.
+    if (event.type === 'check.waiting' && turnId === this.#turn?.id)
+      this.#checksWait = `Waiting to check · ${checksWaitFor(event)}`
+    if (event.type === 'check.started') {
+      this.#doing = `Checking ${event.name}`
+      if (turnId === this.#turn?.id) this.#checksWait = ''
+    }
     const ended =
       event.type === 'turn.finished' ||
       event.type === 'turn.failed' ||
       event.type === 'turn.stopped' ||
       event.type === 'turn.paused'
-    if (ended) this.#turn = null
+    if (ended) {
+      this.#turn = null
+      this.#checksWait = ''
+    }
     this.#animate()
   }
 

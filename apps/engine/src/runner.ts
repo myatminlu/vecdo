@@ -416,6 +416,8 @@ export class Runner {
   readonly #green = new Map<string, Green>()
   /** Lets the checks of a few tasks run at once, and the others wait for their turn. */
   readonly #checkQueue: CheckQueue
+  /** The turns whose checks wait for their turn now, also those of a merge. */
+  readonly #waitToCheck = new Set<string>()
   #closing = false
 
   constructor(parts: {
@@ -954,6 +956,11 @@ export class Runner {
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */
   isUnguarded(turnId: string): boolean {
     return this.#unguarded.has(turnId)
+  }
+
+  /** Whether the checks of a turn wait for their turn now, whatever else is stored of it meanwhile, like a message. */
+  waitsToCheck(turnId: string): boolean {
+    return this.#waitToCheck.has(turnId)
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */
@@ -2585,6 +2592,7 @@ export class Runner {
     if (running.stoppedBy) return null
     const stop = new AbortController()
     running.check = stop
+    this.#waitToCheck.add(turn.id)
     try {
       return await this.#checkQueue.enter(stop.signal, (waitsFor, others) => {
         const waiting = checks.map(({ name, command }) => ({ name, command }))
@@ -2592,6 +2600,7 @@ export class Runner {
       })
     } finally {
       running.check = null
+      this.#waitToCheck.delete(turn.id)
     }
   }
 
