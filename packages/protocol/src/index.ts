@@ -564,6 +564,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, so the engine shows a card for them. It
+   * hands nothing over: only `bot.hand` does, with the signature of the app in which the user presses the button.
+   * `text` says it for clients without buttons, and how each task stands now is in its workspace.
+   */
+  z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
