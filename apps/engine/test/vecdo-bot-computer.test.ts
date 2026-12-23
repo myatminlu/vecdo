@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 import type { ComputerEyes, Container } from '../src/computer-look.ts'
+import { isWindows } from '../src/platform.ts'
 import { GB, pretendEyes, program, running } from './pretend-computer.ts'
 import { MINUTE, PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
 
@@ -63,7 +64,8 @@ test("it looks at the computer with its tool: the numbers and the tasks are Vecd
   // No Docker runs, so nobody asked it, and that is told as none.
   expect(said).not.toContain('shop-db')
   expect(said).toContain('- Simulators and emulators that run: none. Containers: none.')
-  expect(said).not.toMatch(/not known/i)
+  // Windows says no folder of a program, so what a finished task left there is not known, and nothing else.
+  expect(said.match(/not known/gi) ?? []).toHaveLength(isWindows ? 1 : 0)
 })
 
 test('what runs and does not answer is told as not known, which is never none', async () => {

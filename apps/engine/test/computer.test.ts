@@ -736,8 +736,10 @@ test('with the eyes of this system it sees a program in the folder of a task, wi
   }, LATE)
   expect(() => ComputerLook.parse(seen)).not.toThrow()
   expect(seen.tasks).toHaveLength(1)
-  expect(seen.tasks?.[0]).toMatchObject({ workspaceId: id, name: 'The API', project: 'shop', count: 1 })
-  expect(seen.tasks?.[0]?.programs[0]?.name).toMatch(/^node/i)
+  expect(seen.tasks?.[0]).toMatchObject({ workspaceId: id, name: 'The API', project: 'shop' })
+  // Windows starts the host of a console beside each program that has one, also without a window, and that is of the task.
+  const programs = seen.tasks?.[0]?.programs.filter(({ name }) => !isWindows || name !== 'conhost')
+  expect(programs).toEqual([{ name: expect.stringMatching(/^node/i), count: 1 }])
   expect(seen.tasks?.[0]?.memory).toBeGreaterThan(5 * MB)
   expect(seen.memory.total).toBeGreaterThan(seen.memory.used ?? Number.POSITIVE_INFINITY)
   expect(seen.memory.used).toBeGreaterThan(100 * MB)
