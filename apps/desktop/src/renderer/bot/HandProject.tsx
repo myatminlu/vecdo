@@ -1,8 +1,8 @@
 import type { Project } from '@vecdo/protocol'
-import { type ReactNode, useState } from 'react'
+import { useState } from 'react'
 import { Confirm } from '../parts/Confirm.tsx'
 import { useEveryMinute } from '../state/same.ts'
-import styles from './HandOver.module.css'
+import { HandRow, HandRows } from './HandRows.tsx'
 import { HowLongPick } from './HowLongPick.tsx'
 import { type HowLong, untilOf, withLater } from './hand-overs.ts'
 import { untilWord } from './plan.ts'
@@ -53,7 +53,6 @@ export function HandProject({
       </Confirm>
     )
   }
-  const those = kept === 1 ? 'the one that you keep' : `the ${kept} that you keep`
   return (
     <Confirm
       title={`Hand ${project.name} to Vecdo Bot?`}
@@ -63,37 +62,10 @@ export function HandProject({
       onConfirm={hand}
       onClose={onClose}
     >
-      <dl className={styles.rows}>
-        <Row name="Tasks">
-          {withLater(tasks)}
-          {kept > 0 && `, also ${those} for yourself until now`}.
-        </Row>
-        <Row name="How long" wide>
-          {picked}
-        </Row>
-        <Row name="From now on">
-          {answering
-            ? 'It watches them, writes to them and answers what can be undone.'
-            : 'It watches them and writes to them. What they ask stays yours.'}
-        </Row>
-        <Row name="Stays yours">Money, passwords, sign-ins, production, releases and the main branch.</Row>
-        {project.access === 'full' && (
-          <Row name="Full access">
-            While the bot leads them, its agents keep a guard. Docker and simulators are closed to them, and what needs
-            those they ask you.
-          </Row>
-        )}
-      </dl>
+      <HandRows picked={picked} answering={answering} full={project.access === 'full'}>
+        <HandRow name="Tasks">{withLater(tasks, kept)}.</HandRow>
+      </HandRows>
       <p>You can take it back at any time, all of it or one task alone.</p>
     </Confirm>
-  )
-}
-
-function Row({ name, wide = false, children }: { name: string; wide?: boolean; children: ReactNode }) {
-  return (
-    <div className={wide ? styles.wideRow : styles.row}>
-      <dt className={styles.name}>{name}</dt>
-      <dd className={styles.text}>{children}</dd>
-    </div>
   )
 }

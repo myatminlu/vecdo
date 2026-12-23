@@ -1,73 +1,218 @@
-import { useContext } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
-import { HandOvers } from './hand-overs.ts'
+import { useEveryMinute } from '../state/same.ts'
+import { list } from '../task/transcript.ts'
+import { HandRow, HandRows } from './HandRows.tsx'
+import { HowLongPick } from './HowLongPick.tsx'
+import {
+  firstChoice,
+  type HandedProject,
+  type HandedTask,
+  HandOvers,
+  type HowLong,
+  howMany,
+  untilOf,
+  withLater,
+} from './hand-overs.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
+import { untilWord } from './plan.ts'
+
+/** What is on a card: whole projects, and tasks by themselves. */
+interface Things {
+  projects: HandedProject[]
+  tasks: HandedTask[]
+}
 
 /**
- * In the chat of Vecdo Bot: the tasks that the user asked it to lead, as the owner chose it on 2026-12-23. All of it is
- * from the engine's data and nothing from the bot, and only the press of its button hands them over, which the app signs.
+ * In the chat of Vecdo Bot: the tasks and projects that the user asked it to lead, as the owner chose it on 2026-12-23.
+ * All of it is from the data of the engine, and from the bot only the time that it read in the words of the user, which
+ * they see and can change here. Only the press of its button hands them over, which the app signs. Afterwards it is a
+ * line that takes them back, and one that the user passed over asks no more by itself.
  */
-export function LeadCard({ workspaceIds, text }: { workspaceIds: readonly string[]; text: string }) {
+export function LeadCard({
+  workspaceIds,
+  projectIds = [],
+  until = null,
+  text,
+  passed = false,
+}: {
+  workspaceIds: readonly string[]
+  projectIds?: readonly string[] | undefined
+  /** The time that the user named, `null` when they named none. */
+  until?: number | null | undefined
+  /** All of it in words, for where nothing can be handed over. */
+  text: string
+  /** The user wrote something of their own after it. */
+  passed?: boolean
+}) {
   const here = useContext(HandOvers)
   const { busy, problem, say } = useSaying()
+  /** Whether it asks, by what the user did with it in this window. `null`: nothing yet. */
+  const [asks, setAsks] = useState<boolean | null>(null)
+  const current: Things = {
+    projects: projectIds.flatMap((id) => here?.project(id) ?? []),
+    tasks: workspaceIds.flatMap((id) => here?.task(id) ?? []),
+  }
+  // While they are handed over one after the other, the card stays as it was when its button was pressed.
+  const held = useRef(current)
+  if (!busy) held.current = current
   if (!here) return <p className={styles.line}>{text}</p>
-  const tasks = workspaceIds.flatMap((id) => here.find(id) ?? [])
-  const open = tasks.filter(({ led }) => led === 'no')
-  const back = tasks.filter(({ led }) => led === 'taken')
-  const [one] = tasks
-  if (!one) return <p className={styles.line}>The tasks to hand over are gone or archived.</p>
-  const many = tasks.length > 1
-  const title =
-    open.length > 0
-      ? `Let Vecdo Bot lead ${open.length > 1 ? `these ${open.length} tasks` : 'this task'}?`
-      : `Vecdo Bot leads ${many ? 'these tasks' : 'this task'} now`
-  const all = (of: typeof tasks, to: boolean) => say(() => Promise.all(of.map(({ id }) => here.hand(id, to))))
+  const { led, open } = divided(held.current)
+  if (countOf(led) + countOf(open) === 0)
+    return <p className={styles.line}>What this card is about is gone or archived.</p>
+
+  const all = ({ projects, tasks }: Things, to: boolean, ends?: number | null) =>
+    say(async () => {
+      await Promise.all([
+        ...projects.map(({ id }) => here.handProject(id, to, ends)),
+        ...tasks.map(({ id }) => here.hand(id, to, ends)),
+      ])
+      // Once it was handed over it does not ask again by itself, also not when the user takes it back.
+      setAsks(false)
+    })
+  const asking = countOf(open) > 0 && (asks ?? !passed)
+  return (
+    <>
+      {countOf(led) > 0 && (
+        <div className={styles.line}>
+          <span className={styles.chip}>handed over</span>
+          <span className={styles.words}>
+            Vecdo Bot leads {namesOf(led)}
+            {endsWord(led)}.{problem && !asking && <span className={styles.state}> {problem}</span>}
+          </span>
+          <span className={styles.back} data-copy="skip">
+            <Button look="ghost" disabled={busy} title={BACK} onClick={() => all(led, false)}>
+              Take back
+            </Button>
+          </span>
+        </div>
+      )}
+      {asking && (
+        <Asking
+          open={open}
+          asked={until}
+          busy={busy}
+          problem={problem}
+          onHand={(ends) => all(open, true, ends)}
+          onLeave={() => setAsks(false)}
+        />
+      )}
+      {countOf(open) > 0 && !asking && (
+        <div className={styles.line}>
+          <span className={styles.words}>
+            {namesOf(open)} {countOf(open) === 1 ? 'is' : 'are'} not handed over.
+          </span>
+          <span className={styles.back} data-copy="skip">
+            <Button look="ghost" disabled={busy} onClick={() => setAsks(true)}>
+              Show the card
+            </Button>
+          </span>
+        </div>
+      )}
+    </>
+  )
+}
+
+const BACK = 'Yours again at once, and it works on as your own.'
+
+/** The card as long as it asks. */
+function Asking({
+  open,
+  asked,
+  busy,
+  problem,
+  onHand,
+  onLeave,
+}: {
+  open: Things
+  asked: number | null
+  busy: boolean
+  problem: string | null
+  onHand: (until: number | null) => void
+  onLeave: () => void
+}) {
+  // What is signed is the time that stands there, so it moves on with the clock.
+  useEveryMinute()
+  const now = Date.now()
+  const here = useContext(HandOvers)
+  const [picked, setPicked] = useState<HowLong | null>(null)
+  const how = picked === null || picked === 'asked' ? firstChoice(asked, now).how : picked
+  const { projects, tasks } = open
+  const one = countOf(open) === 1
+  const title = `Hand ${one ? namesOf(open) : `over ${howMany(projects.length, tasks.length)}`} to Vecdo Bot?`
+  const full = [
+    ...new Set([
+      ...projects.flatMap((project) => (project.full ? [project.name] : [])),
+      ...tasks.flatMap((task) => (task.full ? [task.project] : [])),
+    ]),
+  ]
   return (
     <section className={styles.card} aria-label={title}>
-      {open.length > 0 && <span className={styles.asks}>Hand over?</span>}
+      <span className={styles.asks}>Hand over?</span>
       <p className={styles.title}>{title}</p>
-      <dl className={styles.rows}>
-        {tasks.map(({ id, name, project, led }) => (
-          <div key={id} className={styles.row}>
-            <dt className={styles.name}>Task</dt>
-            <dd className={styles.text}>
-              {name}, in {project}
-              {led !== 'no' && open.length > 0 && ' (led already)'}
-            </dd>
-          </div>
-        ))}
-        <div className={styles.row}>
-          <dt className={styles.name}>It may</dt>
-          <dd className={styles.text}>
-            {here.answering
-              ? 'Go on with it, write to it, and answer what can be undone.'
-              : 'Go on with it and write to it. Its questions stay yours.'}{' '}
-            Money, passwords, releases and the main branch stay yours.
-          </dd>
-        </div>
-        <div className={styles.row}>
-          <dt className={styles.name}>Until</dt>
-          <dd className={styles.text}>You take it back, here or in the menu of the task.</dd>
-        </div>
-      </dl>
+      <HandRows
+        one={projects.length === 0 && one}
+        picked={<HowLongPick value={how} now={now} asked={asked} onChange={setPicked} />}
+        answering={here?.answering === true}
+        full={one || full.length === 0 ? full.length > 0 : `${list(full)} ${full.length === 1 ? 'has' : 'have'} it`}
+      >
+        {projects.length > 0 && (
+          <HandRow name={projects.length === 1 ? 'Project' : 'Projects'}>
+            {projects.map(({ id, name, tasks: many, kept }) => (
+              <span key={id} className={styles.thing}>
+                {name} · {withLater(many, kept)}
+              </span>
+            ))}
+          </HandRow>
+        )}
+        {tasks.length > 0 && (
+          <HandRow name={tasks.length === 1 ? 'Task' : 'Tasks'}>
+            {tasks.map(({ id, name, project }) => (
+              <span key={id} className={styles.thing}>
+                {project} · {name}
+              </span>
+            ))}
+          </HandRow>
+        )}
+      </HandRows>
       {problem && <p className={styles.problem}>{problem}</p>}
       <div className={styles.foot} data-copy="skip">
-        {back.length > 0 && (
-          <Button look="ghost" disabled={busy} onClick={() => all(back, false)}>
-            Take back
-          </Button>
-        )}
-        {open.length > 0 && (
-          <Button
-            disabled={busy || !here.on}
-            title={here.on ? undefined : 'Vecdo Bot is off'}
-            onClick={() => all(open, true)}
-          >
-            Hand over
-          </Button>
-        )}
+        <Button look="ghost" disabled={busy} onClick={onLeave}>
+          Not now
+        </Button>
+        <Button
+          disabled={busy || !here?.on || how === null}
+          title={here?.on ? undefined : 'Vecdo Bot is off'}
+          onClick={() => how && onHand(untilOf(how, now, asked))}
+        >
+          Hand over
+        </Button>
       </div>
     </section>
   )
+}
+
+const countOf = ({ projects, tasks }: Things) => projects.length + tasks.length
+
+/** What the bot leads by now, and what not yet. */
+function divided({ projects, tasks }: Things): { led: Things; open: Things } {
+  const those = (yes: boolean): Things => ({
+    projects: projects.filter(({ led }) => led === yes),
+    tasks: tasks.filter(({ led }) => led === yes),
+  })
+  return { led: those(true), open: those(false) }
+}
+
+/** The names of up to three, else how many. */
+function namesOf({ projects, tasks }: Things): string {
+  if (projects.length + tasks.length > 3) return howMany(projects.length, tasks.length)
+  return list([...projects.map(({ name }) => name), ...tasks.map(({ name }) => `“${name}”`)])
+}
+
+/** Until when, where it is the same for all of them. How each stands is on the board. */
+function endsWord({ projects, tasks }: Things): string {
+  const [first, ...others] = [...projects, ...tasks].map(({ until }) => until)
+  if (first === undefined || others.some((until) => until !== first)) return ''
+  return ` until ${first === null ? 'you take it back' : untilWord(first)}`
 }

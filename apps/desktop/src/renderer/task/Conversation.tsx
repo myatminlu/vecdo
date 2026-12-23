@@ -101,6 +101,7 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  isOwnWords,
   JUST_NOW_MS,
   sentAt,
   skillLine,
@@ -256,6 +257,13 @@ export function Conversation({
     blocks.flatMap((block) =>
       block.type === 'handed' && block.did === 'week' ? block.projectIds.map((id) => [id, block.key] as const) : [],
     ),
+  )
+
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
+  const passed = new Set(
+    blocks
+      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
   )
 
   // What opens a page keeps its identity, whatever the chat was given this time.
@@ -432,7 +440,16 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return <LeadCard key={block.key} workspaceIds={block.workspaceIds} text={block.text} />
+              return (
+                <LeadCard
+                  key={block.key}
+                  workspaceIds={block.workspaceIds}
+                  projectIds={block.projectIds}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                />
+              )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
             case 'learned':

@@ -22,7 +22,7 @@ export function HandedLine({
 }) {
   const here = useContext(HandOvers)
   const projects = did === 'week' && here ? projectIds.flatMap((id) => here.project(id) ?? []) : []
-  const still = projects.filter(({ handedAt }) => handedAt)
+  const still = projects.filter(({ led }) => led)
   const over = did === 'week' && here && still.length === 0
   return (
     <div className={styles.line}>

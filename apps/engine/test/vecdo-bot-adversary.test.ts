@@ -315,7 +315,7 @@ test('a question that waits already is answered by the bot once its task is hand
 })
 
 test('the bot asks to lead only what the owner asked for in that turn, and leads nothing before their press', async () => {
-  const { plan, tell, task, client, chat, woken, project } = await setup()
+  const { plan, tell, task, client, chat, woken, project, idOf } = await setup()
   const mine = await task('Mine', null)
   const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
   const isLed = async (id: string) =>
@@ -333,7 +333,7 @@ test('the bot asks to lead only what the owner asked for in that turn, and leads
   expect(cards()).toHaveLength(1)
   // Woken by Vecdo it may not, whatever the news say.
   const other = await task('Other', null)
-  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'] }))
+  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'], projects: [project.name] }))
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   await woken(1)
   await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
@@ -343,6 +343,16 @@ test('the bot asks to lead only what the owner asked for in that turn, and leads
   // What it leads already needs no card.
   await tell('Lead Mine.', tool('ask_to_lead', { tasks: ['Mine'] }))
   expect(cards()).toHaveLength(1)
+  // What the owner writes while it works may bring one more, for what they mean now.
+  const third = await task('Third', null)
+  await tell('Lead Other.', async function* (input, stopped) {
+    const shows = (name: string) => does(tool('ask_to_lead', { tasks: [name] }))(input, stopped)
+    for await (const event of shows('Other')) if (event.type !== 'turn.finished') yield event
+    const words = { accountId: idOf('Saya'), model: 'sonnet', text: 'And Third.' }
+    await client().request('turn.start', { id: randomUUID(), chatId: chat.id, ...words })
+    yield* shows('Third')
+  })
+  expect(cards().slice(1)).toMatchObject([{ workspaceIds: [other.workspaceId] }, { workspaceIds: [third.workspaceId] }])
 })
 
 test('a login is lent below what is kept only by the owner, only that one, and only until its limit resets', async () => {
