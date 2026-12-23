@@ -338,12 +338,19 @@ export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; ton
   }
 }
 
+/** When something ends, like "8:00 am" today, else with its day, like "Dec 30, 8:00 am". */
+export function untilWord(at: number, now = Date.now()): string {
+  const time = new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).toLowerCase()
+  const day = new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  return new Date(at).toDateString() === new Date(now).toDateString() ? time : `${day}, ${time}`
+}
+
 /**
  * A ticked login: how much is left, and why nothing new starts on it now. The engine says why to the bot, which hears of
  * the user as of someone else, so the one reason that is about the user is said to them here.
  */
 export function loginWord(
-  { left, closed }: Pick<BotLogin, 'left' | 'closed'>,
+  { left, closed, lentUntil = null }: Pick<BotLogin, 'left' | 'closed' | 'lentUntil'>,
   keep: number,
 ): { text: string; closed: boolean; why: string | null } {
   const text = left === null ? 'not known yet' : `${Math.round(left)}% left`
@@ -351,7 +358,9 @@ export function loginWord(
   return {
     text,
     closed: closed !== null,
-    why: kept ? 'What is left is kept for you, so nothing new starts on it' : closed,
+    why: kept
+      ? 'What is left is kept for you, so nothing new starts on it'
+      : (closed ?? (lentUntil === null ? null : `You lent it all of it until ${untilWord(lentUntil)}`)),
   }
 }
 
@@ -371,7 +380,11 @@ export function loginDetail(account: Account, bot: VecdoBot, keep: number): stri
   if (!account.info?.signedIn) return 'signed out'
   const known = bot.board.logins.find(({ accountId }) => accountId === account.id)
   const left = known ? known.left : account.info.limits.length > 0 ? leftOf(account) : null
-  const { text, why } = loginWord({ left, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) }, keep)
+  const lentUntil = known?.lentUntil ?? null
+  const { text, why } = loginWord(
+    { left, lentUntil, closed: known?.closed ?? (isPaused(account) ? 'Paused' : null) },
+    keep,
+  )
   return [text, why].filter(Boolean).join(' · ')
 }
 
