@@ -1,3 +1,4 @@
+import type { Quote } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import type { Picked } from './choice.ts'
 
@@ -15,7 +16,7 @@ export const PAUSE_MS = 250
 /** and while the keys never pause, this long after the first one that is not written yet. */
 export const LONGEST_WAIT_MS = 1_000
 
-type Kept = Record<string, { text: string; picked?: Picked | null; at: number }>
+type Kept = Record<string, { text: string; picked?: Picked | null; reply?: Quote | null; at: number }>
 
 // One copy of all drafts is kept here, read from the storage once. A key in a composer only changes this copy, and the
 // storage is written after a short pause, when the window loses the keys or is hidden, and before it closes: writing all
@@ -139,7 +140,7 @@ const tell = (key: string) => {
 
 /** Writes the draft of `key` from outside its composer, which shows it at once if it is open. */
 export function saveDraft(key: string, text: string, now = Date.now()): void {
-  change(key, text, readAll()[key]?.picked ?? null, now)
+  write(readAll(), key, { text }, now)
   flushDrafts()
   tell(key)
 }
@@ -151,7 +152,7 @@ export function saveDraft(key: string, text: string, now = Date.now()): void {
 export function keepTyped(key: string, text: string, now = Date.now()): void {
   // The copy here, without asking the storage: every composer read its draft from it when it opened.
   const all = stored === undefined || outside ? readAll() : kept
-  write(all, key, text, all[key]?.picked ?? null, now)
+  write(all, key, { text }, now)
   flushSoon(now)
 }
 
@@ -167,21 +168,20 @@ export function savePick(key: string, picked: Picked | null): void {
 }
 
 function keepPick(key: string, picked: Picked | null): void {
-  const text = readAll()[key]?.text
-  change(key, typeof text === 'string' ? text : '', picked, Date.now())
+  write(readAll(), key, { picked }, Date.now())
   flushDrafts()
 }
 
 const samePick = (a: Picked | null, b: Picked | null) => JSON.stringify(a) === JSON.stringify(b)
 
-/** Changes the copy here, after what the storage has now was taken over. */
-function change(key: string, text: string, picked: Picked | null, now: number): void {
-  write(readAll(), key, text, picked, now)
-}
-
-/** A draft without words and without a choice is none. */
-function write(all: Kept, key: string, text: string, picked: Picked | null, now: number): void {
-  if (text.trim() || picked) all[key] = { text: text.slice(0, LONGEST), picked, at: now }
+/** Changes a part of a draft in the copy here. One without words, a choice and a message to reply to is none. */
+function write(all: Kept, key: string, changed: Partial<Omit<Kept[string], 'at'>>, now: number): void {
+  const before = all[key]
+  const text = changed.text ?? (typeof before?.text === 'string' ? before.text : '')
+  const picked = changed.picked === undefined ? (before?.picked ?? null) : changed.picked
+  const reply = changed.reply === undefined ? (before?.reply ?? null) : changed.reply
+  if (text.trim() || picked || reply)
+    all[key] = { text: text.slice(0, LONGEST), picked, ...(reply ? { reply } : {}), at: now }
   else delete all[key]
   unsaved.add(key)
 }
@@ -223,6 +223,28 @@ export function useDraftPick(key: string): [Picked | null, (picked: Picked | nul
     (picked) => {
       setState({ key, picked })
       keepPick(key, picked)
+    },
+  ]
+}
+
+/** The message that the draft of `key` replies to. */
+export function readReply(key: string): Quote | null {
+  const reply = readAll()[key]?.reply
+  return reply && typeof reply.chatId === 'string' && typeof reply.seq === 'number' && typeof reply.text === 'string'
+    ? reply
+    : null
+}
+
+/** What the next message replies to, kept with its words until it is sent. */
+export function useDraftReply(key: string): [Quote | null, (reply: Quote | null) => void] {
+  const [state, setState] = useState(() => ({ key, reply: readReply(key) }))
+  if (state.key !== key) setState({ key, reply: readReply(key) })
+  return [
+    state.key === key ? state.reply : readReply(key),
+    (reply) => {
+      setState({ key, reply })
+      write(readAll(), key, { reply }, Date.now())
+      flushDrafts()
     },
   ]
 }

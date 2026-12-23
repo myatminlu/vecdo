@@ -22,6 +22,20 @@
   overflow-clip-margin: 8px;
 }
 
+/* The message that a quote names, for a moment in the ember of the quote, after the chat went there. */
+.flash {
+  border-radius: 10px;
+  animation: flash 1.6s ease-out;
+}
+
+@keyframes flash {
+  0%,
+  35% {
+    background: color-mix(in srgb, var(--brand-ember) 14%, transparent);
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--brand-ember) 14%, transparent);
+  }
+}
+
 /* Message / User, Bubble */
 .you {
   display: flex;

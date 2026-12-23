@@ -4,6 +4,7 @@ import {
   isPaused,
   LOW_LEFT,
   MESSAGE_ATTACHMENT_BYTES,
+  type Quote,
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
@@ -25,6 +26,7 @@ import iconLogin from '../assets/icon-you.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
+import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
 import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
 import { OpenPreview } from '../task/file-preview.ts'
@@ -224,6 +226,8 @@ export interface ComposerProps {
   limits?: Limits
   /** Reference chip: the lines of a file that the message is about, which can be removed. */
   reference?: { label: string; onRemove: () => void }
+  /** The message that this one replies to, over the words. × and Escape take it away. */
+  reply?: { quote: Quote; agent?: string; onRemove: () => void } | undefined
   /**
    * Files and folders as chips in the words, as the owner asked on 2026-12-10: added with +, by pasting or dropping
    * them where the cursor is, and copied with the words from other composers. A folder is read where it is, as the
@@ -280,6 +284,7 @@ export function Composer({
   picker,
   limits,
   reference,
+  reply,
   chips,
   secrets,
   mentions,
@@ -699,6 +704,11 @@ export function Composer({
         return
       }
     }
+    if (event.key === 'Escape' && reply && !composing(event)) {
+      event.preventDefault()
+      reply.onRemove()
+      return
+    }
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
     if (sending) return
@@ -796,6 +806,16 @@ export function Composer({
             <span className={styles.toName}>{to.label}</span>
             <Icon src={iconChevronDown} size={12} />
           </button>
+        )}
+        {reply && (
+          <QuoteLine
+            quote={reply.quote}
+            agent={reply.agent}
+            onRemove={() => {
+              reply.onRemove()
+              editor.current?.focus()
+            }}
+          />
         )}
         {reference && (
           <span className={styles.reference}>
@@ -963,8 +983,8 @@ export function Composer({
             chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
           }
           disabled={!chips}
-            data-shortcut={chips ? '⌘U' : undefined}
-            onClick={() => setAdding(!adding)}
+          data-shortcut={chips ? '⌘U' : undefined}
+          onClick={() => setAdding(!adding)}
         >
           <Icon src={iconPlus} size={14} />
         </button>

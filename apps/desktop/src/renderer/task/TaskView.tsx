@@ -1,4 +1,4 @@
-import { type About, type Account, CONTINUE, EFFORT_NAMES, retriesOf, workOf } from '@vecdo/protocol'
+import { type About, type Account, CONTINUE, EFFORT_NAMES, type Quote, retriesOf, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
@@ -21,7 +21,7 @@ import { Composer } from '../composer/Composer.tsx'
 import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft, useDraftPick } from '../composer/drafts.ts'
+import { useDraft, useDraftPick, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
@@ -63,6 +63,7 @@ import { signInProblem } from './left.ts'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import { replyToOf, showLater } from './replies.ts'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
 import { type ShownFor, shownFor } from './shown.ts'
@@ -185,6 +186,8 @@ export function TaskView({
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const draftKey = `chat:${chat.id}`
   const [text, setText] = useDraft(draftKey)
+  /** The message that the next one replies to, of this chat or of one of its tasks. */
+  const [reply, setReply] = useDraftReply(draftKey)
   const [problem, setProblem] = useState<string | null>(null)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
@@ -240,7 +243,13 @@ export function TaskView({
     : undefined
   /** To whom the composer sends: a task of this main chat, by its workspace, else the main chat itself. */
   const [target, setTarget] = useState<string | null>(null)
-  const targetMember = members.find((member) => member.task.workspace.id === target) ?? null
+  // A reply goes to whom it replies, for this one message, unless the user chooses another one in To.
+  const replyKey = reply ? `${reply.chatId}:${reply.seq}` : ''
+  const [replyGoes, setReplyGoes] = useState<{ reply: string; to: string | null } | null>(null)
+  const repliedTo = members.find((member) => member.task.chat.id === reply?.chatId)?.task.workspace.id ?? null
+  const goesTo = !reply ? target : replyGoes?.reply === replyKey ? replyGoes.to : repliedTo
+  const chooseTo = (to: string | null) => (reply ? setReplyGoes({ reply: replyKey, to }) : setTarget(to))
+  const targetMember = members.find((member) => member.task.workspace.id === goesTo) ?? null
   const toAnchor = useRef<HTMLElement | null>(null)
   const [choosingTo, setChoosingTo] = useState(false)
 
@@ -320,7 +329,11 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
-  const say = async (message: Outgoing, account: Account | null = next?.account ?? null) => {
+  const say = async (
+    message: Outgoing,
+    account: Account | null = next?.account ?? null,
+    replies: Quote | null = null,
+  ) => {
     if (!next || !account) {
       throw new Error(
         picked
@@ -332,13 +345,14 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
+      ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
     })
     turnId.current = null
     setAbout(null)
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
-  const sendTo = async (member: Member, message: Outgoing) => {
+  const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
     const last = member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
@@ -346,6 +360,7 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
+      ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
     })
   }
 
@@ -377,15 +392,16 @@ export function TaskView({
         // Without "@2 " in front, and its chips where they are then.
         const rest = addressed && named ? (named[2] ?? words) : words
         const cut = words.length - rest.length
-        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) })
+        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) }, reply)
       } else {
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other)
+        await say(message, other, reply)
         if (!running) setPicked(null)
       }
       setText('')
+      if (!decision) setReply(null)
       following.current = true
     } catch (error) {
       setProblem(messageOf(error))
@@ -532,6 +548,20 @@ export function TaskView({
   const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
     requestAnimationFrame(() => focusComposer())
+  })
+
+  /** Begins a reply to a message of the chat. The words that are typed already stay. */
+  const beginReply = useSteady((quote: Quote) => {
+    setReply(quote)
+    setReplyGoes(null)
+    requestAnimationFrame(() => focusComposer(false))
+  })
+  /** Shows a quoted message of another task, like of the main chat, in that task. */
+  const openQuote = useSteady((quote: Quote) => {
+    const from = data.chats.find(({ id }) => id === quote.chatId)
+    if (!from || from.id === chat.id) return
+    showLater(quote)
+    onOpenTask(from.workspaceId)
   })
 
   /**
@@ -829,6 +859,13 @@ export function TaskView({
                   secrets={secrets}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
+                  chatId={chat.id}
+                  // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
+                  onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
+                  onQuote={openQuote}
+                  onJump={() => {
+                    following.current = false
+                  }}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
@@ -954,6 +991,7 @@ export function TaskView({
                       }
                       chips={chips}
                       secrets={giveSecret}
+                      reply={reply ? { quote: reply, onRemove: () => setReply(null) } : undefined}
                       reference={
                         about
                           ? {
@@ -1009,8 +1047,8 @@ export function TaskView({
                             key: 'main',
                             name: 'Main chat',
                             detail: 'its own agent',
-                            selected: target === null,
-                            onPick: () => setTarget(null),
+                            selected: targetMember === null,
+                            onPick: () => chooseTo(null),
                           },
                         ],
                       },
@@ -1022,8 +1060,8 @@ export function TaskView({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
                           detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
-                          selected: target === member.task.workspace.id,
-                          onPick: () => setTarget(member.task.workspace.id),
+                          selected: targetMember === member,
+                          onPick: () => chooseTo(member.task.workspace.id),
                         })),
                       },
                     ]}
@@ -1073,7 +1111,7 @@ export function TaskView({
                         doing={doingOf(members, lines)}
                         onOpen={onOpenTask}
                         onMessage={(member) => {
-                          setTarget(member.task.workspace.id)
+                          chooseTo(member.task.workspace.id)
                           inSight(() => focusComposer(false))
                         }}
                         onStop={(member) => {

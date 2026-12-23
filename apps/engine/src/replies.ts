@@ -7,6 +7,7 @@ import {
   RequestError,
   type TextChip,
   type TurnEvent,
+  writerOf,
 } from '@vecdo/protocol'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
@@ -90,7 +91,7 @@ function shortened(text: string): { text: string; cut?: true } {
 const GONE = 'The message that you reply to is not in this chat. Take the quote away, or choose another message.'
 
 /**
- * The message that `replyTo` names, for a message in the chat `chatId`. Only of that chat, or between a main chat and
+ * The message that `replyTo` names, for a message in the chat `chatId`. Only of that chat, or among a main chat and
  * its tasks: the chat of Vecdo Bot is no main chat in that sense, and nothing of it goes to a task this way.
  */
 export function quoteFor(store: Store, chatId: string, { seq, chatId: from = chatId, words }: ReplyTo): Quote {
@@ -110,7 +111,7 @@ export function quoteFor(store: Store, chatId: string, { seq, chatId: from = cha
   return { chatId: from, ...rest, ...(task ? { task } : {}), ...said, ...(part ? { part: true } : {}) }
 }
 
-/** Whether one of these chats is the main chat of the other. */
+/** Whether one of these chats is the main chat of the other, or both are of tasks of the same main chat. */
 function areFamily(store: Store, one: string, other: string): boolean {
   const bot = store.getBot().chatId
   if (one === bot || other === bot) return false
@@ -118,7 +119,8 @@ function areFamily(store: Store, one: string, other: string): boolean {
     const chat = store.findChat(chatId)
     return chat && store.getWorkspace(chat.workspaceId).leadChatId
   }
-  return leadOf(one) === other || leadOf(other) === one
+  const lead = leadOf(one)
+  return lead === other || leadOf(other) === one || (Boolean(lead) && lead !== bot && lead === leadOf(other))
 }
 
 /** The message that an event is of, with who wrote it. `null`: it is of none. */
@@ -129,14 +131,10 @@ function messageAt(
   if (event.type === 'turn.started') {
     // What Vecdo wrote to wake the chat is a line of its own there, no message.
     if (event.woke) return null
-    const byVecdo = event.byVecdo || event.automationId || event.followUp
-    const who = event.byDecider ? 'decider' : event.byBot ? 'bot' : event.byTask ? 'task' : byVecdo ? 'vecdo' : 'user'
-    return { seq, at, who, text: writtenWords(event.text, event.chips) }
+    return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
   }
-  if (event.type === 'message.added') {
-    const who = event.byBot ? 'bot' : event.byTask ? 'task' : 'user'
-    return { seq, at, who, text: writtenWords(event.text, event.chips) }
-  }
+  if (event.type === 'message.added')
+    return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
   if (event.type !== 'text.delta' && !ENDS.has(event.type)) return null
   const said = saidIn(store.eventsOf(turnId))
   const answer = event.type === 'text.delta' ? said.findLast((one) => one.seq <= seq) : said.at(-1)

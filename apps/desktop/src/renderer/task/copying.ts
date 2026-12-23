@@ -103,6 +103,12 @@ function blocksOfRange(range: Range): Block[] {
   return root ? reader.blocksOfRoot(root) : []
 }
 
+/** The words of a selection in an element, as a copy of them has them, for a reply to only these. */
+export function wordsIn(range: Range, element: Element): string {
+  if (!touches(range, element)) return ''
+  return plainOf(partsOf(blocksOfRange(partIn(range, element))), NONE.fromOf, NONE.home).trim()
+}
+
 /** The blocks of the whole of an element, like an answer for Copy at the end of its turn. */
 export function blocksOfElement(element: Element): Block[] {
   const range = element.ownerDocument.createRange()
