@@ -2667,9 +2667,12 @@ export const minimumGuard: Guard = (command, writable, more = [], logins = [], _
   const home = homedir()
   makeHomeFolders(home)
   // The open folders as in the data guard (`macGuard`): here they only say which folders in the data folder are the
-  // command's own, which account is its own, and where a new git folder may be made.
+  // command's own, which account is its own, and where a new git folder may be made. Not the task's own branches, which
+  // are open in their git folder: as paths of their own, `pinned` would keep git from moving them at a commit, and a
+  // link that the task put in the place of one would open what it names, like the hooks of another repository.
   const caches = CACHES.map((cache) => join(home, cache))
-  const own = writable.flatMap((path) => asFound(path))
+  const given = writable.filter((path) => !isOwnBranch(writable, path))
+  const own = given.flatMap((path) => asFound(path))
   const opened = [...own, ...caches.flatMap((path) => asFound(path, home))]
   const open = [...opened, ...[tmpdir(), '/tmp', '/var/tmp', '/dev'].map(real)]
   const gits = gitFolders(opened)

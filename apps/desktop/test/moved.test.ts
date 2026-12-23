@@ -27,7 +27,10 @@ test('the words say who moved it, and that it went back', () => {
   expect(words({})).toBe('Moved to vecdo, where its tasks are. It was started in shop.')
   expect(words({ by: 'user', tasks: ['a', 'b'] })).toBe('Moved to vecdo from shop, with 2 of its tasks')
   expect(words({ by: 'user', from: vecdo, to: shop, back: true })).toBe('Moved back to shop')
-  expect(words({ did: 'offered' })).toContain('So only you move the chat there.')
+  expect(words({ did: 'offered', why: ['full'] })).toBe(
+    'All tasks of this chat are in vecdo, where agents have Full access. So only you move the chat there.',
+  )
+  expect(words({ did: 'offered', why: ['full', 'led'] })).toContain('Full access and which Vecdo Bot leads for you. So')
   expect(movedNote('Fix', 'vecdo', [])).toBe('"Fix" is in vecdo now.')
   expect(movedNote('Fix', 'vecdo', [{ name: 'Part', why: 'It has work.' }])).toBe(
     '"Fix" is in vecdo now. "Part" stayed: It has work.',

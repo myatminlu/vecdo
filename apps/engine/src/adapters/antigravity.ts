@@ -107,6 +107,8 @@ const ANTIGRAVITY_SETTINGS = [
  */
 const LOGIN_TIMEOUT_MS = 10 * 60_000
 const QUESTION_TOOL = 'ask_question'
+/** A tool of the hub can wait for the user. Without it agy gives a call up after three minutes. */
+const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 const AUTH_REQUIRED = -32000
 const INVALID_PARAMS = -32602
@@ -239,7 +241,12 @@ export class AntigravityAdapter implements AgentAdapter {
       // Its global settings are in this folder too. Those of the user are left out, so that the hub and the skills of
       // Vecdo are the same as for every other agent. It reads the skills of the repository itself.
       const hub = input.hub && {
-        mcpServers: { [HUB_NAME]: { url: input.hub.url, headers: { Authorization: `Bearer ${input.hub.token}` } } },
+        mcpServers: {
+          [HUB_NAME]: {
+            ...{ url: input.hub.url, timeoutSeconds: TOOL_TIMEOUT_SECONDS },
+            headers: { Authorization: `Bearer ${input.hub.token}` },
+          },
+        },
       }
       const folders = [input.skills.builtin, input.skills.user].filter((folder) => folder !== null)
       const skills = folders.length > 0 ? { entries: folders.map((path) => ({ path })) } : null

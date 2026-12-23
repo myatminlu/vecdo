@@ -32,6 +32,7 @@ import {
   type McpServer,
   nextDue,
   OLD_LEFT,
+  offeredWhy,
   type Project,
   type ProjectBranch,
   type ProjectChecks,
@@ -407,9 +408,9 @@ export const unreadWords = ({ command }: { command: string }): string =>
   `Ran without asking, as Vecdo could not read a script in it first: ${command.split('\n')[0]}`
 
 /** The task went to another project, or Vecdo offers it, which the user does in the app. */
-export const movedWords = ({ did, from, to }: Omit<Extract<TurnEvent, { type: 'task.moved' }>, 'type'>): string =>
+export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { type: 'task.moved' }>, 'type'>): string =>
   did === 'offered'
-    ? `All tasks of this chat are in ${to.name}, where agents have Full access. Move it there in the app, if you want.`
+    ? `All tasks of this chat are in ${to.name}${offeredWhy(why)}. Move it there in the app, if you want.`
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
 /** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
@@ -738,6 +739,7 @@ export class Transcript {
         break
       case 'lead.asked':
       case 'lend.asked':
+      case 'handed':
         this.#line(dim(`${event.text}\n`))
         break
       case 'followup':

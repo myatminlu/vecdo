@@ -1947,6 +1947,29 @@ test.each(['claude', 'codex', 'antigravity'] as const)(
   },
 )
 
+test.each(['claude', 'codex', 'antigravity'] as const)(
+  '%s: a question of the hub waits for the user, longer than the CLI waits for a server that says nothing',
+  async (family) => {
+    // Half a second here, instead of the minutes of the real ones: five in Claude Code, three in Antigravity.
+    vi.stubEnv('FAKE_PATIENCE_MS', '500')
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const { account, client, say } = await setup()
+    const question = { question: 'Which form?', options: [{ label: 'Sheet' }, { label: 'Page' }] }
+    const said = say(await account(family, 'one'), `hubtool ask_user ${JSON.stringify(question)}`)
+    const asked = await vi.waitFor(
+      async () => {
+        const [waiting] = await client.request('decision.list', { status: 'waiting' })
+        if (!waiting) throw new Error('Nothing asked yet')
+        return waiting
+      },
+      { timeout: 20_000, interval: 50 },
+    )
+    await new Promise((resolve) => setTimeout(resolve, 2_000)) // the user is away for a while
+    await client.request('decision.answer', { id: asked.id, answer: 'Page' })
+    expect((await said).text).toBe('The user answered: Page')
+  },
+)
+
 test('claude: when Vecdo cannot check a command, Claude hears a refusal with why, never nothing', async () => {
   const folder = temporaryFolder()
   // Like the policy throwing on a folder that it may not look into, before #176 made it ask.

@@ -1,4 +1,12 @@
-import { type ChatEvent, type Params, type Project, RequestError, type Result, type Workspace } from '@vecdo/protocol'
+import {
+  type ChatEvent,
+  type Params,
+  type Project,
+  RequestError,
+  type Result,
+  type TurnEvent,
+  type Workspace,
+} from '@vecdo/protocol'
 import type { Context } from './context.ts'
 import type { Adapters } from './runner.ts'
 import type { Store } from './store.ts'
@@ -9,7 +17,9 @@ import type { Workspaces } from './workspaces.ts'
 // by itself when all of them are in one other project and its own folder has no work, or by hand, any task without work.
 //
 // By itself only once for a chat, and never again after any move there: an Undo is a word of the user. Never into a
-// project with Full access from one without: that gives its agent the whole computer, so only the user does it.
+// project with Full access from one without: that gives its agent the whole computer, so only the user does it. Nor where
+// that changes whether Vecdo Bot leads it, because it leads whole projects: an agent chooses where its tasks begin, and
+// with that it would choose who answers what it asks.
 
 /** After the end of a turn: what Vecdo or the user goes on with at once there comes first. */
 const AFTER_MS = 1_500
@@ -94,8 +104,9 @@ export class Moves {
     const to = this.#belongsTo(workspace)
     if (!to) return
     const from = this.#store.getProject(workspace.projectId)
-    if (to.access === 'full' && from.access !== 'full') {
-      this.#say(workspace, { did: 'offered', by: 'engine', from, to, tasks: [] })
+    const why = changesOf(workspace, from, to)
+    if (why.length > 0) {
+      this.#say(workspace, { did: 'offered', by: 'engine', from, to, tasks: [], why })
       return
     }
     if (await this.#runs(workspace.id)) return
@@ -149,13 +160,34 @@ export class Moves {
   /** Says in each chat of a task what happened, where its agents hear it too (`Runner`). */
   #say(
     workspace: Workspace,
-    said: { did: 'moved' | 'offered'; by: 'user' | 'engine'; from: Project; to?: Project; tasks: string[] },
+    said: {
+      did: 'moved' | 'offered'
+      by: 'user' | 'engine'
+      from: Project
+      to?: Project
+      tasks: string[]
+      why?: Why[]
+    },
   ): void {
-    const { did, by, tasks } = said
+    const { did, by, tasks, why } = said
     const place = ({ id, name }: Project) => ({ projectId: id, name })
     const from = place(said.from)
     const to = place(said.to ?? this.#store.getProject(workspace.projectId))
     for (const { lastTurn } of this.#store.listChats(workspace.id))
-      if (lastTurn) this.#store.append(lastTurn, { type: 'task.moved', did, by, from, to, tasks })
+      if (lastTurn)
+        this.#store.append(lastTurn, { type: 'task.moved', did, by, from, to, tasks, ...(why ? { why } : {}) })
   }
+}
+
+type Why = NonNullable<Extract<TurnEvent, { type: 'task.moved' }>['why']>[number]
+
+/** What a move of a task changes that only the user decides, and so is never done by itself. Empty for nothing. */
+function changesOf({ handedAt, keptAt }: Workspace, from: Project, to: Project): Why[] {
+  // What the user said of the task itself counts in every project (`ledTasks`).
+  const goesByProject = !handedAt && !keptAt
+  const [leads, led] = [!!to.handedAt, !!from.handedAt]
+  return [
+    ...(to.access === 'full' && from.access !== 'full' ? (['full'] as const) : []),
+    ...(goesByProject && leads !== led ? [leads ? ('led' as const) : ('unled' as const)] : []),
+  ]
 }

@@ -522,6 +522,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({ type: 'moved', key, ...moved, back, last: true })
         break
       }
+      case 'handed':
+        note(key, { kind: 'notice', text: event.text })
+        break
       case 'artifact':
         blocks.push({ type: 'artifact', key, name: event.name, title: event.title, kind: event.kind })
         break

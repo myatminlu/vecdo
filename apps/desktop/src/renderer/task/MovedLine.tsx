@@ -1,4 +1,4 @@
-import type { ChatEvent } from '@vecdo/protocol'
+import { type ChatEvent, offeredWhy } from '@vecdo/protocol'
 import { createContext, useContext, useState } from 'react'
 import iconFolder from '../assets/icon-folder-14.svg'
 import { Button, Icon } from '../parts/parts.tsx'
@@ -21,9 +21,9 @@ type Said = Omit<Extract<ChatEvent['event'], { type: 'task.moved' }>, 'type'> & 
 }
 
 /** What the line says before and after the name of the project. */
-export function movedWords({ did, by, from, back, tasks }: Said): [before: string, after: string] {
+export function movedWords({ did, by, from, back, tasks, why }: Said): [before: string, after: string] {
   if (did === 'offered')
-    return ['All tasks of this chat are in ', ', where agents have Full access. So only you move the chat there.']
+    return ['All tasks of this chat are in ', `${offeredWhy(why)}. So only you move the chat there.`]
   if (back) return ['Moved back to ', '']
   if (by === 'engine') return ['Moved to ', `, where its tasks are. It was started in ${from.name}.`]
   const along = tasks.length === 0 ? '' : tasks.length === 1 ? ', with its task' : `, with ${tasks.length} of its tasks`

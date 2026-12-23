@@ -155,6 +155,49 @@ test('into a project with Full access only the user moves it', async () => {
   expect((await now(lead.workspace.id)).projectId).toBe(right.id)
 })
 
+test('a chat never comes to Vecdo Bot, or leaves it, by moving by itself: only the user moves it then', async () => {
+  const { client, wrong, right, task, say, now } = await setup()
+  const [projectId, workspaceId, chatId] = [randomUUID(), randomUUID(), randomUUID()]
+  await client.request('bot.switch', { on: true, projectId, workspaceId, chatId, answers: false })
+  const whys = (events: ChatEvent[]) =>
+    events.flatMap(({ event }) => (event.type === 'task.moved' ? [[event.did, event.why]] : []))
+  /** A chat in one project whose only task is in the other, after its first answer. */
+  const strayed = async (name: string, from: string, to: string) => {
+    const lead = await task(name, from)
+    await task(`Part of ${name}`, to, lead.chat.id)
+    return lead
+  }
+  await client.request('bot.handProject', { projectId: right.id, to: true })
+  const comes = await strayed('Comes', wrong.id, right.id)
+  const leaves = await strayed('Leaves', right.id, wrong.id)
+  for (const { chat, events } of [comes, leaves]) {
+    await say(chat.id, 'Hello')
+    await ended(events)
+    await moved(events)
+  }
+  expect(whys(comes.events)).toEqual([['offered', ['led']]])
+  expect(whys(leaves.events)).toEqual([['offered', ['unled']]])
+  expect((await now(comes.workspace.id)).projectId).toBe(wrong.id)
+  expect((await now(leaves.workspace.id)).projectId).toBe(right.id)
+  // The user does it by hand, as with every other project.
+  await client.request('workspace.move', { id: comes.workspace.id, projectId: right.id })
+  expect((await now(comes.workspace.id)).projectId).toBe(right.id)
+  // What they keep for themselves is theirs in every project, so nothing changes with that move.
+  const kept = await strayed('Kept', right.id, wrong.id)
+  await client.request('bot.hand', { workspaceId: kept.workspace.id, to: false })
+  await say(kept.chat.id, 'Hello')
+  await ended(kept.events)
+  await moved(kept.events)
+  expect(whys(kept.events)).toEqual([['moved', undefined]])
+  // With Full access there too, both are said.
+  await client.request('project.access', { id: right.id, access: 'full' })
+  const both = await strayed('Both', wrong.id, right.id)
+  await say(both.chat.id, 'Hello')
+  await ended(both.events)
+  await moved(both.events)
+  expect(whys(both.events)).toEqual([['offered', ['full', 'led']]])
+})
+
 test('its plan, its pages and what it learned go along, and no page of another task is written over', async () => {
   const { dataDir, client, wrong, right, task, say } = await setup()
   const page = (name: string, html: string) =>

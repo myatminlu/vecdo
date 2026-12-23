@@ -9,11 +9,11 @@ import {
   type ChatEvent,
   type Decision,
   isPaused,
+  ledTasks,
   leftOf,
   PERMISSION,
   type VecdoBot,
   type Woke,
-  type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
 import { modelName } from '../new-conversation/plan.ts'
@@ -75,40 +75,28 @@ export const botRoute = (route: Route, bot: VecdoBot | null): Route =>
   route.kind === 'task' && bot?.workspaceId === route.workspaceId ? { kind: 'bot' } : route
 
 /**
- * The workspaces of the tasks that Vecdo Bot leads: those that it started, those that were handed over, and what
- * these split off themselves. None while it is off: then they are tasks of the user.
+ * The workspaces of the tasks that Vecdo Bot leads (`ledTasks`): those that it started, and those that were handed over,
+ * one by one or with their whole project. None while it is off: then they are tasks of the user.
  */
-export function ledByBot(
-  bot: VecdoBot | null,
-  workspaces: readonly Pick<Workspace, 'id' | 'leadChatId' | 'handedAt'>[],
-  chats: readonly Pick<Chat, 'id' | 'workspaceId'>[],
-): ReadonlySet<string> {
-  const led = new Set<string>()
-  if (!bot?.on || !bot.chatId) return led
-  const leadOf = new Map(workspaces.map(({ id, leadChatId }) => [id, leadChatId]))
-  const handed = new Set(workspaces.flatMap(({ id, handedAt }) => (handedAt ? [id] : [])))
+export function ledByBot({
+  bot,
+  projects,
+  workspaces,
+  chats,
+}: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): ReadonlySet<string> {
+  if (!bot?.on || !bot.chatId) return new Set()
+  const handed = new Set(projects.flatMap(({ id, handedAt }) => (handedAt ? [id] : [])))
   const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
-  for (const { id } of workspaces) {
-    const seen = new Set<string>()
-    for (let at: string | undefined = id; at && !seen.has(at); ) {
-      seen.add(at)
-      const lead: string | null | undefined = leadOf.get(at)
-      if (lead === bot.chatId || handed.has(at)) {
-        led.add(id)
-        break
-      }
-      at = lead ? placeOf.get(lead) : undefined
-    }
-  }
-  return led
+  return ledTasks(workspaces, { botId: bot.chatId, projects: handed, placeOf: (chatId) => placeOf.get(chatId) })
 }
 
 /**
  * The chats whose end is no news, because Vecdo Bot looks after them: the tasks that it leads, and its own chat while
  * it worked for what woke it. What the user asked it for themselves they hear of, like in any chat.
  */
-export function lookedAfter({ bot, workspaces, chats }: Pick<EngineData, 'bot' | 'workspaces' | 'chats'>): Set<string> {
-  const led = ledByBot(bot, workspaces, chats)
+export function lookedAfter(data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): Set<string> {
+  const { bot, chats } = data
+  const led = ledByBot(data)
   const looked = chats.filter(({ id, workspaceId, byUser }) => (id === bot?.chatId ? !byUser : led.has(workspaceId)))
   return new Set(looked.map(({ id }) => id))
 }
@@ -163,7 +151,7 @@ export function sideOf(
   const { bot } = data
   // An engine from before Vecdo Bot: nothing of it shows.
   if (!bot) return null
-  const led = ledByBot(bot, data.workspaces, data.chats)
+  const led = ledByBot(data)
   const chat = data.chats.find(({ id }) => id === bot.chatId)
   const asks = botQuestions(led, data.waiting, data.chats).length
   const own = chat?.status === 'running'
@@ -467,6 +455,8 @@ const ACTIONS: Record<string, string> = {
   off: 'Off',
   handed: 'Handed over',
   taken: 'Taken back',
+  ended: 'Time is over',
+  reminded: 'Still handed over',
   answer: 'Answered',
   allow: 'Allowed once',
   deny: 'Not allowed',
