@@ -12,7 +12,8 @@ import { connect, temporaryRepository } from './helpers.ts'
 import { giveKey, HERE, KEY, lineOf, open, setup, sound, until } from './voice-setup.ts'
 
 test('what the user dictates becomes text, and the sound before Google listens is not lost', async () => {
-  const { fake, client } = await setup()
+  // Its last words come right after Google says that it is done, for which a busy computer may take a moment.
+  const { fake, client } = await setup({ times: { dictate: { ...DICTATE_TIMES, moreMs: 30 } } })
   await giveKey(client)
   fake.answers = false
   const mic = await open(client)
@@ -208,12 +209,16 @@ test('the microphone closes when nobody says anything, and stays open for a voic
   expect(speaking.line.ended).toBe('long')
 })
 
-test('Google that is slow, refuses or hangs up says why, in the words of Vecdo', async () => {
+test('Google that does not answer in time is a problem of the network', async () => {
   const { fake, client } = await setup({ times: { openMs: 150 } })
   await giveKey(client)
   fake.answers = false
   expect(await (await open(client)).ended()).toBe('network')
-  fake.answers = true
+})
+
+test('Google that refuses or hangs up says why, in the words of Vecdo', async () => {
+  const { fake, client } = await setup()
+  await giveKey(client)
   for (const [status, why] of [
     [401, 'key'],
     [403, 'key'],
@@ -344,12 +349,15 @@ test('what Google says of a key counts no more once the user took it away or gav
 
 test('a key is only in memory, and is forgotten when nobody uses it or the user takes it away', async () => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
-  const { fake, client, dataDir } = await setup({ times: { forgetMs: 100 } })
+  // Long enough that a busy computer opens the microphone again in that time.
+  const forgetMs = 1_000
+  const longer = () => new Promise((resolve) => setTimeout(resolve, forgetMs + 200))
+  const { fake, client, dataDir } = await setup({ times: { forgetMs } })
   await giveKey(client)
   const mic = await open(client)
   await mic.ready()
   // Not while the microphone is open.
-  await new Promise((resolve) => setTimeout(resolve, 250))
+  await longer()
   await client.request('voice.stop', { id: mic.id })
   await (await open(client)).ready()
   // The user takes it away while it is used: it ends at once.
@@ -361,7 +369,7 @@ test('a key is only in memory, and is forgotten when nobody uses it or the user 
   expect(await (await open(client)).ended()).toBe('key')
 
   await giveKey(client)
-  await new Promise((resolve) => setTimeout(resolve, 250))
+  await longer()
   expect(await (await open(client)).ended()).toBe('key')
   // Nowhere on the disk, nor in what the engine wrote down of its errors.
   for (const name of ['data.db', 'data.db-wal']) {

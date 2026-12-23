@@ -8,7 +8,7 @@ import { startEngine } from '../src/engine.ts'
 import type { VoiceTimes } from '../src/voice.ts'
 import { DICTATE_TIMES } from '../src/voice-dictate.ts'
 import { type FakeGoogle, fakeGoogle } from './fakes/google-live.ts'
-import { connect, memorySecrets, temporaryFolder } from './helpers.ts'
+import { connect, memorySecrets, temporaryFolder, timeLeft } from './helpers.ts'
 
 // An engine whose voice goes to a pretended Google, and a microphone on it, for the tests of the voice.
 
@@ -21,7 +21,8 @@ export function sound(loud = 0): string {
   return Buffer.from(samples.buffer).toString('base64')
 }
 
-export const until = (check: () => void) => vi.waitFor(check, { timeout: 10_000, interval: 5 })
+const left = timeLeft()
+export const until = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: left(), interval: 5 })
 
 export async function setup({ times = {}, now }: { times?: Partial<VoiceTimes>; now?: () => number } = {}) {
   const fake = await fakeGoogle()

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import type { ChatEvent, DeviceSigner, EngineInfo, Family } from '@vecdo/protocol'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { appSigner, makeKey } from '../src/device-key.ts'
 import { realPath } from '../src/platform.ts'
 import type { Secrets } from '../src/secrets.ts'
@@ -22,6 +22,21 @@ export const notOnWindowsYet = test.skipIf(process.platform === 'win32')
  * apart; on Windows a stop only has to end.
  */
 export const STOPS_WITHIN_MS = process.platform === 'win32' ? 15_000 : 4_500
+
+/**
+ * For the waits of a test file: how long the test that runs may still take, less a second. A wait for what a process or
+ * a turn brings gets all the time of its test, which is the time of the project for a slow computer (vitest.config.ts),
+ * and still says what was not there. Less is a guess of how fast the computer is: a Mac of GitHub started an engine
+ * later than 10 s (run 50753826780), and a Mac with the tests of several tasks at once needed more than 4 s for a turn
+ * and what the Decider thinks of it, which start git about 30 times.
+ */
+export function timeLeft(): () => number {
+  let ends = 0
+  beforeEach(({ task }) => {
+    ends = Date.now() + task.timeout - 1_000
+  })
+  return () => ends - Date.now()
+}
 
 export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))

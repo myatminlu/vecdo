@@ -10,7 +10,7 @@ import {
 } from '@vecdo/protocol'
 import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import type { Voice } from '../src/renderer/voice/context.ts'
 import type { VoiceBridge } from '../src/shared/voice.ts'
@@ -118,6 +118,18 @@ afterEach(() => {
 })
 
 const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 5))))
+
+/** A clock that only the test moves on: how long a busy computer takes for a step counts for nothing. */
+function ownClock() {
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  onTestFinished(() => void clock.mockRestore())
+  return {
+    passes: (ms: number) => {
+      now += ms
+    },
+  }
+}
 
 async function draw(what: ReactNode) {
   const holder = document.createElement('div')
@@ -434,6 +446,7 @@ test('Talk shows over the message box, which stays as the user left it', async (
 })
 
 test('the exact words are before the user for their seconds, which count only while they see them', async () => {
+  ownClock()
   const screen = await composer()
   await screen.press('Talk')
   await screen.engine.says({ kind: 'ready' })
@@ -489,6 +502,7 @@ test('words that go on under the edge of their box are told to the engine as not
 })
 
 test('a click counts once there was time to read what it is about, also one on Cancel', async () => {
+  const clock = ownClock()
   const screen = await composer()
   await screen.press('Talk')
   await screen.engine.says({ kind: 'ready' })
@@ -497,13 +511,15 @@ test('a click counts once there was time to read what it is about, also one on C
     screen.engine
       .of('voice.answer')
       .flatMap(({ say, actionId }) => (/yes|no/.test(String(say)) ? [[actionId, say]] : []))
-  const aMoment = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 420))))
   await click('Send now')
   await sees(1)
   await click('Send now')
   await click('Cancel')
+  clock.passes(399)
+  await click('Send now')
+  await click('Cancel')
   expect(clicked()).toEqual([])
-  await aMoment()
+  clock.passes(1)
   await click('Send now')
   expect(clicked()).toEqual([['one', 'yes']])
   // What comes next is in the same place, and was not read yet.
@@ -513,7 +529,7 @@ test('a click counts once there was time to read what it is about, also one on C
   await click('Stop now')
   await click('Cancel')
   expect(clicked()).toHaveLength(1)
-  await aMoment()
+  clock.passes(400)
   // Also where nobody could read it, like under a menu.
   await sees(1, false)
   await click('Stop now')

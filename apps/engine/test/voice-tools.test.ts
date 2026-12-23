@@ -180,7 +180,7 @@ test('a question is answered only with a click, and a permission never', async (
   const asks = await task('Runner')
   await asks.send('ask Which runner? | Vitest | Jest')
   const waiting = () => client.request('decision.list', { status: 'waiting' })
-  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
+  await until(async () => expect(await waiting()).toHaveLength(1))
   const { use, action, answer, click, last } = await talk()
   expect((await use('list_tasks')).told).toContain('It wants an answer: Which runner?')
   expect((await use('read_task', { task: 'Runner' })).told).toContain('Its options: "Vitest", "Jest"')
@@ -199,7 +199,7 @@ test('a question is answered only with a click, and a permission never', async (
   expect(textOf(asks.events)).toContain('You said: Vitest')
 
   await asks.send('run git push')
-  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), { timeout: 10_000 })
+  await until(async () => expect(await waiting()).toHaveLength(1))
   for (const [name, args] of [
     ['answer_question', { answer: PERMISSION.once }],
     ['message_task', { words: 'Yes, push it' }],
