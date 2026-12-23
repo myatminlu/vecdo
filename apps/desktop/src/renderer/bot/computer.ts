@@ -27,6 +27,9 @@ export interface PartOfComputer {
   tone: ComputerTone
 }
 
+/** Instead of what the system did not say, which is never shown as nothing. */
+export const UNKNOWN = 'Not known: this system did not say it.'
+
 const HEAT = { normal: 'Normal', warm: 'Warm', high: 'High', critical: 'Critical' } as const
 const joined = (parts: (string | null | false)[], by: string) => parts.filter(Boolean).join(by)
 
@@ -36,7 +39,7 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
   const tones = computerTones(now)
   const busy = `${Math.round(cpu.busy)}%`
   const load = cpu.load === null ? null : `load ${Math.round(cpu.load)}`
-  const [used, total] = [memoryText(memory.used), memoryText(memory.total)]
+  const [used, total] = [memory.used === null ? null : memoryText(memory.used), memoryText(memory.total)]
   // The same unit is said once: "42 of 48 GB".
   const one = (text: string) => text.replace(/ GB$/, '')
   const swapped = memory.swapped !== null && memory.swapped >= memory.total / 100 ? memoryText(memory.swapped) : null
@@ -46,9 +49,9 @@ export function partsOf(now: ComputerNow): PartOfComputer[] {
       ...{ note: joined([load, `${cpu.cores} cores`], ' on '), percent: cpu.busy, tone: tones.cpu },
     },
     {
-      ...{ key: 'memory', name: 'Memory', word: `${one(used)} of ${total}`, value: used },
-      note: swapped ? `of ${one(total)} · swap ${swapped}` : `of ${total}`,
-      ...{ percent: percentOf(memory.used, memory.total), tone: tones.memory },
+      ...{ key: 'memory', name: 'Memory', word: used ? `${one(used)} of ${total}` : 'not known', value: used ?? '–' },
+      note: `${used ? '' : 'not known, '}${swapped ? `of ${one(total)} · swap ${swapped}` : `of ${total}`}`,
+      ...{ percent: memory.used === null ? null : percentOf(memory.used, memory.total), tone: tones.memory },
     },
   ]
   if (disk) {
@@ -92,12 +95,12 @@ export interface UseRow {
   name: string
   /** What runs in it, and the ports of its servers. */
   about: string
-  cores: number
+  cores: number | null
   memory: number
 }
 
-const portsText = (ports: number[]) =>
-  ports.length === 0 ? null : `${ports.length === 1 ? 'port' : 'ports'} ${ports.join(', ')}`
+const portsText = (ports: ComputerUse['ports']) =>
+  ports && ports.length > 0 ? `${ports.length === 1 ? 'port' : 'ports'} ${ports.join(', ')}` : null
 const aboutOf = (use: ComputerUse, project: string | null = null) =>
   joined([project, programsText(use), portsText(use.ports)], ' · ')
 
@@ -120,9 +123,9 @@ export const appRows = ({ apps }: ComputerLook): UseRow[] | null =>
   }) ?? null
 
 export const sortedBy = (rows: readonly UseRow[], by: UseBy): UseRow[] =>
-  rows.toSorted((a, b) => b[by] - a[by] || b.memory - a.memory)
+  rows.toSorted((a, b) => (b[by] ?? 0) - (a[by] ?? 0) || b.memory - a.memory)
 
-export const coresText = (cores: number): string => `${cores.toFixed(1)} cores`
+export const coresText = (cores: number | null): string => (cores === null ? 'not known' : `${cores.toFixed(1)} cores`)
 
 /** What is told of something without columns: what it is, and one word at the right. */
 export interface PlainRow {
@@ -141,16 +144,20 @@ export const leftRows = ({ at, left }: ComputerLook): PlainRow[] | null =>
     word: ageText(at - task.since),
   })) ?? null
 
-/** The simulators and the containers that run. */
-export function machineRows({ simulators, docker }: ComputerLook): PlainRow[] {
-  const rows = (simulators ?? []).map(({ device, name, system, memory, task }, n): PlainRow => {
+/** The simulators and the containers that run, each with a row that says so where it is not known which do. */
+export function machineRows({ simulators, docker: { containers, memory } }: ComputerLook): PlainRow[] {
+  const rows = simulators?.map(({ device, name, system, memory, task }, n): PlainRow => {
     return {
       ...{ key: `${n} ${device} ${name}`, name: joined([simulatorText(device), name], ' · ') },
       ...{ about: joined([task?.name ?? null, system], ' · '), word: memory === null ? '' : memoryText(memory) },
     }
-  })
-  if (!docker || docker.containers.length === 0) return rows
-  const { containers, memory } = docker
+  }) ?? [{ key: 'simulators', name: 'Simulators', about: UNKNOWN, word: '' }]
+  const takes = memory ? memoryText(memory) : ''
+  if (!containers) {
+    const about = 'Not known: Docker did not say it, or may be asleep.'
+    return [...rows, { key: 'docker', name: 'Containers', about, word: takes }]
+  }
+  if (containers.length === 0) return rows
   const each = containers.map(({ name, cores, memory: takes, task }) =>
     joined(
       [
@@ -164,8 +171,7 @@ export function machineRows({ simulators, docker }: ComputerLook): PlainRow[] {
     ...rows,
     {
       ...{ key: 'docker', name: `Docker · ${containers.length} container${containers.length === 1 ? '' : 's'}` },
-      ...{ about: containers.map(({ name }) => name).join(', '), word: memory === null ? '' : memoryText(memory) },
-      title: each.join('\n'),
+      ...{ about: containers.map(({ name }) => name).join(', '), word: takes, title: each.join('\n') },
     },
   ]
 }

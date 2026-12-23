@@ -10,10 +10,17 @@ export const program = (id: number, parent: number, file: string, more: Partial<
   ...more,
 })
 
-/** Each look sees these programs, as they are at that moment. */
-export const running =
-  (all: Running[]): ComputerEyes['programs'] =>
-  async () => ({ at: Date.now(), all, placed: true })
+/**
+ * Each look sees these programs, as they are at that moment, and no two looks have the same one: tests wait only 1 ms
+ * between them, in which the clock does not always go on, and without that nobody could tell how busy a program is.
+ */
+export const running = (all: Running[]): ComputerEyes['programs'] => {
+  let at = 0
+  return async () => {
+    at = Math.max(at + 1, Date.now())
+    return { at, all, placed: true }
+  }
+}
 
 /** A Mac with nothing on it, but what a test says. */
 export function pretendEyes(more: Partial<ComputerEyes> = {}): ComputerEyes {

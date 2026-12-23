@@ -42,6 +42,15 @@ test('a computer with room says so, and has no colour', () => {
   expect(computerSays({ ...quiet, disk: null }).level).toBe('free')
 })
 
+test('it says that there is enough only of what the system said', () => {
+  const unknown = { used: null, swapped: null, short: null }
+  const textOf = (now: ComputerNow) => computerSays(now).text
+  expect(textOf({ ...computer(), disk: null })).toBe('Processors and memory have enough left.')
+  expect(textOf(computer({ memory: unknown }))).toBe('Processors and disk have enough left.')
+  expect(textOf({ ...computer({ memory: unknown }), disk: null })).toBe('Processors have enough left.')
+  expect(computerTones(computer({ memory: unknown })).memory).toBeNull()
+})
+
 test('it says what is short, the worst first, and why the processors are slow', () => {
   const busy = computer({ cpu: { busy: 99.6, load: 75 }, memory: { swapped: 13.6 * GB }, free: 35e9, heat: 'high' })
   expect(computerSays(busy)).toEqual({

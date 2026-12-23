@@ -19,11 +19,11 @@ export const ComputerNow = z.object({
   memory: z.object({
     total: z.number().min(0),
     /** What programs and the system hold, without what is only kept to be faster and goes when somebody needs it. */
-    used: z.number().min(0),
+    used: z.number().min(0).nullable(),
     /** What had to go to the disk. */
     swapped: z.number().min(0).nullable(),
     /** The system itself says that there is not enough. */
-    short: z.boolean(),
+    short: z.boolean().nullable(),
   }),
   /** The disk that Vecdo keeps its folders on. */
   disk: z.object({ total: z.number().min(0), free: z.number().min(0) }).nullable(),
@@ -38,11 +38,11 @@ export const ComputerUse = z.object({
   programs: z.array(z.object({ name: z.string(), count: z.int().min(1) })),
   /** How many programs there are, also those without a name above. */
   count: z.int().min(0),
-  /** How many processors they keep busy, like 2.1. */
-  cores: z.number().min(0),
+  /** How many processors they keep busy, like 2.1: what they did between two looks. `null`: only one of these came. */
+  cores: z.number().min(0).nullable(),
   memory: z.number().min(0),
   /** The ports of this computer that they listen on. */
-  ports: z.array(z.int()),
+  ports: z.array(z.int()).nullable(),
 })
 export type ComputerUse = z.infer<typeof ComputerUse>
 
@@ -65,8 +65,9 @@ export type ComputerLeft = z.infer<typeof ComputerLeft>
 const StartedBy = z.object({ workspaceId: z.uuid(), name: z.string() }).nullable()
 
 export const ComputerSimulator = z.object({
-  /** What it pretends to be, like "iPhone", "iPad" or "Android". */
+  /** What it pretends to be, like "iPhone", "iPad" or "Android", and "Apple" where only that is known of it. */
   device: z.string(),
+  /** Empty where nothing says it. */
   name: z.string(),
   /** Like "iOS 26.5". */
   system: z.string().nullable(),
@@ -91,20 +92,21 @@ export const ComputerLook = ComputerNow.extend({
   apps: z.array(ComputerApp).nullable(),
   left: z.array(ComputerLeft).nullable(),
   simulators: z.array(ComputerSimulator).nullable(),
-  /** The containers that run in the Docker of this computer, and what Docker takes for them. `null`: it does not run. */
-  docker: z
-    .object({
-      memory: z.number().min(0).nullable(),
-      containers: z.array(
+  /** The Docker of this computer: the containers that run in it, and what it takes for them. */
+  docker: z.object({
+    memory: z.number().min(0).nullable(),
+    /** `null` also where Docker was not asked, because nobody could tell whether the question wakes it. */
+    containers: z
+      .array(
         z.object({
           name: z.string(),
           cores: z.number().min(0).nullable(),
           memory: z.number().min(0).nullable(),
           task: StartedBy,
         }),
-      ),
-    })
-    .nullable(),
+      )
+      .nullable(),
+  }),
 })
 export type ComputerLook = z.infer<typeof ComputerLook>
 
@@ -173,8 +175,12 @@ export function computerSays(now: ComputerNow): { level: 'free' | 'busy' | 'over
   // A disk that is nearly full slows nothing down yet: told when nothing else is, or when nothing fits on it any more.
   if (disk && tones.disk && (parts.length === 0 || tones.disk === 'bad'))
     parts.push(`${diskText(disk.free)} of the disk are free.`)
-  if (parts.length === 0)
-    return { level: 'free', title: 'Room for more.', text: 'Processors, memory and disk have enough left.' }
+  if (parts.length === 0) {
+    // Only of what the system said: whether the memory is short is not known on a Mac that is too busy to say it.
+    const enough = ['Processors', ...(memory.short === null ? [] : ['memory']), ...(disk ? ['disk'] : [])]
+    const last = enough.length > 1 ? ` and ${enough.pop()}` : ''
+    return { level: 'free', title: 'Room for more.', text: `${enough.join(', ')}${last} have enough left.` }
+  }
   const level = crowded || hot || memory.short ? 'over' : 'busy'
   const title = tones.cpu
     ? level === 'over'

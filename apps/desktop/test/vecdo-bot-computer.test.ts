@@ -14,7 +14,16 @@ import {
 import { act, type ComponentProps, createElement, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
-import { appRows, factsText, leftRows, machineRows, partsOf, sortedBy, taskRows } from '../src/renderer/bot/computer.ts'
+import {
+  appRows,
+  factsText,
+  leftRows,
+  machineRows,
+  partsOf,
+  sortedBy,
+  taskRows,
+  UNKNOWN,
+} from '../src/renderer/bot/computer.ts'
 import type { BotPages } from '../src/renderer/bot/panel.ts'
 import { NO_PAGES } from '../src/renderer/panel/pages.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -372,11 +381,56 @@ test('what a system does not say is left out or told, and never shown as nothing
     'On battery, 41% left · up 6 days · no internet',
   )
   expect([taskRows(quiet), appRows(quiet), leftRows(quiet)]).toEqual([null, null, null])
-  expect(machineRows({ ...LOOK, simulators: null, docker: { memory: null, containers: [] } })).toEqual([])
   expect(sortedBy(taskRows(LOOK) ?? [], 'memory').map(({ name }) => name)).toEqual(['ဖုန်း', 'Checkout'])
 
-  const { holder, button, click } = await shown({ look: { ...quiet, simulators: null, docker: null } })
+  const { holder, button, click, rows } = await shown({
+    look: { ...quiet, simulators: null, docker: { memory: null, containers: null } },
+  })
   await click(button('CPU'))
-  expect(holder.textContent?.split('This system does not say it.')).toHaveLength(3)
+  // The tasks and what they left behind, and which simulators run.
+  expect(holder.textContent?.split(UNKNOWN)).toHaveLength(4)
+  const machines = 'Simulators and containers'
+  const containers = 'ContainersNot known: Docker did not say it, or may be asleep.'
+  expect(rows(machines)).toEqual([`Simulators${UNKNOWN}`, containers])
+  expect(holder.textContent).not.toContain('None run now.')
+})
+
+test('that no simulator and no container runs is said only when both are known', async () => {
+  const none = { memory: 0, containers: [] }
+  expect(machineRows({ ...LOOK, simulators: [], docker: none })).toEqual([])
+  const { holder, button, click } = await shown({ look: { ...LOOK, simulators: [], docker: none } })
+  await click(button('CPU'))
   expect(holder.textContent).toContain('None run now.')
+  // One of them is known, and what the machine takes in which the containers run is there too.
+  const wordsOf = (look: ComputerLook) => machineRows(look).map(({ name, word }) => [name, word])
+  const unsaid = { memory: 8 * GB, containers: null }
+  expect(wordsOf({ ...LOOK, simulators: [], docker: unsaid })).toEqual([['Containers', '8 GB']])
+  expect(wordsOf({ ...LOOK, simulators: null, docker: none })).toEqual([['Simulators', '']])
+  // One that runs is there also when nothing says which it is.
+  const unnamed = { device: 'Apple', name: '', system: null, memory: null, task: null }
+  expect(machineRows({ ...LOOK, simulators: [unnamed], docker: none })).toMatchObject([
+    { name: 'Apple simulator', about: '', word: '' },
+  ])
+})
+
+test('numbers that did not come are told as not known, on the board and in the tab', async () => {
+  const memory = { total: 48 * GB, used: null, swapped: null, short: null }
+  const tasks = [checkout, phone].map((one) => ({ ...one, cores: null, ports: null }))
+  const { holder, button, click, rows } = await shown({
+    now: { ...NOW, memory },
+    look: { ...LOOK, memory, tasks },
+  })
+  expect(button('Memory').textContent).toBe('Memorynot known')
+  // Without a number there is no bar, which would say that nothing is used.
+  expect(button('Memory').querySelector('[aria-hidden]')).toBeNull()
+  await click(button('Memory'))
+  expect(holder.textContent).toContain('Memory–not known, of 48 GB')
+  // By memory then, because that is known.
+  expect(rows('What uses it')).toEqual([
+    'ဖုန်းဆိုင် · Android emulator, node ×2not known9.6 GB',
+    'Checkoutဆိုင် · node ×7, sandbox-execnot known1.9 GB',
+  ])
+  expect(holder.textContent).toContain('Which ports they listen on is not known now.')
+  await act(async () => holder.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]?.click())
+  expect(holder.textContent).not.toContain('Which ports they listen on is not known now.')
 })

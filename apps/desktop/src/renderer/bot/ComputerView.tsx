@@ -14,13 +14,13 @@ import {
   partsOf,
   sortedBy,
   taskRows,
+  UNKNOWN,
   type UseBy,
 } from './computer.ts'
 import type { Seen } from './useComputer.ts'
 
 /** How many rows of a list show before the user asks for all of them. */
 const SHOWN = 12
-const UNKNOWN = 'This system does not say it.'
 
 /**
  * The tab Computer beside the chat of Vecdo Bot: how this computer is and what uses it, by task and by app, what
@@ -118,6 +118,9 @@ export function ComputerView({
                   </>
                 )}
               />
+              {look[whose]?.some(({ ports }) => ports === null) && (
+                <p className={styles.hint}>Which ports they listen on is not known now.</p>
+              )}
             </section>
 
             <section aria-label="Left behind by finished tasks">
@@ -155,7 +158,7 @@ function Rows<T extends { key: string; name: string; about: string; title?: stri
   onOpen,
   end,
 }: {
-  /** `null`: this system does not say it. */
+  /** `null`: this system did not say it. */
   rows: T[] | null
   /** What to say when there are none. */
   none: string

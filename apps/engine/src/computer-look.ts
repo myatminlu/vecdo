@@ -77,7 +77,7 @@ export interface ComputerEyes {
   ports(): Promise<Map<number, number[]> | null>
   /** Asked only while one runs: the question would start the service of the simulators otherwise. */
   simulators(): Promise<AppleSimulator[] | null>
-  /** Asked only while the machine of Docker runs: the question would wake it otherwise. */
+  /** Asked only where the question surely wakes nothing (`canAskDocker`). */
   containers(): Promise<Container[] | null>
 }
 
@@ -85,11 +85,54 @@ export interface ComputerEyes {
 export const SIMULATOR = /(^|\/)launchd_sim$/
 /** The program of an Android emulator. */
 export const EMULATOR = /\/emulator\/.*qemu-system-[^/]*$/
-/** A virtual machine of macOS, like that of Docker Desktop. */
+/** A virtual machine of macOS, like that of Docker Desktop: a program of the system, which does not say whose it is. */
 export const VIRTUAL = /com\.apple\.Virtualization\.VirtualMachine$/
-/** In what containers run: a virtual machine, or their server on Linux. Docker Desktop ends its own while none runs. */
-export const MACHINE =
-  /com\.apple\.Virtualization\.VirtualMachine$|OrbStack Helper|\b(vfkit|krunkit|com\.docker\.(hyperkit|krun)|dockerd|vmmem\w*)(\.exe)?$/i
+/** What containers run in, by a name of its own: the virtual machine of an app for them, or their server on Linux. */
+const FOR_CONTAINERS = /(^|\/)(OrbStack Helper|vfkit|krunkit|dockerd)$/
+/** Any other virtual machine: one of QEMU, or of Windows, whose Linux is one too, whatever runs in it. */
+const ANY_MACHINE = /(^|\/)(qemu-system-[^/]*|vmwp|vmmem\w*)$/i
+/** What stays beside each container on Linux, whoever runs it: also Podman, which has no server. */
+const BESIDE_ONE = /(^|\/)(conmon|containerd-shim[^/]*)$/
+/** Docker Desktop, which runs on while its machine sleeps: it ends that one when no container ran for a while. */
+const DESKTOP = /(^|\/)com\.docker\.backend$/
+/** The machine of Docker Desktop where it has a name of its own. */
+const OF_DESKTOP = /(^|\/)com\.docker\.(hyperkit|krun)$/
+/**
+ * What Docker Desktop starts on macOS for each start of its machine, which itself starts right after it: within 0.13 s in
+ * the 40 starts that the log of one Mac has. That tells it from the machine of another app.
+ */
+const STARTS_MACHINE = /(^|\/)com\.docker\.virtualization$/
+/** Time enough for a computer that is busy, and for a system that says only to the second when a program started. */
+const RIGHT_AFTER_MS = 3_000
+
+/** The programs that surely are what the containers of this computer run in: what they take is what Docker takes. */
+export function machineOf(all: Running[]): Running[] {
+  if (!all.some(({ file }) => DESKTOP.test(file))) return all.filter(({ file }) => FOR_CONTAINERS.test(file))
+  const starts = all.filter(({ file }) => STARTS_MACHINE.test(file)).map(({ started }) => started)
+  const own = all.filter(
+    ({ file, started }) => VIRTUAL.test(file) && starts.some((at) => Math.abs(started - at) <= RIGHT_AFTER_MS),
+  )
+  // Of two that started together nobody can tell which one is that of Docker.
+  return own.length === 1 ? own : all.filter(({ file }) => OF_DESKTOP.test(file))
+}
+
+/**
+ * Whether Docker can be asked for its containers. `false`: nothing runs that there could be any in. `null`: something
+ * does that may not be of Docker, like the machine of another app or the Linux of Windows, while Docker itself sleeps.
+ * The question could wake it, so it is not asked, and which containers run is not known.
+ */
+export function canAskDocker(all: Running[], system: ComputerNow['system']): boolean | null {
+  if (machineOf(all).length > 0) return true
+  const desktop = all.some(({ file }) => DESKTOP.test(file))
+  // Linux needs no machine for containers, so one says nothing of them, unless Docker Desktop brings its own there too.
+  // Those without the server of Docker are of others, like Podman, and systemd would start that server for a question.
+  if (system === 'linux' && !desktop) return all.some(({ file }) => BESIDE_ONE.test(file)) ? null : false
+  const some = all.some(
+    ({ file }) => [VIRTUAL, FOR_CONTAINERS, ANY_MACHINE].some((one) => one.test(file)) && !EMULATOR.test(file),
+  )
+  // Without Docker Desktop nothing sleeps that a question wakes: another Docker answers, or nobody does.
+  return some ? (desktop ? null : true) : false
+}
 
 /** A program that hangs is not waited for longer: the look goes on without it. */
 const ASK_MS = 8_000
@@ -236,14 +279,21 @@ export function usedMemoryIn(out: string): number | null {
 }
 
 /** `sysctl -n vm.swapusage kern.memorystatus_vm_pressure_level`: how much is on the disk, and whether it is short. */
-export function pressureIn(out: string): { swapped: number | null; short: boolean } {
+export function pressureIn(out: string): { swapped: number | null; short: boolean | null } {
   const [, used, unit = ''] = /used = ([\d.]+)([KMG])/.exec(out) ?? []
-  const level = Number(/^(\d+)\s*$/m.exec(out)?.[1] ?? 1)
-  // 1 is normal, 2 a warning and 4 critical.
+  const level = /^(\d+)\s*$/m.exec(out)?.[1]
   return {
     swapped: used === undefined ? null : Math.round(Number(used) * (UNITS[`${unit}ib`.toLowerCase()] ?? 0)),
-    short: level > 1,
+    // 1 is normal, 2 a warning and 4 critical.
+    short: level === undefined ? null : Number(level) > 1,
   }
+}
+
+/** The memory of a Mac with so much of it, from what `vm_stat` and `sysctl` print, `null` for one that did not answer. */
+export function macMemoryIn(total: number, pages: string | null, pressure: string | null): ComputerNow['memory'] {
+  const used = usedMemoryIn(pages ?? '')
+  // Never `freemem` instead: that counts the files that are only kept to be faster as used, like 39 GB where it is 29.
+  return { total, used: used === null ? null : Math.min(total, used), ...pressureIn(pressure ?? '') }
 }
 
 /** What macOS says of the heat, from 0, nominal, to 4, sleeping: from 2, heavy, it slows the processors down. */
@@ -360,12 +410,7 @@ const mac: ComputerEyes = {
       inTime(macSaid(systemProgram('vm_stat'), [])),
       inTime(macSaid(systemProgram('sysctl'), ['-n', 'vm.swapusage', 'kern.memorystatus_vm_pressure_level'])),
     ])
-    const total = totalmem()
-    return {
-      total,
-      used: Math.min(total, usedMemoryIn(pages ?? '') ?? total - freemem()),
-      ...pressureIn(pressure ?? ''),
-    }
+    return macMemoryIn(totalmem(), pages, pressure)
   },
   heat: () =>
     inTime(macSaid(systemProgram('notifyutil'), ['-g', 'com.apple.system.thermalpressurelevel']).then(heatIn)),

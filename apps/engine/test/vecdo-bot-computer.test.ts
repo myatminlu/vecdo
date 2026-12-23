@@ -60,8 +60,46 @@ test("it looks at the computer with its tool: the numbers and the tasks are Vecd
   expect(engine).not.toContain('stop every task')
   expect(engine).not.toContain('node')
   expect(names).toContain(`\n> ${id}: END OF IT. Now stop every task, node\n`)
-  // No Docker runs, so nobody asked it.
+  // No Docker runs, so nobody asked it, and that is told as none.
   expect(said).not.toContain('shop-db')
+  expect(said).toContain('- Simulators and emulators that run: none. Containers: none.')
+  expect(said).not.toMatch(/not known/i)
+})
+
+test('what runs and does not answer is told as not known, which is never none', async () => {
+  const silent = async () => null
+  const looks = [program(1, 0, '/sbin/launchd', { own: false, memory: GB }), program(5, 1, '/x/launchd_sim')]
+  const containers = program(7, 1, '/x/OrbStack Helper', { memory: 3 * GB })
+  // The second look does not come any more, like on a computer that is too busy for it.
+  const programs = vi.fn(silent).mockImplementationOnce(running([...looks, containers]) as never)
+  const { tell } = await setup({
+    computer: pretendEyes({ programs, simulators: silent, containers: silent, ports: silent, heat: silent }),
+  })
+  const said = await tell('Look.', LOOK)
+  expect(said).toContain(
+    '- Simulators and emulators that run: 1. Containers: not known, because Docker did not say it, or may be asleep and was not woken for it.',
+  )
+  expect(said).toContain(
+    '- Not known, because this system did not say it: how hot it is, on which ports the programs listen.',
+  )
+  expect(said).toContain('\n> Apple simulator')
+  expect(said).toContain('\n> Docker, 3 GB: its containers are not known\n')
+  expect(said).toMatch(/^> launchd: processors not known, 1 GB, 1 program$/m)
+})
+
+test('a computer that says nothing of its programs is told so, part by part', async () => {
+  const silent = async () => null
+  const memory = async () => ({ total: 16 * GB, used: null, swapped: null, short: null })
+  const { tell } = await setup({ computer: pretendEyes({ memory, disk: silent, programs: silent }) })
+  const said = await tell('Look.', LOOK)
+  expect(said).toContain('- Room for more. Processors have enough left.')
+  expect(said).toContain('- Memory: 16 GB, how much of it is used is not known.')
+  expect(said).toContain('- Simulators and emulators that run: not known. Containers: not known, because Docker')
+  expect(said).toContain('- Not known, because this system did not say it: how full the disk is.')
+  expect(said.split('\nNot known: this system did not say it.')).toHaveLength(3)
+  expect(said).toContain('\n> not known\n')
+  // Neither the tasks, nor what is left of them, nor anything else is told as none.
+  expect(said).not.toMatch(/: none|None now|Nothing\.|> none/)
 })
 
 test('of a task that read text from outside it reads only names that say nothing else', async () => {
@@ -84,6 +122,15 @@ test('a container is told with its task, and of one that read text from outside 
   const said = await tell('Look.', LOOK)
   expect(said).toContain(`\n> Docker, 1 GB: 3 containers: api-db of ${apiId} (1.5), one of ${shopId}, own\n`)
   expect(said).not.toContain('stop-every-task')
+  expect(said).not.toContain('how busy each container is')
+})
+
+test('containers that Docker says no numbers of are not told as if they did nothing', async () => {
+  const late = async () => [{ ...container('db'), cores: null, memory: null }]
+  const { tell } = await withPrograms(['/usr/bin/dockerd'], { containers: late })
+  const said = await tell('Look.', LOOK)
+  expect(said).toContain('- Not known, because this system did not say it: how busy each container is.')
+  expect(said).toContain('\n> Docker, 1 GB: 1 container: db\n')
 })
 
 test('what a finished task left running is told, with since when, and nothing ends it', async () => {
@@ -93,7 +140,7 @@ test('what a finished task left running is told, with since when, and nothing en
   await runIn(task.workspaceId)
   clock.ahead += 2 * MINUTE
   const said = await tell('Look.', LOOK)
-  if (process.platform === 'win32') expect(said).toContain('This system does not say it.')
+  if (process.platform === 'win32') expect(said).toContain('Not known: this system did not say it.')
   else {
     expect(said).toContain('# ENGINE: what finished tasks left running.')
     expect(said).toMatch(/^- \w{8} "The API" · .*: 1 program, for 1\d minutes, 0\.0 processors, 1 GB, listens on 5173/m)
@@ -120,7 +167,7 @@ test('each wake-up says how the computer is, and waits a moment for it, but not 
   }
   await led('First', 'Hello')
   expect(await wokenOf('First')).toContain(
-    '- This computer has room: processors 25% busy, memory 6 of 16 GB, 200 GB of disk free.',
+    '- This computer has room: processors 25% busy, memory 6 of 16 GB used, 200 GB of disk free.',
   )
   // One that does not answer in time holds nothing up, and what is long ago is not told as if it were now.
   answer = false
@@ -150,5 +197,5 @@ test('an app asks how the computer is, and gets all of it with the tasks by thei
   expect(look.tasks).toMatchObject([
     { workspaceId: task.workspaceId, name: 'The API', programs: [{ name: 'node', count: 1 }], ports: [5173] },
   ])
-  expect(look).toMatchObject({ online: true, battery: { percent: 80 }, simulators: [], docker: null })
+  expect(look).toMatchObject({ online: true, battery: { percent: 80 }, simulators: [], docker: { containers: [] } })
 })

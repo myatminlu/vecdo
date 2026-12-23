@@ -3,12 +3,13 @@ import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ComputerLook } from '@vecdo/protocol'
-import { expect, onTestFinished, test, vi } from 'vitest'
+import { expect, onTestFinished, type TestContext, test, vi } from 'vitest'
 import { agentFolders } from '../src/agent-process.ts'
 import { busyBetween, Computer, nameOf, type Seen, type TaskHere, whoUses } from '../src/computer.ts'
 import {
   batteryIn,
   type ComputerEyes,
+  canAskDocker,
   computerEyes,
   containersOf,
   graphicsIn,
@@ -17,7 +18,9 @@ import {
   linuxMemoryIn,
   linuxPortsIn,
   linuxProgramIn,
+  macMemoryIn,
   ownIn,
+  type Programs,
   pressureIn,
   type Running,
   runningIn,
@@ -29,7 +32,8 @@ import {
   windowsProgramsIn,
   withFiles,
 } from '../src/computer-look.ts'
-import { isWindows } from '../src/platform.ts'
+import { said } from '../src/local-look.ts'
+import { isWindows, systemProgram } from '../src/platform.ts'
 import { spawn } from '../src/processes.ts'
 import { temporaryFolder } from './helpers.ts'
 import { GB, pretendEyes, program, running } from './pretend-computer.ts'
@@ -97,7 +101,11 @@ Pages occupied by compressor:                1203230.`
   const swap = 'total = 13312.00M  used = 12089.25M  free = 1222.75M  (encrypted)\n'
   expect(pressureIn(`${swap}2\n`)).toEqual({ swapped: 12_089.25 * MB, short: true })
   expect(pressureIn(`${swap}1\n`).short).toBe(false)
-  expect(pressureIn('')).toEqual({ swapped: null, short: false })
+  // One that did not answer in time leaves its part unknown, and what the other said stays.
+  const mac = (...said: [pages: string | null, pressure: string | null]) => macMemoryIn(48 * GB, ...said)
+  expect(mac(null, null)).toEqual({ total: 48 * GB, used: null, swapped: null, short: null })
+  expect(mac(pages, null)).toMatchObject({ used: usedMemoryIn(pages), short: null })
+  expect(mac(null, `${swap}1\n`)).toMatchObject({ used: null, swapped: 12_089.25 * MB, short: false })
   const heat = (level: number) => heatIn(`com.apple.system.thermalpressurelevel ${level}\n`)?.level
   expect([0, 1, 2, 3, 4].map(heat)).toEqual(['normal', 'warm', 'high', 'critical', 'critical'])
   expect(heatIn('failed')).toBeNull()
@@ -254,7 +262,7 @@ const second = (all: Running[]) => ({ at: 10_000, all, placed: true })
 const since = (seconds: number) => ({ started: 10_000 - seconds * 1000 })
 /** What each of these programs kept busy between them. */
 const busyIn = (before: Running[], now: Running[], cores = 8) =>
-  Object.fromEntries(busyBetween(first(before), second(now), cores))
+  Object.fromEntries(busyBetween(first(before), second(now), cores) ?? [])
 
 test('programs that ended meanwhile count for whoever started them, each only once', () => {
   const before = program(5, 1, 'vitest', { used: 1, ended: 100 })
@@ -278,7 +286,9 @@ test('a program that began since counts from its start, and one whose start nobo
   expect(busyIn([], [program(5, 1, 'node', { used: 900, ...since(9) })], 4)).toEqual({ 5: 4 })
   const windows = (used: number) => [program(5, 1, 'node', { used, ended: null })]
   expect(busyIn(windows(1), windows(6))).toEqual({ 5: 0.5 })
-  expect(busyBetween(second(now), second(now), 8).size).toBe(0)
+  // Two looks at the same moment, or after the clock was set back, say nothing, which is not that nothing works.
+  expect(busyBetween(second(now), second(now), 8)).toBeNull()
+  expect(busyBetween(second(now), first(now), 8)).toBeNull()
 })
 
 // ---- Whose it is ----
@@ -342,9 +352,17 @@ test('the folders of the other repositories of a task are its own too, by any na
   expect(uses([node], { tasks: [api] }).tasks).toHaveLength(1)
 })
 
+const DOCKER = '/Applications/Docker.app/Contents/MacOS'
+const MACHINE = '/System/Library/Frameworks/Virtualization.framework/XPC/com.apple.Virtualization.VirtualMachine'
+/** Docker Desktop, which starts a program for each start of its machine, and that one a moment after it. */
+const desktop = program(30, 1, `${DOCKER}/com.docker.backend`, { memory: GB })
+const starter = program(31, 30, `${DOCKER}/com.docker.virtualization`, { started: -500_000 })
+const machine = program(32, 1, MACHINE, { used: 10, memory: 8 * GB, started: -499_900 })
+/** That of another app. */
+const another = program(33, 1, MACHINE, { memory: 2 * GB, started: -90_000 })
+
 test('the helpers of an app count for the app, what runs in a simulator for it, and Docker has its machine', () => {
   const chrome = '/Applications/Google Chrome.app/Contents'
-  const machine = '/System/Library/Frameworks/Virtualization.framework/XPC/com.apple.Virtualization.VirtualMachine'
   const all = [
     program(10, 1, `${chrome}/MacOS/Google Chrome`, { used: 2, memory: GB }),
     program(11, 10, `${chrome}/Frameworks/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper`, {
@@ -352,22 +370,79 @@ test('the helpers of an app count for the app, what runs in a simulator for it, 
     }),
     program(20, 1, '/Library/Developer/CoreSimulator/launchd_sim', { memory: MB }),
     program(21, 20, '/Users/saya/Devices/x/Shop.app/Shop', { memory: 3 * GB }),
-    program(30, 1, '/Applications/Docker.app/Contents/MacOS/com.docker.backend', { memory: GB }),
-    program(31, 1, machine, { used: 10, memory: 8 * GB }),
+    ...[desktop, starter, machine],
   ]
   const { apps, machine: takes } = uses(all)
   expect(apps.map(({ name, count, cores, memory }) => [name, count, cores, memory / GB])).toEqual([
-    ['Docker', 2, 1, 9],
+    ['Docker', 3, 1, 9],
     ['Google Chrome', 2, 0.5, 3],
     ['Simulator', 2, 0, 3 + MB / GB],
   ])
   expect(takes).toBe(8 * GB)
-  // With another virtual machine beside it nobody can tell which is that of Docker.
-  const two = uses([...all, program(32, 1, machine, { memory: GB })])
-  expect(two.machine).toBeNull()
-  expect(two.apps.map(({ name }) => name)).toContain('virtual machine')
-  // Without Docker it is none of Docker's.
-  expect(uses(all.filter(({ id }) => id !== 30)).machine).toBeNull()
+  // The machine of another app beside it is not taken for that of Docker, and not told as Docker's while that sleeps.
+  const two = uses([...all, another])
+  expect(two.machine).toBe(8 * GB)
+  expect(two.apps.find(({ name }) => name === 'virtual machine')?.memory).toBe(2 * GB)
+  expect(uses([desktop, starter, another]).machine).toBeNull()
+  // Of two that started together nobody can tell, and without Docker there is none of it.
+  expect(uses([...all, { ...machine, id: 34 }]).machine).toBeNull()
+  expect(uses([starter, machine]).machine).toBeNull()
+  // Neither is the machine of Windows for its Linux, in which everything of that runs.
+  expect(uses([program(4, 1, '/com.docker.backend'), program(5, 1, '/vmmemWSL', { memory: GB })]).machine).toBeNull()
+})
+
+test('Docker is asked only where the question surely wakes nothing', () => {
+  const emulator = program(40, 1, '/sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless')
+  const [orb, podman] = ['/Applications/OrbStack.app/x/OrbStack Helper', '/opt/podman/bin/vfkit'].map((file, n) =>
+    program(50 + n, 1, file),
+  ) as [Running, Running]
+  const ask = (system: ComputerLook['system'], ...all: Running[]) =>
+    canAskDocker([program(1, 0, '/sbin/init'), ...all], system)
+  // Its own machine runs, whatever runs beside it.
+  expect(ask('macos', desktop, starter, machine)).toBe(true)
+  expect(ask('macos', desktop, starter, machine, another, podman)).toBe(true)
+  expect(ask('macos', desktop, program(41, 30, `${DOCKER}/com.docker.krun`))).toBe(true)
+  // Docker Desktop is there and its machine sleeps, so that none of its containers runs.
+  expect(ask('macos', desktop)).toBe(false)
+  expect(ask('macos', desktop, emulator)).toBe(false)
+  // Beside another machine nobody can tell, also where that is of Docker by another app.
+  for (const other of [another, orb, podman]) expect(ask('macos', desktop, other)).toBeNull()
+  expect(ask('macos', desktop, starter, another)).toBeNull()
+  // On Windows the Linux of the system is such a machine too.
+  const onWindows = program(4, 1, '/com.docker.backend')
+  expect(ask('windows', onWindows, program(5, 1, '/vmmemWSL'))).toBeNull()
+  expect(ask('windows', onWindows)).toBe(false)
+  // Without Docker Desktop nothing sleeps that would wake: whatever Docker there is answers, or nobody does.
+  for (const other of [another, orb, podman]) expect(ask('macos', other)).toBe(true)
+  expect(ask('windows', program(5, 1, '/vmmem'))).toBe(true)
+  expect(ask('macos', emulator)).toBe(false)
+  // On Linux containers need no machine, and a question could start the server of Docker that waits for one.
+  const qemu = program(6, 1, '/usr/bin/qemu-system-x86_64')
+  const server = program(7, 1, 'dockerd', { own: false })
+  expect(ask('linux', server)).toBe(true)
+  expect(ask('linux', qemu)).toBe(false)
+  // So those of others there, like of Podman, are not known, and not none. Linux cuts the name of a program of root.
+  for (const beside of ['/usr/bin/conmon', 'containerd-shim', '/usr/bin/containerd-shim-runc-v2']) {
+    expect(ask('linux', program(9, 1, beside))).toBeNull()
+    expect(ask('linux', program(9, 1, beside), server)).toBe(true)
+  }
+  expect(ask('linux', program(8, 1, '/opt/docker-desktop/bin/com.docker.backend'), qemu)).toBeNull()
+  for (const system of ['macos', 'linux', 'windows'] as const) expect(ask(system)).toBe(false)
+})
+
+test('after one look nobody knows how busy a program is, and that is not that it does nothing', () => {
+  const all = [
+    program(10, 1, '/bin/small', { used: 50, memory: MB }),
+    program(11, 1, '/bin/big', { used: 1, memory: GB }),
+    program(12, 1, '/bin/node', { used: 9, memory: 2 * MB, folder: inside('api') }),
+  ]
+  const { tasks, apps } = uses(all, { before: null, ports: null, tasks: [taskAt('The API', inside('api'))] })
+  // The one that takes the most memory first, because only that is known.
+  expect(apps.map(({ name, cores, memory, ports }) => [name, cores, memory, ports])).toEqual([
+    ['big', null, GB, null],
+    ['small', null, MB, null],
+  ])
+  expect(tasks).toMatchObject([{ name: 'The API', cores: null, memory: 2 * MB, ports: null }])
 })
 
 test('an Android emulator says which task started it', () => {
@@ -483,7 +558,13 @@ test('it wakes neither the service of the simulators nor Docker, and asks them w
   const simulators = vi.fn(async () => [{ device: 'iPhone', name: 'one', system: 'iOS 26.5' }])
   const containers = vi.fn(async () => [{ name: 'db', cores: 0.5, memory: GB, task: null, folder: null }])
   const quiet = await looking(pretendEyes({ simulators, containers })).look()
-  expect(quiet).toMatchObject({ simulators: [], docker: null })
+  expect(quiet).toMatchObject({ simulators: [], docker: { memory: 0, containers: [] } })
+  // Docker Desktop is there without its machine, and then beside that of another app: is its own one there?
+  const asleep = await looking(pretendEyes({ simulators, containers, programs: running([desktop]) })).look()
+  expect(asleep.docker).toEqual({ memory: 0, containers: [] })
+  const unsure = running([desktop, another])
+  const beside = await looking(pretendEyes({ simulators, containers, programs: unsure })).look()
+  expect(beside.docker).toEqual({ memory: null, containers: null })
   expect([simulators, containers].flatMap(({ mock }) => mock.calls)).toEqual([])
   const programs = running([
     program(5, 1, '/x/launchd_sim'),
@@ -493,6 +574,42 @@ test('it wakes neither the service of the simulators nor Docker, and asks them w
   const look = await looking(pretendEyes({ simulators, containers, programs })).look()
   expect(look.simulators).toEqual([{ device: 'iPhone', name: 'one', system: 'iOS 26.5', memory: GB, task: null }])
   expect(look.docker).toEqual({ memory: 2 * GB, containers: [{ name: 'db', cores: 0.5, memory: GB, task: null }] })
+})
+
+test('what runs and does not answer is told as there, or as not known, and never as nothing', async () => {
+  const silent = async () => null
+  const [one, two] = [5, 6].map((id) => program(id, 1, '/x/launchd_sim')) as [Running, Running]
+  const shop = program(7, 5, '/x/Shop.app/Shop', { memory: GB })
+  const docker = [desktop, starter, machine]
+  const eyes = { simulators: silent, containers: silent, programs: running([one, shop, ...docker]) }
+  const look = await looking(pretendEyes(eyes)).look()
+  const unnamed = { device: 'Apple', name: '', system: null, memory: null, task: null }
+  expect(look.simulators).toEqual([{ ...unnamed, memory: GB }])
+  // Its machine runs, so what it takes is known, and what runs in it is not.
+  expect(look.docker).toEqual({ memory: 8 * GB, containers: null })
+  expect(() => ComputerLook.parse(look)).not.toThrow()
+  // `simctl` names those that a preview of Xcode started only when it is asked for them.
+  const named = async () => [{ device: 'iPhone', name: 'one', system: 'iOS 26.5' }]
+  const both = await looking(pretendEyes({ simulators: named, programs: running([one, two, shop]) })).look()
+  expect(both.simulators).toEqual([
+    { device: 'iPhone', name: 'one', system: 'iOS 26.5', memory: null, task: null },
+    unnamed,
+  ])
+})
+
+test('when only the first of two looks at the programs comes, how busy they are is not known', async () => {
+  let time = 1_000_000
+  const seen = (used: number): Programs => {
+    return { at: time, all: [program(10, 1, '/bin/node', { used, memory: GB })], placed: true }
+  }
+  const programs = vi.fn<ComputerEyes['programs']>().mockResolvedValueOnce(seen(5)).mockResolvedValueOnce(null)
+  const computer = looking(pretendEyes({ programs }), () => time)
+  expect((await computer.look()).apps).toMatchObject([{ name: 'node', cores: null, memory: GB }])
+  // The next look compares with the one that came.
+  time += 10_000
+  programs.mockResolvedValueOnce(seen(25))
+  expect((await computer.look()).apps).toMatchObject([{ name: 'node', cores: 2 }])
+  expect(programs).toHaveBeenCalledTimes(3)
 })
 
 test('a container is of the task that the Docker filter wrote there, else of the one in whose folder compose ran', async () => {
@@ -509,7 +626,7 @@ test('a container is of the task that the Docker filter wrote there, else of the
   const store = { ...emptyStore, listWorkspaces: () => [api, shop].map(({ workspace }) => workspace) as never }
   const eyes = pretendEyes({ containers, programs: running([program(7, 1, '/usr/bin/dockerd')]) })
   const { docker } = await new Computer({ eyes, store, folder: '/', online: async () => true, gapMs: 1 }).look()
-  expect(docker?.containers.map(({ name, task }) => [name, task])).toEqual([
+  expect(docker.containers?.map(({ name, task }) => [name, task])).toEqual([
     ['labelled', { workspaceId: api.workspace.id, name: 'The API' }],
     ['composed', { workspaceId: shop.workspace.id, name: 'The shop' }],
     ...['gone', 'elsewhere', 'own'].map((name) => [name, null]),
@@ -530,7 +647,8 @@ test('what the system does not say is not known, and takes nothing else along', 
   expect(() => ComputerLook.parse(look)).not.toThrow()
   expect(look).toMatchObject({
     ...{ disk: null, heat: null, battery: null, graphics: null, online: null },
-    ...{ tasks: null, apps: null, left: null, simulators: null, docker: null, cpu: { cores: 8, busy: 25 } },
+    ...{ tasks: null, apps: null, left: null, simulators: null, docker: { memory: null, containers: null } },
+    cpu: { cores: 8, busy: 25 },
   })
   // One that does not look says so, and never that all is well.
   const none = looking(null)
@@ -542,7 +660,22 @@ test('what the system does not say is not known, and takes nothing else along', 
 /** A computer with many other tests on it may answer late, and what did not answer is not known: then it looks again. */
 const LATE = { timeout: 60_000, interval: 5_100 }
 
-test('the eyes of this system say of a program what it says of itself', async () => {
+/**
+ * macOS starts no `ps` in a sandbox, like the data guard of a task, because that has the rights of root. Then these eyes
+ * see no program, however long a test waits, so it says so at once. The CI, where all tests run, has no such sandbox.
+ */
+const needsPs = async ({ skip }: TestContext) => {
+  if (process.platform !== 'darwin') return
+  const refused = await said(systemProgram('ps'), ['-p', String(process.pid)]).then(
+    () => false,
+    (error: NodeJS.ErrnoException) => error.code === 'EPERM',
+  )
+  if (process.env.CI) expect(refused, 'the CI starts ps').toBe(false)
+  skip(refused, 'A sandbox around this test refuses ps: it says something only outside of one, like in the CI')
+}
+
+test('the eyes of this system say of a program what it says of itself', async (context) => {
+  await needsPs(context)
   const seconds = ({ user, system } = process.cpuUsage()) => (user + system) / 1e6
   const { before, seen, after } = await vi.waitFor(async () => {
     const before = seconds()
@@ -561,7 +694,8 @@ test('the eyes of this system say of a program what it says of itself', async ()
   if (!isWindows) expect(own?.folder).toBe(realpathSync.native(process.cwd()))
 }, 90_000)
 
-test('with the eyes of this system it sees a program in the folder of a task, with its port and what it takes', async () => {
+test('with the eyes of this system it sees a program in the folder of a task, with its port and what it takes', async (context) => {
+  await needsPs(context)
   const folder = temporaryFolder()
   // Works for as long as the test looks, listens, and has a word that nobody may see.
   const script = `const server = require('node:http').createServer()
@@ -597,6 +731,7 @@ test('with the eyes of this system it sees a program in the folder of a task, wi
     const look = await computer.look()
     expect(look.tasks?.[0]?.cores).toBeGreaterThan(0)
     if (ports) expect(look.tasks?.[0]?.ports).toEqual([port])
+    expect(look.memory.used).not.toBeNull()
     return look
   }, LATE)
   expect(() => ComputerLook.parse(seen)).not.toThrow()
@@ -604,7 +739,7 @@ test('with the eyes of this system it sees a program in the folder of a task, wi
   expect(seen.tasks?.[0]).toMatchObject({ workspaceId: id, name: 'The API', project: 'shop', count: 1 })
   expect(seen.tasks?.[0]?.programs[0]?.name).toMatch(/^node/i)
   expect(seen.tasks?.[0]?.memory).toBeGreaterThan(5 * MB)
-  expect(seen.memory.total).toBeGreaterThan(seen.memory.used)
+  expect(seen.memory.total).toBeGreaterThan(seen.memory.used ?? Number.POSITIVE_INFINITY)
   expect(seen.memory.used).toBeGreaterThan(100 * MB)
   expect(seen.disk?.total).toBeGreaterThan(seen.disk?.free ?? Number.POSITIVE_INFINITY)
   expect(seen.upMs).toBeGreaterThan(0)

@@ -14,8 +14,9 @@ import {
   type AppleSimulator,
   type ComputerEyes,
   type Container,
+  canAskDocker,
   EMULATOR,
-  MACHINE,
+  machineOf,
   type Programs,
   type Running,
   SIMULATOR,
@@ -61,8 +62,8 @@ export interface TaskHere {
 
 /** All that the system said of the programs, for `whoUses`. */
 export interface Seen {
-  /** Two looks at them, one after the other. */
-  before: Programs
+  /** Two looks at them, one after the other. `null`: only one came, which does not say how busy they are. */
+  before: Programs | null
   now: Programs
   cores: number
   ports: Map<number, number[]> | null
@@ -75,10 +76,10 @@ export interface Seen {
 const told = (task: TaskHere | null | undefined): ComputerSimulator['task'] =>
   task ? { workspaceId: task.workspace.id, name: task.workspace.name } : null
 
-/** A program with what it takes now. */
+/** A program with what it takes now, `null` for what is not known of any. */
 interface Taking extends Running {
-  cores: number
-  ports: number[]
+  cores: number | null
+  ports: number[] | null
 }
 
 /** A name that somebody else chose: short, in one line, and without signs that turn the words beside it around. */
@@ -101,10 +102,11 @@ const appIn = (file: string) => /\/([^/]+)\.app(?:\/|$)/.exec(file)?.[1]
 /**
  * How many processors each program kept busy between two looks, with the programs that it started and that ended
  * meanwhile: what those had used already at the first look is in the sum of the one that started them, and is taken off.
+ * `null`: no time went by between them, like when the clock was set back, and so nobody can tell.
  */
-export function busyBetween(before: Programs, now: Programs, cores: number): Map<number, number> {
+export function busyBetween(before: Programs, now: Programs, cores: number): Map<number, number> | null {
   const seconds = (now.at - before.at) / 1000
-  if (seconds <= 0) return new Map()
+  if (seconds <= 0) return null
   const [was, is] = [before, now].map(({ all }) => new Map(all.map((one) => [one.id, one]))) as [ById, ById]
   const isSame = (one: Running, later: Running | undefined): later is Running =>
     later !== undefined && Math.abs(one.started - later.started) <= SAME_MS
@@ -138,12 +140,14 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
   apps: ComputerApp[]
   left: ComputerLeft[] | null
   emulators: ComputerSimulator[]
-  /** What the machine takes in which containers run. */
+  /** How many simulators of Apple run. */
+  apples: number
+  /** What the machine takes in which containers run, `null` where nobody can tell which one that is. */
   machine: number | null
 } {
-  const busy = busyBetween(before, now, cores)
+  const busy = before && busyBetween(before, now, cores)
   const all = now.all.map((one): Taking => {
-    return { ...one, cores: busy.get(one.id) ?? 0, ports: ports?.get(one.id) ?? [] }
+    return { ...one, cores: busy && (busy.get(one.id) ?? 0), ports: ports && (ports.get(one.id) ?? []) }
   })
   const byId = new Map(all.map((one) => [one.id, one]))
   /** A program and those that started it, the nearest first. */
@@ -162,12 +166,11 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
     return null
   }
 
-  // The machine of Docker is a program of macOS, which does not say whose it is: with another one, nobody can tell.
-  const virtual = all.filter(({ file }) => VIRTUAL.test(file))
-  const ofDocker = virtual.length === 1 && all.some(({ file }) => appIn(file) === 'Docker') ? virtual[0] : null
-  const machines = all.filter(({ file }) => MACHINE.test(file) && (!VIRTUAL.test(file) || ofDocker))
+  const machine = machineOf(now.all)
+  const ofDocker = new Set(machine.filter(({ file }) => VIRTUAL.test(file)).map(({ id }) => id))
   const appOf = (one: Taking, chain: Taking[]): string => {
-    if (one === ofDocker) return 'Docker'
+    // Its machine is a program of macOS, which does not say whose it is.
+    if (ofDocker.has(one.id)) return 'Docker'
     // Everything in a simulator is an app of its own there.
     if (chain.some(({ file }) => SIMULATOR.test(file))) return 'Simulator'
     for (const { file } of chain) {
@@ -215,11 +218,16 @@ export function whoUses({ before, now, cores, ports, tasks, engine }: Seen): {
     // Windows says no folder of a program, so what an ended agent left there is not known.
     left: now.placed && !isWindows ? [...leftIn].map(leftOf).toSorted((a, b) => a.since - b.since) : null,
     emulators,
-    machine: machines.length > 0 ? sum(machines, 'memory') : null,
+    apples: all.filter(({ file }) => SIMULATOR.test(file)).length,
+    machine: machine.length > 0 ? memoryOf(machine) : null,
   }
 }
 
-const sum = (of: Taking[], what: 'cores' | 'memory') => of.reduce((all, one) => all + one[what], 0)
+const memoryOf = (of: Running[]) => of.reduce((all, { memory }) => all + memory, 0)
+const coresOf = (of: Taking[]) =>
+  of.some(({ cores }) => cores === null) ? null : of.reduce((all, { cores }) => all + (cores ?? 0), 0)
+const portsOf = (of: Taking[]) =>
+  of.some(({ ports }) => ports === null) ? null : of.flatMap(({ ports }) => ports ?? [])
 
 function add<K, V>(groups: Map<K, V[]>, key: K, one: V): void {
   const group = groups.get(key)
@@ -253,24 +261,24 @@ function tasksByFolder(tasks: TaskHere[]): (folder: string) => TaskHere | null {
 function useOf(group: Taking[]): ComputerUse {
   const named = new Map<string, Taking[]>()
   for (const one of group) add(named, nameOf(one.file), one)
-  const [cores, memory] = [sum(group, 'cores'), sum(group, 'memory')]
+  const [cores, memory, ports] = [coresOf(group), memoryOf(group), portsOf(group)]
   /** Its share of what they take, of the processors and of the memory alike. */
-  const share = (of: Taking[]) => sum(of, 'cores') / (cores || 1) + sum(of, 'memory') / (memory || 1)
+  const share = (of: Taking[]) => (coresOf(of) ?? 0) / (cores || 1) + memoryOf(of) / (memory || 1)
   return {
     programs: [...named]
       .toSorted(([, a], [, b]) => share(b) - share(a))
       .slice(0, MOST_NAMES)
       .map(([name, of]) => ({ name, count: of.length })),
     count: group.length,
-    cores: Math.round(cores * 100) / 100,
+    cores: cores && Math.round(cores * 100) / 100,
     memory: Math.round(memory),
-    ports: [...new Set(group.flatMap(({ ports }) => ports))].sort((a, b) => a - b).slice(0, MOST_PORTS),
+    ports: ports && [...new Set(ports)].sort((a, b) => a - b).slice(0, MOST_PORTS),
   }
 }
 
 /** Those that use the processors the most and those that use the memory the most, the busiest first. */
 function most<T extends ComputerUse>(rows: T[], each: number): T[] {
-  const byCores = rows.toSorted((a, b) => b.cores - a.cores || b.memory - a.memory)
+  const byCores = rows.toSorted((a, b) => (b.cores ?? 0) - (a.cores ?? 0) || b.memory - a.memory)
   const byMemory = rows.toSorted((a, b) => b.memory - a.memory)
   const kept = new Set([...byCores.slice(0, each), ...byMemory.slice(0, each)])
   return byCores.filter((row) => kept.has(row))
@@ -385,14 +393,20 @@ export class Computer {
   async #lookAt(eyes: ComputerEyes): Promise<ComputerLook> {
     const started = performance.now()
     const first = eyes.programs()
-    const twice = async () => {
+    const twice = async (): Promise<Pick<Seen, 'before' | 'now'> | null> => {
       const now = await first
       if (!now) return null
       if (this.#ran && this.#compares(this.#ran.at, now.at)) return { before: this.#ran, now }
       await sleep(this.#gapMs)
-      return { before: now, now: (await eyes.programs()) ?? now }
+      const later = await eyes.programs()
+      return later ? { before: now, now: later } : { before: null, now }
     }
-    const runs = async (what: RegExp) => (await first)?.all.some(({ file }) => what.test(file)) === true
+    /** What is asked only where the programs say that it runs already: `false` for nothing, and `null` for not known. */
+    const where = async <T>(runs: (all: Running[]) => boolean | null, ask: () => Promise<T[] | null>) => {
+      const seen = await first
+      const some = seen && runs(seen.all)
+      return some ? ask() : some === false ? [] : null
+    }
     const [now, seen, ports, battery, graphics, online, simulators, containers] = await Promise.all([
       this.now(),
       twice(),
@@ -400,25 +414,29 @@ export class Computer {
       eyes.battery(),
       eyes.graphics(),
       this.#isOnline(),
-      runs(SIMULATOR).then((some) => (some ? eyes.simulators() : [])),
-      runs(MACHINE).then((some) => (some ? eyes.containers() : null)),
+      where(
+        (all) => all.some(({ file }) => SIMULATOR.test(file)),
+        () => eyes.simulators(),
+      ),
+      where(
+        (all) => canAskDocker(all, eyes.system),
+        () => eyes.containers(),
+      ),
     ])
     this.#ran = seen?.now ?? null
     const { cores } = now.cpu
     const tasks = this.#tasks(now.at)
     const used = seen && whoUses({ ...seen, cores, ports, tasks, engine: process.pid })
-    const taken = containers?.flatMap(({ memory }) => memory ?? []) ?? []
-    const inContainers = taken.length > 0 ? taken.reduce((all, one) => all + one, 0) : null
     this.#lastLook = {
       ...now,
       ...{ tookMs: Math.round(performance.now() - started), upMs: Math.round(eyes.upMs()) },
       ...{ battery, online, graphics },
       ...{ tasks: used?.tasks ?? null, apps: used?.apps ?? null, left: used?.left ?? null },
-      simulators: used && [...applesOf(simulators ?? [], used.apps), ...used.emulators],
-      docker: containers && {
+      simulators: used && [...applesOf(simulators ?? [], used), ...used.emulators],
+      docker: {
         // On Linux containers run beside the other programs, without a machine of their own.
-        memory: eyes.system === 'linux' ? inContainers : (used?.machine ?? inContainers),
-        containers: withTasks(containers, tasks),
+        memory: (eyes.system === 'linux' ? null : used?.machine) ?? inContainers(containers),
+        containers: containers && withTasks(containers, tasks),
       },
     }
     return this.#lastLook
@@ -446,8 +464,14 @@ export class Computer {
   }
 }
 
+/** What the containers take together, `null` while Docker said it of none of them. */
+function inContainers(containers: Container[] | null): number | null {
+  const known = containers?.flatMap(({ memory }) => memory ?? []) ?? []
+  return known.length > 0 || containers?.length === 0 ? known.reduce((all, one) => all + one, 0) : null
+}
+
 /** The containers with the task that made each: the one that the Docker filter wrote there, or by the folder of compose. */
-function withTasks(containers: Container[], tasks: TaskHere[]): NonNullable<ComputerLook['docker']>['containers'] {
+function withTasks(containers: Container[], tasks: TaskHere[]): NonNullable<ComputerLook['docker']['containers']> {
   const taskAt = containers.some(({ folder }) => folder) ? tasksByFolder(tasks) : () => null
   return containers.map(({ name, cores, memory, task, folder }) => {
     const maker = tasks.find(({ workspace }) => workspace.id === task) ?? (folder ? taskAt(folder) : null)
@@ -455,11 +479,20 @@ function withTasks(containers: Container[], tasks: TaskHere[]): NonNullable<Comp
   })
 }
 
-/** The simulators of Apple, with what they take: with several, what each of them takes is not known. */
-function applesOf(found: AppleSimulator[], apps: ComputerApp[]): ComputerSimulator[] {
-  const all = apps.find(({ name }) => name === 'Simulator')
-  return found.map(({ device, name, system }) => ({
-    ...{ device: plainly(device, 30), name: plainly(name, 60), system: plainly(system, 30) },
-    ...{ memory: found.length === 1 && all ? all.memory : null, task: null },
-  }))
+/**
+ * The simulators of Apple that run, with what they take: with several, what each of them takes is not known. Those that
+ * `simctl` does not name are there too, like all of them when it did not answer, or one of a preview of Xcode.
+ */
+function applesOf(
+  named: AppleSimulator[],
+  { apples, apps }: Pick<ReturnType<typeof whoUses>, 'apples' | 'apps'>,
+): ComputerSimulator[] {
+  const all = [
+    ...named.map(({ device, name, system }) => ({
+      ...{ device: plainly(device, 30), name: plainly(name, 60), system: plainly(system, 30) },
+    })),
+    ...Array.from({ length: Math.max(0, apples - named.length) }, () => ({ device: 'Apple', name: '', system: null })),
+  ]
+  const takes = all.length === 1 ? apps.find(({ name }) => name === 'Simulator')?.memory : null
+  return all.map((one) => ({ ...one, memory: takes ?? null, task: null }))
 }
