@@ -189,6 +189,34 @@ export class Decisions {
   }
 
   /**
+   * Keeps the env files, like `.env`, in these folders before the agent may write over them. It asks nothing and holds
+   * nothing up: what cannot be kept is told after the turn, when it changed.
+   */
+  async keepEnv(turn: Turn, folders: readonly string[]): Promise<void> {
+    if (!PASSES_HERE) return
+    await this.#backups?.keepEnv(turn.id, folders, this.#taking(turn, null, BEFORE_TURN)).catch((error) => {
+      console.error('The env files could not be kept', error)
+    })
+  }
+
+  /** Says in the chat which env files changed since `keepEnv`, each with Undo, before the turn ends. */
+  async settleEnv(turn: Turn): Promise<void> {
+    const settled = await this.#backups?.settleEnv(turn.id).catch((error) => {
+      console.error('What became of the env files could not be told', error)
+    })
+    for (const backup of settled?.changed ?? []) {
+      const { id, what, detail, bytes, expiresAt } = backup
+      this.#store.append(turn, { type: 'backup', id, what, detail, bytes, expiresAt, asked: false, kind: 'env' })
+    }
+    for (const { path, why } of settled?.unkept ?? []) {
+      this.#store.append(turn, {
+        type: 'notice',
+        text: `${path} changed, and Vecdo kept nothing of it first, because ${why}.`,
+      })
+    }
+  }
+
+  /**
    * Keeps the databases of this computer whose schema a line changes, or which it empties or deletes, just before it
    * runs, so that the user can put them back: `taken`, but for the one that was kept with its question (`goes`). It
    * lets nothing pass that would be asked, and holds nothing up that would not: a database that cannot be kept goes as
@@ -1023,6 +1051,9 @@ export class Decisions {
  * kept first, and asked.
  */
 const PASSES_HERE = process.platform !== 'win32'
+
+/** What an env file was kept before, as the settings and the Undo say it: "as it was before …". */
+const BEFORE_TURN = 'the agent worked on this message'
 
 /** What this needs of the gate of Vecdo Bot (authority.ts). */
 type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'byRule'>

@@ -38,6 +38,7 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
@@ -404,6 +405,8 @@ export function Conversation({
               const { key, type: _, ...kept } = block
               return <BackupLine key={key} {...kept} />
             }
+            case 'lead.asked':
+              return <LeadCard key={block.key} workspaceIds={block.workspaceIds} text={block.text} />
             case 'learned':
               return (
                 <LearnedLine

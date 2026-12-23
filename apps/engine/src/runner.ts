@@ -1450,6 +1450,7 @@ export class Runner {
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
     const trees = (await this.#sincePause(turn, running, workspaceId)) ?? own
     const ready = await this.#withKept(turn, running, prepared)
+    if (!input.readOnly && !this.#isBot(turn.chatId)) await this.#decisions.keepEnv(turn, this.#envFolders(turn, input))
     let end: End = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const folders = this.#checksIn(workspaceId).map((now) => {
@@ -1482,11 +1483,21 @@ export class Runner {
     this.#baseHeads.delete(turn.id)
     this.#learn(turn, workspaceId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
+    await this.#decisions.settleEnv(turn)
     if (end === 'pause') this.#store.pauseTurn(turn, running.pausing?.by ?? 'user', running.pausing?.cut ?? false)
     else this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
     await this.#context.refresh(workspaceId).catch((error) => {
       console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
     })
+  }
+
+  /** Where an agent may write over an env file: the folders of the task, and without a guard also the project's own. */
+  #envFolders(turn: Turn, input: TurnInput): string[] {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const own = this.#workspaces.folders(workspaceId).map(({ path }) => path)
+    if (!input.unguarded) return own
+    const { path, repositories } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    return [...own, path, ...repositories]
   }
 
   /** The commit that the changes of a turn count from, when it is not its own: of a task that goes on after a pause. */

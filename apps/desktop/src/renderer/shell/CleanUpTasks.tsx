@@ -1,9 +1,11 @@
 import type { EngineClient } from '@vecdo/client'
 import type { FinishedTask } from '@vecdo/protocol'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import iconDown from '../assets/icon-chevron-down-14.svg'
 import confirm from '../parts/Confirm.module.css'
-import { Button, CheckBox, Toggle } from '../parts/parts.tsx'
+import { Menu } from '../parts/Menu.tsx'
+import { Button, CheckBox, Icon, Toggle } from '../parts/parts.tsx'
 import { formatBytes } from '../settings/storage.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import styles from './CleanUpTasks.module.css'
@@ -17,6 +19,17 @@ import {
   tasksText,
   workingText,
 } from './clean-up-plan.ts'
+import {
+  type CleanUpSort,
+  inOrder,
+  isBySize,
+  keepSort,
+  readSort,
+  SORT_GROUPS,
+  SORT_WORDS,
+  type SortedRow,
+  sortedIds,
+} from './clean-up-sort.ts'
 import { tasksOf } from './plan.ts'
 import { agoText } from './update-plan.ts'
 
@@ -49,6 +62,10 @@ const MEASURING = 3
  * it is found: each project by itself what git says here, then what its server says for the tasks that only it can
  * settle, and the sizes last. What is settled can be cleaned up without waiting for the rest. A task of which nothing is
  * known yet can not be ticked: it is never offered as safe before Vecdo has looked.
+ *
+ * The user sorts it, as the owner chose on 2026-12-23, inside each group only: ticks and what goes belong to the id of
+ * a task, never to its place. No row moves by a sort while the pointer or the keys are in the list or while it cleans up,
+ * and sizes that are still measured move nothing until all of them are known. Picking a sort sorts at once.
  */
 export function CleanUpTasks({
   client,
@@ -75,6 +92,14 @@ export function CleanUpTasks({
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set())
   const [problem, setProblem] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
+  const [sort, setSort] = useState(readSort)
+  /** The rows as they were last sorted, by id. It stays while `held`, whatever is found meanwhile. */
+  const [order, setOrder] = useState<readonly string[]>([])
+  const [sorting, setSorting] = useState(false)
+  const sortButton = useRef<HTMLButtonElement>(null)
+  /** Whether the pointer rests on the list, and whether the keys are in it: a row must not move away under them. */
+  const [pointed, setPointed] = useState(false)
+  const [keyed, setKeyed] = useState(false)
   const stop = useRef(false)
   const dialog = useRef<HTMLDivElement>(null)
   const cleaning = step.at === 'cleaning' || restoring
@@ -170,6 +195,46 @@ export function CleanUpTasks({
   const all = [...looked.values()]
   const listed = [...waiting, ...looked.keys()]
   const manyProjects = new Set(listed.map((id) => workspaceOf(id)?.projectId)).size > 1
+
+  const rows: SortedRow[] = [
+    ...all.map(({ task }) => ({
+      id: task.workspaceId,
+      title: titleOf(task.workspaceId),
+      usedAt: task.usedAt > 0 ? task.usedAt : null,
+      bytes: sizes.get(task.workspaceId) ?? null,
+    })),
+    ...waiting.map((id) => ({ id, title: titleOf(id), usedAt: null, bytes: null })),
+  ]
+  const sorted = sortedIds(rows, sort)
+  const stale = sorted.join() !== order.join()
+  const allMeasured = waiting.length === 0 && all.every(({ task }) => sizes.has(task.workspaceId))
+  const held = pointed || keyed || step.at !== 'choosing'
+  const sortsNow = stale && !held && (allMeasured || !isBySize(sort))
+  // Before it is drawn, so that no other order is seen in between.
+  useLayoutEffect(() => {
+    if (sortsNow) setOrder(sorted)
+  })
+  const pickSort = (next: CleanUpSort) => {
+    setSort(next)
+    keepSort(next)
+    setOrder(sortedIds(rows, next))
+  }
+  const closeSorting = useCallback(() => {
+    setSorting(false)
+    sortButton.current?.focus()
+  }, [])
+  /** Why the rows are not quite as the button says. */
+  const sortNote =
+    sort === 'found' || step.at !== 'choosing'
+      ? ''
+      : isBySize(sort) && !allMeasured
+        ? 'sorted again once all sizes are known'
+        : stale && held
+          ? 'sorted again when you leave the list'
+          : ''
+  /** The rows of a group as they are shown. What goes, and in which order, is never taken from it. */
+  const shown = (tasks: readonly FinishedTask[]) =>
+    sort === 'found' ? tasks : inOrder(tasks, ({ workspaceId }) => workspaceId, order)
 
   const finished = all.filter(({ task, asking }) => task.finished && !asking).map(({ task }) => task)
   const others = all.filter(({ task, asking }) => !task.finished && !asking).map(({ task }) => task)
@@ -321,7 +386,7 @@ export function CleanUpTasks({
           <span className={styles.headingName}>{title}</span>
           <span className={styles.headingNote}>{note}</span>
         </div>
-        {tasks.map(row)}
+        {shown(tasks).map(row)}
       </section>
     )
   }
@@ -350,7 +415,58 @@ export function CleanUpTasks({
               Only their folders go. Chats, branches and changes that are not committed stay, and Restore brings a task
               back any time. Packages and builds are then made again.
             </p>
-            <div className={styles.list} inert={step.at === 'cleaning'}>
+            {listed.length > 0 && (
+              <div className={styles.sort}>
+                <span className={styles.sortNote} role="status">
+                  {[tasksText(listed.length), sortNote].filter(Boolean).join(' · ')}
+                </span>
+                <button
+                  ref={sortButton}
+                  type="button"
+                  className={styles.sortButton}
+                  aria-label={`Sort: ${SORT_WORDS[sort]}`}
+                  aria-haspopup="menu"
+                  aria-expanded={sorting}
+                  disabled={step.at === 'cleaning'}
+                  onClick={() => setSorting(!sorting)}
+                >
+                  <span className={styles.sortWord}>Sort</span>
+                  {SORT_WORDS[sort]}
+                  <Icon src={iconDown} size={14} />
+                </button>
+              </div>
+            )}
+            {sorting && step.at === 'choosing' && (
+              <Menu
+                anchor={sortButton}
+                align="right"
+                width={200}
+                overDialog
+                sections={SORT_GROUPS.map(({ key, heading, sorts }) => ({
+                  key,
+                  ...(heading ? { heading } : {}),
+                  searched: false,
+                  rows: sorts.map((next) => ({
+                    key: next,
+                    name: SORT_WORDS[next],
+                    selected: next === sort,
+                    onPick: () => pickSort(next),
+                  })),
+                }))}
+                onClose={closeSorting}
+              />
+            )}
+            {/* biome-ignore lint/a11y/noStaticElementInteractions: it only sees whether the pointer or the keys are in it */}
+            <div
+              className={styles.list}
+              inert={step.at === 'cleaning'}
+              onPointerEnter={() => setPointed(true)}
+              onPointerLeave={() => setPointed(false)}
+              // A click on a check box leaves the focus there: only the keys keep the rows where they are.
+              onFocus={(event) => event.target.matches(':focus-visible') && setKeyed(true)}
+              onKeyDown={() => setKeyed(true)}
+              onBlur={(event) => !event.currentTarget.contains(event.relatedTarget) && setKeyed(false)}
+            >
               {group('Finished', 'Nothing is missed when they go', finished)}
               {group('Look first', 'Not ticked by itself', others)}
               {checking > 0 && (
@@ -362,8 +478,8 @@ export function CleanUpTasks({
                       {checking === 1 ? 'it' : 'them'}
                     </span>
                   </div>
-                  {asking.map(row)}
-                  {waiting.map(unknown)}
+                  {shown(asking).map(row)}
+                  {(sort === 'found' ? waiting : inOrder(waiting, (id) => id, order)).map(unknown)}
                 </section>
               )}
               {listed.length === 0 && !problem && <p className={styles.empty}>No task has a folder to clean up.</p>}

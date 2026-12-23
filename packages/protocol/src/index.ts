@@ -544,8 +544,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preference'), id: Id, text: z.string() }),
   /**
    * Vecdo kept what the next command takes away (`Backup`), where it happened. `asked`: the user allowed the command;
-   * else nobody was asked, because it was kept first. `kind`: only for a database, which nobody would have been asked
-   * about without it either. How it stands now is in `backup.list`.
+   * else nobody was asked, because it was kept first. `kind`: only for what nobody would have been asked about without it
+   * either: a database, or an env file, like `.env`, that changed in this turn. How it stands now is in `backup.list`.
    */
   z.object({
     type: z.literal('backup'),
@@ -555,7 +555,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     bytes: z.int(),
     expiresAt: z.int(),
     asked: z.boolean(),
-    kind: z.literal('database').optional(),
+    kind: z.enum(['database', 'env']).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: what it learned from the user's own answers (`LearnedRule`), as the engine counted it.
@@ -570,6 +570,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, so the engine shows a card for them. It
+   * hands nothing over: only `bot.hand` does, with the signature of the app in which the user presses the button.
+   * `text` says it for clients without buttons, and how each task stands now is in its workspace.
+   */
+  z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
   z.object({
