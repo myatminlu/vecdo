@@ -49,7 +49,8 @@ print(json.dumps({
 }))
 `
 
-const REFUSED = ['lsopen', 'appleevent-send', 'job-creation']
+/** Also the microphone and the camera, which macOS opens for a command of an agent once Vecdo itself may use them. */
+const REFUSED = ['lsopen', 'appleevent-send', 'job-creation', 'device-microphone', 'device-camera']
 const LOGIN_ITEMS = [
   'com.apple.xpc.smd',
   'com.apple.backgroundtaskmanagement',
@@ -89,7 +90,7 @@ const guards = (folder: string) =>
   [macGuard, minimumGuard].flatMap((guard) => [[folder], []].map((writable) => ({ guard, writable })))
 
 test.runIf(python())(
-  'the kernel refuses what would run outside the guard: an app, an event to one, a job, a login item, cron and at, the Simulator and Shortcuts',
+  'the kernel refuses what would run outside the guard: an app, an event to one, a job, a login item, cron and at, the Simulator and Shortcuts, and the microphone',
   () => {
     const folder = realpathSync(mkdtempSync(join(base, '.guard-outside-')))
     onTestFinished(() => rmSync(folder, { recursive: true, force: true }))
@@ -147,10 +148,14 @@ test.runIf(ON_MAC)('nothing in the guard asks the system to open something with 
 
 /**
  * What a command says in a guard, and how it ended: the shell writes the exit code itself, so a guard that did not start
- * is never taken for a command that was refused. What the command writes is thrown away and never looked at.
+ * is never taken for a command that was refused. What the command writes is thrown away and never looked at. `counted`:
+ * only how much it was is said too.
  */
-function endsIn(guard: typeof macGuard, writable: string[], folder: string, command: string): string {
-  const [file = '', ...args] = guard(['/bin/sh', '-c', `${command} > /dev/null 2>&1; echo "ended $?"`], writable)
+function endsIn(guard: typeof macGuard, writable: string[], folder: string, command: string, counted = false): string {
+  const line = counted
+    ? `set -o pipefail; wrote=$(${command} 2> /dev/null | /usr/bin/wc -c); echo "ended $?, wrote $((wrote))"`
+    : `${command} > /dev/null 2>&1; echo "ended $?"`
+  const [file = '', ...args] = guard(['/bin/sh', '-c', line], writable)
   return spawnSync(file, args, { cwd: folder, encoding: 'utf8', timeout: 40_000 }).stdout
 }
 
@@ -164,9 +169,16 @@ test.runIf(ON_MAC)('the shortcuts of the user are not reached from a guard: not 
   if (free.status !== 0) return context.skip()
 
   for (const { guard, writable } of guards(folder)) {
-    expect(endsIn(guard, writable, folder, '/usr/bin/shortcuts list')).toBe('ended 1\n')
-    // The control: another command of the system ends well in the same guard.
-    expect(endsIn(guard, writable, folder, '/usr/bin/sw_vers')).toBe('ended 0\n')
+    // Without its helper it says so and ends with 1. On a busy Mac it sometimes says nothing and ends with 0, and has
+    // listed nothing then either: 3 times of 576, measured on 2026-12-23. So it is asked again, and lists nothing ever.
+    const ends: string[] = []
+    while (ends.length < 5 && !ends.includes('ended 1, wrote 0\n')) {
+      ends.push(endsIn(guard, writable, folder, '/usr/bin/shortcuts list', true))
+    }
+    expect(ends.filter((end) => !end.endsWith(', wrote 0\n'))).toEqual([])
+    expect(ends).toContain('ended 1, wrote 0\n')
+    // The control: another command of the system ends well in the same guard, and what it writes is counted.
+    expect(endsIn(guard, writable, folder, '/usr/bin/sw_vers', true)).toMatch(/^ended 0, wrote [1-9]\d*\n$/)
   }
 })
 
@@ -193,7 +205,8 @@ test.runIf(ON_MAC)('the rules are in the profile of every guard, after the line 
   for (const { guard, writable } of guards(base)) {
     const rules = (guard(['/usr/bin/true'], writable)[2] ?? '').split('\n')
     const allowed = rules.indexOf('(allow default)')
-    for (const rule of ['(deny lsopen)', '(deny appleevent-send)', '(deny job-creation)']) {
+    const devices = '(deny device-microphone device-camera)'
+    for (const rule of ['(deny lsopen)', '(deny appleevent-send)', '(deny job-creation)', devices]) {
       expect(rules.indexOf(rule), rule).toBeGreaterThan(allowed)
     }
     const lookups = rules.find((rule) => rule.startsWith('(deny mach-lookup ')) ?? ''

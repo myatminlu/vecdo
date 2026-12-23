@@ -13,6 +13,7 @@ import { accountColour, Button } from '../parts/parts.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { useStaysAtEnd } from '../task/at-end.ts'
 import { Conversation, type NameOf } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
@@ -207,6 +208,7 @@ function BotChat({
   const turnId = useRef<string | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const end = useStaysAtEnd(scroller, following)
   const [away, setAway] = useState(false)
   const [higher, setHigher] = useState(false)
   const seen = useRef(0)
@@ -254,18 +256,6 @@ function BotChat({
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, folded])
   const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
-  // The box grows with the message that the user writes: the end of the chat stays over it, and the character over no
-  // words.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the empty chat has nothing to scroll
-  useEffect(() => {
-    const box = scroller.current
-    if (!box) return
-    const watch = new ResizeObserver(() => {
-      if (following.current) box.scrollTop = box.scrollHeight
-    })
-    watch.observe(box)
-    return () => watch.disconnect()
-  }, [empty])
 
   const toLatest = () => {
     const box = scroller.current
@@ -430,13 +420,15 @@ function BotChat({
         </div>
       ) : (
         <div
-          ref={scroller}
+          ref={end.box}
           className={styles.scroll}
           onScroll={(event) => {
             const box = event.currentTarget
             const below = box.scrollHeight - box.scrollTop - box.clientHeight
-            following.current = below < FOLLOW_PX
+            // Whoever scrolled it: the character sits over no words.
             setHigher(below > HIDES_PX)
+            if (!end.byUser(box)) return
+            following.current = below < FOLLOW_PX
             if (below > LATEST_PX === away) return
             if (!away) seen.current = blocks.length
             setAway(!away)
@@ -521,6 +513,7 @@ function BotChat({
             <Composer
               text={text}
               onText={setText}
+              draftKey={`chat:${chatId}`}
               placeholder={
                 running
                   ? 'Tell it more while it works'

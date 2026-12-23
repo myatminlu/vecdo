@@ -12,6 +12,7 @@ import {
   RequestError,
   triggerWords,
 } from '@vecdo/protocol'
+import type { Authority } from './authority.ts'
 import type { GitHub } from './github.ts'
 import { type AutomationNote, startedByAutomation } from './instructions.ts'
 import type { McpServers } from './mcp-servers.ts'
@@ -45,11 +46,18 @@ const RECENT_RUNS = 20
 const KEPT_RUNS = 5
 /** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
 const RUNS_A_DAY = 10
+/** From where the news of a run are, as its task is marked: anyone may have written them, like the title of an issue. */
+const NEWS_FROM = {
+  github: 'GitHub',
+  folder: 'a folder that it watches',
+  service: 'a service that it watches',
+} as const
 
 export class Automations {
   readonly #store: Store
   readonly #workspaces: Workspaces
   readonly #runner: Runner
+  readonly #gate: Pick<Authority, 'readOutside'>
   readonly #github: Pick<GitHub, 'pullRequestOf'> | null
   readonly #watchers: { github: Pick<GithubWatcher, 'look'>; folders: FolderWatcher; services: ServiceWatcher | null }
   readonly #tickMs: number
@@ -65,6 +73,8 @@ export class Automations {
     store: Store
     workspaces: Workspaces
     runner: Runner
+    /** Marks the task of a run that gets text from outside. */
+    gate: Pick<Authority, 'readOutside'>
     github?: Pick<GitHub, 'pullRequestOf'> | null | undefined
     /** The GitHub CLI for the watchers, `gh` by default. */
     githubCommand?: string[] | undefined
@@ -76,6 +86,7 @@ export class Automations {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
     this.#runner = parts.runner
+    this.#gate = parts.gate
     this.#github = parts.github ?? null
     const nameOf = (id: string) => parts.store.listMcpServers().find((server) => server.id === id)?.name ?? null
     this.#watchers = {
@@ -336,6 +347,8 @@ export class Automations {
       })
       this.#store.markRun(workspace.id, automation.id)
       this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: automation.name }, null, true)
+      const { kind } = automation.trigger
+      if (run.news.length > 0 && kind !== 'schedule') this.#gate.readOutside(chatId, NEWS_FROM[kind])
       const when = triggerWords(automation.trigger, automation.schedule)
       const note: AutomationNote = {
         name: automation.name,

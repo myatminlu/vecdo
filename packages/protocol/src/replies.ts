@@ -2,12 +2,13 @@ import type { Quote, TurnEvent } from './index.ts'
 
 // What the apps and the engine both say of a message that another one replies to, see `Quote`.
 
-/** Who wrote a message: the user, or somebody in their place. */
+/** Who wrote a message: the user, also what they said to Talk, or somebody in their place. */
 export function writerOf(event: Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>): Quote['who'] {
   if (event.type === 'turn.started') {
     if (event.byDecider) return 'decider'
     if (!event.byBot && !event.byTask && (event.byVecdo || event.automationId || event.followUp)) return 'vecdo'
   }
+  if (event.byVoice) return 'user'
   return event.byBot ? 'bot' : event.byTask ? 'task' : 'user'
 }
 

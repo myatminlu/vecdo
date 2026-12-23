@@ -6,7 +6,7 @@ import {
   scheduleWords,
   timeWords,
 } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { isLow } from '../accounts/plan.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconBranch from '../assets/icon-branch.svg'
@@ -29,6 +29,7 @@ import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { VoiceContext } from '../voice/context.ts'
 import styles from './AutomationEditor.module.css'
 import { AutomationNotes } from './AutomationNotes.tsx'
 import {
@@ -97,6 +98,8 @@ export function AutomationEditor({
   const [edited, setForm] = useState<AutomationForm | null>(null)
   const form = edited ?? formOf(existing, example, data.projects, data.servers)
   const newId = useRef(crypto.randomUUID())
+  const voice = useContext(VoiceContext)
+  const fields = useRef<HTMLDivElement>(null)
   const [saving, setSaving] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const [menu, setMenu] = useState<'folders' | 'branches' | 'source' | 'event' | 'server' | { time: number } | null>(
@@ -141,7 +144,7 @@ export function AutomationEditor({
   }, [client, id, lastRun])
 
   const save = async () => {
-    if (saving) return
+    if (saving || voice?.control.finishIn(fields.current)) return
     const name = form.name.trim()
     const prompt = form.prompt.trim()
     if (!name) return setProblem('Give it a name.')
@@ -381,7 +384,7 @@ export function AutomationEditor({
 
   return (
     <div className={styles.page}>
-      <div className={styles.content}>
+      <div ref={fields} className={styles.content}>
         <div className={styles.top}>
           <h1 className={styles.title}>{existing ? existing.name : 'New automation'}</h1>
           <span className={styles.space} />

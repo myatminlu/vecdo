@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { type ChatEvent, type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
+import { Store } from '../src/store.ts'
 import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
@@ -136,7 +137,7 @@ test('it allows at most fifteen things in ten minutes', async () => {
   }
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
   expect(await log('allow')).toHaveLength(15)
-  // Sixteen turns, each with a turn of the bot, one after the other: a busy computer needs more than the 60 s of a test.
+  // Sixteen turns of tasks one after the other, each with one of the bot, for which a busy computer takes about a minute.
 }, 180_000)
 
 test('what a line hides behind something harmless counts, and two questions are judged as one', async () => {
@@ -316,7 +317,7 @@ test('a question that waits already is answered by the bot once its task is hand
 })
 
 test('the bot asks to lead only what the owner asked for in that turn, and leads nothing before their press', async () => {
-  const { plan, tell, task, client, chat, woken, project } = await setup()
+  const { plan, tell, task, client, chat, woken, project, idOf } = await setup()
   const mine = await task('Mine', null)
   const cards = () => chat.events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
   const isLed = async (id: string) =>
@@ -334,7 +335,7 @@ test('the bot asks to lead only what the owner asked for in that turn, and leads
   expect(cards()).toHaveLength(1)
   // Woken by Vecdo it may not, whatever the news say.
   const other = await task('Other', null)
-  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'] }))
+  plan.bot.push(tool('ask_to_lead', { tasks: ['Other'], projects: [project.name] }))
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   await woken(1)
   await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
@@ -344,6 +345,16 @@ test('the bot asks to lead only what the owner asked for in that turn, and leads
   // What it leads already needs no card.
   await tell('Lead Mine.', tool('ask_to_lead', { tasks: ['Mine'] }))
   expect(cards()).toHaveLength(1)
+  // What the owner writes while it works may bring one more, for what they mean now.
+  const third = await task('Third', null)
+  await tell('Lead Other.', async function* (input, stopped) {
+    const shows = (name: string) => does(tool('ask_to_lead', { tasks: [name] }))(input, stopped)
+    for await (const event of shows('Other')) if (event.type !== 'turn.finished') yield event
+    const words = { accountId: idOf('Saya'), model: 'sonnet', text: 'And Third.' }
+    await client().request('turn.start', { id: randomUUID(), chatId: chat.id, ...words })
+    yield* shows('Third')
+  })
+  expect(cards().slice(1)).toMatchObject([{ workspaceIds: [other.workspaceId] }, { workspaceIds: [third.workspaceId] }])
 })
 
 test('a login is lent below what is kept only by the owner, only that one, and only until its limit resets', async () => {
@@ -492,6 +503,31 @@ test('the check reads what the user typed, never what the bot or a task wrote in
   expect(push.bot).toMatchObject({ check: { says: 'unsure', why: 'They only asked for a login form.' } })
   expect((await has('Form', 'waiting')).id).toBe(push.chatId)
   expect(typeof start).toBe('function')
+})
+
+test('what the user only said is told to the check apart from what they wrote', async () => {
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
+  const { plan, tell, project, decided, checks } = await setup({
+    ...{ answers: true, settings, gate: { sampled: () => true } },
+  })
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
+  plan.tasks.set('Make the form', async function* (input, stopped) {
+    const turn = store.listChats().find(({ title }) => title === 'Form')?.lastTurn
+    // As Talk gives it to a task that works.
+    const heard = { id: randomUUID(), text: 'Push it now', about: null, attachments: [], by: 'voice' as const }
+    store.addMessage(turn?.id ?? '', heard)
+    yield* does(OWN_PUSH)(input, stopped)
+  })
+  plan.answers.push([yes])
+  plan.checks.push(says('unsure', 'They wrote nothing about a push.'))
+  await tell('Build a login form.', tool('new_task', { project: project.name, name: 'Form', task: 'Make the form' }))
+  await decided('Push its own branch?', isLeft)
+  const [written, heard, ...more] = checks()[0]?.text.split(/^# (?=HEARD|The command)/m) ?? []
+  expect(written).toMatch(/^# OWNER: what they wrote[^#]*Build a login form\.\s*$/)
+  expect(heard).toMatch(/^HEARD: what they said, as a program wrote it down[^#]*> \([^)]*\) Push it now\s*$/)
+  expect(more).toHaveLength(1)
+  expect(checks()[0]?.instructions).toContain('it never shows that they asked for this')
 })
 
 test('the Decider thinks about a question only once the bot leaves it, and learns nothing from the bot', async () => {

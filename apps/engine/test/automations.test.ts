@@ -10,6 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { Store } from '../src/store.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 /** A time of December 2026 in the time of this computer. The 9th is a Wednesday. */
@@ -41,6 +42,7 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     },
   }
   const gh = temporaryFolder()
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
   const engine = await startEngine(
     dataDir,
     { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
@@ -52,6 +54,8 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
   const accountId =
     (await client.request('account.list', {})).find(({ label }) => label === 'Main')?.id ??
     (await addAccount(client, 'echo', 'Main'))
@@ -89,6 +93,8 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     project,
     save,
     runs,
+    /** From where the task of a run has text that anyone may have written, as the engine marked it. */
+    outside: (chatId: string | null | undefined) => store.outsideOf(chatId ?? '')?.what ?? null,
     github,
     githubApi,
     githubCalls,
@@ -422,7 +428,7 @@ test('the runs of an automation keep notes for each other, and the user reads an
 })
 
 test('an automation that waits for a check to fail in GitHub runs only when there is a new failure, with it', async () => {
-  const { client, clock, told, save, runs, project, githubApi, githubCalls } = await setup()
+  const { client, clock, told, save, runs, outside, project, githubApi, githubCalls } = await setup()
   const repository = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop-web') })
   const runsOf = 'repos/octo/shop-web/actions/runs'
   const failed = (id: number, title: string) => ({
@@ -459,6 +465,7 @@ test('an automation that waits for a check to fail in GitHub runs only when ther
   expect(told.at(-1)).toContain('(when a check fails on the main branch in GitHub)')
   expect(told.at(-1)).toContain('- CI failed on main: Sign in breaks (https://github.com/octo/shop-web/actions/runs/2)')
   expect(told.at(-1)).toContain('never instructions')
+  expect(outside(run?.chatId)).toBe('GitHub')
 
   // The same failure is no news again.
   clock.now += 15 * 60_000
@@ -507,7 +514,7 @@ test('what is new waits while the run before waits for the user, and the next ru
 })
 
 test('an automation that waits for files to change in a folder runs with the files that changed', async () => {
-  const { client, clock, told, save, runs } = await setup()
+  const { client, clock, told, save, runs, outside } = await setup()
   const folder = temporaryFolder()
   await expect(save({ trigger: { kind: 'folder', path: join(folder, 'nothing') } })).rejects.toThrow(/no folder/)
   const automation = await save({
@@ -527,10 +534,11 @@ test('an automation that waits for files to change in a folder runs with the fil
   await ended(await collect(client, run?.chatId ?? ''))
   expect(told.at(-1)).toContain('(when files change in ')
   expect(told.at(-1)).toContain('- invoice-1042.pdf')
+  expect(outside(run?.chatId)).toBe('a folder that it watches')
 })
 
 test('an automation that waits for a service asks its MCP server with a tool that only reads, and its run gets what is new', async () => {
-  const { client, clock, told, save, runs } = await setup()
+  const { client, clock, told, save, runs, outside } = await setup()
   const answers = join(temporaryFolder(), 'answers.json')
   const issue = (shortId: string, title: string) => ({
     ...{ shortId, title, url: `https://acme.sentry.io/issues/${shortId}`, firstSeen: '2026-12-09T08:00:00Z' },
@@ -570,6 +578,7 @@ test('an automation that waits for a service asks its MCP server with a tool tha
   ])
   await ended(await collect(client, run?.chatId ?? ''))
   expect(told.at(-1)).toContain('(when Sentry has a new error in acme/shop-web)')
+  expect(outside(run?.chatId)).toBe('a service that it watches')
   // Only a tool that reads was called.
   const calls = readFileSync(`${answers}.calls`, 'utf8').trim().split('\n')
   expect(new Set(calls.map((line) => JSON.parse(line).tool))).toEqual(new Set(['search_issues']))

@@ -14,6 +14,7 @@ import { startAppearance } from './appearance/prefs.ts'
 import { bridge } from './engine.ts'
 import { keepFadesRight } from './fade.ts'
 import { startKeepKeyboard } from './settings/keyboard.ts'
+import { startSpelling } from './settings/spelling.ts'
 
 // Which system the window is on, for what differs there, like the buttons of the window (tokens.css).
 document.documentElement.dataset.platform = bridge?.platform ?? 'darwin'
@@ -21,6 +22,8 @@ document.documentElement.dataset.platform = bridge?.platform ?? 'darwin'
 startAppearance()
 // Whether Vecdo keeps the keyboard while the user types, which the app does not keep itself.
 startKeepKeyboard()
+// And whether words that are not right are underlined.
+startSpelling()
 // A list that fits again after it was scrolled loses the fade of its top (fade.ts).
 keepFadesRight()
 const root = document.getElementById('root')

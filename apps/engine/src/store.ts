@@ -34,7 +34,6 @@ import {
   type Family,
   type FollowUp,
   type FoundChat,
-  findStatus,
   followReset,
   handedProjectSubject,
   handedSubject,
@@ -43,6 +42,7 @@ import {
   isPaused,
   type LimitCheck,
   type LimitWindow,
+  lastStatusJson,
   ledTasks,
   lentSubject,
   type NetworkHost,
@@ -56,6 +56,7 @@ import {
   type Quote,
   RequestError,
   type Rests,
+  readStatus,
   Settings,
   type SharedFolder,
   type Subject,
@@ -68,6 +69,7 @@ import {
   type TurnEvent,
   type Usage,
   type VecdoBot,
+  VOICE_DEFAULTS,
   type Woke,
   type Workspace,
   weekResetsAt,
@@ -180,6 +182,8 @@ const SKILL_ORIGINS = 'skillOrigins'
 const PAUSE = 'pause'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
+/** The key of how long the microphone was open on the last day that it was, beside the settings. */
+const VOICE_DAY = 'voiceDay'
 
 /**
  * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
@@ -251,10 +255,12 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 
 /**
  * What the status of an answer leaves to the user (`decide`): its first point in one line, and how many there are. `null`
- * when it leaves nothing, or has no status.
+ * when it leaves nothing, or has no status. The last status counts: an agent that goes on without a tool, like after a
+ * message of the user, writes its next answer behind the one before.
  */
 export function todoIn(answer: string | null): { text: string; count: number } | null {
-  const points = answer === null ? undefined : findStatus(answer)?.status?.find(({ kind }) => kind === 'decide')
+  const json = lastStatusJson(answer ?? '')
+  const points = json === null ? undefined : readStatus(json)?.find(({ kind }) => kind === 'decide')
   const [first] = points?.items ?? []
   if (!points || first === undefined) return null
   const line = first.replace(/\s+/g, ' ').trim()
@@ -285,6 +291,7 @@ export type AnsweredBy = 'user' | 'vecdo' | 'decider' | 'bot'
 /** Who writes a message: see `start` of the runner. */
 export type TurnBy =
   | 'user'
+  | 'voice'
   | 'task'
   | 'bot'
   | 'correction'
@@ -430,6 +437,7 @@ export class Store {
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
       vecdoBot: BOT_DEFAULTS,
+      voice: VOICE_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
     // What says what agents may do counts only as a device of the user granted it: else it is as Vecdo starts.
@@ -439,7 +447,22 @@ export class Store {
     const decider = { ...DECIDER_DEFAULTS, ...(stored.decider as object | undefined) }
     // A limit of wake-ups that was saved before 2026-12-23 counts no more, nor one that an older window sends.
     const vecdoBot = { ...BOT_DEFAULTS, ...(stored.vecdoBot as object | undefined), wakesADay: null }
-    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot })
+    const voice = { ...VOICE_DEFAULTS, ...(stored.voice as object | undefined) }
+    return Settings.parse({ ...defaults, ...stored, askBefore, decider, vecdoBot, voice })
+  }
+
+  /** For how many seconds the microphone was open, on the last day that it was. */
+  getVoiceDay(): { day: string; seconds: number } {
+    const value = this.#db.select().from(settings).where(eq(settings.key, VOICE_DAY)).get()?.value
+    return { day: '', seconds: 0, ...(value as { day: string; seconds: number } | undefined) }
+  }
+
+  setVoiceDay(value: { day: string; seconds: number }): void {
+    this.#db
+      .insert(settings)
+      .values({ key: VOICE_DAY, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
   }
 
   /** What the engine keeps of Vecdo Bot. */
@@ -870,7 +893,7 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, cliPaths = {} } = changes
+    const { reviewer, decider, vecdoBot, voice, cliPaths = {} } = changes
     // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
     // everything that Vecdo Bot does.
     const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
@@ -896,6 +919,7 @@ export class Store {
       ...(vecdoBot
         ? { vecdoBot: { ...BOT_DEFAULTS, ...set.vecdoBot, ...vecdoBot, on: set.vecdoBot?.on ?? false } }
         : {}),
+      ...(voice ? { voice: { ...VOICE_DEFAULTS, ...set.voice, ...voice } } : {}),
       // A client that does not know a question of "When to ask" leaves it as the user set it.
       ...(changes.askBefore ? { askBefore: { ...set.askBefore, ...changes.askBefore } } : {}),
     }
@@ -2008,9 +2032,11 @@ export class Store {
           : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
-        // What Vecdo Bot writes is marked like what another task writes: nothing takes it for words of the user.
-        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        // What Vecdo Bot writes, and what the user only said, is marked like what another task writes: nothing takes it
+        // for words that the user wrote.
+        ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
@@ -2061,8 +2087,9 @@ export class Store {
       if (turn?.status !== 'running') return null
       const added = {
         ...{ type: 'message.added' as const, id, text },
-        ...(by === 'task' || by === 'bot' ? { byTask: true } : {}),
+        ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(about ? { about } : {}),
         ...(quote ? { quote } : {}),
@@ -2450,9 +2477,9 @@ export class Store {
 
   /**
    * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
-   * task, an automation or a follow-up wrote in their place.
+   * task, an automation or a follow-up wrote in their place. `byVoice`: they said it, and Talk wrote it down.
    */
-  ownerWords(chatId: string, most: number): { at: number; text: string }[] {
+  ownerWords(chatId: string, most: number): { at: number; text: string; byVoice: boolean }[] {
     const rows = this.#db
       .select({ event: events.event, at: events.at })
       .from(events)
@@ -2465,7 +2492,7 @@ export class Store {
         (event.type === 'turn.started' && !event.woke) || event.type === 'message.added'
           ? event.byCorrection
             ? []
-            : [{ at, text: event.text }]
+            : [{ at, text: event.text, byVoice: event.byVoice === true }]
           : [],
       )
       .toReversed()
@@ -3253,24 +3280,25 @@ export class Store {
     return row?.at ?? null
   }
 
-  /** When the user last wrote themselves in a turn, to begin it or meanwhile. `null`: they did not. */
+  /** When the user last wrote themselves in a turn, or said it to Talk, to begin it or meanwhile. `null`: they did not. */
   userWroteIn(turnId: string): number | null {
     const itself = sql`json_extract(${events.event}, '$.byCorrection') is not 1`
     return this.#userWroteLast(sql`${eq(events.turnId, turnId)} and ${itself}`)
   }
 
-  /** The events that are words of the user themselves. */
+  /** The events that are words of the user themselves, also those that they only said. */
   #byUser(): SQL | undefined {
     const type = sql`json_extract(${events.event}, '$.type')`
     const flag = (name: string) => sql`json_extract(${events.event}, ${`$.${name}`})`
+    const notOfTask = sql`(${flag('byTask')} is not 1 or ${flag('byVoice')} is 1)`
     return or(
-      and(sql`${type} = 'message.added'`, sql`${flag('byTask')} is not 1`),
+      and(sql`${type} = 'message.added'`, notOfTask),
       and(
         sql`${type} = 'turn.started'`,
         sql`${flag('byDecider')} is not 1`,
         sql`${flag('byVecdo')} is not 1`,
         sql`${flag('resumed')} is not 1`,
-        sql`${flag('byTask')} is not 1`,
+        notOfTask,
         sql`${flag('automationId')} is null`,
         sql`${flag('followUp')} is null`,
       ),

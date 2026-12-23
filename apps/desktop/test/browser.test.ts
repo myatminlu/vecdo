@@ -84,7 +84,7 @@ test('the keys of the app come out of a page, and copy, paste and the arrows sta
   for (const code of ['KeyK', 'KeyN', 'KeyI', 'KeyB', 'KeyL', 'KeyJ', 'Comma', 'Slash', 'Period', 'Digit1', 'Digit9']) {
     expect(isAppKey(press(code), true)).toBe(true)
   }
-  for (const code of ['KeyD', 'KeyF', 'KeyB', 'BracketLeft', 'BracketRight', 'Enter', 'NumpadEnter']) {
+  for (const code of ['KeyD', 'KeyF', 'KeyB', 'KeyM', 'KeyL', 'BracketLeft', 'BracketRight', 'Enter', 'NumpadEnter']) {
     expect(isAppKey(press(code, { shift: true }), true)).toBe(true)
   }
   // Return alone and ⌘Return stay with the page; ⇧⌘Return is the panel over the whole window.

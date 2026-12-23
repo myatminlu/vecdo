@@ -37,6 +37,7 @@ import iconDone from '../assets/icon-done-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
+import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
@@ -107,6 +108,7 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  isOwnWords,
   JUST_NOW_MS,
   sentAt,
   skillLine,
@@ -283,6 +285,13 @@ export function Conversation({
     ),
   )
 
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
+  const passed = new Set(
+    blocks
+      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
+  )
+
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
   artifactNow.current = onArtifact
@@ -378,6 +387,7 @@ export function Conversation({
                     onRef={onRef}
                     byDecider={block.byDecider ?? false}
                     byBot={block.byBot ?? false}
+                    byVoice={block.byVoice ?? false}
                     byVecdo={block.byVecdo ?? false}
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
@@ -492,7 +502,16 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return <LeadCard key={block.key} workspaceIds={block.workspaceIds} text={block.text} />
+              return (
+                <LeadCard
+                  key={block.key}
+                  workspaceIds={block.workspaceIds}
+                  projectIds={block.projectIds}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                />
+              )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
             case 'learned':
@@ -1159,6 +1178,7 @@ const UserMessage = memo(function UserMessage({
   onRef,
   byDecider = false,
   byBot = false,
+  byVoice = false,
   byVecdo = false,
   fromTerminal = false,
   followUp = null,
@@ -1187,6 +1207,8 @@ const UserMessage = memo(function UserMessage({
   byDecider?: boolean
   /** Written by Vecdo Bot, which leads this task. */
   byBot?: boolean
+  /** The user said it to Talk, and Google wrote it down. */
+  byVoice?: boolean
   /** Written by Vecdo, to go on while the user was away. */
   byVecdo?: boolean
   /** An answer given with `vecdo` in a terminal. */
@@ -1269,6 +1291,12 @@ const UserMessage = memo(function UserMessage({
           {byBot && (
             <span className={styles.byDecider} title="Vecdo Bot leads this task and wrote this to it">
               Vecdo Bot
+            </span>
+          )}
+          {byVoice && (
+            <span className={styles.byVoice} title="You said this to Talk. It is written as it was heard.">
+              <Icon src={iconMic} size={11} />
+              by voice
             </span>
           )}
           {byVecdo && <span className={styles.byDecider}>Vecdo, while you were away</span>}

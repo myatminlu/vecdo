@@ -637,7 +637,7 @@ test('the board says what is handed over and until when, and takes each back', a
       HandOvers,
       {
         value: {
-          ...{ find: () => null, project: () => null, on: true, answering: true },
+          ...{ task: () => null, project: () => null, on: true, answering: true },
           hand: async (id: string, to: boolean) => asked.push([id, to]),
           handProject: async (id: string, to: boolean) => asked.push([id, to]),
         },

@@ -83,6 +83,10 @@ import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
 import { BotPulls } from './vecdo-bot-pulls.ts'
 import { BotTools } from './vecdo-bot-tools.ts'
+import { Voice, type VoiceTimes } from './voice.ts'
+import type { Google } from './voice-google.ts'
+import { Talk } from './voice-talk.ts'
+import { VoiceTools } from './voice-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
@@ -199,6 +203,10 @@ interface Options {
     sampled?: () => boolean
     minimum?: () => boolean
   }
+  /**
+   * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
+   */
+  voice?: { google?: Google; times?: Partial<VoiceTimes>; now?: () => number }
 }
 
 /** How often the settings of the CLIs are looked at again for new MCP servers. */
@@ -484,7 +492,11 @@ export async function startEngine(
   // looked at again where everything is released.
   const wakes = new Wakes({
     store,
-    start: (params, woke) => void runner.start(params, 'vecdo', '', [], woke),
+    start: (params, woke) => {
+      // What it is told has words of its tasks, also of one that read text from outside.
+      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      runner.start(params, 'vecdo', '', [], woke)
+    },
     goesOn: (chatId) => goingOn.goesOn(chatId),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
@@ -550,7 +562,7 @@ export async function startEngine(
   decisions.useHiding((turn, text, place) => runner.hidden(turn, text, place))
   options.keepGate?.((decisionId) => decisions.keepFor(decisionId))
   const automations = new Automations({
-    ...{ store, workspaces, runner, github, githubCommand: options.githubCommand, servers: mcp },
+    ...{ store, workspaces, runner, gate: authority, github, githubCommand: options.githubCommand, servers: mcp },
     ...options.automations,
   })
   const browser = new Browser()
@@ -868,6 +880,13 @@ export async function startEngine(
     })
   }
   const terminals = new Terminals(store, options.terminals)
+  const voiceTools = new VoiceTools({ store, workspaces, runner, decisions, gate: authority })
+  const voice = new Voice({
+    store,
+    // The voice answers how the user wants every agent to, like in Burmese.
+    talk: (parts) => new Talk({ ...parts, tools: voiceTools, style: context.style() }),
+    ...options.voice,
+  })
   // The shells of a task end before its folders go, and so do its containers that see them. A deleted task takes its
   // notes and the files of its chats along, once its folders have gone.
   workspaces.useLeaving(
@@ -922,6 +941,7 @@ export async function startEngine(
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
     ...{ install: manageCli, cancelUpdate, agents },
     service: options.service ?? noService,
+    voice,
     github,
     finder: new FileFinder(store, workspaces),
     // Not before the engine is there, which a client cannot ask before it has started anyway.
@@ -1061,6 +1081,7 @@ export async function startEngine(
       stopInstalls.abort()
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
+      voice.close()
       accountPauses.close()
       automations.close()
       followUps.close()

@@ -72,6 +72,38 @@ test('a reply brings the message that it is about, from the database, to the age
   expect(quotes(events)[2]).toMatchObject({ seq: answer, who: 'agent', text })
 })
 
+test('what the user said to Talk is theirs, also in a reply, and what another task wrote is not', async () => {
+  const { plan, store, id, events, reply, inputs } = await answered('Done.')
+  const add = (turnId: string, text: string, by: 'task' | 'voice') =>
+    store.addMessage(turnId, { id: randomUUID(), text, about: null, attachments: [], by })
+  plan.tasks.set('Go on', async function* () {
+    const turnId = store.getChat(id).lastTurn?.id ?? ''
+    add(turnId, 'Make the button blue', 'voice')
+    add(turnId, 'Also the CSV', 'task')
+    yield { type: 'turn.finished' }
+  })
+  await reply('Go on', undefined)
+  await ended(events, 2)
+  const at = (text: string) => seqOf(events, (event) => event.type === 'message.added' && event.text === text)
+  await reply('Not this', { seq: at('Make the button blue') })
+  await ended(events, 3)
+  expect(inputs.at(-1)?.text).toContain('(The user replies to an earlier message of the user, from ')
+  await reply('Nor this', { seq: at('Also the CSV') })
+  await ended(events, 4)
+  expect(quotes(events)).toMatchObject([
+    { who: 'user', text: 'Make the button blue' },
+    { who: 'task', text: 'Also the CSV' },
+  ])
+
+  // Who manages the tasks of a main chat (managing.ts) gives way to what the user asks for in a turn, by voice too.
+  const turnId = randomUUID()
+  const { accountId, model } = store.getChat(id).lastTurn ?? { accountId: '', model: '' }
+  store.startTurn({ id: turnId, chatId: id, accountId, model, text: 'From a task' }, [], 'task')
+  expect(store.userWroteIn(turnId)).toBeNull()
+  add(turnId, 'Tell the task to stop', 'voice')
+  expect(store.userWroteIn(turnId)).toEqual(expect.any(Number))
+})
+
 test('only the words that the user selected, and only when the message says them', async () => {
   const { events, reply } = await answered(
     '**Done.** See [the plan](https://a.example/b):\n\n1. Prices\n2. Refunds in `CSV`\n',

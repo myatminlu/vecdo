@@ -9,6 +9,7 @@ import {
   DECIDER_DEFAULTS,
   type Turn,
   TurnReviews,
+  VOICE_DEFAULTS,
 } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
@@ -353,6 +354,7 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ askBefore: { push: true, publish: true, branch: false, backedUp: false }, answerAfter: null },
     ...{ lastUsed: {}, modelOrder: [], menuModels: [], defaults: {}, splitDefaults: {}, decider: DECIDER_DEFAULTS },
     vecdoBot: BOT_DEFAULTS,
+    voice: VOICE_DEFAULTS,
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },
