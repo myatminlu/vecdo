@@ -1,4 +1,4 @@
-import type { Chat, Decision } from '@vecdo/protocol'
+import { type Chat, type Decision, todoOf } from '@vecdo/protocol'
 import type { Task } from './plan.ts'
 
 // A main chat and the tasks it split off, which the user manages from it: they sit under it in the sidebar, numbered in
@@ -72,7 +72,9 @@ export interface BoxEntry {
 
 /**
  * The Decision Box: every task that waits for the user, the newest first. A task of a main chat is not there by itself:
- * its main chat stands there once for all of them, so that they are answered there, in the order they were asked.
+ * its main chat stands there once for all of them, so that they are answered there, in the order they were asked. What the
+ * user has to do outside the chat (`todoOf`) has no answer that the main chat could take, so such a task stands there by
+ * itself.
  */
 export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[]): BoxEntry[] {
   const byLead = new Map<string, Task[]>()
@@ -107,6 +109,13 @@ export function decisionBoxOf(tasks: Task[], chats: Chat[], waiting: Decision[])
           : `${count} questions`
     const updatedAt = Math.max(main.chat.updatedAt, ...waits.map(({ chat }) => chat.updatedAt))
     entries.push({ task: main, need, updatedAt })
+  }
+  const there = new Set(entries.map(({ task }) => task.workspace.id))
+  for (const task of tasks) {
+    const todo = todoOf(task.chat)
+    if (!todo || there.has(task.workspace.id)) continue
+    const need = todo.count > 1 ? `${todo.text} · ${todo.count - 1} more` : todo.text
+    entries.push({ task, need, updatedAt: todo.at })
   }
   return entries.toSorted((a, b) => b.updatedAt - a.updatedAt)
 }

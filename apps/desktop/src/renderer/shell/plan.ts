@@ -5,7 +5,9 @@ import {
   type GithubRepo,
   type Project,
   searchWords,
+  todoOf,
   type Workspace,
+  waitsForUser,
 } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
@@ -277,7 +279,7 @@ export function sidebarProjects(
     return {
       project,
       tasks: own
-        .filter((task) => !isMember(task) && (task.chat.status !== 'waiting' || byLead.has(task.workspace.id)))
+        .filter((task) => !isMember(task) && (!waitsForUser(task.chat) || byLead.has(task.workspace.id)))
         .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt),
       members: new Map([...byLead].filter(([lead]) => own.some(({ workspace }) => workspace.id === lead))),
       count: own.length,
@@ -323,7 +325,7 @@ function taskOrder(view: Pick<SidebarView, 'sort' | 'reversed'>): (a: Task, b: T
  */
 export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): TaskGroup[] {
   const shown = tasks.filter(
-    ({ chat, workspace }) => chat.status !== 'waiting' && (!view.project || workspace.projectId === view.project),
+    ({ chat, workspace }) => !waitsForUser(chat) && (!view.project || workspace.projectId === view.project),
   )
   const order = taskOrder(view)
   if (view.group === 'status')
@@ -346,21 +348,38 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
   return shown.length > 0 ? [{ key: 'all', name: null, tasks: shown.toSorted(order) }] : []
 }
 
+/** What the mark in front of a task shows: that it waits for the user too when they have something to do for it. */
+export const markStatus = (chat: Pick<Chat, 'status' | 'rests'>): Chat['status'] =>
+  waitsForUser(chat) ? 'waiting' : chat.status
+
 /** Whether a task shows its time as running: its agent works, or it waits for the engine to go on. */
-export const isRunning = (chat: Chat) => chat.status === 'running'
+export const isRunning = (chat: Chat) => markStatus(chat) === 'running'
+
+/** What says whether the user has read a chat. */
+type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests'>
 
 /**
- * Whether a completed chat has activity the user has not read yet (matches `tabMark`'s `'answer'` rule). Not one that
- * the user paused: it is not done, and pausing many tasks should not fill the unread ones with all of them.
+ * Whether the agent of a chat has ended an answer that asks nothing of the user, and its turn runs on only for its
+ * commands in the background (`Rests`): there is something to read, as after a turn, although it still works.
  */
-export function isUnreadChat(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, seen = false): boolean {
+const hasAnswered = ({ status, rests }: ReadSide): boolean => status === 'running' && !!rests && !rests.todo
+
+/**
+ * Whether a completed chat, or one that has answered and only waits for its commands, has activity the user has not read
+ * yet (matches `tabMark`'s `'answer'` rule). Not one that the user paused: it is not done, and pausing many tasks should
+ * not fill the unread ones with all of them.
+ */
+export function isUnreadChat(chat: ReadSide, seen = false): boolean {
   if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
+  // Only up to its answer: that one of its commands ended after it is nothing to read.
+  if (hasAnswered(chat)) return chat.readSeq < (chat.rests?.seq ?? 0)
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new' && chat.status !== 'paused'
 }
 
 /** Whether a chat can be toggled between read and unread from menus. */
-export function canToggleRead(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>): boolean {
+export function canToggleRead(chat: ReadSide): boolean {
   if (chat.readSeq === undefined || chat.lastSeq <= 0) return false
+  if (hasAnswered(chat)) return true
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
 
@@ -382,7 +401,8 @@ export function unreadTasksOf(
 /**
  * What a tab above the chat shows after its title, as the owner chose on 2026-12-09: Pixel V in the colour of its agent
  * while it works, and else a dot only for what the user has not seen yet, amber when it asks them something and blue for
- * the rest, like a new answer. A tab that the user has seen shows nothing.
+ * the rest, like a new answer. A tab that the user has seen shows nothing. The amber dot of something that they have to do
+ * outside the chat stays until it is done, as they chose on 2026-12-23: having read it is not having done it.
  */
 export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } | { kind: 'question' } | null
 
@@ -390,8 +410,9 @@ export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } |
  * The mark of the tab of a chat. `seen`: the tab is shown while the window is in front, so whatever comes in is seen,
  * also before the engine has stored that. An engine that does not keep what was seen shows no dots.
  */
-export function tabMark(chat: Pick<Chat, 'status' | 'lastSeq' | 'readSeq'>, colour: string, seen: boolean): TabMark {
-  if (chat.status === 'running') return { kind: 'working', colour }
+export function tabMark(chat: ReadSide, colour: string, seen: boolean): TabMark {
+  if (todoOf(chat)) return { kind: 'question' }
+  if (chat.status === 'running' && !isUnreadChat(chat, seen)) return { kind: 'working', colour }
   if (seen || chat.status === 'paused' || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
   return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
 }

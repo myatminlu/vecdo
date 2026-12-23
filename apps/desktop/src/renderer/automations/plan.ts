@@ -11,6 +11,7 @@ import {
   type Project,
   type Schedule,
   type ServiceEvent,
+  waitsForUser,
 } from '@vecdo/protocol'
 import type { Picked } from '../composer/choice.ts'
 import { dayLabel } from '../decisions/plan.ts'
@@ -55,12 +56,11 @@ export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; 
   if (run.status === 'starting') return { state: 'running', words: 'Starting' }
   const chat = chats.find(({ id }) => id === run.chatId)
   if (!chat) return { state: 'stopped', words: 'Its task was deleted' }
+  if (waitsForUser(chat)) return { state: 'waiting', words: 'Waits for you' }
   switch (chat.status) {
     case 'new':
     case 'running':
       return { state: 'running', words: 'Working' }
-    case 'waiting':
-      return { state: 'waiting', words: 'Waits for you' }
     case 'finished':
       return { state: 'finished', words: 'Done' }
     case 'failed':
