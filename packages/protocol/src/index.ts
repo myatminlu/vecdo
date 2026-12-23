@@ -589,11 +589,18 @@ export const TurnEvent = z.discriminatedUnion('type', [
     rules: z.array(Id),
   }),
   /**
-   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, so the engine shows a card for them. It
-   * hands nothing over: only `bot.hand` does, with the signature of the app in which the user presses the button.
-   * `text` says it for clients without buttons, and how each task stands now is in its workspace.
+   * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
+   * card for them. It hands nothing over: only `bot.hand` and `bot.handProject` do, with the signature of the app in
+   * which the user presses the button. `until`: the time that they named, which the card shows as chosen, and `null` when
+   * they named none. `text` says it for clients without buttons, and how each stands now is in its workspace and project.
    */
-  z.object({ type: z.literal('lead.asked'), workspaceIds: z.array(Id).min(1).max(20), text: z.string() }),
+  z.object({
+    type: z.literal('lead.asked'),
+    workspaceIds: z.array(Id).max(20),
+    projectIds: z.array(Id).max(20).optional(),
+    until: z.int().nullable().optional(),
+    text: z.string(),
+  }),
   /**
    * In the chat of Vecdo Bot: the user asked it to use one login also below what is kept for them there, so the engine
    * shows a card for it. It lends nothing: only `bot.lend` does, with the signature of the app.

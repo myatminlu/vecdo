@@ -8,6 +8,7 @@ import { type BotActions, useBotActions } from '../src/renderer/bot/actions.tsx'
 import { HandedLine } from '../src/renderer/bot/HandedLine.tsx'
 import {
   backNote,
+  type HandedProject,
   HandOvers,
   handedRows,
   howLongs,
@@ -183,8 +184,11 @@ test('chats of This computer, and a task of a project that the bot leads already
 
 test('taking one task back says what stays with the bot, or until when it would have had it', async () => {
   const [led, own] = [project({ handedAt: 1 }), project()]
-  expect(backNote(place('a', { handedAt: 1, handedUntil: MORNING }), led, 'bot', EVENING)).toBe(
-    'Handed over until Dec 24, 8:00 am',
+  const until = { handedAt: 1, handedUntil: MORNING, keptAt: MORNING }
+  expect(backNote(place('a', until), led, 'bot', EVENING)).toBe('Handed over until Dec 24, 8:00 am')
+  // Its project was handed over after it, so it stays the bot's when its own time is over.
+  expect(backNote(place('a', { ...until, keptAt: null }), led, 'bot', EVENING)).toBe(
+    'Only this one. Shop stays with it',
   )
   expect(backNote(place('a'), led, 'bot')).toBe('Only this one. Shop stays with it')
   expect(backNote(place('a', { handedAt: 1 }), own, 'bot')).toBe('It works on as your own task')
@@ -208,7 +212,7 @@ test('before a project is handed over, the user reads what comes with it, how lo
   expect(said).toContain('4 tasks, and those that begin later, also the one that you keep for yourself until now.')
   expect(said).toContain('It watches them, writes to them and answers what can be undone.')
   expect(said).toContain('Money, passwords, sign-ins, production, releases and the main branch.')
-  expect(said).toContain('Docker and simulators are closed to them')
+  expect(said).toContain('Docker and simulators are closed to them, and they ask you for what needs those.')
   // It has no end unless the user chooses one, as the owner chose it, and says so.
   expect(said).toContain('It has no end. Every seven days the chat of the bot says that it is still handed over.')
   await choose('24 hours')
@@ -279,19 +283,26 @@ test('the board lists what is handed over: whole projects first, then tasks one 
   const tasks = [
     ...[place('a', { handedAt: 1 }), place('b', { handedAt: 9, handedUntil: MORNING }), place('c')],
     place('gone', { handedAt: 3, archivedAt: 4 }),
+    // Before its project, with which it goes on when its own time is over.
+    place('d', { projectId: 'web', handedAt: 4, handedUntil: MORNING - HOUR }),
   ]
   expect(handedRows(projects, tasks, (id) => (id === 'a' ? 'The title of a' : undefined))).toEqual([
     { kind: 'project', id: 'web', name: 'Web', until: MORNING },
     { kind: 'task', id: 'b', name: 'Task b', until: MORNING },
+    { kind: 'task', id: 'd', name: 'Task d', until: MORNING },
     { kind: 'task', id: 'a', name: 'The title of a', until: null },
   ])
 })
 
+/** A project as a line of its chat knows it. */
+const known = (name: string, led = true): HandedProject => ({
+  ...{ id: name.toLowerCase(), name, full: false, led, tasks: 1, kept: 0 },
+})
 /** A line in the chat of the bot, over projects as they stand now. */
-async function line(props: Parameters<typeof HandedLine>[0], projects: Project[], fails = false) {
+async function line(props: Parameters<typeof HandedLine>[0], projects: HandedProject[], fails = false) {
   const asked: unknown[] = []
   const value: NonNullable<ContextType<typeof HandOvers>> = {
-    ...{ find: () => null, on: true, answering: true, hand: async () => {} },
+    ...{ task: () => null, on: true, answering: true, hand: async () => {} },
     project: (id) => projects.find((one) => one.id === id) ?? null,
     handProject: async (id, to) => {
       asked.push([id, to])
@@ -303,7 +314,7 @@ async function line(props: Parameters<typeof HandedLine>[0], projects: Project[]
 }
 
 test('every seven days its chat names the projects without an end, and each is taken back there', async () => {
-  const [shop, web] = [project({ handedAt: 1 }), project({ id: 'web', name: 'Web', handedAt: 1 })]
+  const [shop, web] = [known('Shop'), known('Web')]
   const week = { did: 'week' as const, text: 'Vecdo Bot still leads for you: …', projectIds: ['shop', 'web', 'gone'] }
   const both = await line({ ...week, last: ['shop', 'web', 'gone'] }, [shop, web])
   await press('Take back Web', both.holder)
@@ -312,10 +323,10 @@ test('every seven days its chat names the projects without an end, and each is t
   const earlier = await line({ ...week, last: ['web'] }, [shop, web])
   expect([...earlier.holder.querySelectorAll('button')].map((one) => one.textContent)).toEqual(['Take back Web'])
   // What is the user's again has no button and says so.
-  const over = await line({ ...week, last: ['shop', 'web'] }, [project(), project({ id: 'web' })])
+  const over = await line({ ...week, last: ['shop', 'web'] }, [known('Shop', false), known('Web', false)])
   expect(over.holder.querySelector('button')).toBeNull()
   expect(over.holder.textContent).toContain('Not any more: they are yours again.')
-  const one = await line({ ...week, projectIds: ['shop'], last: ['shop'] }, [project()])
+  const one = await line({ ...week, projectIds: ['shop'], last: ['shop'] }, [known('Shop', false)])
   expect(one.holder.textContent).toContain('Not any more: it is yours again.')
   const failed = await line({ ...week, projectIds: ['shop'], last: ['shop'] }, [shop], true)
   await press('Take back', failed.holder)
@@ -324,7 +335,7 @@ test('every seven days its chat names the projects without an end, and each is t
 
 test('that a time is over is only said: what it was about is the user’s already', async () => {
   const text = 'The time is over for which you handed the project “Shop” to Vecdo Bot. It is yours again.'
-  const { holder } = await line({ did: 'ended', text, projectIds: ['shop'], last: [] }, [project({ handedAt: 9 })])
+  const { holder } = await line({ did: 'ended', text, projectIds: ['shop'], last: [] }, [known('Shop')])
   expect(holder.textContent).toBe(`handed over${text}`)
   expect(holder.querySelector('button')).toBeNull()
 })

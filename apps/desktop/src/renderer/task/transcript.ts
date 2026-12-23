@@ -175,8 +175,8 @@ export type Block =
   | ({ type: 'learned'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'learned' }>, 'type'>)
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
-  /** In the chat of Vecdo Bot: the card for the tasks that the user asked it to lead. */
-  | { type: 'lead.asked'; key: string; workspaceIds: string[]; text: string }
+  /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
+  | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
@@ -577,15 +577,7 @@ export function transcript(events: ChatEvent[]): Block[] {
   for (const [n, block] of blocks.entries()) {
     if (block.type !== 'left') continue
     const after = blocks.slice(n + 1)
-    const own = after.find(
-      (other) =>
-        other.type === 'user' &&
-        !other.byDecider &&
-        !other.byBot &&
-        !other.byVecdo &&
-        !other.byAutomation &&
-        !other.followUp,
-    )
+    const own = after.find(isOwnWords)
     const reply = block.source === 'agent' ? after.find((other) => other.type === 'user') : own
     if (reply?.type === 'user' && reply.id) block.replyId = reply.id
     const decisionId = block.left?.decisionId
@@ -712,6 +704,10 @@ export function jobsOf(events: ChatEvent[]): { jobs: Job[]; waiting: boolean } |
   }
   return jobs
 }
+
+/** Words of the user themselves, not of the Decider, Vecdo Bot, Vecdo, an automation or a follow-up in their place. */
+export const isOwnWords = (block: Block): block is Extract<Block, { type: 'user' }> =>
+  block.type === 'user' && !block.byDecider && !block.byBot && !block.byVecdo && !block.byAutomation && !block.followUp
 
 function findLast<T>(items: T[], test: (item: T) => boolean): T | undefined {
   for (let index = items.length - 1; index >= 0; index--) {
