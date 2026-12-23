@@ -16,6 +16,8 @@ export function Confirm({
   onConfirm,
   onClose,
   look = 'danger',
+  cancel = 'Cancel',
+  ready = true,
   other,
 }: {
   title: string
@@ -28,6 +30,10 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
+  /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
+  cancel?: string
+  /** `false` while there is nothing to do yet, like before a choice was made in it. */
+  ready?: boolean
   /** Another answer next to it, like "When they are done", which closes the dialog. */
   other?: { label: string; onClick: () => void }
 }) {
@@ -57,7 +63,7 @@ export function Confirm({
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
           <Button look="ghost" disabled={busy} onClick={onClose}>
-            Cancel
+            {cancel}
           </Button>
           {other && (
             <Button
@@ -72,7 +78,7 @@ export function Confirm({
             </Button>
           )}
           {/* The dialog asks one thing, and Enter answers it. */}
-          <Button look={look} disabled={busy} onClick={confirm} autoFocus>
+          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus>
             {busy ? `${action}…` : action}
           </Button>
         </div>
