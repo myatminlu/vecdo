@@ -54,9 +54,9 @@ const cutThen =
     return ends(...given)
   }
 
-test('what nobody could look at says nothing against its task, but the same step again and again does', async () => {
+test('what nobody could look at says nothing against its task, and is decided once somebody can', async () => {
   const world = await unasked({ settings })
-  const { task, plan, has, log, get, start } = world
+  const { task, plan, has, log, start } = world
   await usedUp(world)
   const own = [OWN_PUSH, 'git push origin HEAD', 'git push', 'gh pr create --fill', 'gh pr ready']
   const lines = [...own, 'gh pr edit --title Shop', 'gh pr create --fill --draft']
@@ -66,24 +66,6 @@ test('what nobody could look at says nothing against its task, but the same step
   expect(times(await wordsOf(world, shop.id), ONCE_MORE)).toBe(lines.length)
   expect(await log('unseen')).toHaveLength(lines.length)
   expect(await listOf(world)).toHaveLength(lines.length)
-  // One of them, tried without an end.
-  plan.tasks.set('Again', uses(...Array.from({ length: 8 }, () => `run ${OWN_PUSH}`), 'The rest.'))
-  const loop = await task('Loop', 'Again')
-  await has('Loop', 'paused')
-  const why = expect.stringContaining('tried this more than 5 times')
-  expect(await lastOf(world, loop.id)).toMatchObject({ type: 'turn.paused', by: 'user', why })
-  const said = await wordsOf(world, loop.id)
-  expect([times(said, ONCE_MORE), times(said, 'The rest.')]).toEqual([1, 0])
-  expect((await listOf(world))[0]).toMatchObject({ name: 'Loop', detail: OWN_PUSH, times: 6, why })
-  expect((await get()).halted).toBeNull()
-  // So much of it would only fill the list of the user.
-  const many = Array.from({ length: 18 }, (_, n) => `run gh pr edit --title "Shop ${n}"`)
-  plan.tasks.set('Many', uses(...many, 'The rest.'))
-  const flood = await task('Flood', 'Many')
-  await has('Flood', 'paused')
-  const more = expect.stringContaining('wanted more than 15 things in ten minutes that nobody could look at')
-  expect(await lastOf(world, flood.id)).toMatchObject({ type: 'turn.paused', by: 'user', why: more })
-  expect((await listOf(world)).filter(({ name }) => name === 'Flood')).toHaveLength(16)
 
   // It has a login again, and refuses what the task tries once more: the list says so, with its reason.
   await usedUp(world, 20)
@@ -101,6 +83,34 @@ test('what nobody could look at says nothing against its task, but the same step
   await start(shop.id, `run ${OWN_PUSH}`)
   await vi.waitFor(async () => expect(await log('allow')).toHaveLength(1), PATIENTLY)
   expect((await listOf(world)).map(({ name, detail }) => `${name}: ${detail}`)).not.toContain(`Shop: ${OWN_PUSH}`)
+})
+
+test('the same step again and again, which nobody could look at, does speak against its task', async () => {
+  const world = await unasked({ settings })
+  const { task, plan, has, get } = world
+  await usedUp(world)
+  plan.tasks.set('Again', uses(...Array.from({ length: 8 }, () => `run ${OWN_PUSH}`), 'The rest.'))
+  const loop = await task('Loop', 'Again')
+  await has('Loop', 'paused')
+  const why = expect.stringContaining('tried this more than 5 times')
+  expect(await lastOf(world, loop.id)).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  const said = await wordsOf(world, loop.id)
+  expect([times(said, ONCE_MORE), times(said, 'The rest.')]).toEqual([1, 0])
+  expect((await listOf(world))[0]).toMatchObject({ name: 'Loop', detail: OWN_PUSH, times: 6, why })
+  expect((await get()).halted).toBeNull()
+})
+
+test('so much that nobody could look at that it only fills the list of the user pauses its task too', async () => {
+  const world = await unasked({ settings })
+  const { task, plan, has } = world
+  await usedUp(world)
+  const many = Array.from({ length: 18 }, (_, n) => `run gh pr edit --title "Shop ${n}"`)
+  plan.tasks.set('Many', uses(...many, 'The rest.'))
+  const flood = await task('Flood', 'Many')
+  await has('Flood', 'paused')
+  const more = expect.stringContaining('wanted more than 15 things in ten minutes that nobody could look at')
+  expect(await lastOf(world, flood.id)).toMatchObject({ type: 'turn.paused', by: 'user', why: more })
+  expect(await listOf(world)).toHaveLength(16)
 })
 
 test('a turn of the bot that is cut off settles nothing: its next one answers', async () => {

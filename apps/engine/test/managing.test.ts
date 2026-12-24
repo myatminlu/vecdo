@@ -430,7 +430,7 @@ test('the bot starts a task under a main chat, within its brakes, and what its o
 
 test('a new task is of who leads the task that it comes from, also where someone else leads the main chat above', async () => {
   const world = await setup({ wakes: { unsolvedMs: 60_000 } })
-  const { has, tell, chat, client, project, task, start, inputs, eventsOf, get } = world
+  const { has, tell, chat, client, project, task, startOwn, inputs, eventsOf, get } = world
   await client().request('project.access', { id: project.id, access: 'full' })
   const named = async (name: string) =>
     (await client().request('workspace.list', { projectId: project.id })).find((one) => one.name === name)
@@ -445,7 +445,7 @@ test('a new task is of who leads the task that it comes from, also where someone
   const ofOwner = (under: string) => ({ under, led: false, unguarded: true })
   const byBot = (name: string, under: string) =>
     tell('One more.', tool('new_task', { project: project.id, name, task: `Say ${name}`, under }))
-  const byAgent = (chatId: string, name: string) => start(chatId, tool('new_task', { name, task: `Say ${name}` }))
+  const byAgent = (chatId: string, name: string) => startOwn(chatId, tool('new_task', { name, task: `Say ${name}` }))
 
   // Only one task of the user's own main chat is handed over.
   const top = await task('Top', 'Lead')

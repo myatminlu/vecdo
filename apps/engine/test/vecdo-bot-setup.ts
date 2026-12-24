@@ -31,6 +31,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  timeLeft,
   withServer,
 } from './helpers.ts'
 
@@ -40,7 +41,14 @@ import {
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
-export const PATIENTLY = { timeout: 20_000, interval: 20 }
+const left = timeLeft()
+/** As long as the test may still take: a Mac of GitHub needed more than 20 s for a turn that asks sixteen times. */
+export const PATIENTLY = {
+  interval: 20,
+  get timeout() {
+    return left()
+  },
+}
 export const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
 /** Longer than everything waits here, so that what was not to happen would have happened. */
 export const settled = () => new Promise((resolve) => setTimeout(resolve, 400))
@@ -370,6 +378,20 @@ export async function setup({
   }
   const start = (chatId: string, text: string, account = 'Saya') =>
     client.request('turn.start', { id: randomUUID(), chatId, accountId: idOf(account), model: 'sonnet', text })
+  /**
+   * Tells the agent of a chat something in a turn of its own. One that Vecdo had just woken would take it in as a message
+   * of that turn, which has its own things to do: then it is told once more.
+   */
+  const startOwn = async (chatId: string, text: string) => {
+    for (;;) {
+      const id = randomUUID()
+      const own = { id, chatId, accountId: idOf('Saya'), model: 'sonnet', text }
+      const turn = await client.request('turn.start', own)
+      if (turn.id === id) return
+      const now = async () => (await chats()).find((one) => one.id === chatId)?.lastTurn
+      await vi.waitFor(async () => expect((await now())?.status).not.toBe('running'), PATIENTLY)
+    }
+  }
   const eventsOf = (chatId: string) => collect(client, chatId)
   const decisions = () => client.request('decision.list', { status: 'waiting' })
   const asked = async (n = 1): Promise<Decision[]> => {
@@ -405,7 +427,7 @@ export async function setup({
     client.request('bot.log', {}).then((all) => all.filter((one) => !kind || one.kind === kind))
   return {
     ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
-    ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, eventsOf, decisions, asked, answer },
+    ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
     ...{ restart, log, working, checks, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
