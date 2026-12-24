@@ -3159,7 +3159,7 @@ export class Store {
     return found('automation', id, this.findAutomation(id))
   }
 
-  #automation({ removedAt: _, watch: __, ...row }: typeof automations.$inferSelect): Automation {
+  #automation({ removedAt: _, watch: __, outside: ___, ...row }: typeof automations.$inferSelect): Automation {
     const [lastRun = null] = this.listAutomationRuns(row.id, 1)
     return { ...row, lastRun }
   }
@@ -3170,17 +3170,30 @@ export class Store {
     return automation
   }
 
+  /** The task from which text of outside may be in the words of an automation, see `saveAutomation`. */
+  outsideIn(automationId: string): string | null {
+    const row = this.#db
+      .select({ outside: automations.outside })
+      .from(automations)
+      .where(eq(automations.id, automationId))
+    return row.get()?.outside ?? null
+  }
+
   /**
    * Makes an automation, or changes it. Its times count from now when it is made or they change, so that a time that has
-   * passed already does not run at once. The same request again changes nothing.
+   * passed already does not run at once. The same request again changes nothing. `outside`: the task from which text of
+   * outside may be in its words, which stays with it like the mark of a chat (`markOutside`).
    */
-  saveAutomation(params: Params<'automation.save'> & { branch: string | null }, now = Date.now()): Automation {
-    const { id, projectId, name, prompt, schedule, accountId, model, branch } = params
+  saveAutomation(
+    params: Params<'automation.save'> & { branch: string | null; outside?: string | null },
+    now = Date.now(),
+  ): Automation {
+    const { id, projectId, name, prompt, schedule, accountId, model, branch, outside } = params
     const trigger = params.trigger ?? { kind: 'schedule' as const }
     const fields = {
       ...{ projectId, name, prompt, schedule, trigger, accountId, model, branch },
       ...{ mode: params.mode ?? ('ask' as const), from: params.from ?? null, repositories: params.repositories ?? [] },
-      effort: params.effort ?? null,
+      ...{ effort: params.effort ?? null, ...(outside ? { outside } : {}) },
     }
     const before = this.#db.select().from(automations).where(eq(automations.id, id)).get()
     if (before?.removedAt) throw new RequestError('invalid', `"${before.name}" was removed`)
@@ -3191,7 +3204,10 @@ export class Store {
         .run()
       return this.#automationChanged(id)
     }
-    const sameTimes = JSON.stringify(sortedSchedule(before.schedule)) === JSON.stringify(sortedSchedule(schedule))
+    // One that waited for something else had times that started nothing, so they count from now too.
+    const timesOf = (one: Pick<Automation, 'schedule' | 'trigger'>) =>
+      JSON.stringify([one.trigger.kind, sortedSchedule(one.schedule)])
+    const sameTimes = timesOf(before) === timesOf({ schedule, trigger })
     // What another trigger, or another place, waits for starts again from what is there now.
     const sameWatch = JSON.stringify(before.trigger) === JSON.stringify(trigger) && before.projectId === projectId
     this.#db
@@ -3766,7 +3782,7 @@ function found<T>(what: string, id: string, row: T | undefined): T {
 const runOf = ({ turnId: _, ...row }: typeof automationRuns.$inferSelect): AutomationRun => row
 
 /** The same days and times in the same order, so that a schedule written in another order is the same. */
-const sortedSchedule = ({ days, times }: Automation['schedule']) => ({
+export const sortedSchedule = ({ days, times }: Automation['schedule']): Automation['schedule'] => ({
   days: days.toSorted((a, b) => a - b),
   times: times.toSorted(),
 })

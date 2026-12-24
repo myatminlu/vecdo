@@ -49,6 +49,7 @@ import {
   fitting,
   hasOpenSteps,
   makeBoard,
+  saysSomething,
   todoText,
   tokensOf,
 } from './vecdo-bot-board.ts'
@@ -1345,7 +1346,7 @@ export class VecdoBot implements BotWakes {
       ]
       const answer = turn.result?.trim()
       // A wake-up that only ended with a short word is nothing that was said between the two.
-      if (words.length === 0 && (!answer || tokensOf(answer) < 12)) continue
+      if (words.length === 0 && !saysSomething(turn.result)) continue
       const part = [
         ...words.flatMap((message) => [
           // Later lines stand in, so that none that was pasted begins like a heading of Vecdo.

@@ -249,6 +249,7 @@ Instead of times, an automation can wait for something to happen: in GitHub, a c
 - When a time comes while the run before still works or waits for you, it is skipped, and the page of the automation says why.
 - At a limit a run waits for the reset like any task, and goes on with another account only when you turned that on.
 - Only logins run automations, never an API key. When a run cannot start, like because its account was removed, Vecdo turns the automation off and tells you why.
+- Vecdo Bot can prepare one for you: tell it in its chat what you want done again and again, or which one to change, turn on or turn off. It shows a card with all that will run: the project, the whole instruction, when and how often, with the next time, the login with what it has left, and what its runs may do. Of one that is there you see what is now beside what will be, with the words that differ marked. Nothing changes before you press its button, and nothing at all when you changed the automation meanwhile. A new one from a card only reports or asks first, and deleting one stays yours, as does changing the instruction of one in which you wrote a password.
 - **Run now** starts one at once, also while it is off. Its next time stays.
 - They run while Vecdo runs, also without the app and on Linux. Turn on "Start when you log in" in Settings › General, so that they run after a restart too.
 

@@ -14,9 +14,19 @@ export function inLine(text: string, most: number): string {
  */
 const UNSEEN =
   /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu
+/** Joiners after no letter of such a script and no emoji, like in an English word or alone in a line, but in a keycap. */
+const STRAY =
+  /(?<!(?![\p{ASCII}\p{Z}\u200b-\u200d]|\ufe0f).(?:[\u200b-\u200d]|\ufe0f)?)(?:[\u200b-\u200d]|\ufe0f)(?!(?<=[\d#*]\ufe0f)\u20e3)/gu
 
 /** A text without the letters that nobody sees, so that the user sees all of it. */
-export const withoutUnseen = (text: string): string => text.replace(UNSEEN, '')
+export const withoutUnseen = (text: string): string => text.replace(UNSEEN, '').replace(STRAY, '')
+
+/** A name as the eye reads it, to compare it with another: also without the joiners that its script needs. */
+export const asSeen = (name: string): string =>
+  withoutUnseen(name)
+    .replace(/[\u200b-\u200d]|\ufe0f/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 
 /** A number with what it counts, like "1 task". */
 export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`

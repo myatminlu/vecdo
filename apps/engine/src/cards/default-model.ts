@@ -5,7 +5,6 @@ import {
   EFFORT_NAMES,
   Effort,
   FAMILY_NAMES,
-  type Model,
   newTaskStart,
   type Settings,
   type Start,
@@ -15,8 +14,8 @@ import { z } from 'zod'
 import { loginName } from '../references.ts'
 import type { Store } from '../store.ts'
 import { clock } from '../vecdo-bot-board.ts'
-import { inLine, shortId } from '../vecdo-bot-lines.ts'
-import { alike, loginNamed } from '../vecdo-bot-named.ts'
+import { inLine } from '../vecdo-bot-lines.ts'
+import { loginNamed, loginTold, modelNamed, modelTold } from '../vecdo-bot-named.ts'
 import { brokenLogin } from '../vecdo-bot-rules.ts'
 import { CardRefused, cardKind } from './kind.ts'
 
@@ -184,16 +183,6 @@ function defaultOf(store: Store, account: Account, was: Starts, model?: string, 
   return { model: id, effort: wanted }
 }
 
-/** The model of a login with this id or name. Never one of several. */
-function modelNamed(account: Account, which: string): Model {
-  const models = account.info?.models ?? []
-  const byId = models.filter(({ id }) => id === which)
-  const [model, ...more] = byId.length > 0 ? byId : models.filter(({ name }) => alike(name) === alike(which))
-  if (model && more.length === 0) return model
-  const all = models.map(({ id, name }) => `${name} (${id})`).join(', ')
-  throw new CardRefused(`“${loginName(account)}” has no one model “${inLine(which, 60)}”. It has: ${all}.`)
-}
-
 // ---- The words of the card ----
 
 /** What it changes, after "new tasks start", like "with Opus 5.6, high effort, on Saya (Claude)". */
@@ -201,7 +190,7 @@ function inWords(store: Store, { was, will, accountId }: Change): string {
   const account = store.getAccount(accountId)
   const set = will.defaults[account.family]
   const model = set ? `with ${withEffort(account, set)}` : `with no model set for ${FAMILY_NAMES[account.family]}`
-  const login = will.startsOn ? `on ${nameOf(store, account)}` : 'on the login of your last message'
+  const login = will.startsOn ? `on ${loginTold(store, account)}` : 'on the login of your last message'
   return [
     ...(same(was.defaults, will.defaults) ? [] : [model]),
     ...(was.startsOn === will.startsOn ? [] : [login]),
@@ -212,43 +201,31 @@ function inWords(store: Store, { was, will, accountId }: Change): string {
 const isSet = ({ defaults }: Starts, { account, model }: Start): boolean => defaults[account.family]?.model === model
 
 const loginOf = (store: Store, { startsOn }: Starts, { account }: Start): string =>
-  startsOn ? nameOf(store, store.getAccount(startsOn)) : `That of your last message, now ${nameOf(store, account)}`
+  startsOn
+    ? loginTold(store, store.getAccount(startsOn))
+    : `That of your last message, now ${loginTold(store, account)}`
 
 function modelOf(store: Store, set: Starts, start: Start & { model: string }): string {
   const { account, model } = start
-  if (isSet(set, start)) return modelName(account, model)
+  if (isSet(set, start)) return modelTold(account, model)
   const last = store.getSettings().lastUsed[account.family]
   const why =
     last?.accountId === account.id && last.model === model
       ? 'as in your last message there'
       : `the default of ${FAMILY_NAMES[account.family]}`
-  return `${modelName(account, model)}, ${why}`
+  return `${modelTold(account, model)}, ${why}`
 }
 
 const effortOf = ({ effort }: Start): string => (effort ? EFFORT_NAMES[effort] : 'Model default')
 
 const withEffort = (account: Account, { model, effort }: { model: string; effort: Effort | null }): string =>
-  `${modelName(account, model)}${effort ? `, ${EFFORT_NAMES[effort].toLowerCase()} effort` : ''}`
-
-/** A login as the user knows it, told apart from another of the same name. */
-function nameOf(store: Store, account: Account): string {
-  const name = loginName(account)
-  const twin = store.listAccounts().some((other) => other.id !== account.id && loginName(other) === name)
-  return twin ? `${name}, ${account.info?.email ?? shortId(account.id)}` : name
-}
-
-/** A model as the user knows it, told apart from another of the same name. */
-function modelName({ info }: Account, model: string): string {
-  const name = info?.models.find(({ id }) => id === model)?.name ?? model
-  const twin = info?.models.some((other) => other.id !== model && other.name === name)
-  return inLine(twin ? `${name} (${model})` : name, 80)
-}
+  `${modelTold(account, model)}${effort ? `, ${EFFORT_NAMES[effort].toLowerCase()} effort` : ''}`
 
 /** Where new tasks start while the login that is set has nothing left. */
 function meanwhile(store: Store, will: Starts, { account, model }: Start, now: number): CardRow[] {
   const start = newTaskStart(store.listAccounts(), { ...store.getSettings(), ...will })
   if (!will.startsOn || !start || start.account.id === account.id) return []
   const until = tightestLimit(store.getAccount(account.id).info?.limits ?? [], model, now)?.resetsAt
-  const left = `${nameOf(store, account)} has nothing left${until ? ` until ${clock(until)}` : ''}`
-  return [{ label: 'For now', will: `${left}, so new tasks start on ${nameOf(store, start.account)}`, moves: true }]
+  const left = `${loginTold(store, account)} has nothing left${until ? ` until ${clock(until)}` : ''}`
+  return [{ label: 'For now', will: `${left}, so new tasks start on ${loginTold(store, start.account)}`, moves: true }]
 }

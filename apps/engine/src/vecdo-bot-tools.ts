@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
+import { automationsText } from './automation-words.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
@@ -30,7 +31,7 @@ import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
-import { alike, loginNamed, projectNamed } from './vecdo-bot-named.ts'
+import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
@@ -151,6 +152,8 @@ export class BotTools {
         )
       case 'read_task':
         return asContent(await this.#read(caller, name, { task: this.#task(text('task')).chat.id }))
+      case 'list_automations':
+        return this.#automations(caller.turn, text('automation'))
       case 'search_history':
         return this.#search(caller, text('query'))
       case COMPUTER_TOOL:
@@ -204,6 +207,18 @@ export class BotTools {
     // The end of a task is what counts, the beginning of a list or a page.
     if (said.length <= READ_LETTERS) return said
     return name === 'read_task' ? `…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…`
+  }
+
+  /** All automations, or the one that it names with the whole of its instruction. */
+  #automations(turn: Turn, which: string): string {
+    const all = which ? [automationNamed(this.#store, which)] : this.#store.listAutomations()
+    // What it wrote into one with text from outside before it, it has before it again then.
+    for (const { id } of all) {
+      const from = this.#store.outsideIn(id)
+      if (from) this.#gate.spreads(from, turn.chatId)
+    }
+    const said = automationsText(this.#store, all, this.#now(), which !== '')
+    return asContent(said.length > READ_LETTERS ? `${said.slice(0, READ_LETTERS)}…` : said)
   }
 
   #search({ turn }: Caller, query: string): string {

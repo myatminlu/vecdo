@@ -238,6 +238,8 @@ const UNSEEN_TRIES = 2
 const TRIES_ON = `Its agent tried this more than ${WIRES.row} times, although it may not do it now, which may mean that something is wrong. Only you let it go on.`
 /** One permission of class A in so many is checked too. */
 const SAMPLE = 10
+/** Of so many turns of the bot it is known whose words they had before them. */
+const CARRYING = 500
 
 export interface Asked {
   decision: string
@@ -282,8 +284,8 @@ export class Authority {
   readonly #busy = new Map<string, AbortController>()
   /** Chats that are marked already, so that no step of an agent is written twice. */
   readonly #marked = new Set<string>()
-  /** The turn of the bot that has words of a marked task before it, and that task, see `spreads`. */
-  #carries: { turnId: string; from: string } | null = null
+  /** The last turns of the bot that had words of a marked task before them, each with that task, see `spreads`. */
+  readonly #carries = new Map<string, string>()
   /** The engine ends: what waits is asked again when it runs the next time, so nothing is settled any more. */
   #closed = false
 
@@ -889,9 +891,11 @@ export class Authority {
 
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
-    if (this.#carries?.turnId === turnId) return
+    if (this.#carries.has(turnId)) return
     const from = chatIds.find((chatId) => this.#store.outsideOf(chatId) !== null)
-    if (from) this.#carries = { turnId, from }
+    if (from) this.#carries.set(turnId, from)
+    const [oldest] = this.#carries.keys()
+    if (oldest !== undefined && this.#carries.size > CARRYING) this.#carries.delete(oldest)
   }
 
   /** The marked task whose words the bot has before it in the turn that it works on. */
@@ -900,9 +904,12 @@ export class Authority {
     return turn ? this.carries(turn.id) : null
   }
 
-  /** The same in one turn of the bot, for the card that it prepares there (`cards.ts`). */
+  /**
+   * The same in one turn of the bot, for the card that it prepares there or in the next one (`cards.ts`). Known until the
+   * engine ends.
+   */
   carries(turnId: string): string | null {
-    return this.#carries?.turnId === turnId ? this.#carries.from : null
+    return this.#carries.get(turnId) ?? null
   }
 
   close(): void {

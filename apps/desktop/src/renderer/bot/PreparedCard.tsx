@@ -1,6 +1,7 @@
 import type { CardRow, CardWords } from '@vecdo/protocol'
-import { useContext, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
+import { differences } from './differences.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { MIDDLES } from './middles.ts'
@@ -134,15 +135,7 @@ function Value({ row, saysNew }: { row: CardRow; saysNew: boolean }) {
         <span className={own.tag}> goes away</span>
       </>
     )
-  if (long)
-    return (
-      <>
-        <span className={own.tag}>Now</span>
-        {plain(now)}
-        <span className={own.tag}>After</span>
-        {plain(will)}
-      </>
-    )
+  if (long) return <BothTexts now={now} will={will} />
   return (
     <>
       <span className={own.was}>{now}</span>
@@ -150,6 +143,30 @@ function Value({ row, saysNew }: { row: CardRow; saysNew: boolean }) {
         {' → '}
       </span>
       <span className={own.will}>{will}</span>
+    </>
+  )
+}
+
+/** A long text as it is and as it will be, each whole, with marks on the words that only one of them has. */
+function BothTexts({ now, will }: { now: string; will: string }) {
+  const parts = useMemo(() => differences(now, will), [now, will])
+  // The parts of a text never change their order.
+  return (
+    <>
+      <span className={own.tag}>Now</span>
+      <span className={own.whole}>
+        {parts.now.map(({ text, only }, at) =>
+          // biome-ignore lint/suspicious/noArrayIndexKey: see above
+          only ? <del key={at}>{text}</del> : text,
+        )}
+      </span>
+      <span className={own.tag}>After</span>
+      <span className={own.whole}>
+        {parts.will.map(({ text, only }, at) =>
+          // biome-ignore lint/suspicious/noArrayIndexKey: see above
+          only ? <ins key={at}>{text}</ins> : text,
+        )}
+      </span>
     </>
   )
 }

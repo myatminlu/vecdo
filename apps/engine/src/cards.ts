@@ -20,7 +20,7 @@ import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
-import { afterOwner, ownersWords } from './vecdo-bot-owner.ts'
+import { afterOwner, answeredTurn, ownersWords } from './vecdo-bot-owner.ts'
 import { cardTool } from './vecdo-bot-words.ts'
 
 // The cards that Vecdo Bot prepares and the user presses, as the owner decided on 2026-12-23 (D1), for what the bot may
@@ -123,7 +123,8 @@ export class Cards {
     const read = kind.values.strict().safeParse(values ?? {})
     if (!read.success)
       throw new BotRefused(`These values do not fit the kind "${name}": ${z.prettifyError(read.error)}`)
-    const outside = this.#outside(turn.id)
+    const answered = kind.instructs ? answeredTurn(this.#store, turn) : undefined
+    const outside = this.#outside(turn.id) ?? (answered ? this.#outside(answered.id) : null)
     const { change, words } = await this.#prepared(kind, turn.id, read.data, outside)
     this.#mayStand(turn.chatId, words)
     const about = kind.of?.(change) ?? ''
@@ -191,7 +192,7 @@ export class Cards {
       throw new BotRefused('This has letters that nobody sees, so the owner would not see all of it. Leave them out.')
   }
 
-  /** The task whose words from outside the bot has before it in this turn. */
+  /** The task whose words from outside the bot had before it in a turn. */
   #outside(turnId: string): Outside {
     const chatId = this.#carried(turnId)
     if (chatId === null) return null

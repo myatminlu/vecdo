@@ -19,6 +19,7 @@ import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { WatchState } from './schema.ts'
 import type { Store } from './store.ts'
+import { shortId } from './vecdo-bot-lines.ts'
 import {
   EMPTY,
   FolderWatcher,
@@ -45,7 +46,7 @@ const RECENT_RUNS = 20
 /** How many tasks of the runs of each automation stay. Older ones that nobody wrote in are archived (3B). */
 const KEPT_RUNS = 5
 /** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
-const RUNS_A_DAY = 10
+export const RUNS_A_DAY = 10
 /** From where the news of a run are, as its task is marked: anyone may have written them, like the title of an issue. */
 const NEWS_FROM = {
   github: 'GitHub',
@@ -212,10 +213,25 @@ export class Automations {
   }
 
   /**
-   * Makes an automation or changes it. Only a login of a project that is there, never an API key. One that may change
-   * code needs git, and gets its one branch the first time.
+   * Makes an automation or changes it, when it may be so (`check`). One that may change code gets its one branch the
+   * first time. `still`: throws when what the user agreed to is not so any more, asked in the same moment as the database
+   * is written. `outside`: the task from which text of outside may be in its words, when Vecdo Bot wrote them.
    */
-  async save(params: Params<'automation.save'>): Promise<Automation> {
+  async save(
+    params: Params<'automation.save'>,
+    { still = () => {}, outside = null }: { still?: () => void; outside?: string | null } = {},
+  ): Promise<Automation> {
+    await this.check(params)
+    const branch = await this.#branchOf(params, this.#store.getProject(params.projectId))
+    still()
+    return this.#store.saveAutomation({ ...params, branch, outside }, this.#now())
+  }
+
+  /**
+   * Throws what is in the way of an automation like this: only a login of a project that is there, never an API key, and
+   * git where it has to change code on a branch. It changes nothing.
+   */
+  async check(params: Params<'automation.save'>): Promise<void> {
     const project = this.#store.getProject(params.projectId)
     const account = this.#store.usableAccount(params.accountId)
     if (account.kind === 'key') {
@@ -255,8 +271,6 @@ export class Automations {
         throw new RequestError('invalid', `${path} is no folder of this computer`)
       }
     }
-    const branch = await this.#branchOf(params, project)
-    return this.#store.saveAutomation({ ...params, branch }, this.#now())
   }
 
   /**
@@ -348,7 +362,9 @@ export class Automations {
       this.#store.markRun(workspace.id, automation.id)
       this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: automation.name }, null, true)
       const { kind } = automation.trigger
+      const task = this.#store.outsideIn(automation.id)
       if (run.news.length > 0 && kind !== 'schedule') this.#gate.readOutside(chatId, NEWS_FROM[kind])
+      else if (task) this.#gate.readOutside(chatId, `through Vecdo Bot, from the task ${shortId(task)}`)
       const when = triggerWords(automation.trigger, automation.schedule)
       const note: AutomationNote = {
         name: automation.name,

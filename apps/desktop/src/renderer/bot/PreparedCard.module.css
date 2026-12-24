@@ -45,6 +45,21 @@
   overflow-wrap: anywhere;
 }
 
+/* What goes away and what comes in it. */
+.whole del,
+.whole ins {
+  border-radius: 3px;
+  text-decoration: none;
+}
+
+.whole del {
+  background: color-mix(in srgb, var(--status-danger) 24%, transparent);
+}
+
+.whole ins {
+  background: color-mix(in srgb, var(--status-done) 24%, transparent);
+}
+
 .tag,
 .byBot {
   color: var(--text-quiet);

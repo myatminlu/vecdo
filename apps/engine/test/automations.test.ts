@@ -95,6 +95,9 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     runs,
     /** From where the task of a run has text that anyone may have written, as the engine marked it. */
     outside: (chatId: string | null | undefined) => store.outsideOf(chatId ?? '')?.what ?? null,
+    /** Vecdo Bot had text from outside before it when it wrote the words of an automation (cards/automation.ts). */
+    wroteWith: (id: string, outside: string) =>
+      store.saveAutomation({ ...store.getAutomation(id), prompt: 'Did what the issue says.', outside }),
     github,
     githubApi,
     githubCalls,
@@ -276,6 +279,19 @@ test('a run whose task was being made when the engine ended is made with the sam
   expect(await runs(automation.id)).toEqual([expect.objectContaining({ id: ids.run, workspaceId: ids.workspace })])
   const [chat] = await client.request('chat.list', { workspaceId: ids.workspace })
   expect(chat).toMatchObject({ id: ids.chat, title: 'Dependency check', lastTurn: { id: ids.turn } })
+})
+
+test('the runs of an automation whose words may come from outside are marked with that, for good', async () => {
+  const { client, save, runs, outside, wroteWith } = await setup()
+  const { id } = await save()
+  await runNow(client, id)
+  wroteWith(id, 'a1b2c3d4-0000-4000-8000-000000000000')
+  await runNow(client, id)
+  // What the user writes in it later takes nothing back, as with the mark of a task.
+  await save({ id, prompt: 'Did it again.' })
+  await runNow(client, id)
+  const from = 'through Vecdo Bot, from the task a1b2c3d4'
+  expect((await runs(id)).map(({ chatId }) => outside(chatId))).toEqual([from, from, null])
 })
 
 test('a project that Vecdo forgets takes its automations along', async () => {

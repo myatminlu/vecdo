@@ -1,6 +1,7 @@
 import type { Turn, TurnEvent } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
+import { saysSomething } from './vecdo-bot-board.ts'
 
 // What the user wrote themselves in a turn of Vecdo Bot. Only that brings a card up (`cards.ts`, `ask_to_lead` and
 // `ask_to_borrow`), so that no task, no page and no wake-up shows one by itself.
@@ -37,4 +38,18 @@ export function afterOwner(
   }
   if (events.slice(last).some(isCard))
     throw new BotRefused('You showed them a card for this already. Wait for what they do with it.')
+}
+
+/** The turn before this one that the user means with words like "yes, do that": the last in which one of the two spoke. */
+export function answeredTurn(
+  store: Pick<Store, 'getChat' | 'listTurns' | 'readTurn'>,
+  turn: Pick<Turn, 'id' | 'chatId'>,
+): Turn | undefined {
+  const turns = store.listTurns(store.getChat(turn.chatId).workspaceId).filter(({ chatId }) => chatId === turn.chatId)
+  return turns
+    .slice(
+      0,
+      turns.findIndex(({ id }) => id === turn.id),
+    )
+    .findLast(({ id, result }) => saysSomething(result) || store.readTurn(id).some(isOwners))
 }

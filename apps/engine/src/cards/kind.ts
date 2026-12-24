@@ -88,6 +88,11 @@ export interface CardKind<
   /** What the bot says, each with `describe`. What is not in here is refused, and so is a value that does not fit. */
   values: Values
   /**
+   * That its card brings words of the bot to agents, like the instruction of an automation. The card then also says when
+   * the bot had text from outside before it in its answer before, because "yes, do that" is about what it said there.
+   */
+  instructs?: true
+  /**
    * What the user can choose on the card, which only an app that draws the middle of this kind sends. Without it a press
    * with a choice is refused, and with it a press without one, unless the schema says what that means.
    */

@@ -62,6 +62,9 @@ export function tokensOf(text: string): number {
   return Math.ceil(plain / 3.6 + other)
 }
 
+/** Whether an answer of the bot says something: more than the short word with which a wake-up without news ends. */
+export const saysSomething = (answer: string | null): answer is string => tokensOf(answer?.trim() ?? '') >= 12
+
 /** The lines that fit into a number of tokens, the first first, and how many do not. */
 export function fitting(lines: string[], tokens: number): { lines: string[]; left: number } {
   const kept: string[] = []

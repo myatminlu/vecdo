@@ -667,6 +667,8 @@ export const automations = sqliteTable(
     on: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** Why Vecdo turned it off itself. */
     stopped: text(),
+    /** The marked task whose words Vecdo Bot had before it when it wrote those of this one. Its runs are marked too. */
+    outside: text(),
     /** Since when its times count: made, turned on or its times changed. */
     since: integer().notNull(),
     createdAt: integer('created_at').notNull(),
