@@ -9,7 +9,7 @@ import { projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { HandEverything } from './Everything.tsx'
-import { allOfIt, type EverythingNow, everythingNow } from './everything.ts'
+import { allOfIt, type EverythingNow, everythingNow, inTheWay } from './everything.ts'
 import { HandProject } from './HandProject.tsx'
 import { backNote, keptIn, ledUntil, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
 import { familyOf, MANAGERS, untilWord } from './plan.ts'
@@ -50,6 +50,7 @@ export function useBotActions({
   led,
   projects,
   workspaces,
+  paused = false,
   onProblem,
 }: {
   client: EngineClient
@@ -58,6 +59,8 @@ export function useBotActions({
   led: ReadonlySet<string>
   projects: readonly Project[]
   workspaces: readonly Workspace[]
+  /** The user paused all tasks. */
+  paused?: boolean
   onProblem: (problem: string | null) => void
 }): BotActions {
   const [busy, setBusy] = useState(false)
@@ -103,6 +106,7 @@ export function useBotActions({
       : {
           ...all,
           ...{ on: bot.on && bot.chatId !== null, handed: everythingNow(bot), merges: bot.merges === true },
+          way: inTheWay(bot, paused),
           hand: (until) => client.request('bot.handEverything', { to: true, until }),
           takeBack: () => client.request('bot.handEverything', { to: false }),
           ask: askAll,

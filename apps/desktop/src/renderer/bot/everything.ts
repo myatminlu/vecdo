@@ -30,6 +30,8 @@ export interface EverythingNow extends AllOfIt {
   handed: Handed | null
   /** Whether the engine lets a task merge its own green pull request meanwhile. Only then the card says so. */
   merges: boolean
+  /** What is in the way of it now (`inTheWay`), for before it is handed over. `null`: nothing. */
+  way: string | null
   /** Begins it, or changes until when: a time, or `null` until the user takes it back. */
   hand: (until: number | null) => Promise<unknown>
   takeBack: () => Promise<unknown>
@@ -84,6 +86,27 @@ export const neverList = (merges: boolean): string =>
   `Money, passwords, sign-ins, production${merges ? ' and releases' : ', releases and the main branch'}`
 export const neverWords = (merges: boolean): string =>
   `${neverList(merges)}. Vecdo sets them aside for you, and the task goes on with the rest.`
+
+/**
+ * What is in the way of it when the user hands it over now: a bot that does not work, for which the card would promise too
+ * much. After a trip wire the same press lets the bot answer again, as the engine does it, so the user reads that before
+ * they press. Not why: that names a task, and no words of a task stand on a card that Vecdo writes.
+ */
+export function inTheWay(
+  { stopped, halted, problem }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem'>,
+  paused: boolean,
+): string | null {
+  const again =
+    halted &&
+    'Vecdo stopped the bot from answering, because something may be wrong. Read why in its chat first: handing over lets it answer again.'
+  const still = stopped
+    ? 'The bot is stopped. Until you resume it, its tasks ask you as always.'
+    : paused
+      ? 'All is paused. Until you resume it, what its tasks ask is kept for you.'
+      : problem &&
+        'The bot has no login to work on. Until it has one, Vecdo answers what its tasks ask, or sets it aside for you.'
+  return [again, still].filter(Boolean).join(' ') || null
+}
 
 /** What becomes of Full access meanwhile. `null`: no project has it. */
 export function fullWords(names: readonly string[]): string | null {

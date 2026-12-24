@@ -21,8 +21,8 @@ import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
-import { Everything } from '../bot/everything.ts'
-import { HandOvers, handables, ledUntil } from '../bot/hand-overs.ts'
+import { AllHandOvers } from '../bot/Everything.tsx'
+import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
@@ -583,7 +583,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const bots = useBotActions({
-    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces },
+    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused: data.pause.all !== null },
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
@@ -1564,15 +1564,13 @@ export function Shell({ client }: { client: EngineClient }) {
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
         <WhenToAsk value={whenToAsk}>
-          <HandOvers value={handOvers}>
-            <Everything value={bots.everything}>
-              <Lending value={lending}>
-                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                  <VoiceContext value={voice}>{screen}</VoiceContext>
-                </BotMood>
-              </Lending>
-            </Everything>
-          </HandOvers>
+          <AllHandOvers each={handOvers} everything={bots.everything}>
+            <Lending value={lending}>
+              <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                <VoiceContext value={voice}>{screen}</VoiceContext>
+              </BotMood>
+            </Lending>
+          </AllHandOvers>
         </WhenToAsk>
       </LearnedRules>
     </KeptBackups>

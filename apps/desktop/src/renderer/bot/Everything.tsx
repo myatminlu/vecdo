@@ -1,5 +1,5 @@
 import type { ChatEvent, VecdoBot } from '@vecdo/protocol'
-import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { type ContextType, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Button } from '../parts/parts.tsx'
 import type { EngineData } from '../state/engine-state.ts'
@@ -29,13 +29,30 @@ import {
 import rows from './HandOver.module.css'
 import { HandRow } from './HandRows.tsx'
 import { HowLongPick } from './HowLongPick.tsx'
-import { type HowLong, untilOf } from './hand-overs.ts'
+import { HandOvers, type HowLong, untilOf } from './hand-overs.ts'
 import card from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 
 // "Hand over everything, and stop asking me" on the screen: the card in the chat of Vecdo Bot, the same as a dialog for
 // where the user finds it without the chat, the banner while it is so, and its place on the board. It is the most that
 // they can hand over, so it begins and changes only with a press of one button, right after what that means was read.
+
+/** What the user hands over, for all that is inside: one by one (`each`), and everything at once. */
+export function AllHandOvers({
+  each,
+  everything,
+  children,
+}: {
+  each: ContextType<typeof HandOvers>
+  everything: EverythingNow | null
+  children: ReactNode
+}) {
+  return (
+    <HandOvers value={each}>
+      <Everything value={everything}>{children}</Everything>
+    </HandOvers>
+  )
+}
 
 /** So long a press was still meant for what stood there before, like a row of a menu that was clicked twice. */
 const MEANT_MS = 500
@@ -70,6 +87,7 @@ function Rows({ here, picked }: { here: EverythingNow; picked: ReactNode }) {
   const full = fullWords(here.full)
   return (
     <dl className={rows.rows}>
+      {here.way && <HandRow name="Right now">{here.way}</HandRow>}
       <HandRow name="What">{whatWords(here)}</HandRow>
       <HandRow name="How long" wide>
         {picked}

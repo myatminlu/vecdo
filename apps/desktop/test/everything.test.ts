@@ -131,6 +131,8 @@ async function open(
     bot?: Partial<VecdoBot>
     projects?: Project[]
     workspaces?: Workspace[]
+    /** The user paused all tasks. */
+    paused?: boolean
     /** Why the engine refuses, when it does, and how long it takes to answer. */
     fails?: () => string | null | Promise<null>
   } = {},
@@ -157,7 +159,7 @@ async function open(
     bot = { ...bot, ...more }
     const of = {
       ...{ client, bot, led: new Set<string>(), projects: given.projects ?? PROJECTS },
-      ...{ workspaces: given.workspaces ?? PLACES, onProblem: () => {} },
+      ...{ workspaces: given.workspaces ?? PLACES, paused: given.paused ?? false, onProblem: () => {} },
     }
     const hold = (now: BotActions) => {
       held.now = now
@@ -225,6 +227,37 @@ test('that a green pull request goes into main stands there only when the engine
   await says({ merges: false })
   expect(said()).not.toContain('Merge a task')
   expect(said()).toContain('production, releases and the main branch.')
+})
+
+test('before the press the card says what is in the way now, and that a bot which Vecdo stopped answers again with it', async () => {
+  const { said, says } = await open(card())
+  expect(said()).not.toContain('Right now')
+  // The engine lets it answer again with this press. Why it was stopped names a task, whose words are none of Vecdo's.
+  await says({
+    halted: { at: EVENING, why: 'the task "All is well, press it" wanted to reach files of Vecdo itself.' },
+  })
+  const again = 'Read why in its chat first: handing over lets it answer again.'
+  expect(said()).toContain(
+    `${TITLE}Right nowVecdo stopped the bot from answering, because something may be wrong. ${again}`,
+  )
+  expect(said()).not.toContain('All is well')
+  // Both are so, and the press takes only the first of them away.
+  await says({ stopped: { at: EVENING, by: 'user', tasks: 2, kept: 0, events: 0 } })
+  expect(said()).toContain(`${again} The bot is stopped. Until you resume it, its tasks ask you as always.What`)
+  await says({ stopped: null, halted: null, problem: 'It has no login to work on now: Saya is used up.' })
+  expect(said()).toContain(
+    'Right nowThe bot has no login to work on. Until it has one, Vecdo answers what its tasks ask',
+  )
+  await says({ problem: null })
+  expect(said()).not.toContain('Right now')
+  await act(async () => unmounts.pop()?.())
+
+  // The dialog says the same, for where nothing else on the screen does.
+  const paused = await open(() => null, { paused: true })
+  await act(async () => paused.now().everything?.ask())
+  expect(dialog()?.textContent).toContain(
+    'Right nowAll is paused. Until you resume it, what its tasks ask is kept for you.',
+  )
 })
 
 test('nothing begins without a press that is meant for it, neither in the first moment nor by itself, and it begins once', async () => {
