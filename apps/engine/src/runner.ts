@@ -137,7 +137,7 @@ import { Thoughts } from './thoughts.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { filesText } from './vecdo-bot-files.ts'
 import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
-import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
+import { BOT_WRITES, OWNER_WRITES, OWNER_WRITES_ON_PHONE } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
 import { sealPrivate } from './windows-helper.ts'
@@ -693,6 +693,7 @@ export class Runner {
    * account: not Vecdo, the Decider, an automation at its time, a follow-up or the agent of a task. It follows from who
    * starts the turn, which the engine knows, never from what the request says.
    * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
+   * `phone`: the phone that the user wrote it on, by its name, which the chat says beside it (`phones.ts`).
    */
   start(
     params: Params<'turn.start'>,
@@ -701,6 +702,7 @@ export class Runner {
     news: News[] = [],
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
+    phone: string | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -752,7 +754,8 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note, quote) : null
+    const added =
+      lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note, quote, phone) : null
     if (added) {
       carries()
       return added
@@ -810,7 +813,7 @@ export class Runner {
         null)
     const before = this.#before(params.chatId)
     const words = bot
-      ? note + this.#toBot(params, files, shared, by, quote)
+      ? note + this.#toBot(params, files, shared, by, quote, phone)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
         whoWrites(by) +
@@ -821,7 +824,7 @@ export class Runner {
         sharedFolders(shared)
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, phone)
     carries()
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
@@ -857,7 +860,7 @@ export class Runner {
       useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> =>
         readOnly
           ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
-          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args), null, { onPhone: 'same' }),
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
@@ -942,11 +945,12 @@ export class Runner {
     folders: SharedFolder[],
     by: TurnBy,
     quote: Quote | null,
+    phone: string | null,
   ): string {
     const words = askedAbout({ text, about })
     if (by !== 'user') return words
     const added = filesText(files, folders, (id) => this.#attachments.read(id))
-    return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
+    return added + (quote ? ownerRepliesTo(quote) : '') + (phone ? OWNER_WRITES_ON_PHONE : OWNER_WRITES) + words
   }
 
   /**
@@ -969,17 +973,18 @@ export class Runner {
     by: TurnBy,
     note: string,
     quote: Quote | null,
+    phone: string | null,
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, phone }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     const bot = this.#isBot(turn.chatId)
     const said = bot
-      ? note + this.#toBot(params, files, folders, by, quote)
+      ? note + this.#toBot(params, files, folders, by, quote, phone)
       : whoWrites(by) +
         (quote ? repliesTo(quote) : '') +
         askedAbout({ text, about }) +

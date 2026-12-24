@@ -1,6 +1,15 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import { type Confirmation, type Decision, type Device, type Level, PERMISSION, type Unproven } from '@vecdo/protocol'
+import {
+  type ChatEvent,
+  type Confirmation,
+  type Decision,
+  type Device,
+  type Level,
+  PERMISSION,
+  type TurnEvent,
+  type Unproven,
+} from '@vecdo/protocol'
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -28,7 +37,7 @@ import {
   NO_DATA,
 } from '../src/renderer/state/engine-state.ts'
 import { Conversation } from '../src/renderer/task/Conversation.tsx'
-import type { Block } from '../src/renderer/task/transcript.ts'
+import { type Block, transcript } from '../src/renderer/task/transcript.ts'
 import type { DeviceBridge, OwnDevice } from '../src/shared/device.ts'
 
 // The devices, whose keys prove that an answer comes from the user: what Settings › Devices shows and asks of the engine,
@@ -160,6 +169,52 @@ test('Settings › Devices: this app, the terminal, the other apps and those tha
   // Without a device of its own, like in a browser, no row is this app.
   expect(deviceRows([OWN], null, { mac: true, now }).map(({ name }) => name)).toEqual(['Terminal on this Mac', 'Vecdo'])
   expect(dateOf(new Date(2025, 11, 31).getTime(), now)).toBe('Dec 31, 2025')
+})
+
+test('Settings › Devices: a phone says what it may do and when it was used, and can only be removed', async () => {
+  const now = new Date(2026, 11, 19, 12, 0).getTime()
+  const today = new Date(2026, 11, 19, 9, 5).getTime()
+  const phone = device({ kind: 'phone', name: 'iPhone', addedBy: OWN.id, seenAt: today })
+  const other = device({ name: 'Vecdo on an iMac' })
+  const unused = device({ kind: 'phone', name: 'Old Pixel', addedBy: other.id, tied: false })
+  const shown = deviceRows([phone, OWN, TERMINAL, unused, LATER, other], OWN.id, { mac: true, now })
+  // After the apps of the user, and before what waits for a word of them.
+  expect(shown.map(({ name }) => name)).toEqual([
+    ...[
+      'This Mac — Vecdo app',
+      'Terminal on this Mac',
+      'Vecdo on an iMac',
+      'iPhone',
+      'Old Pixel',
+      'Vecdo on a Mac mini',
+    ],
+  ])
+  // The phones of an app go with it, which it says before.
+  expect(shown[2]?.detail).toBe('Added Dec 3. Removing it also removes what it added: Old Pixel.')
+  const what = 'Writes to Vecdo Bot, reads what waits for you and stops it.'
+  const remove = (id: string) => [{ label: 'Remove', look: 'secondary', method: 'device.remove', params: { id } }]
+  expect(shown.slice(3, 5)).toEqual([
+    {
+      ...{ key: phone.id, name: 'iPhone', chips: [{ text: 'phone' }], actions: remove(phone.id) },
+      detail: `${what} Added Dec 3, last used today 9:05 am.`,
+    },
+    {
+      ...{ key: unused.id, name: 'Old Pixel', actions: remove(unused.id) },
+      chips: [{ text: 'phone' }, { text: 'not tied to the phone', warn: true }],
+      detail: `${what} Added Dec 3, not used yet.`,
+    },
+  ])
+  // A phone never stands for this app, and nobody has to say that it is theirs.
+  expect(deviceRows([phone], phone.id, { mac: true, now }).map(({ name }) => name)).toEqual([
+    ...['Terminal on this Mac', 'iPhone'],
+  ])
+  expect(deviceNote('app', OWN.id, [OWN, TERMINAL, phone, unused], { wasAccepted: true, now })).toBeNull()
+
+  const { client, asked } = fakeClient('app', OWN)
+  await show(createElement(DevicesPage, { client, devices: [OWN, phone] }))
+  expect(rows()[2]).toContain('iPhonephoneWrites to Vecdo Bot')
+  await act(async () => [...document.querySelectorAll('button')].at(-1)?.click())
+  expect(asked).toEqual([['device.remove', { id: phone.id }]])
 })
 
 test('the page of the devices sends what its buttons say, and asks for the list again', async () => {
@@ -543,4 +598,25 @@ test('answers from the terminal are kept when they come, and the chat marks them
   // The user's own yes in the app is neither marked nor counted once.
   expect(text()).toContain(`1Which colour?Blue${FROM_TERMINAL}`)
   expect(text()).toMatch(/2Deploy the previewAllow$/)
+})
+
+test('what the user wrote on their phone says so in the chat, and nothing else does', async () => {
+  const turnId = crypto.randomUUID()
+  const event = (seq: number, fields: TurnEvent): ChatEvent => ({ chatId: 'bot', seq, turnId, at: seq, event: fields })
+  const blocks = transcript([
+    event(1, { type: 'turn.started', accountId: 'a', model: 'opus', text: 'How is it going?', fromPhone: 'Pixel' }),
+    event(2, { type: 'message.added', id: 'm1', text: 'And the tests?', fromPhone: 'Pixel' }),
+    event(3, { type: 'message.added', id: 'm2', text: 'I am back' }),
+  ])
+  await show(
+    createElement(Conversation, {
+      ...{ blocks, nameOf: () => ({ name: 'Claude A', account: null }), turn: null, folder: null },
+      ...{ onContinue: null, skills: [], onOpenSkill: () => {} },
+    }),
+  )
+  const marked = [...document.querySelectorAll('[title="You wrote this on Pixel"]')]
+  expect(marked.map(({ textContent }) => textContent)).toEqual(['from your phone', 'from your phone'])
+  expect(text()).toMatch(
+    /How is it going\?from your phone.*And the tests\?from your phone.*I am back(?!from your phone)/,
+  )
 })

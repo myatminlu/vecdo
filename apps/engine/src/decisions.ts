@@ -41,7 +41,7 @@ import {
   takingDatabases,
   UNREADABLE,
 } from './policy.ts'
-import type { Teaches } from './schema.ts'
+import type { OnPhone, Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
@@ -402,6 +402,7 @@ export class Decisions {
       detail: `${name} is added in Vecdo, but the login ${login} of ${cli} has not signed in to it yet. Your browser opens ${name}: choose Allow access there. The agent goes on by itself when you are done.`,
       options: [yes, no].map((label) => ({ label, description: null })),
       multiple: false,
+      onPhone: { title: `A login has to sign in to ${name}`, rest: 'Your computer says which login.' },
     }
     const id = randomUUID()
     const answer = await this.#wait(turn, decision, [{ category: 'signIn' }], id)
@@ -435,7 +436,14 @@ export class Decisions {
       label: option,
       description: null,
     }))
-    const decision = { category: 'spend' as const, title, detail, options, multiple: false }
+    const onPhone = {
+      title:
+        allowed > 0
+          ? 'This task has spent what you allowed with an API key. May it spend more?'
+          : 'Use an API key for this task, which costs money?',
+      rest: 'Your computer says which key and how much.',
+    }
+    const decision = { category: 'spend' as const, title, detail, options, multiple: false, onPhone }
     return amountIn(await this.#wait(turn, decision, [{ category: 'spend' }], id))
   }
 
@@ -523,11 +531,12 @@ export class Decisions {
       const why = first.never ? `${sentence(first.never)}.` : first.notAlone || first.goes ? NOT_ALONE : NOT_EXACT
       backup = { kept: false, text: why }
     }
+    const words = { title: first.title, detail, about: aboutOf(about) }
     const decision = {
-      ...{ category: first.category, title: first.title, detail },
-      about: aboutOf(about),
-      also: line.also,
-      consequence: first.consequence ?? null,
+      ...{ category: first.category, ...words, also: line.also, consequence: first.consequence ?? null },
+      onPhone: first.onPhone
+        ? { ...words, consequence: first.onPhone, rest: 'Your computer says where the folder is.' }
+        : null,
     }
     if (goes) this.#taken.set(id, { goes, taking })
     const ways = open.map((concern) => wayOf(concern, open.length))
@@ -687,14 +696,15 @@ export class Decisions {
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
    * when the server is not trusted. Then `trust` offers to believe the server from now on. `alsoFull`: asked also in a
    * project with Full access, which answers everything else of this kind. `reach`: what the engine knows of what it
-   * changes, by which Vecdo Bot may allow it for the user; without it, only the user does.
+   * changes, by which Vecdo Bot may allow it for the user; without it, only the user does. `onPhone`: what a phone of the
+   * user is told of it, which has to be said each time, so that nobody forgets it.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
-    trust: { server: string; trust: () => void } | null = null,
-    { alsoFull = false, reach }: { alsoFull?: boolean; reach?: Judged | undefined } = {},
+    trust: { server: string; trust: () => void } | null,
+    { onPhone, alsoFull = false, reach }: { onPhone: OnPhone; alsoFull?: boolean; reach?: Judged | undefined },
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -702,7 +712,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, { extra, alsoFull, reach })
+    return this.#allow(turn, { category: 'tool', title, detail, about: null, onPhone }, { extra, alsoFull, reach })
   }
 
   /**
@@ -714,7 +724,7 @@ export class Decisions {
     const title = `Use ${site} in the browser`
     const covers = `everything agents do on ${site} in the browser`
     const id = randomUUID()
-    const decision = { category: 'tool' as const, title, detail, about: null }
+    const decision = { category: 'tool' as const, title, detail, about: null, onPhone: 'same' as const }
     const allowed = await this.#allow(turn, decision, { covering: covers, reach, id })
     return { ...allowed, byBot: this.#store.findDecision(id)?.byBot === true }
   }
@@ -834,8 +844,10 @@ export class Decisions {
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
     const detail = trashLines(largestFirst, home)
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
+    // A phone is told all of it, as of a command: the paths are those that the agent named.
+    const asked = { ...decision, options, multiple: false, onPhone: 'same' as const }
     const id = randomUUID()
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false }, [{ category: 'data' }], id)
+    const answer = await this.#wait(turn, asked, [{ category: 'data' }], id)
     const chosen = trashChosen(answer, items)
     if (chosen) return { chosen }
     const after = 'Do not delete them in another way.'
@@ -897,7 +909,7 @@ export class Decisions {
    */
   async #allow(
     turn: Turn,
-    decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool' },
+    decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; onPhone: OnPhone },
     {
       alsoFull = false,
       reach,
@@ -982,7 +994,7 @@ export class Decisions {
   async #ask(
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
-      Partial<Pick<Decision, 'backup' | 'consequence'>>,
+      Partial<Pick<Decision, 'backup' | 'consequence'>> & { onPhone: OnPhone | null },
     asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
     { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID() }: Asking,
   ): Promise<Permission> {
@@ -1115,7 +1127,9 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category'> &
       Question &
-      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>>,
+      Partial<Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting'>> & {
+        onPhone?: OnPhone | null
+      },
     /** All that it is about, by which the gate of Vecdo Bot tells what the bot may do about it. */
     parts: readonly Part[],
     id: string = randomUUID(),

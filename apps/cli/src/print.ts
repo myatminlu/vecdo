@@ -378,6 +378,9 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
   )
 }
 
+/** What stands above a message that the user wrote on a phone of theirs, to Vecdo Bot. */
+export const FROM_PHONE = 'From your phone:'
+
 /** The lines of a file that a message is about, like "src/page.tsx 5–8". */
 export const describeAbout = ({ path, from, to }: About) => `${path} ${from === to ? from : `${from}–${to}`}`
 
@@ -705,7 +708,7 @@ export class Transcript {
           break
         }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':
@@ -732,7 +735,7 @@ export class Transcript {
         break
       case 'message.added':
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.fromPhone ? `${dim(FROM_PHONE)}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
         )
         break
       case 'account.switched':

@@ -25,6 +25,7 @@ import {
   answeredWords,
   describeAbout,
   dollars,
+  FROM_PHONE,
   forUserWords,
   keptWords,
   lastLines,
@@ -131,6 +132,7 @@ export class Transcript extends Container {
           this.#add(new Text(quiet(`${wokeLine(event.woke)}\n${wokeTasks(event.woke)}`), 3, 0))
         } else {
           if (event.byVecdo) this.#add(new Text(quiet('Vecdo, while you were away:'), 3, 0))
+          if (event.fromPhone) this.#add(new Text(quiet(FROM_PHONE), 3, 0))
           this.#add(spokenText(event.text))
         }
         this.#changeWho(event.accountId, event.model, event.effort)
@@ -175,6 +177,7 @@ export class Transcript extends Container {
         // Written while the agent works. It takes it in at its next step, which only says so when it ends without.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
         if (event.quote) this.#add(new Text(quiet(replyLine(event.quote)), 3, 0))
+        if (event.fromPhone) this.#add(new Text(quiet(FROM_PHONE), 3, 0))
         this.#add(spokenText(event.text))
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break

@@ -386,6 +386,11 @@
   margin-left: 8px;
 }
 
+/* A message that the user wrote on their phone, in the chat of Vecdo Bot. */
+.fromPhone {
+  composes: fromTerminal;
+}
+
 /* The words of an automation, which Vecdo sent at one of its times: its clock, like the runs in the sidebar. */
 .byAutomation {
   composes: byDecider;

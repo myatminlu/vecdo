@@ -381,6 +381,7 @@ export class Hub {
         toolDetail(args),
         trust,
         {
+          onPhone: 'same',
           reach: toolOf(found.tool.name, { trusted: found.trusted, deletes: found.tool.annotations?.destructiveHint }),
         },
       )
@@ -468,13 +469,17 @@ export class Hub {
       const { name, description } = frontMatter(written)
       if (!name || !description)
         return failure('Its SKILL.md needs a name and a description of when to use it, in the front matter at its top')
+      const title = `Add the skill ${name} for every project`
       const permission = await this.#decisions.allowTool(
         turn,
-        `Add the skill ${name} for every project`,
+        title,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
-        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
-        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
+        {
+          onPhone: { title, detail: description, rest: 'Every agent then reads it. Your computer says where it is.' },
+          // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
+          ...{ alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
+        },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.

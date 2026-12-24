@@ -19,6 +19,7 @@ import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
+import type { PhoneDelays } from '../src/phones.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
 import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
@@ -156,10 +157,14 @@ export async function setup({
   }) as FindServer,
   /** What the engine sees of the containers and programs of this computer for the local setup. */
   local = undefined as LocalEyes | undefined,
+  /** Opens the door of the user's phones, see `phones.ts`. */
+  phones = undefined as (Partial<PhoneDelays> & { origins?: string[] }) | undefined,
   /** How the engine sees how this computer is and what uses it. Without them it does not look. */
   computer = undefined as ComputerEyes | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** What the CLIs of its logins can do besides, like sign in to a server themselves. */
+  cli = {} as Partial<AgentAdapter>,
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -194,6 +199,7 @@ export async function setup({
   const echo = echoAdapter({ delayMs: 1 })
   const adapter: AgentAdapter = {
     ...echo,
+    ...cli,
     keyPattern: /^sk-test-/,
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)
@@ -258,6 +264,7 @@ export async function setup({
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
+        ...(phones ? { phones } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
       },

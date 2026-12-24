@@ -16,7 +16,11 @@ import {
   methods,
   type Params,
   PERMISSION,
+  PHONE_DAYS,
+  type PhoneParams,
   type Proof,
+  phoneSubject,
+  phoneText,
   RequestError,
   type Result,
   requestText,
@@ -25,7 +29,7 @@ import {
   type Unproven,
 } from '@vecdo/protocol'
 import { settingInWords } from './confirmations.ts'
-import { isDeviceKey, newTerminalKey, publicOf, signed, signText, TERMINAL_KEY } from './device-key.ts'
+import { isPhoneKey, newTerminalKey, phoneSigned, publicOf, signed, signText, TERMINAL_KEY } from './device-key.ts'
 import { createOwn, renameOver } from './own-files.ts'
 import type { Store, StoredDevice, StoredProof } from './store.ts'
 import { sealClosed } from './windows-helper.ts'
@@ -41,6 +45,11 @@ import { sealClosed } from './windows-helper.ts'
 // The engine keeps the signed request with what it granted (`granted`), and a row that grants something without one
 // grants nothing: Full access of a project, a command that is always allowed, a setting of what agents may do, an answer
 // for a whole task, a device. So writing the database file grants nothing either.
+//
+// A phone of the user is known here too, as the owner chose on 2026-12-23, but it is no app: an app adds it with its
+// signature, it comes in by a door of its own (`phones.ts`) and may do only what that door has, and nothing that it
+// signs grants anything. It ends with the app that added it, when that one is forgotten, and by itself when nobody used
+// it for `PHONE_DAYS`.
 //
 // What this does not close, honestly: a program of the user outside every guard can read the key of the terminal and
 // start over as the first app (`startOver`), which every app that was known says to the user; and whoever kept an old
@@ -71,6 +80,15 @@ function settingLabel(key: string, subject: Subject): string {
 }
 
 const same = (a: Subject, b: Subject) => a.what === b.what && a.value === b.value
+
+const PHONE_MS = PHONE_DAYS * 24 * 60 * 60_000
+/** Whether nobody has used a phone for so long that it is forgotten. */
+const isIdle = ({ kind, addedAt, seenAt }: StoredDevice) =>
+  kind === 'phone' && Date.now() - Math.max(addedAt, seenAt ?? 0) > PHONE_MS
+
+/** What granted that a device is one, by its kind. */
+const subjectOf = ({ id, kind, publicKey }: StoredDevice): Subject =>
+  kind === 'phone' ? phoneSubject(id, publicKey) : deviceSubject(id, publicKey)
 
 export class Devices {
   readonly #store: Store
@@ -104,6 +122,7 @@ export class Devices {
   /** The devices that the engine knows, the first added first. */
   list(): Device[] {
     return [...this.#known.values()]
+      .filter((device) => !isIdle(device))
       .sort((a, b) => a.addedAt - b.addedAt)
       .map(({ introduction: _, ...device }) => device)
   }
@@ -111,10 +130,11 @@ export class Devices {
   /**
    * What the connection of a device may do now. An accepted app: everything. The terminal, and an app that waits to be
    * accepted: tasks and answers that count once; where the engine knows no app at all, the terminal stands in for one.
+   * Never a phone, which has a door of its own.
    */
   levelOf(deviceId: string | null): Level {
     const device = deviceId === null ? undefined : this.#known.get(deviceId)
-    if (!device) return 'read'
+    if (!device || device.kind === 'phone') return 'read'
     if (device.kind === 'terminal') return this.#apps().length === 0 ? 'app' : 'terminal'
     return device.state === 'accepted' ? 'app' : 'terminal'
   }
@@ -177,17 +197,35 @@ export class Devices {
     return this.#reloaded(id)
   }
 
-  /** An accepted app adds another app of the user, like a phone, which proved nothing to the engine yet. */
-  add({ id, name, publicKey, tied }: Params<'device.add'>, by: string): Device {
+  /** An accepted app adds a phone of the user, with the key that the phone showed it. Its signed request is kept. */
+  add({ id, kind, name, publicKey, tied }: Params<'device.add'>, by: string): Device {
     if (this.#store.listDevices().some((device) => device.id === id)) {
       throw new RequestError('invalid', 'This device is known already')
     }
-    if (!isDeviceKey(publicKey)) throw new RequestError('invalid', 'This is not the key of a device')
+    if (!isPhoneKey(publicKey)) throw new RequestError('invalid', 'This is not the key of a phone')
     this.#store.putDevice({
-      ...{ id, kind: 'app', name, publicKey, state: 'accepted', tied },
+      ...{ id, kind, name, publicKey, state: 'accepted', tied },
       ...{ addedAt: Date.now(), addedBy: by, introduction: null, seenAt: null },
     })
     return this.#reloaded(id)
+  }
+
+  /** A phone that the engine knows now, `null` when it was removed, or forgotten because nobody used it. */
+  phone(id: string): Device | null {
+    const known = this.#known.get(id)
+    if (known?.kind !== 'phone' || isIdle(known)) return null
+    const { introduction: _, ...phone } = known
+    return phone
+  }
+
+  /** The phone of a line, when it signed the challenge of that line. `null` for every other, whatever is wrong. */
+  provePhone(challenge: string, { id, signature }: PhoneParams<'phone.prove'>): Device | null {
+    const phone = this.phone(id)
+    if (!phone || !phoneSigned(phone.publicKey, phoneText(id, challenge), signature)) return null
+    this.#store.seenDevice(id, Date.now())
+    this.#load()
+    this.#changed()
+    return this.phone(id)
   }
 
   /** Whether this device is the terminal, and not an app that waits to be accepted. */
@@ -204,27 +242,26 @@ export class Devices {
       this.terminal(false)
       return
     }
-    this.#store.removeDevice(id)
-    this.#store.removeGranted(deviceSubject(id, device.publicKey).what)
+    this.#forget(device)
     this.#load()
+    // The phones that only this one had added are gone for good, also when it comes back one day.
+    for (const row of this.#store.listDevices()) {
+      if (row.kind === 'phone' && !this.#known.has(row.id)) this.#forget(row)
+    }
     this.#changed()
   }
 
   /**
    * A pending app becomes the first app, and every other app is forgotten: for when no accepted app of the user is left,
    * like after the keychain lost its key. It came with the key of the terminal, which is all this needs, so every app
-   * that was known before tells the user that it is no longer the one.
+   * that was known before tells the user that it is no longer the one. The phones go with the apps that added them.
    */
   startOver(by: string): Device {
     const device = this.#known.get(by)
     if (device?.kind !== 'app' || !device.introduction) {
       throw new RequestError('unauthorized', 'Only an app that came with the key of the terminal can start over')
     }
-    for (const other of this.#store.listDevices()) {
-      if (other.kind !== 'app' || other.id === by) continue
-      this.#store.removeDevice(other.id)
-      this.#store.removeGranted(deviceSubject(other.id, other.publicKey).what)
-    }
+    for (const other of this.#store.listDevices()) if (other.kind !== 'terminal' && other.id !== by) this.#forget(other)
     this.#store.putDevice({ ...device, state: 'accepted', addedBy: null, addedAt: Date.now() })
     console.error(`The devices were started over by the app "${device.name}" (${by})`)
     return this.#reloaded(by)
@@ -289,14 +326,15 @@ export class Devices {
 
   /**
    * Whether a device of the user granted exactly this: a request is kept that says so, signed by an accepted app, or by
-   * the terminal where the engine knows no app. The store asks this for every row that grants something.
+   * the terminal where the engine knows no app. Never by a phone. The store asks this for every row that grants
+   * something.
    */
   granted(subject: Subject, devices: ReadonlyMap<string, StoredDevice> = this.#known): boolean {
     const row = this.#store.findGranted(subject.what)
     if (!row || row.value !== subject.value) return false
     const { proof } = row
     const device = devices.get(proof.deviceId)
-    if (!device) return false
+    if (!device || device.kind === 'phone') return false
     const apps = [...devices.values()].filter(({ kind }) => kind === 'app')
     const counts = device.kind === 'app' ? device.state === 'accepted' : apps.length === 0
     if (!counts) return false
@@ -377,6 +415,12 @@ export class Devices {
     return [...this.#known.values()].filter(({ kind }) => kind === 'app')
   }
 
+  /** Takes a device out of the database, with what said that it is one. */
+  #forget(device: StoredDevice): void {
+    this.#store.removeDevice(device.id)
+    this.#store.removeGranted(subjectOf(device).what)
+  }
+
   #stored(id: string): StoredDevice {
     const device = this.#store.listDevices().find((each) => each.id === id)
     if (!device) throw new RequestError('not_found', 'Vecdo does not know this device')
@@ -394,8 +438,8 @@ export class Devices {
 
   /**
    * Reads the devices again, and keeps only those that are what their rows say: the terminal as its file says, an app
-   * that came with the signature of the terminal's key, and an app whose row an accepted app signed. So a row that
-   * something wrote into the database is no device.
+   * that came with the signature of the terminal's key, and an app or a phone whose row an accepted app signed. So a row
+   * that something wrote into the database is no device.
    */
   #load(): void {
     const terminal = this.#terminal
@@ -433,6 +477,12 @@ export class Devices {
         known.set(row.id, row)
         more = true
       }
+    }
+    // The phones last, when it is known whose signature counts. One that nobody used for long goes for good.
+    for (const row of rows) {
+      if (row.kind !== 'phone' || known.has(row.id)) continue
+      if (isIdle(row)) this.#forget(row)
+      else if (this.granted(phoneSubject(row.id, row.publicKey), known)) known.set(row.id, row)
     }
     this.#known = known
   }

@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
-import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
@@ -608,6 +608,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** The user wrote it on this phone of theirs, by the name that it had then (`phone.ts`). Only to Vecdo Bot. */
+    fromPhone: z.string().optional(),
     /** The words of this automation of the user, which Vecdo sent at one of its times or at "Run now". */
     automationId: Id.optional(),
     /** The follow-up that an agent planned in this chat, which Vecdo sent at its time. */
@@ -728,6 +730,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byVoice: z.boolean().optional(),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
+    /** Written on this phone of the user, see `turn.started`. */
+    fromPhone: z.string().optional(),
     about: About.nullable().optional(),
     quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),
@@ -3723,12 +3727,12 @@ export const methods = {
    * Without it a connection only reads. An app that the engine does not know comes in with `introduction`, the signature
    * of the key of the terminal over `introductionText`: accepted when it is the first app, else `pending` until an
    * accepted app says it is the user's. `level`: what this connection may do now. `standsIn`: the terminal where the
-   * engine knows no app, like on a server, which may do what an app may.
+   * engine knows no app, like on a server, which may do what an app may. Never for a phone, which has a door of its own.
    */
   'device.prove': {
     params: z.object({
       id: Id,
-      kind: DeviceKind,
+      kind: ClientKind,
       name: Name,
       publicKey: z.string().min(1).max(1_000),
       tied: z.boolean(),
@@ -3741,9 +3745,18 @@ export const methods = {
   'device.list': { params: z.object({}), result: z.array(Device) },
   /** Says that a pending app is the user's, from an accepted app, which signs it with the key it saw. */
   'device.accept': { params: z.object({ id: Id, publicKey: z.string().min(1).max(1_000) }), result: Device },
-  /** Adds an app that proved nothing to the engine yet, like a phone, from an accepted app, which signs it. */
+  /**
+   * Adds a phone of the user, from an accepted app, which signs it with the key that it saw, a P-256 one. The phone then
+   * comes in by its own door and may do only what `phone.ts` has. `tied`: its key is kept in the hardware of the phone.
+   */
   'device.add': {
-    params: z.object({ id: Id, name: Name, publicKey: z.string().min(1).max(1_000), tied: z.boolean() }),
+    params: z.object({
+      id: Id,
+      kind: z.literal('phone'),
+      name: Name,
+      publicKey: z.string().min(1).max(1_000),
+      tied: z.boolean(),
+    }),
     result: Device,
   },
   /** Forgets a device, and with it everything that only it had granted. Never the device that asks. */
@@ -4854,6 +4867,7 @@ export * from './devices.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
+export * from './phone.ts'
 export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'

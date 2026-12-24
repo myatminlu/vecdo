@@ -97,6 +97,7 @@ import {
   lt,
   lte,
   max,
+  min,
   ne,
   notInArray,
   or,
@@ -135,6 +136,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  type OnPhone,
   pauseRequests,
   preferences,
   projects,
@@ -2133,6 +2135,8 @@ export class Store {
     chips: TextChip[] = [],
     woke: Woke | null = null,
     quote: Quote | null = null,
+    /** The phone of the user that it was written on, by its name. */
+    phone: string | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -2165,6 +2169,7 @@ export class Store {
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone ? { fromPhone: phone } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
@@ -2194,6 +2199,7 @@ export class Store {
       folders = [],
       chips = [],
       by = 'user',
+      phone = null,
     }: {
       id: string
       text: string
@@ -2203,6 +2209,7 @@ export class Store {
       folders?: SharedFolder[]
       chips?: TextChip[]
       by?: TurnBy
+      phone?: string | null
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -2218,6 +2225,7 @@ export class Store {
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
+        ...(by === 'user' && phone ? { fromPhone: phone } : {}),
         ...(about ? { about } : {}),
         ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
@@ -2231,6 +2239,25 @@ export class Store {
     this.#publish(record)
     if (rests) this.#chatChanged(record.chatId)
     return this.findTurn(turnId) ?? null
+  }
+
+  /** The number of the event before the newest `most` turns of a chat, 0 when it has no more than these. */
+  beforeTurns(chatId: string, most: number): number {
+    const turn = this.#db
+      .select({ id: turns.id })
+      .from(turns)
+      .where(eq(turns.chatId, chatId))
+      .orderBy(desc(turns.createdAt))
+      .limit(1)
+      .offset(most - 1)
+      .get()
+    if (!turn) return 0
+    const first = this.#db
+      .select({ seq: min(events.seq) })
+      .from(events)
+      .where(eq(events.turnId, turn.id))
+      .get()?.seq
+    return first ? first - 1 : 0
   }
 
   /** The turn that got the message with this id while it ran, for a request that is repeated. */
@@ -2400,6 +2427,7 @@ export class Store {
         Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>
       > & {
         teaches?: Teaches | null
+        onPhone?: OnPhone | null
       },
   ): void {
     // At a limit, another account may have gone on with the turn.
@@ -2455,7 +2483,8 @@ export class Store {
   }
 
   /** The migration has given every older decision an account, so the turn is only a net. */
-  #withAccount({ accountId, teaches: _teaches, ...decision }: typeof decisions.$inferSelect): Decision {
+  #withAccount(row: typeof decisions.$inferSelect): Decision {
+    const { accountId, teaches: _teaches, onPhone: _onPhone, ...decision } = row
     return {
       ...decision,
       accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
@@ -2466,6 +2495,12 @@ export class Store {
   teachesOf(id: string): Teaches | null {
     const row = this.#db.select({ teaches: decisions.teaches }).from(decisions).where(eq(decisions.id, id)).get()
     return row?.teaches ?? null
+  }
+
+  /** What a phone is told of a question, as whoever asked it said, `null` when they said nothing (phone-view.ts). */
+  onPhoneOf(id: string): OnPhone | null {
+    const row = this.#db.select({ onPhone: decisions.onPhone }).from(decisions).where(eq(decisions.id, id)).get()
+    return row?.onPhone ?? null
   }
 
   /**

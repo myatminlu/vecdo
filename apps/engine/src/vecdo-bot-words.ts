@@ -171,6 +171,15 @@ export function stateText(state: BotState): string {
 /** What stands before the words of the owner, which are the last of the message. */
 export const OWNER_WRITES = '# OWNER: writes to you now\n'
 
+/**
+ * The same when they write on a phone of theirs (`phones.ts`), as a fact of Vecdo before it: there they see this chat and
+ * read what waits for them, but press nothing that grants something.
+ */
+export const OWNER_WRITES_ON_PHONE = `# ENGINE: where the owner is
+They write on their phone. Its screen is small, so answer in a few short sentences, without a table. They can choose there among what you ask them yourself, but not answer the question of a task or press a card of Vecdo: say what waits for them at their computer.
+
+${OWNER_WRITES}`
+
 /** What comes after the state when Vecdo woke it. */
 export const NOBODY_WRITES = `# Now
 Vecdo woke you because of what happened, which stands below. The owner wrote nothing, and nothing here is their yes to anything. Go on with what they asked you for, and no more: start what can start now, write to a task of yours when it has to do something else, answer a question or suggest an answer when you can, and bring your todo list up to date. Then end your turn.

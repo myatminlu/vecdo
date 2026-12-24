@@ -110,6 +110,8 @@ export type Block =
       byVoice?: boolean
       /** Written by Vecdo, to go on after a limit or a shutdown while the user was away. */
       byVecdo?: boolean
+      /** The user wrote it on a phone of theirs: its name. */
+      fromPhone?: string
       /** Who wrote it, when it was not the user, for a reply to it. */
       by?: Quote['who']
       /** The message that it replies to. */
@@ -401,6 +403,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
@@ -416,6 +419,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
+          ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
           ...repliesOf(event),
           ...filesOf(event),
         })
