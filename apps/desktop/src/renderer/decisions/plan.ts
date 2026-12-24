@@ -42,6 +42,35 @@ export function countedOnce({
 export const isPermission = ({ category }: Pick<Decision, 'category'>): boolean =>
   category !== 'question' && category !== 'signIn' && category !== 'spend'
 
+/** What a decision says of itself once it was set aside for the user, see `Aside`. */
+export type OfAside = Pick<Decision, 'category' | 'aside'> & Partial<Pick<Decision, 'also' | 'trash'>>
+
+const ASKED_THEN: ReadonlySet<Decision['category']> = new Set(['spend', 'secret', 'signIn'] as const)
+
+/**
+ * Money, a password, a sign-in or files that go to the Trash: the user is asked about it when its task comes to it, so
+ * letting the task do it allows nothing yet. As the engine has it (`asksThen` in let-do.ts), but for a tool whose
+ * arguments are too long for its card, which only the engine tells.
+ */
+export const asksThen = ({ category, also = [], trash = null }: Omit<OfAside, 'aside'>): boolean =>
+  trash !== null || [category, ...also.map((one) => one.category)].some((one) => ASKED_THEN.has(one))
+
+/** How one that was set aside stands, for the log and the Decision Box. Empty for every other decision. */
+export function asideWords(decision: OfAside): string {
+  const { aside } = decision
+  // The question that came when the user let its task ask, which they answer like every other.
+  if (!aside || (aside.of && aside.state === 'allowed')) return ''
+  const asks = asksThen(decision)
+  const words: Record<typeof aside.state, string> = {
+    open: 'waits on your list',
+    allowed: asks ? 'you are asked when its task comes to it' : 'you let its task do it, once',
+    used: asks ? 'you were asked about it' : 'done, as you let it',
+    dropped: 'you dropped it',
+    same: 'wanted again',
+  }
+  return words[aside.state]
+}
+
 /** The answers that allow what a permission asks. */
 const YES = new Set<string>([
   ...[PERMISSION.once, PERMISSION.forTask, PERMISSION.always, PERMISSION.everything, FULL_ACCESS],
@@ -55,9 +84,16 @@ export const allows = ({ answer, trash }: Pick<Decision, 'answer' | 'trash'>): b
 export const inOwnWords = (decision: Pick<Decision, 'answer' | 'trash'>): boolean =>
   decision.answer !== null && decision.answer !== PERMISSION.no && !allows(decision)
 
-/** What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”" or "Allowed up to $2". */
+/**
+ * What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”", "Allowed up to $2" or "Waits on
+ * your list".
+ */
 export function resultOf(decision: Decision): string {
   if (decision.status !== 'answered') return 'Not answered'
+  // Nobody answered here while the user is not asked: how it stands on their list, or that it was told another way.
+  const aside = asideWords(decision)
+  if (aside) return `${aside.charAt(0).toUpperCase()}${aside.slice(1)}`
+  if (decision.bot?.way) return 'Told another way'
   const answer = decision.answer ?? ''
   if (decision.category === 'question') return `Answered ${quoted(answer)}`
   // The first option signs in, like "Sign in to Figma"; the second goes on without it.

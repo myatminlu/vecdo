@@ -21,6 +21,7 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  insteadLine,
   isPaused,
   LEFT_TITLE,
   type LeftToYou,
@@ -28,6 +29,7 @@ import {
   LOW_LEFT,
   type LocalCi,
   leftNow,
+  letDoLine,
   loginChanged,
   type McpLogin,
   type McpServer,
@@ -73,12 +75,7 @@ const warn = (text: string) => styleText('yellow', text)
  * and are not asked, that may be nobody.
  */
 export function answeredWords(event: Extract<TurnEvent, { type: 'decision.answered' }>): string {
-  const { answer, byBot, instead } = event
-  if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
-  if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
-  if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
-  if (instead) return `Vecdo answered for you: ${answer}`
-  return `${byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${answer}`
+  return insteadLine(event) ?? `${event.byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${event.answer}`
 }
 
 /**
@@ -704,6 +701,11 @@ export class Transcript {
           )
           break
         }
+        // What the user let it do from their list: the words beside it are for its agent.
+        if (event.letDo) {
+          this.#line(`\n${dim(letDoLine(event.letDo))}\n`)
+          break
+        }
         this.#line(
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
@@ -731,6 +733,10 @@ export class Transcript {
         this.#line(dim(`  ✦ Skill activated: ${event.name}`))
         break
       case 'message.added':
+        if (event.letDo) {
+          this.#line(`\n${dim(letDoLine(event.letDo))}\n`)
+          break
+        }
         this.#line(
           `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
         )

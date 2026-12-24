@@ -192,6 +192,8 @@ const LASTS = /\b(always|bypass|full access|trust|(for|in) this (task|project)|e
 
 /** How long a question waits for the bot before it is the user's. */
 const LOOK_MS = 10 * 60_000
+/** How long one waits for the user that they let a task ask from their list, before it stands there again. */
+const THERE_MS = 60 * 60_000
 /** Its trip wires: when one is touched, it answers nothing any more until the user lets it again. */
 export const WIRES = {
   /** So many permissions within the time, at most. */
@@ -216,7 +218,7 @@ const ANSWERED = ['answer', 'chose']
 const TOO_MUCH = {
   /** What it wanted and did not get. */
   wants: {
-    ...{ kinds: ['deny', 'way', 'aside'], most: WIRES.row },
+    ...{ kinds: ['deny', 'way', 'aside', 'unwanted'], most: WIRES.row },
     why: `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`,
   },
   /**
@@ -358,6 +360,8 @@ export class Authority {
   #notTheBots(decision: Decision): string | null {
     const { chatId, turnId, category, bot } = decision
     if (triedBefore(decision)) return bot?.left ?? LEFT
+    // Before all that the bot may allow: they looked at exactly this, and do not want it.
+    if (category !== 'question' && this.#store.droppedAside(decision)) return DROPPED
     const { class: name, why } = this.#judgedNow(decision)
     if (name === 'N') return why
     const answersNot = this.#whyNot(chatId)
@@ -422,6 +426,8 @@ export class Authority {
     this.#mayAnswer(chatId)
     // Once is enough: what a check or a backup did not let through is not tried until one of them does.
     if (triedBefore(decision)) throw new BotRefused('This is the owner’s already, and they see it. Leave it to them.')
+    // They let its task come to it from their list (let-do.ts), to decide it themselves then.
+    if (decision.aside?.state === 'allowed') throw new BotRefused('The owner decides this now. Leave it to them.')
     const { answer, why } = asked
     if (!answer || !why) throw new BotRefused('Say the answer, and why.')
     const permission = decision.category !== 'question'
@@ -435,8 +441,8 @@ export class Authority {
     // Saying no takes nothing away: the task goes on without it, and the user sees it.
     if (!permission || said === PERMISSION.no) return this.#give(turn, decision, bot, judged)
     // It says yes only to what it could read to its end, whatever the rest is.
-    if (decision.detail && !isShownWhole(decision.detail))
-      return this.#leave(decision, bot, 'The command is longer than Vecdo Bot reads.')
+    if ((decision.detail && !isShownWhole(decision.detail)) || this.#store.teachesOf(decision.id)?.cut)
+      return this.#leave(decision, bot, 'It is longer than Vecdo Bot reads.')
     return this.#allow(turn, decision, bot, judged)
   }
 
@@ -663,6 +669,7 @@ export class Authority {
       chose: `Vecdo answered "${name}" for you: ${what} → ${inLine(answer ?? '', 120)}`,
       way: `Told "${name}" to do it in another way first: ${what}`,
       aside: `Set aside for you, from "${name}": ${what}`,
+      unwanted: `Not done, because you dropped it, although "${name}" wanted it again: ${what}`,
       unseen: `Set aside for you, from "${name}", because Vecdo Bot could not look at it: ${what}`,
     }
     const text = withoutSecrets(texts[kind] ?? what)
@@ -691,13 +698,14 @@ export class Authority {
     if (this.#closed || this.#store.getDecision(id).status !== 'waiting') return false
     const at = this.#now()
     const question = category === 'question'
+    const dropped = !question && this.#store.droppedAside(decision) !== undefined
     const tries = question ? { all: 0, here: 0 } : this.#store.triesAside(decision)
-    const undecided = !question && isUndecided({ bot: bot ?? null, authority: this.#judgedNow(decision) })
+    const undecided = !question && !dropped && isUndecided({ bot: bot ?? null, authority: this.#judgedNow(decision) })
     const unseen = undecided && tries.all < UNSEEN_TRIES
     const much = question ? 'asks' : unseen ? 'unseen' : 'wants'
     const tooMuch = tries.here >= WIRES.row ? TRIES_ON : this.#tooMuch(decision, much)
-    const other = question || tooMuch || !this.#isNew(turnId, way) ? null : way
-    const kind = question ? 'chose' : other ? 'way' : unseen ? 'unseen' : 'aside'
+    const other = question || dropped || tooMuch || !this.#isNew(turnId, way) ? null : way
+    const kind = question ? 'chose' : dropped ? 'unwanted' : other ? 'way' : unseen ? 'unseen' : 'aside'
     const answer = question ? ownAnswer(decision) : noOf(decision)
     const said = {
       // Why the bot would answer something else to a question is no reason of what Vecdo answers (`answeredItself`).
@@ -747,8 +755,13 @@ export class Authority {
   #takeOver(): void {
     if (!this.#store.handedEverything()) return
     for (const decision of this.#store.listDecisions({ status: 'waiting' })) {
-      const { id, chatId, bot } = decision
+      const { id, chatId, bot, aside, createdAt } = decision
       if (bot?.did === 'looks' || this.#busy.has(id) || !this.#store.withoutAsking(chatId)) continue
+      // They let its task ask this (let-do.ts), so they are there, for a while. It is theirs, whatever it is.
+      if (aside?.state === 'allowed') {
+        if (Math.abs(this.#now() - createdAt) >= THERE_MS) this.#without(decision, NOT_THERE)
+        continue
+      }
       if (triedBefore(decision) || this.#store.setBotAnswer(id, blank('looks', this.#now()))) this.asked(id)
     }
   }
@@ -913,6 +926,8 @@ export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
 
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
 const LEFT = 'Vecdo Bot left it to you.'
+const DROPPED = 'You took it off your list, so it is not done.'
+const NOT_THERE = 'Its task came to it, as you let it, and nobody answered within an hour.'
 const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
 const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
 

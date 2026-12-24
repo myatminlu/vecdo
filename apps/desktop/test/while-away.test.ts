@@ -1,9 +1,20 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { AwayTrouble, BotAction, BotAway, Chat, ChatEvent, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import type {
+  AwayTrouble,
+  BotAction,
+  BotAside,
+  BotAway,
+  Chat,
+  ChatEvent,
+  Project,
+  VecdoBot,
+  Workspace,
+} from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { SetAside } from '../src/renderer/bot/aside.ts'
 import {
   awayRows,
   awaySpan,
@@ -14,6 +25,7 @@ import {
   troubleRows,
 } from '../src/renderer/bot/away.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // "While you were away" (page "vecdo-bot-do-not-ask", scene 3): what the user comes back to after everything was handed
 // over. The engine counts it (while-away.test.ts of the engine). These tests hold what the window makes of that: nothing
@@ -133,8 +145,12 @@ const load = async () => ({
   ...(await import('../src/renderer/decisions/DecisionsPage.tsx')),
 })
 let app: Awaited<ReturnType<typeof load>>
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
 beforeAll(async () => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -182,9 +198,15 @@ const button = (words: string, within?: ParentNode) => {
   if (!found) throw new Error(`There is no button "${words}"`)
   return found
 }
-const click = async (one: HTMLElement) => {
+/** At once, like the second half of a double click. */
+const clickNow = async (one: HTMLElement) => {
   await act(async () => one.click())
   await flush()
+}
+/** After they had the time to read it. */
+const click = async (one: HTMLElement) => {
+  later += MEANT_MS + 1
+  await clickNow(one)
 }
 
 const cardOf = (away: BotAway, more: Record<string, unknown> = {}) =>
@@ -395,6 +417,50 @@ test('the chat shows the card from its beginning, where what went wrong stands, 
     expect(box().scrollTop).toBe(1200 - 14)
   } finally {
     for (const one of [height, client, places]) one.mockRestore()
+  }
+})
+
+test('what is set aside stands right under the card, and the second half of a double click there reaches nothing in it', async () => {
+  // What the browser tells when a part of the page has another size than before.
+  const sizes = new Map<Element, () => void>()
+  const Observer = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    readonly #tell: () => void
+    constructor(tell: () => void) {
+      this.#tell = tell
+    }
+    observe = (one: Element) => void sizes.set(one, this.#tell)
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  try {
+    const row: BotAside = {
+      ...{ decisionId: 'd1', workspaceId: 'w1', chatId: 'c1', name: 'Checkout', project: 'ဆိုင်', category: 'deploy' },
+      ...{ title: 'Deploy?', detail: 'vercel deploy --prod', why: 'It goes live.', times: 1, at: NOW - HOUR },
+    }
+    const did: string[] = []
+    const does = async (id: string) => void did.push(id)
+    const value = {
+      ...{ list: [row], decisionOf: () => null, folderOf: () => null, letDo: does, drop: does, openTask: () => {} },
+    }
+    const { client } = engine({ 'bot.away': () => GOOD })
+    const holder = await draw(createElement(SetAside, { value }, pageOf(world(), client)))
+    const list = () => holder.querySelector('[aria-label="Set aside for you"]') as HTMLElement
+    // The part of the page that has nothing but the two, one after the other.
+    const both = [...sizes].find(
+      ([{ children }]) => children[0]?.contains(card(holder)) && children[1]?.contains(list()),
+    )
+    expect(both?.[0].children).toHaveLength(2)
+
+    // The card is only a line, and what stood under it comes up to the pointer.
+    await click(button('Fold to a line', holder))
+    both?.[1]()
+    await clickNow(button('Do it', holder))
+    expect(did).toEqual([])
+    await click(button('Do it', holder))
+    expect(did).toEqual(['d1'])
+  } finally {
+    globalThis.ResizeObserver = Observer
   }
 })
 

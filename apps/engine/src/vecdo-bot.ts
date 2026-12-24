@@ -33,6 +33,7 @@ import {
 import { type Authority, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
+import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
@@ -161,6 +162,7 @@ export class VecdoBot implements BotWakes {
   readonly #delays: BotDelays
   readonly #now: () => number
   #wakes: Wakes | null = null
+  #letDo: Pick<LetDo, 'tick'> | null = null
   #gate: GateHere | null = null
   #timer: NodeJS.Timeout | null = null
   #telling: NodeJS.Timeout | null = null
@@ -208,6 +210,11 @@ export class VecdoBot implements BotWakes {
 
   useWakes(wakes: Wakes): void {
     this.#wakes = wakes
+  }
+
+  /** What the user let tasks do from their list, which counts for a day (let-do.ts). */
+  useLetDo(letDo: Pick<LetDo, 'tick'>): void {
+    this.#letDo = letDo
   }
 
   /** The gate that its answers go through (authority.ts), which hears when they end. */
@@ -1125,6 +1132,7 @@ export class VecdoBot implements BotWakes {
     if (now - before > this.#delays.sleptMs && now - before >= this.#delays.awayMs)
       this.#nothingRan(before, now, 'slept')
     this.#endHandOvers(now)
+    this.#letDo?.tick()
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
     this.#remind(now)

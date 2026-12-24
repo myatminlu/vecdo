@@ -405,11 +405,16 @@ export const decisions = sqliteTable(
  * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
  * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn. `folder`:
  * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
+ * `exact`: a digest of what it brings that its words do not say, like the files of a skill, and `cut`: its words are too
+ * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
+ * and Vecdo Bot allows nothing that is cut.
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
   learns: { rule: string; class: AuthorityClass } | null
   folder?: string | null
+  exact?: string
+  cut?: true
 }
 
 /**

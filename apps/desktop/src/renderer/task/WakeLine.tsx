@@ -1,4 +1,5 @@
 import { type Woke, wokeLine, wokeTaskLine } from '@vecdo/protocol'
+import { type ReactNode, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import { awayLines } from '../bot/plan.ts'
 import { Icon } from '../parts/parts.tsx'
@@ -35,6 +36,39 @@ function VecdoMark() {
         <rect key={`${x} ${y}`} x={x} y={y} width="23" height="23" rx="4.5" className={lit ? styles.lit : styles.dim} />
       ))}
     </svg>
+  )
+}
+
+/**
+ * What Vecdo did itself, or told the agent, like what became of a question that nobody is asked now: a quiet line of its
+ * own, never a message of the user. `more`: what it opens, like the whole command.
+ */
+export function VecdoLine({ title, words, at, more }: { title?: string; words: string; at: number; more?: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={styles.wake} data-copy-text={title ? `${title} · ${words}` : words}>
+      <button
+        type="button"
+        className={styles.lineOfWords}
+        aria-expanded={more ? open : undefined}
+        disabled={!more}
+        onClick={() => setOpen(!open)}
+      >
+        <VecdoMark />
+        <span className={styles.wraps}>
+          {title && <b>{title}</b>}
+          {title && ' · '}
+          {words}
+        </span>
+        {more && (
+          <span className={open ? styles.chevronOpen : styles.chevron}>
+            <Icon src={iconChevronRight} size={12} />
+          </span>
+        )}
+        <span className={styles.time}>{timeOfDay(at)}</span>
+      </button>
+      {open && more}
+    </div>
   )
 }
 

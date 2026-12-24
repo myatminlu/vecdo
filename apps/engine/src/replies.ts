@@ -131,10 +131,11 @@ function messageAt(
   { turnId, seq, at, event }: ChatEvent,
 ): Pick<Quote, 'seq' | 'at' | 'who' | 'text'> | null {
   if (event.type === 'turn.started') {
-    // What Vecdo wrote to wake the chat is a line of its own there, no message.
-    if (event.woke) return null
+    // What Vecdo wrote to begin a turn with words of its own is a line there, no message.
+    if (event.woke || event.letDo) return null
     return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
   }
+  if (event.type === 'message.added' && event.letDo) return null
   if (event.type === 'message.added')
     return { seq, at, who: writerOf(event), text: writtenWords(event.text, event.chips) }
   if (event.type !== 'text.delta' && !ENDS.has(event.type)) return null

@@ -1,7 +1,8 @@
-import type { BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
+import type { BotAside, BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
+import { asideTitle } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { Families } from './Families.tsx'
@@ -78,6 +79,8 @@ export function Board({
           </div>
         ))}
       </Part>
+
+      <Asides aside={board.aside ?? []} onOpen={onOpenTask} />
 
       {families.length > 0 && (
         <Part title={`MAIN CHATS · ${families.length}`}>
@@ -206,6 +209,31 @@ function Part({ title, note, children }: { title: string; note?: string; childre
 }
 
 const Dot = ({ tone }: { tone: Tone }) => <span className={styles.dot} data-tone={tone} aria-hidden />
+
+/**
+ * What is set aside for the user, who is not asked now: each opens its task, where its whole command stands and they
+ * decide it. Nothing is decided on the board, where only its name fits.
+ */
+function Asides({ aside, onOpen }: { aside: readonly BotAside[]; onOpen: (workspaceId: string) => void }) {
+  if (aside.length === 0) return null
+  return (
+    <Part title={`SET ASIDE FOR YOU · ${aside.length}`}>
+      {aside.slice(0, SHOWN).map(({ decisionId, workspaceId, title, project, name }) => (
+        <button
+          key={decisionId}
+          type="button"
+          className={styles.handedWhat}
+          title="Open its task, where you decide it. It stands at the end of this chat too."
+          onClick={() => onOpen(workspaceId)}
+        >
+          <span className={styles.handedName}>{asideTitle(title)}</span>
+          <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
+        </button>
+      ))}
+      {aside.length > SHOWN && <span className={styles.more}>and {aside.length - SHOWN} more</span>}
+    </Part>
+  )
+}
 
 /** The tasks of a line, each with its project, and the mark of the bot when it leads the task. */
 function Tasks({

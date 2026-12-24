@@ -1,7 +1,7 @@
 // Talk can put another task on the screen, also one that asks for a permission, while the user is about to press something.
 
 /** So long what the user presses was still meant for what was on the screen before. */
-const MEANT_MS = 500
+export const MEANT_MS = 500
 const PRESSES = ['pointerdown', 'mousedown', 'click', 'auxclick', 'dblclick', 'keydown'] as const
 
 let until = 0
