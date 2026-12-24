@@ -8,13 +8,13 @@ import { AsideList, InsteadLine } from '../src/renderer/bot/AsideList.tsx'
 import {
   asideFacts,
   asideItems,
-  asideWords,
   decidedWords,
   FIRST_ASIDE,
   firstAside,
   insteadWords,
   SetAside,
 } from '../src/renderer/bot/aside.ts'
+import { asideWords } from '../src/renderer/decisions/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, as the owner chose on 2026-12-24:

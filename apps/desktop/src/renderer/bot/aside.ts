@@ -1,5 +1,6 @@
 import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
+import { asksThen } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, in words: for their list in the
@@ -90,10 +91,6 @@ export function asideFacts(
   ].filter(Boolean)
 }
 
-/** Money, a password or a sign-in: the user is asked when its task comes to it, so letting it do that allows nothing yet. */
-const asksThen = ({ category }: Pick<Decision, 'category'>) =>
-  category === 'spend' || category === 'secret' || category === 'signIn'
-
 /** What the list says of one after it was decided, while its task goes on with it. `null`: it still waits for the user. */
 export function decidedWords(state: AsideState | null, asks: boolean): string | null {
   if (state === 'allowed') return asks ? 'You are asked when its task comes to it.' : 'You let its task do it next.'
@@ -127,22 +124,6 @@ export function insteadWords(
   return asks
     ? 'It was set aside for you, and you were asked about it since.'
     : 'It was set aside for you, and is done since.'
-}
-
-/** How one that was set aside stands, for the log and the Decision Box. Empty for every other decision. */
-export function asideWords(decision: Pick<Decision, 'category' | 'aside'>): string {
-  const { aside } = decision
-  // The question that came when the user let its task ask, which they answer like every other.
-  if (!aside || (aside.of && aside.state === 'allowed')) return ''
-  const asks = asksThen(decision)
-  const words: Record<AsideState, string> = {
-    open: 'waits on your list',
-    allowed: asks ? 'you are asked when its task comes to it' : 'you let its task do it, once',
-    used: asks ? 'you were asked about it' : 'done, as you let it',
-    dropped: 'you dropped it',
-    same: 'wanted again',
-  }
-  return words[aside.state]
 }
 
 /** What was set aside, as its own decision tells it, for a task whose chat shows it: like the list has it. */

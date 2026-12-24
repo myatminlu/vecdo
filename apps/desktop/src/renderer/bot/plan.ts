@@ -2,6 +2,7 @@ import {
   type Account,
   answeredItself,
   type Backup,
+  type BotAside,
   type BotCheck,
   type BotFamily,
   type BotLogin,
@@ -20,12 +21,12 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
-import { asideWords } from './aside.ts'
 import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
@@ -164,7 +165,7 @@ export function sideOf(
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
-  const aside = bot.board.aside?.length ?? 0
+  const aside = listedAside(bot)?.length ?? 0
   const words: Record<BotLook, string> = {
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
@@ -226,6 +227,12 @@ export function haltedWords({ at, why }: NonNullable<VecdoBot['halted']>): { str
     rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so what its tasks ask comes to you.`,
   }
 }
+
+/**
+ * What is on the list, the newest first. `null` while the engine says nothing of it, like an older one: the sidebar and
+ * every screen read this, and the window never fails for it.
+ */
+export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
 /** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
 export const BY_THE_BOT = 'by the bot'

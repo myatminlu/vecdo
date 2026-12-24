@@ -1,5 +1,4 @@
 import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION, trashChosen } from '@vecdo/protocol'
-import { asideWords } from '../bot/aside.ts'
 
 // What the Decision Box page shows, without React, so that tests can check it.
 
@@ -28,6 +27,26 @@ export function countedOnce({
 /** Whether a decision lets an agent do something, like run a command: no question, sign-in or budget. */
 export const isPermission = ({ category }: Pick<Decision, 'category'>): boolean =>
   category !== 'question' && category !== 'signIn' && category !== 'spend'
+
+/** Money, a password or a sign-in: one that was set aside, and that the user let its task do, they are asked then. */
+export const asksThen = ({ category }: Pick<Decision, 'category'>): boolean =>
+  category === 'spend' || category === 'secret' || category === 'signIn'
+
+/** How one that was set aside stands, for the log and the Decision Box. Empty for every other decision. */
+export function asideWords(decision: Pick<Decision, 'category' | 'aside'>): string {
+  const { aside } = decision
+  // The question that came when the user let its task ask, which they answer like every other.
+  if (!aside || (aside.of && aside.state === 'allowed')) return ''
+  const asks = asksThen(decision)
+  const words: Record<typeof aside.state, string> = {
+    open: 'waits on your list',
+    allowed: asks ? 'you are asked when its task comes to it' : 'you let its task do it, once',
+    used: asks ? 'you were asked about it' : 'done, as you let it',
+    dropped: 'you dropped it',
+    same: 'wanted again',
+  }
+  return words[aside.state]
+}
 
 /** The answers that allow what a permission asks. */
 const YES = new Set<string>([

@@ -31,6 +31,7 @@ import {
   botRoute,
   headWords,
   ledByBot,
+  listedAside,
   managesTasksOf,
   sideOf,
   whileBotLooks,
@@ -1139,7 +1140,7 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
-    list: bot?.board.aside ?? null,
+    list: listedAside(bot),
     decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),

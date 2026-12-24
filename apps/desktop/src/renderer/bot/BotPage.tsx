@@ -50,7 +50,16 @@ import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
-import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+import {
+  askerName,
+  botQuestions,
+  fromWholeTurn,
+  haltedWords,
+  ledByBot,
+  listedAside,
+  RECENT_EVENTS,
+  stoppedWords,
+} from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 
@@ -396,7 +405,7 @@ function BotChat({
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
-  const asides = bot.board.aside?.length ?? 0
+  const asides = listedAside(bot)?.length ?? 0
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
