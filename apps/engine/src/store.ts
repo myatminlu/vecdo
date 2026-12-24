@@ -35,6 +35,7 @@ import {
   type FollowUp,
   type FoundChat,
   followReset,
+  handedEverythingSubject,
   handedProjectSubject,
   handedSubject,
   type Idea,
@@ -174,7 +175,7 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
-export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
+export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false, unread: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -212,6 +213,11 @@ export interface BotState {
   halted: { at: number; why: string } | null
   /** The logins that the user lent it below what is kept for them, each until when (`lentLogins`). */
   lent: Record<string, number>
+  /**
+   * Everything that the user handed over at once, since when and until when, with the ids of the tasks and projects that
+   * they took back since. It counts only with the signature of their app for exactly that time (`handedEverything`).
+   */
+  everything: { at: number; until: number | null; kept: string[] } | null
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -235,6 +241,7 @@ const NO_BOT: BotState = {
     saw: null,
     halted: null,
     lent: {},
+    everything: null,
   },
 }
 
@@ -568,8 +575,8 @@ export class Store {
 
   /**
    * The chats of the tasks that Vecdo Bot leads (`ledTasks`): those that it started, and those that the user handed over,
-   * one by one or with their whole project, until the time that they chose. Never the chat of the bot itself. None while
-   * the bot is off: then they are the user's, as every other task.
+   * one by one, with their whole project or all at once, until the time that they chose. Never the chat of the bot
+   * itself. None while the bot is off: then they are the user's, as every other task.
    */
   ledChats(now = Date.now()): Set<string> {
     const { chatId: botId } = this.getBot()
@@ -597,8 +604,9 @@ export class Store {
       .from(workspaces)
       .all()
       .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
-    const projects = new Set(this.handedProjects(now).map((project) => project.id))
-    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId) })
+    const everything = this.handedEverything(now)
+    const projects = everything ? this.listProjects() : this.handedProjects(now)
+    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything })
   }
 
   /** The task of each chat. */
@@ -671,6 +679,37 @@ export class Store {
       .all()
       .map((project) => this.#provenProject(project, now))
       .filter(({ handedAt }) => handedAt)
+  }
+
+  /**
+   * Everything that the user handed over at once, while it counts: with the signature of their app for exactly that
+   * time, and until then. `null`: only what they handed over one by one.
+   */
+  handedEverything(now = Date.now()): BotState['everything'] {
+    const { everything } = this.getBot()
+    if (!everything || !isUnderWay({ handedAt: everything.at, handedUntil: everything.until }, now)) return null
+    return this.isGranted(handedEverythingSubject(everything.until)) ? everything : null
+  }
+
+  /** Whether Vecdo Bot leads a whole project: the user handed it over by itself, or with everything. */
+  leadsProject({ id, computer, handedAt }: Pick<Project, 'id' | 'computer' | 'handedAt'>): boolean {
+    if (handedAt) return true
+    const everything = computer ? null : this.handedEverything()
+    return everything !== null && !everything.kept.includes(id)
+  }
+
+  /** Everything is handed over since then, until a time or until the user takes it back, or with `null` no longer. */
+  setEverything(everything: BotState['everything']): void {
+    this.changeBot({ everything })
+    if (!everything) this.removeGranted(handedEverythingSubject().what)
+  }
+
+  /** While everything is handed over: a task or a project is the user's again, or once more the bot's with the rest. */
+  keepOfEverything(id: string, kept: boolean): void {
+    const { everything } = this.getBot()
+    if (!everything || everything.kept.includes(id) === kept) return
+    const others = everything.kept.filter((one) => one !== id)
+    this.changeBot({ everything: { ...everything, kept: kept ? [...others, id] : others } })
   }
 
   /**
@@ -1519,6 +1558,52 @@ export class Store {
     const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
     if (!byBot) this.#projectUsed(workspace.projectId)
     return row
+  }
+
+  /**
+   * A task is in another project from now on, with a folder there (`Workspaces.move`). It goes on without the other
+   * repositories of the project that it left and without the branches that it made there.
+   */
+  moveWorkspace(id: string, to: Pick<Workspace, 'projectId' | 'path' | 'branch' | 'base' | 'copy'>): Workspace {
+    this.getWorkspace(id)
+    this.#db.transaction((tx) => {
+      const { projectId, path, branch, base, copy } = to
+      const set = { projectId, path, branch, base, copy, repositories: [] }
+      tx.update(workspaces).set(set).where(eq(workspaces.id, id)).run()
+      tx.delete(madeBranches).where(eq(madeBranches.workspaceId, id)).run()
+    })
+    const workspace = this.getWorkspace(id)
+    this.#changed({ kind: 'workspace', workspace })
+    this.#projectUsed(workspace.projectId)
+    return workspace
+  }
+
+  /** The conversations of CLIs that a chat has, one for each family. */
+  conversationsOf(chatId: string): { family: Family; id: string }[] {
+    return this.#db
+      .select({ family: nativeSessions.family, id: nativeSessions.sessionId })
+      .from(nativeSessions)
+      .where(eq(nativeSessions.chatId, chatId))
+      .all()
+  }
+
+  /** A CLI cannot go on with its conversation of a chat: the next turn begins a new one, from the notes of the task. */
+  forgetSession(chatId: string, family: Family): void {
+    this.#db
+      .delete(nativeSessions)
+      .where(and(eq(nativeSessions.chatId, chatId), eq(nativeSessions.family, family)))
+      .run()
+  }
+
+  /** The moves of the task of a chat to other projects (`task.moved`), the oldest first, each with the turn it follows. */
+  movesOf(chatId: string): (Extract<TurnEvent, { type: 'task.moved' }> & { turnId: string })[] {
+    return this.#db
+      .select({ turnId: events.turnId, event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), sql`${events.event} ->> '$.type' = 'task.moved'`))
+      .orderBy(asc(events.seq))
+      .all()
+      .flatMap(({ turnId, event }) => (event.type === 'task.moved' ? [{ ...event, turnId }] : []))
   }
 
   /** The folders of all tasks there ever were, also of those that were archived or deleted, which keep their names. */
@@ -3590,6 +3675,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'followup':
     case 'backup':
     case 'learned':
+    case 'unread.ran':
     case 'lead.asked':
     case 'lend.asked':
     case 'handed':
@@ -3608,7 +3694,8 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'turn.started':
     case 'message.added':
     case 'decision.answered':
-    // No words of anyone.
+    // No words of anyone, but the names of projects.
+    case 'task.moved':
     case 'session.started':
     case 'tool.finished':
     case 'skill.used':

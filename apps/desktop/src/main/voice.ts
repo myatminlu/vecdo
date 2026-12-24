@@ -6,6 +6,7 @@ import { RequestError, type VoiceKeyState } from '@vecdo/protocol'
 import { app, BrowserWindow, ipcMain, powerMonitor, session, shell, systemPreferences } from 'electron'
 import type { Lent, MicrophoneAccess, VoiceKey } from '../shared/voice.ts'
 import { keeper, ownSigner } from './device.ts'
+import { isIdeaWindow } from './idea-window.ts'
 import { KeptKey } from './voice-key.ts'
 
 // The voice of the user, as the owner decided on 2026-12-23: this process keeps the key of Google AI Studio, sealed for
@@ -90,12 +91,13 @@ export const closeMicrophone = (window: BrowserWindow): void => window.webConten
 /**
  * What the window of Vecdo may use. Without this, Electron allows everything, also to the pages that it shows in frames,
  * like one that an agent made: with the microphone allowed for the app, such a page could listen. So only the page of
- * Vecdo itself hears, and never sees: it has no use for a camera. The rest stays as it was. And only while the user is
- * at the computer: a room that they left is not theirs to be heard.
+ * Vecdo itself hears, and never sees: it has no use for a camera. Nor does the box over the other apps, in which nobody
+ * dictates. The rest stays as it was. And only while the user is at the computer: a room that they left is not theirs to
+ * be heard.
  */
 export function guardMicrophone(): void {
   const isOwn = (contents: Electron.WebContents | null) =>
-    BrowserWindow.getAllWindows().some((window) => window.webContents === contents)
+    BrowserWindow.getAllWindows().some((window) => window.webContents === contents && !isIdeaWindow(window))
   session.defaultSession.setPermissionRequestHandler((contents, permission, answer, details) => {
     if (permission !== 'media') return answer(true)
     const wanted = 'mediaTypes' in details ? (details.mediaTypes ?? []) : []

@@ -33,6 +33,7 @@ import type { RestartWhen } from '../shared/updates.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
+import { endIdeaWindow, isIdeaWindow, serveIdeaWindow } from './idea-window.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
 import { systemNoteId } from './note-ids.ts'
@@ -243,6 +244,8 @@ function createWindow(): void {
   window.on('restore', front)
   browsers = new Browsers(window)
   window.on('closed', () => {
+    // Without the window of the app, the box goes too, so that the app can end.
+    endIdeaWindow()
     browsers?.closeAll()
     browsers = null
   })
@@ -542,6 +545,9 @@ ipcMain.on('vecdo:theme', (_, choice: unknown) => {
 })
 // Whether Vecdo comes in front again when an app of an agent takes the keyboard while the user types (keyboard.ts). The
 // window keeps the choice too, and sends it each time it starts.
+// The box that keeps an idea from any app. Not during a capture, which would take the key from the app of the user.
+if (!CAPTURE) serveIdeaWindow(windowColour)
+else ipcMain.handle('vecdo:idea-key', () => true)
 ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
   if (typeof on === 'boolean') keepKeyboard(on)
 })
@@ -549,7 +555,7 @@ ipcMain.on('vecdo:keep-keyboard', (_, on: unknown) => {
 nativeTheme.on('updated', () => {
   for (const window of BrowserWindow.getAllWindows()) {
     window.setBackgroundColor(windowColour())
-    if (process.platform === 'win32') window.setTitleBarOverlay(windowButtons())
+    if (process.platform === 'win32' && !isIdeaWindow(window)) window.setTitleBarOverlay(windowButtons())
   }
 })
 
@@ -649,9 +655,12 @@ if (process.platform === 'win32' && !SECOND) {
   app.on('second-instance', () => showWindow())
 }
 
+/** The window of the app, not the box that keeps an idea. */
+const appWindow = () => BrowserWindow.getAllWindows().find((window) => !isIdeaWindow(window))
+
 /** Brings the window to the front, or opens it again. */
 function showWindow(): void {
-  const [window] = BrowserWindow.getAllWindows()
+  const window = appWindow()
   if (!window) {
     createWindow()
     return
@@ -677,7 +686,7 @@ if (!SECOND)
     if (!CAPTURE) startKeepingKeyboard()
   })
 app.on('activate', () => {
-  const [window] = BrowserWindow.getAllWindows()
+  const window = appWindow()
   if (window) window.show()
   else createWindow()
 })

@@ -61,6 +61,7 @@ import type { LocalEyes } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
+import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
@@ -212,6 +213,8 @@ interface Options {
    * which always holds it.
    */
   wakes?: Partial<WakeDelays> & { now?: () => number; held?: (chatId: string) => boolean }
+  /** How long after a turn a chat goes to the project of its tasks (`Moves`), which is another time in tests. */
+  moveAfterMs?: number
   /** How long Vecdo Bot waits for what, and its clock, which are others in tests. */
   vecdoBot?: Partial<BotDelays> & {
     now?: () => number
@@ -934,6 +937,10 @@ export async function startEngine(
       for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
     },
   )
+  const moves = new Moves({
+    ...{ store, workspaces, context, adapters, afterMs: options.moveAfterMs },
+    terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+  })
   // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
   void workspaces.removeLeftovers()
   const storage = new StorageOfData(dataDir, store, workspaces, {
@@ -952,6 +959,7 @@ export async function startEngine(
       decider,
       runner,
       workspaces,
+      moves,
       skills,
       installer,
       mcp,
@@ -1004,6 +1012,7 @@ export async function startEngine(
   store.onEvent((event) => vecdoBot.heard(event))
   store.onEvent((event) => authority.heard(event))
   store.onEvent((event) => wakes.heard(event))
+  store.onEvent((event) => moves.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })
@@ -1128,6 +1137,7 @@ export async function startEngine(
       followUps.close()
       vecdoBot.close()
       wakes.close()
+      moves.close()
       authority.close()
       await checker.close()
       await decider.close()

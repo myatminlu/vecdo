@@ -13,7 +13,6 @@ import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
-import iconFile from '../assets/icon-file-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import iconPrevious from '../assets/icon-previous.svg'
 import iconShield from '../assets/icon-shield.svg'
@@ -48,9 +47,10 @@ import {
 } from './decisions.ts'
 import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
+import { PageRow } from './PageRow.tsx'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
-import { alsoShown, choicePictures, type Shown, type ShownPage } from './shown.ts'
+import { alsoShown, choicePictures, type PageBeside, type Shown, type ShownPage } from './shown.ts'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -111,7 +111,7 @@ export function DecisionCard({
    */
   shown?: readonly Shown[]
   /** The page that was shown for it, like mock-ups to choose from, and what previews it beside the chat. */
-  page?: ShownPage | null
+  page?: PageBeside | null
   onPage?: ((page: ShownPage) => void) | null
   read?: Read | undefined
   /** Where the originals of its pictures are: of the task that asked. */
@@ -165,9 +165,7 @@ export function DecisionCard({
             : keptFirst
               ? 'Asked every time.'
               : 'Asked every time, because it can lose data.'
-          : scope === PERMISSION.always
-            ? scopeNote(decision, scope)
-            : null
+          : scopeNote(decision, scope)
 
   // Choices with pictures, which the agent gave with ask_user: each picture on its choice, the rest beside them.
   const withPictures = look === 'question' && decision.options.some(({ picture }) => picture)
@@ -291,26 +289,7 @@ export function DecisionCard({
       )}
 
       {/* A question shows what was shown for it; a permission does not. */}
-      {look === 'question' && page && (
-        <div className={styles.page}>
-          <span className={styles.pageIcon}>
-            <Icon src={iconFile} size={14} />
-          </span>
-          <span className={styles.pageText}>
-            <span className={styles.pageTitle}>{page.title}</span>
-            <span className={styles.pageKind} data-copy="skip">
-              Page · shown for this question
-            </span>
-          </span>
-          {onPage && (
-            <span data-copy="skip">
-              <Button look="secondary" onClick={() => onPage(page)}>
-                Preview
-              </Button>
-            </span>
-          )}
-        </div>
-      )}
+      {look === 'question' && page && <PageRow beside={page} onPage={onPage ?? null} />}
       {look === 'question' &&
         (withPictures ? (
           <PictureChoices

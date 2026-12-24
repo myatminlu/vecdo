@@ -72,6 +72,25 @@ test('a reply brings the message that it is about, from the database, to the age
   expect(quotes(events)[2]).toMatchObject({ seq: answer, who: 'agent', text })
 })
 
+test('a command that ran unread while the agent spoke does not cut its answer in two', async () => {
+  const { events, reply, plan, id, task, eventsOf } = await answered('Done.')
+  // The engine writes it into the turn itself, when it lets the command run.
+  const ran = { type: 'unread.ran', command: 'bash "$FILE"', guarded: true } as never
+  plan.tasks.set('Export', async function* () {
+    yield { type: 'text.delta', text: 'Rounded to ' }
+    yield ran
+    yield { type: 'text.delta', text: '10 kyat.' }
+    yield { type: 'turn.finished' }
+  })
+  const below = await task('Below', 'Export it', { leadChatId: id })
+  const own = await eventsOf(below.id)
+  await ended(own)
+  expect(own.some(({ event }) => event.type === 'unread.ran')).toBe(true)
+  await reply('Make it 50', { seq: seqOf(own, ({ type }) => type === 'text.delta'), chatId: below.id })
+  await ended(events, 2)
+  expect(quotes(events)[0]?.text).toBe('Rounded to 10 kyat.')
+})
+
 test('what the user said to Talk is theirs, also in a reply, and what another task wrote is not', async () => {
   const { plan, store, id, events, reply, inputs } = await answered('Done.')
   const add = (turnId: string, text: string, by: 'task' | 'voice') =>

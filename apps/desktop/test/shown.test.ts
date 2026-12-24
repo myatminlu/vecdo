@@ -6,7 +6,15 @@ import type { Member } from '../src/renderer/shell/lead.ts'
 import { DecisionCard } from '../src/renderer/task/DecisionCard.tsx'
 import { familyLines, withFamily } from '../src/renderer/task/family.ts'
 import { keptLetters, pictureOf, ShownFiles } from '../src/renderer/task/ShownFiles.tsx'
-import { alsoShown, choicePictures, pickedPicture, type Shown, shownFor } from '../src/renderer/task/shown.ts'
+import {
+  alsoShown,
+  choicePictures,
+  PagesShown,
+  pageOfQuestion,
+  pickedPicture,
+  type Shown,
+  shownFor,
+} from '../src/renderer/task/shown.ts'
 
 // What agents showed comes where the user decides, as the owner chose on 2026-12-10 (1a 2a 3a 4a): in the main chat with
 // the lines of its tasks, in the card of a question, on the choices that have a picture, and in the Decision Box.
@@ -106,6 +114,38 @@ test('a question shows only what belongs to it: the newest page, not pictures of
     )
   expect(shownFor([...before, ...steps(3), ask(30)], asked).page?.name).toBe('a-21')
   expect(names(shownFor([start, event(2, 200, 't1', fileShown(sheet)), ...steps(9), ask(30)], asked).files)).toEqual([])
+})
+
+test('the page of a question is with it, and one shown shortly before is a click away, never an old one', () => {
+  const mock = (seq: number, turnId: string, name = 'login') =>
+    event(seq, seq * 10, turnId, { type: 'artifact', name, title: `${name} — 3 designs`, kind: 'html' })
+  const start = (seq: number, turnId: string) => event(seq, seq * 10, turnId, { type: 'turn.started', text: 'Go' })
+  const ask = (seq: number, turnId: string) =>
+    event(seq, 1_000, turnId, { type: 'decision.asked', decisionId: 'd', title: 'Which?' })
+  const beside = (turnId: string, events: ChatEvent[]) => pageOfQuestion(events, decision({ id: 'd', turnId }))
+  const step = (seq: number, turnId: string) =>
+    event(seq, seq * 10, turnId, { type: 'tool.started', id: `s${seq}`, kind: 'edit', title: 'Edit form.tsx' })
+  const login = { name: 'login', title: 'login — 3 designs', kind: 'html' }
+
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), ask(3, 't1')])).toEqual({ page: login, forThis: true })
+  // The newest page counts, and one that comes after the question does not.
+  expect(
+    beside('t1', [start(1, 't1'), mock(2, 't1', 'old'), mock(3, 't1'), ask(4, 't1'), mock(5, 't1', 'late')]),
+  ).toEqual({ page: login, forThis: true })
+  // The user said something since, or the agent worked on: it may be about something else now.
+  const said = event(3, 30, 't1', { type: 'message.added', id: 'm', text: 'Go on' })
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), said, ask(4, 't1')])).toEqual({ page: login, forThis: false })
+  const long = Array.from({ length: 9 }, (_, n) => step(10 + n, 't1'))
+  expect(beside('t1', [start(1, 't1'), mock(2, 't1'), ...long, ask(30, 't1')])).toEqual({ page: login, forThis: false })
+  // Asked again in the next turn, without showing it again: still a click away. Two turns later no more.
+  const next = [start(1, 't1'), mock(2, 't1'), start(3, 't2')]
+  expect(beside('t2', [...next, ask(4, 't2')])).toEqual({ page: login, forThis: false })
+  expect(beside('t3', [...next, start(4, 't3'), ask(5, 't3')])).toBeNull()
+  expect(beside('t1', [start(1, 't1'), ask(2, 't1')])).toBeNull()
+  // The same object each time, so that the memo of a card holds.
+  const pages = [new PagesShown(), new PagesShown()]
+  for (const one of pages) for (const each of next) one.add(each)
+  expect(pages[0]?.now).toBe(pages[1]?.now)
 })
 
 test('in the main chat, what a task showed in a turn is one line, with its workspace for Show in Finder', () => {

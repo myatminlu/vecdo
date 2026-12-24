@@ -178,6 +178,9 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   'account.switched': null,
   'turn.waits': null,
   'turn.undone': null,
+  // Of the tasks, which run commands and belong to a project: the bot does neither.
+  'task.moved': null,
+  'unread.ran': null,
   'decision.asked': null,
   'decision.answered': null,
   'review.started': null,

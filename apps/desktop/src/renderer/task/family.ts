@@ -240,6 +240,8 @@ export interface Plan {
   member: number | null
   /** The project of that task, whose page it is. Not said for a page of the main chat itself. */
   projectId?: string
+  /** The chat of that task, which may have brought it from another project. */
+  chatId?: string
   /** How many times it was shown: the same name again replaces it. */
   version: number
   at: number
@@ -259,7 +261,7 @@ export function plansOf(own: Block[], ownEvents: ChatEvent[], lines: FamilyLine[
         ? [
             {
               ...{ name: line.name, title: line.artifact, kind: line.artifactKind, member: line.member, at: line.at },
-              projectId: line.projectId,
+              ...{ projectId: line.projectId, chatId: line.chatId },
             },
           ]
         : [],

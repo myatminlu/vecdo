@@ -20,8 +20,10 @@ const NAMES: Partial<Record<ChatStatus, string>> = {
  * How a task is, in front of it in the lists of tasks, as the user chose from designs: Pixel V in the colour of its
  * agent while it works, and still marks for the rest — a dot while it waits for the user, a check when it is done, a
  * square when it was stopped, a ring with a stroke when a problem stopped it, and an empty ring while it is paused.
+ * The check of a task has the colour of the account that worked on it last too, as the owner asked on 2026-12-23;
+ * `done` is another colour for it, where no account stands behind it.
  */
-export function TaskMark({ status, colour }: { status: ChatStatus; colour: string }) {
+export function TaskMark({ status, colour, done = colour }: { status: ChatStatus; colour: string; done?: string }) {
   return (
     <span className={styles.mark} title={NAMES[status]}>
       {status === 'running' ? (
@@ -29,7 +31,7 @@ export function TaskMark({ status, colour }: { status: ChatStatus; colour: strin
       ) : status === 'waiting' ? (
         <span className={styles.waits} />
       ) : status === 'finished' ? (
-        <Icon src={iconDone} size={12} colour="var(--status-done)" />
+        <Icon src={iconDone} size={12} colour={done} />
       ) : status === 'failed' ? (
         <Icon src={iconProblem} size={12} colour="var(--status-danger)" />
       ) : status === 'stopped' || status === 'interrupted' ? (

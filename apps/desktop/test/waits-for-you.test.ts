@@ -103,6 +103,35 @@ test('a task of a main chat stands in the Decision Box by itself: its main chat 
   expect(box.map(({ task: { chat }, need }) => [chat.title, need])).toEqual([['member', TODO.text]])
 })
 
+test('what a running task needs comes before what a finished one left, and a task stands there once', () => {
+  const now = 1_000_000
+  const status = JSON.stringify({ decide: { title: 'Yours', items: ['Merge it?'] } })
+  const lastTurn = {
+    ...{ id: 'turn', status: 'finished', endedAt: now - 1_000 },
+    result: `It is built.\n\n\`\`\`vecdo-status\n${status}\n\`\`\``,
+  } as unknown as NonNullable<Chat['lastTurn']>
+  const left = task('left', null, { status: 'finished', lastTurn })
+  const todo = task('todo', resting(TODO))
+  // It runs again and waits for something else: what its last answer left is not said beside that.
+  const both = task('both', resting({ ...TODO, text: 'Sign in', at: 60 }), { lastTurn })
+  const tasks = [left, todo, both]
+  const box = decisionBoxOf(
+    tasks,
+    tasks.map(({ chat }) => chat),
+    [],
+    () => false,
+    now,
+  )
+  expect(box.map(({ task: { chat }, need, left: count }) => [chat.title, need, count])).toEqual([
+    ['both', 'Sign in', undefined],
+    ['todo', TODO.text, undefined],
+    ['left', 'Merge it?', 1],
+  ])
+  // Only what holds an agent up leaves the list of its project.
+  const shown = sidebarProjects([PROJECT], tasks).flatMap((project) => project.tasks)
+  expect(shown.map(({ chat }) => chat.title)).toEqual(['left'])
+})
+
 test('something to do is told once, counts on the Dock, and goes from the screen when it is done', () => {
   const seen = (...chats: Chat[]): Seen => ({ waiting: [], chats, accounts: [], automations: [], followUps: [] })
   const works = task('Release', null).chat

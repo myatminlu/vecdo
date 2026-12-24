@@ -102,3 +102,11 @@
   background: var(--text-main);
   transition: inline-size 250ms linear;
 }
+
+/* A value with the buttons that change it, at the right of its row. */
+.buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

@@ -22,6 +22,8 @@ export interface Suggestion {
   name: string
   /** Quiet, after the name, like what a skill is for. */
   detail: string
+  /** What goes into the message after the sign instead of the name, like the number of a task. */
+  word?: string
   /** Its heading in the list, over the first row of each group. */
   group?: string
   /** What goes into the message as a chip with its id, instead of as words, and how the chip is called there. */
@@ -85,7 +87,7 @@ function wordAt(text: string, cursor: number): Typed | null {
 
 /** The message with a row in the place of the typed word, and where the cursor goes. A folder goes on with its files. */
 export function inserted(text: string, typed: Typed, row: Suggestion): { text: string; cursor: number } {
-  const word = `${typed.sign}${row.name}${row.kind === 'folder' ? '/' : ''}`
+  const word = `${typed.sign}${row.word ?? row.name}${row.kind === 'folder' ? '/' : ''}`
   const after = text.slice(typed.end)
   const space = row.kind === 'folder' || after.startsWith(' ') ? '' : ' '
   return { text: text.slice(0, typed.start) + word + space + after, cursor: typed.start + word.length + space.length }

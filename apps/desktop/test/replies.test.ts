@@ -282,7 +282,7 @@ function engine(events: Record<string, ChatEvent[]>) {
     client: {
       request: async (method: string, params: Record<string, unknown>) => {
         asked.push({ method, params })
-        return method === 'skill.list' || method === 'decision.list'
+        return ['skill.list', 'decision.list', 'files.find'].includes(method)
           ? []
           : method.startsWith('workspace.')
             ? { files: [] }
@@ -366,6 +366,33 @@ test('in a main chat a reply goes to the task that it is of, for that message on
   await act(async () => saveDraft('chat:main', 'Is that right?'))
   await click(button('Send', holder))
   expect(sent()[1]).toMatchObject({ chatId: 'main', text: 'Is that right?', replyTo: { seq: 7, chatId: 'c' } })
+})
+
+test('"@2" before a reply sends it to that task, with the message of the other one that it is about', async () => {
+  const shop = project('shop')
+  const main = task(shop, 'main', 'Build the shop')
+  const [one, two] = [task(shop, 'c', 'Checkout', 'main'), task(shop, 'd', 'Emails', 'main')]
+  const { state, sent } = engine({ main: talk('main'), c: talk('c') })
+  saveDraft('chat:main', '@2 Do it like this')
+  const holder = await draw(viewOf(state, dataOf([main, one, two], [shop]), main))
+  await click(button('Reply', holder.querySelector('[data-message^="member:1:"]') as HTMLElement))
+  const to = () => holder.querySelector('button[title^="Send it to the main chat"]') as HTMLElement
+  expect(to().textContent).toBe('2Emails')
+  expect(composerIn(holder).textContent).toContain('Checkout · ')
+  await click(button('Send', holder))
+  expect(sent()).toMatchObject([{ chatId: 'd', text: 'Do it like this', replyTo: { seq: 7, chatId: 'c' } }])
+
+  // Another one chosen in To counts then: the "@2" goes, and the quote stays.
+  await act(async () => saveDraft('chat:main', '@2 And this'))
+  await click(button('Reply', holder.querySelector('[data-message^="member:1:"]') as HTMLElement))
+  await click(to())
+  const menu = [...document.body.querySelectorAll<HTMLElement>('button')].find((row) =>
+    row.textContent?.includes('its own agent'),
+  )
+  await click(menu as HTMLElement)
+  expect(to().textContent).toBe('Main chat')
+  await click(button('Send', holder))
+  expect(sent()[1]).toMatchObject({ chatId: 'main', text: 'And this', replyTo: { seq: 7, chatId: 'c' } })
 })
 
 test('a quote of the main chat opens it at that message, and no reply begins while a question waits', async () => {

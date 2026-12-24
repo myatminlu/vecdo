@@ -3,7 +3,9 @@ import {
   ago,
   type Chat,
   type GithubRepo,
+  lastStatusJson,
   type Project,
+  readStatus,
   searchWords,
   todoOf,
   type Workspace,
@@ -12,6 +14,7 @@ import {
 import { dayLabel } from '../decisions/plan.ts'
 import { modelName, type Place } from '../new-conversation/plan.ts'
 import { shownAfter } from '../parts/closing.ts'
+import { urlIn, withoutUrl } from '../task/left.ts'
 import { leadOf, type Member, membersByLead } from './lead.ts'
 
 // What the sidebar shows, from the data of the engine. No React here, so that tests can check it.
@@ -72,6 +75,40 @@ export function tasksOf(workspaces: Workspace[], chats: Chat[]): Task[] {
   })
 }
 
+/** What an answer left to the user, "Left to you": its first point, how many there are, and since when. */
+export interface LeftToUser {
+  text: string
+  count: number
+  at: number
+}
+
+/** The points of each finished answer, once: a finished answer does not change. By the id of its turn. */
+const leftIn = new Map<string, LeftToUser | null>()
+
+/**
+ * What the last answer of a chat left to the user in its status, `null` for nothing. Only while nothing came after it:
+ * any turn that starts closes the points, like in the chat, and so does skipping them (`answeredSince`). While its turn
+ * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol).
+ */
+export function leftToUser({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>): LeftToUser | null {
+  if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
+  const known = leftIn.get(lastTurn.id)
+  if (known !== undefined) return known
+  // The last status counts, as in the engine (`todoIn`): an agent that heard more of the user writes another one.
+  const json = lastStatusJson(lastTurn.result)
+  const points = (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
+  const [first] = points
+  const left = first ? { text: inOneLine(first), count: points.length, at: lastTurn.endedAt } : null
+  // The newest thousand are enough for the chats of a sidebar.
+  if (leftIn.size >= 1_000) leftIn.delete(leftIn.keys().next().value ?? '')
+  leftIn.set(lastTurn.id, left)
+  return left
+}
+
+/** A point as one line of a list: without its address, and without the marks of Markdown. */
+const inOneLine = (text: string) =>
+  withoutUrl(text, urlIn(text)).replace(/[*`]+/g, '').replace(/\s+/g, ' ').trim() || text
+
 /**
  * What the sidebar lists: the projects that are not hidden, and their tasks that are not archived. The hidden projects
  * come back from its menu.
@@ -84,6 +121,14 @@ export function sidebarOf(projects: Project[], tasks: Task[]): { listed: Project
     hidden: projects.filter(({ hiddenAt }) => hiddenAt !== null),
     tasks: tasks.filter(({ workspace }) => workspace.archivedAt === null && shown.has(workspace.projectId)),
   }
+}
+
+/** Says that a chat is in another project now, and which of its tasks stayed, with why the first did. */
+export function movedNote(title: string, project: string, stayed: readonly { name: string; why: string }[]): string {
+  const [first, ...more] = stayed
+  const moved = `"${title}" is in ${project} now.`
+  if (!first) return moved
+  return `${moved} ${more.length === 0 ? `"${first.name}" stayed` : `${stayed.length} of its tasks stayed`}: ${first.why}`
 }
 
 /** Branches that stay after a delete, said once. */

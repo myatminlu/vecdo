@@ -89,6 +89,7 @@ import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
+import { MovedLine } from './MovedLine.tsx'
 import { PagePreview } from './PagePreview.tsx'
 import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
@@ -124,6 +125,7 @@ import {
   withoutFolder,
   workedFor,
 } from './transcript.ts'
+import { UnreadLine } from './UnreadLine.tsx'
 import { WakeLine } from './WakeLine.tsx'
 
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
@@ -538,6 +540,12 @@ export function Conversation({
                   last={block.rules.filter((id) => lastOfRule.get(id) === block.key)}
                 />
               )
+            case 'unread':
+              return <UnreadLine key={block.key} ran={block.ran} folder={folder} />
+            case 'moved': {
+              const { key, type: _, ...moved } = block
+              return <MovedLine key={key} {...moved} />
+            }
             case 'handed':
               return (
                 <HandedLine
@@ -545,6 +553,7 @@ export function Conversation({
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
+                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
@@ -637,6 +646,8 @@ export function Conversation({
                   onAnswers={onAnswers}
                   onAnswerQuestion={onAnswerQuestion}
                   onSignIn={onSignIn}
+                  page={block.page ?? null}
+                  onPage={openArtifact}
                 />
               )
             case 'worked':
@@ -2129,11 +2140,12 @@ function MemberLine({
   )
   // A page of the task is a page of its project, which may be another one than that of the main chat.
   const projectId = line.kind === 'delivered' ? line.projectId : null
+  const { chatId } = line
   const pageNow = useRef(onArtifact)
   pageNow.current = onArtifact
   const openPage = useCallback(
-    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId } : page),
-    [projectId],
+    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId, chatId } : page),
+    [projectId, chatId],
   )
   switch (line.kind) {
     case 'to':
@@ -2223,7 +2235,7 @@ function MemberLine({
               onClick={() =>
                 onArtifact?.({
                   ...{ name: line.name, title: line.artifact },
-                  ...{ kind: line.artifactKind, projectId: line.projectId },
+                  ...{ kind: line.artifactKind, projectId: line.projectId, chatId: line.chatId },
                 })
               }
             >

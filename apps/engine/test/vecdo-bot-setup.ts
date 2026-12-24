@@ -7,6 +7,7 @@ import {
   type ChatEvent,
   type Decision,
   PERMISSION,
+  type Project,
   type Settings,
   type Turn,
 } from '@vecdo/protocol'
@@ -423,3 +424,51 @@ const saying = (what: string | Script): Script =>
     : what
 
 export type World = Awaited<ReturnType<typeof setup>>
+
+/** How a question waits: for the owner, because the bot left it to them, or first for the bot. */
+export const waits = ({ status }: Decision) => status === 'waiting'
+export const isLeft = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'left'
+export const looks = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'looks'
+
+/** What the owner hands over and takes back, everything, whole projects or tasks, and what the bot leads then. */
+export function hands({ client, project, get }: World) {
+  const until = (time: number | null | undefined) => (time === undefined ? {} : { until: time })
+  return {
+    handEverything: (to: boolean, time?: number | null) =>
+      client().request('bot.handEverything', { to, ...until(time) }),
+    handProject: (to: boolean, time?: number | null, projectId = project.id): Promise<Project> =>
+      client().request('bot.handProject', { projectId, to, ...until(time) }),
+    hand: (workspaceId: string, to: boolean, time?: number | null) =>
+      client().request('bot.hand', { workspaceId, to, ...until(time) }),
+    /** The project as every client sees it. */
+    now: async () => (await client().request('project.list', {})).find(({ id }) => id === project.id),
+    task: async (id: string) => (await client().request('workspace.list', {})).find((one) => one.id === id),
+    /**
+     * The names of the tasks that it leads, of those on its board. What finished is there only on its day, so a test that
+     * moves the clock takes tasks that failed.
+     */
+    led: async () => {
+      const { working, waiting, finished, failed } = (await get()).board
+      return [...working, ...waiting, ...finished, ...failed]
+        .flatMap((task) => (task.led ? [task.name] : []))
+        .toSorted()
+    },
+  }
+}
+
+/** A project beside the first one. */
+export const another = ({ client }: World) =>
+  client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+
+/** What a task is told that fails at once. */
+export const BROKE = 'fail invalid'
+
+/** What its chat says of what was handed over. */
+export const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
+
+/** Something that a script waits for, until the test lets it go on. */
+export function gate() {
+  let open = () => {}
+  const opened = new Promise<void>((resolve) => (open = resolve))
+  return { open: () => open(), opened }
+}

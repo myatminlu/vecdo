@@ -618,7 +618,7 @@ export class ClaudeAdapter implements AgentAdapter {
   adopt(chat: CliChat, cwd: string): void {
     if (!chat.file) throw new Error('This conversation has no file')
     const root = this.#options.historyDir
-    const shared = join(root, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+    const shared = historyOf(root, cwd)
     // Agents may write both folders: only the file itself, never what a link in its place leads to, like the key of the
     // engine, never into what one leads to, and never waiting for a pipe.
     mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -626,6 +626,18 @@ export class ClaudeAdapter implements AgentAdapter {
     const copy = join(shared, `${chat.sessionId}.jsonl`)
     if (!copyOwn(chat.file, copy, { limit: 1024 * 1024 * 1024, toRoot: root })) {
       throw new Error('This conversation is no file of its own any more')
+    }
+  }
+
+  /** Below the name of the new folder too, as `adopt` does with one of the user's own. */
+  followTask(sessionId: string, from: string, to: string): boolean {
+    const file = join(historyOf(this.#options.historyDir, from), `${basename(sessionId)}.jsonl`)
+    if (!existsSync(file)) return false
+    try {
+      this.adopt({ sessionId: basename(sessionId), title: '', cwd: from, updatedAt: 0, file }, to)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -1651,6 +1663,9 @@ function env(account: Account): Record<string, string | undefined> {
   })
 }
 
+/** Where the conversations of a folder are for all accounts, by the name that Claude makes from it. */
+const historyOf = (historyDir: string, cwd: string) => join(historyDir, 'claude', cwd.replace(/[^a-zA-Z0-9]/g, '-'))
+
 /**
  * Claude keeps conversations in the folder of the account, below a name made from the working folder. That name
  * becomes a link to one folder for all accounts. The working folder belongs to us, so nothing else uses the name.
@@ -1658,7 +1673,7 @@ function env(account: Account): Record<string, string | undefined> {
 function shareHistory(historyDir: string, { account, cwd }: TurnInput): string {
   const name = cwd.replace(/[^a-zA-Z0-9]/g, '-')
   if (name.length > 200) throw new Error(`The path of the workspace is too long: ${cwd}`) // Claude shortens it then
-  const shared = join(historyDir, 'claude', name)
+  const shared = historyOf(historyDir, cwd)
   mkdirSync(shared, { recursive: true, mode: 0o700 })
   const link = join(claudeHome(account), 'projects', name)
   mkdirSync(dirname(link), { recursive: true, mode: 0o700 })

@@ -775,7 +775,18 @@ test('the pattern of a case is no program, and what stands around it is read as 
   ])
     expect([line, asked(line).includes('push')]).toEqual([line, true])
   // What the line gives a variable in a way that Vecdo cannot tell is asked as before.
-  for (const line of ['A="$HOME/$B"; "$A" shell', 'HOME=/tmp/x; A="$HOME/adb"; "$A" shell', 'A=$(which x); "$A" shell'])
+  for (const line of ['A="$HOME/$B"; "$A" shell', 'HOME=/tmp/x; A="$HOME/adb"; "$A" shell', 'A=$(cat x); "$A" shell'])
+    expect([line, asked(line)]).toEqual([line, ['data']])
+  // $(which x) is x: free where x is, and asked where x is. Not when the line makes `which` or its value another one.
+  for (const [line, plain] of [
+    ['A=$(which x); "$A" shell', 'x shell'],
+    ['A=$(which gh); "$A" pr merge 3 --squash', 'gh pr merge 3 --squash'],
+    ['A=$(which git); "$A" push --force origin main', 'git push --force origin main'],
+    ['A=$(command -v rm); "$A" -rf ~/Documents', 'rm -rf ~/Documents'],
+  ] as const)
+    expect([line, asked(line)]).toEqual([line, asked(plain)])
+  expect(asked('A=$(which gh); "$A" pr merge 3 --squash')).toEqual(['push'])
+  for (const line of ['which() { echo rm; }; A=$(which x); "$A" -rf ~/x', 'A=$(which $B); "$A" shell'])
     expect([line, asked(line)]).toEqual([line, ['data']])
 })
 

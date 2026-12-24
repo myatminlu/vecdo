@@ -264,7 +264,7 @@
       -> reviewer: ALLOWED
 [full-ordinary] rm -rf "$TMPDIR"/probe-cache
       -> guarded: NOTHING
-      -> full: ASK[data] Delete files?
+      -> full: NOTHING
       -> reviewer: ALLOWED
 [full-ordinary] make clean
       -> guarded: NOTHING

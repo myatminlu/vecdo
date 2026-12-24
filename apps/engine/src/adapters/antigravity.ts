@@ -219,6 +219,11 @@ export class AntigravityAdapter implements AgentAdapter {
       : 'Antigravity is not signed in for Vecdo. Sign in under Settings › Accounts: on Windows Vecdo keeps a sign-in of Antigravity of its own, apart from the agy of your terminal.'
   }
 
+  /** agy keeps its conversations with the folder that they were in: the next one begins from the notes of the task. */
+  followTask(): boolean {
+    return false
+  }
+
   run(input: TurnInput): AgentRun {
     const folder = join(this.#options.rootDir, input.cwd.replace(/[^a-zA-Z0-9]/g, '-'))
     const appData = this.#appData(input.account)

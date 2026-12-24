@@ -80,7 +80,8 @@ export function BotPanel({
             />
           ) : (
             <ArtifactView
-              {...{ state, projectId: shown.projectId, name: shown.page, title: shown.title, kind: shown.kind }}
+              {...{ state, projectId: shown.projectId, chatId: shown.chatId, name: shown.page }}
+              {...{ title: shown.title, kind: shown.kind }}
               opened={shown}
             />
           )}

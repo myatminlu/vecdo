@@ -1,5 +1,5 @@
 import type { Tool } from '@modelcontextprotocol/server'
-import { type ProjectAccess, STATUS_FENCE, type VecdoBot } from '@vecdo/protocol'
+import { MESSAGE_FILES, MESSAGE_FOLDERS, type ProjectAccess, STATUS_FENCE, type VecdoBot } from '@vecdo/protocol'
 import { HUB, STYLE_EVERYWHERE } from './instructions.ts'
 
 // All that the engine says to Vecdo Bot and for it, in a file of its own (its design: t5-main-bot-design). What it
@@ -275,7 +275,7 @@ const GIVES = {
   files: {
     type: 'array' as const,
     items: { type: 'string' as const },
-    description: 'What the owner added here and the task needs: a file by its id, a folder by its path',
+    description: `What the owner added here and the task needs: a file by its id, a folder by its path. At most ${MESSAGE_FILES} files and ${MESSAGE_FOLDERS} folders`,
   },
 }
 

@@ -233,6 +233,12 @@ export interface AgentAdapter {
   chats?(account: Account): Promise<CliChat[]>
   /** Gets a chat of the CLI ready to be continued by a turn in `cwd`. The chat itself stays where it is. */
   adopt?(chat: CliChat, cwd: string): void
+  /**
+   * Gets a conversation of Vecdo ready to go on in another folder, when its task goes to another project. Whether the CLI
+   * can go on with it there: else the next turn begins a new one, from the notes of the task. Not there: the CLI finds a
+   * conversation by its id, wherever it works.
+   */
+  followTask?(sessionId: string, from: string, to: string): boolean
   /** Brings the conversations an account had in its old folder to its new one, when the CLI keeps them there. */
   moveSessions?(from: Account, to: Account, sessionIds: string[]): void
   /**

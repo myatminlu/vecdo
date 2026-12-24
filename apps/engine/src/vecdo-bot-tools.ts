@@ -44,6 +44,8 @@ import type { Workspaces } from './workspaces.ts'
 const MESSAGE_LETTERS = 20_000
 const ANSWER_LETTERS = 500
 const WHY_LETTERS = 600
+/** How many skills a task gets at once. */
+const MOST_SKILLS = 10
 /** How much of what a tool reads the bot gets at once. */
 const READ_LETTERS = 12_000
 const FOUND = 8
@@ -303,6 +305,7 @@ export class BotTools {
     const { skillsOff } = this.#store.getSettings()
     const known = this.#skills.list(folder).map(({ name }) => name)
     const skills = [...new Set(names.map((name) => name.trim().replace(/^\//, '')))]
+    if (skills.length > MOST_SKILLS) throw new BotRefused(`At most ${MOST_SKILLS} skills for one task.`)
     for (const name of skills) {
       if (!known.includes(name) || !/^[\w.:-]*[\w-]$/.test(name))
         throw new BotRefused(`This project has no skill "${inLine(name, 80)}".`)
@@ -370,14 +373,14 @@ export class BotTools {
     if (computer) throw new BotRefused(`${computer.name} is handed over task by task, not as a whole.`)
     const archived = tasks.find(({ workspace }) => workspace.archivedAt !== null)
     if (archived) throw new BotRefused(`"${archived.workspace.name}" is archived.`)
-    const open = projects.filter(({ handedAt }) => !handedAt)
+    const open = projects.filter((project) => !this.#store.leadsProject(project))
     const own = tasks.filter(({ chat }) => !this.#bot.leads(chat.id)).map(({ workspace }) => workspace)
     return {
       projects: open,
       // One that comes with its project on this card needs no line of its own.
       tasks: own.filter(({ projectId }) => !open.some(({ id }) => id === projectId)),
       already: [
-        ...projects.filter(({ handedAt }) => handedAt),
+        ...projects.filter((project) => !open.includes(project)),
         ...tasks.map(({ workspace }) => workspace).filter((workspace) => !own.includes(workspace)),
       ].map(({ name }) => `"${inLine(name, 80)}"`),
     }
@@ -722,9 +725,9 @@ interface Gives {
   files: string[]
 }
 
-/** A list of names as a tool got it, at most as many as a message can have. */
+/** A list of names as a tool got it, all of it: what is too much is refused where it is used, never left out. */
 const listed = (given: unknown): string[] =>
-  (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string').slice(0, 10)
+  (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string')
 
 const upperFirst = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 

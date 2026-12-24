@@ -65,6 +65,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'project.remove': 'authority',
   'workspace.create': 'work',
   'workspace.addRepository': 'work',
+  'workspace.move': 'work',
   'workspace.archive': 'work',
   'workspace.restore': 'work',
   'workspace.delete': 'authority',
@@ -136,6 +137,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.resume': 'authority',
   'bot.hand': 'authority',
   'bot.handProject': 'authority',
+  'bot.handEverything': 'authority',
   // Whether the bot may give orders to the tasks of a main chat that it leads.
   'bot.manage': 'authority',
   'bot.lend': 'authority',
