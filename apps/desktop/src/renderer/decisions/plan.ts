@@ -28,12 +28,21 @@ export function countedOnce({
 export const isPermission = ({ category }: Pick<Decision, 'category'>): boolean =>
   category !== 'question' && category !== 'signIn' && category !== 'spend'
 
-/** Money, a password or a sign-in: one that was set aside, and that the user let its task do, they are asked then. */
-export const asksThen = ({ category }: Pick<Decision, 'category'>): boolean =>
-  category === 'spend' || category === 'secret' || category === 'signIn'
+/** What a decision says of itself once it was set aside for the user, see `Aside`. */
+export type OfAside = Pick<Decision, 'category' | 'aside'> & Partial<Pick<Decision, 'also' | 'trash'>>
+
+const ASKED_THEN: ReadonlySet<Decision['category']> = new Set(['spend', 'secret', 'signIn'] as const)
+
+/**
+ * Money, a password, a sign-in or files that go to the Trash: the user is asked about it when its task comes to it, so
+ * letting the task do it allows nothing yet. As the engine has it (`asksThen` in let-do.ts), but for a tool whose
+ * arguments are too long for its card, which only the engine tells.
+ */
+export const asksThen = ({ category, also = [], trash = null }: Omit<OfAside, 'aside'>): boolean =>
+  trash !== null || [category, ...also.map((one) => one.category)].some((one) => ASKED_THEN.has(one))
 
 /** How one that was set aside stands, for the log and the Decision Box. Empty for every other decision. */
-export function asideWords(decision: Pick<Decision, 'category' | 'aside'>): string {
+export function asideWords(decision: OfAside): string {
   const { aside } = decision
   // The question that came when the user let its task ask, which they answer like every other.
   if (!aside || (aside.of && aside.state === 'allowed')) return ''

@@ -1,6 +1,6 @@
 import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
-import { asksThen } from '../decisions/plan.ts'
+import { asksThen, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, in words: for their list in the
@@ -106,7 +106,7 @@ export function decidedWords(state: AsideState | null, asks: boolean): string | 
  */
 export function insteadWords(
   answered: { instead?: string | undefined; answer: string },
-  decision: Pick<Decision, 'category' | 'aside'> | null,
+  decision: OfAside | null,
   first: Pick<Decision, 'aside'> | null = null,
 ): string | null {
   const state = decision?.aside?.state
@@ -136,5 +136,6 @@ export function asideOf(decision: Decision): BotAside | null {
     backup: backup ? { kept: backup.kept, text: backup.text } : null,
     ...{ why: aside.why ?? decision.bot?.left ?? null, times: aside.times, at: aside.at },
     ...(aside.folder ? { folder: aside.folder } : {}),
+    ...(asksThen(decision) ? { asks: true } : {}),
   }
 }

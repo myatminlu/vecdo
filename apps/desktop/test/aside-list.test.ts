@@ -330,6 +330,11 @@ test('a line says who answered in the place of the user, and never the bot where
   expect(insteadWords(aside, at('used'))).toBe('It was set aside for you, and is done since.')
   expect(insteadWords(aside, { ...at('used'), category: 'signIn' })).toContain('you were asked about it since')
   expect(insteadWords(aside, { ...at('allowed'), category: 'spend' })).toContain('you are asked when the task comes')
+  // Also when only a part of its line is one of these, and for files that go to the Trash, as the engine has it.
+  const withKey = { ...at('allowed'), also: [{ category: 'secret' as const, title: 'Read a password?' }] }
+  expect(insteadWords(aside, withKey)).toContain('you are asked when the task comes')
+  const trash = { items: [], size: 0 } as unknown as Decision['trash']
+  expect(asideWords({ ...at('allowed'), trash })).toBe('you are asked when its task comes to it')
   const again = at('same', { of: 'd0' })
   expect(insteadWords(aside, again, at('open'))).toContain('It is on your list already.')
   expect(insteadWords(aside, again, at('dropped'))).toBe('You dropped this before. The task goes on without it.')
