@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import type { ChatEvent } from '@vecdo/protocol'
+import type { ChatEvent, Project } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -196,6 +196,52 @@ test('a chat never comes to Vecdo Bot, or leaves it, by moving by itself: only t
   await ended(both.events)
   await moved(both.events)
   expect(whys(both.events)).toEqual([['offered', ['full', 'led']]])
+})
+
+test('nor while everything is handed over, and the user took a project or a task back', async () => {
+  const { client, wrong, right, task, say, now } = await setup()
+  const [projectId, workspaceId, chatId] = [randomUUID(), randomUUID(), randomUUID()]
+  await client.request('bot.switch', { on: true, projectId, workspaceId, chatId, answers: false })
+  /** What becomes of a chat in one project whose only task is in the other. `first`: what the user does with it before. */
+  const ends = async (name: string, from: Project, to: Project, first?: (id: string) => Promise<unknown>) => {
+    const { chat, workspace, events } = await task(name, from.id)
+    await first?.(workspace.id)
+    await task(`Part of ${name}`, to.id, chat.id)
+    await say(chat.id, 'Hello')
+    await ended(events)
+    await moved(events)
+    const said = events.flatMap(({ event }) => (event.type === 'task.moved' ? [[event.did, event.why ?? []]] : []))
+    const there = (await now(workspace.id)).projectId
+    expect(there).toBe(said[0]?.[0] === 'moved' ? to.id : from.id)
+    return said
+  }
+  const takeBack = (id: string) => client.request('bot.hand', { workspaceId: id, to: false })
+  const everything = (to: boolean) => client.request('bot.handEverything', { to })
+  const project = ({ id }: Project, to: boolean) => client.request('bot.handProject', { projectId: id, to })
+  const goes = [['moved', []]]
+
+  // The bot leads both: nothing changes. A task that the user took back alone is theirs in the other one too.
+  await everything(true)
+  expect(await ends('Both the bot', wrong, right)).toEqual(goes)
+  expect(await ends('Taken back alone', wrong, right, takeBack)).toEqual(goes)
+  // They took one of the two back.
+  await project(wrong, false)
+  expect(await ends('Comes', wrong, right)).toEqual([['offered', ['led']]])
+  expect(await ends('Leaves', right, wrong)).toEqual([['offered', ['unled']]])
+  expect(await ends('Taken back there', right, wrong, takeBack)).toEqual(goes)
+  // Both are theirs.
+  await project(right, false)
+  expect(await ends('Both theirs', wrong, right)).toEqual(goes)
+
+  // What they kept before they handed over everything does not count meanwhile, so a move would give it to the bot.
+  await everything(false)
+  await project(wrong, true)
+  const early = async (id: string) => {
+    await takeBack(id)
+    await everything(true)
+    await project(wrong, false)
+  }
+  expect(await ends('Kept before', wrong, right, early)).toEqual([['offered', ['led']]])
 })
 
 test('its plan, its pages and what it learned go along, and no page of another task is written over', async () => {

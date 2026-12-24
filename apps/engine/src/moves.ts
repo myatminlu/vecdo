@@ -104,7 +104,7 @@ export class Moves {
     const to = this.#belongsTo(workspace)
     if (!to) return
     const from = this.#store.getProject(workspace.projectId)
-    const why = changesOf(workspace, from, to)
+    const why = this.#changesOf(workspace, from, to)
     if (why.length > 0) {
       this.#say(workspace, { did: 'offered', by: 'engine', from, to, tasks: [], why })
       return
@@ -127,6 +127,20 @@ export class Moves {
     // This computer is a place to lead tasks of every project from.
     if (from.computer || to.computer) return null
     return this.#store.listChats(id).some((chat) => this.#store.movesOf(chat.id).length > 0) ? null : to
+  }
+
+  /**
+   * What a move of a task changes that only the user decides, and so is never done by itself. Empty for nothing. Who
+   * leads the two projects counts also while everything is handed over (`leadsProject`). A task that is led otherwise than
+   * its project, like one that the user took back alone, has a word of its own, which goes with it.
+   */
+  #changesOf({ id }: Workspace, from: Project, to: Project): Why[] {
+    const led = this.#store.handedOver().has(id)
+    const leads = led === this.#store.leadsProject(from) ? this.#store.leadsProject(to) : led
+    return [
+      ...(to.access === 'full' && from.access !== 'full' ? (['full'] as const) : []),
+      ...(leads !== led ? [leads ? ('led' as const) : ('unled' as const)] : []),
+    ]
   }
 
   /** The tasks that the chats of a task have started, also archived ones. */
@@ -180,14 +194,3 @@ export class Moves {
 }
 
 type Why = NonNullable<Extract<TurnEvent, { type: 'task.moved' }>['why']>[number]
-
-/** What a move of a task changes that only the user decides, and so is never done by itself. Empty for nothing. */
-function changesOf({ handedAt, keptAt }: Workspace, from: Project, to: Project): Why[] {
-  // What the user said of the task itself counts in every project (`ledTasks`).
-  const goesByProject = !handedAt && !keptAt
-  const [leads, led] = [!!to.handedAt, !!from.handedAt]
-  return [
-    ...(to.access === 'full' && from.access !== 'full' ? (['full'] as const) : []),
-    ...(goesByProject && leads !== led ? [leads ? ('led' as const) : ('unled' as const)] : []),
-  ]
-}
