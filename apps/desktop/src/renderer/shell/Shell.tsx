@@ -25,7 +25,16 @@ import { HandOvers, handables } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
-import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
+import {
+  BOT_NAME,
+  botRoute,
+  headWords,
+  ledByBot,
+  managesTasksOf,
+  sideOf,
+  whileBotLooks,
+  withoutBot,
+} from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
@@ -925,13 +934,14 @@ export function Shell({ client }: { client: EngineClient }) {
   const command = (_: Command) => go({ kind: 'settings', page: 'skills' })
 
   // The keys of the app, from anywhere. Writing a message, stopping and going to the latest message belong to the task,
-  // which handles them.
+  // and adding files and folders to the composer, which handle them.
   const latest = useRef({ go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice })
   latest.current = { go, openTab, newTab, shown, tabs: shownTabs, showSidebar, toggleWhole, canWhole, voice }
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
+      if (shortcut === 'files' || shortcut === 'folder') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
       if (shortcut === 'whole' && !latest.current.canWhole) return
       // Nor do the keys of the voice, where that is off.
@@ -1235,6 +1245,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     busy={bots.busy}
                     onResume={bots.resume}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
+                    onManage={bots.manage}
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
@@ -1443,6 +1454,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
                   />
                 )}

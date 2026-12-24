@@ -21,7 +21,6 @@ import {
   carriedAnswers,
   choicesOf,
   dotsOf,
-  footOf,
   isOpen,
   linkLabel,
   matchThings,
@@ -520,12 +519,14 @@ function Things({
         </p>
       )}
       {!decisionId && state === 'ready' && !busy && (
-        // Every thing has its answer, but they have not gone yet: they go with this, also again after a problem.
-        <div className={styles.ready} data-copy="skip">
-          <span className={styles.readyWords}>{count > 1 ? 'All answered. Not sent yet.' : 'Not sent yet.'}</span>
+        // Every thing has its answer, but they have not gone yet: they go with this, also again after a problem. At the
+        // right and with nothing under it, as the owner asked on 2026-12-19; what happens then is said on the button.
+        <div className={styles.go} data-copy="skip">
+          <span className={styles.readyWords}>Not sent yet</span>
           <button
             type="button"
             className={styles.send}
+            title={left.next}
             data-retry
             // It may come where the answer was just picked: the second click of a double click does not send it.
             onClick={(event) => {
@@ -536,9 +537,6 @@ function Things({
           </button>
         </div>
       )}
-      <p className={styles.foot} data-copy="skip">
-        {footOf(left)}
-      </p>
     </section>
   )
 }

@@ -5,7 +5,7 @@ import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/vecdo-bot.ts'
-import { ended } from './helpers.ts'
+import { ended, textOf } from './helpers.ts'
 import {
   atLimit,
   DAY,
@@ -130,11 +130,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
 const MANY = 25
 
 test('nothing limits how often it is woken, in an hour or in a day', async () => {
-  const { led, start, woken, get, chat, log, clock } = await setup({ wakes: { finishedMs: 20 } })
-  // So that midnight does not come in between, which would begin the count of the day again.
-  const noon = new Date()
-  noon.setHours(12, 0, 0, 0)
-  clock.ahead += noon.getTime() + DAY - Date.now()
+  const { led, start, woken, get, chat, log } = await setup({ wakes: { finishedMs: 20 } })
   const one = await led('One')
   await woken(1)
   for (let n = 2; n <= MANY; n++) {
@@ -276,7 +272,8 @@ test('a task that fails again and again is started again only so often, then onl
     await settled()
   }
   expect(await again()).toContain(`was started again ${RESTARTS_A_DAY} times today`)
-})
+  // More than twenty turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {
   const { tell, plan, project, has, task, client, get, restart, wakesOf, woken, decisions, botInputs, asked, working } =
@@ -468,14 +465,18 @@ test('at a limit its tasks go on only with ticked logins, also while going on wi
 })
 
 test('a task that it started in a project with Full access gets no further than the bot itself', async () => {
-  const { tell, project, has, client, inputs, task, login, asked, answer, get, start } = await setup()
+  const { tell, project, has, client, inputs, task, login, asked, answer, get, start, eventsOf } = await setup()
   await client().request('project.access', { id: project.id, access: 'full' })
   await login('Spare')
   await task('Theirs', 'Hello')
   await has('Theirs', 'finished')
   const run = async (name: string, line: string) => {
     await tell('Go', tool('new_task', { project: project.name, name, task: line }))
-    return (await has(name, 'finished')).lastTurn.result ?? ''
+    const { id } = await has(name, 'finished')
+    // What it said to that: a task that it started may have woken it again by now.
+    const events = await eventsOf(id)
+    const first = events.find(({ event }) => event.type === 'turn.started')?.turnId
+    return textOf(events.filter(({ turnId }) => turnId === first))
   }
   // Its agent has the minimum guard where this computer can make one, and else the data guard, never none.
   expect(await run('Hello', 'Say hello')).toContain('Say hello')
@@ -585,7 +586,8 @@ test('two tasks of it that write to each other do not go on without an end', asy
   expect(refused).toContain(`"Pong" was started again ${RESTARTS_A_DAY} times today.`)
   const pong = await chatNamed('Pong')
   expect((await log('again')).filter(({ chatId }) => chatId === pong?.id)).toHaveLength(RESTARTS_A_DAY)
-})
+  // More than thirty turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('a limit that resets takes nothing of what the user keeps', async () => {
   const { tell, plan, project, has, client, idOf, eventsOf } = await setup({

@@ -1,12 +1,13 @@
-import type { BotGoal, BotSettings, BotTask, VecdoBot } from '@vecdo/protocol'
+import type { BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
+import { Families } from './Families.tsx'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { boardRows, loginWord, pullWord, type Tone, untilWord } from './plan.ts'
+import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
@@ -24,6 +25,7 @@ export function Board({
   notes,
   computer = null,
   onOpenTask,
+  onManage,
   onOpenProject,
   onOpenLink,
 }: {
@@ -39,10 +41,14 @@ export function Board({
   /** How this computer is, which all tasks share (ComputerPart.tsx). */
   computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
+  /** The user says who manages the tasks of a main chat. */
+  onManage: (workspaceId: string, who: Manages) => void
   onOpenProject: (projectId: string) => void
   onOpenLink: (url: string) => void
 }) {
   const { board } = bot
+  const { families = [] } = board
+  const numbers = numbersOf(board)
   const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
   const toggle = (key: string) =>
@@ -68,10 +74,16 @@ export function Board({
               <span className={styles.name}>{name}</span>
               <span className={styles.number}>{tasks.length}</span>
             </button>
-            {open.has(key) && tasks.length > 0 && <Tasks tasks={tasks} onOpen={onOpenTask} />}
+            {open.has(key) && tasks.length > 0 && <Tasks tasks={tasks} numbers={numbers} onOpen={onOpenTask} />}
           </div>
         ))}
       </Part>
+
+      {families.length > 0 && (
+        <Part title={`MAIN CHATS · ${families.length}`}>
+          <Families families={families} onOpen={onOpenTask} onManage={onManage} />
+        </Part>
+      )}
 
       {computer}
 
@@ -196,21 +208,35 @@ function Part({ title, note, children }: { title: string; note?: string; childre
 const Dot = ({ tone }: { tone: Tone }) => <span className={styles.dot} data-tone={tone} aria-hidden />
 
 /** The tasks of a line, each with its project, and the mark of the bot when it leads the task. */
-function Tasks({ tasks, onOpen }: { tasks: BotTask[]; onOpen: (workspaceId: string) => void }) {
+function Tasks({
+  tasks,
+  numbers,
+  onOpen,
+}: {
+  tasks: BotTask[]
+  numbers: ReturnType<typeof numbersOf>
+  onOpen: (workspaceId: string) => void
+}) {
   return (
     <div className={styles.tasks}>
-      {tasks.slice(0, SHOWN).map((task) => (
-        <button
-          key={task.chatId}
-          type="button"
-          className={styles.task}
-          title={[`${task.project} · ${task.name}`, task.detail].filter(Boolean).join('\n')}
-          onClick={() => onOpen(task.workspaceId)}
-        >
-          <span className={styles.name}>{task.name}</span>
-          {task.led && <BotMark led />}
-        </button>
-      ))}
+      {tasks.slice(0, SHOWN).map((task) => {
+        const of = numbers.get(task.chatId)
+        return (
+          <button
+            key={task.chatId}
+            type="button"
+            className={styles.task}
+            title={[`${task.project} · ${task.name}`, of && `Task ${of.number} of ${of.main}`, task.detail]
+              .filter(Boolean)
+              .join('\n')}
+            onClick={() => onOpen(task.workspaceId)}
+          >
+            {of && <span className={styles.badge}>{of.number}</span>}
+            <span className={styles.name}>{task.name}</span>
+            {task.led && <BotMark led />}
+          </button>
+        )
+      })}
       {tasks.length > SHOWN && <span className={styles.more}>and {tasks.length - SHOWN} more</span>}
     </div>
   )

@@ -24,7 +24,7 @@ import {
 } from './computer-look.ts'
 import { isWindows, realPath } from './platform.ts'
 import type { Store } from './store.ts'
-import { inLine } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // How this computer is and what uses it, for the board of Vecdo Bot, its tab Computer and its tool `look_at_computer`,
 // as the owner asked on 2026-12-23. The engine looks only when somebody asks, and says what it saw a moment ago again,

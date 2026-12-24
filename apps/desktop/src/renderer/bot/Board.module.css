@@ -162,6 +162,19 @@ button.line:enabled:hover {
   outline-offset: -2px;
 }
 
+/* The number of a task in its main chat, as in the sidebar. */
+.badge {
+  composes: tile soft from "../type.module.css";
+  flex: none;
+  min-width: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: var(--bg-control);
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
 .more {
   composes: meta quiet from "../type.module.css";
   padding: 3px 6px;

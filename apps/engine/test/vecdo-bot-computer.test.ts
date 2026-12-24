@@ -24,8 +24,7 @@ const container = (name: string, task: string | null = null, cores = 0): Contain
 
 /** An engine whose computer runs these programs in the folder of a task, by its name. */
 async function withPrograms(files: string[], more: Partial<ComputerEyes> = {}) {
-  const started = Date.now() - 10 * MINUTE
-  const programs = files.map((file, n) => program(100 + n, 1, file, { memory: (n + 1) * GB, started }))
+  const programs = files.map((file, n) => program(100 + n, 1, file, { memory: (n + 1) * GB }))
   const world = await setup({
     computer: pretendEyes({
       programs: running([program(1, 0, '/sbin/launchd', { own: false }), ...programs]),
@@ -33,6 +32,8 @@ async function withPrograms(files: string[], more: Partial<ComputerEyes> = {}) {
       ...more,
     }),
   })
+  // By the clock of the engine, which `setup` moves.
+  for (const one of programs) one.started = Date.now() - 10 * MINUTE
   /** The programs run in the folder of this task. */
   const runIn = async (workspaceId: string) => {
     const { path } = (await world.client().request('workspace.list', {})).find(({ id }) => id === workspaceId) ?? {}

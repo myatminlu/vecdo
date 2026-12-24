@@ -129,7 +129,7 @@ function Window({
   return createElement(BotPage, {
     ...{ ...page, board, room: true, onRoom: () => {}, onBoard: (is: boolean | null) => setBoard(is ?? true) },
     ...{ pages, onPages: setPages, busy: false, onResume: () => {}, onSettings: () => {}, onOpenSkill: () => {} },
-    onOpenProject: () => {},
+    ...{ onOpenProject: () => {}, onManage: () => {} },
   })
 }
 

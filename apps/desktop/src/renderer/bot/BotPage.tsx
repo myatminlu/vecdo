@@ -1,4 +1,4 @@
-import type { About, BotSettings, Reference, VecdoBot } from '@vecdo/protocol'
+import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
 import {
   type CSSProperties,
@@ -15,7 +15,7 @@ import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
-import { useDraft } from '../composer/drafts.ts'
+import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { adviceForDecision } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
@@ -34,6 +34,7 @@ import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { LatestTab } from '../task/LatestTab.tsx'
 import { Locator } from '../task/paths.ts'
+import { replyToOf, showLater } from '../task/replies.ts'
 import { type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
@@ -90,6 +91,8 @@ interface PageProps {
   busy: boolean
   onResume: () => void
   onOpenTask: (workspaceId: string) => void
+  /** Who manages the tasks of a main chat that the bot leads. */
+  onManage: (workspaceId: string, who: Manages) => void
   onOpenSkill: (name: string) => void
   onOpenProject: (projectId: string) => void
   onSettings: () => void
@@ -271,6 +274,7 @@ export function BotPage(props: PageProps) {
                     notes={notes}
                     computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
                     onOpenTask={onOpenTask}
+                    onManage={props.onManage}
                     onOpenProject={onOpenProject}
                     onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                   />
@@ -330,6 +334,8 @@ function BotChat({
   const worked = useMemo(() => workOf(events), [events])
 
   const [text, setText] = useDraft(`chat:${chatId}`)
+  /** The message that the next one replies to. */
+  const [reply, setReply] = useDraftReply(`chat:${chatId}`)
   const [problem, setProblem] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const turnId = useRef<string | null>(null)
@@ -413,7 +419,12 @@ function BotChat({
    * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
    * composer is kept, so what is named here only says which ones the window showed.
    */
-  const say = async (id: string, message: ReturnType<typeof outgoing>, about: About | null = null) => {
+  const say = async (
+    id: string,
+    message: ReturnType<typeof outgoing>,
+    about: About | null = null,
+    replies: Quote | null = null,
+  ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
     if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
@@ -422,6 +433,7 @@ function BotChat({
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
+      ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
     })
     following.current = true
   }
@@ -436,9 +448,10 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message)
+      await say(turnId.current, message, null, reply)
       turnId.current = null
       setText('')
+      setReply(null)
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
@@ -490,6 +503,17 @@ function BotChat({
   }
   const openRef = useCallback((ref: Reference) => opens.current(ref), [])
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  /** Begins a reply to a message of the chat. The words that are typed already stay. */
+  const beginReply = (quote: Quote) => {
+    setReply(quote)
+    requestAnimationFrame(() => focusComposer(false))
+  }
+  /** Reads the chat from before a quoted message that is not read yet, which then shows. */
+  const readQuote = (quote: Quote) => {
+    if (quote.chatId !== chatId || quote.seq >= start) return
+    showLater(quote)
+    setFrom(readFrom(quote.seq - RECENT_EVENTS))
+  }
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
@@ -588,6 +612,13 @@ function BotChat({
             skills={data.skills ?? []}
             onOpenSkill={onOpenSkill}
             onRef={openRef}
+            chatId={chatId}
+            agent="Vecdo Bot"
+            onReplyTo={bot.on ? beginReply : undefined}
+            onQuote={readQuote}
+            onJump={() => {
+              following.current = false
+            }}
           />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
@@ -652,6 +683,7 @@ function BotChat({
               onStop={stop}
               chips={chips}
               mentions={mentions}
+              reply={reply ? { quote: reply, agent: 'Vecdo Bot', onRemove: () => setReply(null) } : undefined}
               {...(picker && picker.accounts.length > 0 ? { picker } : { instead: <span /> })}
               limits={
                 next && picker

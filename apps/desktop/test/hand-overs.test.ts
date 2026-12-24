@@ -28,7 +28,7 @@ const HOUR = 60 * 60_000
 const EVENING = new Date(2026, 11, 23, 22, 50).getTime()
 const MORNING = new Date(2026, 11, 24, 8).getTime()
 
-const BOT = { on: true, answering: true, chatId: 'bot', workspaceId: 'bot-place' } as VecdoBot
+const BOT = { on: true, answering: true, chatId: 'bot', workspaceId: 'bot-place', board: {} } as VecdoBot
 
 const project = (more: Partial<Project> = {}): Project => ({
   ...{ id: 'shop', name: 'Shop', path: '/code/shop', git: true, branch: 'main', usedAt: 0, createdAt: 0 },

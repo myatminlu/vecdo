@@ -286,12 +286,20 @@ function IdeaCard({
           <Icon src={iconMore} />
         </button>
         <span ref={add}>
-          <Button look="ghost" onClick={() => add.current && onAdd(add.current)}>
-            Add to chat
+          <Button
+            look="ghost"
+            title="Choose a task. The idea goes into its message box, and nothing is sent until you press Send."
+            onClick={() => add.current && onAdd(add.current)}
+          >
+            Add to a task…
           </Button>
         </span>
-        <Button look="secondary" onClick={onStart}>
-          Start task
+        <Button
+          look="secondary"
+          title="Opens a new conversation with the idea in it. Nothing is sent until you press Send."
+          onClick={onStart}
+        >
+          New task
         </Button>
       </div>
     </article>

@@ -9,7 +9,7 @@ import {
   programsText,
   simulatorText,
 } from '@vecdo/protocol'
-import { count, inLine } from './vecdo-bot-board.ts'
+import { count, inLine } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 
 // How the computer is, in words for Vecdo Bot (computer.ts): in a line at each wake-up, and all of it when it looks with
