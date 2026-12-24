@@ -951,7 +951,8 @@ export function TaskView({
                     onPage={(page) => {
                       // A page of a task of a main chat is of the project of that task.
                       const asker = askerOf(decision.id)
-                      openBeside({ ...page, ...(asker ? { projectId: asker.task.workspace.projectId } : {}) })
+                      const { workspace, chat: from } = asker?.task ?? {}
+                      openBeside({ ...page, ...(from ? { projectId: workspace?.projectId, chatId: from.id } : {}) })
                     }}
                     read={readAttachment}
                     locator={locatorOf(askedWhere)}

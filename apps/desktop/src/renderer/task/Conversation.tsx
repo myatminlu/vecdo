@@ -2130,11 +2130,12 @@ function MemberLine({
   )
   // A page of the task is a page of its project, which may be another one than that of the main chat.
   const projectId = line.kind === 'delivered' ? line.projectId : null
+  const { chatId } = line
   const pageNow = useRef(onArtifact)
   pageNow.current = onArtifact
   const openPage = useCallback(
-    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId } : page),
-    [projectId],
+    (page: PageTab) => pageNow.current?.(projectId ? { ...page, projectId, chatId } : page),
+    [projectId, chatId],
   )
   switch (line.kind) {
     case 'to':
@@ -2224,7 +2225,7 @@ function MemberLine({
               onClick={() =>
                 onArtifact?.({
                   ...{ name: line.name, title: line.artifact },
-                  ...{ kind: line.artifactKind, projectId: line.projectId },
+                  ...{ kind: line.artifactKind, projectId: line.projectId, chatId: line.chatId },
                 })
               }
             >

@@ -235,7 +235,7 @@ export function BotPage(props: PageProps) {
             choosing={choosing}
             choiceProblem={choiceProblem}
             inChat={inChat}
-            onPreview={(shown, projectId) => open(tabOfPage(shown, projectId))}
+            onPreview={(shown, projectId, from) => open(tabOfPage(shown, projectId, from))}
           />
         </div>
         {board && tabs && room && !whole && (
@@ -316,7 +316,7 @@ function BotChat({
   /** Does something in the chat, which comes back first when it is under the tabs. */
   inChat: (then: () => void) => void
   /** Opens the page that a task of a project showed for its question. */
-  onPreview: (page: ShownPage, projectId: string) => void
+  onPreview: (page: ShownPage, projectId: string, chatId: string) => void
 }) {
   const { client } = state
   const chat = data.chats.find(({ id }) => id === chatId)
@@ -657,7 +657,9 @@ function BotChat({
             onOpenTask={asker.workspace ? () => onOpenTask(asker.workspace?.id ?? '') : null}
             shown={showedFor.files}
             page={askedPage}
-            onPage={asker.workspace ? (page) => onPreview(page, asker.workspace?.projectId ?? '') : null}
+            onPage={
+              asker.workspace ? (page) => onPreview(page, asker.workspace?.projectId ?? '', decision.chatId) : null
+            }
             read={readAttachment}
             locator={locator}
           />

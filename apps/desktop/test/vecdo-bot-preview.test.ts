@@ -188,11 +188,11 @@ async function shown() {
     })
   await click('Vecdo Bot.')
   const of = (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params)
-  return { holder, find, click, tabs, press, flush, of, notes, shop, bakery, own, first }
+  return { holder, find, click, tabs, press, flush, of, notes, shop, bakery, own, first, second }
 }
 
 test('the question of a task has its page with Preview here too, which opens beside the chat after the board', async () => {
-  const { holder, click, tabs, of, notes, shop, bakery } = await shown()
+  const { holder, click, tabs, of, notes, shop, bakery, first, second } = await shown()
   // As in the chat of the task: the page that was shown for the question, and its picture. The board stands alone.
   expect(holder.textContent).toContain('Which character?')
   expect(holder.textContent).toContain(`${PAGE}Document · shown for this questionPreview`)
@@ -202,7 +202,8 @@ test('the question of a task has its page with Preview here too, which opens bes
 
   await click('Preview')
   expect(tabs()).toEqual(['Board', `[${PAGE}]`])
-  expect(of('artifact.read')).toEqual([{ projectId: shop.id, name: 'options' }])
+  // From the chat that showed it: one that came from another project keeps its own page under a name that is taken.
+  expect(of('artifact.read')).toEqual([{ projectId: shop.id, name: 'options', chatId: first.chat.id }])
   expect(holder.textContent).toContain('ဗီဗီ ပုံ')
   // The question stays beside it, to be answered while the page is looked at.
   expect(holder.textContent).toContain('Which character?')
@@ -213,7 +214,7 @@ test('the question of a task has its page with Preview here too, which opens bes
   expect(holder.textContent).not.toContain('Shown for this question')
   await click('Preview')
   expect(tabs()).toEqual(['Board', PAGE, `[${PAGE}]`])
-  expect(of('artifact.read').at(-1)).toEqual({ projectId: bakery.id, name: 'options' })
+  expect(of('artifact.read').at(-1)).toEqual({ projectId: bakery.id, name: 'options', chatId: second.chat.id })
   expect(holder.textContent).toContain('မုန့်ပုံ')
 
   // The task showed a new version under the same name: opened again, the tab that is there has it.

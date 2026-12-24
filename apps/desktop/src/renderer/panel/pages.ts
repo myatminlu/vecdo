@@ -23,6 +23,8 @@ export interface PageTab {
    * project, and has its own pages, also one of the same name.
    */
   projectId?: string
+  /** The chat that showed it, with `projectId`: one that came from another project has pages of its own (`moveTask`). */
+  chatId?: string
 }
 
 /**

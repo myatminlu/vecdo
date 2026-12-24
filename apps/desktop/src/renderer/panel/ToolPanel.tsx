@@ -549,7 +549,7 @@ export function ToolPanel({
             <ArtifactView
               state={state}
               projectId={page.projectId ?? projectId}
-              chatId={page.projectId ? undefined : chatId}
+              chatId={page.projectId ? page.chatId : chatId}
               name={page.name}
               title={page.title}
               kind={page.kind}
