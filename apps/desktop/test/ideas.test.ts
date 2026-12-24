@@ -1,4 +1,4 @@
-import type { Idea } from '@vecdo/protocol'
+import { type Idea, MESSAGE_FILES, MESSAGE_FOLDERS } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { chipsIn, keepFile, keptFile, outgoing, textOf } from '../src/renderer/composer/chips.ts'
 import {
@@ -78,6 +78,35 @@ test('what is dropped becomes words, files as chips, or a piece of a message wit
   expect(chip?.k === 'file' && chip.id !== FILE).toBe(true)
   const big = { name: 'big.mov', size: 11 * 1024 * 1024 } as File
   expect((await textOfDropped({ ...none, files: [big] }, reads)).problem).toContain('larger than 10 MB')
+})
+
+test('as many files are dropped as an idea takes, and what has no room is said, never left out without a word', async () => {
+  const none = { parts: null, files: [], folders: [], words: '' }
+  const files = (count: number) => Array.from({ length: count }, (_, n) => new File(['x'], `${n}.txt`))
+  const names = (text: string) => chipsIn(text).map((chip) => (chip.k === 'file' ? chip.name : chip.k))
+  const all = await textOfDropped({ ...none, files: files(MESSAGE_FILES) }, reads)
+  expect([names(all.text).length, all.problem]).toEqual([MESSAGE_FILES, null])
+  const more = await textOfDropped({ ...none, files: files(MESSAGE_FILES + 1) }, reads)
+  expect([names(more.text).length, more.problem]).toEqual([MESSAGE_FILES, 'At most 20 files go with an idea'])
+
+  // What the idea has already counts too, for files and for a piece of a message, whose files keep their names.
+  const has = (await textOfDropped({ ...none, files: files(MESSAGE_FILES - 1) }, reads)).text
+  const rest = await textOfDropped({ ...none, files: files(3) }, reads, has)
+  expect([names(rest.text), rest.problem]).toEqual([['0.txt'], 'At most 20 files go with an idea'])
+  expect(await textOfDropped({ ...none, files: files(1) }, reads, all.text)).toEqual({
+    ...{ text: '', problem: 'At most 20 files go with an idea' },
+  })
+  keep(FILE)
+  const piece = { ...none, parts: ['see ', { k: 'file' as const, id: FILE, name: 'shot.png' }] }
+  expect(await textOfDropped(piece, reads, all.text)).toEqual({
+    ...{ text: 'see shot.png', problem: 'At most 20 files go with an idea' },
+  })
+  expect((await textOfDropped(piece, reads, has)).problem).toBeNull()
+
+  const byPath = { ...reads, describe: async (path: string) => ({ ...folder, path }) as never }
+  const folders = Array.from({ length: MESSAGE_FOLDERS + 2 }, (_, n) => `/Users/me/${n}`)
+  const places = await textOfDropped({ ...none, folders }, byPath)
+  expect([names(places.text).length, places.problem]).toEqual([MESSAGE_FOLDERS, 'At most 10 folders go with an idea'])
 })
 
 test('those that wait and those that were used, and words after what a composer has', () => {

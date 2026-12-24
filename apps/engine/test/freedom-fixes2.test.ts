@@ -366,6 +366,8 @@ test('S-10: a program or its command named by a variable counts by the value tha
   })
   asks(['X=push; git $X --force origin main', 'V=push && git "$V" --force origin main'], work, PUSH)
   asks(["sh -c 'X=push; git $X --force origin main'"], work, PUSH)
+  // What $(which git) prints is git, judged by its name.
+  asks(['"$(which git)" push --force origin main', '$(command -v git) push --force origin main'], work, PUSH)
   asksWithFullAccess(["X='rm -rf'; $X ~/Documents", 'sh scripts/clean.sh'], work, 'Delete files?')
   expect(titles('P=publish; npm $P', work)).toContain('Publish a package?')
   asks(
@@ -373,7 +375,6 @@ test('S-10: a program or its command named by a variable counts by the value tha
       'git "$(echo push)" --force origin main',
       'git $X --force origin main',
       '$X -rf ~/Documents',
-      '"$(which git)" push --force origin main',
       "sh -c 'git $X --force origin main'",
     ],
     work,

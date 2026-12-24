@@ -23,6 +23,11 @@ export interface MenuRow {
   /** The colour of the icon, like that of the logo of an agent: the quiet grey unless given, `null` for its own colours. */
   iconColour?: string | null
   name: string
+  /**
+   * Quiet, under its name, like where a repository is. The name of such a row is never cut: it takes the lines it needs,
+   * because the user chooses by it, as the owner asked on 2026-12-23.
+   */
+  under?: string
   /** Quiet, on the right, like the branch of a repository, "No git", or what a row that opens a menu is set to now. */
   detail?: string
   selected?: boolean
@@ -300,7 +305,9 @@ function Panel({
     .map((section) => ({
       ...section,
       rows:
-        section.searched && wanted ? section.rows.filter((r) => r.name.toLowerCase().includes(wanted)) : section.rows,
+        section.searched && wanted
+          ? section.rows.filter((r) => `${r.name}\n${r.under ?? ''}`.toLowerCase().includes(wanted))
+          : section.rows,
     }))
     .filter((section) => section.rows.length > 0 || (section.note && !wanted))
   const nothing = wanted !== '' && !shown.some((section) => section.searched && section.rows.length > 0)
@@ -365,7 +372,8 @@ function Panel({
       {section.rows.map((row) => {
         const index = rows.indexOf(row)
         const lit = index === at || opened === row.key
-        const className = `${styles.row} ${row.note ? styles.noted : ''} ${lit && !row.disabled ? styles.highlighted : ''}`
+        const lines = row.under !== undefined ? styles.tall : row.note ? styles.noted : ''
+        const className = `${styles.row} ${lines} ${lit && !row.disabled ? styles.highlighted : ''}`
         const enter = () => {
           if (row.disabled) return
           setHighlighted(index)
@@ -485,7 +493,14 @@ function Panel({
 }
 
 /** The name of a row, with its quiet words under it when it has some. */
-function RowName({ row: { name, note, danger, quiet } }: { row: MenuRow }) {
+function RowName({ row: { name, under, note, danger, quiet } }: { row: MenuRow }) {
+  if (under !== undefined)
+    return (
+      <span className={styles.lines}>
+        <span className={styles.wholeName}>{name}</span>
+        <span className={styles.under}>{under}</span>
+      </span>
+    )
   const named = <span className={danger ? styles.dangerName : quiet ? styles.quietName : styles.name}>{name}</span>
   if (!note) return named
   return (

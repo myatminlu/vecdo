@@ -54,6 +54,7 @@ import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
+import { useSteady } from '../parts/steady.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
 import { stateOf } from '../project/plan.ts'
@@ -62,6 +63,7 @@ import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { useAnswered } from '../state/answered.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { addressedIn, withTasks } from './addressed.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
@@ -71,13 +73,14 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fol
 import { LatestTab } from './LatestTab.tsx'
 import { LimitCard } from './LimitCard.tsx'
 import { signInProblem } from './left.ts'
+import { Moving } from './MovedLine.tsx'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
 import { replyToOf, showLater } from './replies.ts'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
-import { type ShownFor, shownFor } from './shown.ts'
+import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
@@ -190,7 +193,7 @@ export function TaskView({
 }) {
   const { client } = state
   const { chat } = task
-  const mentions = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
+  const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
   const { events, problem: readProblem } = useChatEvents(state, chat.id)
   const blocks = useMemo(() => transcript(events), [events])
   const jobs = useMemo(() => jobsOf(events), [events])
@@ -234,6 +237,10 @@ export function TaskView({
   // A main chat: the tasks it split off, which it manages, their events, and the lines of them among its own blocks.
   const all = useMemo(() => tasksOf(data.workspaces, data.chats), [data.workspaces, data.chats])
   const members = useMemo(() => membersOf(task.workspace.id, all, data.chats), [task.workspace.id, all, data.chats])
+  // "@" offers them too. As they are when it is typed, so that a task that goes on does not ask for the rows again.
+  const membersNow = useRef(members)
+  membersNow.current = members
+  const mentions = useMemo(() => withTasks(mentioned, () => membersNow.current), [mentioned])
   const memberEvents = useChatsEvents(
     state,
     members.map(({ task: member }) => member.chat.id),
@@ -264,8 +271,16 @@ export function TaskView({
   const [replyGoes, setReplyGoes] = useState<{ reply: string; to: string | null } | null>(null)
   const repliedTo = members.find((member) => member.task.chat.id === reply?.chatId)?.task.workspace.id ?? null
   const goesTo = !reply ? target : replyGoes?.reply === replyKey ? replyGoes.to : repliedTo
-  const chooseTo = (to: string | null) => (reply ? setReplyGoes({ reply: replyKey, to }) : setTarget(to))
   const targetMember = members.find((member) => member.task.workspace.id === goesTo) ?? null
+  /** To whom the message goes that is typed now: "@2" at its start goes before what is chosen in To, also in a reply. */
+  const toMember = addressedIn(text, members)?.member ?? targetMember
+  /** Chosen in To, which counts now: a "@2" at the start of the words goes. */
+  const chooseTo = (to: string | null) => {
+    const direct = addressedIn(text, members)
+    if (direct) setText(direct.rest)
+    if (reply) setReplyGoes({ reply: replyKey, to })
+    else setTarget(to)
+  }
   const toAnchor = useRef<HTMLElement | null>(null)
   const [choosingTo, setChoosingTo] = useState(false)
 
@@ -392,9 +407,9 @@ export function TaskView({
     }
     setProblem(null)
     // "@2 …" in a main chat goes to its task 2, like choosing it in To.
-    const named = /^@(\d+)\s+([\s\S]+)$/.exec(words)
-    const addressed = named ? members.find((member) => String(member.number) === named[1]) : undefined
-    const to = decision ? null : (addressed ?? targetMember)
+    const direct = decision ? null : addressedIn(words, members)
+    const to = decision ? null : (direct?.member ?? targetMember)
+    if (direct && !direct.rest) return setProblem(`Write what task ${direct.member.number} should do.`)
     const [strange] = secretsOfOthers(text, to?.task.chat.id ?? chat.id)
     if (strange) {
       return setProblem(
@@ -406,7 +421,7 @@ export function TaskView({
       if (decision) await client.request('decision.answer', { id: decision.id, answer: words })
       else if (to) {
         // Without "@2 " in front, and its chips where they are then.
-        const rest = addressed && named ? (named[2] ?? words) : words
+        const rest = direct?.rest ?? words
         const cut = words.length - rest.length
         await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) }, reply)
       } else {
@@ -487,7 +502,7 @@ export function TaskView({
     [client, chat.id],
   )
   // A secret is of the task that the message goes to, whose agent alone can read it.
-  const givenTo = targetMember?.task.chat.id ?? chat.id
+  const givenTo = toMember?.task.chat.id ?? chat.id
   const giveSecret = useMemo(
     () => ({
       chatId: givenTo,
@@ -554,10 +569,21 @@ export function TaskView({
     () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
   )
+  const askedPage = useMemo(() => (decision && askedIn ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
   const askedWhere = decision ? (askerOf(decision.id)?.task.workspace.id ?? task.workspace.id) : task.workspace.id
   const readArtifact = useCallback(
-    (name: string) => client.request('artifact.read', { projectId: task.workspace.projectId, name }),
-    [client, task.workspace.projectId],
+    (name: string) =>
+      client.request('artifact.read', { projectId: task.workspace.projectId, name, chatId: task.chat.id }),
+    [client, task.workspace.projectId, task.chat.id],
+  )
+  // Where this task is, for the lines of the chat that say it went to another project, with Undo.
+  const moving = useMemo(
+    () => ({
+      projectId: task.workspace.projectId,
+      move: (projectId: string, tasks: readonly string[]) =>
+        client.request('workspace.move', { id: task.workspace.id, projectId, tasks: [...tasks] }),
+    }),
+    [client, task.workspace.projectId, task.workspace.id],
   )
 
   /** Starts an answer to a point that the agent left to the user, after what is typed already. */
@@ -747,7 +773,7 @@ export function TaskView({
     if (wholeNow && chatView.current?.contains(document.activeElement))
       row.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
   }, [wholeNow])
-  return (
+  const view = (
     <TaskFiles places={places} preview={task.workspace.archivedAt === null ? previewAttachment : null}>
       <div
         ref={row}
@@ -921,11 +947,12 @@ export function TaskView({
                     // The Stop of the bar under the open card, which the folded line stands in for.
                     onStop={chat.lastTurn?.status === 'running' ? stop : null}
                     shown={showedFor.files}
-                    page={showedFor.page}
+                    page={askedPage}
                     onPage={(page) => {
                       // A page of a task of a main chat is of the project of that task.
                       const asker = askerOf(decision.id)
-                      openBeside({ ...page, ...(asker ? { projectId: asker.task.workspace.projectId } : {}) })
+                      const { workspace, chat: from } = asker?.task ?? {}
+                      openBeside({ ...page, ...(from ? { projectId: workspace?.projectId, chatId: from.id } : {}) })
                     }}
                     read={readAttachment}
                     locator={locatorOf(askedWhere)}
@@ -989,7 +1016,11 @@ export function TaskView({
                       text={text}
                       onText={setText}
                       draftKey={draftKey}
-                      placeholder={running ? 'Tell it more while it works' : 'Add a follow-up'}
+                      placeholder={
+                        toMember
+                          ? `Tell task ${toMember.number} what to do`
+                          : `${running ? 'Tell it more while it works' : 'Add a follow-up'}${members.length > 0 ? ', or @ and the number of a task' : ''}`
+                      }
                       account={next?.account ?? null}
                       model={next ? modelName(next.account, next.model) : null}
                       effort={next?.effort ? EFFORT_NAMES[next.effort] : null}
@@ -1002,8 +1033,8 @@ export function TaskView({
                       to={
                         members.length > 0 && !decision
                           ? {
-                              label: targetMember ? targetMember.task.chat.title : 'Main chat',
-                              number: targetMember?.number ?? null,
+                              label: toMember ? toMember.task.chat.title : 'Main chat',
+                              number: toMember?.number ?? null,
                               onChoose: (anchor) => {
                                 toAnchor.current = anchor
                                 setChoosingTo(!choosingTo)
@@ -1069,7 +1100,7 @@ export function TaskView({
                             key: 'main',
                             name: 'Main chat',
                             detail: 'its own agent',
-                            selected: targetMember === null,
+                            selected: toMember === null,
                             onPick: () => chooseTo(null),
                           },
                         ],
@@ -1082,7 +1113,7 @@ export function TaskView({
                           key: member.task.workspace.id,
                           name: `${member.number} · ${member.task.chat.title}`,
                           detail: member.task.chat.status === 'finished' ? 'Done' : stateOf(member.task).text,
-                          selected: targetMember === member,
+                          selected: toMember === member,
                           onPick: () => chooseTo(member.task.workspace.id),
                         })),
                       },
@@ -1112,6 +1143,7 @@ export function TaskView({
             state={state}
             workspaceId={task.workspace.id}
             projectId={task.workspace.projectId}
+            chatId={task.chat.id}
             {...{ folders, others, version, panel, onPanel, pages, onPages, mac }}
             revealed={revealed}
             checks={lastChecks(blocks)}
@@ -1159,6 +1191,7 @@ export function TaskView({
       </div>
     </TaskFiles>
   )
+  return <Moving value={task.workspace.archivedAt === null ? moving : null}>{view}</Moving>
 }
 
 /** What each task of a main chat does now or said last, for its card in the panel. */
@@ -1196,14 +1229,4 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
       </Button>
     </div>
   )
-}
-
-/**
- * A function that stays the same while it always does what the newest `act` does, so that the parts of the chat that
- * get it are not drawn again for every letter typed in the composer.
- */
-function useSteady<A extends unknown[], R = void>(act: (...args: A) => R): (...args: A) => R {
-  const latest = useRef(act)
-  latest.current = act
-  return useCallback((...args: A) => latest.current(...args), [])
 }

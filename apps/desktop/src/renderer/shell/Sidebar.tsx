@@ -29,6 +29,7 @@ import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { type SidebarData, useEveryMinute } from '../state/same.ts'
+import { answeredSince, setAside, useAllKept } from '../task/left-answers.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import { MarkOrCheck } from './Pause.tsx'
 import {
@@ -163,19 +164,28 @@ export const Sidebar = memo(function Sidebar({
     rowAnchor.current = anchor
     setRowMenu(rowMenu?.key === key ? null : { key, rows })
   }
-  // What questions wait for comes from every task, also of a hidden project.
-  const waiting = decisionBoxOf(tasks, data.chats, data.waiting)
   /** The tasks that Vecdo Bot leads, which have its mark. */
   const led = new Set(data.bot?.led)
   const botOn = data.bot !== null && data.bot.look !== 'off'
+  // What questions wait for comes from every task, also of a hidden project.
+  const answers = useAllKept()
+  const waiting = decisionBoxOf(
+    tasks.filter(({ workspace }) => workspace.projectId !== data.bot?.hides),
+    data.chats,
+    data.waiting,
+    // Vecdo Bot reads what the tasks that it leads left.
+    ({ id, workspaceId, lastTurn }) => led.has(workspaceId) || answeredSince(answers, id, lastTurn?.endedAt ?? 0),
+  )
+  const leftCount = waiting.filter(({ left }) => left !== undefined).length
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
   // This computer does not show for the chat of Vecdo Bot alone, which has its own row.
   const shownProjects = data.bot?.hides ? data.projects.filter(({ id }) => id !== data.bot?.hides) : data.projects
   const { listed, hidden, tasks: unfiltered } = sidebarOf(shownProjects, tasks)
-  /** The colour of the agent of a chat's last turn, for Pixel V while it works. */
+  /** The colour of the account of a chat's last turn, for Pixel V while it works and its check when it is done. */
   const colourOf = (chat: Chat) => {
     const account = data.accounts.find(({ id }) => id === chat.lastTurn?.accountId)
-    return account ? accountColour(account) : 'var(--status-running)'
+    if (account) return accountColour(account)
+    return chat.status === 'finished' ? 'var(--status-done)' : 'var(--status-running)'
   }
   const filters = taskFiltersOf(unfiltered, data.accounts)
   const view = viewOf(kept, listed, filters)
@@ -257,7 +267,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className={`${styles.menuRow} ${route.kind === 'new' ? styles.selected : ''}`}
-          data-shortcut="⌘N"
+          data-shortcut="⇧⌘N"
           onClick={() => onRoute({ kind: 'new', projectId: null })}
         >
           <Icon src={iconPlus} />
@@ -312,7 +322,13 @@ export const Sidebar = memo(function Sidebar({
         <div className={styles.boxHeader}>
           <Icon src={iconInbox} size={14} />
           <span className={styles.boxTitle}>Decision Box</span>
-          <span className={styles.boxCount}>{waiting.length}</span>
+          <span
+            className={styles.boxCount}
+            title={leftCount > 0 ? `${leftCount} left to you by finished tasks` : undefined}
+          >
+            {waiting.length - leftCount}
+            {leftCount > 0 && ` · ${leftCount} left`}
+          </span>
           <button
             type="button"
             className={styles.open}
@@ -324,37 +340,56 @@ export const Sidebar = memo(function Sidebar({
         </div>
         {waiting.length > 0 && (
           <div className={styles.boxList}>
-            {waiting.map(({ task, task: { workspace, chat }, need, updatedAt }) => (
-              <button
-                key={workspace.id}
-                type="button"
-                className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
-                onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
-                // The same menu as in the list below, like to hand the task to Vecdo Bot.
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  openMenu(workspace.id, taskActions(task), event.currentTarget)
-                }}
-              >
-                <span className={styles.dot}>
-                  <MarkOrCheck
-                    workspaceId={workspace.id}
-                    chat={chat}
-                    mark={<Dot colour="var(--status-waiting)" size={7} />}
-                  />
-                </span>
-                <span className={styles.boxText}>
-                  <span className={styles.boxTop}>
-                    <span className={styles.boxTask}>{chat.title}</span>
-                    {led.has(workspace.id) && <BotMark led />}
-                    <span className={styles.time}>
-                      {workspace.automationId && <RunMark />}
-                      {ago(updatedAt)}
-                    </span>
+            {waiting.map(({ task, task: { workspace, chat }, need, updatedAt, left }) => (
+              <div key={workspace.id} className={styles.boxRow}>
+                <button
+                  type="button"
+                  className={`${styles.boxItem} ${selected === workspace.id ? styles.selected : ''}`}
+                  onClick={() => onRoute({ kind: 'task', workspaceId: workspace.id })}
+                  // The same menu as in the list below, like to hand the task to Vecdo Bot.
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    openMenu(workspace.id, taskActions(task), event.currentTarget)
+                  }}
+                >
+                  <span className={styles.dot}>
+                    <MarkOrCheck
+                      workspaceId={workspace.id}
+                      chat={chat}
+                      mark={left ? <span className={styles.ring} /> : <Dot colour="var(--status-waiting)" size={7} />}
+                    />
                   </span>
-                  <span className={styles.need}>{need}</span>
-                </span>
-              </button>
+                  <span className={styles.boxText}>
+                    <span className={styles.boxTop}>
+                      <span className={styles.boxTask}>{chat.title}</span>
+                      {led.has(workspace.id) && <BotMark led />}
+                      <span className={styles.time}>
+                        {workspace.automationId && <RunMark />}
+                        {ago(updatedAt)}
+                      </span>
+                    </span>
+                    {left ? (
+                      <span className={styles.leftLine}>
+                        <span className={styles.leftNeed}>{need}</span>
+                        {left > 1 && <span className={styles.leftMore}>+{left - 1}</span>}
+                      </span>
+                    ) : (
+                      <span className={styles.need}>{need}</span>
+                    )}
+                  </span>
+                </button>
+                {left && chat.lastTurn && (
+                  <button
+                    type="button"
+                    className={styles.aside}
+                    title="Take it out of the Decision Box. It stays in the chat."
+                    aria-label={`Take ${chat.title} out of the Decision Box`}
+                    onClick={() => chat.lastTurn && setAside(chat.id, chat.lastTurn.id)}
+                  >
+                    <Icon src={iconClose} size={12} />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         )}

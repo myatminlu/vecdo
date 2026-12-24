@@ -90,6 +90,7 @@ import {
   manySecrets,
   mentionsIn,
   mergeReviewRequest,
+  movedHere,
   notRead,
   onlyReports,
   ownerRepliesTo,
@@ -866,7 +867,7 @@ export class Runner {
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
         if (instead) return { allowed: false, message: instead.message }
-        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell)
+        return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
       },
     }
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
@@ -1082,11 +1083,19 @@ export class Runner {
     const events = this.#store.readTurn(lastTurn.id)
     const undone = this.#store.wasUndone(chatId)
     const unread = unreadIn(events, (file) => this.#attachments.pathOf(file))
+    const moves = this.#store.movesOf(chatId).filter(({ did }) => did === 'moved')
     return (session) => {
       const known = turns.findIndex(({ id }) => id === session?.turnId)
+      // From where it was before the first move that this agent has not heard of. One without its conversation reads of
+      // the earlier ones in the notes.
+      const heard = session ? known : turns.findIndex(({ id }) => id === lastTurn.id)
+      const moved = moves.filter(({ turnId }) => turns.findIndex(({ id }) => id === turnId) >= heard)
+      const [first, last] = [moved[0]?.from, moved.at(-1)?.to]
+      const place = first && last && movedHere(first.name, last.name, this.#store.getWorkspace(workspaceId))
       const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
       const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
       return (
+        (place ?? '') +
         (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
         (undone ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)) +
         (unread.length > 0 ? notRead(unread) : '') +

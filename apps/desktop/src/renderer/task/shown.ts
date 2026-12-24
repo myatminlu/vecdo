@@ -76,6 +76,70 @@ export function shownFor(
   return steps > WORKED_ON ? NOTHING : { files, page }
 }
 
+/** The page beside a question or what is left to the user: `forThis`, shown for it, or only shown shortly before. */
+export interface PageBeside {
+  page: ShownPage
+  forThis: boolean
+}
+
+/**
+ * The page that a question or what an answer leaves to the user is about, so that nobody looks for it further up in the
+ * chat, as the owner asked on 2026-12-23. By the same rule as `shownFor`, the newest page is for it (`forThis`) unless
+ * the user said something since or the agent went on working. Then it is still a click away, said to be from before,
+ * while it is of the same turn or the one before: what is older is about something else.
+ */
+export class PagesShown {
+  #shown: { page: ShownPage; turnId: string; steps: number; saidSince: boolean } | null = null
+  #turnId: string | null = null
+  #turnBefore: string | null = null
+
+  add({ turnId, event }: Pick<ChatEvent, 'turnId' | 'event'>): void {
+    if (turnId !== this.#turnId) {
+      this.#turnBefore = this.#turnId
+      this.#turnId = turnId
+    }
+    if (event.type === 'artifact') {
+      const { name, title, kind } = event
+      this.#shown = { page: { name, title, kind }, turnId, steps: 0, saidSince: false }
+    } else if (!this.#shown) return
+    else if (event.type === 'tool.started') this.#shown.steps++
+    else if (event.type === 'decision.answered' || event.type === 'message.added' || event.type === 'turn.started')
+      this.#shown.saidSince = true
+  }
+
+  get now(): PageBeside | null {
+    const shown = this.#shown
+    if (!shown || (shown.turnId !== this.#turnId && shown.turnId !== this.#turnBefore)) return null
+    return steady(shown.page, shown.turnId === this.#turnId && !shown.saidSince && shown.steps <= WORKED_ON)
+  }
+}
+
+/** The pages as they were given last, so that the memo of a card holds while its chat is drawn again and again. */
+const pagesGiven = new Map<string, PageBeside>()
+
+function steady(page: ShownPage, forThis: boolean): PageBeside {
+  const key = JSON.stringify([page.name, page.title, page.kind, forThis])
+  const before = pagesGiven.get(key)
+  if (before) return before
+  // The newest few hundred are enough for the chats that are open.
+  if (pagesGiven.size >= 500) pagesGiven.delete(pagesGiven.keys().next().value ?? '')
+  const beside = { page, forThis }
+  pagesGiven.set(key, beside)
+  return beside
+}
+
+/** The page beside a question that waits, of what its chat showed before it asked. */
+export function pageOfQuestion(
+  events: readonly ChatEvent[],
+  decision: Pick<Decision, 'id' | 'turnId' | 'createdAt'>,
+): PageBeside | null {
+  const asked = events.find(({ event }) => event.type === 'decision.asked' && event.decisionId === decision.id)?.seq
+  const pages = new PagesShown()
+  for (const event of events)
+    if (asked === undefined ? event.at <= decision.createdAt : event.seq < asked) pages.add(event)
+  return pages.now
+}
+
 /** The pictures of the choices of a question, each with its choice as what it shows. */
 export function choicePictures(options: readonly DecisionOption[]): Shown[] {
   return options.flatMap(({ label, picture }) => {

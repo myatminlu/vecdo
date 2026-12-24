@@ -24,10 +24,10 @@ export type BotPages = Pages<BotTab>
 
 export const COMPUTER: ComputerTab = { name: 'computer', title: 'Computer', kind: 'computer' }
 
-/** The tab of the page that a task of a project showed for its question. */
-export const tabOfPage = ({ name, title, kind }: ShownPage, projectId: string): ShownPageTab => ({
+/** The tab of the page that a task of a project showed for its question in the chat `chatId`. */
+export const tabOfPage = ({ name, title, kind }: ShownPage, projectId: string, chatId?: string): ShownPageTab => ({
   ...{ name: `page:${projectId}:${name}`, title, kind },
-  ...{ page: name, projectId },
+  ...{ page: name, projectId, ...(chatId ? { chatId } : {}) },
 })
 
 /** The key of the board, the first tab. It never closes. */

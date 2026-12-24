@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BotSettings, Reference, TextChip } from '@vecdo/protocol'
+import { type BotSettings, MESSAGE_FILES, type Reference, type TextChip } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { BOT_TOOLS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
@@ -294,6 +294,44 @@ test('files and folders reach the bot as content and go on to a task, but only w
   const given = inputs.find((one) => !one.onlyHub && one.text.includes('Read them'))
   expect(given?.attachments.map(({ name }) => name)).toEqual(['kit.zip'])
   expect(given?.text).toContain(path)
+})
+
+test('as many files go on to a task as a message takes, and more are refused, never left out without a word', async () => {
+  const world = await setup()
+  const { project, inputs, has, client } = world
+  const added = (count: number, size = 1) =>
+    Array.from({ length: count }, (_, n) => ({
+      ...{ id: randomUUID(), name: `${n}.bin`, mediaType: 'application/octet-stream' },
+      data: Buffer.alloc(size, n + 1).toString('base64'),
+    }))
+  const [first, second, big] = [added(MESSAGE_FILES), added(1), added(2, 9 * 1024 * 1024)]
+  const bigger = added(1, 9 * 1024 * 1024)
+  for (const attachments of [first, second, big, bigger]) await send(world, { text: 'Look at these', attachments })
+  const start = async (name: string, files: { id: string }[]) => {
+    const { said } = await send(
+      world,
+      { text: 'Give them on' },
+      tool('new_task', {
+        project: project.id,
+        name,
+        task: `Read ${name}`,
+        files: files.map(({ id }) => id.slice(0, 8)),
+      }),
+    )
+    return said
+  }
+  // All that one message had, each once, whatever the bot repeats.
+  await start('All', [...first, ...first.slice(0, 5)])
+  await has('All', 'finished')
+  const given = inputs.find((one) => !one.onlyHub && one.text.includes('Read All'))
+  expect(given?.attachments.map(({ name }) => name)).toEqual(first.map(({ name }) => name))
+  // More than that, of several messages: the bot hears why, and no task starts without them.
+  expect(await start('Too many', [...first, ...second])).toContain('these are 21 and 0. Nothing was sent')
+  expect(await start('Too big', [...big, ...bigger])).toContain('larger than 25 MB together')
+  const names = (await client().request('workspace.list', {})).map(({ name }) => name)
+  expect(names).toContain('All')
+  expect(names).not.toContain('Too many')
+  expect(names).not.toContain('Too big')
 })
 
 test('it works itself on the login, the Opus and the effort that the user chose, and on another while that is closed', async () => {

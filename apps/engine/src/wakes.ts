@@ -495,7 +495,8 @@ export class Wakes {
           workspaceId: task.id,
           branch: task.branch,
         },
-        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat), ...more },
+        ...{ detail: detail === null ? null : withoutSecrets(detail), said: saidLast(chat) },
+        ...{ userSaid: this.#userSaid(turnId), ...more },
         note: familyNote(this.#store, { chat, workspace: task }, { ofBot, kind: wake.kind, turnId }),
       }),
     })
@@ -540,6 +541,14 @@ export class Wakes {
       return tell(said?.type === 'notice' ? said.text : (limit ?? last?.failure?.message ?? 'It was cut off.'))
     }
     return { gone: `This engine does not tell of "${wake.kind}".` }
+  }
+
+  /** What the user wrote in a turn themselves, like when they sent it to a task from the chat that leads it. */
+  #userSaid(turnId: string): string | null {
+    const words = this.#store
+      .readTurn(turnId)
+      .flatMap((event) => (isOfUser(event) && 'text' in event && event.text.trim() ? [event.text.trim()] : []))
+    return words.length > 0 ? withoutSecrets(words.join('\n\n')) : null
   }
 
   /**
@@ -616,6 +625,17 @@ const isOfAgent = ({ type }: ChatEvent['event']) =>
 
 const isEnd = ({ type }: ChatEvent['event']) =>
   type === 'turn.finished' || type === 'turn.failed' || type === 'turn.stopped'
+
+/**
+ * Whether the user wrote this themselves: not Vecdo, the Decider, an automation, a follow-up or another task, and not
+ * the words with which Vecdo goes on when the user resumes what they paused (`resumed`), like at "Resume all".
+ */
+function isOfUser(event: ChatEvent['event']): boolean {
+  if (event.type === 'message.added') return !event.byTask
+  if (event.type !== 'turn.started') return false
+  const instead = event.byVecdo || event.byDecider || event.byTask || event.automationId || event.followUp
+  return !(instead || event.resumed)
+}
 
 /** The end of what the agent of a chat said last, without the secrets it may have shown. */
 function saidLast({ lastTurn }: Chat): string | null {

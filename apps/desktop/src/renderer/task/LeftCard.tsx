@@ -33,7 +33,9 @@ import {
 } from './left.ts'
 import { keep, keptOf, sent, startSending, useKept } from './left-answers.ts'
 import { Linked } from './Markdown.tsx'
+import { PageRow } from './PageRow.tsx'
 import { DecideMark } from './StatusCard.tsx'
+import type { PageBeside, ShownPage } from './shown.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -101,6 +103,8 @@ export const LeftCard = memo(function LeftCard({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  page = null,
+  onPage,
 }: {
   id: string
   left: CardLeft | null
@@ -125,6 +129,9 @@ export const LeftCard = memo(function LeftCard({
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name. */
   onSignIn?: ((server: string) => Promise<void>) | undefined
+  /** The page that the things are about, like mock-ups to choose from, and what previews it beside the chat. */
+  page?: PageBeside | null
+  onPage?: ((page: ShownPage) => void) | undefined
 }) {
   if (left === null) return <Words text={text} open={open} />
   return (
@@ -141,6 +148,8 @@ export const LeftCard = memo(function LeftCard({
       onAnswers={onAnswers}
       onAnswerQuestion={onAnswerQuestion}
       onSignIn={onSignIn}
+      page={page}
+      onPage={onPage}
     />
   )
 })
@@ -205,6 +214,8 @@ function Things({
   onAnswers,
   onAnswerQuestion,
   onSignIn,
+  page,
+  onPage,
 }: {
   id: string
   left: CardLeft
@@ -218,6 +229,8 @@ function Things({
   onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: ((server: string) => Promise<void>) | undefined
+  page: PageBeside | null
+  onPage?: ((page: ShownPage) => void) | undefined
 }) {
   const { decisionId } = left
   // A point of the agent that the Decider left to the user keeps its link and its sign-in.
@@ -468,6 +481,7 @@ function Things({
           <Linked text={`Why it is yours: ${item.why}`} />
         </p>
       )}
+      {page && <PageRow beside={page} onPage={onPage ?? null} />}
       {elsewhere ? (
         <Elsewhere item={item} />
       ) : answer !== null && changing !== at ? (
