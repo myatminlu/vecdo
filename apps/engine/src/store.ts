@@ -35,6 +35,7 @@ import {
   type FollowUp,
   type FoundChat,
   followReset,
+  handedEverythingSubject,
   handedProjectSubject,
   handedSubject,
   type Idea,
@@ -209,6 +210,11 @@ export interface BotState {
   halted: { at: number; why: string } | null
   /** The logins that the user lent it below what is kept for them, each until when (`lentLogins`). */
   lent: Record<string, number>
+  /**
+   * Everything that the user handed over at once, since when and until when, with the ids of the tasks and projects that
+   * they took back since. It counts only with the signature of their app for exactly that time (`handedEverything`).
+   */
+  everything: { at: number; until: number | null; kept: string[] } | null
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -232,6 +238,7 @@ const NO_BOT: BotState = {
     saw: null,
     halted: null,
     lent: {},
+    everything: null,
   },
 }
 
@@ -565,8 +572,8 @@ export class Store {
 
   /**
    * The chats of the tasks that Vecdo Bot leads (`ledTasks`): those that it started, and those that the user handed over,
-   * one by one or with their whole project, until the time that they chose. Never the chat of the bot itself. None while
-   * the bot is off: then they are the user's, as every other task.
+   * one by one, with their whole project or all at once, until the time that they chose. Never the chat of the bot
+   * itself. None while the bot is off: then they are the user's, as every other task.
    */
   ledChats(now = Date.now()): Set<string> {
     const { chatId: botId } = this.getBot()
@@ -594,8 +601,9 @@ export class Store {
       .from(workspaces)
       .all()
       .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
-    const projects = new Set(this.handedProjects(now).map((project) => project.id))
-    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId) })
+    const everything = this.handedEverything(now)
+    const projects = everything ? this.listProjects() : this.handedProjects(now)
+    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything })
   }
 
   /** The task of each chat. */
@@ -662,6 +670,37 @@ export class Store {
       .all()
       .map((project) => this.#provenProject(project, now))
       .filter(({ handedAt }) => handedAt)
+  }
+
+  /**
+   * Everything that the user handed over at once, while it counts: with the signature of their app for exactly that
+   * time, and until then. `null`: only what they handed over one by one.
+   */
+  handedEverything(now = Date.now()): BotState['everything'] {
+    const { everything } = this.getBot()
+    if (!everything || !isUnderWay({ handedAt: everything.at, handedUntil: everything.until }, now)) return null
+    return this.isGranted(handedEverythingSubject(everything.until)) ? everything : null
+  }
+
+  /** Whether Vecdo Bot leads a whole project: the user handed it over by itself, or with everything. */
+  leadsProject({ id, computer, handedAt }: Pick<Project, 'id' | 'computer' | 'handedAt'>): boolean {
+    if (handedAt) return true
+    const everything = computer ? null : this.handedEverything()
+    return everything !== null && !everything.kept.includes(id)
+  }
+
+  /** Everything is handed over since then, until a time or until the user takes it back, or with `null` no longer. */
+  setEverything(everything: BotState['everything']): void {
+    this.changeBot({ everything })
+    if (!everything) this.removeGranted(handedEverythingSubject().what)
+  }
+
+  /** While everything is handed over: a task or a project is the user's again, or once more the bot's with the rest. */
+  keepOfEverything(id: string, kept: boolean): void {
+    const { everything } = this.getBot()
+    if (!everything || everything.kept.includes(id) === kept) return
+    const others = everything.kept.filter((one) => one !== id)
+    this.changeBot({ everything: { ...everything, kept: kept ? [...others, id] : others } })
   }
 
   /**

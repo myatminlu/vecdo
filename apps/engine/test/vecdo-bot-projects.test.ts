@@ -1,76 +1,39 @@
 import { randomUUID } from 'node:crypto'
-import { type ChatEvent, type Decision, PERMISSION, type Project } from '@vecdo/protocol'
+import { type ChatEvent, PERMISSION, type Project } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
-import { temporaryRepository, writeDatabase } from './helpers.ts'
+import { writeDatabase } from './helpers.ts'
 import {
+  another,
+  BROKE,
   DAY,
   does,
+  gate,
   HOUR,
+  hands,
+  isLeft,
+  looks,
   MINUTE,
   PATIENTLY,
   replies,
   type Script,
+  saidOf,
   says,
   settled,
   setup,
   tool,
-  type World,
+  waits,
 } from './vecdo-bot-setup.ts'
 
 // A whole project that the user hands to Vecdo Bot, as the owner chose on 2026-12-23: all its tasks and those that begin
 // there later, until a time or until they take it back. And what that must never become: more than they meant, longer
 // than they said, or against what they keep for themselves.
 
-const isLeft = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'left'
-const looks = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'looks'
-const waits = ({ status }: Decision) => status === 'waiting'
-
-/** What the owner does with whole projects and with tasks, and what the bot leads then. */
-function hands({ client, project, get }: World) {
-  const until = (time: number | null | undefined) => (time === undefined ? {} : { until: time })
-  return {
-    handProject: (to: boolean, time?: number | null, projectId = project.id): Promise<Project> =>
-      client().request('bot.handProject', { projectId, to, ...until(time) }),
-    hand: (workspaceId: string, to: boolean, time?: number | null) =>
-      client().request('bot.hand', { workspaceId, to, ...until(time) }),
-    /** The project as every client sees it. */
-    now: async () => (await client().request('project.list', {})).find(({ id }) => id === project.id),
-    task: async (id: string) => (await client().request('workspace.list', {})).find((one) => one.id === id),
-    /**
-     * The names of the tasks that it leads, of those on its board. What finished is there only on its day, so a test that
-     * moves the clock takes tasks that failed.
-     */
-    led: async () => {
-      const { working, waiting, finished, failed } = (await get()).board
-      return [...working, ...waiting, ...finished, ...failed]
-        .flatMap((task) => (task.led ? [task.name] : []))
-        .toSorted()
-    },
-  }
-}
-
-const another = ({ client }: World) =>
-  client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
-
-/** What a task is told that fails at once. */
-const BROKE = 'fail invalid'
-
 /** The cards that the engine showed for what the owner asked the bot to lead. */
 const cardsOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
 /** A time as the bot writes it, to the minute. */
 const minute = (time: number) => Math.ceil(time / MINUTE) * MINUTE
-
-/** What its chat says of what was handed over. */
-const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
-
-/** Something that a script waits for, until the test lets it go on. */
-function gate() {
-  let open = () => {}
-  const opened = new Promise<void>((resolve) => (open = resolve))
-  return { open: () => open(), opened }
-}
 
 test('a project brings all its tasks and those that begin later, whoever starts them, and no other project', async () => {
   const world = await setup()

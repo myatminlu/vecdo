@@ -605,6 +605,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   await expect(reader.request('bot.hand', { workspaceId: workspace.id, to: true })).rejects.toMatchObject(REFUSED)
   const { projectId } = workspace
   await expect(reader.request('bot.handProject', { projectId, to: true })).rejects.toMatchObject(REFUSED)
+  await expect(reader.request('bot.handEverything', { to: true })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('bot.note', { name: 'todo', text: 'x' })).rejects.toMatchObject(REFUSED)
   await expect(reader.request('settings.set', { vecdoBot: { keep: 0 } })).rejects.toMatchObject(REFUSED)
 
@@ -681,6 +682,17 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     `take ${name} back from Vecdo Bot, with all its tasks`,
     true,
   )
+  await saysNo(
+    terminal.request('bot.handEverything', { to: true, until }),
+    'hand everything to Vecdo Bot, in every project and with what begins there later, and not be asked meanwhile until 2026-12-24 08:00',
+    true,
+  )
+  await saysNo(
+    terminal.request('bot.handEverything', { to: false }),
+    'take everything back from Vecdo Bot, in every project',
+    true,
+  )
+  expect(await app.request('bot.get', {})).toMatchObject({ everything: null })
   await saysNo(
     terminal.request('bot.lend', { accountId: one, until: Date.now() + 60_000 }),
     'let Vecdo Bot use what is kept for you of a login until its limit resets',
@@ -768,10 +780,17 @@ test('what a request grants comes from its own words, and a signature covers exa
   expect(covers('bot.handProject', { projectId: id, to: true })).toEqual([handed])
   expect(covers('bot.handProject', { projectId: id, to: true, until: 5 })).toEqual([{ ...handed, value: '5' }])
   expect(covers('bot.handProject', { projectId: id, to: false })).toEqual([])
+  // Everything at once has a name of its own, which says all that it means, so that nothing less ever stands for it.
+  const everything = { what: 'handed everything, without asking', value: 'yes' }
+  expect(covers('bot.handEverything', { to: true })).toEqual([everything])
+  expect(covers('bot.handEverything', { to: true, until: 5 })).toEqual([{ ...everything, value: '5' }])
+  expect(covers('bot.handEverything', { to: false })).toEqual([])
   for (const odd of ['5', 5.5, {}, Number.NaN]) {
     expect(covers('bot.handProject', { projectId: id, to: true, until: odd })).toEqual([])
     expect(covers('bot.hand', { workspaceId: id, to: true, until: odd })).toEqual([])
+    expect(covers('bot.handEverything', { to: true, until: odd })).toEqual([])
   }
+  for (const to of [undefined, 'yes', 1]) expect(covers('bot.handEverything', { to })).toEqual([])
   // A project is never named where a task is, nor the other way round.
   expect(covers('bot.hand', { projectId: id, to: true })).toEqual([])
   expect(covers('bot.handProject', { workspaceId: id, to: true })).toEqual([])

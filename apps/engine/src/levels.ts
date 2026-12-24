@@ -133,6 +133,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.resume': 'authority',
   'bot.hand': 'authority',
   'bot.handProject': 'authority',
+  'bot.handEverything': 'authority',
   'bot.lend': 'authority',
   // What it does by itself from now on. Taking it back only brings the question back.
   'bot.handOver': 'authority',

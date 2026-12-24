@@ -76,7 +76,7 @@ export const botRoute = (route: Route, bot: VecdoBot | null): Route =>
 
 /**
  * The workspaces of the tasks that Vecdo Bot leads (`ledTasks`): those that it started, and those that were handed over,
- * one by one or with their whole project. None while it is off: then they are tasks of the user.
+ * one by one, with their whole project or with everything. None while it is off: then they are tasks of the user.
  */
 export function ledByBot({
   bot,
@@ -85,9 +85,9 @@ export function ledByBot({
   chats,
 }: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): ReadonlySet<string> {
   if (!bot?.on || !bot.chatId) return new Set()
-  const handed = new Set(projects.flatMap(({ id, handedAt }) => (handedAt ? [id] : [])))
   const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
-  return ledTasks(workspaces, { botId: bot.chatId, projects: handed, placeOf: (chatId) => placeOf.get(chatId) })
+  const { chatId: botId, everything } = bot
+  return ledTasks(workspaces, { botId, projects, placeOf: (chatId) => placeOf.get(chatId), everything })
 }
 
 /**

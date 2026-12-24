@@ -24,7 +24,7 @@ import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
 /** What a reference is now. `gone`: nothing has this id any more, or it was put away for good. */
 export type Referred =
-  | { kind: 'project'; project: Project }
+  | { kind: 'project'; project: Project; led: boolean }
   | { kind: 'login'; account: Account; left: number | null; closed: string | null }
   | { kind: 'task'; workspace: Workspace; chat: Chat; project: string; led: boolean }
   | { kind: 'skill'; skill: Skill; project: Project | null; off: boolean }
@@ -57,7 +57,7 @@ function refer(ref: Reference, store: Store, skills: Pick<Skills, 'list'>): Refe
   const projects = store.listProjects()
   if (kind === 'project') {
     const project = projects.find((one) => one.id === id)
-    return project ? { kind, project } : { kind, gone: true }
+    return project ? { kind, project, led: store.leadsProject(project) } : { kind, gone: true }
   }
   if (kind === 'login') {
     const account = store.listAccounts().find((one) => one.id === id)
@@ -103,9 +103,9 @@ function lineOf(named: Named, short: boolean): string {
   if ('gone' in named)
     return `${words} was ${WHAT[named.kind]} that is not in Vecdo any more. Take nothing else for it: ask the owner.`
   if (named.kind === 'project') {
-    const { id, name, handedAt } = named.project
+    const { id, name } = named.project
     const is = `${words} is the project "${inLine(name, 80)}", id ${id}.`
-    return handedAt && !short ? `${is} The owner handed all of it to you.` : is
+    return named.led && !short ? `${is} The owner handed all of it to you.` : is
   }
   if (named.kind === 'login') {
     const { account, left, closed } = named
