@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { ChatEvent, Workspace } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { hasMinimumGuard } from '../src/guard.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { HOUR, PATIENTLY, settled, setup, tool, type World, works } from './vecdo-bot-setup.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts): the main chat first, or the bot, never both.
@@ -400,6 +402,89 @@ test('the bot starts a task under a main chat, within its brakes, and what its o
   expect(results(chat.events)).toContain('the owner allows 2 a day')
   expect(await named('Four')).toBeUndefined()
   expect([mine.id, deeper.id].every(Boolean)).toBe(true)
+})
+
+test('a new task is of who leads the task that it comes from, also where someone else leads the main chat above', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { has, tell, chat, client, project, task, start, inputs, eventsOf, get } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const named = async (name: string) =>
+    (await client().request('workspace.list', { projectId: project.id })).find((one) => one.name === name)
+  const hand = (workspaceId: string, to: boolean) => client().request('bot.hand', { workspaceId, to })
+  /** Whose task this is, and with which guard its agent ran. */
+  const ran = async (name: string) => {
+    await has(name, 'finished')
+    const input = inputs.find(({ text }) => text.endsWith(`Say ${name}`))
+    return { under: (await named(name))?.leadChatId, led: input?.led, unguarded: input?.unguarded }
+  }
+  const ofBot = (under: string) => ({ under, led: true, unguarded: hasMinimumGuard() })
+  const ofOwner = (under: string) => ({ under, led: false, unguarded: true })
+  const byBot = (name: string, under: string) =>
+    tell('One more.', tool('new_task', { project: project.id, name, task: `Say ${name}`, under }))
+  const byAgent = (chatId: string, name: string) => start(chatId, tool('new_task', { name, task: `Say ${name}` }))
+
+  // Only one task of the user's own main chat is handed over.
+  const top = await task('Top', 'Lead')
+  await has('Top', 'finished')
+  const below = await task('Below', 'Say hello', { leadChatId: top.id })
+  await has('Below', 'finished')
+  const events = await eventsOf(top.id)
+  await hand(below.workspaceId, true)
+  await byBot('First', 'Below')
+  expect(await ran('First')).toEqual(ofBot(below.id))
+  expect(results(chat.events)).toContain('It is task 1 of "Below"')
+  expect((await get()).board.brakes.tasks.used).toBe(1)
+  // Its agent splits something off there too, which the brakes count like the task that it comes from.
+  await has('Below', 'finished')
+  await byAgent(below.id, 'Second')
+  expect(await ran('Second')).toEqual(ofBot(below.id))
+  expect((await get()).board.brakes.tasks.used).toBe(2)
+  // The user's main chat splits off its own ones as before.
+  await has('Top', 'finished')
+  await byAgent(top.id, 'Theirs')
+  expect(await ran('Theirs')).toEqual(ofOwner(top.id))
+  expect(noticesOf(events).join('\n')).not.toContain('Vecdo Bot started')
+
+  // The main chat is handed over too and taken back alone, while the task stays the bot's.
+  await hand(top.workspaceId, true)
+  await hand(top.workspaceId, false)
+  await has('Below', 'finished')
+  await byBot('Third', 'Below')
+  expect(await ran('Third')).toEqual(ofBot(below.id))
+
+  // And the other way round: what a task splits off that the user keeps under a main chat of the bot is the user's.
+  await hand(top.workspaceId, true)
+  const kept = await task('Kept', null, { leadChatId: top.id })
+  await hand(kept.workspaceId, false)
+  const used = (await get()).board.brakes.tasks.used
+  await byAgent(kept.id, 'Fourth')
+  expect(await ran('Fourth')).toEqual(ofOwner(kept.id))
+  expect((await get()).board.brakes.tasks.used).toBe(used)
+})
+
+test('the bot starts nothing in a main chat that the user takes back while the folder of the task is made', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { tell, chat, client, project, chatNamed, inputs, get } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const top = await family(world)
+  const create = vi.spyOn(Workspaces.prototype, 'create').mockImplementationOnce(async function (
+    this: Workspaces,
+    params,
+  ) {
+    const made = await this.create(params)
+    await client().request('bot.hand', { workspaceId: top.workspaceId, to: false })
+    return made
+  })
+  onTestFinished(() => create.mockRestore())
+  await tell('One.', tool('new_task', { project: project.id, name: 'Late', task: 'Say Late', under: 'Top' }))
+  expect(results(chat.events)).toContain('The owner took "Top" back while the task was made, so nothing was started.')
+  // Nothing of it stays, and it counts for nothing.
+  expect(await chatNamed('Late')).toBeUndefined()
+  const names = (await client().request('workspace.list', { projectId: project.id })).map(({ name }) => name)
+  expect(names).not.toContain('Late')
+  expect(inputs.filter(({ text }) => text.endsWith('Say Late'))).toEqual([])
+  expect((await get()).board.brakes.tasks.used).toBe(0)
+  expect(noticesOf(top.events).join('\n')).not.toContain('Vecdo Bot started')
 })
 
 test('what the bot does with who manages the tasks has an end, and a paused main chat stays as it is', async () => {

@@ -2105,12 +2105,17 @@ export class Workspaces {
   /**
    * The main chat a new task belongs to: the chat it was split off from, or the main chat that chat belongs to itself,
    * so that all the tasks of one piece of work are managed from one chat. A task that Vecdo Bot started is a main chat
-   * of its own for what it splits off: the bot leads many pieces of work, and each keeps its tasks together.
+   * of its own for what it splits off: the bot leads many pieces of work, and each keeps its tasks together. So is one
+   * whose main chat someone else leads, like the only one of a main chat that the user handed over, or the only one
+   * that they kept (`Store.handedOver`): what it splits off is of who leads it, and never goes past them to the other.
    */
   #leadOf(chatId: string | null): string | null {
     if (!chatId) return null
-    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
-    return leadChatId && leadChatId !== this.#store.getBot().chatId ? leadChatId : chatId
+    const { id, leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    if (!leadChatId || leadChatId === this.#store.getBot().chatId) return chatId
+    const main = this.#store.findChat(leadChatId)
+    const ofBot = this.#store.handedOver()
+    return main && ofBot.has(id) !== ofBot.has(main.workspaceId) ? chatId : leadChatId
   }
 
   async #create(params: Params<'workspace.create'>): Promise<Workspace> {

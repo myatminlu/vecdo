@@ -242,8 +242,13 @@ export class BotTools {
       const workspace = await this.#workspaces.create(create.data)
       const chat = this.#store.createChat({ id: randomUUID(), workspaceId: workspace.id, title: name })
       try {
-        // The owner may have pressed Stop while the folder was made.
+        // The owner may have pressed Stop while the folder was made, or taken the main chat back: then it would be a task
+        // of theirs, which the bot never starts.
         this.#bot.mayAct()
+        if (main && !this.#bot.leads(chat.id)) {
+          const name = inLine(main.workspace.name, 80)
+          throw new BotRefused(`The owner took "${name}" back while the task was made, so nothing was started.`)
+        }
         this.#bot.noteAction(
           'start',
           `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.`,
@@ -492,7 +497,10 @@ export class BotTools {
     return set && efforts.includes(set) ? set : null
   }
 
-  /** The main chat that a new task goes under: the one that is named, or that of the task that is named. */
+  /**
+   * The main chat that a new task goes under: the one that is named, or that of the task that is named. Where the user
+   * leads that one, the task itself, which `Workspaces` then takes for the main chat too.
+   */
   #mainFor(which: string): Main {
     const task = this.#own(which)
     const main = mainOf(this.#store, task.workspace) ?? task
