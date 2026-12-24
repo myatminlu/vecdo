@@ -2131,6 +2131,16 @@ export class Workspaces {
       throw new RequestError('invalid', 'Start a new branch from a branch, or go on with one, not both')
     if (from) await localBranch(project, from)
     if (branch) await this.#free(project, branch)
+    const folder = await this.#newFolder(project, name, { from, branch })
+    return this.#store.addWorkspace({ ...{ id, projectId, name, leadChatId }, ...folder })
+  }
+
+  /** A new folder for a task of a project, on a new branch of its own, or on `branch`. In the queue of the project. */
+  async #newFolder(
+    project: Project,
+    name: string,
+    { from = null, branch = null }: { from?: string | null; branch?: string | null } = {},
+  ): Promise<Pick<Workspace, 'path' | 'branch' | 'base' | 'copy'>> {
     // A folder without git starts as it is now.
     const history = project.git ? null : await this.#history(project)
     const source = history ?? project.path
@@ -2154,11 +2164,103 @@ export class Workspaces {
       // Without an upstream, also when it starts from origin: the task's branch is its own, and a push never goes to main.
       else await git(source, 'worktree', 'add', '--quiet', '--no-track', '-b', own, path, start)
       const base = await git(path, 'rev-parse', 'HEAD')
-      return this.#store.addWorkspace({
-        ...{ id, projectId, name, branch: branch ?? own, path, base },
-        ...{ copy: !project.git, leadChatId },
+      return { path, branch: branch ?? own, base, copy: !project.git }
+    }
+  }
+
+  /**
+   * Moves a task to another project, like a chat that was started in the wrong one, as the owner asked on 2026-12-23. Only
+   * without work of its own, which belongs to the project it leaves. The new folder is made first, beside the old one, and
+   * then the task changes over in one step, `changed`, in which no turn can start: a task never is without its folder, and
+   * a message that comes meanwhile wins. Only then the old folder goes, with its branch, which has nothing of its own.
+   * `null`: it is there already.
+   */
+  async move(
+    id: string,
+    projectId: string,
+    changed: (from: Workspace, to: Workspace) => void,
+  ): Promise<Workspace | null> {
+    const from = this.#store.getWorkspace(id)
+    if (from.projectId === projectId) return null
+    this.#notBot(from)
+    if (from.archivedAt !== null)
+      throw new RequestError('invalid', `"${from.name}" is archived. Restore it first, then move it.`)
+    if (from.automationId !== null)
+      throw new RequestError('invalid', `"${from.name}" is a run of an automation, which stays in its project.`)
+    this.#notBusy(from)
+    const project = await this.#noticeGit(this.#store.getProject(projectId))
+    await this.#withoutWork(from)
+    if (project.git) await this.#fetchNewest(project, null, { reusePrefetch: true })
+    const made = await this.#alone(projectId, () => this.#newFolder(project, from.name))
+    const old = this.#allParts(from)
+    let to: Workspace
+    try {
+      // Before the task changes over: after it, they would be those of a turn that has started there.
+      await this.#leaving(from)
+      // Something may have happened while the folder was made, like a message or a file from the user's editor.
+      await this.#withoutWork(from)
+      const now = this.#store.getWorkspace(id)
+      if (now.projectId !== from.projectId || now.path !== from.path || now.archivedAt !== null)
+        throw new RequestError('busy', `"${from.name}" was changed meanwhile. Try again.`)
+      this.#notBusy(now)
+      to = this.#store.moveWorkspace(id, { projectId, ...made })
+    } catch (error) {
+      await this.#discard({ ...from, projectId, ...made, repositories: [] })
+      throw error
+    }
+    changed(from, to)
+    await this.#leaveBehind(from, old).catch((error: unknown) => {
+      // The task is in its new folder. What is left of the old one has no work, and a program may still hold it.
+      console.error(`The folder that "${from.name}" left could not be removed`, error)
+    })
+    return to
+  }
+
+  /** Throws when a task has work of its own, which would be lost or stay behind when it goes to another project. */
+  async #withoutWork(workspace: Workspace): Promise<void> {
+    const left = await this.leftIn(workspace.id)
+    const { name } = this.#store.getProject(workspace.projectId)
+    const has = [
+      ...(left.commits > 0 ? [`${left.commits} ${left.commits === 1 ? 'commit' : 'commits'}`] : []),
+      ...(left.files > 0 ? [`${left.files} changed ${left.files === 1 ? 'file' : 'files'}`] : []),
+      ...(left.onlyHere.length > 0 ? [`${left.onlyHere.slice(0, 3).join(', ')}, which only its folder has`] : []),
+    ]
+    if (!left.read)
+      throw new RequestError(
+        'invalid',
+        `Vecdo could not read the folder of "${workspace.name}", so it stays in ${name}.`,
+      )
+    if (has.length > 0)
+      throw new RequestError(
+        'invalid',
+        `"${workspace.name}" has work in ${name}: ${has.join(' and ')}. That belongs there, so the task stays. Start a new conversation in the other project instead.`,
+      )
+  }
+
+  /** Takes back the folder that was made for a task which did not move after all. */
+  async #discard(workspace: Workspace): Promise<void> {
+    const { path, branch, base } = workspace
+    const queue = workspace.projectId
+    const part: Part = { repository: null, name: '', path, workspace, branch, base, queue }
+    await this.#leaveBehind(workspace, [part]).catch((error: unknown) => console.error(`${path} is left over`, error))
+  }
+
+  /** Removes folders that a task has left without work, as when it is deleted, but the task and its notes stay. */
+  async #leaveBehind(workspace: Workspace, parts: Part[]): Promise<void> {
+    const kept = parts.map((part) => this.#keptAt(part))
+    const going = parts.filter(({ path }) => existsSync(path) && this.#isOwnPlace(path))
+    const aside = await this.#setAside(
+      going.map(({ path, queue }) => ({ path, label: 'its old folder', queue })),
+      { what: `The old folder of "${workspace.name}" cannot be removed now`, nothing: 'It has no work of the task.' },
+    )
+    for (const [n, part] of parts.entries()) {
+      await this.#alone(part.queue, async () => {
+        await this.#forgetFolder(part)
+        await this.#backups.forget(kept[n] as Kept)
+        await this.#deleteBranch(part)
       })
     }
+    await removeAside(aside)
   }
 
   /**

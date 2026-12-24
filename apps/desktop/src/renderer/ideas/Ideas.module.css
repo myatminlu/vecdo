@@ -45,6 +45,16 @@
   min-width: 0;
 }
 
+/* In the box for one idea the words have the room, also for a long one. */
+.editorLarge {
+  composes: editor;
+}
+
+.editorLarge [data-composer] {
+  min-height: min(220px, 32vh);
+  max-height: 56vh;
+}
+
 .project {
   composes: ui soft from "../type.module.css";
   display: flex;
@@ -91,6 +101,11 @@
   border: 1px solid var(--line-card);
   border-radius: 14px;
   background: var(--bg-raised);
+  cursor: pointer; /* A click opens it, large. */
+}
+
+.card:hover {
+  border-color: var(--line-focus);
 }
 
 .pictures {
@@ -178,7 +193,7 @@
   composes: meta quiet from "../type.module.css";
 }
 
-/* The dialog that keeps an idea from anywhere */
+/* The one large box for an idea: over what the window shows, and alone in its own window over the other apps */
 .dim {
   position: fixed;
   inset: 0;
@@ -186,15 +201,12 @@
   display: grid;
   justify-items: center;
   align-items: start;
-  padding-top: 18vh;
+  padding-top: 12vh;
   background: rgb(0 0 0 / calc(0.5 * var(--dim)));
 }
 
 .dialog {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 600px;
+  width: 760px;
   max-width: calc(100vw - 48px);
   padding: 18px;
   border: 1px solid var(--line-card);
@@ -203,9 +215,71 @@
   box-shadow: 0 24px 60px rgb(0 0 0 / calc(0.6 * var(--shadow)));
 }
 
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.boxHead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.boxAbout {
+  composes: meta quiet cut from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
 .dialogTitle {
   composes: uiStrong main from "../type.module.css";
+  flex: none;
   margin: 0;
+}
+
+/* The box over the other apps fills its window, and its head moves it. */
+.alone {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 16px 18px;
+  overflow-y: auto;
+  background: var(--bg-raised);
+}
+
+.alone .boxHead {
+  -webkit-app-region: drag;
+}
+
+.alone .boxHead button {
+  -webkit-app-region: no-drag;
+}
+
+/* The words fill the window, whatever files are above them. */
+.alone .box,
+.alone .editorLarge,
+.alone .editorLarge > section,
+.alone .editorLarge :has(> [data-composer]) {
+  flex: 1;
+  min-height: 0;
+}
+
+.alone .editorLarge [data-composer] {
+  flex: 1;
+  min-height: 60px;
+  max-height: none;
+}
+
+.said {
+  composes: uiMedium main from "../type.module.css";
+  display: grid;
+  place-items: center;
+  height: 100vh;
+  margin: 0;
+  background: var(--bg-raised);
 }
 
 .project:focus-visible,

@@ -33,6 +33,7 @@ import {
   type McpServer,
   nextDue,
   OLD_LEFT,
+  offeredWhy,
   type Project,
   type ProjectBranch,
   type ProjectChecks,
@@ -426,6 +427,16 @@ export function keptWords(event: Omit<Extract<TurnEvent, { type: 'backup' }>, 't
   return `${before}: ${event.what}${event.detail ? ` · ${event.detail}` : ''} · until ${until}. Undo is in the app, in Settings › Storage.`
 }
 
+/** A command that ran without a question although Vecdo could not read a script of it first. */
+export const unreadWords = ({ command }: { command: string }): string =>
+  `Ran without asking, as Vecdo could not read a script in it first: ${command.split('\n')[0]}`
+
+/** The task went to another project, or Vecdo offers it, which the user does in the app. */
+export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { type: 'task.moved' }>, 'type'>): string =>
+  did === 'offered'
+    ? `All tasks of this chat are in ${to.name}${offeredWhy(why)}. Move it there in the app, if you want.`
+    : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
+
 /** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
 export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
   did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
@@ -459,6 +470,9 @@ export function describeAsking({ askBefore, answerAfter }: Pick<Settings, 'askBe
     askBefore.backedUp
       ? `They ask before deleting or rewriting git history, also what Vecdo kept first. ${dim('Turn it off: vecdo ask kept off')}`
       : `They do not ask before deleting or rewriting git history that Vecdo kept and proved first: Undo puts it back for ${BACKUP_DAYS} days. ${dim('Turn it on: vecdo ask kept on')}`,
+    askBefore.unread
+      ? `They ask before scripts that Vecdo cannot read first. ${dim('Turn it off: vecdo ask unread off')}`
+      : `Scripts that Vecdo cannot read first run in the data guard without asking, and with Full access are asked once for each task. ${dim('Ask every time: vecdo ask unread on')}`,
     line(askBefore.push, 'pushing to other branches, merging or deploying', 'push'),
     line(askBefore.publish, 'publishing', 'publish'),
     line(askBefore.branch, 'pushing their own branch or opening its pull request', 'branch'),
@@ -740,6 +754,12 @@ export class Transcript {
         break
       case 'learned':
         this.#line(dim(`${learnedWords(event)}\n`))
+        break
+      case 'task.moved':
+        this.#line(dim(`${movedWords(event)}\n`))
+        break
+      case 'unread.ran':
+        this.#line(dim(`  ${unreadWords(event)}\n`))
         break
       case 'lead.asked':
       case 'lend.asked':

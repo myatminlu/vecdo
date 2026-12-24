@@ -82,12 +82,16 @@ export function ownAnswerHint(decision: Decision): string {
 
 /**
  * How long it lasts at first: "Always in this project" when the engine suggests it, because the user has allowed the
- * same a few times, else once.
+ * same a few times, "For this task" for a script that Vecdo cannot read first, which it asks once for each task, else
+ * once.
  */
 export function startingScope(decision: Decision): string {
-  const always = decision.options.find((option) => option.label === PERMISSION.always)
-  return always?.recommended ? PERMISSION.always : PERMISSION.once
+  const suggested = decision.options.find(({ label, recommended }) => recommended && LASTING.has(label))
+  return suggested?.label ?? PERMISSION.once
 }
+
+/** The answers that last longer than once. */
+const LASTING = new Set<string>([PERMISSION.forTask, PERMISSION.always])
 
 /** Answers besides how long it lasts, like "Trust notes" for a tool of an MCP server that says it only reads. */
 export function otherAnswers(decision: Decision): Decision['options'] {
@@ -95,22 +99,24 @@ export function otherAnswers(decision: Decision): Decision['options'] {
   return decision.options.filter((option) => !known.has(option.label))
 }
 
-/** What the footer says: what "Always in this project" will allow, while it is chosen. */
+/** What the footer says: what "Always in this project" or "For this task" will allow, while it is chosen. */
 export function scopeNote(decision: Decision, scope: string): string | null {
-  if (scope !== PERMISSION.always) return null
-  return decision.options.find((option) => option.label === PERMISSION.always)?.description ?? null
+  if (!LASTING.has(scope)) return null
+  return decision.options.find((option) => option.label === scope)?.description ?? null
 }
 
 /**
- * Which look of the design a decision has. A permission that may last longer has "How long it lasts". One that can lose
- * data is asked every time, so it never offers more than once, also when the engine would.
+ * Which look of the design a decision has. A permission that may last longer has "How long it lasts": the engine offers
+ * it, never for what can lose data, but for what it only cannot read first, and then says what that allows.
  */
 export function lookOf(decision: Decision): 'question' | 'spend' | 'signIn' | 'scoped' | 'once' {
   if (decision.category === 'question') return 'question'
   if (decision.category === 'spend') return 'spend'
   // A sign-in in the browser, like to Figma, which only the user can do: its button opens the browser.
   if (decision.category === 'signIn') return 'signIn'
-  return decision.options.some((option) => option.label === PERMISSION.always) ? 'scoped' : 'once'
+  const lasts = ({ label, description }: Decision['options'][number]) =>
+    label === PERMISSION.always || (label === PERMISSION.forTask && description !== null)
+  return decision.options.some(lasts) ? 'scoped' : 'once'
 }
 
 /** Normalizes an option label for Decider recommendation matching (strips "(Recommended)", spaces, case). */

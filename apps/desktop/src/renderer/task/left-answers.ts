@@ -64,6 +64,19 @@ export const useKept = (id: string): Kept | null => useSyncExternalStore(subscri
 /** What a card keeps now, also before it is drawn again, like for two clicks in the same moment. */
 export const keptOf = (id: string): Kept | null => kept[id] ?? null
 
+/** Every card that something was kept for, the same object until one changes. */
+export const useAllKept = (): Readonly<Record<string, Kept>> => useSyncExternalStore(subscribe, () => kept)
+
+/**
+ * Whether the user dealt with what the last answer of a chat left to them: its answers went, or every thing was skipped,
+ * after the answer ended. The ids of cards begin with the one of their chat.
+ */
+export const answeredSince = (all: Readonly<Record<string, Kept>>, chatId: string, endedAt: number): boolean =>
+  Object.entries(all).some(([id, { sent, at }]) => sent && at >= endedAt && id.startsWith(`${chatId}:`))
+
+/** Takes what a chat left to the user out of the Decision Box. Its card stays in the chat, where it can be answered. */
+export const setAside = (chatId: string, turnId: string): void => keep(`${chatId}:${turnId}:aside`, { sent: true })
+
 /** The cards whose answers are on their way now: one message at a time for each. */
 const sending = new Set<string>()
 

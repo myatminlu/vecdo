@@ -35,7 +35,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../ta
 import { LatestTab } from '../task/LatestTab.tsx'
 import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
-import { type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
+import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
@@ -235,7 +235,7 @@ export function BotPage(props: PageProps) {
             choosing={choosing}
             choiceProblem={choiceProblem}
             inChat={inChat}
-            onPreview={(shown, projectId) => open(tabOfPage(shown, projectId))}
+            onPreview={(shown, projectId, from) => open(tabOfPage(shown, projectId, from))}
           />
         </div>
         {board && tabs && room && !whole && (
@@ -316,7 +316,7 @@ function BotChat({
   /** Does something in the chat, which comes back first when it is under the tabs. */
   inChat: (then: () => void) => void
   /** Opens the page that a task of a project showed for its question. */
-  onPreview: (page: ShownPage, projectId: string) => void
+  onPreview: (page: ShownPage, projectId: string, chatId: string) => void
 }) {
   const { client } = state
   const chat = data.chats.find(({ id }) => id === chatId)
@@ -382,6 +382,7 @@ function BotChat({
     () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
   )
+  const askedPage = useMemo(() => (decision && askedIn ? pageOfQuestion(askedIn, decision) : null), [decision, askedIn])
   const said = useMemo(() => (askedIn ? transcript(askedIn) : []), [askedIn])
   const askedWhere = asker?.workspace?.id ?? null
   const locator = useMemo(
@@ -655,8 +656,10 @@ function BotChat({
             onFold={fold}
             onOpenTask={asker.workspace ? () => onOpenTask(asker.workspace?.id ?? '') : null}
             shown={showedFor.files}
-            page={showedFor.page}
-            onPage={asker.workspace ? (page) => onPreview(page, asker.workspace?.projectId ?? '') : null}
+            page={askedPage}
+            onPage={
+              asker.workspace ? (page) => onPreview(page, asker.workspace?.projectId ?? '', decision.chatId) : null
+            }
             read={readAttachment}
             locator={locator}
           />

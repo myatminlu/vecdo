@@ -4,6 +4,8 @@ import type { KeyPress } from '../panel/tools.ts'
 
 export type Shortcut =
   | 'new'
+  /** The screen New conversation, from anywhere, also from a chat, where `new` opens a tab. */
+  | 'newScreen'
   | 'search'
   | 'settings'
   | 'decisions'
@@ -39,6 +41,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
     if (event.code === 'BracketLeft' || event.key === '{') return 'previousTab'
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
     if (is('i')) return 'idea'
+    if (is('n')) return 'newScreen'
     if (is('u')) return 'folder'
     if (is('m')) return 'dictate'
     if (is('l')) return 'talk'
@@ -78,7 +81,8 @@ export function taskKeyOf(
 
 /** Every key of the app, for Settings, Keyboard shortcuts: `keys` as on a Mac, with ⌘ for Ctrl elsewhere. */
 export const SHORTCUTS: { name: string; keys: string }[] = [
-  { name: 'New conversation', keys: '⌘N' },
+  { name: 'New conversation in a tab, in the project of this chat', keys: '⌘N' },
+  { name: 'New conversation', keys: '⇧⌘N' },
   { name: 'Search tasks, projects and what was said', keys: '⌘K' },
   { name: 'Decision Box', keys: '⌘I' },
   { name: 'Keep an idea, with the words that are selected', keys: '⇧⌘I' },

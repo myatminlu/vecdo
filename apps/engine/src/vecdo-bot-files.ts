@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { Attachment, AttachmentUpload, SharedFolder } from '@vecdo/protocol'
+import {
+  type Attachment,
+  type AttachmentUpload,
+  MESSAGE_ATTACHMENT_BYTES,
+  MESSAGE_FILES,
+  MESSAGE_FOLDERS,
+  type SharedFolder,
+} from '@vecdo/protocol'
 import { type Attachments, type Kept, PICTURES } from './attachments.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
@@ -74,7 +81,10 @@ function added(store: Store): { files: Attachment[]; folders: SharedFolder[] } {
   }
 }
 
-/** The files that the bot hands on, as a new message has them, by what it named. Throws the first that it cannot name. */
+/**
+ * The files that the bot hands on, as a new message has them, by what it named. Throws the first that it cannot name, and
+ * when they are more than one message takes, like of several messages of the owner: nothing is left out without a word.
+ */
 export function handedOn(
   asked: string[],
   store: Store,
@@ -83,7 +93,7 @@ export function handedOn(
 ): { attachments: AttachmentUpload[]; folders: string[] } {
   if (asked.length === 0) return { attachments: [], folders: [] }
   const all = added(store)
-  const uploads = new Map<string, AttachmentUpload>()
+  const files = new Map<string, Attachment>()
   const folders = new Set<string>()
   for (const which of asked) {
     const wanted = which.trim()
@@ -99,11 +109,21 @@ export function handedOn(
       throw refuse(
         `The owner added no file or folder "${inLine(wanted, 100)}" here. Use the id or the path as Vecdo wrote it.`,
       )
-    const { name, mediaType, data } = attachments.read(file.id)
-    // A copy of its own, because the files of a chat go with that chat.
-    uploads.set(file.id, { id: randomUUID(), name, mediaType, data })
+    files.set(file.id, file)
   }
-  return { attachments: [...uploads.values()], folders: [...folders] }
+  const tooMuch =
+    files.size > MESSAGE_FILES || folders.size > MESSAGE_FOLDERS
+      ? `At most ${MESSAGE_FILES} files and ${MESSAGE_FOLDERS} folders go with one message, and these are ${files.size} and ${folders.size}.`
+      : [...files.values()].reduce((sum, { size }) => sum + size, 0) > MESSAGE_ATTACHMENT_BYTES
+        ? 'These files are larger than 25 MB together, which is the most for one message.'
+        : null
+  if (tooMuch) throw refuse(`${tooMuch} Nothing was sent. Hand on fewer now, and the rest with message_task.`)
+  const uploads = [...files.keys()].map((id) => {
+    const { name, mediaType, data } = attachments.read(id)
+    // A copy of its own, because the files of a chat go with that chat.
+    return { id: randomUUID(), name, mediaType, data }
+  })
+  return { attachments: uploads, folders: [...folders] }
 }
 
 /** What stands beside the last words of the owner, so that a later turn can still hand it on. */

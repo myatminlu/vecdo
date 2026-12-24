@@ -29,9 +29,11 @@ import {
   keptWords,
   lastLines,
   learnedWords,
+  movedWords,
   replyLine,
   secretWords,
   thoughtLine,
+  unreadWords,
   VERBS,
   whenWords,
 } from '../print.ts'
@@ -204,6 +206,12 @@ export class Transcript extends Container {
         break
       case 'learned':
         this.say(learnedWords(event), quiet)
+        break
+      case 'task.moved':
+        this.say(movedWords(event), quiet)
+        break
+      case 'unread.ran':
+        this.say(unreadWords(event), quiet)
         break
       case 'lead.asked':
       case 'lend.asked':

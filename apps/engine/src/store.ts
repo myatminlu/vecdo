@@ -181,7 +181,7 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
-export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false }
+export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false, unread: false }
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -1589,6 +1589,52 @@ export class Store {
     const byBot = row.id === bot.workspaceId || (row.leadChatId !== null && row.leadChatId === bot.chatId)
     if (!byBot) this.#projectUsed(workspace.projectId)
     return row
+  }
+
+  /**
+   * A task is in another project from now on, with a folder there (`Workspaces.move`). It goes on without the other
+   * repositories of the project that it left and without the branches that it made there.
+   */
+  moveWorkspace(id: string, to: Pick<Workspace, 'projectId' | 'path' | 'branch' | 'base' | 'copy'>): Workspace {
+    this.getWorkspace(id)
+    this.#db.transaction((tx) => {
+      const { projectId, path, branch, base, copy } = to
+      const set = { projectId, path, branch, base, copy, repositories: [] }
+      tx.update(workspaces).set(set).where(eq(workspaces.id, id)).run()
+      tx.delete(madeBranches).where(eq(madeBranches.workspaceId, id)).run()
+    })
+    const workspace = this.getWorkspace(id)
+    this.#changed({ kind: 'workspace', workspace })
+    this.#projectUsed(workspace.projectId)
+    return workspace
+  }
+
+  /** The conversations of CLIs that a chat has, one for each family. */
+  conversationsOf(chatId: string): { family: Family; id: string }[] {
+    return this.#db
+      .select({ family: nativeSessions.family, id: nativeSessions.sessionId })
+      .from(nativeSessions)
+      .where(eq(nativeSessions.chatId, chatId))
+      .all()
+  }
+
+  /** A CLI cannot go on with its conversation of a chat: the next turn begins a new one, from the notes of the task. */
+  forgetSession(chatId: string, family: Family): void {
+    this.#db
+      .delete(nativeSessions)
+      .where(and(eq(nativeSessions.chatId, chatId), eq(nativeSessions.family, family)))
+      .run()
+  }
+
+  /** The moves of the task of a chat to other projects (`task.moved`), the oldest first, each with the turn it follows. */
+  movesOf(chatId: string): (Extract<TurnEvent, { type: 'task.moved' }> & { turnId: string })[] {
+    return this.#db
+      .select({ turnId: events.turnId, event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), sql`${events.event} ->> '$.type' = 'task.moved'`))
+      .orderBy(asc(events.seq))
+      .all()
+      .flatMap(({ turnId, event }) => (event.type === 'task.moved' ? [{ ...event, turnId }] : []))
   }
 
   /** The folders of all tasks there ever were, also of those that were archived or deleted, which keep their names. */
@@ -3730,6 +3776,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'followup':
     case 'backup':
     case 'learned':
+    case 'unread.ran':
     case 'lead.asked':
     case 'lend.asked':
     case 'handed':
@@ -3748,7 +3795,8 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'turn.started':
     case 'message.added':
     case 'decision.answered':
-    // No words of anyone.
+    // No words of anyone, but the names of projects.
+    case 'task.moved':
     case 'session.started':
     case 'tool.finished':
     case 'skill.used':

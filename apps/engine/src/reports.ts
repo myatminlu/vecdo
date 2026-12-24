@@ -132,6 +132,8 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**${answeredBy(event)}:** ${event.answer}`)
+    if (event.type === 'task.moved' && event.did === 'moved')
+      add('other', `**Vecdo:** The task moved from the project ${event.from.name} to ${event.to.name}.`)
     if (event.type === 'message.added') {
       add(
         'other',

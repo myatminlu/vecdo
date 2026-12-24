@@ -90,6 +90,10 @@ export type Quote = z.infer<typeof Quote>
 export const ATTACHMENT_BYTES = 10 * 1024 * 1024
 /** All the files of one message together. */
 export const MESSAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024
+/** At most this many files go with one message, ten until the owner asked for more on 2026-12-23. */
+export const MESSAGE_FILES = 20
+/** At most this many folders go with one message. */
+export const MESSAGE_FOLDERS = 10
 
 /** A file that comes with a message, like a screenshot, with its content. It travels once, with `turn.start`. */
 export const AttachmentUpload = z.object({
@@ -534,6 +538,16 @@ export function wokeLine({ tasks, away, projects = [], everything, heartbeat }: 
   return `Vecdo woke this chat: ${parts.join(', ') || nothing}`
 }
 
+/** Why only the user moves a task to the project where its tasks are, for after its name: "" where nothing is said. */
+export function offeredWhy(why: readonly ('full' | 'led' | 'unled')[] = []): string {
+  const words = {
+    full: 'where agents have Full access',
+    led: 'which Vecdo Bot leads for you',
+    unled: 'which Vecdo Bot does not lead',
+  }
+  return why.length > 0 ? `, ${why.map((one) => words[one]).join(' and ')}` : ''
+}
+
 const WOKE_WORD: Record<string, string> = {
   'task.finished': 'finished',
   'task.asks': 'asks',
@@ -643,6 +657,31 @@ export const TurnEvent = z.discriminatedUnion('type', [
     text: z.string(),
     rules: z.array(Id),
   }),
+  /**
+   * The task belongs to another project, as the owner asked on 2026-12-23: a chat that was started in the wrong one goes
+   * to where its tasks are (`workspace.move`). `by`: the user, or the engine, when every task that the chat started is in
+   * that project and its own folder has no work. `tasks`: those that went along, for Undo. `offered`: nothing moved yet,
+   * because the move changes what only the user decides, so that only they move it (`why`).
+   */
+  z.object({
+    type: z.literal('task.moved'),
+    did: z.enum(['moved', 'offered']),
+    by: z.enum(['user', 'engine']),
+    from: z.object({ projectId: Id, name: z.string() }),
+    to: z.object({ projectId: Id, name: z.string() }),
+    tasks: z.array(Id),
+    /**
+     * Of what is `offered`: agents have Full access there and not here, or Vecdo Bot leads that project and not this one
+     * (`led`), or the other way round (`unled`).
+     */
+    why: z.array(z.enum(['full', 'led', 'unled'])).optional(),
+  }),
+  /**
+   * A command ran without a question although Vecdo could not read a script or a program of it first, as the owner
+   * decided on 2026-12-23, so that clients list all of them at the end of the turn. `guarded`: in the data guard, which
+   * held it. Else the user had allowed such commands for this task.
+   */
+  z.object({ type: z.literal('unread.ran'), command: z.string(), guarded: z.boolean() }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
    * card for them. It hands nothing over: only `bot.hand` and `bot.handProject` do, with the signature of the app in
@@ -2171,6 +2210,14 @@ export const Settings = z.object({
      * it as it is.
      */
     backedUp: z.boolean().optional(),
+    /**
+     * Before a script or a program that Vecdo cannot read first, and of which nothing that it can read is asked, as the
+     * owner decided on 2026-12-23: off at first, so that it runs in the data guard without a question and the chat lists
+     * it at the end of the turn (`unread.ran`), and with Full access is asked once for each task. On: asked every time.
+     * Never what comes in from elsewhere to run, like curl … | sh. Older engines do not say it, and a client that does not
+     * say it leaves it as it is.
+     */
+    unread: z.boolean().optional(),
   }),
   /**
    * After how many minutes an unanswered question of an agent is answered with the option it recommends. `null`: never.
@@ -3963,6 +4010,16 @@ export const methods = {
    * usage. Refused while it works or waits for the user.
    */
   'workspace.delete': { params: z.object({ id: Id }), result: z.object({ kept: z.array(z.string()) }) },
+  /**
+   * Moves a task to another project, like a chat that was started in the wrong one: it gets a new folder there on a new
+   * branch, and its chats, its notes and the pages that it showed go along. Only a task without work of its own in its
+   * folder, which would belong to the project it leaves, and refused while it works or waits for the user. `tasks`: tasks
+   * of its chats that go along; `stayed` says which of them did not, and why. Repeated, it changes nothing.
+   */
+  'workspace.move': {
+    params: z.object({ id: Id, projectId: Id, tasks: z.array(Id).max(100).optional() }),
+    result: z.object({ workspace: Workspace, stayed: z.array(z.object({ name: z.string(), why: z.string() })) }),
+  },
   'workspace.list': { params: z.object({ projectId: Id.optional() }), result: z.array(Workspace) },
   /** What Vecdo's own folder takes on the disk: by project and task, and the rest. It measures, which takes a moment. */
   'storage.get': { params: z.object({}), result: Storage },
@@ -4064,9 +4121,12 @@ export const methods = {
     params: z.object({ id: Id, paths: z.array(z.string().min(1).max(1_000)).max(LOCATE_PATHS) }),
     result: z.array(Located.nullable()),
   },
-  /** The text of an artifact that an agent of the project showed, as it is now. */
+  /**
+   * The text of an artifact that an agent of the project showed, as it is now. `chatId`: the chat that shows it, which
+   * may have come from another project with a page of the same name (`workspace.move`).
+   */
   'artifact.read': {
-    params: z.object({ projectId: Id, name: ArtifactName }),
+    params: z.object({ projectId: Id, name: ArtifactName, chatId: Id.optional() }),
     result: z.object({ kind: ArtifactKind, text: z.string() }),
   },
   /**
@@ -4221,14 +4281,17 @@ export const methods = {
       /** The message that it replies to. The agent gets its words, and the chat shows them (`Quote`). */
       replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
-      attachments: z.array(AttachmentUpload).max(10).optional(),
+      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES).optional(),
       /** Folders on this computer that the agent reads where they are, by their whole paths. */
-      folders: z.array(z.string().min(1).max(4096)).max(10).optional(),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS).optional(),
       /**
        * Where the words name these files and folders, a folder by the path it is given with here. One that is not of
        * this message, outside the words, or over another, is left out.
        */
-      chips: z.array(TextChip).max(20).optional(),
+      chips: z
+        .array(TextChip)
+        .max(MESSAGE_FILES + MESSAGE_FOLDERS)
+        .optional(),
     }),
     result: Turn,
   },
@@ -4640,9 +4703,9 @@ export const methods = {
     params: z.object({
       id: Id,
       text: z.string().min(1).max(100_000),
-      chips: z.array(TextChip).max(20),
-      attachments: z.array(AttachmentUpload).max(10),
-      folders: z.array(z.string().min(1).max(4096)).max(10),
+      chips: z.array(TextChip).max(MESSAGE_FILES + MESSAGE_FOLDERS),
+      attachments: z.array(AttachmentUpload).max(MESSAGE_FILES),
+      folders: z.array(z.string().min(1).max(4096)).max(MESSAGE_FOLDERS),
       projectId: Id.nullable(),
     }),
     result: Idea,

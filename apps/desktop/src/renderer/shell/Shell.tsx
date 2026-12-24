@@ -44,7 +44,7 @@ import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
 import { bridge } from '../engine.ts'
-import { IdeaCapture } from '../ideas/IdeaCapture.tsx'
+import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
@@ -92,6 +92,7 @@ import { FollowUps } from '../task/follow-ups.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
+import { WhenToAsk } from '../task/UnreadLine.tsx'
 import { VoiceContext } from '../voice/context.ts'
 import { watchFront } from '../voice/seen.ts'
 import { TalkAtEnd } from '../voice/Talk.tsx'
@@ -560,6 +561,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const manage = useManage({
     client,
     projects: data.projects,
+    tasks,
     unreadTasks: activeUnread,
     seeingChatId: seeingId,
     onMarkRead: markRead,
@@ -966,6 +968,7 @@ export function Shell({ client }: { client: EngineClient }) {
       }
       if (shortcut === 'search') setSearching((open) => !open)
       else if (shortcut === 'new') added()
+      else if (shortcut === 'newScreen') open({ kind: 'new', projectId: null })
       else if (shortcut === 'settings') open({ kind: 'settings', page: 'general' })
       else if (shortcut === 'shortcuts') open({ kind: 'settings', page: 'shortcuts' })
       else if (shortcut === 'decisions') open({ kind: 'decisions' })
@@ -1103,6 +1106,8 @@ export function Shell({ client }: { client: EngineClient }) {
     undo: (id: string) => client.request('backup.undo', { id }),
     open: () => go({ kind: 'settings', page: 'storage' }),
   }
+  // From what ran without a question in a chat to where the user can want to be asked.
+  const whenToAsk = () => go({ kind: 'settings', page: 'when' })
   // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
   const learned = {
     rules: data.bot?.learned?.rules ?? null,
@@ -1525,9 +1530,10 @@ export function Shell({ client }: { client: EngineClient }) {
                   />
                 )}
                 {capturing && (
-                  <IdeaCapture
-                    state={state}
-                    data={data}
+                  <IdeaBox
+                    client={client}
+                    projects={data.projects}
+                    idea={null}
                     project={project?.id ?? null}
                     onKept={() => setNote(IDEA_KEPT)}
                     onClose={() => setCapturing(false)}
@@ -1555,13 +1561,15 @@ export function Shell({ client }: { client: EngineClient }) {
   return (
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
-        <HandOvers value={handOvers}>
-          <Lending value={lending}>
-            <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-              <VoiceContext value={voice}>{screen}</VoiceContext>
-            </BotMood>
-          </Lending>
-        </HandOvers>
+        <WhenToAsk value={whenToAsk}>
+          <HandOvers value={handOvers}>
+            <Lending value={lending}>
+              <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                <VoiceContext value={voice}>{screen}</VoiceContext>
+              </BotMood>
+            </Lending>
+          </HandOvers>
+        </WhenToAsk>
       </LearnedRules>
     </KeptBackups>
   )

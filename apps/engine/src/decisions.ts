@@ -444,7 +444,7 @@ export class Decisions {
    * "When to ask" passes, but only when nothing else in the same line needs a question. `workspace`: the folders of the
    * task, its own first. `run`: what the run of an automation may do that this turn is, as the owner decided on
    * 2026-12-09 (2A): a run that only reports is refused without a question, and one that changes code pushes its own
-   * branch and keeps its pull request without one.
+   * branch and keeps its pull request without one. `guarded`: the turn runs in the data guard, as its agent was started.
    */
   async permit(
     turn: Turn,
@@ -454,9 +454,12 @@ export class Decisions {
     about: string | null = null,
     run: 'report' | 'code' | null = null,
     shell: Dialect = 'sh',
+    guarded = false,
   ): Promise<Permission> {
-    const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
-    const line = this.#judge(turn, command, concerns, run)
+    const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
+    const unread = this.#unreadOf(turn, guarded)
+    const concerns = unread === 'asked' ? found.map(asBefore) : found
+    const line = this.#judge(turn, command, concerns, run, unread === 'runs')
     const { worst, open, detail } = line
     const at = placeIn(workspace, folder)
     const letRun = async (goes?: Goes) => {
@@ -482,7 +485,12 @@ export class Decisions {
       partsOf(detail, dialectOf(command, shell)) > 1
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
-    const asked = distinct([first, ...rest].map(({ category, title, rule = detail }) => ({ category, title, rule })))
+    const asked = distinct(
+      [first, ...rest].map(({ category, title, unread, rule = detail }) => ({
+        ...{ category, title, rule },
+        ...(unread ? { unread } : {}),
+      })),
+    )
     const id = randomUUID()
     const taking = this.#taking(turn, id, detail)
     const backups = this.#backups
@@ -575,6 +583,8 @@ export class Decisions {
     command: string,
     concerns: readonly Concern[],
     run: 'report' | 'code' | null,
+    /** What Vecdo cannot read first runs without a question, see `#unreadOf`. */
+    unreadRuns = false,
   ): {
     worst: Concern | undefined
     open: Concern[]
@@ -587,10 +597,15 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given: { concern: Concern; given: Given }[] = []
     const open: Concern[] = []
+    let passed = false
     for (const concern of concerns) {
       if (concern.told || !this.#asks(concern) || (run === 'code' && concern.own)) continue
-      const { category, title, own, rule = detail } = concern
-      const found = this.#given(turn, { category, title, detail, own }, rule, before)
+      if (unreadRuns && concern.unread) {
+        passed = true
+        continue
+      }
+      const { category, title, own, unread, rule = detail } = concern
+      const found = this.#given(turn, { category, title, detail, own, unread }, rule, before)
       if (found) given.push({ concern, given: found })
       else open.push(concern)
     }
@@ -613,6 +628,13 @@ export class Decisions {
         }),
       )
       for (const text of texts) if (text) this.#store.append(turn, { type: 'notice', text })
+      // For the list at the end of the turn. Not a line that the user was asked about: they saw all of it.
+      const forTask = given.some(({ concern }) => concern.unread)
+      if (open.length === 0 && (passed || forTask)) {
+        const shown = detail.length > LONGEST_LISTED ? `${detail.slice(0, LONGEST_LISTED)}…` : detail
+        const ran = this.#hidden(turn, shown, IN_SHELL)
+        this.#store.append(turn, { type: 'unread.ran', command: ran, guarded: unreadRuns })
+      }
       return [...new Set(told)].filter((text) => !texts.has(text))
     }
     const own = run === 'code' && concerns.some((concern) => concern.own && this.#asks(concern))
@@ -712,7 +734,7 @@ export class Decisions {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
     const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
-    const line = this.#judge(turn, command, concerns, null)
+    const line = this.#judge(turn, command, concerns.map(asBefore), null)
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const full = {
       label: FULL_ACCESS,
@@ -850,6 +872,20 @@ export class Decisions {
     return `${asideWords(again)}${others}`
   }
 
+  /**
+   * What happens to a command of a turn of which Vecdo only cannot read a script or a program first (`Concern.unread`),
+   * as the owner decided on 2026-12-23. `runs`: in the data guard, which holds it, without a question, and the chat lists
+   * it at the end of the turn. `forTask`: asked, and the answer may count for the whole task: with Full access, where
+   * nothing holds it, and where the user wants to be asked. `asked`: every time, as before: in a chat of This computer,
+   * where agents may ask to change what is the user's, and in a task that Vecdo Bot leads, which answers first.
+   */
+  #unreadOf(turn: Turn, guarded: boolean): 'runs' | 'forTask' | 'asked' {
+    const projectId = this.#store.projectOf(turn.chatId)
+    const { unguarded, led } = accessOf(this.#store, projectId, turn.chatId)
+    if (led || this.#store.getProject(projectId).computer) return 'asked'
+    return guarded && !unguarded && !this.#store.getSettings().askBefore.unread ? 'runs' : 'forTask'
+  }
+
   /** Whether the user wants to be asked about this. Deleting and spending money are always asked. */
   #asks(concern: Concern): boolean {
     return wantsAsked(concern, this.#store.getSettings().askBefore)
@@ -888,13 +924,16 @@ export class Decisions {
    */
   #given(
     turn: Turn,
-    { category, title, detail, own }: Pick<Decision, 'category' | 'title' | 'detail'> & Pick<Concern, 'own'>,
+    about: Pick<Decision, 'category' | 'title' | 'detail'> & Pick<Concern, 'own' | 'unread'>,
     rule: string | null,
     before: readonly Decision[],
     alsoFull = false,
   ): Given | null {
-    // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass.
-    if (ALWAYS_ASKED.has(category)) return null
+    const { category, own, unread } = about
+    // What can lose data is asked every time, as the card of the app says: not even "for this task" lets it pass. But
+    // what Vecdo only cannot read first goes with an answer for this task that was offered, and with nothing else.
+    if (ALWAYS_ASKED.has(category) && !unread) return null
+    let { title, detail } = about
     // As the store has the questions before and the rules of the project: without the values that the task keeps as
     // secrets, so that a command with one is the same command again, and no rule has a value.
     const hide = (text: string) => this.#store.hides(turn.chatId, text)
@@ -909,7 +948,9 @@ export class Decisions {
     const exact = allowedSubject(projectId, { category, title, detail: rule })
     const forTask = (earlier: Decision) =>
       earlier.answer === PERMISSION.forTask && allowsSame(earlier, { category, title, own }, exact) && proven(earlier)
-    if (permissions.some(forTask)) return { by: 'task' }
+    const offered = (earlier: Decision) => earlier.options.some(({ label }) => label === PERMISSION.forTask)
+    if (permissions.some((earlier) => (!unread || offered(earlier)) && forTask(earlier))) return { by: 'task' }
+    if (unread) return null
     // Showing a password, a key or a token is never let through by Full access or a bypass of all permissions, as the
     // review of #167 asked: only by an answer about it, for this task or always in this project.
     const secret = category === 'secret'
@@ -942,7 +983,7 @@ export class Decisions {
     turn: Turn,
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
       Partial<Pick<Decision, 'backup' | 'consequence'>>,
-    asked: readonly { category: Decision['category']; title: string; rule: string | null }[],
+    asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
     { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID() }: Asking,
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
@@ -953,6 +994,12 @@ export class Decisions {
     asked = this.#store.quoted(turn.chatId, this.#hidden(turn, asked, place))
     // What can lose data is asked every time: only once, never for the task or for good.
     const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
+    // But what Vecdo only cannot read first may go for the whole task, once the user allowed that. Only of itself: with a
+    // push in the same line, the answer would also be one about pushing.
+    const onlyUnread = asked.every((each) => each.unread)
+    const canForTask = canAlways || onlyUnread
+    // It is what the card starts with, unless the user wants to be asked each time.
+    const oncePerTask = onlyUnread && !this.#store.getSettings().askBefore.unread
     // What "Always" grants, each rule of the line, which the app signs with that answer.
     const rules = asked.map((each) => allowedSubject(projectId, { ...each, detail: each.rule }))
     // Allowed again and again: the user probably wants it for good. Each part of the line, so that "Always" is never
@@ -974,7 +1021,7 @@ export class Decisions {
     const covers = covering ?? inWords([...new Set(asked.map(({ rule }) => rule ?? 'this tool'))])
     const options: DecisionOption[] = Object.values(PERMISSION)
       .filter((label) => label !== PERMISSION.everything)
-      .filter((label) => canAlways || (label !== PERMISSION.always && label !== PERMISSION.forTask))
+      .filter((label) => (label === PERMISSION.forTask ? canForTask : canAlways || label !== PERMISSION.always))
       .map((label) =>
         label === PERMISSION.always
           ? {
@@ -982,7 +1029,9 @@ export class Decisions {
               description: `${suggested ? `You allowed this ${times} times. ` : ''}Also later in this project: ${covers}`,
               ...(suggested ? { recommended: true } : {}),
             }
-          : { label, description: null },
+          : label === PERMISSION.forTask && !canAlways
+            ? { label, description: UNREAD_FOR_TASK, ...(oncePerTask ? { recommended: true } : {}) }
+            : { label, description: null },
       )
     // Before "Don't allow", the last one.
     if (extra) options.splice(options.length - 1, 0, { label: extra.label, description: extra.description })
@@ -1013,7 +1062,7 @@ export class Decisions {
       }
       return { allowed: true }
     }
-    if (answer === PERMISSION.once || (answer === PERMISSION.forTask && canAlways)) return { allowed: true }
+    if (answer === PERMISSION.once || (answer === PERMISSION.forTask && canForTask)) return { allowed: true }
     if (answer === PERMISSION.everything && canAlways) return { allowed: true }
     return { allowed: false, message: this.#refusal(id, answer, 'allow this', NOT_ANOTHER_WAY, afterRefusal) }
   }
@@ -1120,6 +1169,13 @@ function placeIn(workspace: string | readonly string[], folder: string | undefin
   const inside = relative(own, folder)
   return inside === '' ? null : inside.startsWith('..') || isAbsolute(inside) ? folder : inside
 }
+
+/** As it was asked before `Concern.unread`: every time. */
+const asBefore = ({ unread: _, ...concern }: Concern): Concern => concern
+/** What "Allow for this task" allows of what Vecdo cannot read first. */
+const UNREAD_FOR_TASK = 'Also whatever else in this task Vecdo cannot read first. The chat lists it.'
+/** How much of a command the list of `unread.ran` keeps: all of it is with the step that ran it. */
+const LONGEST_LISTED = 2000
 
 /** How the notice of data of a database that goes without a question starts, see `toldDeleting` in policy.ts. */
 const DATABASE_TOLD = /^Deletes data of a database on this computer/

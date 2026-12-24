@@ -79,7 +79,9 @@ const load = async () => ({
   ...(await import('../src/renderer/composer/chips.ts')),
   ...(await import('../src/renderer/composer/Composer.tsx')),
   ...(await import('../src/renderer/composer/drafts.ts')),
+  ...(await import('../src/renderer/ideas/IdeaBox.tsx')),
   ...(await import('../src/renderer/ideas/IdeaEditor.tsx')),
+  ...(await import('../src/renderer/ideas/plan.ts')),
   ...(await import('../src/renderer/settings/VoicePage.tsx')),
   ...(await import('../src/renderer/task/Conversation.tsx')),
   ...(await import('../src/renderer/task/transcript.ts')),
@@ -342,10 +344,9 @@ test('under a panel nobody speaks into the message box, and what was said until 
 })
 
 /** A new idea, whose words are kept by who shows it. */
-function Idea({ state, data }: { state: EngineState; data: EngineData }) {
+function Idea({ client }: { client: EngineClient }) {
   const [text, onText] = useState('An idea')
-  const words = { text, onText, idea: null, project: null, onKept: () => {} }
-  return createElement(window_.IdeaEditor, { state, data, ...words })
+  return createElement(window_.IdeaEditor, { client, projects: [], text, onText })
 }
 
 test('Keep and Create only finish while the user still speaks, so that they see the words first', async () => {
@@ -369,7 +370,7 @@ test('Keep and Create only finish while the user still speaks, so that they see 
     expect(screen.querySelector('[data-composer]')?.textContent).toContain('with more words')
     return screen
   }
-  await speaksInto(createElement(Idea, { state, data }), 'Keep')
+  await speaksInto(createElement(Idea, { client: own.client }), 'Keep')
   expect(own.of('idea.save')).toEqual([])
   await click('Keep')
   expect(own.of('idea.save')).toMatchObject([{ text: 'An idea with more words' }])
@@ -382,6 +383,63 @@ test('Keep and Create only finish while the user still speaks, so that they see 
   expect(form.textContent).not.toContain('Give it a name.')
   await click('Create automation')
   expect(form.textContent).toContain('Give it a name.')
+})
+
+test('the large box of an idea waits for what the user still says, and never keeps only that', async () => {
+  const { voice, engine: own } = await composer()
+  const { IdeaBox, NEW_IDEA, VoiceContext, readDraft } = window_
+  const idea = {
+    ...{ id: 'i1', text: 'Bigger cards', chips: [], attachments: [], folders: [], projectId: null },
+    ...{ createdAt: 1, changedAt: 1, usedAt: null },
+  }
+  const closed = vi.fn()
+  const open = async (which: typeof idea | null) => {
+    document.body.replaceChildren()
+    closed.mockClear()
+    const box = createElement(IdeaBox, {
+      ...{ client: own.client, projects: [], idea: which, first: which?.text ?? '', onClose: closed },
+      // Without the dimmed window around it, which is a part of the page outside what a test draws.
+      frame: ({ children }: { children: ReactNode }) => children,
+    })
+    await draw(createElement(VoiceContext.Provider, { value: voice }, box))
+    await click('Dictate')
+    await flush()
+    await own.says({ kind: 'hearing', text: 'and a timeline' })
+  }
+  const words = () => document.querySelector('[data-composer]')?.textContent
+  const come = async () => {
+    await own.says({ kind: 'words', text: 'and a timeline' })
+    await own.says({ kind: 'ended', why: 'done' })
+  }
+  for (const how of ['Done', 'Close and keep it'] as const) {
+    await open(idea)
+    await click(how)
+    expect(closed).not.toHaveBeenCalled()
+    await come()
+    expect(words()).toBe('Bigger cards and a timeline')
+    await click(how)
+    expect(closed).toHaveBeenCalledOnce()
+    expect(own.of('idea.save').at(-1)).toMatchObject({ id: 'i1', text: 'Bigger cards and a timeline' })
+  }
+  expect(own.of('idea.save')).toHaveLength(2)
+
+  // The app ends while they speak: what was heard is behind the words of the idea, not in their place.
+  await open(idea)
+  act(() => voice.control.close())
+  expect(readDraft('idea:i1')).toBe('Bigger cards and a timeline')
+  localStorage.clear()
+
+  // Discard does not leave the last words behind for the next idea.
+  await open(null)
+  await come()
+  await click('Dictate')
+  await flush()
+  await click('Discard')
+  expect(closed).not.toHaveBeenCalled()
+  await come()
+  await click('Discard')
+  expect(closed).toHaveBeenCalledOnce()
+  expect(readDraft(NEW_IDEA)).toBe('')
 })
 
 test('without a key the button says what is missing, with the way to the settings', async () => {

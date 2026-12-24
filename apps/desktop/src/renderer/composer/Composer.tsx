@@ -4,6 +4,8 @@ import {
   isPaused,
   LOW_LEFT,
   MESSAGE_ATTACHMENT_BYTES,
+  MESSAGE_FILES,
+  MESSAGE_FOLDERS,
   type Quote,
   type Settings,
   type SharedFolder,
@@ -111,9 +113,6 @@ const shownOf = (chip: Chip): ChipShown => ({
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 /** ⌥⌘V is a key of a Mac. Elsewhere Ctrl+Alt is AltGr, which writes letters: there the menu alone adds a secret. */
 const SECRET_KEYS = MAC
-/** At most this many files and folders go with one message, as the engine takes them. */
-const MOST_FILES = 10
-const MOST_FOLDERS = 10
 
 /** A path with the home folder as ~. */
 const homeShort = (path: string) => {
@@ -485,8 +484,8 @@ export function Composer({
     const { files, folders } = added
     if (files.length === 0 && folders.length === 0) return
     const parts: Part[] = []
-    const room = MOST_FILES - filesNow().length
-    if (files.length > room) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
+    const room = MESSAGE_FILES - filesNow().length
+    if (files.length > room) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
     if (files.length > 0 && room > 0) {
       const { drafts, problem } = await draftsOf(files.slice(0, room), filesNow())
       if (problem || files.length <= room) chips.onProblem(problem)
@@ -500,9 +499,9 @@ export function Composer({
     for (const path of folders) {
       if (
         foldersNow() + parts.filter((part) => typeof part !== 'string' && part.k === 'folder').length >=
-        MOST_FOLDERS
+        MESSAGE_FOLDERS
       ) {
-        chips.onProblem(`At most ${MOST_FOLDERS} folders go with a message`)
+        chips.onProblem(`At most ${MESSAGE_FOLDERS} folders go with a message`)
         break
       }
       try {
@@ -532,16 +531,18 @@ export function Composer({
       if (typeof part === 'string' || part.k === 'secret' || part.k === 'ref') out.push(part)
       else if (part.k === 'folder') {
         const folder =
-          folders < MOST_FOLDERS ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null))) : null
+          folders < MESSAGE_FOLDERS
+            ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null)))
+            : null
         if (folder) keepFolder(folder)
         if (folder) folders++
         out.push(folder ? { k: 'folder', path: folder.path } : part.path)
       } else {
         // A file of a sent message comes from the engine, which keeps it.
-        const kept = count < MOST_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
+        const kept = count < MESSAGE_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
         if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
           if (kept) chips.onProblem('The files are larger than 25 MB together')
-          else if (count >= MOST_FILES) chips.onProblem(`At most ${MOST_FILES} files go with a message`)
+          else if (count >= MESSAGE_FILES) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
           out.push(part.name)
           continue
         }
@@ -809,7 +810,7 @@ export function Composer({
               ? 'Commands and skills'
               : mentions?.find
                 ? 'Projects, accounts and tasks'
-                : 'Tools, files and folders'
+                : 'Tasks, tools, files and folders'
           }
         >
           {rows.map((row, index) => (

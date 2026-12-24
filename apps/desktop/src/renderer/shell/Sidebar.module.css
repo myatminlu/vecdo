@@ -191,6 +191,10 @@
 .boxCount {
   composes: ui quiet from "../type.module.css";
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .open {
@@ -254,6 +258,60 @@
 .need {
   composes: meta cut from "../type.module.css";
   color: var(--status-waiting);
+}
+
+/* What a finished task left to the user: nothing waits for it, so it is calmer than a question. */
+.boxRow {
+  position: relative;
+  flex: none;
+}
+
+.ring {
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--status-waiting);
+  border-radius: 50%;
+}
+
+.leftLine {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.leftNeed {
+  composes: meta quiet cut from "../type.module.css";
+  min-width: 0;
+}
+
+.leftMore {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+}
+
+/* In the place of its time, while the row is pointed at or has the focus. */
+.aside {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-control);
+  opacity: 0;
+  cursor: pointer;
+}
+
+.aside:focus-visible {
+  opacity: 1;
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
 }
 
 /* Projects: the heading stays, the list under it scrolls. */
@@ -829,5 +887,14 @@
 /* The time makes room for the ···. */
 .taskLine:hover .task > :last-child,
 .taskLineOpen .task > :last-child {
+  visibility: hidden;
+}
+
+/* The × of what a finished task left to the user takes the place of its time while the row is pointed at. */
+.boxRow:hover .aside {
+  opacity: 1;
+}
+
+.boxRow:hover:has(.aside) .time {
   visibility: hidden;
 }

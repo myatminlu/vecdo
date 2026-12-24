@@ -149,7 +149,7 @@ function liveCard(fields: Partial<Decision> = {}, goes: () => Promise<boolean> =
           sent.push(answer)
           return goes()
         },
-        page: { name: 'a-21', title: 'Three buttons', kind: 'html' },
+        page: { page: { name: 'a-21', title: 'Three buttons', kind: 'html' }, forThis: true },
         onPage: ({ name }) => pages.push(name),
         ...more,
       }),

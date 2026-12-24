@@ -16,13 +16,14 @@ export function Confirm({
   onConfirm,
   onClose,
   look = 'danger',
+  enter = true,
   cancel = 'Cancel',
   ready = true,
   other,
 }: {
   title: string
-  /** What happens, in a few sentences. */
-  children: ReactNode
+  /** What happens, in a few sentences. A dialog with a field gets what its Enter does. */
+  children: ReactNode | ((confirm: () => void) => ReactNode)
   /** The words of the button, like "Delete". */
   action: string
   /** Done when it resolves; an error is shown in the dialog. */
@@ -30,6 +31,8 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
+  /** Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. */
+  enter?: boolean
   /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
   cancel?: string
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
@@ -48,6 +51,7 @@ export function Confirm({
   }, [busy, onClose])
 
   const confirm = () => {
+    if (busy) return
     setBusy(true)
     setProblem(null)
     onConfirm().then(onClose, (error: unknown) => {
@@ -59,7 +63,7 @@ export function Confirm({
     <div className={styles.dim} data-dim>
       <div className={styles.dialog} role="alertdialog" aria-modal aria-label={title}>
         <h2 className={styles.title}>{title}</h2>
-        <div className={styles.text}>{children}</div>
+        <div className={styles.text}>{typeof children === 'function' ? children(confirm) : children}</div>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
           <Button look="ghost" disabled={busy} onClick={onClose}>
@@ -78,7 +82,7 @@ export function Confirm({
             </Button>
           )}
           {/* The dialog asks one thing, and Enter answers it. */}
-          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus>
+          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter}>
             {busy ? `${action}…` : action}
           </Button>
         </div>

@@ -129,6 +129,7 @@ test('starting turns the ticked logins into accounts and the ticked folders into
     ...{ push: false, publish: true, branch: false },
     // What the first launch does not ask about stays as it is.
     backedUp: false,
+    unread: false,
   })
 })
 

@@ -46,6 +46,7 @@ import { findGit } from './install.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
 import type { McpServers } from './mcp-servers.ts'
+import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
 import type { Adapters, Runner } from './runner.ts'
@@ -82,6 +83,7 @@ interface Parts {
   decider: Decider
   runner: Runner
   workspaces: Workspaces
+  moves: Moves
   skills: Skills
   installer: SkillInstaller
   mcp: McpServers
@@ -207,6 +209,7 @@ class Connection implements Viewer, Speaker {
       decider,
       runner,
       workspaces,
+      moves,
       skills,
       installer,
       mcp,
@@ -366,6 +369,7 @@ class Connection implements Viewer, Speaker {
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
       'workspace.create': (params) => workspaces.create(params),
       'workspace.addRepository': ({ id, repository }) => workspaces.addRepository(id, repository),
+      'workspace.move': (params) => moves.move(params),
       'workspace.list': ({ projectId }) => store.listWorkspaces(projectId),
       'workspace.changes': ({ id, repository }) => workspaces.changes(id, repository),
       'workspace.network': ({ id }) => store.listNetwork(id),
@@ -373,7 +377,7 @@ class Connection implements Viewer, Speaker {
       'workspace.diff': ({ id, path, repository }) => workspaces.diff(id, path, repository),
       'workspace.files': ({ id, path, repository }) => workspaces.files(id, path, repository),
       'files.find': ({ projectId, workspaceId, query }) => finder.find(projectId, workspaceId, query),
-      'artifact.read': ({ projectId, name }) => context.readArtifact(projectId, name),
+      'artifact.read': ({ projectId, name, chatId }) => context.readArtifact(projectId, name, chatId),
       'workspace.read': ({ id, path, repository, preview }) => workspaces.read(id, path, repository, preview),
       'workspace.locate': ({ id, paths }) => workspaces.locate(id, paths),
       'workspace.apply': ({ id, keep }) => workspaces.apply(id, keep),
