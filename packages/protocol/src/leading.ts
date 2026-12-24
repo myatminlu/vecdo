@@ -1,5 +1,6 @@
 // Which tasks Vecdo Bot leads, as the owner decided on 2026-12-23: those that it started, and those that the user handed
-// over, one by one or with their whole project. The engine goes by it and the apps show it, so both work it out here.
+// over, one by one, with their whole project or, since 2026-12-24, all at once. The engine goes by it and the apps show
+// it, so both work it out here.
 
 /** The longest time for which the user can hand something over. For longer they choose "Until I take it back". */
 export const MOST_HANDED_MS = 7 * 24 * 60 * 60_000
@@ -16,21 +17,34 @@ export interface Leading {
   keptAt?: number | null | undefined
 }
 
+/** A project, as far as it says who leads its tasks. */
+export interface LeadingProject {
+  id: string
+  /** This computer, whose chats are handed over one by one and never as a whole. */
+  computer?: boolean | undefined
+  /** Since when the user has handed it over (`Project.handedAt`). */
+  handedAt?: number | null | undefined
+}
+
 /**
  * The ids of the tasks that Vecdo Bot leads. The nearest word of the user counts, on the way from a task up through its
  * main chats: one that they handed over or that the bot started is the bot's, and else one that they keep is theirs,
  * each with what it split off. Where they said nothing on that way, it is the bot's when they handed over a project on it.
- * `botId`: the chat of Vecdo Bot. `projects`: those that are handed over. `placeOf`: the task of a chat.
+ * While everything is handed over, that is every project but This computer, and only what they took back since is theirs:
+ * what they kept before counts again when it is over.
  */
-export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf }: LeadingBy): Set<string> {
+export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf, everything }: LeadingBy): Set<string> {
   const known = new Map(tasks.map((task) => [task.id, task]))
+  const kept = everything ? new Set(everything.kept) : null
+  const isHanded = ({ id, computer, handedAt }: LeadingProject) => !computer && (handedAt || (kept && !kept.has(id)))
+  const handed = new Set(projects.filter(isHanded).map(({ id }) => id))
   const isLed = (task: Leading): boolean => {
     const seen = new Set<string>()
     let withProject = false
     for (let at: Leading | undefined = task; at && !seen.has(at.id); ) {
       if (at.handedAt || at.leadChatId === botId) return true
-      if (at.keptAt) return false
-      withProject ||= projects.has(at.projectId)
+      if (kept ? kept.has(at.id) : at.keptAt) return false
+      withProject ||= handed.has(at.projectId)
       seen.add(at.id)
       const lead: string | undefined = at.leadChatId ? placeOf(at.leadChatId) : undefined
       at = lead === undefined ? undefined : known.get(lead)
@@ -41,7 +55,11 @@ export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf }
 }
 
 interface LeadingBy {
+  /** The chat of Vecdo Bot. */
   botId: string
-  projects: ReadonlySet<string>
+  projects: readonly LeadingProject[]
+  /** The task of a chat. */
   placeOf: (chatId: string) => string | undefined
+  /** Everything that is handed over at once, as far as it counts now (`VecdoBot.everything`). */
+  everything?: { kept: readonly string[] } | null | undefined
 }
