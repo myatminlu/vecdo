@@ -1,6 +1,15 @@
 import type { About, BotSettings, Manages, Quote, Reference, VecdoBot } from '@vecdo/protocol'
 import { BOT_DEFAULTS, EFFORT_NAMES, leftNow, workOf } from '@vecdo/protocol'
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
@@ -8,28 +17,41 @@ import { Composer, type Picker } from '../composer/Composer.tsx'
 import { outgoing } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { adviceForDecision } from '../decider/plan.ts'
 import { bridge } from '../engine.ts'
+import { PanelEdge } from '../panel/PanelEdge.tsx'
+import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
+import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
+import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
-import { type EngineData, type EngineState, useChatEvents } from '../state/engine-state.ts'
+import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
 import { useStaysAtEnd } from '../task/at-end.ts'
 import { Conversation, type NameOf } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
+import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { LatestTab } from '../task/LatestTab.tsx'
+import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
+import { type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { transcript } from '../task/transcript.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
+import { BotPanel, type ChatNews } from './BotPanel.tsx'
+import { ComputerPart } from './ComputerPart.tsx'
+import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { cursorPoint, type Point } from './gaze.ts'
 import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
+import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
+import { useComputer } from './useComputer.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -57,6 +79,15 @@ interface PageProps {
   board: boolean
   room: boolean
   onRoom: (room: boolean) => void
+  /** Shows the board or hides it, `null` for as there is room. */
+  onBoard?: (board: boolean | null) => void
+  /** What is opened beside the chat, as tabs after the board, like the page of a question. */
+  pages?: BotPages
+  onPages?: (change: (pages: BotPages) => BotPages) => void
+  /** The tabs lie over the whole window, the chat under them, and what that has that the user has not seen. */
+  whole?: boolean
+  onWhole?: (whole: boolean) => void
+  news?: ChatNews
   busy: boolean
   onResume: () => void
   onOpenTask: (workspaceId: string) => void
@@ -69,10 +100,12 @@ interface PageProps {
 
 /**
  * Vecdo Bot: one chat for all projects with the board beside it, as the owner chose on 2026-12-19 (design 1). The
- * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer.
+ * questions of its tasks that are the user's come together here, each with what the bot prepared or would answer, and
+ * what a task showed for its question opens beside the chat, as in the chat of the task.
  */
 export function BotPage(props: PageProps) {
   const { state, bot, board, room, onRoom, data, onOpenTask, onOpenProject, onSettings } = props
+  const { pages = NO_PAGES, onPages, onBoard, whole = false, onWhole = () => {}, news = null } = props
   const { client } = state
   const { settings } = data
   /** With what the bot itself works: one setting, for its composer, its board and its settings. */
@@ -95,18 +128,69 @@ export function BotPage(props: PageProps) {
   }, [projects, workspaces, chats])
   const { chatId } = bot
   const page = useRef<HTMLDivElement>(null)
+  const view = useRef<HTMLDivElement>(null)
   const told = useRef(onRoom)
   told.current = onRoom
+  /** How wide the page is, for the widest that the tabs can be beside the chat. */
+  const [wide, setWide] = useState(0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: with its chat it is another page
   useLayoutEffect(() => {
     const box = page.current
     if (!box) return
-    const look = () => told.current(box.clientWidth >= BOARD_FROM)
+    const look = () => {
+      setWide(box.clientWidth)
+      told.current(box.clientWidth >= BOARD_FROM)
+    }
     look()
     const watch = new ResizeObserver(look)
     watch.observe(box)
     return () => watch.disconnect()
   }, [chatId])
+  // The tabs are as wide as the panel of a task, and the user drags the same edge.
+  const [chosenWidth, setChosenWidth] = useState(keptPanelWidth)
+  const [resizing, setResizing] = useState(false)
+  const width = panelWidth(chosenWidth, true, wide, useWindowWidth())
+  const chooseWidth = (chosen: number | null) => {
+    setChosenWidth(chosen)
+    keepPanelWidth(chosen)
+  }
+  const tabs = pages.list.length > 0
+  const open = (tab: BotTab) => {
+    onPages?.((now) => openPage(now, tab))
+    if (!board) onBoard?.(true)
+  }
+  // The files and pictures of a question open beside the chat too, like in a task.
+  const latest = useRef(open)
+  latest.current = open
+  const preview = useCallback((shown: ChatPreview) => {
+    const tab = attachmentTab(shown)
+    if (tab) latest.current(tab)
+  }, [])
+  // How this computer is, measured only while the user sees it: its part of the board, or its tab.
+  const tabShown = pages.list.find(({ name }) => name === pages.shown) ?? null
+  const seesBoard = chatId !== null && board && !tabShown
+  const computerNow = useComputer(state.client, 'computer.now', seesBoard)
+  const computerLook = useComputer(state.client, 'computer.look', board && tabShown?.kind === 'computer')
+  /** The tabs lie over the chat: over the whole window, or in a narrow one, where nothing of it is left to see. */
+  const covered = board && tabs && (whole || !room)
+  /** What happens in the chat: when that is under the tabs it comes back first, because nothing there takes the keys. */
+  const inChat = (then: () => void) => {
+    if (!covered) return then()
+    if (whole) onWhole(false)
+    else onBoard?.(null)
+    requestAnimationFrame(then)
+  }
+  // The keys stay in reach: from the chat, which goes under the tabs, they go to the button that brings it back.
+  useLayoutEffect(() => {
+    if (covered && view.current?.contains(document.activeElement))
+      page.current?.querySelector<HTMLElement>('[data-whole-toggle]')?.focus()
+  }, [covered])
+  // In a narrow window nothing is left over the chat once the last tab closed, as before it was opened.
+  const hadTabs = useRef(tabs)
+  useEffect(() => {
+    if (hadTabs.current && !tabs && !room) onBoard?.(null)
+    hadTabs.current = tabs
+  }, [tabs, room, onBoard])
   // Never turned on: what it is, and where it is turned on.
   if (!chatId)
     return (
@@ -133,32 +217,75 @@ export function BotPage(props: PageProps) {
       </div>
     )
   return (
-    <div ref={page} className={styles.page}>
-      <BotChat
-        key={chatId}
-        {...props}
-        chatId={chatId}
-        picker={picker}
-        choose={choose}
-        choosing={choosing}
-        choiceProblem={choiceProblem}
-      />
-      {board && (
-        <div className={room ? styles.side : styles.over}>
-          <Board
-            bot={bot}
-            handed={handed}
-            own={settings?.vecdoBot ?? BOT_DEFAULTS}
+    <OpenPreview.Provider value={onPages ? preview : null}>
+      <div
+        ref={page}
+        className={styles.page}
+        data-covered={covered || undefined}
+        style={{ '--panel-width': `${width}px` } as CSSProperties}
+      >
+        <div ref={view} className={styles.view} aria-hidden={covered || undefined}>
+          <BotChat
+            key={chatId}
+            {...props}
+            chatId={chatId}
+            board={seesBoard}
             picker={picker}
-            notes={notes}
-            onOpenTask={onOpenTask}
-            onManage={props.onManage}
-            onOpenProject={onOpenProject}
-            onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
+            choose={choose}
+            choosing={choosing}
+            choiceProblem={choiceProblem}
+            inChat={inChat}
+            onPreview={(shown, projectId) => open(tabOfPage(shown, projectId))}
           />
         </div>
-      )}
-    </div>
+        {board && tabs && room && !whole && (
+          <PanelEdge
+            row={page}
+            width={width}
+            most={panelMost(wide)}
+            onResizing={setResizing}
+            onWidth={chooseWidth}
+            onReset={() => chooseWidth(null)}
+          />
+        )}
+        {board && (
+          <div
+            className={room ? styles.side : styles.over}
+            data-tabs={tabs || undefined}
+            data-still={resizing || undefined}
+            data-whole={(tabs && whole) || undefined}
+          >
+            <div className={styles.inside}>
+              <BotPanel
+                state={state}
+                pages={pages}
+                onPages={(change) => onPages?.(change)}
+                beside={room}
+                onBack={() => inChat(() => focusComposer(false))}
+                whole={tabs && whole}
+                onWhole={onWhole}
+                news={news}
+                board={
+                  <Board
+                    bot={bot}
+                    handed={handed}
+                    own={settings?.vecdoBot ?? BOT_DEFAULTS}
+                    picker={picker}
+                    notes={notes}
+                    computer={onPages && <ComputerPart seen={computerNow} onOpen={() => open(COMPUTER)} />}
+                    onOpenTask={onOpenTask}
+                    onManage={props.onManage}
+                    onOpenProject={onOpenProject}
+                    onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
+                  />
+                }
+                computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+    </OpenPreview.Provider>
   )
 }
 
@@ -178,12 +305,18 @@ function BotChat({
   choose,
   choosing,
   choiceProblem,
+  inChat,
+  onPreview,
 }: PageProps & {
   chatId: string
   picker: Picker | null
   choose: (worksOn: BotSettings['worksOn']) => void
   choosing: RefObject<Promise<void> | null>
   choiceProblem: string | null
+  /** Does something in the chat, which comes back first when it is under the tabs. */
+  inChat: (then: () => void) => void
+  /** Opens the page that a task of a project showed for its question. */
+  onPreview: (page: ShownPage, projectId: string) => void
 }) {
   const { client } = state
   const chat = data.chats.find(({ id }) => id === chatId)
@@ -243,10 +376,25 @@ function BotChat({
     return { workspace, name: askerName(project?.name, title) }
   }
   const asker = decision ? askedBy(decision.chatId) : null
+  // What the task showed for its question, from its own chat, and what the Decider thinks of it, like in the task.
+  const askedIn = useChatsEvents(state, decision ? [decision.chatId] : []).get(decision?.chatId ?? '') ?? null
+  const showedFor = useMemo<ShownFor>(
+    () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
+    [decision, askedIn],
+  )
+  const said = useMemo(() => (askedIn ? transcript(askedIn) : []), [askedIn])
+  const askedWhere = asker?.workspace?.id ?? null
+  const locator = useMemo(
+    () =>
+      askedWhere === null
+        ? null
+        : new Locator((paths) => client.request('workspace.locate', { id: askedWhere, paths })),
+    [client, askedWhere],
+  )
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card folding moves it
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
     if (!box) return
@@ -254,7 +402,7 @@ function BotChat({
       box.scrollTop = box.scrollHeight - heldFrom.current
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
-  }, [blocks, decision?.id, folded])
+  }, [blocks, decision?.id, showedFor, folded])
   const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
 
   const toLatest = () => {
@@ -322,19 +470,19 @@ function BotChat({
       : Promise.resolve(false)
 
   // ⌘L writes to the bot, ⌘. stops what it does now, ⌘↓ goes to the latest message, like in a task.
-  const keys = useRef({ running, stop, latest: toLatest })
-  keys.current = { running, stop, latest: toLatest }
+  const keys = useRef({ running, stop, latest: toLatest, inChat })
+  keys.current = { running, stop, latest: toLatest, inChat }
   useEffect(() => {
     const mac = (bridge?.platform ?? 'darwin') === 'darwin'
     const press = (event: KeyboardEvent) => {
-      const { running, stop, latest } = keys.current
+      const { running, stop, latest, inChat } = keys.current
       const inWords = hasWords(document.activeElement)
       const key = taskKeyOf(shortcutOf(event, mac), { running, folded: false, inWords })
       if (!key) return
       event.preventDefault()
       if (key === 'stop') stop()
-      else if (key === 'latest') latest()
-      else focusComposer(false)
+      else if (key === 'latest') inChat(latest)
+      else inChat(() => focusComposer(false))
     }
     window.addEventListener('keydown', press, true)
     return () => window.removeEventListener('keydown', press, true)
@@ -502,10 +650,15 @@ function BotChat({
             onMove={(step) => setShown((at + step + decisions.length) % decisions.length)}
             onAnswer={answer}
             folder={asker.workspace?.path ?? null}
+            decider={adviceForDecision(data.deciderRuns, said, decision.id)}
             folded={folded}
             onFold={fold}
             onOpenTask={asker.workspace ? () => onOpenTask(asker.workspace?.id ?? '') : null}
+            shown={showedFor.files}
+            page={showedFor.page}
+            onPage={asker.workspace ? (page) => onPreview(page, asker.workspace?.projectId ?? '') : null}
             read={readAttachment}
+            locator={locator}
           />
         )}
         {bot.on ? (
@@ -544,7 +697,7 @@ function BotChat({
                   : undefined
               }
             />
-            {/* The board says it already, beside the chat. */}
+            {/* The board says it already, beside the chat, unless a tab is before it. */}
             {(board ? [] : notes).map((note) => (
               <p key={note} className={styles.hindered} role="status">
                 {note}

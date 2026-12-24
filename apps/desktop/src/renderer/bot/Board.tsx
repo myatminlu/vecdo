@@ -23,6 +23,7 @@ export function Board({
   own,
   picker,
   notes,
+  computer = null,
   onOpenTask,
   onManage,
   onOpenProject,
@@ -37,6 +38,8 @@ export function Board({
   picker: Picker | null
   /** What there is to know about that choice now (`choiceNotes`). */
   notes: string[]
+  /** How this computer is, which all tasks share (ComputerPart.tsx). */
+  computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   /** The user says who manages the tasks of a main chat. */
   onManage: (workspaceId: string, who: Manages) => void
@@ -81,6 +84,8 @@ export function Board({
           <Families families={families} onOpen={onOpenTask} onManage={onManage} />
         </Part>
       )}
+
+      {computer}
 
       {bot.on && handed.length > 0 && (
         <Part title="HANDED OVER">

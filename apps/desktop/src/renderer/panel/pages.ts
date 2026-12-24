@@ -8,6 +8,9 @@ export type FileTab = { name: string; title: string } & (
   | { kind: 'workspace'; file: TaskFile }
 )
 
+/** Pictures and files of a chat, like those that were shown for a question. */
+export type AttachmentTab = Extract<FileTab, { kind: 'attachment' }>
+
 // The pages opened beside the chat, as tabs of the tool panel, without React, so that tests can check them.
 
 /** A page that an agent showed, opened beside the chat as a tab of the tool panel of its task. */
@@ -23,23 +26,26 @@ export interface PageTab {
 }
 
 /**
- * The pages of one task in its panel, after the tools, and the one shown, `null` while a tool is shown. `arriving` was
- * just opened, and slides in.
+ * What is opened as tabs in a panel, after what the panel always has, and the one shown, `null` while none of them is.
+ * `arriving` was just opened, and slides in.
  */
-export interface TaskPages {
-  list: (PageTab | FileTab)[]
+export interface Pages<Tab extends { name: string }> {
+  list: Tab[]
   shown: string | null
   arriving: string | null
 }
 
-export const NO_PAGES: TaskPages = { list: [], shown: null, arriving: null }
+/** The pages of one task in its panel, after the tools. */
+export type TaskPages = Pages<PageTab | FileTab>
+
+export const NO_PAGES: Pages<never> = { list: [], shown: null, arriving: null }
 
 /**
  * The tab of files previewed beside the chat. Files that were shown together, like the pictures of one answer, are one
  * tab, by their first one, whose name stays the same while the user goes through them, as the owner asked on
  * 2026-12-17: the tabs above never change or move on the way. The name of each file is over its picture.
  */
-export function attachmentTab(preview: ChatPreview): FileTab | null {
+export function attachmentTab(preview: ChatPreview): AttachmentTab | null {
   const [first] = preview.files
   const file = preview.files[preview.start]?.file
   if (!first || !file) return null
@@ -51,7 +57,7 @@ export function attachmentTab(preview: ChatPreview): FileTab | null {
 }
 
 /** Opens a page beside the chat as the tab shown, or shows it where it is, with what it is called now. */
-export function openPage(pages: TaskPages, page: PageTab | FileTab): TaskPages {
+export function openPage<Tab extends { name: string }>(pages: Pages<Tab>, page: Tab): Pages<Tab> {
   const at = pages.list.findIndex(({ name }) => name === page.name)
   const list = at === -1 ? [...pages.list, page] : pages.list.with(at, page)
   // One that is shown already stays where it is.
@@ -59,14 +65,14 @@ export function openPage(pages: TaskPages, page: PageTab | FileTab): TaskPages {
 }
 
 /** Shows a page, or the tool of the panel with `null`. */
-export const showPage = (pages: TaskPages, name: string | null): TaskPages => ({
+export const showPage = <Tab extends { name: string }>(pages: Pages<Tab>, name: string | null): Pages<Tab> => ({
   ...pages,
   shown: name,
   arriving: null,
 })
 
 /** Closes the tab of a page. When it was shown, the tab before it is: another page, or else the tool of the panel. */
-export function closePage(pages: TaskPages, name: string): TaskPages {
+export function closePage<Tab extends { name: string }>(pages: Pages<Tab>, name: string): Pages<Tab> {
   const at = pages.list.findIndex((page) => page.name === name)
   if (at === -1) return pages
   const list = pages.list.filter((page) => page.name !== name)

@@ -5,7 +5,7 @@ import { type ChatEvent, type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { Store } from '../src/store.ts'
-import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, together, tool, works } from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
 // yes of it, a command that hides what it does, and what happens at the same moment. When anything is not sure, the
@@ -126,18 +126,16 @@ test('a task that asks and asks stops its answering', async () => {
 
 test('it allows at most fifteen things in ten minutes', async () => {
   // Told of its questions alone, so that how often it may be woken in an hour is not what stops it here.
-  const { plan, led, start, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
-  const tasks = await Promise.all(['One', 'Two', 'Three', 'Four'].map((name) => led(name)))
-  for (let round = 0; round < 4; round++) {
-    for (const name of ['One', 'Two', 'Three', 'Four']) plan.answers.push([{ ...yes, to: `"${name}"` }])
-    for (const [n, name] of ['One', 'Two', 'Three', 'Four'].entries()) {
-      await start(tasks[n]?.id ?? '', OWN_PUSH)
-      if (round < 3 || n < 3) await has(name, 'finished')
-    }
+  const { plan, led, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
+  // Four things of each of four tasks.
+  for (const name of ['One', 'Two', 'Three', 'Four']) {
+    for (let n = 0; n < 4; n++) plan.answers.push([{ ...yes, to: `"${name}"` }])
+    await led(name, together(OWN_PUSH, OWN_PUSH, OWN_PUSH, OWN_PUSH))
+    if (name !== 'Four') await has(name, 'finished')
   }
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
   expect(await log('allow')).toHaveLength(15)
-  // Sixteen turns of tasks one after the other, each with one of the bot, for which a busy computer takes about a minute.
+  // Sixteen questions one after the other, each with a turn of the bot, for which a busy computer takes about a minute.
 }, 180_000)
 
 test('what a line hides behind something harmless counts, and two questions are judged as one', async () => {

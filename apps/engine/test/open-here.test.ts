@@ -226,11 +226,38 @@ test('a page that a command would open in the user’s own browser opens in the 
   expect(commands.at(-1)).toMatchObject({ command: { action: 'open', url: 'https://shop.example.com/cart?item=1' } })
 })
 
-// A test for each kind, because every command is a turn of its own.
-notOnWindows.each([
-  {
-    kind: 'another app by name, and a folder',
-    written: [
+/** The echo agent, which runs the commands of a message, one on each line, in one turn, as a CLI does while it works. */
+function busyAgent(): AgentAdapter {
+  const echo = echoAdapter({ delayMs: 0 })
+  return {
+    ...echo,
+    run(input) {
+      const events = (async function* (): AsyncGenerator<AgentEvent> {
+        for (const text of input.text.split('\n').filter((line) => line.startsWith('run '))) {
+          for await (const event of echo.run({ ...input, text }).events) {
+            if (event.type !== 'turn.finished') yield event
+          }
+          yield { type: 'text.delta', text: '\n' }
+        }
+        yield { type: 'turn.finished' }
+      })()
+      return { events, stop: () => {} }
+    },
+  }
+}
+
+notOnWindows(
+  'what Vecdo does not show runs as the agent wrote it: another app by name, a folder, a program, another kind of address',
+  // 23 commands one after the other, for which a very busy computer may need more than the time of every test.
+  { timeout: 180_000 },
+  async () => {
+    const { client, workspace, commands, say, asWritten, shown, kept } = await setup({ adapter: busyAgent() })
+    writeFileSync(join(workspace.path, 'report.pdf'), 'a report')
+    mkdirSync(join(workspace.path, 'docs'))
+    const large = join(workspace.path, 'demo.mov')
+    writeFileSync(large, '')
+    truncateSync(large, 50 * 1024 * 1024 + 1)
+    const written = [
       // The user asked for another app by name.
       'open -a Preview report.pdf',
       'open -R report.pdf',
@@ -239,24 +266,15 @@ notOnWindows.each([
       'open .',
       'cd docs && open .',
       'open report.pdf docs',
-    ],
-  },
-  {
-    kind: 'what belongs to another app, or starts something',
-    written: [
+      // What belongs to another app, or starts something.
       'open mailto:someone@example.com',
       'open vscode://file/report.pdf',
       'open report.pdf mailto:someone@example.com',
       'open build/Shop.app',
       'open Shop.xcodeproj',
       'open installer.dmg',
-    ],
-  },
-  {
-    // What the viewer of the chat does not show: a program without an ending, which macOS runs in Terminal, an archive,
-    // a script, code, a document of Word.
-    kind: 'what the system runs, unpacks or opens in an app of its own',
-    written: [
+      // What the system runs, unpacks or opens in an app of its own, which the viewer of the chat does not show: a
+      // program without an ending, which macOS runs in Terminal, an archive, a script, code, a document of Word.
       'open build/server',
       'open dist/app.zip',
       'open app.jar',
@@ -264,34 +282,24 @@ notOnWindows.each([
       'open src/index.ts',
       'open LICENSE',
       'open report.docx',
-    ],
-  },
-  {
-    kind: 'what is too large, on another computer or not there, and a program of the project',
-    written: [
       // Too large for the chat, or on another computer: `open` says so itself.
       'open demo.mov',
       'open //server/share/report.pdf',
       // A program of the project with the same name.
       './open report.pdf',
-    ],
+    ]
     // Nothing there, where the CLI says that the command runs: `open` says so itself.
-    gone: 'open gone.pdf',
+    const gone = 'open gone.pdf'
+    // All in one turn: each turn starts about thirty programs, most of them git, and with a turn for each command a busy
+    // computer did not get through them in the time of this test.
+    const lines = [...written, `${gone}${inFolder(workspace.path)}`].map((command) => `run ${command}`)
+    expect((await say(lines.join('\n'))).trimEnd().split('\n')).toEqual([...written, gone].map(asWritten))
+    expect(shown()).toEqual([])
+    expect(kept()).toEqual([])
+    expect(commands).toEqual([])
+    expect(await client.request('decision.list', {})).toEqual([])
   },
-])('what Vecdo does not show runs as the agent wrote it: $kind', async ({ written, gone }) => {
-  const { client, workspace, commands, say, asWritten, shown, kept } = await setup()
-  writeFileSync(join(workspace.path, 'report.pdf'), 'a report')
-  mkdirSync(join(workspace.path, 'docs'))
-  const large = join(workspace.path, 'demo.mov')
-  writeFileSync(large, '')
-  truncateSync(large, 50 * 1024 * 1024 + 1)
-  for (const command of written) expect(await say(`run ${command}`)).toBe(asWritten(command))
-  if (gone) expect(await say(`run ${gone}${inFolder(workspace.path)}`)).toBe(asWritten(gone))
-  expect(shown()).toEqual([])
-  expect(kept()).toEqual([])
-  expect(commands).toEqual([])
-  expect(await client.request('decision.list', {})).toEqual([])
-})
+)
 
 notOnWindows('a command that opens a file among other things does not run, and says how to show it', async () => {
   const { client, workspace, commands, say, asWritten, shown, kept } = await setup()

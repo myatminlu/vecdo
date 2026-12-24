@@ -7,6 +7,18 @@
   min-height: 0;
 }
 
+/* The chat has its place under what lies over it, unseen and out of reach of the keys, so that it is as it was after. */
+.view {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}
+
+.page[data-covered] > .view {
+  visibility: hidden;
+}
+
 .chat {
   flex: 1;
   display: flex;
@@ -15,14 +27,50 @@
   min-height: 0;
 }
 
-/* The board has its place beside the chat while there is room for both. */
+/*
+ * The board has its place beside the chat while there is room for both. Once something is opened beside it, both are tabs
+ * and as wide as the panel of a task, which it glides to. What is in it has its last width at once, so that it does not
+ * wrap anew on the way.
+ */
 .side {
   flex: none;
   display: flex;
+  width: 264px;
+  min-height: 0;
+  overflow: hidden;
+  transition: width var(--motion) var(--ease-out);
+}
+
+.inside {
+  flex: none;
+  display: flex;
+  width: 264px;
   min-height: 0;
 }
 
-/* In a narrow window the chat comes first, and the board lies over it once it is opened. */
+.side[data-tabs],
+.side[data-tabs] .inside {
+  width: var(--panel-width);
+}
+
+/* While its edge is dragged it follows the pointer at once. */
+.side[data-still] {
+  transition: none;
+}
+
+:root[data-motion="less"] .side {
+  transition: none;
+}
+
+/* Over the whole window: over the row, where it keeps its room, so that the chat under it does not move. */
+.side[data-whole] .inside {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  width: auto;
+}
+
+/* In a narrow window the chat comes first, and the board lies over it once it is opened, with tabs over all of it. */
 .over {
   composes: side;
   position: absolute;
@@ -31,8 +79,14 @@
   right: 0;
   bottom: 0;
   max-width: 100%;
+  overflow: visible;
   box-shadow: -12px 0 28px rgb(0 0 0 / calc(0.4 * var(--shadow)));
   animation: vecdo-drop var(--motion-fast) var(--ease-out);
+}
+
+.over[data-tabs],
+.over[data-tabs] .inside {
+  width: 100%;
 }
 
 /* While it is stopped, over the chat only. */

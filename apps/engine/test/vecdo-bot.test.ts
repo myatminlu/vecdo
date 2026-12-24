@@ -6,6 +6,7 @@ import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
 import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
+import { pretendEyes } from './pretend-computer.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot (phase P1 of its design): one chat that starts, watches and tells, woken by the engine and never in a
@@ -87,7 +88,7 @@ test('what it does is no use of a project by the user: "Recent" and a new conver
 })
 
 test('it has its own tools and no other, also when it names one', async () => {
-  const { tell, client, idOf } = await setup()
+  const { tell, client, idOf } = await setup({ computer: pretendEyes() })
   const names = (await tell('Which tools?', 'tools')).split(' ').sort()
   // The one that answers for the user is not even shown until they let it answer.
   expect(names).toEqual(
