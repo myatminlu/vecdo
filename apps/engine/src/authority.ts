@@ -200,21 +200,42 @@ export const WIRES = {
   /** So many questions of one task in a row, within the time. */
   row: 5,
   rowMs: 10 * 60_000,
-  /** So many questions of one task within `rowMs` while the user is not asked, and one more pauses it. */
+  /** While the user is not asked: so many questions of one task within `rowMs`, or steps that nobody could look at. */
   asks: 15,
   /** So often the gate refuses within the time, and the bot is stopped. */
   refused: 3,
   refusedMs: 60 * 60_000,
 }
-/**
- * What a task wanted and did not get, by which it is paused while the user is not asked: more than `WIRES.row` of it
- * within `WIRES.rowMs`. Not what it was allowed, because it is told to do each thing in a line of its own, nor what
- * nobody could look at (`unseen`), which says nothing against it: that counts from the third try of the same step on.
- */
-const NOT_GIVEN = ['deny', 'way', 'aside']
-const UNSEEN_TRIES = 2
 /** The questions of a task that the bot or Vecdo answered. */
 const ANSWERED = ['answer', 'chose']
+/**
+ * By what a task is paused while the user is not asked: more than `most` of these in its log within `WIRES.rowMs`, and
+ * why, in words for the user. What it was allowed counts nowhere, because it is told to do each thing in a line of its
+ * own.
+ */
+const TOO_MUCH = {
+  /** What it wanted and did not get. */
+  wants: {
+    ...{ kinds: ['deny', 'way', 'aside'], most: WIRES.row },
+    why: `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`,
+  },
+  /**
+   * What nobody could look at, which says nothing against it, until there is so much that it would fill the list of the
+   * user. The same step again counts as wanted from its third try on.
+   */
+  unseen: {
+    ...{ kinds: ['unseen'], most: WIRES.asks },
+    why: `Its agent wanted more than ${WIRES.asks} things in ten minutes that nobody could look at, which may mean that something is wrong. Only you let it go on.`,
+  },
+  /** What it asked, as when no answer helps it. */
+  asks: {
+    ...{ kinds: ANSWERED, most: WIRES.asks },
+    why: `Its agent asked more than ${WIRES.asks} questions in ten minutes, which may mean that something is wrong. Only you let it go on.`,
+  },
+}
+const UNSEEN_TRIES = 2
+/** The same of one that tries one step again and again, however long it waits in between. */
+const TRIES_ON = `Its agent tried this more than ${WIRES.row} times, although it may not do it now, which may mean that something is wrong. Only you let it go on.`
 /** One permission of class A in so many is checked too. */
 const SAMPLE = 10
 
@@ -562,10 +583,11 @@ export class Authority {
     const changed = this.#changed(by, id, judged, new AbortController().signal)
     if (changed) return this.#gone(by, decision, bot, changed)
     const allows = decision.category !== 'question' && bot.answer === PERMISSION.once
+    const kind = decision.category === 'question' ? 'answer' : allows ? 'allow' : 'deny'
     const now = this.#now()
     // While the user is not asked, a task that asks and asks is paused alone, by what it did not get.
     const without = this.#store.withoutAsking(chatId)
-    if (without && bot.answer === PERMISSION.no && this.#wantsTooMuch(decision))
+    if (without && kind === 'deny' && this.#tooMuch(decision, 'wants'))
       return this.#leave(decision, bot, refusedByBot(bot.why))
     const touched =
       allows && this.#count(['allow'], WIRES.allowsMs) >= WIRES.allows
@@ -579,7 +601,6 @@ export class Authority {
       this.#halt(touched)
       throw new BotRefused(haltedNow(touched))
     }
-    const kind = decision.category === 'question' ? 'answer' : allows ? 'allow' : 'deny'
     const answer = withoutSecrets(bot.answer ?? '')
     try {
       this.#decisions.answer(id, answer, 'bot', false, {
@@ -673,7 +694,8 @@ export class Authority {
     const tries = question ? { all: 0, here: 0 } : this.#store.triesAside(decision)
     const undecided = !question && isUndecided({ bot: bot ?? null, authority: this.#judgedNow(decision) })
     const unseen = undecided && tries.all < UNSEEN_TRIES
-    const tooMuch = unseen ? null : tries.here >= WIRES.row ? TRIES_ON : this.#wantsTooMuch(decision)
+    const much = question ? 'asks' : unseen ? 'unseen' : 'wants'
+    const tooMuch = tries.here >= WIRES.row ? TRIES_ON : this.#tooMuch(decision, much)
     const other = question || tooMuch || !this.#isNew(turnId, way) ? null : way
     const kind = question ? 'chose' : other ? 'way' : unseen ? 'unseen' : 'aside'
     const answer = question ? ownAnswer(decision) : noOf(decision)
@@ -710,14 +732,11 @@ export class Authority {
     return true
   }
 
-  /**
-   * Whether a task wanted so much in its turn that it did not get, or asked so much in it, that one more pauses it: why, in
-   * words for the user, else `null`.
-   */
-  #wantsTooMuch({ chatId, turnId, category }: Decision): string | null {
+  /** Whether there was so much of this in the turn of a task that one more pauses it: why, else `null`. */
+  #tooMuch({ chatId, turnId }: Decision, of: keyof typeof TOO_MUCH): string | null {
+    const { kinds, most, why } = TOO_MUCH[of]
     const ms = Math.min(WIRES.rowMs, this.#now() - this.#beganAt(turnId))
-    if (category === 'question') return this.#count(ANSWERED, ms, chatId) >= WIRES.asks ? ASKS_ON : null
-    return this.#count(NOT_GIVEN, ms, chatId) >= WIRES.row ? TOO_MUCH : null
+    return this.#count(kinds, ms, chatId) >= most ? why : null
   }
 
   #beganAt(turnId: string): number {
@@ -895,12 +914,6 @@ const GONE = 'It was answered or dropped meanwhile, so there is nothing to answe
 const LEFT = 'Vecdo Bot left it to you.'
 const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
 const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
-/** Why a task is paused while the user is not asked, see `NOT_GIVEN`. */
-const TOO_MUCH = `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`
-/** The same of one that tries one step again and again, however long it waits in between. */
-const TRIES_ON = `Its agent tried this more than ${WIRES.row} times, although it may not do it now, which may mean that something is wrong. Only you let it go on.`
-/** The same of one that asks and asks, as when no answer helps it. */
-const ASKS_ON = `Its agent asked more than ${WIRES.asks} questions in ten minutes, which may mean that something is wrong. Only you let it go on.`
 
 /** Why a question is the user's in a turn that began with Full access as their own. */
 const NO_GUARD =

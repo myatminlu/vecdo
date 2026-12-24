@@ -76,6 +76,14 @@ test('what nobody could look at says nothing against its task, but the same step
   expect([times(said, ONCE_MORE), times(said, 'The rest.')]).toEqual([1, 0])
   expect((await listOf(world))[0]).toMatchObject({ name: 'Loop', detail: OWN_PUSH, times: 6, why })
   expect((await get()).halted).toBeNull()
+  // So much of it would only fill the list of the user.
+  const many = Array.from({ length: 18 }, (_, n) => `run gh pr edit --title "Shop ${n}"`)
+  plan.tasks.set('Many', uses(...many, 'The rest.'))
+  const flood = await task('Flood', 'Many')
+  await has('Flood', 'paused')
+  const more = expect.stringContaining('wanted more than 15 things in ten minutes that nobody could look at')
+  expect(await lastOf(world, flood.id)).toMatchObject({ type: 'turn.paused', by: 'user', why: more })
+  expect((await listOf(world)).filter(({ name }) => name === 'Flood')).toHaveLength(16)
 
   // It has a login again, and refuses what the task tries once more: the list says so, with its reason.
   await usedUp(world, 20)
