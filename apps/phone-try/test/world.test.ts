@@ -24,13 +24,18 @@ test('the pretended phone is added, writes, starts a task, stops all, loses its 
 
   // Two tasks wait for the user from the start, and whatever asks later comes too.
   await becomes(({ screen }) => screen.cards.length === 2)
-  for (const waits of [3, 4, 5]) {
+  for (const waits of [3, 4, 5, 6]) {
     await world.act({ do: 'ask' })
     await becomes(({ screen }) => screen.cards.length === waits)
   }
   const kinds = link.now.screen.cards.map(({ kind }) => kind)
-  expect(kinds.toSorted()).toEqual(['publish', 'push', 'question', 'question', 'question'])
-  for (const waits of [4, 3, 2, 1, 0]) expect((await world.act({ do: 'answer' })).waiting).toBe(waits)
+  expect(kinds.toSorted()).toEqual(['publish', 'push', 'question', 'question', 'question', 'tool'])
+  // With which login a task would work, only the computer says.
+  expect(link.now.screen.cards.find(({ kind }) => kind === 'tool')).toMatchObject({
+    ...{ title: 'Start a new task', rest: 'Your computer says with which login.' },
+  })
+  expect(JSON.stringify(link.now.screen.cards)).not.toContain('Pretended')
+  for (const waits of [5, 4, 3, 2, 1, 0]) expect((await world.act({ do: 'answer' })).waiting).toBe(waits)
   await becomes(({ screen }) => screen.cards.length === 0)
 
   // The bot answers in the language that it is written to, and what the user chooses really starts a task.

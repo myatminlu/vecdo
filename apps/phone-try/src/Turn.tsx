@@ -23,7 +23,7 @@ const Command = ({ text }: { text: string }) => (
 )
 
 function Card({ card, onNext, place }: { card: PhoneCard; place: string | null; onNext: () => void }) {
-  const { task, project, kind, title, detail, cut, also, about, consequence, backup, options, at } = card
+  const { task, project, kind, title, detail, cut, also, about, consequence, backup, rest, options, at } = card
   return (
     <article className="card yours">
       <header>
@@ -43,6 +43,7 @@ function Card({ card, onNext, place }: { card: PhoneCard; place: string | null; 
       </p>
       {detail !== null && <Command text={cut ? `${detail}\n…` : detail} />}
       {cut && <p className="kind">The command is longer. All of it is on your computer.</p>}
+      {rest !== null && <p className="kind">{rest}</p>}
       <dl>
         <Row name="It says" words={about} />
         <Row name="Then" words={consequence} />

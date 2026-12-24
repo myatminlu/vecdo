@@ -126,6 +126,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  type OnPhone,
   pauseRequests,
   preferences,
   projects,
@@ -2288,6 +2289,7 @@ export class Store {
         Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>
       > & {
         teaches?: Teaches | null
+        onPhone?: OnPhone | null
       },
   ): void {
     // At a limit, another account may have gone on with the turn.
@@ -2343,7 +2345,8 @@ export class Store {
   }
 
   /** The migration has given every older decision an account, so the turn is only a net. */
-  #withAccount({ accountId, teaches: _teaches, ...decision }: typeof decisions.$inferSelect): Decision {
+  #withAccount(row: typeof decisions.$inferSelect): Decision {
+    const { accountId, teaches: _teaches, onPhone: _onPhone, ...decision } = row
     return {
       ...decision,
       accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
@@ -2354,6 +2357,12 @@ export class Store {
   teachesOf(id: string): Teaches | null {
     const row = this.#db.select({ teaches: decisions.teaches }).from(decisions).where(eq(decisions.id, id)).get()
     return row?.teaches ?? null
+  }
+
+  /** What a phone is told of a question, as whoever asked it said, `null` when they said nothing (phone-view.ts). */
+  onPhoneOf(id: string): OnPhone | null {
+    const row = this.#db.select({ onPhone: decisions.onPhone }).from(decisions).where(eq(decisions.id, id)).get()
+    return row?.onPhone ?? null
   }
 
   /**

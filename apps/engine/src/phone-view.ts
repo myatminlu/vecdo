@@ -13,6 +13,7 @@ import {
 } from '@vecdo/protocol'
 import { HUB_NAME, toolTitle } from './hub.ts'
 import { withoutSecrets } from './masking.ts'
+import type { OnPhone, PhoneWords } from './schema.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-board.ts'
 import { isOwners } from './vecdo-bot-tools.ts'
@@ -20,8 +21,9 @@ import { BOT_TOOLS } from './vecdo-bot-words.ts'
 
 // What of the engine a phone is told (`phone.ts` of the protocol), made here and nowhere else, each field by its name:
 // nothing goes along because it happens to be in the same object. So a phone never hears of a login, what is left of it,
-// an e-mail address, a setting, a price or a folder of Vecdo. What agents wrote, like a command that waits for the
-// user, it is told in their words, with secrets hidden once more, because it lies in a pocket and not on a desk.
+// an e-mail address, a setting, a price or where something is on the computer. What agents wrote, like a command that
+// waits for the user, it is told in their words, with secrets hidden once more, because it lies in a pocket and not on
+// a desk. A question that the engine wrote names such things too, so who asks it says what a phone is told (`OnPhone`).
 
 /** How much a phone gets at once: more is only counted. */
 const CARDS = 30
@@ -51,11 +53,28 @@ export function phoneBot(bot: Omit<VecdoBot, 'board'>, chat: { status: string; r
 /** Whether a question waits for the user now: not one that the Decider thinks about or that Vecdo Bot looks at first. */
 const isUsers = ({ deciding, bot }: Decision) => !deciding && bot?.did !== 'looks'
 
+/**
+ * What a phone is told of each kind of question when nobody said it (`OnPhone`): the `same` as the computer, where the
+ * words are those of an agent and its command, and only what it is about, where the engine asks. A new kind does not
+ * compile until somebody says here which it is.
+ */
+const UNSAID: Record<Decision['category'], OnPhone> = {
+  ...{ question: 'same', push: 'same', publish: 'same', deploy: 'same', data: 'same', history: 'same' },
+  ...{ secret: 'same', guard: 'same' },
+  tool: { title: 'An agent wants to use a tool', rest: 'Your computer says which and for what.' },
+  signIn: { title: 'A login has to sign in', rest: 'Your computer says which login and where.' },
+  spend: { title: 'A task wants to spend money with an API key', rest: 'Your computer says which key and how much.' },
+}
+
+const NOT_KEPT = 'Vecdo keeps nothing of it first. Your computer says why.'
+
 function phoneCard(store: Store, waiting: Decision): PhoneCard {
   const decision = store.quoted(waiting.chatId, waiting)
   const { name, projectId } = store.getWorkspace(store.getChat(waiting.chatId).workspaceId)
-  const { id, category, title, detail, also, about, consequence, backup, options, createdAt } = decision
-  const command = detail === null ? null : withoutSecrets(detail)
+  const { id, category, also, backup, options, createdAt } = decision
+  const said = store.quoted(waiting.chatId, store.onPhoneOf(id) ?? UNSAID[category])
+  const { title, detail, about, consequence, rest }: PhoneWords = typeof said === 'string' ? decision : said
+  const command = detail ? withoutSecrets(detail) : null
   return {
     id,
     task: inLine(store.quoted(waiting.chatId, name), NAME),
@@ -67,7 +86,9 @@ function phoneCard(store: Store, waiting: Decision): PhoneCard {
     also: also.map((other) => words(other.title)),
     about: wordsOr(about),
     consequence: wordsOr(consequence),
-    backup: wordsOr(backup?.text),
+    // Why nothing is kept may be what the system said, with a path.
+    backup: backup ? (backup.kept ? words(backup.text) : NOT_KEPT) : null,
+    rest: rest ?? null,
     // Those of a permission are what the computer offers, like "Always", which a phone never has.
     options:
       category === 'question'

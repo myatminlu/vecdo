@@ -121,6 +121,8 @@ export const PhoneCard = z.object({
   /** What the answer brings about, and whether Vecdo keeps what goes, both as the engine knows it. */
   consequence: z.string().nullable(),
   backup: z.string().nullable(),
+  /** What of it only the computer says, like which login it is about. */
+  rest: z.string().nullable(),
   options: z.array(z.object({ label: z.string(), description: z.string().nullable() })),
   at: z.int(),
 })

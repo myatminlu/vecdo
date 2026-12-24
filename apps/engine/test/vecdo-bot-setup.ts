@@ -132,6 +132,8 @@ export async function setup({
   phones = undefined as (Partial<PhoneDelays> & { origins?: string[] }) | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** What the CLIs of its logins can do besides, like sign in to a server themselves. */
+  cli = {} as Partial<AgentAdapter>,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -161,6 +163,7 @@ export async function setup({
   const echo = echoAdapter({ delayMs: 1 })
   const adapter: AgentAdapter = {
     ...echo,
+    ...cli,
     keyPattern: /^sk-test-/,
     async check(account) {
       const used = plan.used.get(account.label) === undefined ? 20 : plan.used.get(account.label)

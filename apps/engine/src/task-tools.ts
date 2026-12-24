@@ -36,6 +36,7 @@ import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
+import type { OnPhone } from './schema.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
@@ -76,6 +77,12 @@ const ARTIFACT_NAMES = {
   items: { type: 'string' },
   description: 'The names of artifacts of this project that it should read first',
 }
+
+/** What a phone of the user is told of a question in place of the login and the model. */
+const WHICH_LOGIN = 'Your computer says with which login.'
+/** And in place of `handedArtifacts`, which says in which folder they are: the names that the agent gave. */
+const reads = (artifacts: readonly string[]) =>
+  artifacts.length > 0 ? `\n\nIt reads these artifacts first: ${artifacts.join(', ')}` : ''
 
 /** Why an agent cannot start anything on an account that the user paused: only the user can, by hand. */
 const notByAgents = ({ label }: Account) =>
@@ -732,12 +739,18 @@ export class TaskTools {
     const plan = this.#plan(caller, asked)
     if (this.#isLed(caller)) this.#bot.mayStart(1, 1)
     const text = asked.task + this.#handed(caller, asked.artifacts)
-    const where = plan.create.from ? `, from ${plan.create.from}` : ''
+    const what = `"${plan.name}" in ${plan.project.name}${plan.create.from ? `, from ${plan.create.from}` : ''}`
     await this.#allow(
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
-      `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
-      { reach: WITHIN },
+      `${what}:\n\n${text}`,
+      {
+        onPhone: {
+          ...{ title: 'Start a new task', detail: `${what}:\n\n${asked.task}${reads(asked.artifacts)}` },
+          rest: WHICH_LOGIN,
+        },
+        reach: WITHIN,
+      },
     )
     return `${await this.#begin(caller, plan, text)} ${this.#tells(caller)}`
   }
@@ -767,17 +780,16 @@ export class TaskTools {
     })
     if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length)
     const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts))
-    const lines = plans.map(
-      (plan, n) =>
-        `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
-    )
+    /** Each in a line, with `by`: who works on it. */
+    const lines = (by: (plan: Plan) => string) => {
+      const each = plans.map((plan, n) => `${n + 1}. "${plan.name}"${by(plan)}: ${asked[n]?.task.split('\n')[0]}`)
+      return `${each.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`
+    }
     const [first] = plans
-    await this.#allow(
-      caller,
-      `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
-      `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
-      { reach: WITHIN },
-    )
+    const title = `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`
+    const detail = lines(({ account, modelName }) => `, ${account.label} · ${modelName}`)
+    const onPhone = { title, detail: lines(() => ''), rest: WHICH_LOGIN }
+    await this.#allow(caller, title, detail, { onPhone, reach: WITHIN })
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
     return `${started.join('\n')}\n\n${this.#tells(caller)}`
@@ -922,7 +934,11 @@ export class TaskTools {
     }
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = led && reach === BEYOND
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
+    const title = `Send a message to the task "${workspace.name}"`
+    await this.#allow(caller, `${title}${why}`, message, {
+      onPhone: { title, detail: `${said}${reads(artifacts)}`, ...(instead ? { rest: WHICH_LOGIN } : {}) },
+      ...{ alsoFull, reach },
+    })
     this.#gate?.spreads(caller.turn.chatId, chat.id)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
     const free = led && again ? this.#bot.reserve(1, 0) : null
@@ -944,6 +960,7 @@ export class TaskTools {
     const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
     if (changes)
       await this.#allow(caller, `Plan a follow-up for ${day} that may change something`, `${title}\n${prompt}`, {
+        onPhone: 'same',
         reach: WITHIN,
       })
     this.#followUps.add(caller.turn, { dueAt: at, title, prompt, onlyReads: !changes })
@@ -977,7 +994,10 @@ export class TaskTools {
     if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
-    await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
+    const title = `Stop the task "${workspace.name}"`
+    // What it works on may be words of the engine, like that it goes on with another login.
+    const onPhone = { title, rest: 'Your computer says what it works on.' }
+    await this.#allow(caller, title, short(turn.text), { onPhone, alsoFull, reach })
     await this.#runner.stop(turn.id, 'user')
     return `Stopped "${workspace.name}".`
   }
@@ -987,12 +1007,18 @@ export class TaskTools {
     if (url) {
       const name = basename(url.replace(/\/+$/, '')).replace(/\.git$/, '') || 'repository'
       const target = join(into || dirname(this.#store.getProject(caller.projectId).path), name)
-      await this.#allow(caller, `Clone a repository into ${target}`, url, { alsoFull: this.#isLed(caller) })
+      await this.#allow(caller, `Clone a repository into ${target}`, url, {
+        onPhone: { title: 'Clone a repository', detail: url, rest: 'Your computer says into which folder.' },
+        alsoFull: this.#isLed(caller),
+      })
       const project = await this.#workspaces.cloneProject({ id: randomUUID(), url, path: target })
       return `Cloned ${url} into ${project.path}. It is the project ${project.name} now.`
     }
     if (!path) throw new Refused('Say the folder to add, or the address of a repository to clone with url.')
-    await this.#allow(caller, `Add the folder ${path} as a project`, path, { alsoFull: this.#isLed(caller) })
+    await this.#allow(caller, `Add the folder ${path} as a project`, path, {
+      onPhone: 'same',
+      alsoFull: this.#isLed(caller),
+    })
     const project = await this.#workspaces.addProject({ id: randomUUID(), path })
     return `Added ${project.path} as the project ${project.name}.`
   }
@@ -1027,12 +1053,13 @@ export class TaskTools {
     const name = other?.name ?? basename(path)
     const already = this.#store.getWorkspace(workspaceId).repositories.find((r) => r.repository === resolve(path))
     if (already) return `This task changes ${name} already, in ${already.path} on the branch ${already.branch}.`
-    await this.#allow(
-      caller,
-      `Change ${name} too`,
-      `${path}\nThis task gets a folder of it on a branch of its own, where it can commit, push and open pull requests.`,
-      { alsoFull: this.#isLed(caller) },
-    )
+    const title = `Change ${name} too`
+    const gets =
+      'This task gets a folder of it on a branch of its own, where it can commit, push and open pull requests.'
+    await this.#allow(caller, title, `${path}\n${gets}`, {
+      onPhone: { title, detail: gets, rest: 'Your computer says where it is.' },
+      alsoFull: this.#isLed(caller),
+    })
     if (!project.repositories.includes(resolve(path))) {
       this.#workspaces.setRepositories(project.id, [...project.repositories, path])
     }
@@ -1339,7 +1366,10 @@ export class TaskTools {
     const preview = await this.#workspaces.switchPreview(target)
     if (!preview.canSwitch) throw new Refused(preview.consequences.join(' '))
     const alsoFull = this.#isLed(caller)
-    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), { alsoFull })
+    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), {
+      onPhone: 'same',
+      alsoFull,
+    })
     await this.#workspaces.switchBranch(target)
     return `Switched ${where} to ${branch}.`
   }
@@ -1348,15 +1378,16 @@ export class TaskTools {
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
    * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself. `reach`: whether Vecdo Bot may allow
-   * it, because it stays within the tasks that it leads; without it, it reaches beyond them.
+   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `onPhone`: what a phone of
+   * the user is told of it, never a login, nor a folder that the agent did not name itself.
    */
   async #allow(
     caller: Caller,
     title: string,
     detail: string,
-    { alsoFull = false, reach = BEYOND }: { alsoFull?: boolean; reach?: Judged } = {},
+    { onPhone, alsoFull = false, reach = BEYOND }: { onPhone: OnPhone; alsoFull?: boolean; reach?: Judged },
   ): Promise<void> {
-    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach })
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { onPhone, alsoFull, reach })
     if (!permission.allowed) throw new Refused(permission.message)
   }
 

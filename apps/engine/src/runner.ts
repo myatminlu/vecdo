@@ -835,7 +835,7 @@ export class Runner {
       useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> =>
         readOnly
           ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
-          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args), null, { onPhone: 'same' }),
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.

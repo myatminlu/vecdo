@@ -74,6 +74,8 @@ export interface Concern {
    * stashed changes or a worktree loses.
    */
   consequence?: string
+  /** The same for a phone of the user, where `consequence` says where a folder is on the computer (phone-view.ts). */
+  onPhone?: string
   /**
    * `git worktree remove` of the worktree `target`, from `folder`, which Vecdo looks at before it asks
    * (`worktree-removal.ts`): one that loses nothing is only told.

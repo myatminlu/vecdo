@@ -392,6 +392,8 @@ export const decisions = sqliteTable(
     bot: text({ mode: 'json' }).$type<Decision['bot']>(),
     /** What an answer of the user to it teaches (learned.ts). Only the engine reads it. */
     teaches: text({ mode: 'json' }).$type<Teaches>(),
+    /** What a phone of the user is told of it (phone-view.ts). Only the engine reads it. */
+    onPhone: text('on_phone', { mode: 'json' }).$type<OnPhone>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
@@ -403,6 +405,20 @@ export const decisions = sqliteTable(
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
   learns: { rule: string; class: AuthorityClass } | null
+}
+
+/**
+ * What a phone of the user is told of a question: the `same` as the computer, when its words are those of an agent, or
+ * only these, when the engine wrote them and they name a login, a key, money or where something is on the computer.
+ * What is not here is not told. `rest`: what the computer says besides, like which login it is.
+ */
+export type OnPhone = 'same' | PhoneWords
+export interface PhoneWords {
+  title: string
+  detail?: string | null
+  about?: string | null
+  consequence?: string | null
+  rest?: string
 }
 
 /**

@@ -12,7 +12,7 @@ const BOT: PhoneBot = { on: true, working: false, stopped: null, stuck: false, r
 const CARD: PhoneCard = {
   ...{ id: 'one', at: Date.now(), kind: 'push', task: 'Order page', project: 'shop', title: 'Push to the server?' },
   ...{ detail: 'git push origin main', cut: false, also: ['Merge the pull request'], about: 'Brings it in' },
-  ...{ consequence: 'It goes live', backup: null },
+  ...{ consequence: 'It goes live', backup: null, rest: 'Your computer says where.' },
   options: [
     { label: 'Allow once', description: '' },
     { label: 'Refuse', description: '' },
@@ -48,9 +48,14 @@ test('a card has no button that answers it, and what the user wrote stays when t
   const { holder, press } = shows({ screen: { ...EMPTY_SCREEN, bot: BOT, cards: [CARD, { ...CARD, id: 'two' }] } })
   const buttons = [...holder.querySelectorAll('button')].map(({ textContent }) => textContent)
   expect(buttons).toEqual(['Vecdo Bot2 waiting', 'Stop', 'Your turn2', 'Chat', '1 / 2', 'Ask Vecdo Bot about this'])
-  for (const each of ['Push to the server?', 'git push origin main', 'It goes live', 'Allow once']) {
-    expect(holder.textContent).toContain(each)
-  }
+  const said = [
+    'Push to the server?',
+    'git push origin main',
+    'It goes live',
+    'Your computer says where.',
+    'Allow once',
+  ]
+  for (const each of said) expect(holder.textContent).toContain(each)
   expect(holder.textContent).toContain('Answer it on your computer.')
   await press('Ask Vecdo Bot about this')
   await press('Your turn')

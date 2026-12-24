@@ -36,6 +36,11 @@ const TASKS = [
 const LATER = [
   { name: 'အော်ဒါစာရင်း', text: 'ask အော်ဒါစာရင်းကို ဘယ်လို စီပြရမလဲ။ | အသစ်ဆုံးကို အပေါ်မှာ | ဈေးအများဆုံးကို အပေါ်မှာ' },
   { name: 'Library', text: 'run npm publish --access public — Publishes the library of the shop, for everyone' },
+  // Vecdo asks this itself, with the login and the model that only the computer says.
+  {
+    name: 'Invoices',
+    text: 'tool new_task {"name":"Invoice tests","task":"Works 20 seconds on the tests of the invoices"}',
+  },
   { name: 'Report API', text: 'ask Which format does the report have? | CSV | Excel | PDF' },
 ]
 
