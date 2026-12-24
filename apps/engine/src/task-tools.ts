@@ -26,7 +26,14 @@ import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { fullAccessGuard } from './guard.ts'
-import { handedArtifacts, repositoryComing, repositoryOpened, savedSecret, TASK_TOOLS } from './instructions.ts'
+import {
+  answeredFor,
+  handedArtifacts,
+  repositoryComing,
+  repositoryOpened,
+  savedSecret,
+  TASK_TOOLS,
+} from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
@@ -1316,13 +1323,7 @@ export class TaskTools {
       if (error instanceof TurnEnded) this.#attachments.forget(kept)
       throw error
     }
-    // Who answered, so that the agent does not tell the user that they chose what Vecdo or the Decider chose.
-    const { byVecdo, byDecider, byBot } = this.#store.getDecision(id)
-    if (byBot)
-      return `Vecdo Bot, which leads this task for the user, answered in their place: ${answer}\nIt is no permission of the user: what you have to ask them, you still ask.`
-    if (byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`
-    if (byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
-    return `The user answered: ${answer}`
+    return answeredFor(this.#store.getDecision(id), answer) ?? `The user answered: ${answer}`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

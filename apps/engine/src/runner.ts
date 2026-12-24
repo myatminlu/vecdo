@@ -64,6 +64,7 @@ import {
   aboutLocalSetup,
   aboutSecrets,
   andList,
+  answeredFor,
   askedAbout,
   attachedFiles,
   CHECKS_AGAIN,
@@ -837,10 +838,12 @@ export class Runner {
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
-      ask: (question: Question) =>
-        bot
-          ? Promise.reject(new Error('Ask the owner at the end of your answer.'))
-          : this.#decisions.ask(turn, question),
+      ask: async (question: Question, inWords = false) => {
+        if (bot) throw new Error('Ask the owner at the end of your answer.')
+        const id = randomUUID()
+        const answer = await this.#decisions.ask(turn, question, id)
+        return (inWords && answeredFor(this.#store.getDecision(id), answer)) || answer
+      },
       permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
@@ -1156,8 +1159,10 @@ export class Runner {
       }
       return this.#store.findTurn(turnId) ?? turn
     }
-    // The user's own pause counts more than that of an account, after which the task would go on with another one.
-    if (by === 'user' && running.pausing) running.pausing.by = by
+    // The user's own pause counts more than one of Vecdo, and both more than that of an account, after which the task
+    // would go on with another one.
+    const { pausing } = running
+    if (by === 'user' && pausing && (pausing.by === 'account' || !why)) Object.assign(pausing, { by, why })
     if (!running.stoppedBy && !running.pausing) {
       running.pausing = { by, cut: false, timer: null, why }
       if (this.#atSafePoint(running)) this.#pauseNow(turnId, running, false)
@@ -1591,7 +1596,8 @@ export class Runner {
     const answers = await Promise.all(
       questions.map(async ({ id, title }) => {
         const answer = await this.#decisions.again(turn, id).catch(() => null)
-        return answer === null ? null : { title, answer }
+        if (answer === null) return null
+        return { title, answer: answeredFor(this.#store.getDecision(id), answer) ?? `The user answered: ${answer}` }
       }),
     )
     if (running.stoppedBy) return input
@@ -3052,8 +3058,8 @@ export class Runner {
           timer.refresh()
           input.log(line)
         },
-        ask: (question) => {
-          const asked = wait(input.ask(question))
+        ask: (question, inWords) => {
+          const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
           settled()
           return asked

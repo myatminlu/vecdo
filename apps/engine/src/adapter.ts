@@ -100,8 +100,11 @@ export interface TurnInput {
   signedIn?(server: string, signedIn: boolean): void
   /** The conversation to continue, and the account that used it last. */
   session: { id: string; account: Account } | null
-  /** Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. */
-  ask(question: Question): Promise<string>
+  /**
+   * Asks the user and waits for the answer. Fails when the turn is stopped, like `permit`. `inWords`: the CLI takes any
+   * words as an answer, so that it says who gave it when that was not the user. Else it is only the answer.
+   */
+  ask(question: Question, inWords?: boolean): Promise<string>
   /**
    * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the

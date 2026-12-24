@@ -193,7 +193,9 @@ test('a question that waits too long is answered with what the agent recommends,
   const shop = await task()
   await client.request('settings.set', { answerAfter: 1 })
   const answered = await shop.say('ask Which colour for the button? | Teal (Recommended) | Red')
-  expect(answered.text).toBe('You said: Teal (Recommended)')
+  expect(answered.text).toBe(
+    'You said: Nobody answered in time, so Vecdo went on with the option you recommended: Teal (Recommended)',
+  )
   expect(answered.notices).toEqual([
     'Nobody answered in 1 minute, so the agent goes on with what it recommended: Teal (Recommended)',
   ])

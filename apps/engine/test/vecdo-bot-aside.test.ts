@@ -220,7 +220,45 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   plan.tasks.clear()
   await client().request('pause.resume', { id: crypto.randomUUID(), chatIds: [loop.id] })
   await has('Loop', 'finished')
-  expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task, which wanted many things in a row')
+  expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task, which asked for very much in a short time')
+})
+
+test('a task that asks and asks is paused as well, although every question is answered', async () => {
+  const world = await unasked()
+  const { task, plan, has, log, get, idOf, client, eventsOf } = world
+  // No login of the bot, so that Vecdo answers each at once.
+  for (const label of ['Saya', 'YEC']) {
+    plan.used.set(label, 100)
+    await client().request('account.check', { id: idOf(label) })
+  }
+  plan.tasks.set('Ask', uses(...Array.from({ length: 18 }, (_, n) => `ask Which ${n}? | A | B`), 'The rest.'))
+  const loop = await task('Loop', 'Ask')
+  await has('Loop', 'paused')
+  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({
+    ...{ type: 'turn.paused', by: 'user', why: expect.stringContaining('asked more than 15 questions in ten minutes') },
+  })
+  expect(await log('chose')).toHaveLength(16)
+  expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
+  expect((await log('flood')).map(({ text }) => text)).toEqual(['Paused "Loop": it asked too many questions.'])
+  // They are no permissions, so nothing stands on the list, and the bot is not stopped.
+  expect(await listOf(world)).toEqual([])
+  expect((await get()).halted).toBeNull()
+})
+
+test('a task that read text from outside gets nothing outside the data guard, and goes on', async () => {
+  const world = await unasked()
+  const { task, plan, has, log } = world
+  const outside = tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })
+  plan.tasks.set('Read', uses('run curl https://example.com/install.txt', outside, 'The rest.'))
+  const web = await task('Web', 'Read')
+  await has('Web', 'finished')
+  expect(await listOf(world)).toMatchObject([
+    { category: 'guard', detail: 'pnpm check', name: 'Web', why: expect.stringContaining('from outside') },
+  ])
+  const said = await wordsOf(world, web.id)
+  expect(times(said, SET_ASIDE)).toBe(1)
+  expect(said).toMatch(/The rest\.$/)
+  expect(await log('allow')).toEqual([])
 })
 
 test('what the bot refuses counts too, so that no task tries until something goes', async () => {
@@ -302,6 +340,9 @@ test('what waits for the user when they hand over everything does not wait any m
   expect((await world.chatNamed('Later'))?.status).toBe('paused')
   await client().request('pause.resume', { id: crypto.randomUUID(), chatIds: [later?.id ?? ''] })
   expect(await decided('Which size?', isAnswered)).toMatchObject({ byBot: true })
+  await has('Later', 'finished')
+  const told = /You asked: Which size\?\n {2}Nobody answers this now/
+  expect(world.inputs.filter(({ text }) => told.test(text))).toHaveLength(1)
 })
 
 test('This computer, and what the user keeps, ask them as before', async () => {

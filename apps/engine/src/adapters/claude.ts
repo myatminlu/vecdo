@@ -1229,12 +1229,9 @@ async function answerRequest(
     const answers: Record<string, string> = {}
     await Promise.all(
       (input.questions as ClaudeQuestion[]).map(async ({ question, options, multiSelect }) => {
-        answers[question] = await ask({
-          title: question,
-          detail: null,
-          options: options.map(({ label, description }) => ({ label, description: description ?? null })),
-          multiple: multiSelect ?? false,
-        })
+        const choices = options.map(({ label, description }) => ({ label, description: description ?? null }))
+        const asked = { title: question, detail: null, options: choices, multiple: multiSelect ?? false }
+        answers[question] = await ask(asked, true)
       }),
     )
     response = { behavior: 'allow', updatedInput: { ...input, answers } }

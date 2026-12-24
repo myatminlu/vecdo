@@ -104,7 +104,7 @@ import {
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { withoutSecrets } from './masking.ts'
-import { BY_BOT, SET_ASIDE } from './reports.ts'
+import { notTheirs } from './reports.ts'
 import {
   accounts,
   allowedCommands,
@@ -3016,7 +3016,7 @@ export class Store {
         ...task(workspace, decision.chatId),
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
-        text: `${decision.title} → ${decision.answer}${decision.byBot ? ` (${decision.aside ? SET_ASIDE : BY_BOT})` : ''}`,
+        text: `${decision.title} → ${decision.answer}${notTheirs(decision)}`,
       })),
     ]
       .sort((a, b) => b.at - a.at)

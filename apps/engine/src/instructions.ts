@@ -5,6 +5,7 @@ import type {
   AutomationMode,
   Check,
   DeciderItem,
+  Decision,
   FailureReason,
   FollowUp,
   LeftToYou,
@@ -13,7 +14,7 @@ import type {
   TurnEvent,
   Way,
 } from '@vecdo/protocol'
-import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import { answeredItself, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -491,6 +492,7 @@ The user handed everything over to Vecdo Bot and wants all of it to go on withou
 - What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
 - What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.
 - One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
+- What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
 - Never end only to wait for the user. In the block at the end, "decide" has only what is really theirs: what you could decide, you have decided.`
 
 /**
@@ -1055,7 +1057,7 @@ function pausedWhy(pause: TurnEvent | undefined): string {
   if (pause?.type !== 'turn.paused') return 'because the task was paused for a while, and it goes on now'
   if (pause.by === 'account') return 'because the user paused the account that worked on it, and it goes on now'
   if (pause.why)
-    return 'because Vecdo paused the task, which wanted many things in a row that it may not do. The user lets it go on now: do first what needs none of them'
+    return 'because Vecdo paused the task, which asked for very much in a short time. The user lets it go on now: do first what needs nobody'
   return 'because the user paused the task for a while, and it goes on now'
 }
 
@@ -1103,23 +1105,41 @@ export const WAY_WORDS: Record<Way, string> = {
   own: 'Nothing of this has run: this push reaches more than the branch of this task, and the user handed everything over and is not asked now. Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use only the user changes, so say in your final answer what waits for them.',
 }
 
+/**
+ * What an agent reads as the answer to its question when it is not the user's, so that it does not tell them that they
+ * chose what others chose, nor takes it for their permission. `null` for an answer of the user.
+ */
+export function answeredFor(
+  decision: Pick<Decision, 'category' | 'byVecdo' | 'byDecider' | 'byBot' | 'bot'>,
+  answer: string,
+): string | null {
+  // It says itself who says it.
+  if (answer === DECIDE_YOURSELF) return answer
+  if (answeredItself(decision))
+    return `Nobody answered, because the user handed everything over and is not asked now, so Vecdo went on with the option you recommended: ${answer}\nIt is no permission of the user.`
+  if (decision.byBot)
+    return `Vecdo Bot, which leads this task for the user, answered in their place: ${answer}\nIt is no permission of the user: what you have to ask them, you still ask.`
+  if (decision.byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`
+  if (decision.byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
+  return null
+}
+
 /** The questions of Vecdo itself, which it asks again when it comes to them: never kept for a task that is paused. */
 export const isOwnQuestion = (title: string) => title.startsWith(CHECKS_STILL_FAIL)
 
 /**
- * What a task that goes on after a pause is told of what it waited for then: the questions that the user has answered
- * now, and the steps that waited for a permission, which did not happen and are done again, so that the user is asked.
+ * What a task that goes on after a pause is told of what it waited for then: the questions that are answered now, with
+ * who answered them (`answeredFor`), and the steps that waited for a permission, which did not happen and are done again,
+ * so that the user is asked.
  */
 export function keptThen(answered: { title: string; answer: string }[], again: string[]): string {
   const cut = (text: string) => text.slice(0, 2_000)
-  const answers = answered.map(
-    ({ title, answer }) => `\n- You asked: ${cut(title)}\n  The user answered: ${cut(answer)}`,
-  )
+  const answers = answered.map(({ title, answer }) => `\n- You asked: ${cut(title)}\n  ${cut(answer)}`)
   const steps = again.map((title) => `\n- ${title.slice(0, 500)}`)
   return (
     (answers.length > 0
       ? note(
-          `When the task was paused you waited for the user to answer. The user has answered now, so do not ask this again, and go on with the answer:${answers.join('')}`,
+          `When the task was paused you waited for the user to answer. It is answered now, so do not ask this again, and go on with the answer:${answers.join('')}`,
         )
       : '') +
     (steps.length > 0

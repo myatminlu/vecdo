@@ -862,7 +862,7 @@ export const BotAnswer = z.object({
   did: z.enum(['looks', 'answered', 'prepared', 'left']),
   /** What the bot would answer, or answered. */
   answer: z.string().nullable(),
-  /** Why, in the words of the bot. */
+  /** Why, in the words of the bot. `null` when it did not answer itself, see `answeredItself`. */
   why: z.string().nullable(),
   /** Why it is the user's, in the words of the engine. */
   left: z.string().nullable(),
@@ -1053,6 +1053,13 @@ export const Decision = z.object({
   aside: Aside.nullable().optional(),
 })
 export type Decision = z.infer<typeof Decision>
+
+/**
+ * Whether Vecdo itself answered a question of an agent, while the user handed over everything and is not asked: with what
+ * the agent recommended, or that it decides itself. Vecdo Bot did not, so nobody says why.
+ */
+export const answeredItself = ({ category, byBot, bot }: Pick<Decision, 'category' | 'byBot' | 'bot'>): boolean =>
+  category === 'question' && byBot === true && bot?.why === null
 
 /** For how long Vecdo keeps what a command took away, for Undo. */
 export const BACKUP_DAYS = 7

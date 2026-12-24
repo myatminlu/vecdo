@@ -199,6 +199,8 @@ export const WIRES = {
   /** So many questions of one task in a row, within the time. */
   row: 5,
   rowMs: 10 * 60_000,
+  /** So many questions of one task within `rowMs` while the user is not asked, and one more pauses it. */
+  asks: 15,
   /** So often the gate refuses within the time, and the bot is stopped. */
   refused: 3,
   refusedMs: 60 * 60_000,
@@ -208,6 +210,8 @@ export const WIRES = {
  * within `WIRES.rowMs`. Not what it was allowed, because it is told to do each thing in a line of its own.
  */
 const NOT_GIVEN = ['deny', 'way', 'aside']
+/** The questions of a task that the bot or Vecdo answered. */
+const ANSWERED = ['answer', 'chose']
 /** One permission of class A in so many is checked too. */
 const SAMPLE = 10
 
@@ -336,7 +340,7 @@ export class Authority {
     if ('problem' in botWorker(this.#store, { now: this.#now() })) return NO_LOGIN
     if (name === 'C' && !this.#ruleFor(decision)) return why
     // Many questions of one task are answered at once, so that nothing waits and the bot is not woken for each.
-    if (category === 'question' && this.#count(['answer', 'chose'], WIRES.rowMs, chatId) >= WIRES.row) return OFTEN
+    if (category === 'question' && this.#count(ANSWERED, WIRES.rowMs, chatId) >= WIRES.row) return OFTEN
     return null
   }
 
@@ -646,7 +650,7 @@ export class Authority {
    * What becomes of something that Vecdo Bot does not answer while the user is not asked: it never waits. Vecdo answers a
    * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, once
    * in a turn for each way, and else it is set aside for the user. All of this allows nothing. `bot`: what the bot would
-   * have answered. Whether it still waited.
+   * have answered, which the user reads with a permission. Whether it still waited.
    */
   #without(
     decision: Decision,
@@ -657,13 +661,14 @@ export class Authority {
     if (this.#store.getDecision(id).status !== 'waiting') return false
     const at = this.#now()
     const question = category === 'question'
-    const tooMuch = !question && this.#wantsTooMuch(decision)
+    const tooMuch = this.#wantsTooMuch(decision) ? (question ? ASKS_ON : TOO_MUCH) : null
     const other = question || tooMuch || !this.#isNew(turnId, way) ? null : way
     const kind = question ? 'chose' : other ? 'way' : 'aside'
     const answer = question ? ownAnswer(decision) : noOf(decision)
     const said = {
-      ...(bot ?? blank('answered', at)),
-      ...{ did: 'answered' as const, answer, left: tooMuch ? `${left} ${TOO_MUCH}` : left, at },
+      // Why the bot would answer something else to a question is no reason of what Vecdo answers (`answeredItself`).
+      ...((!question && bot) || blank('answered', at)),
+      ...{ did: 'answered' as const, answer, left: tooMuch ? `${left} ${tooMuch}` : left, at },
       ...(other ? { way: other } : {}),
     }
     const log = this.#row(kind, decision, answer)
@@ -671,8 +676,9 @@ export class Authority {
     // Once for a turn, which ends its step first and may want more until then.
     if (tooMuch && this.#store.countBotLog(['flood'], this.#beganAt(turnId), decision.chatId) === 0) {
       const name = this.#nameOf(decision.chatId)
-      this.#bot.noteAction('flood', `Paused "${name}": it wanted too much that is yours.`, decision.chatId, id)
-      this.#pause(turnId, TOO_MUCH)
+      const what = question ? 'asked too many questions' : 'wanted too much that is yours'
+      this.#bot.noteAction('flood', `Paused "${name}": it ${what}.`, decision.chatId, id)
+      this.#pause(turnId, tooMuch)
     }
     this.#bot.changed()
     return true
@@ -692,10 +698,12 @@ export class Authority {
     return true
   }
 
-  /** Whether a task wanted so much in its turn that it did not get that one more pauses it. */
-  #wantsTooMuch({ chatId, turnId }: Decision): boolean {
+  /** Whether a task wanted so much in its turn that it did not get, or asked so much in it, that one more pauses it. */
+  #wantsTooMuch({ chatId, turnId, category }: Decision): boolean {
     const ms = Math.min(WIRES.rowMs, this.#now() - this.#beganAt(turnId))
-    return this.#count(NOT_GIVEN, ms, chatId) >= WIRES.row
+    return category === 'question'
+      ? this.#count(ANSWERED, ms, chatId) >= WIRES.asks
+      : this.#count(NOT_GIVEN, ms, chatId) >= WIRES.row
   }
 
   #beganAt(turnId: string): number {
@@ -872,6 +880,8 @@ const DENIED = 'Vecdo Bot did not allow it.'
 const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
 /** Why a task is paused while the user is not asked, see `NOT_GIVEN`. */
 const TOO_MUCH = `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`
+/** The same of one that asks and asks, as when no answer helps it. */
+const ASKS_ON = `Its agent asked more than ${WIRES.asks} questions in ten minutes, which may mean that something is wrong. Only you let it go on.`
 
 /** Why a question is the user's in a turn that began with Full access as their own. */
 const NO_GUARD =

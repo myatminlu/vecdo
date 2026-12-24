@@ -703,7 +703,7 @@ class Thread {
     this.#openQuestions++
     try {
       const choices = (options ?? []).map((label) => ({ label, description: null }))
-      const answer = await this.#input.ask({ title, detail: null, options: choices, multiple: false })
+      const answer = await this.#input.ask({ title, detail: null, options: choices, multiple: false }, true)
       const text = `The answer to your question "${title}": ${answer}`
       const inTime = await this.steer(text).then(
         () => true,
@@ -756,7 +756,7 @@ async function answerRequest(
     case 'item/tool/requestUserInput': {
       const answers = params.questions.map(async (q: Json) => {
         const options = (q.options ?? []).map((o: Json) => ({ label: o.label, description: o.description ?? null }))
-        return [q.id, { answers: [await ask({ title: q.question, detail: null, options, multiple: false })] }]
+        return [q.id, { answers: [await ask({ title: q.question, detail: null, options, multiple: false }, true)] }]
       })
       return { answers: Object.fromEntries(await Promise.all(answers)) }
     }
