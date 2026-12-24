@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { ClientKind, Confirmation, Device, Level, Proof, Subject, Unproven } from './devices.ts'
 import { LeftOption, LeftToYou } from './left.ts'
@@ -45,6 +46,43 @@ export const About = z
   })
   .refine(({ from, to }) => from <= to, 'The first line comes before the last')
 export type About = z.infer<typeof About>
+
+// ---- Replies ----
+
+/** The most letters of a message that a reply quotes. Of a longer one its middle is left out. */
+export const MOST_QUOTED = 4_000
+
+/**
+ * The message that a message of the user replies to, as the owner asked on 2026-12-23. A client only says which one it
+ * is: the engine takes its words from its own database.
+ */
+export const ReplyTo = z.object({
+  /** The event that the message begins with, or one that ends a turn, for the last thing that its agent said in it. */
+  seq: z.int().positive(),
+  /** Its chat, when it is not of this one: that of a task of this main chat, or of the main chat of this task. */
+  chatId: Id.optional(),
+  /** Only these words of it, as the user selected them on the screen. */
+  words: z.string().trim().min(1).max(MOST_QUOTED).optional(),
+})
+export type ReplyTo = z.infer<typeof ReplyTo>
+
+/** The message that another one replies to, as the engine found it when that was sent. */
+export const Quote = z.object({
+  /** Where it is, with the event that it begins with. */
+  chatId: Id,
+  seq: z.int(),
+  /** Who wrote it: the user, the agent of its chat, or somebody in the place of the user. */
+  who: z.enum(['user', 'agent', 'bot', 'decider', 'task', 'vecdo']),
+  /** The title of its task, when it is of another chat. */
+  task: z.string().optional(),
+  at: z.int(),
+  /** What it says, or the words of it that the user selected (`part`), with the values of secrets hidden. */
+  text: z.string(),
+  part: z.boolean().optional(),
+  /** It was longer than `MOST_QUOTED`. */
+  cut: z.boolean().optional(),
+})
+export type Quote = z.infer<typeof Quote>
 
 // ---- Attachments ----
 
@@ -459,7 +497,9 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.failed': ['failed', 'failed'],
   'task.waits': ['waits for you', 'wait for you'],
   'task.stuck': ['task has not moved', 'tasks have not moved'],
+  'task.unsolved': ['task is still not solved', 'tasks are still not solved'],
   'task.handed': ['task was handed over', 'tasks were handed over'],
+  'task.managed': ['main chat to manage directly', 'main chats to manage directly'],
   'pull.red': ['pull request is red', 'pull requests are red'],
   'pull.green': ['pull request is green', 'pull requests are green'],
 }
@@ -489,7 +529,9 @@ const WOKE_WORD: Record<string, string> = {
   'task.failed': 'failed',
   'task.waits': 'waits for you',
   'task.stuck': 'has not moved',
+  'task.unsolved': 'is still not solved',
   'task.handed': 'was handed over',
+  'task.managed': 'its tasks are for Vecdo Bot to manage',
   'pull.red': 'pull request is red',
   'pull.green': 'pull request is green',
 }
@@ -551,6 +593,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     news: z.array(News).optional(),
     /** So that the chat shows which lines the message is about. */
     about: About.nullable().optional(),
+    /** The message that the user replies to with it. */
+    quote: Quote.optional().catch(undefined),
     /** The files that came with the message. */
     attachments: z.array(Attachment).optional(),
     /** The folders that came with the message, which the agent reads where they are. */
@@ -637,6 +681,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /** Written on this phone of the user, see `turn.started`. */
     fromPhone: z.string().optional(),
     about: About.nullable().optional(),
+    quote: Quote.optional().catch(undefined),
     attachments: z.array(Attachment).optional(),
     folders: z.array(SharedFolder).optional(),
     chips: z.array(TextChip).optional(),
@@ -2284,6 +2329,13 @@ export const TaskRepository = z.object({
 })
 export type TaskRepository = z.infer<typeof TaskRepository>
 
+/**
+ * Who manages the tasks that a main chat split off while Vecdo Bot leads all of them: the main chat itself, which hears
+ * of each and is there first, or Vecdo Bot directly. Never both, so that no task gets two orders against each other.
+ */
+export const Manages = z.enum(['main', 'bot'])
+export type Manages = z.infer<typeof Manages>
+
 /** A folder with its own branch of a project, so that tasks do not touch each other's files. */
 export const Workspace = z.object({
   id: Id,
@@ -2318,6 +2370,14 @@ export const Workspace = z.object({
    * bot's. Handing it over without an end ends that, and so does handing over its project anew.
    */
   keptAt: z.int().nullable().optional(),
+  /**
+   * Who was chosen to manage the tasks of this main chat, by whom and when: what the user chose stands, and Vecdo Bot
+   * does not change it. `null`: nobody chose, so the main chat does. It counts only while Vecdo Bot leads this chat.
+   */
+  manager: z
+    .object({ who: Manages, by: z.enum(['user', 'bot']), at: z.int() })
+    .nullable()
+    .optional(),
   /** The automation that started this task as one of its runs, `null` for a task of the user. */
   automationId: Id.nullable(),
   createdAt: z.int(),
@@ -3315,6 +3375,20 @@ export const BotTask = z.object({
 })
 export type BotTask = z.infer<typeof BotTask>
 
+/** A main chat that Vecdo Bot leads, with the tasks that belong to it, while something of them is on the board. */
+export const BotFamily = z.object({
+  main: BotTask,
+  /** The first of them, numbered from 1 in the order they were made, as in the sidebar. `of` counts all. */
+  tasks: z.array(BotTask.extend({ number: z.int().min(1) })),
+  of: z.int().min(0),
+  /** How many of them have finished. */
+  done: z.int().min(0),
+  /** Who manages them now, and whether the user chose it, which Vecdo Bot does not change. */
+  manages: Manages,
+  chosen: z.boolean(),
+})
+export type BotFamily = z.infer<typeof BotFamily>
+
 /** A pull request of a task that Vecdo Bot leads, as GitHub said it at the last look. */
 export const BotPull = z.object({
   workspaceId: Id,
@@ -3371,6 +3445,8 @@ export const BotBoard = z.object({
   finished: z.array(BotTask),
   /** Failed, or cut off, and nobody went on with it. */
   failed: z.array(BotTask),
+  /** The main chats that it leads with their tasks, which are in the lists above too. Older engines do not say it. */
+  families: z.array(BotFamily).optional(),
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
@@ -4052,6 +4128,8 @@ export const methods = {
       text: z.string().min(1),
       /** A question about lines of a file. The agent is told which ones, and the chat shows them. */
       about: About.nullable().optional(),
+      /** The message that it replies to. The agent gets its words, and the chat shows them (`Quote`). */
+      replyTo: ReplyTo.optional(),
       /** Files that come with the message, like screenshots. Together at most `MESSAGE_ATTACHMENT_BYTES`. */
       attachments: z.array(AttachmentUpload).max(10).optional(),
       /** Folders on this computer that the agent reads where they are, by their whole paths. */
@@ -4111,6 +4189,13 @@ export const methods = {
     }),
     result: Resumed,
   },
+  /**
+   * How the computer of the engine is now, and all of it with what uses it. Measured when it is asked, only by reading:
+   * the first takes about a second, the second up to a few, and what was measured a moment ago is said again. An engine
+   * from before it answers that it does not know this.
+   */
+  'computer.now': { params: z.object({}), result: ComputerNow },
+  'computer.look': { params: z.object({}), result: ComputerLook },
   /** Vecdo Bot with its board. An engine from before it answers that it does not know this. */
   'bot.get': { params: z.object({}), result: VecdoBot },
   /**
@@ -4155,6 +4240,11 @@ export const methods = {
     params: z.object({ projectId: Id, to: z.boolean(), until: z.int().nullable().optional() }),
     result: Project,
   },
+  /**
+   * Who manages the tasks of a main chat that Vecdo Bot leads. What the user chooses here stands until they choose again
+   * or take the main chat back: Vecdo Bot does not change it.
+   */
+  'bot.manage': { params: z.object({ workspaceId: Id, who: Manages }), result: Workspace },
   /**
    * "Use it until 08:00": Vecdo Bot and its tasks may use this login also below what is kept for the user, until its
    * limit resets at `until`, which the app of the user signs. `null`: the user takes it back.
@@ -4502,7 +4592,7 @@ export const methods = {
     }),
     result: FollowUp,
   },
-  /** Starts one now instead of at its time. */
+  /** Starts one now instead of at its time, or, while its chat works, by itself as soon as it can: then it still waits. */
   'followup.start': { params: z.object({ id: Id }), result: FollowUp },
   /** Turns an automation on, with its times counting from now, or off. */
   'automation.switch': { params: z.object({ id: Id, on: z.boolean() }), result: Automation },
@@ -4594,12 +4684,14 @@ export class RequestError extends Error {
   }
 }
 
+export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
 export * from './phone.ts'
+export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'
 export * from './secrets.ts'

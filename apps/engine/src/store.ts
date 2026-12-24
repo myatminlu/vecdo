@@ -53,6 +53,7 @@ import {
   type Preference,
   type Project,
   type ProjectAccess,
+  type Quote,
   RequestError,
   type Rests,
   readStatus,
@@ -634,6 +635,12 @@ export class Store {
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
+  }
+
+  /** Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts), `null`: as nobody chose. */
+  setManager(workspaceId: string, manager: Workspace['manager'] | null): Workspace {
+    this.getWorkspace(workspaceId)
+    return this.#changeWorkspace(workspaceId, { manager })
   }
 
   /** The same for a whole project, with the tasks that begin in it later. */
@@ -1493,6 +1500,7 @@ export class Store {
       | 'handedAt'
       | 'handedUntil'
       | 'keptAt'
+      | 'manager'
       | 'automationId'
       | 'archivedAt'
     > & {
@@ -1501,7 +1509,7 @@ export class Store {
   ): Workspace {
     const row = {
       ...{ ...workspace, repositories: [], leadChatId: workspace.leadChatId ?? null, automationId: null },
-      ...{ handedAt: null, handedUntil: null, keptAt: null, createdAt: Date.now(), archivedAt: null },
+      ...{ handedAt: null, handedUntil: null, keptAt: null, manager: null, createdAt: Date.now(), archivedAt: null },
     }
     this.#db.insert(workspaces).values(row).run()
     this.#changed({ kind: 'workspace', workspace: row })
@@ -1672,7 +1680,8 @@ export class Store {
   /** Archives a task, or brings it back with `null`. One that is put away is no longer handed to Vecdo Bot. */
   archiveWorkspace(id: string, at: number | null): Workspace {
     if (this.getWorkspace(id).handedAt && at !== null) this.setHanded(id, null)
-    this.#db.update(workspaces).set({ archivedAt: at }).where(eq(workspaces.id, id)).run()
+    const changes = { archivedAt: at, ...(at === null ? {} : { manager: null }) }
+    this.#db.update(workspaces).set(changes).where(eq(workspaces.id, id)).run()
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
     return workspace
@@ -2007,6 +2016,7 @@ export class Store {
     news: News[] = [],
     chips: TextChip[] = [],
     woke: Woke | null = null,
+    quote: Quote | null = null,
     /** The phone of the user that it was written on, by its name. */
     phone: string | null = null,
   ): Turn {
@@ -2046,6 +2056,7 @@ export class Store {
         ...(typeof by === 'object' ? { followUp: { id: by.id, title: by.title } } : {}),
         ...(news.length > 0 ? { news } : {}),
         ...(about ? { about } : {}),
+        ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
         ...(chips.length > 0 ? { chips } : {}),
@@ -2065,6 +2076,7 @@ export class Store {
       id,
       text,
       about,
+      quote = null,
       attachments,
       folders = [],
       chips = [],
@@ -2074,6 +2086,7 @@ export class Store {
       id: string
       text: string
       about: About | null
+      quote?: Quote | null
       attachments: Attachment[]
       folders?: SharedFolder[]
       chips?: TextChip[]
@@ -2096,6 +2109,7 @@ export class Store {
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'user' && phone ? { fromPhone: phone } : {}),
         ...(about ? { about } : {}),
+        ...(quote ? { quote } : {}),
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
         ...(chips.length > 0 ? { chips } : {}),
@@ -3310,6 +3324,12 @@ export class Store {
     return row?.at ?? null
   }
 
+  /** When the user last wrote themselves in a turn, or said it to Talk, to begin it or meanwhile. `null`: they did not. */
+  userWroteIn(turnId: string): number | null {
+    const itself = sql`json_extract(${events.event}, '$.byCorrection') is not 1`
+    return this.#userWroteLast(sql`${eq(events.turnId, turnId)} and ${itself}`)
+  }
+
   /** The events that are words of the user themselves, also those that they only said. */
   #byUser(): SQL | undefined {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -3452,6 +3472,23 @@ export class Store {
       .orderBy(asc(events.seq))
       .all()
       .map(({ event }) => event)
+  }
+
+  /** The same with when each happened and its number in the chat. */
+  eventsOf(turnId: string): ChatEvent[] {
+    return this.#db.select().from(events).where(eq(events.turnId, turnId)).orderBy(asc(events.seq)).all()
+  }
+
+  eventAt(chatId: string, seq: number): ChatEvent | undefined {
+    const place = and(eq(events.chatId, chatId), eq(events.seq, seq))
+    return this.#db.select().from(events).where(place).get()
+  }
+
+  /** The message that the user replied to with the one that began a turn. */
+  quoteOf(turnId: string): Quote | null {
+    const first = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))
+    const event = first.orderBy(asc(events.seq)).limit(1).get()?.event
+    return (event?.type === 'turn.started' && event.quote) || null
   }
 
   #insertEvent(

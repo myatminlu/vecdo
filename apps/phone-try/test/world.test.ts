@@ -1,14 +1,22 @@
 import { PhoneLink, type PhoneNow, phoneAnswer, phoneChoice } from '@vecdo/client'
+import { DecisionCategory } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { BOT_TOOLS } from '../../engine/src/vecdo-bot-words.ts'
 import { temporaryFolder } from '../../engine/test/helpers.ts'
 import { startWorld } from '../scripts/world.ts'
 import { makeKey, signerOf } from '../src/key.ts'
-import { headWords } from '../src/words.ts'
+import { headWords, kindWords, stepWords } from '../src/words.ts'
 
 // `pnpm phone:try` without its page: the pretended computer (`world.ts`) and the line of the phone to it, with the key
 // that the page makes. It breaks when the engine, the protocol or the client change in a way that the phone does not know.
 
 const PATIENTLY = { timeout: 30_000, interval: 20 }
+
+test('every tool of the bot and every kind of question has words of its own on the phone', () => {
+  const words = BOT_TOOLS.map(({ name }) => stepWords({ id: name, tool: name, how: 'well' }))
+  expect(words).not.toContain('Did something')
+  expect(DecisionCategory.options.map(kindWords)).not.toContain('Asks you')
+})
 
 test('the pretended phone is added, writes, starts a task, stops all, loses its computer and is removed', async () => {
   const world = await startWorld({ page: 'http://127.0.0.1:1', folder: temporaryFolder() })

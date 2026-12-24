@@ -15,7 +15,7 @@ import { HUB_NAME, toolTitle } from './hub.ts'
 import { withoutSecrets } from './masking.ts'
 import type { OnPhone, PhoneWords } from './schema.ts'
 import type { Store } from './store.ts'
-import { inLine } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 import { isOwners } from './vecdo-bot-tools.ts'
 import { BOT_TOOLS } from './vecdo-bot-words.ts'
 

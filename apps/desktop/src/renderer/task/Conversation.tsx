@@ -8,6 +8,7 @@ import {
   type Job,
   type News,
   problemsIn,
+  type Quote,
   type Reference,
   retriesOf,
   type SharedFolder,
@@ -23,10 +24,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react'
+import { flushSync } from 'react-dom'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -43,7 +46,7 @@ import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
-import { BY_THE_BOT } from '../bot/plan.ts'
+import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -59,6 +62,7 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { useOptionKey } from '../parts/optionKey.ts'
 import { PixelV, StillV } from '../parts/PixelV.tsx'
 import { Button, Icon, Tile } from '../parts/parts.tsx'
+import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
 import { type Origin, Viewer } from '../parts/Viewer.tsx'
 import { kindOfFile, pictureType } from '../parts/viewer.ts'
@@ -90,7 +94,9 @@ import { copyOfPermission, PermissionAnswer } from './Permission.tsx'
 import { PreferenceLine } from './PreferenceLine.tsx'
 import type { Locator } from './paths.ts'
 import { type ChatLinks, REVEAL_LABEL, useLocated, useOnDisk, useWhereOf } from './places.tsx'
+import { partOf, placeOf, quoteOfBlock, showLater, shownLater } from './replies.ts'
 import { type SecretActions, SecretCard } from './Secret.tsx'
+import { SelectionReply } from './SelectionReply.tsx'
 import { ShownFiles } from './ShownFiles.tsx'
 import { fileOfStep, folderOfStep, type PlaceInTask, type TaskPlace } from './steps.ts'
 import {
@@ -110,6 +116,7 @@ import {
   skillLine,
   stepsOf,
   type ToolStep,
+  thoughtsNow,
   thoughtText,
   timeOfDay,
   timesOf,
@@ -163,6 +170,7 @@ export function Conversation({
   onArtifact,
   beside = null,
   onOpenTask,
+  tasksOfBot = false,
   onQuestion,
   locatorOf,
   onAnswers,
@@ -172,6 +180,11 @@ export function Conversation({
   skills = [],
   onOpenSkill,
   onRef,
+  chatId = '',
+  agent,
+  onReplyTo,
+  onQuote,
+  onJump,
 }: {
   blocks: Block[]
   nameOf: NameOf
@@ -220,6 +233,8 @@ export function Conversation({
   beside?: string | null
   /** In a main chat: opens one of its tasks by itself. */
   onOpenTask?: (workspaceId: string) => void
+  /** In a main chat: whether Vecdo Bot manages its tasks now, not the chat. */
+  tasksOfBot?: boolean
   /** In a main chat: shows the question at this place among those that wait, above the composer. */
   onQuestion?: (order: number) => void
   /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
@@ -238,6 +253,16 @@ export function Conversation({
   onOpenSkill?: (name: string) => void
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
   onRef?: (ref: Reference) => void
+  /** Which chat it is, for replies to its messages. */
+  chatId?: string
+  /** What its agent is called in a quote, like Vecdo Bot. */
+  agent?: string
+  /** Begins a reply to a message, or to the words of it that are selected. Without it, like in an archived task, none. */
+  onReplyTo?: ((quote: Quote) => void) | undefined
+  /** Shows a quoted message that is not among these blocks, like one of another task. */
+  onQuote?: (quote: Quote) => void
+  /** The chat is about to show a message further up, so that it follows its end no longer. */
+  onJump?: () => void
 }) {
   const [opened, setOpened] = useState<Set<string>>(new Set())
   const toggle = (key: string) => {
@@ -290,8 +315,38 @@ export function Conversation({
     [locator, onOpenFile, onShowFolder, readAttachment, openArtifact],
   )
   const root = useRef<HTMLDivElement>(null)
-  /** What the agent said in each turn, for Copy on the line that ends it. */
+  /** What the agent said in each turn, for Reply and Copy on the line that ends it. */
   const said = saidByEnd(blocks)
+  // What a message is given stays the same, so that a long chat is not drawn again for every letter in the composer.
+  const now = useRef({ blocks, chatId, onReplyTo, onQuote, onJump })
+  now.current = { blocks, chatId, onReplyTo, onQuote, onJump }
+  const reply = useCallback((key: string, words?: string) => {
+    const block = now.current.blocks.find((one) => one.key === key)
+    const quote = block ? quoteOfBlock(block, now.current.chatId) : null
+    if (quote) now.current.onReplyTo?.(words ? partOf(quote, words) : quote)
+  }, [])
+  /** Whether a quoted message is here, which is then shown for a moment in another colour. */
+  const show = useCallback((quote: Pick<Quote, 'chatId' | 'seq'>) => {
+    const key = placeOf(quote, now.current.blocks, now.current.chatId)
+    const element = key && root.current?.querySelector<HTMLElement>(`[data-message="${CSS.escape(key)}"]`)
+    if (!element) return false
+    now.current.onJump?.()
+    flash(element)
+    return true
+  }, [])
+  const openQuote = useCallback(
+    (quote: Quote) => {
+      if (!show(quote)) now.current.onQuote?.(quote)
+    },
+    [show],
+  )
+  // One of another task, or of a part of the chat that was not read yet, shows once it is here.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new blocks may bring it
+  useEffect(() => {
+    const later = shownLater()
+    if (later?.chatId === chatId && show(later)) showLater(null)
+  }, [blocks, chatId])
+  const onReplyKey = onReplyTo ? reply : undefined
 
   return (
     <StepPlaces.Provider value={{ places, onOpenFile, onShowFolder, locator }}>
@@ -329,7 +384,7 @@ export function Conversation({
                 )
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
-                <div key={block.key}>
+                <div key={block.key} data-message={block.key}>
                   <UserMessage
                     text={block.text}
                     at={block.at}
@@ -351,6 +406,11 @@ export function Conversation({
                     followUp={block.followUp ?? null}
                     byAutomation={block.byAutomation ?? false}
                     news={block.news}
+                    quote={block.quote}
+                    agent={agent}
+                    onQuote={openQuote}
+                    messageKey={block.key}
+                    onReply={onReplyKey}
                   />
                   {run && decider && <DeciderMessage run={run} onRate={decider.onRate} />}
                 </div>
@@ -358,7 +418,7 @@ export function Conversation({
             }
             case 'text':
               return (
-                <div key={block.key} data-said={block.key}>
+                <div key={block.key} data-said={block.key} data-message={block.key}>
                   {block.card ? (
                     <Report
                       text={block.text}
@@ -548,11 +608,14 @@ export function Conversation({
                   onQuestion={onQuestion}
                   read={readAttachment}
                   locatorOf={locatorOf}
+                  messageKey={block.key}
+                  onReply={onReplyKey}
+                  onQuote={openQuote}
                   answered={answered}
                 />
               )
             case 'split':
-              return <SplitCard key={block.key} members={block.members} onOpen={onOpenTask} />
+              return <SplitCard key={block.key} members={block.members} ofBot={tasksOfBot} onOpen={onOpenTask} />
             case 'secret':
               return <SecretCard key={block.key} name={block.name} note={block.note} by={block.by} actions={secrets} />
             case 'left':
@@ -578,7 +641,11 @@ export function Conversation({
               )
             case 'worked':
               return (
-                <EndOfTurn key={block.key} block={block} copy={<CopySaid said={said.get(block.key)} root={root} />} />
+                <EndOfTurn
+                  key={block.key}
+                  block={block}
+                  copy={<AfterSaid said={said.get(block.key)} root={root} onReply={onReplyKey} />}
+                />
               )
             case 'answer': {
               if (block.byBot) {
@@ -669,7 +736,7 @@ export function Conversation({
                   </Note>
                 )
               }
-              const copy = <CopySaid said={said.get(block.key)} root={root} />
+              const copy = <AfterSaid said={said.get(block.key)} root={root} onReply={onReplyKey} />
               if (note.kind === 'failed') {
                 return (
                   <Ended
@@ -722,6 +789,7 @@ export function Conversation({
         })}
         {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
       </div>
+      {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>
   )
 }
@@ -756,6 +824,11 @@ function Working({
 }) {
   const clock = useRef<HTMLSpanElement>(null)
   const [listed, setListed] = useState(false)
+  const [open, setOpen] = useState(thinkingOpen)
+  const openThinking = (now: boolean) => {
+    setOpen(now)
+    keepThinkingOpen(now)
+  }
   // While the turn waits for jobs in the background, the clock is theirs: since the first of them started. The turn
   // counts that time as work.
   const waitsForJobs = jobs?.waiting === true && jobs.jobs.length > 0 && !turn.waiting
@@ -862,17 +935,91 @@ function Working({
         <span ref={clock} className={styles.clock}>
           {elapsed(clockAt(turn.worked, jobsSince, Date.now()))}
         </span>
-        <span className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}>
-          {label}
-        </span>
+        {thought ? (
+          <button
+            type="button"
+            className={styles.thinkingToggle}
+            aria-expanded={open}
+            title={open ? 'Show only the last of what it thinks' : 'Show all that it thinks'}
+            onClick={() => openThinking(!open)}
+          >
+            <span className={styles.workingText}>{label}</span>
+            <span className={open ? styles.chevronOpen : styles.chevron}>
+              <Icon src={iconChevronRight} size={12} />
+            </span>
+          </button>
+        ) : (
+          <span
+            className={turn.waiting ? styles.workingWaiting : checksWait ? styles.workingStands : styles.workingText}
+          >
+            {label}
+          </span>
+        )}
         {running > 0 && <span className={styles.inBackground}>· {running} in the background</span>}
       </div>
-      {thought && (
-        <p key={thought} className={styles.thoughtNow} title={thought}>
-          {thought}
-        </p>
-      )}
+      {thought &&
+        (open ? (
+          <WholeThought paragraphs={thoughtsNow(blocks)} />
+        ) : (
+          <button type="button" className={styles.thoughtNow} onClick={() => openThinking(true)}>
+            <span key={thought} className={styles.thoughtLines}>
+              {thought}
+            </span>
+          </button>
+        ))}
     </div>
+  )
+}
+
+const THINKING_KEY = 'vecdo.thinking'
+
+/** Whether the user reads all that agents think while they work, as they left it last, in every task. */
+function thinkingOpen(): boolean {
+  try {
+    return localStorage.getItem(THINKING_KEY) === 'open'
+  } catch {
+    return false
+  }
+}
+
+function keepThinkingOpen(open: boolean): void {
+  try {
+    if (open) localStorage.setItem(THINKING_KEY, 'open')
+    else localStorage.removeItem(THINKING_KEY)
+  } catch {
+    // A full storage: open for now.
+  }
+}
+
+/** How far from its end, in pixels, what is read still follows what comes. */
+const NEAR_END_PX = 24
+
+/** All that the agent thinks at its steps now. It follows the end, unless the user has scrolled up to read. */
+function WholeThought({ paragraphs }: { paragraphs: string[] }) {
+  const box = useRef<HTMLElement>(null)
+  const follows = useRef(true)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each time there is more of it
+  useLayoutEffect(() => {
+    if (box.current && follows.current) box.current.scrollTop = box.current.scrollHeight
+  }, [paragraphs.join('\n')])
+  return (
+    <section
+      ref={box}
+      className={styles.thoughtWhole}
+      aria-label="What it thinks"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: it scrolls, also with the keys
+      tabIndex={0}
+      onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
+        follows.current = scrollHeight - scrollTop - clientHeight < NEAR_END_PX
+      }}
+    >
+      {paragraphs.map((paragraph, n) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: they only come at the end
+        <p key={n} className={n === paragraphs.length - 1 ? styles.thoughtLast : styles.thoughtBefore}>
+          {paragraph}
+        </p>
+      ))}
+    </section>
   )
 }
 
@@ -907,7 +1054,7 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
     } else if (block.type === 'delivered') {
       said.push({ key: block.key, text: '', card: null, handedOver: block.handedOver })
     } else if (block.type === 'user' && !block.added) said = []
-    else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped)$/.test(block.note.kind))) {
+    else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped|paused)$/.test(block.note.kind))) {
       ends.set(block.key, said)
       said = []
     }
@@ -915,8 +1062,56 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
   return ends
 }
 
+/** Shows a message in the middle of the chat, in the colour of a selection that fades. */
+function flash(element: HTMLElement) {
+  const show = () => element.scrollIntoView?.({ block: 'center' })
+  show()
+  // The parts between here and there had only a guess for their height until now, see `.conversation`.
+  requestAnimationFrame(() => {
+    show()
+    requestAnimationFrame(show)
+  })
+  const { flash } = styles
+  if (!flash) return
+  element.classList.remove(flash)
+  void element.offsetWidth
+  element.classList.add(flash)
+  element.addEventListener('animationend', () => element.classList.remove(flash), { once: true })
+}
+
 /** Whether this is a Mac, for the names of keys. */
 const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
+
+/** On the line that ends a turn: Reply to the last thing that the agent said in it, and Copy of all of it. */
+function AfterSaid({
+  said,
+  root,
+  onReply,
+}: {
+  said: Said | undefined
+  root: RefObject<HTMLDivElement | null>
+  onReply: ((key: string) => void) | undefined
+}) {
+  const last = said?.findLast(({ text }) => text.trim())
+  return (
+    <>
+      {last && onReply && (
+        <>
+          {' · '}
+          <button
+            type="button"
+            className={styles.copyEnd}
+            title="Reply to what it said. Select some of its words to reply to only those."
+            onClick={() => onReply(last.key)}
+          >
+            Reply
+          </button>
+        </>
+      )}
+      <CopySaid said={said} root={root} />
+    </>
+  )
+}
 
 /**
  * Copy on the line that ends a turn: what the agent said in it, as words ready for any app and as clean HTML, like a copy
@@ -1010,6 +1205,11 @@ const UserMessage = memo(function UserMessage({
   followUp = null,
   byAutomation = false,
   news = [],
+  quote,
+  agent,
+  onQuote,
+  messageKey = '',
+  onReply,
 }: {
   text: string
   at: number
@@ -1041,6 +1241,12 @@ const UserMessage = memo(function UserMessage({
   byAutomation?: boolean
   /** What happened that started this run of an automation. */
   news?: News[] | undefined
+  /** The message that it replies to, and what shows that where it was said. */
+  quote?: Quote | undefined
+  agent?: string | undefined
+  onQuote?: ((quote: Quote) => void) | undefined
+  messageKey?: string
+  onReply?: ((key: string) => void) | undefined
 }) {
   const [copied, setCopied] = useState(false)
   const [viewing, setViewing] = useFileViewer(attachments)
@@ -1079,13 +1285,14 @@ const UserMessage = memo(function UserMessage({
           <Viewer files={attachments} start={viewing} read={readAttachment} onClose={() => setViewing(null)} />
         )}
         <div className={styles.bubble}>
+          {quote && <QuoteLine quote={quote} agent={agent} onOpen={onQuote && (() => onQuote(quote))} />}
           {reference && (
             <span className={styles.reference}>
               <Icon src={iconFile} size={14} />
               <span className={styles.referenceText}>{reference}</span>
             </span>
           )}
-          <p className={styles.bubbleText}>
+          <p className={styles.bubbleText} data-words>
             {chips.length > 0 ? (
               <ChipWords
                 text={text}
@@ -1140,6 +1347,11 @@ const UserMessage = memo(function UserMessage({
             <span className={added === 'waiting' ? styles.addedWaiting : styles.addedUnread}>{ADDED[added]}</span>
           )}
           <span className={styles.meta}>{sentAt(at)}</span>
+          {onReply && (
+            <button type="button" className={styles.copy} onClick={() => onReply(messageKey)}>
+              Reply
+            </button>
+          )}
           <button type="button" className={styles.copy} onClick={copy}>
             {copied ? 'Copied' : 'Copy'}
           </button>
@@ -1842,11 +2054,20 @@ const toneOf = (task: Member['task']): 'waiting' | 'running' | 'failed' | 'done'
 }
 
 /** In a main chat: the tasks it split off at one time, each with how it is now. A click opens one. */
-function SplitCard({ members, onOpen }: { members: Member[]; onOpen?: (workspaceId: string) => void }) {
+function SplitCard({
+  members,
+  ofBot,
+  onOpen,
+}: {
+  members: Member[]
+  ofBot: boolean
+  onOpen?: (workspaceId: string) => void
+}) {
   return (
     <div className={styles.split}>
       <p className={styles.splitHead}>
-        Split into {members.length === 1 ? 'a task' : `${members.length} tasks`}, managed from here
+        Split into {members.length === 1 ? 'a task' : `${members.length} tasks`}, managed{' '}
+        {ofBot ? `by ${BOT_NAME}` : 'from here'}
       </p>
       {members.map((member) => {
         const tone = toneOf(member.task)
@@ -1877,6 +2098,9 @@ function MemberLine({
   onQuestion,
   read,
   locatorOf,
+  messageKey,
+  onReply,
+  onQuote,
   answered,
 }: {
   line: FamilyLine
@@ -1885,13 +2109,22 @@ function MemberLine({
   onQuestion?: (order: number) => void
   read?: ((id: string) => Promise<{ mediaType: string; data: string }>) | undefined
   locatorOf?: ((workspaceId: string) => Locator) | undefined
+  messageKey: string
+  onReply?: ((key: string) => void) | undefined
+  onQuote?: (quote: Quote) => void
 }) {
+  const replies = onReply && (
+    <button type="button" className={styles.copy} data-copy="skip" onClick={() => onReply(messageKey)}>
+      Reply
+    </button>
+  )
   const who = (
     <span className={styles.memberWho}>
       <span className={styles.memberTitle}>{line.title}</span>
       <span className={styles.memberTime} data-copy="skip">
         {timeOfDay(line.at)}
       </span>
+      {line.kind === 'said' && replies}
     </span>
   )
   // A page of the task is a page of its project, which may be another one than that of the main chat.
@@ -1905,16 +2138,29 @@ function MemberLine({
   switch (line.kind) {
     case 'to':
       return (
-        <div className={styles.you}>
+        <div className={styles.you} data-message={messageKey}>
           <span className={styles.memberTo}>
             To <TaskNumber member={line.member} tone="quiet" /> {line.title}
           </span>
           <div className={styles.userMessage}>
             <div className={styles.bubble}>
-              <p className={styles.bubbleText}>
+              {line.quote && (
+                <QuoteLine
+                  quote={line.quote}
+                  agent={line.title}
+                  onOpen={onQuote && (() => line.quote && onQuote(line.quote))}
+                />
+              )}
+              <p className={styles.bubbleText} data-words>
                 <Linked text={line.text} />
               </p>
             </div>
+            {replies && (
+              <div className={styles.metadata} data-copy="skip">
+                <span className={styles.meta}>{sentAt(line.at)}</span>
+                {replies}
+              </div>
+            )}
           </div>
         </div>
       )
@@ -2039,15 +2285,60 @@ function MemberLine({
       )
     case 'said':
       return (
-        <div className={styles.memberLine}>
+        <div className={styles.memberLine} data-message={messageKey}>
           <TaskNumber member={line.member} tone="quiet" />
           <div className={styles.memberBody}>
             {who}
-            <div className={styles.memberSaid}>
-              <Markdown text={line.text} />
-            </div>
+            <MemberSaid text={line.text} />
           </div>
         </div>
       )
   }
+}
+
+/** Up to this many pixels an answer of a task shows whole; a longer one shows its first lines and Show all. */
+const SAID_WHOLE_PX = 210
+
+/** What a task said, in its main chat: whole when it is short, else its first lines, and all of it with Show all. */
+function MemberSaid({ text }: { text: string }) {
+  const words = useRef<HTMLDivElement>(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const element = words.current
+    if (!element) return
+    const measure = () => setLong(element.offsetHeight > SAID_WHOLE_PX)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const watching = new ResizeObserver(measure)
+    watching.observe(element)
+    return () => watching.disconnect()
+  }, [])
+  return (
+    <>
+      <div className={long && !open ? styles.memberSaidCut : undefined}>
+        <div ref={words} className={styles.memberSaid} data-words>
+          <Markdown text={text} />
+        </div>
+      </div>
+      {long && (
+        <button
+          type="button"
+          className={styles.memberAll}
+          aria-expanded={open}
+          data-copy="skip"
+          onClick={() => {
+            flushSync(() => setOpen(!open))
+            // One that was many screens long is short again, and may be above what shows: the user goes on where it is.
+            if (open) words.current?.parentElement?.scrollIntoView?.({ block: 'nearest' })
+          }}
+        >
+          {open ? 'Show less' : 'Show all'}
+          <span className={open ? styles.chevronOpen : styles.chevron}>
+            <Icon src={iconChevronRight} size={12} />
+          </span>
+        </button>
+      )}
+    </>
+  )
 }

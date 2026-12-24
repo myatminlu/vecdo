@@ -15,6 +15,7 @@ const STEPS: Record<string, [does: string, did: string]> = {
   new_task: ['Starts a task', 'Started a task'],
   message_task: ['Writes to a task', 'Wrote to a task'],
   stop_task: ['Stops a task', 'Stopped a task'],
+  manage_tasks: ['Changes who manages tasks', 'Changed who manages tasks'],
   answer_task: ['Answers a task', 'Answered a task'],
   suggest_answer: ['Suggests an answer', 'Suggested an answer'],
   ask_to_lead: ['Asks to lead tasks', 'Asked to lead tasks'],
@@ -23,6 +24,7 @@ const STEPS: Record<string, [does: string, did: string]> = {
   write_todo: ['Writes its list', 'Wrote its list'],
   write_plan: ['Writes a plan', 'Wrote a plan'],
   read_plan: ['Reads a plan', 'Read a plan'],
+  look_at_computer: ['Looks at your computer', 'Looked at your computer'],
 }
 /** A phone that does not know a tool still says that something is done. */
 export function stepWords({ tool, how }: PhoneStep): string {

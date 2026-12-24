@@ -24,6 +24,7 @@ import type {
   TextChip,
   TrashItem,
   TurnEvent,
+  Workspace,
 } from '@vecdo/protocol'
 import { sql } from 'drizzle-orm'
 import type { Where } from './databases.ts'
@@ -149,6 +150,8 @@ export const workspaces = sqliteTable(
     handedUntil: integer('handed_until'),
     /** Since when the user keeps it for themselves although Vecdo Bot leads its project or its main chat. */
     keptAt: integer('kept_at'),
+    /** Who was chosen to manage the tasks of this main chat while Vecdo Bot leads it (managing.ts), `null`: nobody chose. */
+    manager: text({ mode: 'json' }).$type<NonNullable<Workspace['manager']>>(),
     /** The automation that started this task as one of its runs. */
     automationId: text('automation_id'),
     createdAt: integer('created_at').notNull(),

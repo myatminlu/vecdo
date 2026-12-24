@@ -5,6 +5,7 @@ import {
   type Backup,
   BOT_DEFAULTS,
   type BotAnswer,
+  type BotFamily,
   type BotTask,
   type Chat,
   type ChatEvent,
@@ -374,7 +375,14 @@ test('a task in the Decision Box has its menu there, where it is handed over, an
 const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unknown> = {}) =>
   createElement(app.BotPage, {
     ...{ state: new EngineState(client), data, bot: data.bot as VecdoBot, board: true, room: true, busy: false },
-    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onOpenSkill: () => {}, onOpenProject: () => {} },
+    ...{
+      onRoom: () => {},
+      onResume: () => {},
+      onOpenTask: () => {},
+      onManage: () => {},
+      onOpenSkill: () => {},
+      onOpenProject: () => {},
+    },
     onSettings: () => {},
     ...more,
   })
@@ -458,6 +466,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
       ...{ bot: { ...bot, board }, own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {} },
       ...{ handed: [], onOpenProject: () => {} },
       onOpenTask: (id: string) => opened.push(id),
+      onManage: () => {},
     }),
   )
   expect(holder.textContent).toContain('BOARD · 3 tasks in 1 projects')
@@ -476,6 +485,149 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
   expect(holder.textContent).toContain('Tasks started40 / 40Wake-ups31TODO')
   const goals = [...holder.querySelectorAll<HTMLButtonElement>('button[title="SIM"]')]
   expect(goals.map((goal) => goal.textContent)).toEqual(['SIM1/1', 'SIM'])
+})
+
+test('the board shows a main chat with its numbered tasks, and the user says who manages them', async () => {
+  const { bot, started, split } = world()
+  const opened: string[] = []
+  const managed: unknown[] = []
+  const failed = botTask({ ...split, chat: { ...split.chat, status: 'failed' } }, true, 'It broke')
+  const other: BotTask = { ...failed, chatId: 'other', name: 'ဆောင်ရွက်ပြီး အလုပ်', status: 'finished', detail: null }
+  const draws = (family: Partial<BotFamily> = {}) =>
+    draw(
+      createElement(app.Board, {
+        bot: {
+          ...bot,
+          board: {
+            ...BOARD,
+            failed: [failed],
+            families: [
+              {
+                ...{ main: botTask(started, true), of: 2, done: 1, manages: 'main' as const, chosen: false },
+                tasks: [
+                  { ...other, number: 1 },
+                  { ...failed, number: 2 },
+                ],
+                ...family,
+              },
+            ],
+          },
+        },
+        ...{ handed: [], own: BOT_DEFAULTS, picker: null, notes: [], onOpenLink: () => {}, onOpenProject: () => {} },
+        onOpenTask: (id: string) => opened.push(id),
+        onManage: (...said: unknown[]) => managed.push(said),
+      }),
+    )
+  const holder = await draws()
+  const part = holder.querySelector('[aria-label="MAIN CHATS · 1"]') as HTMLElement
+  expect(part.textContent).toBe(
+    'MAIN CHATS · 1Checkout1 / 2 done1ဆောင်ရွက်ပြီး အလုပ်Done2Checkout testsFailedManaged byMain chatVecdo Bot',
+  )
+  // What needs someone first is the colour of the whole, although the main chat itself works.
+  expect(part.querySelector('[data-tone]')?.getAttribute('data-tone')).toBe('failed')
+  expect(button('Main chat', part).getAttribute('aria-pressed')).toBe('true')
+  expect(button('Main chat', part).title).toContain('may change this until you choose')
+  await click(button('Vecdo Bot', part))
+  expect(managed).toEqual([[started.workspace.id, 'bot']])
+  await click(part.querySelector('button[title$="It broke"]') as HTMLButtonElement)
+  await click(button('Checkout', part))
+  expect(opened).toEqual([split.workspace.id, started.workspace.id])
+  await click(part.querySelector('button[aria-expanded]') as HTMLButtonElement)
+  expect(part.textContent).toBe('MAIN CHATS · 1Checkout1 / 2 done')
+  // In the lines of the board it has its number too.
+  await click(button('Failed', holder))
+  const line = holder.querySelector('button[title*="Task 2 of Checkout"]')
+  expect(line?.textContent).toBe('2Checkout tests')
+
+  // One whose work is done is closed at first, and what the user chose is not the bot's to change.
+  const done = { ...botTask(started, true), status: 'finished' as const }
+  const closed = await draws({ main: done, tasks: [{ ...other, number: 1 }], of: 1, done: 1, chosen: true })
+  const rest = closed.querySelector('[aria-label="MAIN CHATS · 1"]') as HTMLElement
+  expect(rest.textContent).toBe('MAIN CHATS · 1Checkout1 / 1 done')
+  await click(rest.querySelector('button[aria-expanded]') as HTMLButtonElement)
+  expect(button('Main chat', rest).title).not.toContain('may change this')
+
+  // One that the user took back alone is its main chat's, also while the bot manages the others.
+  const kept = await draws({ tasks: [{ ...failed, led: false, number: 1 }], of: 1, done: 0, manages: 'bot' })
+  const own = kept.querySelector('[aria-label="MAIN CHATS · 1"] button[title*="You took it back"]')
+  expect(own?.textContent).toBe('1Checkout testsFailed · yours')
+})
+
+test('the menu of a main chat that the bot leads says who manages its tasks', async () => {
+  const { bot, started, split } = world()
+  const { client, of } = engine()
+  const led = new Set([started.workspace.id, split.workspace.id])
+  const family: BotFamily = {
+    ...{ main: botTask(started, true), tasks: [], of: 1, done: 0, manages: 'main', chosen: false },
+  }
+  const { now } = await actions({ ...bot, board: { ...BOARD, families: [family] } }, led, client)
+  const rows = now().taskRows(started)
+  // Taking it back stays the first, which the card of a question shows.
+  expect(rows.map(({ name }) => name)).toEqual(['Take back from Vecdo Bot', 'Let Vecdo Bot manage its tasks'])
+  await act(async () => rows[1]?.onPick?.())
+  expect(of('bot.manage')).toEqual([{ workspaceId: started.workspace.id, who: 'bot' }])
+  // A task that it split off has none of its own to manage. It is only taken back.
+  expect(
+    now()
+      .taskRows(split)
+      .map(({ name }) => name),
+  ).toEqual(['Take back from Vecdo Bot'])
+  const other = await actions({ ...bot, board: { ...BOARD, families: [{ ...family, manages: 'bot' }] } }, led, client)
+  expect(other.now().taskRows(started)[1]?.name).toBe('Let it manage its own tasks')
+})
+
+test('a main chat says who manages the tasks that it split off, and whose words a reply to a task quotes', async () => {
+  const { split } = world()
+  const draws = (tasksOfBot: boolean) =>
+    draw(
+      createElement(app.Conversation, {
+        blocks: [
+          { type: 'split', key: 'split:0', members: [{ task: split, number: 1 }] },
+          {
+            ...{ type: 'member', key: 'to' },
+            line: {
+              ...{ kind: 'to', key: 'to', member: 1, title: 'Checkout tests', at: AT, text: 'Once more' },
+              quote: { chatId: split.chat.id, seq: 4, who: 'agent', at: AT, text: 'All of them pass' },
+            },
+          },
+        ] as unknown as ComponentProps<typeof app.Conversation>['blocks'],
+        ...{ turn: null, folder: null, skills: [], tasksOfBot },
+        nameOf: (id: string) => ({ name: id, account: null }),
+        onContinue: () => {},
+        onOpenSkill: () => {},
+      }),
+    )
+  const own = await draws(false)
+  expect(own.textContent).toContain('Split into a task, managed from here')
+  expect(own.textContent).toMatch(/To 1 Checkout testsCheckout tests · .*All of them passOnce more/)
+  const ofBot = await draws(true)
+  expect(ofBot.textContent).toContain('Split into a task, managed by Vecdo Bot')
+})
+
+test('who manages the tasks of a main chat is what the engine says on the board, else what was chosen', async () => {
+  const { managesTasksOf } = await import('../src/renderer/bot/plan.ts')
+  const { bot, started } = world()
+  const on = (manages: BotFamily['manages']) => ({
+    board: {
+      ...BOARD,
+      families: [{ main: botTask(started, true), tasks: [], of: 1, done: 0, manages, chosen: false }],
+    },
+  })
+  const chosen = (who: BotFamily['manages'] | null) => ({
+    id: started.workspace.id,
+    manager: who && { who, by: 'user' as const, at: AT },
+  })
+  // Vecdo cannot wake the main chat, so the bot does, although nobody chose it, or the main chat was chosen before.
+  expect(managesTasksOf(on('bot'), chosen(null))).toBe(true)
+  expect(managesTasksOf(on('bot'), chosen('main'))).toBe(true)
+  expect(managesTasksOf(on('main'), chosen(null))).toBe(false)
+  // One that is quiet for long is not on the board.
+  const quiet = { board: { ...BOARD, families: [] } }
+  expect(managesTasksOf(quiet, chosen('bot'))).toBe(true)
+  expect(managesTasksOf(quiet, chosen('main'))).toBe(false)
+  expect(managesTasksOf(quiet, chosen(null))).toBe(false)
+  expect(managesTasksOf({ ...bot, ...on('main') }, { ...chosen('bot'), id: 'other' })).toBe(true)
+  expect(managesTasksOf(null, chosen(null))).toBe(false)
 })
 
 test('the board says what is handed over and until when, and takes each back', async () => {
@@ -498,6 +650,7 @@ test('the board says what is handed over and until when, and takes each back', a
           { kind: 'task', id: mine.workspace.id, name: 'ကိုယ်ပိုင် အလုပ်', until: AT },
         ],
         ...{ onOpenTask: (id: string) => opened.push(id), onOpenProject: (id: string) => opened.push(id) },
+        onManage: () => {},
       }),
     )
   const part = (await draw(board())).querySelector<HTMLElement>('section[aria-label="HANDED OVER"]')

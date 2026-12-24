@@ -2,6 +2,7 @@ import { readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   type BotBoard,
+  type BotFamily,
   type BotGoal,
   type BotLogin,
   type BotNote,
@@ -12,9 +13,11 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
+import { managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
+import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 import { botRules, closedFor, lendable, taskModelOf } from './vecdo-bot-rules.ts'
 
 // What Vecdo Bot knows: the board, which the engine makes from its database each time, and the notes that the bot
@@ -40,6 +43,9 @@ const PLAN_LETTERS = 24_000
 const MOST_PLANS = 30
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
+/** How many main chats with their tasks, and how many tasks of each. */
+const FAMILIES = 40
+const OF_FAMILY = 30
 
 /**
  * How many tokens a text takes, roughly, and rather too many than too few: no tokenizer is asked. Four letters of
@@ -80,12 +86,6 @@ export function cutTo(text: string, tokens: number): string {
   return `${text.slice(0, low).trimEnd()}\n… (cut here by Vecdo)`
 }
 
-/** A text of someone else in one line, short, without secrets, so that a name can never look like a part of Vecdo. */
-export function inLine(text: string, most: number): string {
-  const line = withoutSecrets(text).replace(/\s+/g, ' ').trim()
-  return line.length > most ? `${line.slice(0, most - 1)}…` : line
-}
-
 /** Whether the bot is shown the whole of a command, see `commandText`. */
 export const isShownWhole = (command: string): boolean =>
   command.length <= COMMAND.letters && tokensOf(command) <= COMMAND.tokens
@@ -96,12 +96,6 @@ export function commandText(command: string): string {
   if (isShownWhole(command)) return text
   return `${cutTo(text.slice(0, COMMAND.letters), COMMAND.tokens / 4)}\nIt has ${command.length} letters, more than you are shown, so you cannot allow it.`
 }
-
-/** A number with what it counts, like "1 task". */
-export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`
-
-/** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
-export const shortId = (id: string): string => id.slice(0, 8)
 
 /** When the day of a time began, in the time of this computer. */
 export function dayStart(now: number): number {
@@ -144,6 +138,32 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
   const since = dayStart(now)
   const of = (...statuses: BotTask['status'][]) => all.filter(({ status }) => statuses.includes(status))
   const list = (tasks: BotTask[]) => tasks.slice(0, LISTED)
+  // The tasks of each main chat, numbered in the order they were made, as `membersOf` has them.
+  const chatOf = new Map(chats.map((chat) => [chat.workspaceId, chat]))
+  const tasksOf = new Map<string, BotFamily['tasks']>()
+  for (const { id, leadChatId } of workspaces.values()) {
+    const chat = chatOf.get(id)
+    if (!leadChatId || leadChatId === botChat || !chat) continue
+    const before = tasksOf.get(leadChatId) ?? []
+    tasksOf.set(leadChatId, [...before, { ...taskOf(chat), number: before.length + 1 }])
+  }
+  const active = (task: BotTask) => urgencyOf(task) < (task.at >= since ? AT_REST : FINISHED)
+  /** The main chat of a chat with all of its tasks, while the bot leads them and something of them is on the board. */
+  const familyOf = (chat: Chat): BotFamily[] => {
+    const workspace = workspaces.get(chat.workspaceId)
+    const tasks = led.has(chat.id) ? (tasksOf.get(chat.id) ?? []) : []
+    if (!workspace || tasks.length === 0) return []
+    const main = taskOf(chat)
+    if (![main, ...tasks].some(active)) return []
+    return [
+      {
+        ...{ main, tasks: tasks.slice(0, OF_FAMILY), of: tasks.length },
+        done: tasks.filter(({ status }) => status === 'finished').length,
+        manages: managesOf(store, { chat, workspace }),
+        chosen: workspace.manager?.by === 'user',
+      },
+    ]
+  }
   return {
     at: now,
     tasks: new Set(all.map(({ workspaceId }) => workspaceId)).size,
@@ -154,12 +174,30 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     waiting: list(of('waiting').filter(({ asksBot }) => !asksBot)),
     finished: list(of('finished').filter(({ at }) => at >= since)),
     failed: list(of('failed', 'interrupted')),
+    families: chats
+      .flatMap(familyOf)
+      .toSorted((a, b) => familyUrgency(a) - familyUrgency(b) || b.main.at - a.main.at)
+      .slice(0, FAMILIES),
     pulls,
     logins: loginsOf(store, now),
     brakes,
     goals: goalsOf(todo, all),
   }
 }
+
+/** What needs someone first, the lowest number first: what waits for the bot, then for the owner, then what failed. */
+const URGENCY: Partial<Record<BotTask['status'], number>> = {
+  waiting: 1,
+  failed: 2,
+  interrupted: 2,
+  running: 3,
+  paused: 4,
+  finished: 5,
+}
+const FINISHED = 5
+const AT_REST = 6
+const urgencyOf = ({ status, asksBot }: BotTask): number => (asksBot ? 0 : (URGENCY[status] ?? AT_REST))
+const familyUrgency = ({ main, tasks }: BotFamily): number => Math.min(...[main, ...tasks].map(urgencyOf))
 
 function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
   if (status === 'waiting' && waitingFor) return inLine(waitingFor.title, 200)
@@ -243,6 +281,20 @@ export function todoText(todo: string, tasks: BotTask[]): string {
     .join('\n')
 }
 
+/** The status of a task in words, for the bot. */
+const statusOf = ({ status, asksBot }: BotTask): string => (asksBot ? ASKS_BOT : (STATUS_WORDS[status] ?? status))
+
+/** A main chat with its tasks below it, each with its number and how it stands. */
+function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): string[] {
+  const who =
+    manages === 'bot' ? 'you manage its tasks' : `it manages its tasks itself${chosen ? ', as the owner chose' : ''}`
+  return [
+    `- ${shortId(main.chatId)} "${inLine(main.name, 70)}" · ${inLine(main.project, 40)} · a main chat, ${statusOf(main)} · ${done} of ${of} tasks finished · ${who}:`,
+    ...tasks.map((task) => `  ${task.number}. ${shortId(task.chatId)} "${inLine(task.name, 70)}" · ${statusOf(task)}`),
+    ...(of > tasks.length ? [`  … and ${of - tasks.length} more of its tasks.`] : []),
+  ]
+}
+
 /**
  * The board in words, for the bot: what it leads first, then what waits, failed or changed of the others, and of the
  * rest only how many. It never takes more than its tokens, whatever the number of tasks. What tasks ask or why they
@@ -251,9 +303,17 @@ export function todoText(todo: string, tasks: BotTask[]): string {
 export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
   const line = ({ chatId, name, project }: BotTask) =>
     `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}`
+  // A main chat stands once, with all of its tasks, where the one of them stands that needs someone first.
+  const { families = [] } = board
+  const ofFamily = new Set(families.flatMap(({ main, tasks }) => [main, ...tasks].map(({ chatId }) => chatId)))
   const part = (title: string, tasks: BotTask[], mine: boolean) => {
     const own = tasks.filter(({ led }) => led === mine)
-    return own.length === 0 ? [] : [`${title} (${own.length}):`, ...own.map(line)]
+    const alone = own.filter(({ chatId }) => !ofFamily.has(chatId))
+    const at = Math.min(...own.map(urgencyOf))
+    const together = mine && own.length > 0 ? families.filter((family) => familyUrgency(family) === at) : []
+    return alone.length + together.length === 0
+      ? []
+      : [`${title} (${alone.length + together.length}):`, ...alone.map(line), ...together.flatMap(familyLines)]
   }
   const { waiting, failed, working, paused, finished, pulls } = board
   const mine = [

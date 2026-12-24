@@ -36,8 +36,8 @@ export interface CardLeft {
 /** Who left the things to the user: the Decider, or the agent in its status, whose points are optional. */
 export type CardSource = 'decider' | 'agent'
 
-/** What happens next with the points of the agent: they are optional. */
-export const AGENT_NEXT = 'Optional: answer what you want and skip the rest.'
+/** What happens with the answers to the points of the agent, on the button that sends them. */
+export const AGENT_NEXT = 'The agent goes on with your answers.'
 
 /** What closes a bracket or ends a part of a sentence in other writings, which `bareUrl` leaves to the address. */
 const ENDS = /[”’»）］】」』》〉。、，；：！？…]+$/
@@ -429,12 +429,6 @@ export function carriedAnswers(
   }
   return found ? { answers, drafts } : null
 }
-
-/** Under the things: what happens next, and that the answers go together. */
-export const footOf = (left: CardLeft) =>
-  left.items.length > 1
-    ? `${left.next} Your answers go together with Send, once all ${left.items.length} are answered${left.next === AGENT_NEXT ? ' or skipped' : ''}.`
-    : left.next
 
 /** The most dots in a row; past them, a window of them around the one shown, with how many more there are. */
 export const MOST_DOTS = 12

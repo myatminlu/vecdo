@@ -1,0 +1,68 @@
+/*
+ * What stands beside the chat of Vecdo Bot: its board, with a line at its left, and tabs over it once something is opened
+ * there, on the line of the tabs of a task. How wide it is, says the page (BotPage.module.css).
+ */
+.panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line-soft);
+  background: var(--bg-panel);
+}
+
+/* Over the whole window it has nothing beside it. */
+.panel[data-whole] {
+  border-left-color: transparent;
+}
+
+.tabs {
+  composes: tabs from "../panel/ToolPanel.module.css";
+}
+
+.strip {
+  composes: strip from "../panel/ToolPanel.module.css";
+}
+
+/* The buttons at the end of the tabs. */
+.end {
+  composes: addTab from "../panel/ToolPanel.module.css";
+}
+
+.on {
+  composes: addTab on from "../panel/ToolPanel.module.css";
+}
+
+.back {
+  composes: back from "../panel/ToolPanel.module.css";
+}
+
+.key {
+  composes: key from "../panel/ToolPanel.module.css";
+}
+
+/* The board, in the middle where it has more room than it needs. */
+.board {
+  flex: 1;
+  display: flex;
+  justify-content: center;
+  min-height: 0;
+}
+
+.board > * {
+  max-width: 720px;
+}
+
+/* Another tab is before it. */
+.behind {
+  display: none;
+}
+
+.page {
+  composes: page from "../panel/ToolPanel.module.css";
+}
+
+.arriving {
+  composes: arriving from "../panel/ToolPanel.module.css";
+}

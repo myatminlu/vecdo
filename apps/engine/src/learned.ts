@@ -20,7 +20,8 @@ import {
 import type { GateOfBot, Judged, Part } from './authority.ts'
 import type { Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
-import { count, dayStart, inLine } from './vecdo-bot-board.ts'
+import { dayStart } from './vecdo-bot-board.ts'
+import { count, inLine } from './vecdo-bot-lines.ts'
 import type { RuleTold } from './vecdo-bot-words.ts'
 
 // What Vecdo Bot learns to do by itself, as the owner decided on 2026-12-19 (R6): only from permissions that the user

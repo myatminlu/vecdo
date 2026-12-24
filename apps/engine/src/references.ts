@@ -13,7 +13,7 @@ import {
 import { textChips } from './attachments.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { botRules, closedFor, taskModelOf } from './vecdo-bot-rules.ts'
 
 // What the user chose from the lists of "@" and "/" in a message to Vecdo Bot, as the owner asked on 2026-12-23. A

@@ -148,7 +148,7 @@ test('1: with every CLI, a delete of data of a database here is told, also when 
         ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
         home: join(folder, 'gemini'),
         // As on a Mac, whose agy has its own login: on Windows its turns end at once until the user signs in through
-        // Vecdo, which adapters.test.ts tests.
+        // Vecdo, which adapters-antigravity.test.ts tests.
         platform: 'darwin',
       }),
       echo: echoAdapter(),

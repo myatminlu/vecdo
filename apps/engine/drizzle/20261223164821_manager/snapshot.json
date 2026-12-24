@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "087c1f84-4b7c-47d3-a10e-573ff238f34f",
+  "id": "915fb258-f527-47e3-98b7-a6a8c41ebb88",
   "prevIds": [
     "661ad687-9796-4fce-8dbb-1e207a3fa291"
   ],
@@ -1455,16 +1455,6 @@
     {
       "table": "decision",
       "name": "teaches",
-      "type": "text",
-      "notNull": false,
-      "autoincrement": false,
-      "default": null,
-      "generated": null,
-      "entityType": "columns"
-    },
-    {
-      "table": "decision",
-      "name": "on_phone",
       "type": "text",
       "notNull": false,
       "autoincrement": false,
@@ -3556,6 +3546,16 @@
       "table": "workspace",
       "name": "kept_at",
       "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "workspace",
+      "name": "manager",
+      "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,

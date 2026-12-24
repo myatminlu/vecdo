@@ -28,6 +28,7 @@ import {
   keptWords,
   lastLines,
   learnedWords,
+  replyLine,
   secretWords,
   thoughtLine,
   VERBS,
@@ -120,6 +121,7 @@ export class Transcript extends Container {
           )
         // Above the message, like in the composer of the app.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        if (event.quote) this.#add(new Text(quiet(replyLine(event.quote)), 3, 0))
         if (event.byDecider) this.#add(new Text(quiet('The Decider, in your place:'), 3, 0))
         // Vecdo woke the chat about its tasks: its own quiet lines, never a message of the user.
         if (event.woke) {
@@ -170,6 +172,7 @@ export class Transcript extends Container {
       case 'message.added':
         // Written while the agent works. It takes it in at its next step, which only says so when it ends without.
         if (event.about) this.#add(new Text(quiet(describeAbout(event.about)), 3, 0))
+        if (event.quote) this.#add(new Text(quiet(replyLine(event.quote)), 3, 0))
         if (event.fromPhone) this.#add(new Text(quiet(FROM_PHONE), 3, 0))
         this.#add(spokenText(event.text))
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))

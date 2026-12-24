@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Project, Resumed, VecdoBot, Workspace } from '@vecdo/protocol'
+import type { Manages, Project, Resumed, VecdoBot, Workspace } from '@vecdo/protocol'
 import { type ReactNode, useRef, useState } from 'react'
 import iconBot from '../assets/icon-bot.svg'
 import iconClock from '../assets/icon-clock.svg'
@@ -10,7 +10,7 @@ import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { HandProject } from './HandProject.tsx'
 import { backNote, keptIn, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
-import { untilWord } from './plan.ts'
+import { familyOf, MANAGERS, untilWord } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -31,6 +31,8 @@ export interface BotActions {
   taskRows: (task: Task) => MenuRow[]
   /** The same for a whole project, in its menu. None for This computer, whose chats are handed over one by one. */
   projectRows: (project: Project) => MenuRow[]
+  /** Who manages the tasks of a main chat that the bot leads: that chat first, or the bot directly. */
+  manage: (workspaceId: string, who: Manages) => void
   /** While a request is on its way. */
   busy: boolean
   dialog: ReactNode
@@ -85,6 +87,9 @@ export function useBotActions({
     onProblem(null)
     request().catch((error: unknown) => onProblem(messageOf(error)))
   }
+
+  const manage = (workspaceId: string, who: Manages) => run(() => client.request('bot.manage', { workspaceId, who }))
+
   const close = () => setAsking((now) => (now === asking ? null : now))
   let dialog: ReactNode = null
   if (asking?.kind === 'offline') {
@@ -151,7 +156,9 @@ export function useBotActions({
     const project = projects.find(({ id }) => id === projectId) ?? null
     const hand = (more: { to: boolean; until?: number }) =>
       run(() => client.request('bot.hand', { workspaceId, ...more }))
-    if (led.has(workspaceId))
+    if (led.has(workspaceId)) {
+      const family = familyOf(bot, workspaceId)
+      const other = family && MANAGERS.find(({ who }) => who !== family.manages)
       return [
         {
           key: 'bot',
@@ -161,7 +168,20 @@ export function useBotActions({
           title: 'Vecdo Bot does not lead it any more. It works on as your own task.',
           onPick: () => hand({ to: false }),
         },
+        ...(other
+          ? [
+              {
+                key: 'manage',
+                icon: iconBot,
+                name: other.who === 'bot' ? 'Let Vecdo Bot manage its tasks' : 'Let it manage its own tasks',
+                note: other.who === 'bot' ? 'The main chat is not woken' : 'Vecdo Bot only steps in',
+                title: other.title,
+                onPick: () => manage(workspaceId, other.who),
+              },
+            ]
+          : []),
       ]
+    }
     const now = Date.now()
     const title = `Vecdo Bot watches it, goes on with it and writes to it, within its brakes. ${does}`
     return [
@@ -223,6 +243,7 @@ export function useBotActions({
     resume: () => once((id) => resume(id)),
     taskRows,
     projectRows,
+    manage,
     busy,
     dialog,
   }

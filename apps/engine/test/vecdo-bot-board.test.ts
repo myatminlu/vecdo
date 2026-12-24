@@ -15,11 +15,11 @@ import {
   fitting,
   goalsOf,
   hasOpenSteps,
-  inLine,
   MEMORY_LETTERS,
   todoText,
   tokensOf,
 } from '../src/vecdo-bot-board.ts'
+import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
 import { botInstructions, untrusted } from '../src/vecdo-bot-words.ts'

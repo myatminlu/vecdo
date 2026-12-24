@@ -16,6 +16,7 @@ import {
   OLD_LEFT,
   pausedDetail,
   problemsIn,
+  type Quote,
   type ReviewOutcome,
   readStatus,
   retryLine,
@@ -26,6 +27,7 @@ import {
   TurnReviews,
   type Woke,
   WorkClock,
+  writerOf,
 } from '@vecdo/protocol'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
@@ -109,6 +111,10 @@ export type Block =
       byVecdo?: boolean
       /** The user wrote it on a phone of theirs: its name. */
       fromPhone?: string
+      /** Who wrote it, when it was not the user, for a reply to it. */
+      by?: Quote['who']
+      /** The message that it replies to. */
+      quote?: Quote
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
@@ -129,6 +135,8 @@ export type Block =
       type: 'text'
       key: string
       text: string
+      /** When it began. */
+      at?: number
       card?: { id: string; apart: boolean; replyId?: string }
       handedOver?: HandedOver
     }
@@ -270,6 +278,12 @@ const filesOf = ({
   ...(chips && chips.length > 0 ? { chips } : {}),
 })
 
+/** What a message replies to, and who wrote it in the place of the user. */
+const repliesOf = (event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>) => {
+  const by = writerOf(event)
+  return { ...(by === 'user' ? {} : { by }), ...(event.quote ? { quote: event.quote } : {}) }
+}
+
 /** The blocks of a chat, from its events in the order of `seq`. */
 export function transcript(events: ChatEvent[]): Block[] {
   const blocks: Block[] = []
@@ -368,6 +382,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
+          ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
@@ -383,6 +398,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
           ...(event.fromPhone ? { fromPhone: event.fromPhone } : {}),
+          ...repliesOf(event),
           ...filesOf(event),
         })
         break
@@ -415,7 +431,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           block.text += event.text
           said = block
         } else if (event.text.trim()) {
-          said = { type: 'text', key, text: event.text }
+          said = { type: 'text', key, text: event.text, at }
           blocks.push(said)
         }
         break
@@ -883,6 +899,21 @@ export function doingLine(block: Extract<Block, { type: 'activity' }>, name: (ac
 
 /** A thought as plain words: the CLIs write its title in bold. */
 export const thoughtText = (text: string) => text.replace(/\*\*(.+?)\*\*/g, '$1').replace(/`([^`\n]+)`/g, '$1')
+
+/**
+ * All that the agent thought in the steps it is at now, a paragraph each, the last one now: what its two lines open to.
+ * Empty when it says none.
+ */
+export function thoughtsNow(blocks: Block[]): string[] {
+  const last = blocks.at(-1)
+  const thoughts = last?.type === 'activity' ? (last.thoughts ?? []) : []
+  return thoughts.flatMap(({ text }) =>
+    thoughtText(text)
+      .split(/\n{2,}/)
+      .map((paragraph) => paragraph.trim())
+      .filter(Boolean),
+  )
+}
 
 /** What the agent thinks now, or thought last before the step that runs: the last paragraph. `null` when it says none. */
 export function currentThought(blocks: Block[]): string | null {
