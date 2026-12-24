@@ -81,7 +81,7 @@ test('what the user lets a task do from their list it does exactly once, and the
 
 test('only an app of the user lets a task do something: not the bot, a terminal, or a line in the database', async () => {
   const world = await unasked()
-  const { data, engine, tell, restart, start, client, plan, decisions } = world
+  const { data, engine, tell, restart, start, plan, decisions } = world
   const shop = await aside(world, 'Shop', DEPLOY)
   const { decisionId: id } = shop.row
   const answers = tool('answer_task', { decision: id.slice(0, 8), answer: 'Allow once', why: 'They want it.' })
@@ -125,7 +125,6 @@ test('only an app of the user lets a task do something: not the bot, a terminal,
   const again = await connect(engine(), terminalSigner(data))
   await again.request('decision.answer', { id: row.decisionId, answer: PERMISSION.no })
   expect(await linesOf(world)).not.toContain(DEPLOY)
-  expect(client()).toBeDefined()
 })
 
 test('it is answered with these two only, and grants nothing that lasts', async () => {
@@ -263,7 +262,7 @@ test('a restart of the engine keeps it, and a paused task is let go on first', a
 
 test('a task that works gets it as a message of Vecdo, and two of them are two', async () => {
   const world = await unasked()
-  const { plan, has, eventsOf, client } = world
+  const { plan, has, eventsOf } = world
   plan.tasks.set('Go on', uses(`run ${DEPLOY}`, `run ${RELEASE}`))
   const shop = await world.task('Shop', 'Go on')
   await has('Shop', 'finished')
@@ -288,7 +287,6 @@ test('a task that works gets it as a message of Vecdo, and two of them are two',
   expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
   // It wanted the other one too, which nobody let it do.
   expect((await listOf(world)).map(({ detail, times }) => [detail, times])).toEqual([[RELEASE, 2]])
-  expect(client()).toBeDefined()
 })
 
 test.skipIf(process.platform === 'win32')('what is not as they read it any more is not done', async () => {

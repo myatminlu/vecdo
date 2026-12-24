@@ -16,6 +16,7 @@ import {
   MINUTE,
   PATIENTLY,
   RAN,
+  rowOf,
   settled,
   setup,
   stateOf,
@@ -25,6 +26,7 @@ import {
   usedUp,
   uses,
   wordsOf,
+  works,
 } from './vecdo-bot-setup.ts'
 
 // What becomes of the list of what was set aside for the user besides "Do it" (vecdo-bot-let-do.test.ts): what they
@@ -73,7 +75,7 @@ test('what the user drops is not done, asked or listed again, until they write t
 
 test('money, a sign-in and a password shown are asked when its task comes to them, and wait an hour', async () => {
   const world = await unasked()
-  const { plan, has, asked, answer, clock, client, decisions } = world
+  const { plan, has, asked, answer, clock, decisions } = world
   const shop = await aside(world, 'Shop', KEYCHAIN)
   expect(shop.row.asks).toBe(true)
   plan.tasks.set(LET, uses(`run ${KEYCHAIN}`, 'The rest.'))
@@ -108,7 +110,6 @@ test('money, a sign-in and a password shown are asked when its task comes to the
   await answer(PERMISSION.no)
   await vi.waitFor(async () => expect((await world.chatNamed('Other'))?.status).toBe('finished'), PATIENTLY)
   expect(await listOf(world)).toEqual([])
-  expect(client()).toBeDefined()
 })
 
 test('a task that may spend nothing more goes on with it, and asks how much', async () => {
@@ -179,13 +180,39 @@ test('no chat, note or search takes it for words of the user', async () => {
   await world.tell('Build the shop.', 'Yes.')
   await hands(world).handEverything(true)
   await world.woken(1)
-  const { plan, data } = world
+  const { plan, client } = world
   const shop = await aside(world, 'Shop', DEPLOY)
   plan.tasks.set(LET, uses(`run ${DEPLOY}`))
   await decide(world, shop.row)
   await afterTurns(world, shop.id, 2)
+  // The next one is told while its agent works.
+  await world.start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 3)
+  plan.tasks.set('Keep on', works)
+  await world.start(shop.id, 'Keep on')
+  await vi.waitFor(() => expect(world.working.size).toBe(1), PATIENTLY)
+  await decide(world, await rowOf(world, DEPLOY))
+  const { lastTurn } = await world.has('Shop', 'running')
+  await client().request('turn.stop', { id: lastTurn.id })
+  await afterTurns(world, shop.id, 4)
   plan.tasks.clear()
+  world.working.clear()
   await world.start(shop.id, tool('search_history', { query: 'exactly this, once' }))
-  expect(await afterTurns(world, shop.id, 3)).not.toContain('This is from Vecdo')
-  expect(data).toBeDefined()
+  expect(await afterTurns(world, shop.id, 5)).not.toContain(LET)
+  // What they decided of each of them, instead of the no that its task got first.
+  await world.start(shop.id, tool('search_history', { query: 'Deploy?' }))
+  const found = await afterTurns(world, shop.id, 6)
+  for (const now of ['who let its task do it', 'who has not decided it'])
+    expect(found).toContain(`${PERMISSION.no} (set aside for the user, ${now})`)
+
+  // The notes, from which the next agent goes on, say who said it.
+  const notes = async () => {
+    const files = await client().request('context.read', { workspaceId: shop.workspaceId })
+    return Object.fromEntries(files.map(({ name, text }) => [name, text]))
+  }
+  const { 'brief.md': asked, 'progress.md': done } = await notes()
+  expect(asked).toContain('Keep on')
+  expect(asked).not.toContain(LET)
+  expect(done).toContain('Vecdo, because the user let it do a step of their list: ')
+  expect(done).not.toMatch(new RegExp(`(Asked|Also wrote while it worked): ${LET}`))
 })
