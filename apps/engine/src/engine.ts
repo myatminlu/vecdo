@@ -23,6 +23,7 @@ import { CARD_KINDS } from './cards/kinds.ts'
 import { Cards } from './cards.ts'
 import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
+import { CleanUp } from './clean-up.ts'
 import { codeOf } from './code.ts'
 import { Computer } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
@@ -955,7 +956,12 @@ export async function startEngine(
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
   })
-  cards.use({ store, workspaces, runner, automations, storage, github })
+  const cleaner = new CleanUp({
+    ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
+    ...{ eyes: options.computer ?? null, docker: options.local?.containers ?? null },
+    shells: (workspaceId) => terminals.shellsOf(workspaceId),
+  })
+  cards.use({ store, workspaces, runner, automations, storage, github, cleanUp: cleaner })
   let engine: Engine | null = null
   const parts = {
     adapters,

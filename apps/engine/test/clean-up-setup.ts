@@ -6,11 +6,12 @@ import type { Workspace } from '@vecdo/protocol'
 import { onTestFinished } from 'vitest'
 import { Backups } from '../src/backups.ts'
 import { CleanUp } from '../src/clean-up.ts'
-import type { Running } from '../src/computer-look.ts'
+import { type ComputerEyes, computerEyes, type Running } from '../src/computer-look.ts'
 import { keepData } from '../src/guard.ts'
 import type { SeenContainer } from '../src/local-look.ts'
 import { StorageOfData } from '../src/storage.ts'
 import { Store } from '../src/store.ts'
+import { Terminals } from '../src/terminals.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
 import { pretendEyes, program, running } from './pretend-computer.ts'
@@ -26,8 +27,11 @@ export const write = (path: string, text: string | Buffer) => {
   writeFileSync(path, text)
 }
 
-/** Cleaning up with the real store, git and folders, and with what the computer says made up. */
-export function setup({ running: first = [] as Running[] } = {}) {
+/**
+ * Cleaning up with the real store, git and folders, and with what the computer says made up. `real`: it says itself which
+ * programs run where, and the terminals of Vecdo are real shells.
+ */
+export function setup({ running: first = [] as Running[], real = false } = {}) {
   const dataDir = join(temporaryFolder(), 'data')
   mkdirSync(dataDir)
   keepData(dataDir)
@@ -45,20 +49,29 @@ export function setup({ running: first = [] as Running[] } = {}) {
     busy: false,
     frees: (_: string): number | null => null,
   }
-  const storage = new StorageOfData(dataDir, store, workspaces, { terminalRuns: async () => here.busy })
+  const terminals = new Terminals(store, { shell: ['/bin/sh'] })
+  onTestFinished(() => terminals.closeAll())
+  // As the engine does it: the shells of a task end before its folders go.
+  workspaces.useLeaving(
+    ({ id }) => terminals.closeTask(id),
+    () => {},
+  )
+  const storage = new StorageOfData(dataDir, store, workspaces, {
+    terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),
+  })
+  const pretended: ComputerEyes = pretendEyes({
+    system: 'linux',
+    programs: async () => {
+      const seen = await running(here.programs)()
+      return seen && { ...seen, placed: here.placed }
+    },
+  })
   const cleanUp = new CleanUp({
-    ...{ store, workspaces, storage, folder: dataDir },
-    eyes: pretendEyes({
-      system: 'linux',
-      programs: async () => {
-        const seen = await running(here.programs)()
-        return seen && { ...seen, placed: here.placed }
-      },
-    }),
+    ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
+    eyes: real ? computerEyes() : pretended,
     docker: async () => here.containers,
-    shells: () => here.shells,
-    mounts: async () => here.mounts,
-    frees: async (folder) => here.frees(folder),
+    shells: (id) => (real ? terminals.shellsOf(id) : here.shells),
+    ...(real ? {} : { mounts: async () => here.mounts, frees: async (folder: string) => here.frees(folder) }),
   })
   const account = store.addAccount({ id: randomUUID(), family: 'echo', label: 'echo', home: null })
 
@@ -113,7 +126,7 @@ export function setup({ running: first = [] as Running[] } = {}) {
     return items.length > 0 ? null : (stays[0]?.why ?? 'nothing is said')
   }
   return {
-    ...{ dataDir, store, workspaces, storage, cleanUp, here, account },
+    ...{ dataDir, store, workspaces, storage, cleanUp, here, account, terminals },
     ...{ addProject, make, turn, merged, finished, gone, there, why },
   }
 }

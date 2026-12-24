@@ -1,6 +1,7 @@
 import type { CardWords } from '@vecdo/protocol'
 import type { z } from 'zod'
 import type { Automations } from '../automations.ts'
+import type { CleanUp } from '../clean-up.ts'
 import type { GitHub } from '../github.ts'
 import type { Runner } from '../runner.ts'
 import type { StorageOfData } from '../storage.ts'
@@ -26,6 +27,7 @@ export interface CardParts {
   automations: Automations
   storage: StorageOfData
   github: GitHub
+  cleanUp: CleanUp
 }
 
 /** What a kind is told beside its change: the same when the card is prepared and when it is pressed. */

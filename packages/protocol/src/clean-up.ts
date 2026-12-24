@@ -61,7 +61,7 @@ export type CleanUpOutcome = z.infer<typeof CleanUpOutcome>
 /** How it goes with all that the user pressed for, one after the other. */
 export const CleanUpResult = z.object({
   tasks: z.array(CleanUpOutcome).max(CLEAN_UP_AT_ONCE),
-  /** What was free on the disk of Vecdo before the first one went and after the last one so far, as the system says it. */
+  /** What the disk of the tasks had free before the first one went and after the last one so far, as the system says it. */
   free: z.object({ before: z.int(), now: z.int() }).nullable(),
 })
 export type CleanUpResult = z.infer<typeof CleanUpResult>

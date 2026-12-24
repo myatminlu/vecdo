@@ -57,7 +57,7 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { isWindows, realPath, sshCommand } from './platform.ts'
+import { isWindows, realPath, samePath, sshCommand } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
@@ -1263,12 +1263,14 @@ export class Workspaces {
       await this.#alone(part.queue, () => this.#backups.save(this.#keptAt(part), ARCHIVED))
     }
     const refused = { what: `"${workspace.name}" cannot be archived now`, nothing: 'Nothing was archived.' }
-    const aside = await this.#setAside(this.#goingOf(workspace), refused, () => {
-      this.#notBusy(workspace)
-      still()
+    const aside = await this.#setAside(this.#goingOf(workspace), refused, {
+      still: () => {
+        this.#notBusy(workspace)
+        still()
+      },
+      moved: () => void this.#store.archiveWorkspace(id, Date.now()),
     })
-    // Nothing waits between the last folder that moved and this.
-    const archived = this.#store.archiveWorkspace(id, Date.now())
+    const archived = this.#store.getWorkspace(id)
     for (const part of parts) await this.#alone(part.queue, () => this.#forgetFolder(part))
     if (!(await removeAside(aside))) partly()
     return archived
@@ -1392,13 +1394,21 @@ export class Workspaces {
    */
   #goingOf(workspace: Workspace, label = 'its folder'): Going[] {
     return this.#allParts(workspace)
-      .filter((part) => existsSync(part.path) && this.isOwnPlace(part.path))
+      .filter((part) => existsSync(part.path) && this.#isOwnPlace(part.path))
       .map((part) => ({ path: part.path, label, queue: part.queue }))
   }
 
-  /** Whether a folder is in Vecdo's own place for the folders of tasks. No other one is ever moved or removed. */
-  isOwnPlace(path: string): boolean {
+  #isOwnPlace(path: string): boolean {
     return [this.#root, realPath(this.#root)].some((root) => isInside(root, path) && root !== path)
+  }
+
+  /**
+   * Whether a folder is one of Vecdo's own for tasks, with no link in its place or on the way to it: what goes there is
+   * what its name says.
+   */
+  isOwnFolder(path: string): boolean {
+    const root = [this.#root, realPath(this.#root)].find((one) => isInside(one, path) && one !== path)
+    return root !== undefined && samePath(realPath(path), join(realPath(root), relative(root, path)))
   }
 
   /**
@@ -1407,36 +1417,46 @@ export class Workspaces {
    * while a program holds it, like a server that the user started in it, or an editor with a file of it open: then the
    * folders moved already go back, and the user hears which programs hold it and where, to close them. Vecdo ends none
    * of them, as they may be the user's. Meanwhile the queues of the folders wait, so that no `git worktree prune` of
-   * another task forgets one that goes back. `still` throws when they may not go any more, see `setAside`.
+   * another task forgets one that goes back. `still` throws when they may not go any more, see `setAside`. Once all
+   * have moved, `moved` writes that down, with a last look right before it and nothing between the two. When it cannot,
+   * like on a disk that is full, they go back too.
    */
   async #setAside(
     folders: Going[],
     refused: { what: string; nothing: string },
-    still: () => void = () => {},
+    { still = () => {}, moved = () => {} }: { still?: () => void; moved?: () => void } = {},
   ): Promise<Aside[]> {
     return this.#aloneAll(
       folders.map(({ queue }) => queue),
       async () => {
-        // Also when none of them is there any more.
-        still()
-        const moved: Aside[] = []
+        const aside: Aside[] = []
+        const putBack = () => {
+          for (const { from, to } of aside.reverse()) {
+            try {
+              renameSync(to, from)
+            } catch (again) {
+              console.error(`Could not move ${to} back to ${from}`, again)
+            }
+          }
+        }
         for (const folder of folders) {
           try {
-            const aside = await setAside(folder.path, still)
-            if (aside) moved.push(aside)
+            const one = await setAside(folder.path, still)
+            if (one) aside.push(one)
           } catch (error) {
-            for (const { from, to } of moved.reverse()) {
-              try {
-                renameSync(to, from)
-              } catch (again) {
-                console.error(`Could not move ${to} back to ${from}`, again)
-              }
-            }
+            putBack()
             if (!HELD.includes((error as NodeJS.ErrnoException).code ?? '')) throw error
             throw new RequestError('busy', heldMessage(refused, folder, error as Error, await holdersOf(folder.path)))
           }
         }
-        return moved
+        try {
+          still()
+          moved()
+        } catch (error) {
+          putBack()
+          throw error
+        }
+        return aside
       },
     )
   }
@@ -2272,7 +2292,7 @@ export class Workspaces {
   /** Removes folders that a task has left without work, as when it is deleted, but the task and its notes stay. */
   async #leaveBehind(workspace: Workspace, parts: Part[]): Promise<void> {
     const kept = parts.map((part) => this.#keptAt(part))
-    const going = parts.filter(({ path }) => existsSync(path) && this.isOwnPlace(path))
+    const going = parts.filter(({ path }) => existsSync(path) && this.#isOwnPlace(path))
     const aside = await this.#setAside(
       going.map(({ path, queue }) => ({ path, label: 'its old folder', queue })),
       { what: `The old folder of "${workspace.name}" cannot be removed now`, nothing: 'It has no work of the task.' },

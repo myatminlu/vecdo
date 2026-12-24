@@ -49,7 +49,7 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
         </div>
         {opened ? (
           <section className={own.over} aria-label={words.title}>
-            <Said words={words} />
+            {!middle?.hasRows && <Said words={words} />}
             {drawn}
             <Rest words={words} />
           </section>
@@ -65,7 +65,7 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
       <span className={styles.asks}>Prepared by Vecdo Bot</span>
       <p className={styles.title}>{words.title}</p>
       {words.warning && <p className={own.warning}>{words.warning}</p>}
-      <Said words={words} />
+      {!middle?.hasRows && <Said words={words} />}
       {drawn}
       <Rest words={words} />
       {problem && <p className={styles.problem}>{problem}</p>}

@@ -33,7 +33,7 @@ import type { LocalEyes } from './local-look.ts'
 import { isInside } from './platform.ts'
 import type { StorageOfData } from './storage.ts'
 import type { Store } from './store.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
 import type { Workspaces } from './workspaces.ts'
 
 /** How many tasks are looked at, and how many are measured, at once. */
@@ -51,11 +51,19 @@ export interface CleanUpItem {
   was: string
 }
 
+/**
+ * Why a task stays, for the user, who sees the names that it is about, like those of files and programs. `brief`: the
+ * same without them, for the bot, because an agent chooses these names and may write in one what the bot is to do.
+ */
+interface Kept {
+  why: string
+  brief: string
+}
+
 /** A task that is not on the card, with why. */
-export interface CleanUpStays {
+export interface CleanUpStays extends Kept {
   workspaceId: string
   name: string
-  why: string
 }
 
 export interface CleanUpFound {
@@ -70,6 +78,10 @@ export interface CleanUpFound {
 
 /** Something happened in it: another turn, its folder made again, or a commit. */
 const CHANGED = 'Something happened in it since the card was made'
+/** What only a folder has, for the bot. */
+const SOME_FILES = 'some files'
+/** How long a reason is at most, with the names in it. */
+const WHY_LETTERS = 300
 
 /**
  * Cleaning up finished tasks with a card of Vecdo Bot, as the owner chose on 2026-12-23 (D1): the engine finds them and
@@ -94,8 +106,8 @@ export class CleanUp {
   readonly #measureMs: number
 
   /**
-   * `folder`: Vecdo's own, whose disk gets free. `eyes`: how the engine sees what runs, `null` when it cannot, so that
-   * nothing may go. `shells`: the shells of the terminals of a task, which end with its folder.
+   * `folder`: where the folders of the tasks are, whose disk gets free. `eyes`: how the engine sees what runs, `null`
+   * when it cannot, so that nothing may go. `shells`: the shells of the terminals of a task, which end with its folder.
    */
   constructor(parts: {
     store: Store
@@ -131,13 +143,13 @@ export class CleanUp {
     ])
     const look = asked ? tasks : tasks.filter(({ finished }) => finished)
     const looked = await eachOf(look, LOOKING, async (task) => ({ task, ...(await this.#look(task, runs, mounts)) }))
-    const stays = looked.flatMap(({ task, why }) => (why === null ? [] : [this.#stays(task.workspaceId, why)]))
+    const stays = looked.flatMap(({ task, kept }) => (kept ? [this.#stays(task.workspaceId, kept)] : []))
     // A task that works, or of a kind that is never cleaned up, is not among those that were looked at.
     for (const id of asked ?? []) {
       if (tasks.some(({ workspaceId }) => workspaceId === id)) continue
-      stays.push(this.#stays(id, this.#keeps(id) ?? 'It worked when Vecdo looked'))
+      stays.push(this.#stays(id, this.#keeps(id) ?? keptBy('It worked when Vecdo looked')))
     }
-    const { chosen, more } = await this.#measured(looked.filter(({ why }) => why === null))
+    const { chosen, more } = await this.#measured(looked.filter(({ kept }) => !kept))
     return {
       items: chosen.map(({ task, was }) => ({ workspaceId: task.workspaceId, was })),
       card: chosen.length > 0 ? { tasks: chosen.map((one) => this.#shown(one)), more } : null,
@@ -192,23 +204,26 @@ export class CleanUp {
 
   /** Looks at one task again and removes it when it still is what it was on the card. */
   async #remove({ workspaceId: id, was }: CleanUpItem): Promise<Omit<CleanUpOutcome, 'workspaceId'>> {
-    const stays = (why: string) => ({ state: 'stays' as const, why })
+    const stays = (why: string) => ({ state: 'stays' as const, why: plainly(why, WHY_LETTERS) })
     try {
       const state = this.#stateOf(id)
+      const folders = foldersOf(this.#store.getWorkspace(id)).map((path) => ({ path, made: madeAt(path) }))
       const kept = this.#keeps(id)
-      if (kept) return stays(kept)
+      if (kept) return stays(kept.why)
       const { tasks } = await this.#storage.finished(undefined, { fetch: false, sizes: false, workspaceIds: [id] })
       const [task] = tasks
-      if (!task) return stays(this.#keeps(id) ?? CHANGED)
+      if (!task) return stays(this.#keeps(id)?.why ?? CHANGED)
       const [runs, mounts] = await Promise.all([this.#runs(), this.#mounts()])
       const now = await this.#look(task, runs, mounts)
-      if (now.why !== null) return stays(now.why)
+      if (now.kept) return stays(now.kept.why)
       if (now.was !== was) return stays(CHANGED)
       let whole = true
       await this.#workspaces.archive(id, {
-        // Seconds later, in the same breath as its folder goes.
+        // Seconds later, in the same breath as each of its folders goes: one that went already is not there any more.
         still: () => {
-          const why = this.#keeps(id) ?? (this.#stateOf(id) === state ? null : CHANGED)
+          const same =
+            this.#stateOf(id) === state && folders.every(({ path, made }) => !existsSync(path) || madeAt(path) === made)
+          const why = this.#keeps(id)?.why ?? (same ? null : CHANGED)
           if (why) throw new RequestError('busy', why)
         },
         partly: () => {
@@ -222,7 +237,7 @@ export class CleanUp {
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error)
       // Its folder went, and only something after that went wrong: it is archived, and can be restored.
-      return this.#store.findWorkspace(id)?.archivedAt === null ? stays(why) : { state: 'gone', why }
+      return this.#store.findWorkspace(id)?.archivedAt === null ? stays(why) : { ...stays(why), state: 'gone' }
     }
   }
 
@@ -231,36 +246,41 @@ export class CleanUp {
     task: FinishedTask,
     runs: Runs | null,
     mounts: string[] | null,
-  ): Promise<{ why: string; was: '' } | { why: null; was: string }> {
+  ): Promise<{ kept: Kept | null; was: string }> {
     const id = task.workspaceId
-    const stays = (why: string) => ({ why: `${why.charAt(0).toUpperCase()}${why.slice(1)}`, was: '' as const })
+    const stays = (why: string, brief?: string) => ({ kept: keptBy(why, brief), was: '' })
     try {
       // Read before all else, so that what happens while Vecdo looks counts as a change.
       const state = this.#stateOf(id)
       const kept = this.#keeps(id)
-      if (kept) return stays(kept)
+      if (kept) return { kept, was: '' }
       if (!task.finished) {
-        const only = task.onlyHere.length > 0 && !task.unknown ? `only its folder has ${namesText(task.onlyHere)}` : ''
+        const only = task.onlyHere.length > 0 && !task.unknown
         const nothing = task.commits + task.files + task.leads === 0 && !task.terminal && !task.cutOff && !task.unknown
-        const reason = reasonOf(task, this.#store.getWorkspace(id).copy)
-        return stays([only && nothing ? '' : reason, only].filter(Boolean).join(' · '))
+        const reason = only && nothing ? [] : [reasonOf(task, this.#store.getWorkspace(id).copy)]
+        const saying = (what: string) => [...reason, ...(only ? [`only its folder has ${what}`] : [])].join(' · ')
+        return stays(saying(namesText(task.onlyHere)), saying(SOME_FILES))
       }
       const folders = this.#workspaces.folders(id)
       const paths = folders.map(({ path }) => path)
+      const made = paths.map(madeAt)
       if (!mounts) return stays('Vecdo could not see whether another disk is mounted in its folder')
       if (mounts.some((at) => paths.some((path) => isWithin(path, at)))) return stays('another disk is mounted in it')
       if (!runs?.containers) return stays('Vecdo could not see which programs use its folder')
       const users = usersOf(runs, { id, folders: paths, shells: this.#shells(id) })
-      if (users.length > 0) return stays(`${namesText(users)} ${users.length === 1 ? 'uses' : 'use'} its folder`)
+      if (users.length > 0) {
+        const use = users.length === 1 ? 'uses' : 'use'
+        return stays(`${namesText(users)} ${use} its folder`, 'a program or a container uses its folder')
+      }
       const handed = this.#store.handedOnDiskOf(id)
       for (const { path, branch } of folders) {
         const byGit = await keptByGit({ path, branches: [branch, ...this.#store.madeBranches(id, path)] })
         if (byGit) return stays(byGit)
         const only = [...besideNotes(path), ...(await handedOnlyHere(path, handed))]
-        if (only.length > 0) return stays(`only its folder has ${namesText(only)}`)
+        if (only.length > 0) return stays(`only its folder has ${namesText(only)}`, `only its folder has ${SOME_FILES}`)
       }
       const heads = await Promise.all(paths.map(headOf))
-      return { why: null, was: hashOf([state, heads]) }
+      return { kept: null, was: hashOf([state, made, heads]) }
     } catch {
       return stays('Vecdo could not read its folder')
     }
@@ -270,36 +290,42 @@ export class CleanUp {
    * Why a task stays, as the database says it at this moment, `null` when nothing there keeps it. In one breath, because
    * it is asked right before a folder goes.
    */
-  #keeps(id: string): string | null {
+  #keeps(id: string): Kept | null {
     const task = this.#store.findWorkspace(id)
-    if (!task) return 'It was deleted'
-    if (task.archivedAt !== null) return 'It was cleaned up already'
-    if (this.#store.getProject(task.projectId).computer) return 'It is a chat of This computer'
-    if (task.automationId !== null) return 'It is a run of an automation'
+    if (!task) return keptBy('It was deleted')
+    if (task.archivedAt !== null) return keptBy('It was cleaned up already')
+    if (this.#store.getProject(task.projectId).computer) return keptBy('It is a chat of This computer')
+    if (task.automationId !== null) return keptBy('It is a run of an automation')
     const chats = this.#store.listChats(id)
     const has = (...status: Chat['status'][]) => chats.some((chat) => status.includes(chat.status))
     const isOwn = ({ chatId }: { chatId: string }) => chats.some((chat) => chat.id === chatId)
-    if (has('running', 'waiting')) return 'It works or waits for an answer'
+    if (has('running', 'waiting')) return keptBy('It works or waits for an answer')
     const { pausing } = this.#store.getPause()
-    if (has('paused') || chats.some((chat) => chat.id in pausing)) return 'It is paused'
-    if (has('failed', 'interrupted')) return 'Its last turn did not finish'
-    if (chats.some((chat) => this.#store.heldDecisions(chat.id).length > 0)) return 'A question of it waits for you'
-    if (this.#store.listAside(Number.MAX_SAFE_INTEGER).some(isOwn)) return 'Something that it wanted waits for you'
+    if (has('paused') || chats.some((chat) => chat.id in pausing)) return keptBy('It is paused')
+    if (has('failed', 'interrupted')) return keptBy('Its last turn did not finish')
+    if (chats.some((chat) => this.#store.heldDecisions(chat.id).length > 0))
+      return keptBy('A question of it waits for an answer')
+    if (this.#store.listAside(Number.MAX_SAFE_INTEGER).some(isOwn))
+      return keptBy('Something that it wanted to do is set aside')
     if (this.#store.listFollowUps().some((one) => one.status === 'waiting' && isOwn(one)))
-      return 'It goes on by itself later: a follow-up is planned'
+      return keptBy('It goes on by itself later: a follow-up is planned')
     if (chats.some((chat) => this.#store.listWakes({ chatId: chat.id, status: ['waiting'] }).length > 0))
-      return 'It is about to be told of something and goes on then'
+      return keptBy('It is about to be told of something and goes on then')
     const copy = this.#store
       .localThings(task.projectId)
       .find((one) => one.copyOf !== null && one.madeBy === id && one.status !== 'removed' && one.status !== 'gone')
-    if (copy) return `Its own copy of the database ${copy.copyOf} would go with it`
-    return this.#keepsFolder(task)
+    if (copy) {
+      const goes = (what: string) => `Its own copy of ${what} would go with it`
+      return keptBy(goes(`the database ${copy.copyOf}`), goes('a database'))
+    }
+    const why = this.#keepsFolder(task)
+    return why === null ? null : keptBy(why)
   }
 
   /** What else of Vecdo is in the folders of a task or works with them. */
   #keepsFolder(task: Workspace): string | null {
     const folders = foldersOf(task).filter((folder) => existsSync(folder))
-    if (!folders.every((folder) => this.#workspaces.isOwnPlace(folder))) return 'Its folder is not one of Vecdo'
+    if (!folders.every((folder) => this.#workspaces.isOwnFolder(folder))) return 'Its folder is not one of Vecdo'
     const isIn = (path: string) => folders.some((folder) => isWithin(folder, path))
     const project = this.#store.listProjects().find((one) => [one.path, ...one.repositories].some(isIn))
     if (project) return `The project ${inLine(project.name, 60)} is in its folder`
@@ -315,27 +341,30 @@ export class CleanUp {
     return shared ? `The task "${inLine(shared.name, 60)}" works with its folder` : null
   }
 
-  /** All of a task that has to be the same at the press as on the card, but for git. In one breath, as `#keeps`. */
+  /** All of a task that the database knows and that has to be the same as on the card. In one breath, as `#keeps`. */
   #stateOf(id: string): string {
-    const task = this.#store.getWorkspace(id)
+    const { projectId, path, branch, repositories } = this.#store.getWorkspace(id)
     const chats = this.#store.listChats(id).map((chat) => [chat.id, chat.status, chat.updatedAt, chat.lastTurn?.id])
-    // Made when its folder was: later than on the card when the task was restored since.
-    const made = foldersOf(task).map((folder) => statSync(join(folder, '.git'), { throwIfNoEntry: false })?.mtimeMs)
-    return JSON.stringify([task.projectId, task.path, task.branch, task.repositories, chats, made])
+    return JSON.stringify([projectId, path, branch, repositories, chats])
   }
 
   async #runs(): Promise<Runs | null> {
     return this.#eyes ? await runsNow(this.#eyes, this.#docker).catch(() => null) : null
   }
 
-  /** What is free on the disk of Vecdo. */
+  /** What is free on the disk with the folders of the tasks. */
   async #free(): Promise<number | null> {
     const disk = await statfs(this.#folder).catch(() => null)
     return disk && disk.bavail * disk.bsize
   }
 
-  #stays(workspaceId: string, why: string): CleanUpStays {
-    return { workspaceId, name: this.#store.findWorkspace(workspaceId)?.name ?? 'a task that is gone', why }
+  #stays(workspaceId: string, kept: Kept): CleanUpStays {
+    const task = this.#store.findWorkspace(workspaceId)
+    return { workspaceId, name: task ? this.#nameOf(task) : 'a task that is gone', ...kept }
+  }
+
+  #nameOf({ id, name }: Workspace): string {
+    return plainly(this.#store.quoted(this.#store.listChats(id)[0]?.id ?? '', name), 120)
   }
 
   /**
@@ -379,13 +408,12 @@ export class CleanUp {
 
   #shown({ task, takes, frees }: Measured): CleanUpTask {
     const { workspaceId, usedAt } = task
-    const { name, projectId, copy } = this.#store.getWorkspace(workspaceId)
+    const of = this.#store.getWorkspace(workspaceId)
     const chats = this.#store.listChats(workspaceId)
     return {
-      ...{ workspaceId, takes, frees, usedAt },
-      name: plainly(this.#store.quoted(chats[0]?.id ?? '', name), 120),
-      project: plainly(this.#store.getProject(projectId).name, 60),
-      because: finishedText(task, copy),
+      ...{ workspaceId, takes, frees, usedAt, name: this.#nameOf(of) },
+      project: plainly(this.#store.getProject(of.projectId).name, 60),
+      because: finishedText(task, of.copy),
       unread: chats.some(({ lastSeq, readSeq }) => readSeq !== undefined && lastSeq > readSeq),
       asks: chats.reduce((sum, chat) => sum + this.#store.asksOf(chat), 0),
     }
@@ -403,11 +431,19 @@ interface Measured extends Looked {
 
 const foldersOf = ({ path, repositories }: Workspace): string[] => [path, ...repositories.map((one) => one.path)]
 
+/** When a folder of a task was made: later than on the card when the task was restored since. */
+const madeAt = (folder: string): number | undefined =>
+  statSync(join(folder, '.git'), { throwIfNoEntry: false })?.mtimeMs
+
 const hashOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 
-/** A name that an agent or somebody else chose, in one line, without signs that turn the words beside it around. */
-const plainly = (name: string, most: number) =>
-  inLine(name.replace(/[\p{Cc}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]/gu, ' '), most) || 'Without a name'
+/** Words with names that an agent or somebody else chose: in one line, all of it seen, and without secrets. */
+const plainly = (text: string, most: number) => inLine(withoutUnseen(text), most) || 'Without a name'
+
+const keptBy = (why: string, brief = why): Kept => {
+  const said = (text: string) => plainly(`${text.charAt(0).toUpperCase()}${text.slice(1)}`, WHY_LETTERS)
+  return { why: said(why), brief: said(brief) }
+}
 
 /** What `work` gives, `null` when it fails or is not done by then. */
 async function doneBy<T>(until: number, work: Promise<T>): Promise<T | null> {

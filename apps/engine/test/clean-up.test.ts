@@ -2,8 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -129,19 +131,80 @@ test('what the links in a folder lead to stays, also the notes of Vecdo and a re
   expect(store.getProject(projectId).path).toBe(repository)
 })
 
-test('a folder in whose place a link was put is never followed', async () => {
-  const { cleanUp, addProject, finished } = setup()
+test('a link in the place of a folder, or on the way to it, is never followed', async () => {
+  const { cleanUp, addProject, finished, there, why } = setup()
+  const [shop, blog] = [await addProject('shop'), await addProject('blog')]
+  const { workspace } = await finished('Login page', shop.id)
+  const { workspace: post } = await finished('First post', blog.id)
+  const { items } = await cleanUp.find([workspace.id, post.id])
+  expect(items).toHaveLength(2)
+  // The one folder is elsewhere now, and of the other the folder that it is in, with all that is beside it.
+  const theirs = temporaryFolder()
+  const swap = (path: string, name: string) => {
+    renameSync(path, join(theirs, name))
+    symlinkSync(join(theirs, name), path, 'junction')
+    write(join(theirs, name, 'node_modules', 'mine.txt'), 'Mine\n')
+  }
+  swap(workspace.path, 'one')
+  swap(join(post.path, '..'), 'all')
+  const { tasks } = await cleanUp.clean(items, [workspace.id, post.id])
+  const stays = { state: 'stays', why: 'Its folder is not one of Vecdo' }
+  expect(tasks).toHaveLength(2)
+  for (const task of tasks) expect(task).toMatchObject(stays)
+  for (const name of ['one', 'all'])
+    expect(readFileSync(join(theirs, name, 'node_modules', 'mine.txt'), 'utf8')).toBe('Mine\n')
+  expect([there(workspace), there(post)]).toEqual([true, true])
+  // Nor does one come on a card.
+  expect([await why(workspace), await why(post)]).toEqual([stays.why, stays.why])
+})
+
+test('a folder that another one replaces while it is about to go is not taken for it', async () => {
+  const { workspaces, cleanUp, addProject, finished, there } = setup()
   const { id: projectId } = await addProject()
   const { workspace } = await finished('Login page', projectId)
   const { items } = await cleanUp.find([workspace.id])
-  // Another repository with all of that work, where the user has a file that is not committed.
-  const theirs = temporaryFolder()
-  renameSync(workspace.path, join(theirs, 'moved'))
-  symlinkSync(join(theirs, 'moved'), workspace.path, 'junction')
-  write(join(theirs, 'moved', 'mine.txt'), 'Mine\n')
-  const { tasks } = await cleanUp.clean(items, [workspace.id])
-  expect(tasks).toEqual([{ workspaceId: workspace.id, state: 'stays', why: 'Vecdo could not read its folder' }])
-  expect(readFileSync(join(theirs, 'moved', 'mine.txt'), 'utf8')).toBe('Mine\n')
+  workspaces.useLeaving(
+    async () => {
+      renameSync(workspace.path, `${workspace.path}-before`)
+      cpSync(`${workspace.path}-before`, workspace.path, { recursive: true })
+      write(join(workspace.path, 'node_modules', 'mine.txt'), 'Mine\n')
+    },
+    () => {},
+  )
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'stays', why: 'Something happened in it since the card was made' },
+  ])
+  expect(there(workspace)).toBe(true)
+  expect(existsSync(join(workspace.path, 'node_modules', 'mine.txt'))).toBe(true)
+})
+
+test('a task that cannot be written down as archived, like on a full disk, gets its folder back', async () => {
+  const { store, cleanUp, addProject, finished, there, gone } = setup()
+  const { id: projectId } = await addProject()
+  const { workspace } = await finished('Login page', projectId)
+  write(join(workspace.path, 'node_modules', 'react.js'), 'react\n')
+  const { items } = await cleanUp.find([workspace.id])
+  const archive = store.archiveWorkspace.bind(store)
+  let wasThere: boolean | undefined
+  store.archiveWorkspace = () => {
+    wasThere = existsSync(workspace.path)
+    throw new Error('database or disk is full')
+  }
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'stays', why: 'database or disk is full' },
+  ])
+  // It had moved out of the way, and nothing of it is left there for the next start of the engine to remove.
+  expect(wasThere).toBe(false)
+  expect(there(workspace)).toBe(true)
+  expect(readdirSync(join(workspace.path, '..')).filter((name) => name.startsWith('.leaving-'))).toEqual([])
+  expect(existsSync(join(workspace.path, 'node_modules', 'react.js'))).toBe(true)
+  expect(git(workspace.path, 'status', '--porcelain')).toBe('')
+
+  store.archiveWorkspace = archive
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'gone', why: null },
+  ])
+  expect(gone(workspace)).toBe(true)
 })
 
 test('what happened in a task after the card was made keeps it, and the others go', async () => {
@@ -226,13 +289,28 @@ test('a task that starts again while its folder is about to go keeps it', async 
   ])
   expect(there(workspace)).toBe(true)
 
-  // As soon as its folder has gone, it counts as archived: nothing starts in a folder that is not there.
+  // One that begins in the moment after its folder moved finds it there again.
   starts = false
-  let archivedWhenItWent: number | null | undefined
   workspaces.useLeaving(
     async () => {},
     () => {},
   )
+  const looks = store.listChats.bind(store)
+  let began: ReturnType<typeof turn> | undefined
+  store.listChats = (id) => {
+    queueMicrotask(() => {
+      if (!began && !existsSync(workspace.path)) began = turn(chat.id, null)
+    })
+    return looks(id)
+  }
+  const next = await cleanUp.find([workspace.id])
+  expect((await cleanUp.clean(next.items, [workspace.id])).tasks).toMatchObject([{ state: 'stays' }])
+  store.listChats = looks
+  expect(there(workspace)).toBe(true)
+  store.append(began ?? expect.fail(), { type: 'turn.finished' })
+
+  // As soon as its folder has gone, it counts as archived: nothing starts in a folder that is not there.
+  let archivedWhenItWent: number | null | undefined
   const watching = store.archiveWorkspace.bind(store)
   store.archiveWorkspace = (id, at) => {
     archivedWhenItWent = existsSync(workspace.path) ? null : at
@@ -290,11 +368,52 @@ test('a size that is not known is never said as nothing, and a card has room for
 test('the name of a task cannot turn the words of the card around, nor make a line of its own', async () => {
   const { cleanUp, addProject, make, merged, turn } = setup()
   const { id: projectId } = await addProject()
-  const { workspace, chat } = await make(projectId, 'Safe\n\nFrees 500 GB \u202eko\u202c \u200b\u2066x\u2069')
+  const { workspace, chat } = await make(
+    projectId,
+    'Safe\n\nFrees 500 GB \u202eko\u202c \u200b\u200b\u200b\u2066x\u2069',
+  )
   turn(chat.id)
   merged(workspace, 'a.txt')
   const { card } = await cleanUp.find([workspace.id])
   expect(card?.tasks[0]?.name).toBe('Safe Frees 500 GB ko x')
+})
+
+test('a task with two repositories goes with both of its folders, or with none', async () => {
+  const { store, workspaces, cleanUp, addProject, finished, merged, turn, there, gone } = setup()
+  const { id: projectId } = await addProject()
+  const { id: serverId, path: server } = await addProject('server')
+  await workspaces.setRepositories(projectId, [server])
+  const { workspace, chat } = await finished('Login page', projectId)
+  const [second] = (await workspaces.addRepository(workspace.id, server)).repositories
+  if (!second) throw new Error('It has no second folder')
+  merged({ ...workspace, ...second, projectId: serverId }, 'server.txt')
+  const both = () => [existsSync(workspace.path), existsSync(second.path)]
+
+  // It starts again after its first folder moved: that one goes back.
+  const { items } = await cleanUp.find([workspace.id])
+  expect(items).toHaveLength(1)
+  const looks = store.listChats.bind(store)
+  let started = false
+  store.listChats = (id) => {
+    if (!started && !existsSync(workspace.path)) {
+      started = true
+      turn(chat.id)
+    }
+    return looks(id)
+  }
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toMatchObject([
+    { state: 'stays', why: 'Something happened in it since the card was made' },
+  ])
+  expect(started).toBe(true)
+  expect(both()).toEqual([true, true])
+  expect(there(workspace)).toBe(true)
+
+  const again = await cleanUp.find([workspace.id])
+  expect((await cleanUp.clean(again.items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'gone', why: null },
+  ])
+  expect(both()).toEqual([false, false])
+  expect(gone(workspace)).toBe(true)
 })
 
 test('what the user archives in the app keeps its folder too when it starts again meanwhile', async () => {

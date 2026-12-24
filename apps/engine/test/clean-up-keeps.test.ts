@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, realpathSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { CleanUp } from '../src/clean-up.ts'
 import type { Running } from '../src/computer-look.ts'
 import { container, git, setup, write } from './clean-up-setup.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -94,7 +95,7 @@ test('a kept question and what was set aside for the user keep a task', async ()
   store.addDecision(paused, { id: randomUUID(), ...decision })
   store.pauseTurn(paused, 'user', false)
   turn(kept.chat.id)
-  expect(await why(kept.workspace)).toBe('A question of it waits for you')
+  expect(await why(kept.workspace)).toBe('A question of it waits for an answer')
 
   const aside = await finished('Aside', projectId)
   const second = randomUUID()
@@ -110,7 +111,7 @@ test('a kept question and what was set aside for the user keep a task', async ()
   })
   store.append(started, { type: 'turn.finished' })
   expect(store.listAside(10)).toHaveLength(1)
-  expect(await why(aside.workspace)).toBe('Something that it wanted waits for you')
+  expect(await why(aside.workspace)).toBe('Something that it wanted to do is set aside')
 })
 
 test('who works in a folder keeps it: programs, containers, another task, and never what the engine itself has there', async () => {
@@ -185,7 +186,7 @@ test('who works in a folder keeps it: programs, containers, another task, and ne
 })
 
 test('what Vecdo cannot know keeps every task', async () => {
-  const { here, cleanUp, addProject, finished, there } = setup({
+  const { here, cleanUp, addProject, finished, there, store, workspaces, storage, dataDir } = setup({
     running: [program(900, 1, '/usr/bin/dockerd', { own: false })],
   })
   const { id: projectId } = await addProject()
@@ -199,6 +200,9 @@ test('what Vecdo cannot know keeps every task', async () => {
     expect((await cleanUp.clean(items, [workspace.id])).tasks).toMatchObject([{ state: 'stays', why }])
     expect(there(workspace)).toBe(true)
   }
+  // An engine that never looks at its computer offers nothing.
+  const blind = new CleanUp({ store, workspaces, storage, folder: dataDir, eyes: null, docker: null })
+  expect(await blind.find(null)).toMatchObject({ items: [], card: null, stays: [{ why: unseen }] })
   here.placed = false
   await says(unseen)
   here.placed = true
