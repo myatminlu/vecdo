@@ -10,6 +10,7 @@ import {
   type BranchList,
   type BranchSyncResult,
   type ChatEvent,
+  checksWaitFor,
   type DeciderAgent,
   type DeciderRun,
   type DeciderSettings,
@@ -772,6 +773,9 @@ export class Transcript {
         }
         break
       }
+      case 'check.waiting':
+        this.#line(dim(`  The checks wait: ${checksWaitFor(event)}`))
+        break
       case 'check.started':
         this.#line(dim(`  Check ${event.name}: ${event.command}`))
         break

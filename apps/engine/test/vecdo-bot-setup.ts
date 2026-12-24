@@ -144,6 +144,8 @@ export async function setup({
   local = undefined as LocalEyes | undefined,
   /** How the engine sees how this computer is and what uses it. Without them it does not look. */
   computer = undefined as ComputerEyes | undefined,
+  /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
+  checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -238,6 +240,7 @@ export async function setup({
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
+        ...(checkQueue ? { checkQueue } : {}),
       },
     )
   let engine = await open()

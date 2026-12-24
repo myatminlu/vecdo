@@ -54,6 +54,7 @@ async function setup({
   review = 'VERDICT: OK',
   waitMs = 3_000,
   committed = true,
+  checkQueue,
 }: {
   plan?: Partial<Plan>
   ci?: { name: string; command: string; container: boolean; image?: string | null }[] | null
@@ -62,6 +63,8 @@ async function setup({
   waitMs?: number
   /** The work of the task is committed before its first turn. Else the worker does it in its turns, with `work`. */
   committed?: boolean
+  /** When its checks wait for their turn. Never, without it. */
+  checkQueue?: { crowded: () => boolean; lookMs: number }
 } = {}) {
   const told: TurnInput[] = []
   const answers = {
@@ -116,6 +119,7 @@ async function setup({
       ...{ guard: (command: string[]) => command, secrets: memorySecrets() },
       githubCommand: [process.execPath, GH, planFile],
       merging: { pollMs: 20, waitMs, noChecksMs: 300 },
+      ...(checkQueue ? { checkQueue } : {}),
     },
   )
   onTestFinished(() => engine.close())
@@ -470,6 +474,54 @@ test('when GitHub could not run its CI, the CI on this computer stands in, on ex
   expect(
     second.events.some(({ event }) => event.type === 'check.finished' && event.name === 'ci (CI here)' && !event.ok),
   ).toBe(true)
+})
+
+test('files that change while the checks of a merge wait for their turn are never taken for what was checked', async () => {
+  const waits = (events: ChatEvent[], name: string) =>
+    vi.waitFor(
+      () => {
+        const waiting = events.flatMap(({ event }) => (event.type === 'check.waiting' ? [event] : [])).at(-1)
+        expect(waiting?.checks.map((check) => check.name)).toEqual([name])
+      },
+      { timeout: 60_000 },
+    )
+  const ran = (events: ChatEvent[]) =>
+    events.flatMap(({ event }) => (event.type === 'check.started' ? [event.name] : []))
+
+  // The checks of the task: they would pass, but on files that are not in the commit.
+  let busy = true
+  const first = await setup({ checkQueue: { crowded: () => busy, lookMs: 20 } })
+  await first.say('Build the login API')
+  await waits(first.events, 'test')
+  writeFileSync(join(first.workspace.path, 'login.ts'), 'export const login = () => false\n')
+  busy = false
+  const left = await first.thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toBe('The files of the task changed while its checks waited for their turn.')
+  expect(ran(first.events)).toEqual([])
+  expect(first.merges()).toEqual([])
+
+  // The CI on this computer, which stands in for the one on GitHub: the computer gets busy after the checks passed.
+  const plan = {
+    checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
+    jobs: { 7: { steps: [], runner_name: null } },
+    annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+  }
+  const seen: { events: ChatEvent[]; calm: boolean } = { events: [], calm: false }
+  const second = await setup({
+    ...{ plan, ci: [{ name: 'ci', command: 'true', container: false }] },
+    checkQueue: { crowded: () => !seen.calm && ran(seen.events).length > 0, lookMs: 20 },
+  })
+  seen.events = second.events
+  await second.say('Build the login API')
+  await waits(second.events, 'ci (CI here)')
+  writeFileSync(join(second.workspace.path, 'login.ts'), 'export const login = () => false\n')
+  seen.calm = true
+  const stays = await second.thought()
+  expect(stays.merge).toMatchObject({ state: 'left' })
+  expect(stepOf(stays.merge, 'local')).toMatchObject({ state: 'failed', text: 'the files changed' })
+  expect(ran(second.events)).toEqual(['test'])
+  expect(second.merges()).toEqual([])
 })
 
 test('the cases of the real CI of Vecdo: tests that ran and failed, and a workflow that could not start', async () => {

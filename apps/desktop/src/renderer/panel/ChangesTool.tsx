@@ -287,7 +287,11 @@ export function ChangesTool({
             <div key={`${check.name}-${index}`} className={styles.check}>
               {check.ok ? <Icon src={iconCheck} /> : <span className={styles.noIcon} />}
               <span className={check.ok === false ? styles.failed : styles.checkName}>
-                {check.ok === null ? `${check.name} runs…` : check.ok ? `${check.name} passes` : `${check.name} fails`}
+                {check.ok === null
+                  ? `${check.name} ${check.waits ? 'waits…' : 'runs…'}`
+                  : check.ok
+                    ? `${check.name} passes`
+                    : `${check.name} fails`}
               </span>
             </div>
           ))}
