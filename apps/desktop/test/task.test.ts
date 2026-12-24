@@ -29,6 +29,7 @@ import {
   sentAt,
   skillLine,
   stepsOf,
+  thoughtsNow,
   timesOf,
   transcript,
   withAnswersTogether,
@@ -1247,6 +1248,12 @@ test('what an agent thinks folds into the line of its steps, in their order, and
   const first: TurnEvent = { type: 'thinking', text: '**Reading the login**\n\nThe check may come too late.' }
   const now = transcript(events(start, first, { type: 'thinking', text: 'So I look at `login.ts` first.' }))
   expect(currentThought(now)).toBe('So I look at login.ts first.')
+  // Opened, the two lines are all that it thought at these steps, in its order.
+  expect(thoughtsNow(now)).toEqual([
+    'Reading the login',
+    'The check may come too late.',
+    'So I look at login.ts first.',
+  ])
   expect(doingLine(now.at(-1) as Extract<Block, { type: 'activity' }>, nameOf)).toBe('Thinking')
   const done = transcript(
     events(
@@ -1270,4 +1277,5 @@ test('what an agent thinks folds into the line of its steps, in their order, and
     't2',
   ])
   expect(currentThought(done)).toBeNull()
+  expect(thoughtsNow(done)).toEqual([])
 })

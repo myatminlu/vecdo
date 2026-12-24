@@ -41,6 +41,9 @@ import {
   pausesAt,
   percentLeft,
   problemsIn,
+  type Quote,
+  quotedWho,
+  quoteLine,
   retriesOf,
   retryLine,
   runsOutAt,
@@ -364,6 +367,12 @@ export function describeFoundChats(chats: FoundChat[]): string[] {
 /** The lines of a file that a message is about, like "src/page.tsx 5–8". */
 export const describeAbout = ({ path, from, to }: About) => `${path} ${from === to ? from : `${from}–${to}`}`
 
+/** The message that a message replies to, on one line. */
+export function replyLine(quote: Quote): string {
+  const words = quoteLine(quote.text)
+  return `In reply to ${quotedWho(quote)}: ${words.length > 100 ? `${words.slice(0, 100).trimEnd()}…` : words}`
+}
+
 /** How full the context window of a chat is, like "180k of 1M used, 82% left". */
 export function describeContext({ usedTokens, windowTokens }: { usedTokens: number; windowTokens: number | null }) {
   const tokens = (n: number) =>
@@ -682,7 +691,7 @@ export class Transcript {
           break
         }
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${event.byDecider ? `${dim('The Decider, in your place:')}\n` : ''}${event.byVecdo ? `${dim('Vecdo, while you were away:')}\n` : ''}${bold(`> ${event.text}`)}\n${dim([this.#name(event.accountId), event.model, event.effort].filter(Boolean).join(', '))}\n`,
         )
         break
       case 'text.delta':
@@ -709,7 +718,7 @@ export class Transcript {
         break
       case 'message.added':
         this.#line(
-          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
+          `\n${event.about ? `${dim(describeAbout(event.about))}\n` : ''}${event.quote ? `${dim(replyLine(event.quote))}\n` : ''}${bold(`> ${event.text}`)}\n${dim('Written while it works')}\n`,
         )
         break
       case 'account.switched':

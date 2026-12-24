@@ -1,8 +1,16 @@
-import { type About, type Account, CONTINUE, EFFORT_NAMES, retriesOf, todoOf, workOf } from '@vecdo/protocol'
+import {
+  type About,
+  type Account,
+  CONTINUE,
+  EFFORT_NAMES,
+  type Quote,
+  retriesOf,
+  todoOf,
+  workOf,
+} from '@vecdo/protocol'
 import {
   type CSSProperties,
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -21,7 +29,7 @@ import { Composer } from '../composer/Composer.tsx'
 import { type Outgoing, outgoing, secretsOfOthers, shifted, wordsOnly } from '../composer/chips.ts'
 import { activeChoice, type Choice, type Picked, pickedOf, resolvePicked, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
-import { useDraft, useDraftPick } from '../composer/drafts.ts'
+import { useDraft, useDraftPick, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { useMentions } from '../composer/useMentions.ts'
 import { adviceForDecision } from '../decider/plan.ts'
@@ -42,6 +50,7 @@ import {
   showTool,
   type Tool,
 } from '../panel/tools.ts'
+import { useWidthOf, useWindowWidth } from '../panel/width.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { accountColour, Button } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
@@ -68,6 +77,7 @@ import { Moving } from './MovedLine.tsx'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
+import { replyToOf, showLater } from './replies.ts'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
 import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
@@ -145,6 +155,7 @@ export function TaskView({
   onOpenSkill,
   onResume,
   onOpenBot,
+  tasksOfBot = false,
   handOver,
 }: {
   state: EngineState
@@ -175,6 +186,8 @@ export function TaskView({
   onResume?: (chatId: string) => void
   /** Vecdo Bot leads this task: opens its chat. */
   onOpenBot?: (() => void) | undefined
+  /** It manages the tasks of this main chat too, not the chat. */
+  tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
 }) {
@@ -190,6 +203,8 @@ export function TaskView({
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const draftKey = `chat:${chat.id}`
   const [text, setText] = useDraft(draftKey)
+  /** The message that the next one replies to, of this chat or of one of its tasks. */
+  const [reply, setReply] = useDraftReply(draftKey)
   const [problem, setProblem] = useState<string | null>(null)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
@@ -251,14 +266,20 @@ export function TaskView({
     : undefined
   /** To whom the composer sends: a task of this main chat, by its workspace, else the main chat itself. */
   const [target, setTarget] = useState<string | null>(null)
-  const targetMember = members.find((member) => member.task.workspace.id === target) ?? null
-  /** To whom the message goes that is typed now: "@2" at its start goes before what is chosen in To. */
+  // A reply goes to whom it replies, for this one message, unless the user chooses another one in To.
+  const replyKey = reply ? `${reply.chatId}:${reply.seq}` : ''
+  const [replyGoes, setReplyGoes] = useState<{ reply: string; to: string | null } | null>(null)
+  const repliedTo = members.find((member) => member.task.chat.id === reply?.chatId)?.task.workspace.id ?? null
+  const goesTo = !reply ? target : replyGoes?.reply === replyKey ? replyGoes.to : repliedTo
+  const targetMember = members.find((member) => member.task.workspace.id === goesTo) ?? null
+  /** To whom the message goes that is typed now: "@2" at its start goes before what is chosen in To, also in a reply. */
   const toMember = addressedIn(text, members)?.member ?? targetMember
   /** Chosen in To, which counts now: a "@2" at the start of the words goes. */
-  const chooseTo = (id: string | null) => {
+  const chooseTo = (to: string | null) => {
     const direct = addressedIn(text, members)
     if (direct) setText(direct.rest)
-    setTarget(id)
+    if (reply) setReplyGoes({ reply: replyKey, to })
+    else setTarget(to)
   }
   const toAnchor = useRef<HTMLElement | null>(null)
   const [choosingTo, setChoosingTo] = useState(false)
@@ -339,7 +360,11 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
-  const say = async (message: Outgoing, account: Account | null = next?.account ?? null) => {
+  const say = async (
+    message: Outgoing,
+    account: Account | null = next?.account ?? null,
+    replies: Quote | null = null,
+  ) => {
     if (!next || !account) {
       throw new Error(
         picked
@@ -351,13 +376,14 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
+      ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
     })
     turnId.current = null
     setAbout(null)
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
-  const sendTo = async (member: Member, message: Outgoing) => {
+  const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
     const last = member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
@@ -365,6 +391,7 @@ export function TaskView({
     await client.request('turn.start', {
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
+      ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
     })
   }
 
@@ -396,15 +423,16 @@ export function TaskView({
         // Without "@2 " in front, and its chips where they are then.
         const rest = direct?.rest ?? words
         const cut = words.length - rest.length
-        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) })
+        await sendTo(to, { ...message, words: rest, chips: shifted(message.chips, -cut) }, reply)
       } else {
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other)
+        await say(message, other, reply)
         if (!running) setPicked(null)
       }
       setText('')
+      if (!decision) setReply(null)
       following.current = true
     } catch (error) {
       setProblem(messageOf(error))
@@ -562,6 +590,20 @@ export function TaskView({
   const replyTo = useSteady((point: string) => {
     setText(`${text.trim() ? `${text.trimEnd()}\n` : ''}${point} — `)
     requestAnimationFrame(() => focusComposer())
+  })
+
+  /** Begins a reply to a message of the chat. The words that are typed already stay. */
+  const beginReply = useSteady((quote: Quote) => {
+    setReply(quote)
+    setReplyGoes(null)
+    requestAnimationFrame(() => focusComposer(false))
+  })
+  /** Shows a quoted message of another task, like of the main chat, in that task. */
+  const openQuote = useSteady((quote: Quote) => {
+    const from = data.chats.find(({ id }) => id === quote.chatId)
+    if (!from || from.id === chat.id) return
+    showLater(quote)
+    onOpenTask(from.workspaceId)
   })
 
   /**
@@ -851,6 +893,7 @@ export function TaskView({
                   onArtifact={openBeside}
                   beside={panelOpen ? (pageBeside?.name ?? null) : null}
                   onOpenTask={onOpenTask}
+                  tasksOfBot={tasksOfBot}
                   onQuestion={(order) => {
                     // The user goes to answer it: a folded card opens.
                     setShown(order)
@@ -863,6 +906,13 @@ export function TaskView({
                   secrets={secrets}
                   skills={data.skills ?? []}
                   onOpenSkill={onOpenSkill}
+                  chatId={chat.id}
+                  // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
+                  onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
+                  onQuote={openQuote}
+                  onJump={() => {
+                    following.current = false
+                  }}
                 />
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
@@ -993,6 +1043,7 @@ export function TaskView({
                       }
                       chips={chips}
                       secrets={giveSecret}
+                      reply={reply ? { quote: reply, onRemove: () => setReply(null) } : undefined}
                       reference={
                         about
                           ? {
@@ -1113,7 +1164,7 @@ export function TaskView({
                         doing={doingOf(members, lines)}
                         onOpen={onOpenTask}
                         onMessage={(member) => {
-                          setTarget(member.task.workspace.id)
+                          chooseTo(member.task.workspace.id)
                           inSight(() => focusComposer(false))
                         }}
                         onStop={(member) => {
@@ -1177,30 +1228,4 @@ function ArchivedBar({ at, onRestore }: { at: number; onRestore: () => Promise<v
       </Button>
     </div>
   )
-}
-
-/** The width of the window, again when it changes. */
-function useWindowWidth(): number {
-  const [width, setWidth] = useState(() => window.innerWidth)
-  useEffect(() => {
-    const resized = () => setWidth(window.innerWidth)
-    window.addEventListener('resize', resized)
-    return () => window.removeEventListener('resize', resized)
-  }, [])
-  return width
-}
-
-/** How wide an element is, before it is drawn and again whenever it changes, like when the window or the sidebar does. */
-function useWidthOf(element: RefObject<HTMLElement | null>): number {
-  const [width, setWidth] = useState(0)
-  useLayoutEffect(() => {
-    const box = element.current
-    if (!box) return
-    const measure = () => setWidth(box.clientWidth)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(box)
-    return () => observer.disconnect()
-  }, [element])
-  return width
 }

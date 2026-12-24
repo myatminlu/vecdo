@@ -57,6 +57,7 @@ import {
   deciderRequest,
   deciderSkepticRequest,
   deciderWaits,
+  inReplyTo,
   lessonOf,
   readDecider,
   readDeciderChallenge,
@@ -462,7 +463,9 @@ export class Decider {
     // The words of a wake-up are Vecdo's, with tasks quoted in them: what the user wrote before it is what counts.
     const { turn: own, woke } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
-    const asked = [...(own ? [askedAbout(own)] : []), ...added].join('\n\nThen the user wrote:\n')
+    const asked = [...(own ? [inReplyTo(this.#store.quoteOf(own.id), 1_000) + askedAbout(own)] : []), ...added].join(
+      '\n\nThen the user wrote:\n',
+    )
     const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked
     return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }

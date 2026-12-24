@@ -6,6 +6,7 @@ import {
   MESSAGE_ATTACHMENT_BYTES,
   MESSAGE_FILES,
   MESSAGE_FOLDERS,
+  type Quote,
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
@@ -27,7 +28,9 @@ import iconLogin from '../assets/icon-you.svg'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
+import { QuoteLine } from '../parts/QuoteLine.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { keysOf, shortcutOf } from '../shell/shortcuts.ts'
 import { OpenPreview } from '../task/file-preview.ts'
 import { REVEAL_LABEL } from '../task/places.tsx'
 import { useDictate } from '../voice/Dictate.tsx'
@@ -107,8 +110,9 @@ const shownOf = (chip: Chip): ChipShown => ({
   picture: chip.k === 'file' ? (keptFile(chip.id)?.thumb ?? null) : null,
 })
 
+const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 /** ⌥⌘V is a key of a Mac. Elsewhere Ctrl+Alt is AltGr, which writes letters: there the menu alone adds a secret. */
-const SECRET_KEYS = (bridge?.platform ?? 'darwin') === 'darwin'
+const SECRET_KEYS = MAC
 
 /** A path with the home folder as ~. */
 const homeShort = (path: string) => {
@@ -184,6 +188,19 @@ export function Ring({ left, low = left <= LOW_LEFT }: { left: number; low?: boo
   )
 }
 
+/**
+ * The composer that ⌘U and ⇧⌘U add to: the one with the keys, else the first on the screen, and while something is open
+ * over the window only one in it, like Keep an idea.
+ */
+function takesFiles(): HTMLElement | null {
+  const open = [...document.querySelectorAll<HTMLElement>('[data-takes-files]')].filter(
+    (composer) => composer.getClientRects().length > 0,
+  )
+  const over = document.querySelector('[data-dim]')
+  const here = over ? open.filter((composer) => over.contains(composer)) : open
+  return here.find((composer) => composer.contains(document.activeElement)) ?? here[0] ?? null
+}
+
 export interface ComposerProps {
   text: string
   onText: (text: string) => void
@@ -221,6 +238,8 @@ export interface ComposerProps {
   limits?: Limits
   /** Reference chip: the lines of a file that the message is about, which can be removed. */
   reference?: { label: string; onRemove: () => void }
+  /** The message that this one replies to, over the words. × and Escape take it away. */
+  reply?: { quote: Quote; agent?: string; onRemove: () => void } | undefined
   /**
    * Files and folders as chips in the words, as the owner asked on 2026-12-10: added with +, by pasting or dropping
    * them where the cursor is, and copied with the words from other composers. A folder is read where it is, as the
@@ -278,6 +297,7 @@ export function Composer({
   picker,
   limits,
   reference,
+  reply,
   chips,
   secrets,
   mentions,
@@ -669,6 +689,35 @@ export function Composer({
     return () => window.removeEventListener('keydown', shortcut)
   }, [picker])
 
+  const pickFiles = () => filePicker.current?.click()
+  /** The dialog of the system for a folder, which goes where the cursor was. */
+  const pickFolder = () => {
+    const at = editor.current?.selection() ?? null
+    void bridge?.pickFolder().then((path) => {
+      if (path) void add({ files: [], folders: [path] }, at)
+    })
+  }
+
+  // ⌘U adds files and ⇧⌘U a folder, as the owner asked on 2026-12-19, also when the keys are not in the message.
+  const picking = useRef({ pickFiles, pickFolder })
+  picking.current = { pickFiles, pickFolder }
+  const canAdd = chips !== undefined
+  useEffect(() => {
+    if (!canAdd) return
+    const shortcut = (event: globalThis.KeyboardEvent) => {
+      const what = shortcutOf(event, MAC)
+      if ((what !== 'files' && what !== 'folder') || event.defaultPrevented) return
+      if (takesFiles() !== section.current) return
+      // Also where nothing opens: ⌘U is no underline in a message.
+      event.preventDefault()
+      if (event.repeat) return
+      if (what === 'files') picking.current.pickFiles()
+      else picking.current.pickFolder()
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [canAdd])
+
   // While the agent works, a message goes to it, and it takes it in at its next step.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     // The user has said all, as Esc ends the dictation of macOS too: the words come in, and only Cancel throws them away.
@@ -709,6 +758,11 @@ export function Composer({
         return
       }
     }
+    if (event.key === 'Escape' && reply && !composing(event)) {
+      event.preventDefault()
+      reply.onRemove()
+      return
+    }
     if (event.key !== 'Enter' || event.shiftKey || composing(event)) return
     event.preventDefault()
     if (sending) return
@@ -723,6 +777,7 @@ export function Composer({
       ref={section}
       className={dropping ? `${styles.composer} ${styles.dropping}` : styles.composer}
       aria-label="Message"
+      data-takes-files={chips ? '' : undefined}
       onDragOver={(event) => {
         if (!chips || !event.dataTransfer.types.includes('Files')) return
         event.preventDefault()
@@ -805,6 +860,16 @@ export function Composer({
             <span className={styles.toName}>{to.label}</span>
             <Icon src={iconChevronDown} size={12} />
           </button>
+        )}
+        {reply && (
+          <QuoteLine
+            quote={reply.quote}
+            agent={reply.agent}
+            onRemove={() => {
+              reply.onRemove()
+              editor.current?.focus()
+            }}
+          />
         )}
         {reference && (
           <span className={styles.reference}>
@@ -973,6 +1038,7 @@ export function Composer({
             chips ? 'Add files or pictures, or a folder. You can also drop or paste them.' : 'Adding files comes later'
           }
           disabled={!chips}
+          data-shortcut={chips ? '⌘U' : undefined}
           onClick={() => setAdding(!adding)}
         >
           <Icon src={iconPlus} size={14} />
@@ -990,22 +1056,21 @@ export function Composer({
                     key: 'files',
                     icon: iconFile,
                     name: 'Add files or pictures',
+                    detail: keysOf('⌘U', MAC),
                     onPick: () => {
                       setAdding(false)
-                      filePicker.current?.click()
+                      pickFiles()
                     },
                   },
                   {
                     key: 'folder',
                     icon: iconFolder,
                     name: 'Add a folder…',
-                    detail: 'Read where it is',
+                    detail: keysOf('⇧⌘U', MAC),
+                    title: 'Its agent reads it where it is',
                     onPick: () => {
                       setAdding(false)
-                      const at = editor.current?.selection() ?? null
-                      void bridge?.pickFolder().then((path) => {
-                        if (path) void add({ files: [], folders: [path] }, at)
-                      })
+                      pickFolder()
                     },
                   },
                   ...(secrets

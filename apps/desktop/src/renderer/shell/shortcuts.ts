@@ -22,6 +22,9 @@ export type Shortcut =
   | 'shortcuts'
   /** The panel over the whole window, and back beside the chat. */
   | 'whole'
+  /** Files or pictures, and a folder, into the message, like + of the composer, which handles them. */
+  | 'files'
+  | 'folder'
   /** Writes down what the user says, and finishes. */
   | 'dictate'
   /** Talks about the tasks, and ends that. */
@@ -39,6 +42,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
     if (event.code === 'BracketRight' || event.key === '}') return 'nextTab'
     if (is('i')) return 'idea'
     if (is('n')) return 'newScreen'
+    if (is('u')) return 'folder'
     if (is('m')) return 'dictate'
     if (is('l')) return 'talk'
     return null
@@ -48,6 +52,7 @@ export function shortcutOf(event: KeyPress, mac: boolean): Shortcut | null {
   if (is('i')) return 'decisions'
   if (is('b')) return 'sidebar'
   if (is('l')) return 'focus'
+  if (is('u')) return 'files'
   if (event.code === 'Comma' || event.key === ',') return 'settings'
   if (event.code === 'Slash' || event.key === '/') return 'shortcuts'
   if (event.code === 'Period' || event.key === '.') return 'stop'
@@ -88,6 +93,8 @@ export const SHORTCUTS: { name: string; keys: string }[] = [
   { name: 'Write a message', keys: '⌘L' },
   { name: 'Send it', keys: 'Return' },
   { name: 'A new line in it', keys: '⇧Return' },
+  { name: 'Add files or pictures to it', keys: '⌘U' },
+  { name: 'Add a folder to it', keys: '⇧⌘U' },
   { name: 'Dictate, and finish', keys: '⇧⌘M' },
   { name: 'Talk about your tasks, and end it', keys: '⇧⌘L' },
   { name: 'Stop the agent', keys: '⌘.' },

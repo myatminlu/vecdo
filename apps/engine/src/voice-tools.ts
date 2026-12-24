@@ -19,7 +19,7 @@ import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId } from './vecdo-bot-board.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 

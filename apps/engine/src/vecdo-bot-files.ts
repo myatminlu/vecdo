@@ -10,7 +10,8 @@ import {
 import { type Attachments, type Kept, PICTURES } from './attachments.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
-import { cutTo, inLine, shortId } from './vecdo-bot-board.ts'
+import { cutTo } from './vecdo-bot-board.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 
 // The files and folders that the user adds to a message to Vecdo Bot. It has no tool to open one, so the engine shows it

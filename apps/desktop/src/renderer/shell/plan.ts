@@ -314,10 +314,12 @@ export function sidebarProjects(
 ): SidebarProject[] {
   const shown = view.project ? projects.filter(({ id }) => id === view.project) : projects
   const byLead = membersByLead(tasks, chats)
-  // A task of a main chat that is there sits under it; one whose main chat is gone stands by itself.
-  const isMember = (task: Task) => {
+  // A task of a main chat that is there sits under it; one whose main chat is gone stands by itself. So does one whose
+  // main chat sits under another one itself, like where Vecdo Bot leads only that: a row has its tasks one deep.
+  const isMember = (task: Task): boolean => {
     const lead = leadOf(task, chats)
-    return lead !== null && tasks.some(({ workspace }) => workspace.id === lead)
+    const main = lead === null ? undefined : tasks.find(({ workspace }) => workspace.id === lead)
+    return main !== undefined && !isMember(main)
   }
   const rows = orderedProjects(shown, view).map((project) => {
     const own = tasks.filter(({ workspace }) => workspace.projectId === project.id)

@@ -10,7 +10,8 @@ import { DAY, fails, PATIENTLY, type Script, settled, setup } from './vecdo-bot-
 // What goes from the local setup by itself, as the owner decided on 2026-12-19: only what a task made that is finished,
 // that nobody used for 7 days, while Vecdo Bot is on, and only once it is kept and proven. Whatever is not so, stays.
 
-vi.setConfig({ testTimeout: 60_000 })
+// Some make and archive a task for each thing that they try, one after the other: more than 60 s on a busy computer.
+vi.setConfig({ testTimeout: 180_000 })
 
 beforeEach(everyPortIsPostgres)
 

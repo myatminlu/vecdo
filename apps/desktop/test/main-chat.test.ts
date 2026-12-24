@@ -77,6 +77,23 @@ test('the tasks of a main chat are numbered in the order they were made, and sit
   expect(alone?.tasks.map(({ chat }) => chat.title).toSorted()).toEqual(['API endpoints', 'Plan and design'])
 })
 
+test('a task whose main chat is a task of another one stands by itself in the sidebar, once', () => {
+  const { main, plan, api, tasks } = family()
+  // Split off from a task that Vecdo Bot leads without its main chat, and once more from one of those that the user kept.
+  const deeper = task('Write the endpoints', 'running', 40 * MINUTE, api.chat)
+  const deepest = task('Test the endpoints', 'finished', 50 * MINUTE, deeper.chat)
+  const all = [...tasks, deeper, deepest]
+  const chats = all.map(({ chat }) => chat)
+  const [shop] = sidebarProjects([project], all, undefined, chats)
+  expect(shop?.tasks.map(({ chat }) => chat.title)).toEqual(['Write the endpoints', 'Add login'])
+  const under = (of: Task) => shop?.members.get(of.workspace.id)?.map(({ task: t }) => t.chat.title)
+  expect(under(main)).toEqual(['Plan and design', 'API endpoints', 'Login screen'])
+  expect(under(deeper)).toEqual(['Test the endpoints'])
+  // Without the main chat above, it sits under its own as ever.
+  const [without] = sidebarProjects([project], [plan, api, deeper], undefined, [plan.chat, api.chat, deeper.chat])
+  expect(without?.tasks.map(({ chat }) => chat.title).toSorted()).toEqual(['API endpoints', 'Plan and design'])
+})
+
 test('the questions of the tasks wait in the main chat, the first asked first, and it stands once in the Decision Box', () => {
   const { main, api, screen, other, tasks } = family()
   const chats = tasks.map(({ chat }) => chat)

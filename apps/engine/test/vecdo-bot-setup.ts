@@ -13,6 +13,7 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
@@ -86,22 +87,36 @@ const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
 
 /** The bot answers what it was told of, one after the other, like its agent would with its tool. */
-export const replies = (...given: Reply[]): Script =>
-  async function* (input) {
-    for (const { to, why = 'The owner asked for it.', ...said } of given) {
-      const call = tool('answer_task', { decision: decisionIn(input.text, to), why, ...said })
-      for await (const event of echoes.run({ ...input, text: call }).events) {
-        if (event.type !== 'turn.finished') yield event
-      }
-    }
-    yield { type: 'turn.finished' }
-  }
+export const replies =
+  (...given: Reply[]): Script =>
+  (input, stopped) =>
+    inOneTurn(
+      given.map(({ to, why = 'The owner asked for it.', ...said }) =>
+        tool('answer_task', { decision: decisionIn(input.text, to), why, ...said }),
+      ),
+    )(input, stopped)
 
 /** The agent of a task does this, in words that nobody but it wrote, like a line for the echo agent. */
 export const does =
   (text: string): Script =>
   (input) =>
     echoes.run({ ...input, text }).events as ReturnType<Script>
+
+/** An agent that does all these one after the other in one turn, each like `does`. */
+const inOneTurn = (lines: string[]): Script =>
+  async function* (input, stopped) {
+    for (const line of lines) {
+      for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
+    }
+    yield { type: 'turn.finished' }
+  }
+
+const TOGETHER = 'One after the other:'
+/**
+ * What a task is told, so that its agent does all these lines in one turn. Every turn starts about twenty programs, most
+ * of them git: with a turn for each line, a busy computer does not get through many of them in the time of a test.
+ */
+export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
@@ -127,17 +142,24 @@ export async function setup({
   }) as FindServer,
   /** What the engine sees of the containers and programs of this computer for the local setup. */
   local = undefined as LocalEyes | undefined,
+  /** How the engine sees how this computer is and what uses it. Without them it does not look. */
+  computer = undefined as ComputerEyes | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
-  const clock = { ahead: 0 }
+  // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
+  // shows of it, and that comes only where a test moves the clock there.
+  const noon = new Date(real())
+  noon.setHours(12, 0, 0, 0)
+  if (noon.getTime() < real()) noon.setDate(noon.getDate() + 1)
+  const clock = { ahead: noon.getTime() - real() }
   vi.spyOn(Date, 'now').mockImplementation(() => real() + clock.ahead)
   onTestFinished(() => void vi.restoreAllMocks())
   const plan = {
     /** How much of each login is used, in percent. `null`: its CLI does not say. */
     used: new Map<string, number | null>(),
-    resetsAt: real() + 3 * DAY,
+    resetsAt: Date.now() + 3 * DAY,
     /** What the bot does in its next turns, one after the other: a line for the echo agent, or a script. */
     bot: [] as (string | Script)[],
     /** What it does with the next message of the owner, see `tell`. A wake-up that comes just before takes none of it. */
@@ -194,6 +216,7 @@ export async function setup({
   const working = new Set<string>()
   const scriptOf = ({ text, cwd }: TurnInput): Script | null => {
     const asked = text.replace(/^(\([\s\S]*?\)\n\n)+/, '')
+    if (asked.startsWith(TOGETHER)) return inOneTurn(asked.split('\n').slice(1))
     const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))?.[1]
     if (found === works) working.add(cwd)
     return found ?? (working.has(cwd) ? works : null)
@@ -221,6 +244,7 @@ export async function setup({
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
+        ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
       },
     )
@@ -317,10 +341,13 @@ export async function setup({
 
   const chats = () => client.request('chat.list', {})
   const chatNamed = async (title: string) => (await chats()).find((one) => one.title === title)
-  /** Waits until a task is there and is so. */
+  /** Waits until a task is there and is so, and gives it as it was then: asked again, it may work on already. */
   const has = async (title: string, status: string) => {
-    await vi.waitFor(async () => expect((await chatNamed(title))?.status).toBe(status), PATIENTLY)
-    const found = await chatNamed(title)
+    const found = await vi.waitFor(async () => {
+      const now = await chatNamed(title)
+      expect(now?.status).toBe(status)
+      return now
+    }, PATIENTLY)
     if (!found?.lastTurn) throw new Error(`No ${title}`)
     return { ...found, lastTurn: found.lastTurn as Turn }
   }
