@@ -25,6 +25,7 @@ import {
   wokeLine,
 } from '@vecdo/protocol'
 import { type Authority, triedBefore } from './authority.ts'
+import type { Computer } from './computer.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
@@ -49,6 +50,7 @@ import {
   todoText,
   tokensOf,
 } from './vecdo-bot-board.ts'
+import { computerLine } from './vecdo-bot-computer.ts'
 import { addedShort } from './vecdo-bot-files.ts'
 import type { BotPulls } from './vecdo-bot-pulls.ts'
 import {
@@ -101,11 +103,15 @@ export interface BotDelays {
   pullsMs: number
   /** How long changes of the board gather before clients are told. */
   boardMs: number
+  /** How long a wake-up waits until it is known how the computer is, and for how long that is new enough to be told. */
+  measureMs: number
+  measuredMs: number
 }
 
 const DELAYS: BotDelays = {
   ...{ tickMs: 30_000, sleptMs: 90_000, awayMs: 10 * 60_000, heartbeatMs: 30 * 60_000, stuckMs: 20 * 60_000 },
   ...{ soonMs: 5_000, laterMs: 5 * 60_000, pullsMs: 5 * 60_000, boardMs: 1_000 },
+  ...{ measureMs: 1_500, measuredMs: 60_000 },
 }
 
 /** How often a tick writes down that the engine runs, so that it knows later for how long it did not. */
@@ -140,6 +146,7 @@ export class VecdoBot implements BotWakes {
   readonly #skills: Pick<Skills, 'list'>
   readonly #rules: () => { all: string; style: string; likes: string[] }
   readonly #pulls: BotPulls
+  readonly #computer: Pick<Computer, 'looks' | 'now' | 'recent'>
   /** What waited while its tasks were held goes on: limits that reset, the Decider, and the wake queue. */
   readonly #released: () => void
   readonly #delays: BotDelays
@@ -156,6 +163,8 @@ export class VecdoBot implements BotWakes {
   #awakeSince = 0
   /** Agents that are being started, whose chats the database does not have yet. */
   #starting = 0
+  /** The wake-up that is due waited for the look at the computer already. */
+  #measured = false
   #switching: Promise<unknown> = Promise.resolve()
   #closed = false
 
@@ -169,6 +178,7 @@ export class VecdoBot implements BotWakes {
     notes: string
     rules: () => { all: string; style: string; likes: string[] }
     pulls: (ended: (pull: BotPull, chatId: string) => void) => BotPulls
+    computer: Pick<Computer, 'looks' | 'now' | 'recent'>
     released: () => void
     delays?: Partial<BotDelays> | undefined
     now?: (() => number) | undefined
@@ -181,6 +191,7 @@ export class VecdoBot implements BotWakes {
     this.#skills = parts.skills
     this.#rules = parts.rules
     this.#pulls = parts.pulls((pull, chatId) => this.#pullEnded(pull, chatId))
+    this.#computer = parts.computer
     this.#released = parts.released
     this.#delays = { ...DELAYS, ...parts.delays }
     this.#now = parts.now ?? Date.now
@@ -710,6 +721,7 @@ export class VecdoBot implements BotWakes {
       this.#touch()
       return this.#delays.laterMs
     }
+    if (this.#measures()) return this.#delays.measureMs
     const { account, model, effort } = worker
     const before = this.#store.getChat(chatId).lastTurn
     const turnId = randomUUID()
@@ -758,6 +770,17 @@ export class VecdoBot implements BotWakes {
     this.#tellInstead(this.#store.findTurn(turnId), before, worker)
     this.#store.changeWakes(rows, { status: 'sent', endedAt: now })
     return null
+  }
+
+  /**
+   * Whether the wake-up waits a moment until it is known how the computer is. Once: when that is not known then, like on
+   * a computer that is too busy to say it, it goes on without.
+   */
+  #measures(): boolean {
+    const known = !this.#computer.looks || this.#computer.recent(this.#delays.measuredMs) !== null
+    this.#measured = !known && !this.#measured
+    if (this.#measured) this.#computer.now().catch(() => {})
+    return this.#measured
   }
 
   // ---- Its brakes ----
@@ -1001,6 +1024,7 @@ export class VecdoBot implements BotWakes {
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
     const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
+    const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({
       at: clock(board.at),
       news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
@@ -1008,6 +1032,7 @@ export class VecdoBot implements BotWakes {
         authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
         answeringText(bot),
         handedText(this.#handed()),
+        computer && computerLine(computer),
       ]
         .filter(Boolean)
         .join('\n'),

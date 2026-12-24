@@ -22,6 +22,7 @@ export function Board({
   own,
   picker,
   notes,
+  computer = null,
   onOpenTask,
   onOpenProject,
   onOpenLink,
@@ -35,6 +36,8 @@ export function Board({
   picker: Picker | null
   /** What there is to know about that choice now (`choiceNotes`). */
   notes: string[]
+  /** How this computer is, which all tasks share (ComputerPart.tsx). */
+  computer?: ReactNode
   onOpenTask: (workspaceId: string) => void
   onOpenProject: (projectId: string) => void
   onOpenLink: (url: string) => void
@@ -69,6 +72,8 @@ export function Board({
           </div>
         ))}
       </Part>
+
+      {computer}
 
       {bot.on && handed.length > 0 && (
         <Part title="HANDED OVER">

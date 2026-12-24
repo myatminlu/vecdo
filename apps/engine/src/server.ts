@@ -30,6 +30,7 @@ import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
@@ -92,6 +93,7 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   vecdoBot: VecdoBot
+  computer: Computer
   pauses: Pauses
   ideas: Ideas
   preferences: Preferences
@@ -216,6 +218,7 @@ class Connection implements Viewer, Speaker {
       automations,
       followUps,
       vecdoBot,
+      computer,
       pauses,
       ideas,
       preferences,
@@ -455,6 +458,8 @@ class Connection implements Viewer, Speaker {
       'pause.look': ({ chatIds }) => ({ tasks: pauses.look(chatIds) }),
       'pause.start': (params) => pauses.start(params),
       'pause.resume': (params) => pauses.resume(params),
+      'computer.now': () => computer.now(),
+      'computer.look': () => computer.look(),
       'bot.get': () => vecdoBot.get(),
       'bot.switch': (params) => vecdoBot.switch(params),
       'bot.stop': (params) => vecdoBot.stop(params),

@@ -38,6 +38,12 @@ function runnable(file: string): boolean {
   }
 }
 
+/**
+ * The folder that each CLI of now was started in, by the id of its program. Only for the look at the computer on Windows
+ * (computer-look.ts), which says no folder of a program itself.
+ */
+export const agentFolders: Map<number, string> = new Map()
+
 /** A CLI that talks in lines. It and everything it starts share one process group. */
 export class AgentProcess {
   /** The end of what the CLI wrote to stderr. */
@@ -71,12 +77,15 @@ export class AgentProcess {
       noteStartFailure(String(data)) // for the diagnostics, when Windows did not start a program
     })
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
-    if (child.pid === undefined) return
+    const { pid } = child
+    if (pid === undefined) return
+    agentFolders.set(pid, cwd)
 
     // The end of fd 3 that keeps the watcher waiting. Closing it, or the end of the engine, ends the group.
     const alive = watched ? (child.stdio[3] as Socket | null) : null
     alive?.on('error', () => {})
     child.on('exit', () => {
+      agentFolders.delete(pid)
       alive?.destroy()
       this.kill() // what the CLI started and left behind
       setTimeout(() => child.stdout.destroy(), 2 * KILL_AFTER_MS).unref()

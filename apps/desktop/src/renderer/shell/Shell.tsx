@@ -24,6 +24,7 @@ import { BotPage } from '../bot/BotPage.tsx'
 import { HandOvers, handables } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
+import type { BotPages } from '../bot/panel.ts'
 import { BOT_NAME, botRoute, headWords, ledByBot, sideOf, whileBotLooks, withoutBot } from '../bot/plan.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
@@ -237,6 +238,11 @@ export function Shell({ client }: { client: EngineClient }) {
   const [sidebar, setSidebar] = useState(() => localStorage.getItem(SIDEBAR_KEY) !== 'hidden')
   /** The panel lies over the whole window, the chat and the sidebar under it, as the owner chose on 2026-12-10 (1A). */
   const [whole, setWhole] = useState(false)
+  /** Whether the board of Vecdo Bot shows beside its chat, `null` until the user chooses: then where there is `room`. */
+  const [board, setBoard] = useState<boolean | null>(null)
+  const [room, setRoom] = useState(true)
+  /** What is opened beside the chat of Vecdo Bot, as tabs after its board, like the page of a question. */
+  const [botPages, setBotPages] = useState<BotPages>(NO_PAGES)
   /** The branch of the title bar while its menu is open. */
   const branchAnchor = useRef<HTMLElement | null>(null)
   const [branchMenu, setBranchMenu] = useState<string | null>(null)
@@ -346,14 +352,19 @@ export function Shell({ client }: { client: EngineClient }) {
     )
     if (readyIds.size > 0) setPendingTasks((all) => all.filter((p) => !readyIds.has(p.workspaceId)))
   }, [pendingTasks, realTasks])
-  /** Only for a task on the screen with its panel open; an archived task has none. */
-  const wholeNow = whole && panel.open && task !== undefined && task.workspace.archivedAt === null
+  /** The tabs beside the chat of Vecdo Bot show now. In a narrow window they lie over it. */
+  const botTabs = route.kind === 'bot' && (board ?? room) && botPages.list.length > 0
+  /** Whether ⇧⌘↩ does something here: in a task with a folder, whose panel can open, and with tabs of Vecdo Bot. */
+  const canWhole = task ? task.workspace.archivedAt === null : botTabs && room
+  const panelOpen = task ? panel.open : botTabs
+  /** Only for what is open on the screen; an archived task has no panel. */
+  const wholeNow = whole && canWhole && panelOpen
   // Another task, another page or a closed panel ends it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the task shown is what ends it
-  useEffect(() => setWhole(false), [shownTask])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the page and the task shown are what end it
+  useEffect(() => setWhole(false), [route.kind, shownTask])
   useEffect(() => {
-    if (!panel.open) setWhole(false)
-  }, [panel.open])
+    if (!panelOpen || !canWhole) setWhole(false)
+  }, [panelOpen, canWhole])
   // Esc takes the panel back beside the chat, unless the terminal, a field, a menu or a dialog has the key. Whether a menu
   // or a dialog was open is seen before anything handles the key, so that the Esc that closes a dialog closes only it.
   useEffect(() => {
@@ -419,12 +430,10 @@ export function Shell({ client }: { client: EngineClient }) {
     setWhole(false)
     if (!sidebar) toggleSidebar()
   }
-  /** Whether ⇧⌘↩ does something here: in a task with a folder, whose panel can open. */
-  const canWhole = task !== undefined && task.workspace.archivedAt === null
-  /** ⇧⌘↩: the panel over the whole window and back, opening it first when it is closed. */
+  /** ⇧⌘↩: the panel over the whole window and back, opening that of a task first when it is closed. */
   const toggleWhole = () => {
     if (!canWhole) return
-    if (!panel.open) setPanel((now) => ({ ...now, open: true }))
+    if (task && !panel.open) setPanel((now) => ({ ...now, open: true }))
     setWhole(!wholeNow)
   }
   const draft = route.kind === 'draft' ? drafts.find(({ id }) => id === route.id) : undefined
@@ -451,7 +460,9 @@ export function Shell({ client }: { client: EngineClient }) {
   const { bot } = everything
   /** The chat of Vecdo Bot, while its page shows. */
   const botChat = route.kind === 'bot' ? everything.chats.find(({ id }) => id === bot?.chatId) : undefined
-  const seeing = !front ? null : (botChat ?? (task && !wholeNow && !keptOpenUnread ? task.chat : null))
+  /** The chat on the screen lies under its panel now, so that nothing in it is seen. */
+  const covered = wholeNow || (botTabs && !room)
+  const seeing = !front || covered ? null : (botChat ?? (task && !keptOpenUnread ? task.chat : null))
   const seeingId = seeing?.id ?? null
   const seeingLast = seeing?.lastSeq ?? 0
   const seeingRead = seeing?.readSeq
@@ -557,15 +568,12 @@ export function Shell({ client }: { client: EngineClient }) {
     [bot, everything.projects, everything.workspaces, everything.chats],
   )
   /** How it is, for the sidebar and for its character. */
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front)
+  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces },
     onProblem: setProblem,
   })
-  /** Whether the board shows beside its chat, `null` until the user chooses: then it does where there is `room`. */
-  const [board, setBoard] = useState<boolean | null>(null)
-  const [room, setRoom] = useState(true)
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
   const withBot = bot?.on && bot.stopped?.by === 'user' ? led : undefined
   const pausing = usePause({ client, tasks, pause: data.pause, withBot, onProblem: setProblem })
@@ -1016,7 +1024,12 @@ export function Shell({ client }: { client: EngineClient }) {
     return [{ id, title: open.chat.title, account: account ?? null, mark }]
   })
   /** What the chat under the panel has that the user has not seen, on Back to the chat, while the panel is over it. */
-  const wholeMark = wholeNow ? tabItems.find(({ id }) => id === shown)?.mark : null
+  const botWorker = data.allAccounts.find(({ id }) => id === botChat?.lastTurn?.accountId)
+  const wholeMark = !wholeNow
+    ? null
+    : botChat
+      ? tabMark(botChat, botWorker ? accountColour(botWorker) : 'var(--status-running)', false)
+      : tabItems.find(({ id }) => id === shown)?.mark
   const wholeNews = wholeMark ? { icon: <TabMarkIcon mark={wholeMark} />, label: MARK_NAMES[wholeMark.kind] } : null
   const tabBar = shown && (
     <TabBar
@@ -1213,6 +1226,12 @@ export function Shell({ client }: { client: EngineClient }) {
                     board={board ?? room}
                     room={room}
                     onRoom={setRoom}
+                    onBoard={setBoard}
+                    pages={botPages}
+                    onPages={setBotPages}
+                    whole={wholeNow}
+                    onWhole={setWhole}
+                    news={wholeNews}
                     busy={bots.busy}
                     onResume={bots.resume}
                     onOpenTask={(workspaceId) => go({ kind: 'task', workspaceId })}
@@ -1513,7 +1532,7 @@ export function Shell({ client }: { client: EngineClient }) {
                   />
                 )}
               </main>
-              {voice && <TalkAtEnd voice={voice} covered={wholeNow} />}
+              {voice && <TalkAtEnd voice={voice} covered={covered} />}
             </div>
           </div>
         </Preferences>

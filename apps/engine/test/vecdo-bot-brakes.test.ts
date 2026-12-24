@@ -9,6 +9,7 @@ import { ended } from './helpers.ts'
 import {
   atLimit,
   DAY,
+  does,
   fails,
   MINUTE,
   PATIENTLY,
@@ -556,17 +557,31 @@ test('a task that the user handed over while it works without a guard takes noth
 })
 
 test('two tasks of it that write to each other do not go on without an end', async () => {
-  const { tell, project, has, client, log, chatNamed } = await setup({ bot: { tasksADay: 100 } })
+  const { tell, plan, project, has, client, log, chatNamed } = await setup()
   await client().request('project.access', { id: project.id, access: 'full' })
   await tell('Go', newTask(project, 'Pong'))
   await has('Pong', 'finished')
-  let refused = ''
-  // One of them writes to the other again and again, which ends each time before the next message.
-  for (let n = 0; n <= RESTARTS_A_DAY; n++) {
-    await tell('Go', newTask(project, `Ping ${n}`, { task: tool('message_task', { task: 'Pong', message: 'Hello' }) }))
-    refused = (await has(`Ping ${n}`, 'finished')).lastTurn.result ?? ''
+  // One of them writes to the other again and again, which ends each time before the next message. It does so in one turn:
+  // every turn starts about twenty programs, most of them git, and with a new task for each message a busy computer did
+  // not get through them in the time of a test.
+  const writes = new Promise<() => Promise<string>>((resolve) => {
+    plan.tasks.set('Ping', async function* (input, stopped) {
+      resolve(async () => {
+        const hello = does(tool('message_task', { task: 'Pong', message: 'Hello' }))
+        let said = ''
+        for await (const event of hello(input, stopped)) if (event.type === 'text.delta') said += event.text
+        return said
+      })
+      yield* works(input, stopped)
+    })
+  })
+  await tell('Go', newTask(project, 'Ping'))
+  const write = await writes
+  for (let n = 0; n < RESTARTS_A_DAY; n++) {
+    expect(await write()).toContain('Sent.')
     await has('Pong', 'finished')
   }
+  const refused = await write()
   expect(refused).toContain(`"Pong" was started again ${RESTARTS_A_DAY} times today.`)
   const pong = await chatNamed('Pong')
   expect((await log('again')).filter(({ chatId }) => chatId === pong?.id)).toHaveLength(RESTARTS_A_DAY)
