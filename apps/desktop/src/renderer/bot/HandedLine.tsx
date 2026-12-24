@@ -15,15 +15,16 @@ export function HandedLine({
   did,
   text,
   projectIds,
+  everything,
   last,
-}: Pick<Said, 'did' | 'text' | 'projectIds'> & {
+}: Pick<Said, 'did' | 'text' | 'projectIds' | 'everything'> & {
   /** Those of its projects that no later line is about. */
   last: readonly string[]
 }) {
   const here = useContext(HandOvers)
   const projects = did === 'week' && here ? projectIds.flatMap((id) => here.project(id) ?? []) : []
   const still = projects.filter(({ led }) => led)
-  const over = did === 'week' && here && still.length === 0
+  const over = did === 'week' && here && !everything && still.length === 0
   return (
     <div className={styles.line}>
       <span className={styles.chip}>handed over</span>

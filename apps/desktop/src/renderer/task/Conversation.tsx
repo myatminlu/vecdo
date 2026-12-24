@@ -552,6 +552,7 @@ export function Conversation({
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
+                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )

@@ -490,6 +490,8 @@ export const Woke = z.object({
     .optional(),
   /** Only for Vecdo Bot: the projects that the user has handed to it as a whole, by their names. */
   projects: z.array(z.string()).optional(),
+  /** Only for Vecdo Bot: the user has handed everything to it at once, and is not asked. */
+  everything: z.boolean().optional(),
   /** Only for Vecdo Bot: nothing happened, it looks at the open work by itself, like every half hour. */
   heartbeat: z.boolean().optional(),
 })
@@ -509,7 +511,7 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
 }
 
 /** A wake-up in a line, as every client says it, like "Vecdo woke this chat: 3 tasks finished, 1 asks". */
-export function wokeLine({ tasks, away, projects = [], heartbeat }: Woke): string {
+export function wokeLine({ tasks, away, projects = [], everything, heartbeat }: Woke): string {
   const counts = new Map<string, number>()
   for (const { kind } of tasks) counts.set(kind, (counts.get(kind) ?? 0) + 1)
   const known = Object.keys(WOKE_WORDS).filter((kind) => counts.has(kind))
@@ -522,6 +524,7 @@ export function wokeLine({ tasks, away, projects = [], heartbeat }: Woke): strin
   if (projects.length > 0) {
     parts.unshift(`${projects.length} ${projects.length === 1 ? 'project was' : 'projects were'} handed over`)
   }
+  if (everything) parts.unshift('everything was handed over')
   if (away) parts.unshift(away.why === 'slept' ? 'the computer slept' : 'Vecdo did not run')
   const nothing = heartbeat ? 'a look at the open work' : 'its tasks have news'
   return `Vecdo woke this chat: ${parts.join(', ') || nothing}`
@@ -691,15 +694,17 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('lend.asked'), accountId: Id, text: z.string() }),
   /**
    * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
-   * theirs again. `week`: what it still leads because it has no end, said every seven days. `text` says all of it, and
-   * how each stands now is in its project and its workspace.
+   * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
+   * everything is nearly over. `everything`: it is about everything at once (`bot.handEverything`), and names nothing by
+   * itself. `text` says all of it, and how each stands now is in its project and its workspace.
    */
   z.object({
     type: z.literal('handed'),
-    did: z.enum(['ended', 'week']),
+    did: z.enum(['ended', 'week', 'soon']),
     text: z.string(),
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),
+    everything: z.literal(true).optional(),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -3525,6 +3530,15 @@ export const VecdoBot = z.object({
    * on, and their questions are the user's, until the user lets it answer again. Older engines do not say it.
    */
   halted: z.object({ at: z.int(), why: z.string() }).nullable().optional(),
+  /**
+   * What the user handed over at once (`bot.handEverything`), while it counts: every project but This computer, with what
+   * begins there later, and nothing asks them meanwhile. `until`: `null` until they take it back. `kept`: the tasks and
+   * projects that they took back since, by their ids, which are theirs. Older engines do not say it.
+   */
+  everything: z
+    .object({ at: z.int(), until: z.int().nullable(), kept: z.array(Id) })
+    .nullable()
+    .optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
   /**
@@ -3555,7 +3569,8 @@ export const BotAction = z.object({
   id: Id,
   /**
    * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, `ended` when the time
-   * of something that was handed over is over, `reminded` of what is still handed over, and of the questions
+   * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
+   * handed over, and of the questions
    * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, and of what it learned:
    * `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
@@ -4289,6 +4304,17 @@ export const methods = {
   'bot.handProject': {
     params: z.object({ projectId: Id, to: z.boolean(), until: z.int().nullable().optional() }),
     result: Project,
+  },
+  /**
+   * "Hand over everything, and stop asking me": the same for every project at once but This computer, with the tasks and
+   * projects that begin later, which the app of the user signs. Meanwhile nothing that Vecdo Bot leads asks them. Asked
+   * again with another `until`, only the time changes. When its time is over, what they handed over one by one goes on as
+   * it was. With `to: false` ("Take everything back") all of it is theirs again, also that, but what Vecdo Bot started
+   * itself. Turning Vecdo Bot off ends it for good.
+   */
+  'bot.handEverything': {
+    params: z.object({ to: z.boolean(), until: z.int().nullable().optional() }),
+    result: VecdoBot,
   },
   /**
    * Who manages the tasks of a main chat that Vecdo Bot leads. What the user chooses here stands until they choose again

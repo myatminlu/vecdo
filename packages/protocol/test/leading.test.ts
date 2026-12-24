@@ -11,12 +11,15 @@ const task = (id: string, more: Partial<Leading> = {}): Leading => ({
   leadChatId: null,
   ...more,
 })
-const led = (tasks: Leading[], projects: string[] = []) =>
+const led = (tasks: Leading[], projects: string[] = [], everything: { kept: string[] } | null = null) =>
   [
     ...ledTasks(tasks, {
       botId: BOT,
-      projects: new Set(projects),
+      projects: ['shop', 'site', 'computer'].map((id) => ({
+        ...{ id, computer: id === 'computer', handedAt: projects.includes(id) ? 1 : null },
+      })),
       placeOf: (chatId) => (chatId.startsWith('chat-') ? chatId.slice('chat-'.length) : undefined),
+      everything,
     }),
   ].toSorted()
 
@@ -68,4 +71,29 @@ test('tasks that name each other as their main chat have an end', () => {
   expect(led(round)).toEqual([])
   expect(led(round, ['shop'])).toEqual(['a', 'b'])
   expect(led([task('self', { leadChatId: 'chat-self' })])).toEqual([])
+})
+
+test('everything is every project but This computer, and only what was taken back since is the user’s', () => {
+  const tasks = [
+    task('a'),
+    task('b', { projectId: 'site' }),
+    task('here', { projectId: 'computer' }),
+    // Split off by a task of a project, and one that is handed over by itself, as before.
+    task('here-split', { projectId: 'computer', leadChatId: 'chat-a' }),
+    task('here-handed', { projectId: 'computer', handedAt: 1 }),
+    // Kept before everything was handed over, which counts again when it is over.
+    task('kept', { keptAt: 1 }),
+    task('kept-split', { leadChatId: 'chat-kept' }),
+  ]
+  const all = ['a', 'b', 'here-handed', 'here-split', 'kept', 'kept-split']
+  expect(led(tasks, [], { kept: [] })).toEqual(all)
+  expect(led(tasks, ['shop'])).toEqual(['a', 'here-handed', 'here-split'])
+  // Taken back since: one task with what it split off, and a whole project, unless that is handed over by itself again.
+  expect(led(tasks, [], { kept: ['kept'] })).toEqual(['a', 'b', 'here-handed', 'here-split'])
+  expect(led(tasks, [], { kept: ['shop'] })).toEqual(['b', 'here-handed'])
+  expect(led(tasks, ['shop'], { kept: ['shop', 'site', 'a'] })).toEqual(['here-handed', 'kept', 'kept-split'])
+  // This computer is nobody's as a whole, whatever its row says.
+  expect(led(tasks, ['computer'], { kept: ['shop', 'site'] })).toEqual(['here-handed'])
+  // Until its own time is over it is handed over by itself, also when it was taken back before that.
+  expect(led([task('again', { handedAt: 2 })], [], { kept: ['again'] })).toEqual(['again'])
 })

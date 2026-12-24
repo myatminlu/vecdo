@@ -293,6 +293,9 @@ export function describe(store: Store, method: string, params: unknown): { title
     'bot.handProject': given.to
       ? `hand ${named('project', given.projectId)} to Vecdo Bot, with all tasks that begin there later${untilWords(given.until)}`
       : `take ${named('project', given.projectId)} back from Vecdo Bot, with all its tasks`,
+    'bot.handEverything': given.to
+      ? `hand everything to Vecdo Bot, in every project and with what begins there later, and not be asked meanwhile${untilWords(given.until)}`
+      : 'take everything back from Vecdo Bot, in every project',
     'bot.manage':
       given.who === 'bot'
         ? 'let Vecdo Bot manage the tasks of a main chat directly'
