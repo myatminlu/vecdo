@@ -549,6 +549,7 @@ export function ToolPanel({
               name={page.name}
               title={page.title}
               kind={page.kind}
+              opened={page}
             />
           )}
         </div>

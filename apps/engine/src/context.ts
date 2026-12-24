@@ -228,7 +228,12 @@ export class Context {
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
     const woken = new Set(done.filter(({ events }) => wokeIn(events)).map(({ turn }) => turn.id))
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken), this.#root)
+    const quotes = new Map(
+      done.flatMap(({ turn, events: [started] }) =>
+        started?.type === 'turn.started' && started.quote ? [[turn.id, started.quote] as const] : [],
+      ),
+    )
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken, quotes), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
       (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)

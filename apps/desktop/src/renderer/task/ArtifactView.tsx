@@ -18,12 +18,18 @@ export function ArtifactView({
   name,
   title,
   kind,
+  opened,
 }: {
   state: EngineState
   projectId: string
   name: string
   title: string
   kind: ArtifactKind
+  /**
+   * What opened it, like its tab, another one each time it is opened: a page that is open already is read again then,
+   * because an agent shows a new version of it under the same name.
+   */
+  opened?: object
 }) {
   const [page, setPage] = useState<{ kind: ArtifactKind; text: string } | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -43,7 +49,7 @@ export function ArtifactView({
     return () => {
       gone = true
     }
-  }, [state, projectId, name, kind, title])
+  }, [state, projectId, name, kind, title, opened])
 
   const copy = () => {
     if (!page) return

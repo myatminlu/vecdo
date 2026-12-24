@@ -10,7 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { connect, notOnWindowsYet, withServer } from './helpers.ts'
 import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
-import { DAY, does, PATIENTLY, type Script, says, settled, setup, tool } from './vecdo-bot-setup.ts'
+import { DAY, does, PATIENTLY, type Script, says, settled, setup, together, tool } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot learns from the user's own answers (R6), with an engine and a clock that the test moves: never by
 // waiting for two real days.
@@ -28,21 +28,29 @@ async function world(more: Parameters<typeof setup>[0] = {}) {
   const { client, start, has, get, tell, task, led, clock, decided } = made
   // The words of the user that the independent check compares with, which also give its chat a turn.
   await tell('Push and deploy the login when it is done.', 'Yes.')
-  const mine = await task('Mine')
-  const its = await led('Its')
-  /** The user is asked about a line in a task of their own, and answers it. */
-  const answers = async (line: string, said: string = ONCE, by: () => EngineClient = client, where = mine) => {
-    const name = where === mine ? 'Mine' : 'Its'
-    await start(where.id, `run ${line}`)
-    const asked = await decided('', ({ status, chatId }) => status === 'waiting' && chatId === where.id)
-    await by().request('decision.answer', { id: asked.id, answer: said })
-    await has(name, 'finished')
-    return asked.id
+  const mine = { name: 'Mine', ...(await task('Mine')) }
+  const its = { name: 'Its', ...(await led('Its')) }
+  /** A task runs these lines, all in one turn. */
+  const runs = ({ id }: { id: string }, ...lines: string[]) =>
+    start(id, together(...lines.map((line) => `run ${line}`)))
+  /** The user is asked about a line in a task of their own, and answers it: once, or so often in one turn. */
+  const answers = async (
+    line: string,
+    said: string | string[] = ONCE,
+    by: () => EngineClient = client,
+    where: { id: string; name: string } = mine,
+  ) => {
+    const all = [said].flat()
+    await runs(where, ...all.map(() => line))
+    for (const answer of all) {
+      const { id } = await decided('', ({ status, chatId }) => status === 'waiting' && chatId === where.id)
+      await by().request('decision.answer', { id, answer })
+    }
+    await has(where.name, 'finished')
   }
   /** The user allows it three times on two days, which is enough. */
   const enough = async (line: string) => {
-    await answers(line)
-    await answers(line)
+    await answers(line, [ONCE, ONCE])
     clock.ahead += DAY
     await answers(line)
   }
@@ -54,17 +62,13 @@ async function world(more: Parameters<typeof setup>[0] = {}) {
   const handOver = async ({ id, projectId, category, title, rule, covers }: LearnedRule, by = client()) =>
     by.request('bot.handOver', { id, projectId, category, title, rule, covers } as Params<'bot.handOver'>)
   /** The task that the bot leads wants this now. */
-  const wants = async (line: string) => {
-    await start(its.id, `run ${line}`)
-  }
+  const wants = (...lines: string[]) => runs(its, ...lines)
   return { ...made, mine, its, answers, enough, rules, rule, handOver, wants }
 }
 
 test('allowed three times on two days, what can be undone widens by itself, and the chat says so with Undo', async () => {
   const { answers, rules, rule, clock, chat, wants, decided, wakesOf, has, client, log, its, get } = await world()
-  await answers(PUSH)
-  await answers(PUSH)
-  await answers(PUSH)
+  await answers(PUSH, [ONCE, ONCE, ONCE])
   // Three times, but all on one day.
   await settled()
   expect(await rules()).toEqual([])
@@ -153,13 +157,12 @@ test('what no backup undoes is offered once, and counts only with the word of an
   expect(await rules()).toEqual([expect.objectContaining({ status: 'active', by: 'user', used: 0 })])
 
   // Every one is checked, with what the user handed over, and the first three are told.
-  for (let n = 1; n <= 4; n++) {
-    plan.checks.push(says('yes', 'They handed it over.'))
-    await wants(DEPLOY)
-    await vi.waitFor(async () => expect((await rules())[0]?.used).toBe(n), PATIENTLY)
-    await has('Its', 'finished')
-    clock.ahead += 11 * 60_000
-  }
+  for (let n = 0; n < 4; n++) plan.checks.push(says('yes', 'They handed it over.'))
+  await wants(DEPLOY, DEPLOY, DEPLOY, DEPLOY)
+  await vi.waitFor(async () => expect((await rules())[0]?.used).toBe(4), PATIENTLY)
+  await has('Its', 'finished')
+  // What it asks from here on does not count with these: more than five in a row of one task in ten minutes stop the bot.
+  clock.ahead += 11 * 60_000
   expect(checks()).toHaveLength(4)
   expect(checks()[0]?.text).toContain('The owner handed this command over in this project: They allowed it')
   expect(learnedOf(chat.events).filter(({ did }) => did === 'used')).toHaveLength(3)
@@ -183,8 +186,7 @@ test('what no backup undoes is offered once, and counts only with the word of an
   await answers(DEPLOY, PERMISSION.no)
   expect(await rules()).toEqual([])
   expect(learnedOf(chat.events).at(-1)).toMatchObject({ did: 'ended' })
-  await answers(DEPLOY)
-  await answers(DEPLOY)
+  await answers(DEPLOY, [ONCE, ONCE])
   await settled()
   expect(await rules()).toEqual([])
 })
@@ -451,17 +453,11 @@ test('what it does in three projects is offered once for all of them, and one re
       return { name, projectId: project.id, ...(await task(name, null, { in: project.id })) }
     }),
   )
-  const allow = async ({ id, name }: { id: string; name: string }, said: string = ONCE) => {
-    await start(id, `run ${PUSH}`)
-    const asked = await decided('', ({ status, chatId }) => status === 'waiting' && chatId === id)
-    await client().request('decision.answer', { id: asked.id, answer: said })
-    await has(name, 'finished')
-  }
   const three = others.slice(0, 2)
-  for (const one of three) for (let n = 0; n < 2; n++) await allow(one)
-  for (let n = 0; n < 2; n++) await answers(PUSH)
+  for (const one of three) await answers(PUSH, [ONCE, ONCE], client, one)
+  await answers(PUSH, [ONCE, ONCE])
   clock.ahead += DAY
-  for (const one of three) await allow(one)
+  for (const one of three) await answers(PUSH, ONCE, client, one)
   expect((await rules()).filter(({ projectId }) => projectId === null)).toEqual([])
   await answers(PUSH)
   const all = await rule({ projectId: null, status: 'offered' })
@@ -479,7 +475,7 @@ test('what it does in three projects is offered once for all of them, and one re
   })
   await has('Fourth', 'finished')
   const [second] = three
-  if (second) await allow(second, PERMISSION.no)
+  if (second) await answers(PUSH, PERMISSION.no, client, second)
   const left = await rules()
   expect(left.find(({ id }) => id === all.id)).toMatchObject({ status: 'kept' })
   expect(left.filter(({ status }) => status === 'active').map(({ projectId }) => projectId)).toHaveLength(2)

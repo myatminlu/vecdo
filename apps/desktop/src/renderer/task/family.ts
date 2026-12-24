@@ -1,4 +1,4 @@
-import type { ArtifactKind, ChatEvent } from '@vecdo/protocol'
+import { type ArtifactKind, type ChatEvent, type Quote, writerOf } from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
@@ -12,8 +12,8 @@ import type { Block } from './transcript.ts'
 export type FamilyEvent =
   /** What it said at the end of a turn. */
   | { kind: 'said'; text: string }
-  /** A message to it, from the user or from the agent of the main chat. */
-  | { kind: 'to'; text: string }
+  /** A message to it, from the user or from the agent of the main chat, with the one that it replies to. */
+  | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote }
   /** A question that waits for the user, with its place among all that wait in the main chat. */
   | { kind: 'asked'; question: string; order: number }
   /** A question that was answered, here or in the task. */
@@ -35,17 +35,17 @@ export type FamilyEvent =
   | { kind: 'ended'; how: 'failed' | 'stopped' | 'paused'; text: string }
 
 /**
- * A line of a task in its main chat: when, which task by its number and title, and what. `seq`: the event of the task's
- * chat that it starts with, which keeps the line the same while other tasks add theirs.
+ * A line of a task in its main chat: when, which task by its number, its title and its chat, and what. `seq`: the event
+ * of the task's chat that it starts with, which keeps the line the same while other tasks add theirs.
  */
-export type FamilyLine = { at: number; seq: number; member: number; title: string } & FamilyEvent
+export type FamilyLine = { at: number; seq: number; member: number; title: string; chatId: string } & FamilyEvent
 
 /**
  * The lines of one task from its events. Its first message is the job the main chat gave it, which the card of the split
  * shows, so it is left out. `order`: the place of each waiting question in the main chat, by its id.
  */
 export function familyLines(member: Member, events: ChatEvent[], order: ReadonlyMap<string, number>): FamilyLine[] {
-  const base = { member: member.number, title: member.task.chat.title }
+  const base = { member: member.number, title: member.task.chat.title, chatId: member.task.chat.id }
   const { id: workspaceId, projectId } = member.task.workspace
   const lines: FamilyLine[] = []
   const questions = new Map<string, string>()
@@ -85,13 +85,13 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
     const here = { ...base, at, seq }
     switch (event.type) {
       case 'turn.started':
-        if (started++ > 0) lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
+        if (started++ > 0) lines.push({ ...here, ...messageOf(event) })
         words = ''
         said = ''
         handedOver = null
         break
       case 'message.added':
-        lines.push({ ...here, kind: 'to', text: shownOf(event.text, event.chips ?? []) })
+        lines.push({ ...here, ...messageOf(event) })
         break
       case 'text.delta':
         words += event.text
@@ -170,6 +170,14 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
   if (running) handOver(running.at)
   return lines
 }
+
+/** A message to a task, as its main chat shows it. */
+const messageOf = (
+  event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>,
+): Extract<FamilyEvent, { kind: 'to' }> => ({
+  ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
+  ...(event.quote ? { quote: event.quote } : {}),
+})
 
 /** The tasks a main chat split off at about one time, which one card shows. */
 const ONE_SPLIT_MS = 60_000

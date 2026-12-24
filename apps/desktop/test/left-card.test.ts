@@ -106,7 +106,7 @@ const agentCard = (signIn: string | null): CardLeft => ({
       ...{ point: PRICE, url: null, signIn: null },
     },
   ],
-  next: 'Optional: answer what you want and skip the rest.',
+  next: 'The agent goes on with your answers.',
   decisionId: null,
 })
 
@@ -176,7 +176,10 @@ test('a sign-in answers its thing by its place while another thing shows, and no
   click(button(view.container, 'Total ပဲ'))
   await settle()
   expect(view.sent).toEqual([])
-  expect(view.text()).toContain('Not sent yet.')
+  expect(view.text()).toContain('Not sent yet')
+  // What happens after Send is said on the button, and nothing is written under it.
+  expect(button(view.container, 'Send the answers').getAttribute('title')).toBe(agentCard(null).next)
+  expect(view.text()).not.toContain(agentCard(null).next)
   click(button(view.container, 'Change'))
   click(button(view.container, 'Unit price × qty'))
   click(button(view.container, 'Send the answers'))

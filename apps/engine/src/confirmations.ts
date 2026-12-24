@@ -292,6 +292,10 @@ export function describe(store: Store, method: string, params: unknown): { title
     'bot.handEverything': given.to
       ? `hand everything to Vecdo Bot, in every project and with what begins there later, and not be asked meanwhile${untilWords(given.until)}`
       : 'take everything back from Vecdo Bot, in every project',
+    'bot.manage':
+      given.who === 'bot'
+        ? 'let Vecdo Bot manage the tasks of a main chat directly'
+        : 'let a main chat manage its own tasks again, not Vecdo Bot',
     'bot.lend':
       given.until === null
         ? 'take back what is kept for you of a login'

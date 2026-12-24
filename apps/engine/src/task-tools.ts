@@ -35,6 +35,7 @@ import {
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
+import { notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
@@ -895,6 +896,7 @@ export class TaskTools {
 
   async #message(caller: Caller, { workspace, chat }: Task, said: string, artifacts: string[] = []): Promise<string> {
     if (!said) throw new Refused('Say what to tell the task.')
+    this.#mayDirect(caller, workspace)
     // Nothing wakes a task that the user paused, but the user.
     if (chat.status === 'paused')
       throw new Refused(
@@ -979,7 +981,14 @@ export class TaskTools {
     return account.kind === 'login' && sure && left === 0
   }
 
+  /** Throws when Vecdo Bot manages the tasks of this chat, so that a task does not get two orders against each other. */
+  #mayDirect(caller: Caller, workspace: Workspace): void {
+    const why = notByMain(this.#store, caller.turn, workspace)
+    if (why) throw new Refused(why)
+  }
+
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
+    this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
     if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND

@@ -122,12 +122,16 @@ export class FollowUps {
     return this.#store.changeFollowUp(id, { ...changes, status: 'waiting', reason: null })
   }
 
-  /** The user starts it before its time, or again after it could not. */
+  /**
+   * The user starts it before its time, or again after it could not. What it has to wait for first, like its chat that
+   * works, is no problem of the user, as they asked on 2026-12-19: it is due from now on, and starts by itself then.
+   */
   async startNow(id: string): Promise<FollowUp> {
     const followUp = this.#store.getFollowUp(id)
     if (followUp.status === 'started') return followUp
     if (followUp.status === 'cancelled') throw new RequestError('invalid', `"${followUp.title}" was cancelled`)
     const after = await this.#start(followUp, true)
+    if (after.status === 'waiting') return this.#store.changeFollowUp(id, { dueAt: Math.min(after.dueAt, this.#now()) })
     if (after.status !== 'started') throw new RequestError('busy', after.reason ?? 'It cannot start now')
     return after
   }
@@ -156,7 +160,7 @@ export class FollowUps {
       const chat = this.#store.getChat(chatId)
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
-      if (chat.status === 'running' || chat.status === 'waiting') return waits('Its chat still works.')
+      if (chat.status === 'running' || chat.status === 'waiting') return waits('It starts when its chat is done.')
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)

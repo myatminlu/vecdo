@@ -61,7 +61,7 @@ test('a project brings all its tasks and those that begin later, whoever starts 
   await task('Later', 'Hello')
   await task('From beside', 'Hello', { leadChatId: beside.id })
   const id = randomUUID()
-  const later = `${String((new Date().getHours() + 6) % 24).padStart(2, '0')}:00`
+  const later = `${String((new Date(Date.now()).getHours() + 6) % 24).padStart(2, '0')}:00`
   await client().request('automation.save', {
     ...{ id, projectId: project.id, name: 'Nightly', prompt: 'Checked.', accountId: idOf('Saya'), model: 'sonnet' },
     schedule: { days: [1], times: [later] },
