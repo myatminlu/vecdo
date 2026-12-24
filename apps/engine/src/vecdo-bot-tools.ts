@@ -370,14 +370,14 @@ export class BotTools {
     if (computer) throw new BotRefused(`${computer.name} is handed over task by task, not as a whole.`)
     const archived = tasks.find(({ workspace }) => workspace.archivedAt !== null)
     if (archived) throw new BotRefused(`"${archived.workspace.name}" is archived.`)
-    const open = projects.filter(({ handedAt }) => !handedAt)
+    const open = projects.filter((project) => !this.#store.leadsProject(project))
     const own = tasks.filter(({ chat }) => !this.#bot.leads(chat.id)).map(({ workspace }) => workspace)
     return {
       projects: open,
       // One that comes with its project on this card needs no line of its own.
       tasks: own.filter(({ projectId }) => !open.some(({ id }) => id === projectId)),
       already: [
-        ...projects.filter(({ handedAt }) => handedAt),
+        ...projects.filter((project) => !open.includes(project)),
         ...tasks.map(({ workspace }) => workspace).filter((workspace) => !own.includes(workspace)),
       ].map(({ name }) => `"${inLine(name, 80)}"`),
     }

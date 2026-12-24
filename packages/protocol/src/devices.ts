@@ -111,6 +111,7 @@ export const PROVEN = [
   'bot.switch',
   'bot.hand',
   'bot.handProject',
+  'bot.handEverything',
   'bot.lend',
   'bot.handOver',
 ] as const
@@ -209,6 +210,15 @@ export const handedProjectSubject = (projectId: string, until: number | null = n
   value: untilValue(until),
 })
 
+/**
+ * Everything at once: every project but This computer, with what begins there later, and that Vecdo Bot does not ask the
+ * user meanwhile. Its name says both, so that no signature for less ever stands for it.
+ */
+export const handedEverythingSubject = (until: number | null = null): Subject => ({
+  what: 'handed everything, without asking',
+  value: untilValue(until),
+})
+
 /** A login that the user lent to Vecdo Bot below what is kept for them, until exactly then. */
 export const lentSubject = (accountId: string, until: number): Subject => ({
   what: `lent ${accountId}`,
@@ -250,12 +260,15 @@ export function covers(method: string, params: unknown): Subject[] {
     if (typeof given.on !== 'boolean') return []
     return [botSubject(given.on), ...(typeof given.answers === 'boolean' ? [botAnswersSubject(given.answers)] : [])]
   }
-  if (method === 'bot.hand' || method === 'bot.handProject') {
+  if (method === 'bot.hand' || method === 'bot.handProject' || method === 'bot.handEverything') {
     const { to, until = null, workspaceId, projectId } = given
-    const id = method === 'bot.hand' ? workspaceId : projectId
     // A time that is none hands nothing over, rather than without an end.
-    if (to !== true || typeof id !== 'string' || (until !== null && !Number.isSafeInteger(until))) return []
-    return [(method === 'bot.hand' ? handedSubject : handedProjectSubject)(id, until as number | null)]
+    if (to !== true || (until !== null && !Number.isSafeInteger(until))) return []
+    const end = until as number | null
+    if (method === 'bot.handEverything') return [handedEverythingSubject(end)]
+    const id = method === 'bot.hand' ? workspaceId : projectId
+    if (typeof id !== 'string') return []
+    return [(method === 'bot.hand' ? handedSubject : handedProjectSubject)(id, end)]
   }
   if (method === 'bot.lend') {
     const { accountId, until } = given

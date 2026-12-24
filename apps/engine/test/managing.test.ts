@@ -15,12 +15,13 @@ const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.
 const wokenIn = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'turn.started' && event.woke ? [event.woke.tasks] : []))
 
-/** A main chat that rests, handed to the bot, which was told of that. */
-async function family(world: World, { by }: { by?: 'main' | 'bot' } = {}) {
+/** A main chat that rests, handed to the bot, by itself or with everything until a time, which was told of that. */
+async function family(world: World, { by, everything }: { by?: 'main' | 'bot'; everything?: number | null } = {}) {
   const { task, has, client, woken, eventsOf, get, start } = world
   const top = await task('Top', 'Lead')
   await has('Top', 'finished')
-  await client().request('bot.hand', { workspaceId: top.workspaceId, to: true })
+  if (everything === undefined) await client().request('bot.hand', { workspaceId: top.workspaceId, to: true })
+  else await client().request('bot.handEverything', { to: true, until: everything })
   await woken(1)
   if (by) await client().request('bot.manage', { workspaceId: top.workspaceId, who: by })
   if (by === 'bot') await woken(2)
@@ -307,37 +308,56 @@ test('a task that the user takes back alone is told of and managed by its main c
   expect(heard()).toHaveLength(3)
 })
 
-test.each(['its time is over', 'its project is taken back'])(
-  'a main chat hears what only the bot was told when %s',
-  async (how) => {
-    const world = await setup({ wakes: { unsolvedMs: 60_000 } })
-    const { client, woken, project, clock } = world
-    const top = await family(world, { by: 'bot' })
-    if (how === 'its time is over') {
-      const until = Date.now() + HOUR
-      expect(await client().request('bot.hand', { workspaceId: top.workspaceId, to: true, until })).toMatchObject({
-        ...{ handedUntil: until, manager: { who: 'bot' } },
-      })
-    }
-    const done = await top.below('Done', 'Say hello')
-    await woken(3)
-    const asking = await top.below('Asking', 'ask Which one? | A | B')
-    await woken(4)
-    expect(wokenIn(top.events)).toEqual([])
-    if (how === 'its time is over') clock.ahead += 2 * HOUR
-    else await client().request('bot.handProject', { projectId: project.id, to: false })
-    const heard = () => wokenIn(top.events).flat()
-    await vi.waitFor(() => expect(heard()).toHaveLength(2), PATIENTLY)
-    expect(new Map(heard().map(({ chatId, kind }) => [chatId, kind]))).toEqual(
-      new Map([
-        [done.id, 'task.finished'],
-        [asking.id, 'task.asks'],
-      ]),
-    )
-    const workspaces = await client().request('workspace.list', { projectId: project.id })
-    expect(workspaces.find(({ id }) => id === top.workspaceId)).toMatchObject({ handedAt: null, manager: null })
-  },
-)
+const ENDS = [
+  'its time is over',
+  'its project is taken back',
+  'the time of everything is over',
+  'everything is taken back',
+  'the bot is turned off, which ends everything',
+]
+test.each(ENDS)('a main chat hears what only the bot was told when %s', async (how) => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { client, woken, project, clock, turnOn } = world
+  const until = Date.now() + HOUR
+  const isOver = how.endsWith('is over')
+  const everything = !how.includes('everything') ? undefined : isOver ? until : null
+  const top = await family(world, { by: 'bot', ...(everything === undefined ? {} : { everything }) })
+  if (how === 'its time is over') {
+    expect(await client().request('bot.hand', { workspaceId: top.workspaceId, to: true, until })).toMatchObject({
+      ...{ handedUntil: until, manager: { who: 'bot' } },
+    })
+  }
+  const done = await top.below('Done', 'Say hello')
+  await woken(3)
+  const asking = await top.below('Asking', 'ask Which one? | A | B')
+  await woken(4)
+  expect(wokenIn(top.events)).toEqual([])
+  if (isOver) clock.ahead += 2 * HOUR
+  else if (how === 'its project is taken back')
+    await client().request('bot.handProject', { projectId: project.id, to: false })
+  else if (how === 'everything is taken back') await client().request('bot.handEverything', { to: false })
+  else {
+    const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+    await client().request('bot.switch', { on: false, ...places })
+  }
+  const heard = () => wokenIn(top.events).flat()
+  await vi.waitFor(() => expect(heard()).toHaveLength(2), PATIENTLY)
+  expect(new Map(heard().map(({ chatId, kind }) => [chatId, kind]))).toEqual(
+    new Map([
+      [done.id, 'task.finished'],
+      [asking.id, 'task.asks'],
+    ]),
+  )
+  const mine = async () =>
+    (await client().request('workspace.list', { projectId: project.id })).find(({ id }) => id === top.workspaceId)
+  expect(await mine()).toMatchObject({ handedAt: null, manager: null })
+  if (!how.startsWith('the bot is turned off')) return
+  // On again, it leads none of it, and nothing is told once more.
+  await turnOn()
+  await settled()
+  expect(await mine()).toMatchObject({ handedAt: null, manager: null })
+  expect(heard()).toHaveLength(2)
+})
 
 test('a main chat that Vecdo never wakes leaves its tasks to the bot', async () => {
   const world = await setup({ settings: { wakeLeads: false } })
