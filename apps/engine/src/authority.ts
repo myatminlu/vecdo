@@ -426,6 +426,8 @@ export class Authority {
     this.#mayAnswer(chatId)
     // Once is enough: what a check or a backup did not let through is not tried until one of them does.
     if (triedBefore(decision)) throw new BotRefused('This is the owner’s already, and they see it. Leave it to them.')
+    // They let its task come to it from their list (let-do.ts), to decide it themselves then.
+    if (decision.aside?.state === 'allowed') throw new BotRefused('The owner decides this now. Leave it to them.')
     const { answer, why } = asked
     if (!answer || !why) throw new BotRefused('Say the answer, and why.')
     const permission = decision.category !== 'question'
@@ -439,8 +441,8 @@ export class Authority {
     // Saying no takes nothing away: the task goes on without it, and the user sees it.
     if (!permission || said === PERMISSION.no) return this.#give(turn, decision, bot, judged)
     // It says yes only to what it could read to its end, whatever the rest is.
-    if (decision.detail && !isShownWhole(decision.detail))
-      return this.#leave(decision, bot, 'The command is longer than Vecdo Bot reads.')
+    if ((decision.detail && !isShownWhole(decision.detail)) || this.#store.teachesOf(decision.id)?.cut)
+      return this.#leave(decision, bot, 'It is longer than Vecdo Bot reads.')
     return this.#allow(turn, decision, bot, judged)
   }
 
@@ -755,8 +757,11 @@ export class Authority {
     for (const decision of this.#store.listDecisions({ status: 'waiting' })) {
       const { id, chatId, bot, aside, createdAt } = decision
       if (bot?.did === 'looks' || this.#busy.has(id) || !this.#store.withoutAsking(chatId)) continue
-      // They let its task ask this (let-do.ts), so they are there, for a while.
-      if (aside?.state === 'allowed' && Math.abs(this.#now() - createdAt) < THERE_MS) continue
+      // They let its task ask this (let-do.ts), so they are there, for a while. It is theirs, whatever it is.
+      if (aside?.state === 'allowed') {
+        if (Math.abs(this.#now() - createdAt) >= THERE_MS) this.#without(decision, NOT_THERE)
+        continue
+      }
       if (triedBefore(decision) || this.#store.setBotAnswer(id, blank('looks', this.#now()))) this.asked(id)
     }
   }
@@ -921,6 +926,7 @@ export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
 const LEFT = 'Vecdo Bot left it to you.'
 const DROPPED = 'You took it off your list, so it is not done.'
+const NOT_THERE = 'Its task came to it, as you let it, and nobody answered within an hour.'
 const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
 const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
 

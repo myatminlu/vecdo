@@ -2632,8 +2632,10 @@ export class Store {
 
   /** Whether what the engine found about two steps with the same words is the same too. */
   #sameFacts(one: Decision, other: Decision): boolean {
-    const factsOf = ({ id, consequence, backup }: Decision) =>
-      JSON.stringify([consequence, backup ?? null, this.teachesOf(id)?.parts ?? null])
+    const factsOf = ({ id, consequence, backup }: Decision) => {
+      const { parts = null, exact = null } = this.teachesOf(id) ?? {}
+      return JSON.stringify([consequence, backup ?? null, parts, exact])
+    }
     return factsOf(one) === factsOf(other)
   }
 
@@ -2723,9 +2725,15 @@ export class Store {
   changeAside(id: string, changes: Pick<Aside, 'state'> & Partial<Aside>): Decision {
     const decision = this.getDecision(id)
     if (!decision.aside) throw new Error(`${id} was not set aside`)
-    // Back on the list, where the same step may stand already, which its task wanted once more meanwhile: once only.
-    const there = changes.state === 'open' ? this.#sameAside(decision) : undefined
-    this.#setAside(id, { ...decision.aside, ...changes, ...(there ? { state: 'same', of: there.id } : {}) })
+    let aside: Aside = { ...decision.aside, ...changes }
+    if (aside.state === 'open') {
+      // Back on the list it stands for itself, whatever let it be asked before. The same step may stand there already,
+      // which its task wanted once more meanwhile: once only.
+      const { of: _, ...itself } = aside
+      const there = this.#sameAside(decision)
+      aside = there ? { ...itself, state: 'same', of: there.id } : itself
+    }
+    this.#setAside(id, aside)
     return this.getDecision(id)
   }
 

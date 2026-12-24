@@ -161,6 +161,8 @@ export async function setup({
   computer = undefined as ComputerEyes | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** The folder with the skills of the user for every project, where a test adds one. */
+  userSkills = undefined as string | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -261,6 +263,7 @@ export async function setup({
         ...(local ? { local } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
+        ...(userSkills ? { userSkills } : {}),
       },
     )
   let engine = await open()

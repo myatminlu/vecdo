@@ -39,10 +39,20 @@ export type Step = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail'> &
 
 /** Whether the user is asked about something when its task comes to it, instead of letting it pass. */
 export const asksThen = ({ category, also }: Pick<Decision, 'category' | 'also'>, teaches: Teaches | null): boolean =>
-  // What teaches nothing has no reading of the engine to compare with, like files that go to the Trash.
-  !teaches || [category, ...also.map((one) => one.category)].some((one) => ASKS.has(one))
+  // What teaches nothing has no reading of the engine to compare with, like files that go to the Trash, and of what is
+  // cut nobody read all.
+  !teaches || teaches.cut === true || [category, ...also.map((one) => one.category)].some((one) => ASKS.has(one))
 
 const same = (one: unknown, other: unknown) => JSON.stringify(one ?? null) === JSON.stringify(other ?? null)
+
+/** Whether this is what the user is asked about now because they let its task come to it: `first`, on their list. */
+function comesTo(first: Decision, { category, title, also = [], teaches }: Step): boolean {
+  if (first.category !== category) return false
+  // The same tool, whose arguments may be shorter this time, so that the question has all of them.
+  if (category === 'tool') return first.title === title
+  // The amount of money or the number of files may be another one, and what is asked is all that this decides.
+  return asksThen({ category, also }, teaches) && (category !== 'signIn' || first.title === title)
+}
 
 export class LetDo {
   readonly #store: Store
@@ -147,21 +157,24 @@ export class LetDo {
    */
   take(step: Step): Aside | null {
     const { chatId, category, title, detail, also = [], teaches } = step
-    const asks = asksThen({ category, also }, teaches)
     const now = this.#now()
     for (const first of this.#store.listLetDo(chatId)) {
-      const { id, aside } = first
-      if (!aside || aside.of || (aside.until ?? 0) <= now || !this.#isLet(id)) continue
+      const { id, status, aside } = first
+      const until = aside?.until ?? 0
+      if (!aside || until <= now) continue
       const known = this.#store.teachesOf(id)
-      if (first.category !== category || asks !== asksThen(first, known)) continue
+      const asks = asksThen(first, known)
+      // Asked already, and a pause or a restart took the question away before anybody answered: they are asked once more,
+      // which allows nothing. Everything else is let by their signature.
+      if (aside.of ? !asks || status !== 'dropped' : !this.#isLet(id)) continue
       const row = { at: now, times: 1, of: id, ...(aside.folder ? { folder: aside.folder } : {}) }
       if (asks) {
-        // The amount of money or the number of files may be another one, and what is asked is all that this decides.
-        if (category === 'signIn' && first.title !== title) continue
+        if (!comesTo(first, step)) continue
         this.#store.changeAside(id, { state: 'used', at: now })
-        return { state: 'allowed', ...row }
+        return { state: 'allowed', until, ...row }
       }
-      const isIt = first.title === title && first.detail === detail && same(first.also, also)
+      const isIt =
+        first.category === category && first.title === title && first.detail === detail && same(first.also, also)
       if (!isIt || (known?.folder ?? null) !== (teaches?.folder ?? null)) continue
       if (!this.#isAsBefore(first, known, step)) {
         // Back on their list, where the new one takes its place: what they read is not what would happen now.
@@ -179,16 +192,18 @@ export class LetDo {
   /** Whether the engine finds of the step what it found when the user read it, and Vecdo keeps no less of what goes. */
   #isAsBefore(first: Decision, known: Teaches | null, { consequence, backup, teaches }: Step): boolean {
     const keepsLess = first.backup?.kept === true && backup?.kept !== true
-    return same(first.consequence, consequence) && same(known?.parts, teaches?.parts) && !keepsLess
+    const finds = (of: Teaches | null) => [of?.parts, of?.exact]
+    return same(first.consequence, consequence) && same(finds(known), finds(teaches)) && !keepsLess
   }
 
   /** Every event that the engine has stored: a task that ended its answer without the step does not do it any more. */
   heard({ chatId, event }: ChatEvent): void {
     if (event.type === 'turn.finished' || (event.type === 'turn.stopped' && event.by === 'user'))
       this.#again('Its task ended its answer without doing this, although you let it. Its chat may say why.', chatId)
-    // Where the same line would do something else.
+    // Where, and on whose files, the same line would do something else.
     if (event.type === 'task.moved' && event.did === 'moved')
       this.#again('Its task moved to another project before it did this.', chatId)
+    if (event.type === 'turn.undone') this.#again('You undid what its task changed before it did this.', chatId)
   }
 
   /** What was not done within its day stands on the list again. */
@@ -200,7 +215,8 @@ export class LetDo {
   #again(why: string, chatId?: string, when: (until: number) => boolean = () => true): void {
     for (const decision of this.#store.listLetDo(chatId)) {
       const { id, status, aside } = decision
-      if (status === 'waiting' || !when(aside?.until ?? 0)) continue
+      // They are asked about it now, or when its task goes on after a pause.
+      if (status === 'waiting' || status === 'held' || !when(aside?.until ?? 0)) continue
       this.#store.changeAside(id, { state: 'open', why })
       this.#note('notDone', (name) => `Not done, and on your list again, from ${name}`, decision)
     }
