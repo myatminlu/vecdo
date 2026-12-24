@@ -1379,10 +1379,10 @@ export class Store {
     this.#changed({ kind: 'removed', what: 'account', id })
   }
 
-  /** Adding the same folder again returns the project it already is. */
   /**
-   * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
-   * hidden shows again, since the user asked for it.
+   * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
+   * without its tasks and with what a new project may do, never with the Full access or the commands that were always
+   * allowed before. One that was hidden shows again, since the user asked for it.
    */
   addProject(
     project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
@@ -1393,6 +1393,16 @@ export class Store {
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
+    const forgotten = this.#db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.path, project.path), isNotNull(projects.removedAt)))
+      .get()
+    if (forgotten) {
+      this.#db.update(projects).set({ access: 'guarded' }).where(eq(projects.id, forgotten.id)).run()
+      this.removeGranted(accessSubject(forgotten.id).what)
+      for (const { id } of this.listAllowed(forgotten.id, true)) this.removeAllowed(id)
+    }
     this.#db
       .update(projects)
       .set({ removedAt: null, hiddenAt: null })

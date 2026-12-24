@@ -134,6 +134,24 @@ test('what is always allowed runs without asking in its project, also with other
   expect((await shop.say('run git push origin main', PERMISSION.no)).asked).not.toBeNull()
 })
 
+test('a project that was removed and is added again asks as a new one: no Full access, nothing always allowed', async () => {
+  const { client, changes, task } = await setup()
+  const shop = await task()
+  await shop.say('run git push origin main', PERMISSION.always)
+  await client.request('project.access', { id: shop.project.id, access: 'full' })
+  // Added while Vecdo has it, it stays as the user set it.
+  const path = shop.project.path
+  expect(await client.request('project.add', { id: randomUUID(), path })).toMatchObject({ access: 'full' })
+  expect(await client.request('allowed.list', {})).toHaveLength(1)
+
+  await client.request('project.remove', { id: shop.project.id })
+  const again = await client.request('project.add', { id: randomUUID(), path })
+  expect(again).toMatchObject({ id: shop.project.id, access: 'guarded' })
+  expect(await client.request('project.list', {})).toMatchObject([{ access: 'guarded' }])
+  expect(await client.request('allowed.list', {})).toEqual([])
+  expect(changes).toContainEqual({ kind: 'removed', what: 'allowed', id: expect.any(String) })
+})
+
 test('its own branch and pull request need no question, unless the user wants one', async () => {
   const { client, task } = await setup()
   const shop = await task()

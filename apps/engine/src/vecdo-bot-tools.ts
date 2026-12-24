@@ -11,7 +11,6 @@ import {
   nextAccounts,
   type Project,
   type Turn,
-  type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
@@ -28,7 +27,7 @@ import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
-import { handedOn } from './vecdo-bot-files.ts'
+import { handedOn, isOwners } from './vecdo-bot-files.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
@@ -71,14 +70,6 @@ function hasNoKeys(...texts: string[]): void {
 
 /** How many tasks and projects one card names, so that the user can read all of them. */
 const LEAD_AT_ONCE = 20
-
-/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
-function isOwners(event: TurnEvent): boolean {
-  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
-  if (event.type !== 'turn.started') return false
-  const { byVecdo, byDecider, byTask, byBot, byCorrection, automationId, followUp, woke } = event
-  return !(byVecdo || byDecider || byTask || byBot || byCorrection || automationId || followUp || woke)
-}
 
 export class BotTools {
   readonly #bot: VecdoBot

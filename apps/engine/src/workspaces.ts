@@ -294,6 +294,12 @@ function statusOf(folder: string, ...args: string[]): Promise<string> {
   return git(folder, '--no-optional-locks', 'status', '--porcelain', ...args)
 }
 
+/** What `addProject` is about to store: the real path, and whether its tasks work in worktrees of its git. */
+export interface FoundFolder {
+  path: string
+  git: boolean
+}
+
 /**
  * Projects and the worktrees made from them. A folder without git gets a git folder of its own in Vecdo's data, which
  * keeps the folder as it was each time a task started, so that its tasks work in worktrees like those of a repository.
@@ -352,17 +358,25 @@ export class Workspaces {
     this.#ownFolders = own ?? ownFolders()
   }
 
-  async addProject({ id, path, create = false }: Params<'project.add'>): Promise<Project> {
+  /**
+   * `sure`: looks at what was found right before it is stored, with nothing in between, and throws when it is not what
+   * the user agreed to (project-card.ts).
+   */
+  async addProject(
+    { id, path, create = false }: Params<'project.add'>,
+    sure: (found: FoundFolder) => void = () => {},
+  ): Promise<Project> {
     if (create) await mkdir(path, { recursive: true })
     if (!existsSync(path) || !lstatSync(realPath(path)).isDirectory())
       throw new RequestError('not_found', `No folder ${path}`)
     const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
-    if (top === null) return this.#addFolder(id, realPath(path))
+    if (top === null) return this.#addFolder(id, realPath(path), sure)
     const real = realPath(top)
     // A branch cannot start from a repository without commits: until its first commit, its tasks work in copies, like
     // those of a folder without git, and then it is a repository by itself (`#noticeGit`).
-    if (!(await hasCommit(real))) return this.#addFolder(id, real)
+    if (!(await hasCommit(real))) return this.#addFolder(id, real, sure)
     const branch = await currentBranch(real)
+    sure({ path: real, git: true })
     const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
     // It may have been added before, on another branch.
     return project.git ? this.#store.setProjectBranch(project.id, branch) : project
@@ -844,7 +858,7 @@ export class Workspaces {
   }
 
   /** A folder without git. Nothing is written into it, it never gets git by itself. */
-  #addFolder(id: string, folder: string): Project {
+  #addFolder(id: string, folder: string, sure: (found: FoundFolder) => void): Project {
     const known = this.#store.listProjects().find((project) => project.path === folder)
     if (known) return known
     const isInside = (parent: string, child: string) => `${child}${sep}`.startsWith(`${parent}${sep}`)
@@ -854,6 +868,7 @@ export class Workspaces {
     const data = real(this.#dataDir)
     if (isInside(data, folder)) throw new RequestError('invalid', `${folder} belongs to Vecdo itself`)
     if (isInside(folder, data)) throw new RequestError('invalid', `${folder} holds the data of Vecdo`)
+    sure({ path: folder, git: false })
     return this.#store.addProject({ id, name: basename(folder), path: folder, git: false, branch: null })
   }
 

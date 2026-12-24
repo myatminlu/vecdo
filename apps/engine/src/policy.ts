@@ -7835,7 +7835,7 @@ function gitCommands(args: string[], at: Place, env: Record<string, string>): (s
  * What a setting of git runs, each a line of sh: `null` for one that Vecdo cannot read first, like include.path,
  * core.hooksPath of another folder or a helper by its name.
  */
-function settingCommands(key: string, value: string): (string | null)[] {
+export function settingCommands(key: string, value: string): (string | null)[] {
   const name = key.toLowerCase()
   if (name.startsWith('alias.')) return []
   if (/^include(if\..*)?\.path$/.test(name) || /^init\.templatedir$/.test(name)) return [null]
