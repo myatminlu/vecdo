@@ -633,6 +633,29 @@ test('a message while it works reaches the same turn, marked as from the owner',
   expect(textOf(chat.events)).toContain('Thinking.')
 })
 
+test('what these tests tell it while it works for a wake-up is done once, in a turn of its own', async () => {
+  const { tell, plan, project, client, chat, start, led } = await setup()
+  const one = await led('One')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  let began = () => {}
+  const begins = new Promise<void>((resolve) => (began = resolve))
+  plan.bot.push(async function* () {
+    began()
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await start(one.id, 'Hello')
+  await begins
+  const told = tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  // It joined the turn of the wake-up, whose agent gets it at the end.
+  await vi.waitFor(() => expect(chat.events.some(({ event }) => event.type === 'message.added')).toBe(true), PATIENTLY)
+  release()
+  expect(await told).toMatch(/^Started "Part"/)
+  const names = (await client().request('workspace.list', {})).map(({ name }) => name)
+  expect(names).toEqual(['Vecdo Bot', 'One', 'Part'])
+})
+
 test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {
   const { tell, plan, client, idOf, chat, chats, chatNamed, has, woken, wakesOf, project } = await setup()
   const byUser = async () => (await chats()).find(({ id }) => id === chat.id)?.byUser
