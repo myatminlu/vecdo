@@ -6,6 +6,7 @@ import {
   type Account,
   type AccountInfo,
   type Allowed,
+  type Aside,
   type Attachment,
   type Automation,
   type AutomationRun,
@@ -41,6 +42,8 @@ import {
   type Idea,
   isGoverning,
   isPaused,
+  type Leading,
+  type LeadingBy,
   type LimitCheck,
   type LimitWindow,
   lastStatusJson,
@@ -68,6 +71,7 @@ import {
   type Turn,
   type TurnEvent,
   type Usage,
+  unaskedTasks,
   type VecdoBot,
   VOICE_DEFAULTS,
   type Woke,
@@ -90,6 +94,7 @@ import {
   lt,
   lte,
   max,
+  ne,
   notInArray,
   or,
   type SQL,
@@ -99,7 +104,7 @@ import {
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { withoutSecrets } from './masking.ts'
-import { BY_BOT } from './reports.ts'
+import { BY_BOT, SET_ASIDE } from './reports.ts'
 import {
   accounts,
   allowedCommands,
@@ -227,6 +232,9 @@ interface Handed {
 /** Whether something is handed over and its time, when it has one, is still to come. */
 const isUnderWay = ({ handedAt, handedUntil }: Omit<Handed, 'id'>, now: number): boolean =>
   !!handedAt && (handedUntil == null || handedUntil > now)
+
+/** On the list of what is set aside for the user (`Aside`). */
+const IS_ASIDE = sql`${decisions.aside} ->> '$.state' = 'open'`
 
 const NO_BOT: BotState = {
   ...{
@@ -594,7 +602,25 @@ export class Store {
     return botId ? this.#leading(botId, this.#places(), now) : new Set()
   }
 
+  /**
+   * Whether the user is not asked in the task of a chat, and nothing waits for them there: they handed over everything,
+   * Vecdo Bot leads the task, and they took neither it nor its project back since. Not while the bot is off or stopped,
+   * nor while the task pauses: then it is asked as always, and kept for them.
+   */
+  withoutAsking(chatId: string, now = Date.now()): boolean {
+    const { chatId: botId, stopped, everything } = this.getBot()
+    if (!everything || !botId || stopped || !this.botIsOn() || this.held(chatId)) return false
+    const places = this.#places()
+    const workspaceId = places.get(chatId)
+    return workspaceId !== undefined && unaskedTasks(...this.#leadingBy(botId, places, now)).has(workspaceId)
+  }
+
   #leading(botId: string, places: ReadonlyMap<string, string>, now: number): Set<string> {
+    return ledTasks(...this.#leadingBy(botId, places, now))
+  }
+
+  /** All that says who leads which task, as far as it counts now. */
+  #leadingBy(botId: string, places: ReadonlyMap<string, string>, now: number): [Leading[], LeadingBy] {
     const { id, projectId, leadChatId, handedAt, handedUntil, keptAt } = workspaces
     const tasks = this.#db
       .select({ id, projectId, leadChatId, handedAt, handedUntil, keptAt })
@@ -603,7 +629,7 @@ export class Store {
       .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
     const everything = this.handedEverything(now)
     const projects = everything ? this.listProjects() : this.handedProjects(now)
-    return ledTasks(tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything })
+    return [tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything }]
   }
 
   /** The task of each chat. */
@@ -2286,11 +2312,17 @@ export class Store {
 
   /**
    * Ends a turn as paused, with what it waits for kept. `cut`: its step could not end first, like when the engine ended.
+   * `why`: Vecdo itself paused it.
    */
-  pauseTurn(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, by: 'user' | 'account', cut: boolean): void {
+  pauseTurn(
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
+    by: 'user' | 'account',
+    cut: boolean,
+    why?: string | undefined,
+  ): void {
     const waits = and(eq(decisions.turnId, turn.id), inArray(decisions.status, ['waiting', 'held']))
     const kept = this.#db.select({ id: decisions.id }).from(decisions).where(waits).all().length
-    this.append(turn, { type: 'turn.paused', by, kept, ...(cut ? { cut } : {}) })
+    this.append(turn, { type: 'turn.paused', by, kept, ...(cut ? { cut } : {}), ...(why ? { why } : {}) })
   }
 
   /** Clients hear about the decision before anything that names it. */
@@ -2436,14 +2468,15 @@ export class Store {
    * Returns whether the answer counts. It does not when another client was faster or the turn has ended. `vecdo`: with
    * the option the agent recommended, because nobody answered in time. `decider`: by the Decider. `fromTerminal`: with
    * `vecdo` in a terminal while an app was known, which counts once. `bot`: by Vecdo Bot, with why, and with the line of
-   * its log, which is kept in the same moment, so that its trip wires count every answer whatever happens then.
+   * its log, which is kept in the same moment, so that its trip wires count every answer whatever happens then. `aside`:
+   * it is set aside for the user, on their list.
    */
   answerDecision(
     id: string,
     answer: string,
     by: AnsweredBy = 'user',
     fromTerminal = false,
-    bot: { said: BotAnswer; log: BotAction } | null = null,
+    bot: { said: BotAnswer; log: BotAction; aside?: boolean } | null = null,
   ): boolean {
     if ((by === 'bot') !== (bot !== null)) throw new Error('What Vecdo Bot answers says why, and only that')
     const chatId = this.findDecision(id)?.chatId
@@ -2462,11 +2495,67 @@ export class Store {
       return changes > 0
     })
     if (!answered) return false
+    if (bot?.aside) this.#putAside(id, bot.log.at)
     const { turnId } = this.getDecision(id)
     const turn = found('turn', turnId, this.findTurn(turnId))
     this.#publishDecision(id)
     this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...(bot ? { byBot: true } : {}) })
     return true
+  }
+
+  /** Puts a permission on the list of the user, once for each step, however often its task wants that. */
+  #putAside(id: string, at: number): void {
+    const first = this.#sameAside(this.getDecision(id))
+    if (first?.aside) this.#setAside(first.id, { ...first.aside, at, times: first.aside.times + 1 })
+    this.#setAside(id, { state: first ? 'same' : 'open', at, times: 1, ...(first ? { of: first.id } : {}) })
+  }
+
+  /** What waits on the list of the user about exactly the same step of the same task. */
+  #sameAside({ id, chatId, category, title, detail, also }: Decision): Decision | undefined {
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(
+        and(
+          ...[eq(decisions.chatId, chatId), eq(decisions.category, category), eq(decisions.title, title)],
+          ...[detail === null ? isNull(decisions.detail) : eq(decisions.detail, detail), eq(decisions.also, also)],
+          ...[ne(decisions.id, id), IS_ASIDE],
+        ),
+      )
+      .limit(1)
+      .all()
+      .map((row) => this.#withAccount(row))[0]
+  }
+
+  #setAside(id: string, aside: Aside): void {
+    this.#db.update(decisions).set({ aside }).where(eq(decisions.id, id)).run()
+    this.#publishDecision(id)
+  }
+
+  /**
+   * The same step as one on the list of the user was asked again and is decided now: allowed, so that it is done, or
+   * refused by the user. Then it is no longer on their list.
+   */
+  settleAside(decision: Decision, state: 'used' | 'dropped'): void {
+    const first = this.#sameAside(decision)
+    if (first?.aside) this.#setAside(first.id, { ...first.aside, state })
+  }
+
+  /** What is set aside for the user and waits for them, the newest first, but of tasks that were put away or deleted. */
+  listAside(most: number): Decision[] {
+    const open = this.#db
+      .select({ id: chats.id })
+      .from(chats)
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(isNull(workspaces.archivedAt), isNull(workspaces.deletedAt)))
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(IS_ASIDE, inArray(decisions.chatId, open)))
+      .orderBy(desc(sql`${decisions.aside} ->> '$.at'`))
+      .limit(most)
+      .all()
+      .map((row) => this.#withAccount(row))
   }
 
   /**
@@ -2927,7 +3016,7 @@ export class Store {
         ...task(workspace, decision.chatId),
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
-        text: `${decision.title} → ${decision.answer}${decision.byBot ? ` (${BY_BOT})` : ''}`,
+        text: `${decision.title} → ${decision.answer}${decision.byBot ? ` (${decision.aside ? SET_ASIDE : BY_BOT})` : ''}`,
       })),
     ]
       .sort((a, b) => b.at - a.at)

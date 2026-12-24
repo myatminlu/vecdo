@@ -10,7 +10,9 @@ import {
   FULL_ACCESS,
   PERMISSION,
   type Turn,
+  Way,
 } from '@vecdo/protocol'
+import { noOf, ownAnswer } from './aside.ts'
 import type { Checker } from './checker.ts'
 import type { Decisions } from './decisions.ts'
 import { hasMinimumGuard } from './guard.ts'
@@ -33,6 +35,9 @@ import { botHalted } from './vecdo-bot-words.ts'
 //
 // What the user allowed again and again themselves (R6, learned.ts) goes through the same gate, by the engine at once in
 // the name of the bot, so that nobody has to be woken for it.
+//
+// While they handed over everything, nothing is theirs at once and nothing waits for them (aside.ts): what would be left
+// to them is answered by Vecdo or set aside instead, which allows nothing.
 
 /** What Vecdo Bot may do about something, and why, in words for the user. */
 export interface Judged {
@@ -61,6 +66,8 @@ export interface Part {
   unguarded?: boolean | undefined
   /** A push that reaches neither the main branch nor what releases or goes live, as the policy could tell. */
   apart?: boolean | undefined
+  /** How the task can do it so that nobody has to be asked, when it can. */
+  way?: Way | undefined
 }
 
 /**
@@ -99,11 +106,22 @@ export interface Where {
   outside: string | null
 }
 
+/** A category of a later version, in a database that an older one opens, has no class. */
+const classOf = (part: Part): Judged => CLASSES[part.category]?.(part) ?? UNKNOWN
+
+/**
+ * How a task can do a whole line so that nobody has to be asked: only when it can do so with all of it that is not the
+ * bot's. What it can read comes first, then what it can keep.
+ */
+function wayOf(parts: readonly Part[]): Way | null {
+  const ways = parts.filter((part) => classOf(part).class !== 'A').map(({ way }) => way)
+  return ways.every(Boolean) ? (Way.options.find((way) => ways.includes(way)) ?? null) : null
+}
+
 /** What Vecdo Bot may do about a question: by the most severe of all that it is about. */
 export function judge(parts: readonly Part[], { computer, minimum, outside }: Where): Judged {
   if (parts.length === 0) return UNKNOWN
-  // A category of a later version, in a database that an older one opens, has no class.
-  const judged = parts.map((part) => CLASSES[part.category]?.(part) ?? UNKNOWN)
+  const judged = parts.map(classOf)
   const worst = judged.reduce((one, other) => (SEVERITY[other.class] > SEVERITY[one.class] ? other : one))
   if (worst.class === 'C' || worst.class === 'N') return worst
   // A backup is of the one thing that a line does: beside others, nobody can tell what is there when it runs. Where it
@@ -185,6 +203,11 @@ export const WIRES = {
   refused: 3,
   refusedMs: 60 * 60_000,
 }
+/**
+ * What a task wanted and did not get, by which it is paused while the user is not asked: more than `WIRES.row` of it
+ * within `WIRES.rowMs`. Not what it was allowed, because it is told to do each thing in a line of its own.
+ */
+const NOT_GIVEN = ['deny', 'way', 'aside']
 /** One permission of class A in so many is checked too. */
 const SAMPLE = 10
 
@@ -224,6 +247,9 @@ export class Authority {
   readonly #sampled: () => boolean
   readonly #minimum: () => boolean
   readonly #unguarded: (turnId: string) => boolean
+  readonly #pause: (turnId: string, why: string) => void
+  /** How tasks were told to do something in another way, in the turn of each: once for each way. */
+  readonly #ways = new Map<string, Set<Way>>()
   /** The questions that it answers now, each once, with what stops that. */
   readonly #busy = new Map<string, AbortController>()
   /** Chats that are marked already, so that no step of an agent is written twice. */
@@ -242,6 +268,8 @@ export class Authority {
     minimum?: (() => boolean) | undefined
     /** Whether the agent of a turn runs without any guard, as in a project with Full access. */
     unguarded: (turnId: string) => boolean
+    /** Pauses a turn, so that only the user lets its task go on, and says why in its chat. */
+    pause: (turnId: string, why: string) => void
   }) {
     this.#store = parts.store
     this.#decisions = parts.decisions
@@ -252,6 +280,7 @@ export class Authority {
     this.#sampled = parts.sampled ?? (() => Math.random() < 1 / SAMPLE)
     this.#minimum = parts.minimum ?? hasMinimumGuard
     this.#unguarded = parts.unguarded
+    this.#pause = parts.pause
   }
 
   // ---- When something is asked ----
@@ -266,17 +295,49 @@ export class Authority {
   /**
    * What stands with a new question of a chat: that Vecdo Bot looks at it first, or why it is the user's at once. `null`
    * for a task that it does not lead, and while it answers nothing: then the user hears of the question as always.
+   * While they are not asked, it is never theirs at once: `asked` says in the same moment what becomes of it.
    */
   begins(chatId: string, judged: Judged): BotAnswer | null {
-    if (!this.isAnswering() || !this.#store.ledByBot(chatId)) return null
     const at = this.#now()
+    if (this.#store.withoutAsking(chatId)) return blank('looks', at)
+    if (!this.isAnswering(chatId) || !this.#store.ledByBot(chatId)) return null
     if (judged.class === 'N') return { ...blank('left', at), left: judged.why }
     if (this.#unguarded(this.#store.findChat(chatId)?.lastTurn?.id ?? ''))
       return { ...blank('left', at), left: NO_GUARD }
     if ('problem' in botWorker(this.#store, { now: at })) {
-      return { ...blank('left', at), left: 'Vecdo Bot has no login to work on now.' }
+      return { ...blank('left', at), left: NO_LOGIN }
     }
     return blank('looks', at)
+  }
+
+  /**
+   * Right after something was asked, in the same moment: a rule of the user may answer it. While they are not asked, what
+   * Vecdo Bot does not look at does not wait. `parts`: all that it is about, which a question that was kept has no more.
+   */
+  asked(decisionId: string, parts: readonly Part[] = []): void {
+    const decision = this.#store.findDecision(decisionId)
+    const left = decision && this.#store.withoutAsking(decision.chatId) ? this.#notTheBots(decision) : null
+    if (decision && left !== null) {
+      // What the bot answered already and may not decide stays with it.
+      const bot = triedBefore(decision) ? decision.bot : null
+      this.#without(decision, left, { bot, way: wayOf(parts) })
+    } else void this.byRule(decisionId)
+  }
+
+  /** Why Vecdo Bot does not look at something while the user is not asked, `null` when it does. */
+  #notTheBots(decision: Decision): string | null {
+    const { chatId, turnId, category, bot } = decision
+    if (triedBefore(decision)) return bot?.left ?? LEFT
+    const { class: name, why } = this.#judgedNow(decision)
+    if (name === 'N') return why
+    const answersNot = this.#whyNot(chatId)
+    if (answersNot) return answersNot
+    if (this.#unguarded(turnId)) return NO_GUARD
+    if ('problem' in botWorker(this.#store, { now: this.#now() })) return NO_LOGIN
+    if (name === 'C' && !this.#ruleFor(decision)) return why
+    // Many questions of one task are answered at once, so that nothing waits and the bot is not woken for each.
+    if (category === 'question' && this.#count(['answer', 'chose'], WIRES.rowMs, chatId) >= WIRES.row) return OFTEN
+    return null
   }
 
   /** What an answer of the user to a question teaches, which is kept with it (learned.ts). */
@@ -295,15 +356,17 @@ export class Authority {
     return this.#busy.has(decisionId)
   }
 
-  /** Whether it answers questions of its tasks now. */
-  isAnswering(): boolean {
-    return this.#whyNot() === null
+  /** Whether it answers questions now, of the task of this chat or of any. */
+  isAnswering(chatId?: string): boolean {
+    return this.#whyNot(chatId) === null
   }
 
   /** Why it answers nothing now, in words for the user, `null` while it does. */
-  #whyNot(): string | null {
+  #whyNot(chatId?: string): string | null {
     if (!this.#store.botIsOn()) return 'Vecdo Bot is off.'
-    if (this.#store.getSettings().vecdoBot?.answers !== true) return 'Vecdo Bot does not answer for you.'
+    // Who hands over everything and is not asked lets it answer there with that, whatever the setting says.
+    const without = chatId ? this.#store.withoutAsking(chatId) : this.#store.handedEverything() !== null
+    if (!without && this.#store.getSettings().vecdoBot?.answers !== true) return 'Vecdo Bot does not answer for you.'
     const { stopped, halted } = this.#store.getBot()
     if (stopped || this.#store.held()) return 'Vecdo Bot is stopped.'
     return halted && `Vecdo Bot answers nothing now: ${halted.why}`
@@ -326,6 +389,7 @@ export class Authority {
       this.#refuse(decision, why)
     }
     if (decision.status !== 'waiting') throw new BotRefused(GONE)
+    this.#mayAnswer(chatId)
     // Once is enough: what a check or a backup did not let through is not tried until one of them does.
     if (triedBefore(decision)) throw new BotRefused('This is the owner’s already, and they see it. Leave it to them.')
     const { answer, why } = asked
@@ -354,7 +418,8 @@ export class Authority {
   async byRule(decisionId: string): Promise<void> {
     try {
       const decision = this.#store.findDecision(decisionId)
-      if (decision?.status !== 'waiting' || decision.bot?.did !== 'looks' || !this.isAnswering()) return
+      if (decision?.status !== 'waiting' || decision.bot?.did !== 'looks') return
+      if (!this.isAnswering(decision.chatId)) return
       const rule = this.#ruleFor(decision)
       if (!rule) return
       const why = this.learned.whyOf(rule)
@@ -420,10 +485,10 @@ export class Authority {
     }
   }
 
-  /** Throws while the bot may answer nothing, without counting it: it did not know yet. */
-  #mayAnswer(): void {
+  /** Throws while the bot may answer nothing, or nothing of this chat, without counting it: it did not know yet. */
+  #mayAnswer(chatId?: string): void {
     this.#bot.mayAct()
-    const why = this.#whyNot()
+    const why = this.#whyNot(chatId)
     if (why) throw new BotRefused(`${why} The questions of your tasks are the owner's now.`)
   }
 
@@ -460,12 +525,12 @@ export class Authority {
 
   /** What is no longer so since it began to look, `null` when the answer may be given. */
   #changed(by: By, decisionId: string, judged: Judged, stop: AbortSignal): string | null {
-    const why = this.#whyNot()
+    const decision = this.#store.getDecision(decisionId)
+    const why = this.#whyNot(decision.chatId)
     if (why) return why
     if (stop.aborted) return 'It was stopped while this was checked.'
     if ('chatId' in by && this.#store.findTurn(by.id)?.status !== 'running')
       return 'The turn of Vecdo Bot ended while this was checked.'
-    const decision = this.#store.getDecision(decisionId)
     if (decision.status !== 'waiting') return GONE
     if (!this.#store.ledByBot(decision.chatId)) return 'Vecdo Bot does not lead the task any more.'
     if (!('chatId' in by) && this.#ruleFor(decision)?.id !== by.id)
@@ -486,12 +551,14 @@ export class Authority {
     if (changed) return this.#gone(decision, bot, changed)
     const allows = decision.category !== 'question' && bot.answer === PERMISSION.once
     const now = this.#now()
-    const count = (kinds: string[], ms: number, chat?: string) =>
-      this.#store.countBotLog(kinds, Math.max(now - ms, this.#since()), chat)
+    // While the user is not asked, a task that asks and asks is paused alone, by what it did not get.
+    const without = this.#store.withoutAsking(chatId)
+    if (without && bot.answer === PERMISSION.no && this.#wantsTooMuch(decision))
+      return this.#leave(decision, bot, DENIED)
     const touched =
-      allows && count(['allow'], WIRES.allowsMs) >= WIRES.allows
+      allows && this.#count(['allow'], WIRES.allowsMs) >= WIRES.allows
         ? `it allowed ${WIRES.allows} things in ten minutes, and wanted to allow more.`
-        : count(['answer', 'allow', 'deny'], WIRES.rowMs, chatId) >= WIRES.row
+        : !without && this.#count(['answer', 'allow', 'deny'], WIRES.rowMs, chatId) >= WIRES.row
           ? `the task "${this.#nameOf(chatId)}" asked more than ${WIRES.row} times in a row.`
           : null
     if (touched) {
@@ -524,6 +591,7 @@ export class Authority {
 
   /** What only the user decides, with all that they need for one click. */
   #prepare(decision: Decision, bot: BotAnswer, judged: Judged, { changes, back }: Asked): string {
+    if (this.#store.withoutAsking(decision.chatId)) return this.#leave(decision, bot, judged.why)
     if (!changes || !back) {
       throw new BotRefused(
         `This is the owner's: ${judged.why} Prepare it for them: call answer_task again with your answer and why, and with changes, what will be different, and back, how to go back, or that there is no way back.`,
@@ -534,8 +602,12 @@ export class Authority {
     return `This is the owner's: ${judged.why} They see it now, prepared by you, and decide it with one click. Go on with your other tasks.`
   }
 
-  /** What the bot would have answered, and why the user does all the same. */
+  /** What the bot would have answered, and why the user does all the same. While they are not asked, nobody waits for that. */
   #leave(decision: Decision, bot: BotAnswer, left: string): string {
+    if (this.#store.withoutAsking(decision.chatId)) {
+      if (!this.#without(decision, left, { bot })) throw new BotRefused(GONE)
+      return `This is not yours to allow: ${left} The owner is not asked now, so it is set aside for them, and the task was told to go on with the rest. Do not try to reach the same in another way.`
+    }
     this.#note(decision, { ...bot, did: 'left', left }, 'left')
     return `This is the owner's now: ${left} They see it. Go on with your other tasks, and do not try to reach the same in another way.`
   }
@@ -555,6 +627,9 @@ export class Authority {
       deny: `Did not allow "${name}": ${what}`,
       prepared: `Prepared for you, from "${name}": ${what}`,
       left: `Left to you, from "${name}": ${what}`,
+      chose: `Vecdo answered "${name}" for you: ${what} → ${inLine(answer ?? '', 120)}`,
+      way: `Told "${name}" to do it in another way first: ${what}`,
+      aside: `Set aside for you, from "${name}": ${what}`,
     }
     const text = withoutSecrets(texts[kind] ?? what)
     return { id: randomUUID(), kind, text, chatId: decision.chatId, decisionId: decision.id, at: this.#now() }
@@ -565,6 +640,78 @@ export class Authority {
     return chat ? inLine(this.#store.getWorkspace(chat.workspaceId).name, 80) : ''
   }
 
+  // ---- While the user is not asked ----
+
+  /**
+   * What becomes of something that Vecdo Bot does not answer while the user is not asked: it never waits. Vecdo answers a
+   * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, once
+   * in a turn for each way, and else it is set aside for the user. All of this allows nothing. `bot`: what the bot would
+   * have answered. Whether it still waited.
+   */
+  #without(
+    decision: Decision,
+    left: string,
+    { bot, way = null }: { bot?: BotAnswer | null | undefined; way?: Way | null } = {},
+  ): boolean {
+    const { id, turnId, category } = decision
+    if (this.#store.getDecision(id).status !== 'waiting') return false
+    const at = this.#now()
+    const question = category === 'question'
+    const tooMuch = !question && this.#wantsTooMuch(decision)
+    const other = question || tooMuch || !this.#isNew(turnId, way) ? null : way
+    const kind = question ? 'chose' : other ? 'way' : 'aside'
+    const answer = question ? ownAnswer(decision) : noOf(decision)
+    const said = {
+      ...(bot ?? blank('answered', at)),
+      ...{ did: 'answered' as const, answer, left: tooMuch ? `${left} ${TOO_MUCH}` : left, at },
+      ...(other ? { way: other } : {}),
+    }
+    const log = this.#row(kind, decision, answer)
+    this.#decisions.answer(id, answer, 'bot', false, { said: clean(said), log, aside: kind === 'aside' })
+    // Once for a turn, which ends its step first and may want more until then.
+    if (tooMuch && this.#store.countBotLog(['flood'], this.#beganAt(turnId), decision.chatId) === 0) {
+      const name = this.#nameOf(decision.chatId)
+      this.#bot.noteAction('flood', `Paused "${name}": it wanted too much that is yours.`, decision.chatId, id)
+      this.#pause(turnId, TOO_MUCH)
+    }
+    this.#bot.changed()
+    return true
+  }
+
+  /** Whether a task was not told yet in this turn to do something in this way. */
+  #isNew(turnId: string, way: Way | null): boolean {
+    if (!way) return false
+    const told = this.#ways.get(turnId) ?? new Set()
+    if (told.has(way)) return false
+    this.#ways.set(turnId, told.add(way))
+    // Only the latest turns are remembered.
+    for (const old of this.#ways.keys()) {
+      if (this.#ways.size <= 200) break
+      this.#ways.delete(old)
+    }
+    return true
+  }
+
+  /** Whether a task wanted so much in its turn that it did not get that one more pauses it. */
+  #wantsTooMuch({ chatId, turnId }: Decision): boolean {
+    const ms = Math.min(WIRES.rowMs, this.#now() - this.#beganAt(turnId))
+    return this.#count(NOT_GIVEN, ms, chatId) >= WIRES.row
+  }
+
+  #beganAt(turnId: string): number {
+    return this.#store.findTurn(turnId)?.createdAt ?? 0
+  }
+
+  /** What waits for the user in a task in which they are not asked any more, like from before they handed it over. */
+  #takeOver(): void {
+    if (!this.#store.handedEverything()) return
+    for (const decision of this.#store.listDecisions({ status: 'waiting' })) {
+      const { id, chatId, bot } = decision
+      if (bot?.did === 'looks' || this.#busy.has(id) || !this.#store.withoutAsking(chatId)) continue
+      if (triedBefore(decision) || this.#store.setBotAnswer(id, blank('looks', this.#now()))) this.asked(id)
+    }
+  }
+
   // ---- Its trip wires ----
 
   /** Since when they count: since the user last let it answer, so that one touch does not follow it for good. */
@@ -572,12 +719,15 @@ export class Authority {
     return this.#store.lastBotLog(['answers', 'on', 'resumed']) ?? 0
   }
 
+  /** How often something was done within the time, in the task of a chat or in all. */
+  #count(kinds: string[], ms: number, chatId?: string): number {
+    return this.#store.countBotLog(kinds, Math.max(this.#now() - ms, this.#since()), chatId)
+  }
+
   /** The bot tried what is never its own. Three times in an hour, and it answers nothing any more. */
   #refuse(decision: Decision, why: string): never {
     this.#bot.noteAction('refused', `Refused: ${why}`, decision.chatId, decision.id)
-    const now = this.#now()
-    if (this.#store.countBotLog(['refused'], Math.max(now - WIRES.refusedMs, this.#since())) < WIRES.refused)
-      throw new BotRefused(why)
+    if (this.#count(['refused'], WIRES.refusedMs) < WIRES.refused) throw new BotRefused(why)
     const touched = `the gate refused it ${WIRES.refused} times in an hour.`
     this.#halt(touched)
     throw new BotRefused(`${why} ${haltedNow(touched)}`)
@@ -585,7 +735,7 @@ export class Authority {
 
   /** A command of one of its tasks would touch what Vecdo keeps to itself, like its key or its database. */
   touched(chatId: string): void {
-    if (!this.isAnswering() || !this.#store.ledByBot(chatId)) return
+    if (!this.isAnswering(chatId) || !this.#store.ledByBot(chatId)) return
     this.#halt(`the task "${this.#nameOf(chatId)}" wanted to reach files of Vecdo itself.`)
   }
 
@@ -620,12 +770,13 @@ export class Authority {
   /** What waited too long for the bot is the user's, and so is all of it while the bot has no login to work on. */
   tick(): void {
     this.release()
+    this.#takeOver()
     this.learned.tick(this.isAnswering())
     if (!this.isAnswering()) return
     const now = this.#now()
     const led = this.#store.ledChats()
     this.#leaveAll('Vecdo Bot does not lead this task any more.', (_, { chatId }) => !led.has(chatId))
-    if ('problem' in botWorker(this.#store, { now })) this.#leaveAll('Vecdo Bot has no login to work on now.')
+    if ('problem' in botWorker(this.#store, { now })) this.#leaveAll(NO_LOGIN)
     else this.#leaveAll('Vecdo Bot did not get to it in ten minutes.', (at) => Math.abs(now - at) >= LOOK_MS)
   }
 
@@ -641,6 +792,10 @@ export class Authority {
     for (const decision of this.#store.listDecisions({ status: 'waiting' })) {
       const { id, bot } = decision
       if (bot?.did !== 'looks' || this.#busy.has(id) || !when(bot.at, decision)) continue
+      if (this.#store.withoutAsking(decision.chatId)) {
+        this.#without(decision, left)
+        continue
+      }
       if (!this.#store.setBotAnswer(id, { ...bot, did: 'left', left }, this.#row('left', decision, null))) continue
       // As without the bot: the Decider may think about it, when the user has turned that on.
       this.#decisions.withoutBot(id)
@@ -654,8 +809,8 @@ export class Authority {
       if (type !== 'turn.finished' && type !== 'turn.failed' && type !== 'turn.stopped' && type !== 'turn.paused')
         return
       // What it was told of when its turn began, and said nothing about, is the user's now.
-      const began = this.#store.findTurn(turnId)?.createdAt ?? 0
-      this.#leaveAll('Vecdo Bot left it to you.', (_, { createdAt }) => createdAt <= began)
+      const began = this.#beganAt(turnId)
+      this.#leaveAll(LEFT, (_, { createdAt }) => createdAt <= began)
       return
     }
     if (event.type !== 'tool.started') return
@@ -711,6 +866,12 @@ export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>
   bot?.did === 'prepared' || (bot?.did === 'left' && bot.answer !== null)
 
 const GONE = 'It was answered or dropped meanwhile, so there is nothing to answer any more.'
+const LEFT = 'Vecdo Bot left it to you.'
+const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
+const DENIED = 'Vecdo Bot did not allow it.'
+const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
+/** Why a task is paused while the user is not asked, see `NOT_GIVEN`. */
+const TOO_MUCH = `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`
 
 /** Why a question is the user's in a turn that began with Full access as their own. */
 const NO_GUARD =

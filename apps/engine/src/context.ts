@@ -150,9 +150,10 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
-    const { access, led } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked } = toldAccess(this.#store, project.id, chatId)
+    const place = [folder, repositories, access, computer, main] as const
     return {
-      instructions: instructions(notes, rules, checks, folder, repositories, access, computer, main, skills, led),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

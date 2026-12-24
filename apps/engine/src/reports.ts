@@ -171,6 +171,8 @@ function checksIn(events: TurnEvent[]): string[] {
 
 /** After an answer that Vecdo Bot gave, so that nobody takes it for a decision of the user. */
 export const BY_BOT = 'answered by Vecdo Bot, not by the user, who may still decide otherwise'
+/** The same of what is set aside for them, which nobody decided. */
+export const SET_ASIDE = 'set aside for the user, who has not decided it'
 
 /** What the user has decided in any task of the project. */
 export function decisionLog(decisions: (Decision & { task: string })[]): string {

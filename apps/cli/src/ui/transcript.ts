@@ -7,6 +7,7 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  pausedBy,
   pausedDetail,
   problemsIn,
   retriesOf,
@@ -333,8 +334,7 @@ export class Transcript extends Container {
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>): void {
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
     if (event.type === 'turn.paused') {
-      const who = event.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
-      this.say(`${who} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
+      this.say(`${pausedBy(event)} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
       return
     }
     // What became of the problems that a review found, as the owner decided (A): fixed, or left to the user. Or that

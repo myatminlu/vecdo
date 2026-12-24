@@ -36,6 +36,7 @@ import {
   type Project,
   type ProjectBranch,
   type ProjectChecks,
+  pausedBy,
   pausedDetail,
   pausesAt,
   percentLeft,
@@ -850,8 +851,7 @@ function describeEnd(
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
-    const who = event.by === 'user' ? 'Paused by you.' : 'Paused, because its account is paused.'
-    return `${warn(`${who} ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {

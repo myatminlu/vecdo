@@ -1,6 +1,7 @@
 import { readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  type BotAside,
   type BotBoard,
   type BotGoal,
   type BotLogin,
@@ -158,6 +159,18 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     logins: loginsOf(store, now),
     brakes,
     goals: goalsOf(todo, all),
+    aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
+      const { id: decisionId, chatId, category, title, detail, bot, aside } = decision
+      const chat = chats.find(({ id }) => id === chatId)
+      if (!chat || !aside) return []
+      const { workspaceId, name, project } = taskOf(chat)
+      return [
+        {
+          ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
+          ...{ detail: detail && inLine(detail, 400), why: bot?.left ?? null, times: aside.times, at: aside.at },
+        },
+      ]
+    }),
   }
 }
 
@@ -243,6 +256,20 @@ export function todoText(todo: string, tasks: BotTask[]): string {
     .join('\n')
 }
 
+/** How many of what is set aside for the owner the bot reads. The others stand on their list. */
+const ASIDE_READ = 10
+
+/** What is set aside for the owner, as the bot reads it: whose it is and of which kind, without a word of its agent. */
+function asideLines(aside: readonly BotAside[]): string[] {
+  if (aside.length === 0) return []
+  const more = aside.length > ASIDE_READ ? [`… and ${aside.length - ASIDE_READ} more.`] : []
+  const lines = aside.slice(0, ASIDE_READ).map(({ chatId, name, project, category, times }) => {
+    const often = times > 1 ? `, wanted ${times} times` : ''
+    return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: of the kind "${category}"${often}`
+  })
+  return [`Set aside for the owner, who decides it when they are back (${aside.length}):`, ...lines, ...more]
+}
+
 /**
  * The board in words, for the bot: what it leads first, then what waits, failed or changed of the others, and of the
  * rest only how many. It never takes more than its tokens, whatever the number of tasks. What tasks ask or why they
@@ -286,6 +313,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     '## Yours, which you lead',
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
+    ...asideLines(board.aside ?? []),
     "## The owner's own, which you only see",
     ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
   ]

@@ -3795,7 +3795,9 @@ function printedSetup(text: string, line: string): boolean {
 const CHANGED_GIT = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
-const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
+/** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
+export const PUSH_ELSEWHERE = 'Push to the server?'
 
 /**
  * Whether Vecdo cannot read a script first: the whole of it is a variable or what a command prints, like sh -c "$X",
@@ -8356,11 +8358,11 @@ const git: Rule = (all, start) => {
       const targets = pushTargets(rest, current)
       // Where Vecdo cannot tell that it goes to a server that the repository knows already, it is a push like any other,
       // and "Always" allows only this very command, not one to the same branch of another server.
-      if (!targets || !toKnownRemote(rest, options, settings, at)) return push('Push to the server?')
+      if (!targets || !toKnownRemote(rest, options, settings, at)) return push(PUSH_ELSEWHERE)
       if (current && targets.every((target) => target === current))
         return { ...push('Push its own branch?'), own: true, rule: 'git push of its own branch' }
       return {
-        ...push('Push to the server?'),
+        ...push(PUSH_ELSEWHERE),
         rule: `git push to ${targets.join(' ')}`,
         ...(reachesNoMain(rest, targets, at.folder) ? { apart: true as const } : {}),
       }

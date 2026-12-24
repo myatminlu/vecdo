@@ -489,10 +489,10 @@ export class BotTools {
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
     if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(`"${workspace.name}" is paused by the owner, and only they let it go on.`)
+      throw new BotRefused(`"${workspace.name}" is paused, and only the owner lets it go on.`)
     if (chat.status === 'waiting')
       throw new BotRefused(
-        this.#gate.isAnswering()
+        this.#gate.isAnswering(chat.id)
           ? `"${workspace.name}" waits for an answer to what it asks, and no message is one. Use answer_task, as far as Vecdo says that you may answer it.`
           : `"${workspace.name}" waits for an answer of the owner, which you cannot give. Use suggest_answer for a question.`,
       )
@@ -562,6 +562,11 @@ export class BotTools {
 
   #suggest({ workspace, chat }: Task, answer: string, why: string): string {
     if (!answer || !why) throw new BotRefused('Say the answer, and why.')
+    if (this.#store.withoutAsking(chat.id)) {
+      throw new BotRefused(
+        `The owner is not asked now, so nobody would read it. Answer "${workspace.name}" yourself, with ${ANSWER_TOOL}.`,
+      )
+    }
     const waiting = this.#store.listDecisions({ status: 'waiting', chatId: chat.id })
     const question = waiting.find(({ category }) => category === 'question')
     if (!question) {

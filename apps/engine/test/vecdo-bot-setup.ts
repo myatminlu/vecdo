@@ -104,6 +104,20 @@ export const does =
   (input) =>
     echoes.run({ ...input, text }).events as ReturnType<Script>
 
+/** The agent does all of this in one turn, one after the other, until it is stopped. */
+export const uses = (...lines: string[]): Script =>
+  async function* (input, stopped) {
+    let over = false
+    void stopped.then(() => (over = true))
+    for (const line of lines) {
+      for await (const event of does(line)(input, stopped)) {
+        if (over) return
+        if (event.type !== 'turn.finished') yield event
+      }
+    }
+    yield { type: 'turn.finished' }
+  }
+
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
 
