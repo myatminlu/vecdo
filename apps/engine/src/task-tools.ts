@@ -683,13 +683,18 @@ export class TaskTools {
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
       const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
-      const woke = turn && this.#store.wokeOf(turn.id)
+      const { woke, letDo } = (turn && this.#store.startOf(turn.id)) ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
         `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
-        // What Vecdo wrote to wake a chat is not what was asked there.
-        turn && (woke ? `  ${wokeLine(woke)}` : `  Asked: ${short(turn.text)}`),
+        // What Vecdo wrote to begin a turn is not what was asked there.
+        turn &&
+          (woke
+            ? `  ${wokeLine(woke)}`
+            : letDo
+              ? `  The user let it do a step of their list: ${short(letDo.what)}`
+              : `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',

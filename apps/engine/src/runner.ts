@@ -17,6 +17,7 @@ import {
   hideInChat,
   isPaused,
   type Keep,
+  type LetDo,
   type LocalCi,
   leftNow,
   loginChanged,
@@ -69,6 +70,7 @@ import {
   answeredFor,
   askedAbout,
   attachedFiles,
+  BEGUN_ASKED,
   CHECKS_AGAIN,
   CHECKS_CHANGED,
   CHECKS_STOP,
@@ -114,7 +116,6 @@ import {
   titleRequest,
   UNDONE,
   unreadIn,
-  WOKE_ASKED,
   wentOnWithoutYou,
   withoutConversation,
   writtenMeanwhile,
@@ -344,7 +345,7 @@ function answerSince(events: readonly TurnEvent[], from: number): string {
  * Who writes in a chat and is not the user, nor sends their words on, like a run of an automation that they wrote. What
  * the user only said is among them, because Google wrote it down.
  */
-const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 'decider', 'vecdo'])
+const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 'decider', 'vecdo', 'letDo'])
 
 /** What the agent is told about who writes to it, when it is not the user with their own hands. */
 const whoWrites = (by: TurnBy) => (by === 'bot' ? BOT_WRITES : by === 'voice' ? VOICE_WRITES : '')
@@ -693,6 +694,8 @@ export class Runner {
    * account: not Vecdo, the Decider, an automation at its time, a follow-up or the agent of a task. It follows from who
    * starts the turn, which the engine knows, never from what the request says.
    * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
+   * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
+   * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
    */
   start(
     params: Params<'turn.start'>,
@@ -701,6 +704,7 @@ export class Runner {
     news: News[] = [],
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
+    letDo: LetDo | null = null,
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -752,7 +756,8 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const added = lastTurn && working ? this.#add(lastTurn.id, params, files, shared, chips, by, note, quote) : null
+    const message = { files, folders: shared, chips, by, note, quote, letDo }
+    const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
       return added
@@ -779,7 +784,7 @@ export class Runner {
     // A wake-up is no such going on: it tells of tasks that the user allowed, and takes neither the limits nor the
     // place of a follow-up that happened to be the last turn there.
     const goesOn =
-      !woke && (by === 'vecdo' || by === 'decider' || goesOnPaused)
+      !woke && (by === 'vecdo' || by === 'decider' || by === 'letDo' || goesOnPaused)
         ? lastTurn && this.#store.followUpOf(lastTurn.id)
         : undefined
     const followUp = typeof by === 'object' ? by : goesOn
@@ -821,7 +826,7 @@ export class Runner {
         sharedFolders(shared)
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
     carries()
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
@@ -854,10 +859,11 @@ export class Runner {
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
       direct: bot ? [] : this.#hub.direct(),
-      useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> =>
-        readOnly
-          ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
-          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+      useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> => {
+        if (readOnly) return { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
+        const { detail, cut } = toolDetail(args)
+        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, { cut })
+      },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
@@ -954,7 +960,8 @@ export class Runner {
    * the user, or Vecdo Bot in what it writes to a task.
    */
   #mentions(text: string, cwd: string, by: TurnBy): string {
-    if (!/(^|\s)[/@]\w/.test(text)) return ''
+    // A command that Vecdo names in its own words chooses nothing.
+    if (by === 'letDo' || !/(^|\s)[/@]\w/.test(text)) return ''
     const servers = this.#store.listMcpServers().map(({ name }) => name)
     return mentionsIn(text, this.#skills.list(cwd), servers, by === 'bot' ? 'Vecdo Bot' : 'The user')
   }
@@ -963,16 +970,27 @@ export class Runner {
   #add(
     turnId: string,
     params: Params<'turn.start'>,
-    files: Kept[],
-    folders: SharedFolder[],
-    chips: TextChip[],
-    by: TurnBy,
-    note: string,
-    quote: Quote | null,
+    {
+      files,
+      folders,
+      chips,
+      by,
+      note,
+      quote,
+      letDo,
+    }: {
+      files: Kept[]
+      folders: SharedFolder[]
+      chips: TextChip[]
+      by: TurnBy
+      note: string
+      quote: Quote | null
+      letDo: LetDo | null
+    },
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
@@ -2611,19 +2629,19 @@ export class Runner {
   #asked(turn: Turn): string {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const first = this.#store.listTurns(workspaceId).find(({ chatId }) => chatId === turn.chatId)
-    const { turn: own, woke } = askedIn(this.#store, turn)
+    const { turn: own, begun } = askedIn(this.#store, turn)
     const texts = [first ?? own, own]
       .flatMap((one) => (one?.text && one.text !== CONTINUE ? [one] : []))
       .map((one) => inReplyTo(this.#store.quoteOf(one.id), 1_000) + askedAbout(one))
     const added = this.#store
       .readTurn(turn.id)
       .flatMap((event) =>
-        event.type === 'message.added'
+        event.type === 'message.added' && !event.byVecdo
           ? [inReplyTo(event.quote, 1_000) + askedAbout({ ...event, about: event.about ?? null })]
           : [],
       )
     const asked = [...new Set([...texts, ...added])].join('\n\nThen the user wrote:\n')
-    const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked || turn.text
+    const all = begun ? [asked, BEGUN_ASKED[begun]].filter(Boolean).join('\n\n') : asked || turn.text
     return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
@@ -3253,7 +3271,7 @@ export class Runner {
     running?.own.delete(id)
     // Set aside for the user, who is not asked now: nothing of this task can go on without it, so the task waits for
     // them, and only it. They did not say that it may not spend more.
-    if (usd === null && this.#store.findDecision(id)?.aside) void this.pause(turn.id, 'user', spendAside(label))
+    if (usd === null && this.#store.isOnList(id)) void this.pause(turn.id, 'user', spendAside(label))
     if (usd === null || left === 0) return false
     const granted = Math.min(usd, left)
     this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })

@@ -11,6 +11,7 @@ import {
   forUser,
   goesOnAt,
   type Job,
+  type LetDo,
   lastStatusJson,
   type News,
   OLD_LEFT,
@@ -116,6 +117,8 @@ export type Block =
       quote?: Quote
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
+      /** Vecdo told the task what the user lets it do from their list, for its agent. The user wrote none of it. */
+      letDo?: LetDo
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
       followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
@@ -166,6 +169,8 @@ export type Block =
       at: number
       /** Vecdo Bot answered it in the user's place. */
       byBot?: boolean
+      /** Nobody answered it, and what became of it instead, see `insteadLine`. */
+      instead?: string
     }
   /**
    * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
@@ -403,6 +408,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
+          ...(event.letDo ? { letDo: event.letDo } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
@@ -416,6 +422,8 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
+          ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.letDo ? { letDo: event.letDo } : {}),
           ...repliesOf(event),
           ...filesOf(event),
         })
@@ -538,6 +546,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'answer', key, decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer, at },
           ...(event.byBot ? { byBot: true } : {}),
+          ...(event.instead ? { instead: event.instead } : {}),
         })
         break
       case 'account.switched':

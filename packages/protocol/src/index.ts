@@ -572,6 +572,36 @@ export function wokeTasks({ tasks }: Woke): string {
   return tasks.map((task) => `  ${task.name}: ${wokeTaskLine(task)}`).join('\n')
 }
 
+/**
+ * The user let a task do a step that was set aside for them (`Aside`), once: which, for clients. The words beside it are
+ * what the engine tells the agent.
+ */
+export const LetDo = z.object({
+  decisionId: Id,
+  /** The command, or what the step is, in a line. */
+  what: z.string(),
+  /** They are asked when the task comes to it, like how much it may spend, so nothing is allowed yet. */
+  asks: z.boolean(),
+})
+export type LetDo = z.infer<typeof LetDo>
+
+/** What clients show instead of the words that Vecdo wrote for the agent, the same in every client. */
+export const letDoLine = ({ what, asks }: LetDo): string =>
+  asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
+
+/**
+ * What clients say of a question that nobody answered, because the user is not asked now or let the task do it before
+ * (`instead` of `decision.answered`), the same in every client. `null` for an answer of the user or of Vecdo Bot.
+ */
+export function insteadLine({ instead, answer }: { instead?: string | undefined; answer: string }): string | null {
+  if (!instead) return null
+  if (instead === 'let') return 'It goes on, as you let it do this from your list.'
+  if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
+  if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
+  if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
+  return `Vecdo answered for you: ${answer}`
+}
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -597,6 +627,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
      * wrote for the agent from its database, and this is the same for clients, which show it as a line of Vecdo.
      */
     woke: Woke.optional().catch(undefined),
+    /** Vecdo tells the task that the user lets it do a step of their list. The turn is `byVecdo` too. */
+    letDo: LetDo.optional().catch(undefined),
     /** Written by the agent of another task, like the one that split this task off. */
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
@@ -729,6 +761,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byBot: z.boolean().optional(),
     /** What the user said to Talk, see `turn.started`. */
     byVoice: z.boolean().optional(),
+    /** Written by Vecdo, with what the user lets the task do. `byTask` is set then too: these are not their words. */
+    byVecdo: z.boolean().optional(),
+    letDo: LetDo.optional().catch(undefined),
     /** What the user wants instead of an answer of the Decider, with words of Vecdo and of the question around it. */
     byCorrection: z.boolean().optional(),
     about: About.nullable().optional(),
@@ -808,8 +843,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /**
      * With `byBot`: Vecdo Bot did not answer it either, and the user is not asked meanwhile. Of a question, `chose`: Vecdo
      * took what the agent recommends, and `decides`: the agent decides it itself. Of a permission, `way`: the task is
-     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. More of them
-     * may come.
+     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it.
+     *
+     * Without `byBot`, `let`: the user let the task do it before, from their list (`Aside`), so nobody was asked again.
+     * More of them may come.
      */
     instead: z.string().optional(),
   }),
@@ -987,19 +1024,20 @@ export type BotAnswer = z.infer<typeof BotAnswer>
  */
 export const Aside = z.object({
   /**
-   * `open`: it waits for the user. `allowed`: they let its task do it, once. `used`: it was done. `dropped`: they do not
-   * want it. `same`: its task wanted again what stands in `of` already.
+   * `open`: it waits for the user, who answers it with `decision.answer`. `allowed`: they let its task do it, once, until
+   * then. `used`: it was done, or what stands in `of` let it pass. `dropped`: they do not want it. `same`: its task
+   * wanted again what stands in `of`.
    */
   state: z.enum(['open', 'allowed', 'used', 'dropped', 'same']),
-  /** When its task wanted it last, how often it did, and why it did not get it then, in the words of the engine. */
+  /** When its task wanted it last, or it was decided, how often it did, and why it did not get it then, in the words of the engine. */
   at: z.int(),
   times: z.int(),
   why: z.string().optional(),
-  /** The first of the same, which is the one on the list. */
+  /** The one of the same that is on the list, or that the user let the task do. */
   of: Id.optional(),
   /** Where its command would run, from the folder of its task. Not there: in that folder itself. */
   folder: z.string().optional(),
-  /** Until when it is allowed. */
+  /** Until when it is allowed, and until when it was, for one that is on the list again. */
   until: z.int().optional(),
 })
 export type Aside = z.infer<typeof Aside>
@@ -3554,10 +3592,18 @@ export const BotAside = z.object({
   project: z.string(),
   category: DecisionCategory,
   title: z.string(),
-  /** The command, or what a tool would be given, the beginning of it. */
+  /** The command, or what a tool would be given. `cut`: only the beginning of it, and all of it is in its chat. */
   detail: z.string().nullable(),
+  cut: z.boolean().optional(),
   /** Where the command would run, see `Aside`. */
   folder: z.string().optional(),
+  /** What the agent says of it, what else its line does, what comes of it, and whether Vecdo keeps first what goes. */
+  about: z.string().nullable().optional(),
+  also: z.array(z.object({ category: DecisionCategory, title: z.string() })).optional(),
+  consequence: z.string().nullable().optional(),
+  backup: z.object({ kept: z.boolean(), text: z.string() }).nullable().optional(),
+  /** They are asked when its task comes to it, so letting it do that allows nothing yet, see `LetDo`. */
+  asks: z.boolean().optional(),
   /** Why it is the user's, in the words of the engine. */
   why: z.string().nullable(),
   /** How often its task wanted it, and when last. */
@@ -3667,7 +3713,8 @@ export const BotAction = z.object({
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
    * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not
-   * asked `chose` for an answer of Vecdo itself, `way`, `aside` and `flood` when a task was paused for wanting too much, and
+   * asked `chose` for an answer of Vecdo itself, `way`, `aside` and `flood` when a task was paused for wanting too much, of
+   * what was set aside for them `letDo`, `done`, `notDone`, `dropped` and `unwanted` when its task wanted that once more, and
    * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
@@ -4670,6 +4717,10 @@ export const methods = {
   /**
    * `grants`: what this answer grants beyond this once, as the decision named it for the option (`Decision.lasting`).
    * Only what the decision named counts.
+   *
+   * Also for what is set aside for the user (`Decision.aside`), with only two answers: `PERMISSION.once` lets its task do
+   * exactly that, once, within a day, and tells it so, which needs an app; `PERMISSION.no` takes it off their list, and the
+   * same step of that task is not done.
    */
   'decision.answer': {
     params: z.object({ id: Id, answer: z.string().trim().min(1), grants: z.array(Subject).max(100).optional() }),

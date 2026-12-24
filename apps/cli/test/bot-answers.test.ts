@@ -60,6 +60,39 @@ test('while the user is not asked, what nobody answered is never told as an answ
   }
 })
 
+test('what the user let a task do from their list is a line of Vecdo, without the words for its agent', () => {
+  const words = 'This is from Vecdo, the app: the user wrote nothing.'
+  const login = { accountId: 'a1', model: 'opus', effort: null }
+  const letDo = { decisionId: 'd1', what: 'vercel deploy --prod', asks: false }
+  const events: [TurnEvent, string][] = [
+    [
+      { type: 'turn.started', ...login, text: words, byVecdo: true, letDo },
+      'You let this task do this, once: vercel deploy --prod',
+    ],
+    [
+      { type: 'message.added', id: 'm1', text: words, byVecdo: true, byTask: true, letDo: { ...letDo, asks: true } },
+      'You let this task ask you about this now: vercel deploy --prod',
+    ],
+    [
+      { type: 'decision.answered', decisionId: 'd2', answer: PERMISSION.once, instead: 'let' },
+      'It goes on, as you let it do this from your list.',
+    ],
+  ]
+  for (const [event, line] of events) {
+    const screen = new Screen(() => 'Saya')
+    screen.show({ event, at: 0 })
+    const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+    new Printer([], 'Checkout').show({ event, at: 0, seq: 1, turnId: 't1', chatId: 'c1' } as ChatEvent)
+    const printed = print.mock.calls.flat().join('\n')
+    print.mockRestore()
+    for (const shown of [screen.render(120).join('\n'), printed]) {
+      expect(shown).toContain(line)
+      expect(shown).not.toContain(words)
+      expect(shown).not.toContain('while you were away')
+    }
+  }
+})
+
 test('what Vecdo Bot learned stands in its chat, and a rule is handed over only in the app', () => {
   const event = { type: 'learned' as const, did: 'widened' as const, text: 'It may now push by itself.', rules: [] }
   expect(learnedWords(event)).toBe('It may now push by itself.')

@@ -49,7 +49,7 @@ const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf
 
 test('what only the user decides waits for nobody: it is set aside, and its task does the rest', async () => {
   const world = await unasked()
-  const { task, plan, has, decisions, log, wakesOf, decided, client, inputs, tell } = world
+  const { task, plan, has, decisions, log, wakesOf, decided, inputs, tell } = world
   plan.tasks.set('Go on', uses(...[KEYCHAIN, RELEASE, DEPLOY, DATABASE].map((line) => `run ${line}`), 'The rest.'))
   const shop = await task('Shop', 'Go on')
   await has('Shop', 'finished')
@@ -79,11 +79,10 @@ test('what only the user decides waits for nobody: it is set aside, and its task
   expect(told?.instructions).toContain('# The owner is not asked now')
   expect(told?.text).toContain('Set aside for the owner, who decides it when they are back (4):')
   expect(told?.text).toMatch(/"Shop" · .+: of the kind "deploy"/)
-  // Nor does it get a yes afterwards, from the bot or from a terminal that answers for the first of them.
+  // Nor does it get a yes of the bot afterwards. What the user decides of it is in vecdo-bot-let-do.test.ts.
   expect(await tell('Go', tool('answer_task', { decision: secret.id, answer: 'Allow once', why: 'x' }))).toContain(
     'answered or dropped meanwhile',
   )
-  await expect(client().request('decision.answer', { id: secret.id, answer: PERMISSION.once })).rejects.toThrow()
 })
 
 test('a question is answered by the bot, else with what its agent recommends, else the agent decides it', async () => {

@@ -218,7 +218,10 @@ test("(a) the script comes over https only and only from the maker's own servers
 
 test('(b) only an answer of 200, not too large and in time, is run', async () => {
   const large = Buffer.alloc(1024 * 1024 + 1, 0x20)
-  const cases: [Page, RegExp][] = [
+  // Only what never ends gets so little time. A busy Mac needed more than 0.3 seconds for the large ones, and then the
+  // answer was about the time and not about the size.
+  const short = { fetchMs: 300 }
+  const cases: [Page, RegExp, Partial<Installing>?][] = [
     [script('Busy', 503), /answered 503/],
     [script('Not here', 404), /answered 404/],
     [script("console.log('part')", 206), /answered 206/],
@@ -235,19 +238,20 @@ test('(b) only an answer of 200, not too large and in time, is run', async () =>
       /larger than 1 MB/,
     ],
     // Nothing at all, and a script that stops halfway.
-    [silent, /took longer than 0\.3 seconds/],
+    [silent, /took longer than 0\.3 seconds/, short],
     [
       (response) => {
         response.writeHead(200)
         response.write("console.log('half")
       },
       /took longer than 0\.3 seconds/,
+      short,
     ],
     [script(''), /was empty/],
     [script('\n  <!DOCTYPE html><title>Sign in to the network</title>'), /web page, not a script/],
   ]
-  for (const [page, why] of cases) {
-    const { options, ran, scripts } = await installing({ [SCRIPTS.claude.address]: page }, { fetchMs: 300 })
+  for (const [page, why, time] of cases) {
+    const { options, ran, scripts } = await installing({ [SCRIPTS.claude.address]: page }, time)
     const result = await install({ what: 'claude' }, options)
     expect(result).toMatchObject({ ok: false, help: yourself('Claude Code', SCRIPTS.claude.address) })
     expect(result.output).toMatch(why)

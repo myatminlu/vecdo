@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import {
   type AgentEvent,
+  type BotAside,
   type BotSettings,
   type ChatEvent,
   type Decision,
@@ -91,6 +92,12 @@ export function decisionIn(text: string, words = ''): string {
   return /\(decision ([0-9a-f]{8}),/.exec(part ?? '')?.[1] ?? 'none'
 }
 
+/**
+ * A message that joined a turn which ran already comes at its end with these words, see `writtenMeanwhile`. What it asks
+ * for is not done there: `tell` says it again in a turn of its own, and done in both it would be done twice.
+ */
+const JOINED = /^While you worked, the user wrote /
+
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
@@ -160,6 +167,8 @@ export async function setup({
   computer = undefined as ComputerEyes | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** The folder with the skills of the user for every project, where a test adds one. */
+  userSkills = undefined as string | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -209,7 +218,11 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
+      const own = !input.text.includes(OWNER_WRITES)
+        ? undefined
+        : JOINED.test(input.text)
+          ? 'Nothing to do.'
+          : plan.owner.shift()
       const checks = input.instructions === CHECKER_INSTRUCTIONS
       const asked = checks
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
@@ -260,6 +273,7 @@ export async function setup({
         ...(local ? { local } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
+        ...(userSkills ? { userSkills } : {}),
       },
     )
   let engine = await open()
@@ -511,4 +525,49 @@ export function gate() {
   let open = () => {}
   const opened = new Promise<void>((resolve) => (open = resolve))
   return { open: () => open(), opened }
+}
+
+// ---- What is set aside for the user, and what they decide of it (let-do.ts) ----
+
+/** How the words begin that a task gets when the user lets it do something from their list. */
+export const LET = 'This is from Vecdo, the app'
+/** What the agents of a test say of a command that may run, and what they are told of one that was set aside. */
+export const RAN = 'I would run it now'
+export const SET_ASIDE = 'put this on the list of what they decide themselves'
+
+export const times = (text: string, part: string) => text.split(part).length - 1
+/** All that the agent of a task said, with what it was told of each step. */
+export const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf(id))
+export const linesOf = async (world: World) => (await listOf(world)).map(({ detail }) => detail)
+
+/** What the user answers to something on their list, in their app. */
+export const decide = (
+  { client }: World,
+  { decisionId }: Pick<BotAside, 'decisionId'>,
+  answer: string = PERMISSION.once,
+) => client().request('decision.answer', { id: decisionId, answer })
+
+/** What stands on the list with this command, once it does. */
+export const rowOf = (world: World, line: string): Promise<BotAside> =>
+  vi.waitFor(async () => {
+    const row = (await listOf(world)).find(({ detail }) => detail === line)
+    if (!row) throw new Error(`${line} is not on the list`)
+    return row
+  }, PATIENTLY)
+
+/** Waits until so many turns of a task have ended, and gives all that its agent said. */
+export const afterTurns = async (world: World, id: string, turns: number) => {
+  await vi.waitFor(async () => expect((await world.eventsOf(id)).filter(isEnd)).toHaveLength(turns), PATIENTLY)
+  return wordsOf(world, id)
+}
+
+/** How something that was set aside stands now. */
+export const stateOf = async ({ client }: World, { decisionId }: BotAside): Promise<Decision['aside']> =>
+  (await client().request('decision.list', {})).find(({ id }) => id === decisionId)?.aside
+
+/** A task whose agent wanted this line, which stands on the list now. */
+export const aside = async (world: World, name: string, line: string) => {
+  const made = await world.task(name, `run ${line}`)
+  await world.has(name, 'finished')
+  return { ...made, row: await rowOf(world, line.split(' — ')[0] ?? '') }
 }
