@@ -21,6 +21,7 @@ import {
   findStatus,
   forUser,
   goesOnAt,
+  insteadLine,
   isPaused,
   LEFT_TITLE,
   type LeftToYou,
@@ -74,13 +75,7 @@ const warn = (text: string) => styleText('yellow', text)
  * and are not asked, that may be nobody.
  */
 export function answeredWords(event: Extract<TurnEvent, { type: 'decision.answered' }>): string {
-  const { answer, byBot, instead } = event
-  if (instead === 'let') return 'It goes on, as you let it do this from your list.'
-  if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
-  if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
-  if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
-  if (instead) return `Vecdo answered for you: ${answer}`
-  return `${byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${answer}`
+  return insteadLine(event) ?? `${event.byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${event.answer}`
 }
 
 /**
