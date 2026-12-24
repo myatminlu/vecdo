@@ -83,7 +83,7 @@ In the app, ··· on a task in the sidebar, or a right click, has **Archive** a
 - **Archive** frees the disk and loses no work: the folder of the task goes, and its chat, its branch and what was not committed are kept. Only what git ignores goes with the folder, like packages and builds, and also a `.env` or a folder of data that you keep only there. The page of the project lists it under Archived, and **Restore** brings the folder back as it was. A branch that you went on with meanwhile stays as you left it.
 - **Delete** asks first. The chat, the folder and the files of the chat go. The branch Vecdo made goes too, unless it has commits that are merged nowhere: then it stays, and Vecdo says so. What the task cost stays in the usage.
 - **Hide from the sidebar** keeps everything: its tasks go on and their questions still come. Hidden projects are in the menu of the sidebar, to show again.
-- **Remove from Vecdo** asks first, and deletes the tasks of the project. Your folder, its git history and the rules of the project stay as they are, and adding the folder again brings the project back.
+- **Remove from Vecdo** asks first, and deletes the tasks of the project. Your folder, its git history and the rules of the project stay as they are, and adding the folder again brings the project back as a new one: Full access, commands that are always allowed, its checks and its linked repositories are set anew.
 
 A task that works or waits for you is not archived or deleted: stop it first.
 

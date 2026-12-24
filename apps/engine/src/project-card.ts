@@ -142,7 +142,7 @@ function around(path: string) {
 }
 
 /** Why a real path is no place for a project, `null` when it may be one. */
-function closedPlace(path: string, places: Places, store: Pick<Store, 'listAccounts'>): string | null {
+export function closedPlace(path: string, places: Places, store: Pick<Store, 'listAccounts'>): string | null {
   const here = around(path)
   if (here.isIt(parse(path).root) || here.holds(places.home)) return 'this is your home folder or holds it'
   if (here.isIn(places.data) || here.holds(places.data)) return 'this belongs to Vecdo itself or holds its data'
@@ -170,11 +170,16 @@ export interface OwnersWords {
   folders: Pick<SharedFolder, 'path'>[]
 }
 
-/** A path as it is compared: the same letters written in one way, and on Windows without capitals. */
+/** What a terminal writes with a \ before it in a path, also in one that is dragged there. */
+const ESCAPED = ' ()[]&\'"'
+/** A letter that no text has, in the place of an escaped one: the path goes on there, where a plain one could end it. */
+const escaped = (letter: string) => String.fromCodePoint(0xe000 + letter.charCodeAt(0))
+
+/** A text as paths are looked for in it: the same letters written in one way, and on Windows without capitals. */
 function asWritten(text: string): string {
   const one = text.normalize('NFC')
-  // In a terminal a space of a path is written with a \ before it, and so is what is dragged there.
-  return isWindows ? one.replaceAll('/', '\\').toLowerCase() : one.replace(/\\([ ()[\]&'"])/g, '$1')
+  if (isWindows) return one.replaceAll('/', '\\').toLowerCase()
+  return one.replace(/\\([ ()[\]&'"])/g, (_, letter: string) => escaped(letter))
 }
 
 /** Letters before which a path does not begin: it would be the end of a longer one, or of an address. */
@@ -184,15 +189,30 @@ const ENDS_AFTER = /^[\\/]?(?:$|[\s"'`“”‘’«»<>()[\]{}|,;:!?။၊…]|
 /** Words of Burmese stand right after a path that ends with another letter, like /work/shopကို. */
 const BURMESE_AFTER = /^[\\/]?\p{Script=Myanmar}/u
 
-/** Whether the text names this path itself, and not only a longer one that it is a part of. */
+const QUOTES: Record<string, string> = { '"': '"', "'": "'", '`': '`', '“': '”', '‘': '’', '«': '»' }
+/** After a space, a word that goes on a path: `Projects/shop` of `/Users/me/My Projects/shop`. Not an address. */
+const GOES_ON_AFTER = /^ +(?![\\/~])(?!\S*:\/\/)[^\s\\/]+[\\/]\S/u
+
+/** The path in a text, with each letter that a terminal escapes written either way. */
+const written = (path: string) => {
+  const plain = (letter: string) => letter.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&')
+  const either = (letter: string) => (ESCAPED.includes(letter) ? `[${plain(letter)}${escaped(letter)}]` : plain(letter))
+  return new RegExp([...path].map(either).join(''), 'gu')
+}
+
+/**
+ * Whether the text names this path itself, and not only a longer one that it is a part of. A path in quotes ends where
+ * they close. One with spaces, without quotes and not escaped, is told apart only when its next word goes on with a /.
+ */
 function names(text: string, path: string): boolean {
-  for (let at = text.indexOf(path); at >= 0; at = text.indexOf(path, at + 1)) {
-    const after = text.slice(at + path.length)
-    if (GOES_ON_BEFORE.test(text.slice(0, at))) continue
-    if (ENDS_AFTER.test(after)) return true
-    if (BURMESE_AFTER.test(after) && !/\p{Script=Myanmar}$/u.test(path)) return true
-  }
-  return false
+  return [...text.matchAll(written(path))].some(({ index, 0: found }) => {
+    const after = text.slice(index + found.length)
+    const before = text.slice(0, index)
+    const closes = QUOTES[before.slice(-1)]
+    if (closes) return after.replace(/^[\\/]/, '').startsWith(closes)
+    if (GOES_ON_BEFORE.test(before) || GOES_ON_AFTER.test(after)) return false
+    return ENDS_AFTER.test(after) || (BURMESE_AFTER.test(after) && !/\p{Script=Myanmar}$/u.test(path))
+  })
 }
 
 /**
@@ -200,7 +220,8 @@ function names(text: string, path: string): boolean {
  * words: nothing here looks at the disk.
  */
 export function isNamed(path: string, words: OwnersWords, home = homedir()): boolean {
-  const same = (one: string) => asWritten(one).replace(/[\\/]+$/, '')
+  const same = (one: string) =>
+    (isWindows ? one.replaceAll('/', '\\').toLowerCase() : one).normalize('NFC').replace(/[\\/]+$/, '')
   if (words.folders.some((folder) => same(folder.path) === same(path))) return true
   const [whole, inHome] = [same(path), same(home)]
   // What is nothing but a root names no folder.

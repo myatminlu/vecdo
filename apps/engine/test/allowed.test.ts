@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type AgentEvent, type Change, type Decision, PERMISSION } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, onTestFinished, test, vi } from 'vitest'
@@ -134,19 +134,38 @@ test('what is always allowed runs without asking in its project, also with other
   expect((await shop.say('run git push origin main', PERMISSION.no)).asked).not.toBeNull()
 })
 
-test('a project that was removed and is added again asks as a new one: no Full access, nothing always allowed', async () => {
+test('a project that was removed and is added again asks as a new one, with nothing that was set for it', async () => {
   const { client, changes, task } = await setup()
   const shop = await task()
   await shop.say('run git push origin main', PERMISSION.always)
   await client.request('project.access', { id: shop.project.id, access: 'full' })
+  const { id } = shop.project
+  await client.request('project.rename', { id, name: 'Foo' })
+  await client.request('project.repositories', { projectId: id, paths: [temporaryFolder()] })
+  await client.request('checks.set', { projectId: id, checks: [{ name: 'Old', command: 'old' }] })
+  await client.request('ci.set', {
+    projectId: id,
+    commands: [{ name: 'Old', command: 'old', container: false, image: null }],
+  })
   // Added while Vecdo has it, it stays as the user set it.
   const path = shop.project.path
-  expect(await client.request('project.add', { id: randomUUID(), path })).toMatchObject({ access: 'full' })
+  expect(await client.request('project.add', { id: randomUUID(), path })).toMatchObject({ access: 'full', name: 'Foo' })
   expect(await client.request('allowed.list', {})).toHaveLength(1)
 
-  await client.request('project.remove', { id: shop.project.id })
+  await client.request('project.remove', { id })
+  // It has no git any more, and comes back as what it is now.
+  rmSync(join(path, '.git'), { recursive: true, force: true })
   const again = await client.request('project.add', { id: randomUUID(), path })
-  expect(again).toMatchObject({ id: shop.project.id, access: 'guarded' })
+  expect(again).toMatchObject({
+    id,
+    access: 'guarded',
+    name: basename(path),
+    git: false,
+    branch: null,
+    repositories: [],
+  })
+  expect(JSON.stringify(await client.request('checks.get', { projectId: id }))).not.toContain('old')
+  expect(JSON.stringify(await client.request('ci.get', { projectId: id }))).not.toContain('old')
   expect(await client.request('project.list', {})).toMatchObject([{ access: 'guarded' }])
   expect(await client.request('allowed.list', {})).toEqual([])
   expect(changes).toContainEqual({ kind: 'removed', what: 'allowed', id: expect.any(String) })

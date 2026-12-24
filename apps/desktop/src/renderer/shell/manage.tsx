@@ -285,7 +285,7 @@ export function useManage({
         <p>
           {project.computer
             ? 'Your files stay as they are. A new chat about this computer brings it back, without these chats.'
-            : `Your folder ${folder} stays as it is, with its files${project.git ? ' and its git history' : ''}. Adding it again brings the project back, without these tasks.`}
+            : `Your folder ${folder} stays as it is, with its files${project.git ? ' and its git history' : ''}. Adding it again brings the project back as a new one, without these tasks and its settings.`}
         </p>
       </Confirm>
     )

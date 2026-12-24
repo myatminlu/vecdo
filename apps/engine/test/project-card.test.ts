@@ -8,6 +8,7 @@ import { Backups } from '../src/backups.ts'
 import { linkFolder } from '../src/platform.ts'
 import {
   addFromCard,
+  closedPlace,
   isNamed,
   type Places,
   placesOf,
@@ -16,6 +17,7 @@ import {
   shownRemote,
 } from '../src/project-card.ts'
 import { Store } from '../src/store.ts'
+import { saidByOwner } from '../src/vecdo-bot-files.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { notOnWindowsYet, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -125,6 +127,21 @@ notOnWindowsYet('a path counts as named only as itself, not as a part of a longe
     expect(named('/work/shop', text), text).toBe(false)
   expect(named('/Users/me/a b', '~/a\\ b')).toBe(true)
   expect(named('/Users/me/a b', "'/Users/me/a b'")).toBe(true)
+  // A space inside a longer path is no end of it: escaped, in quotes, or when the next word goes on with a /.
+  for (const text of [
+    '/Users/me/My\\ Projects/shop',
+    '"/Users/me/My Projects/shop"',
+    "'/Users/me/My Projects'",
+    '“/Users/me/My Projects”',
+    '/Users/me/My Projects/shop',
+    '~/My\\ Projects',
+  ])
+    expect(named('/Users/me/My', text), text).toBe(false)
+  expect(named('/Users/me/My Projects/shop', '"/Users/me/My Projects/shop/"')).toBe(true)
+  expect(named('/Users/me/My Projects/shop', '~/My\\ Projects/shop')).toBe(true)
+  expect(named('/work/a', '/work/a /work/b https://example.com/a')).toBe(true)
+  expect(named('/work/a (1)', '/work/a\\ \\(1\\)')).toBe(true)
+  expect(named('/work/a', '/work/a\\(1\\)')).toBe(false)
   expect(named('/Users/meow/a', '~/ow/a and ~ow/a')).toBe(false)
   expect(named('/', 'a / b')).toBe(false)
   // Letters that are written in two ways are the same.
@@ -166,7 +183,7 @@ test('no card adds a home folder, what is of the system, of Vecdo, of an account
 })
 
 test('the places of this computer close its system and temporary folders, and leave the work of the user', async () => {
-  const { store, world } = setup()
+  const { store } = setup()
   const places = placesOf(join(homedir(), 'vecdo'))
   const real = { store, places }
   const system = process.platform === 'win32' ? (process.env.SystemRoot ?? '') : '/usr'
@@ -174,7 +191,78 @@ test('the places of this computer close its system and temporary folders, and le
     const words = { texts: [path], folders: [{ path }] }
     await expect(projectCard({ path }, words, real), path).rejects.toThrow('does not add')
   }
-  expect(world.places.itself).not.toEqual(places.itself)
+  // Nothing has to be there: only the way to it is looked at.
+  const reason = (...names: string[]) => closedPlace(join(...names), places, store)
+  const mac = process.platform === 'darwin'
+  for (const way of [
+    ...[['shop'], ['Projects', 'shop'], ['Documents', 'Dev', 'shop'], ['Desktop', 'shop']].map((way) => [
+      homedir(),
+      ...way,
+    ]),
+    ...(mac
+      ? [
+          ['/Applications', 'MAMP', 'htdocs', 'shop'],
+          ['/Users', 'Shared', 'shop'],
+          ['/Volumes', 'Disk', 'shop'],
+        ]
+      : []),
+    ...(mac ? [[homedir(), 'Library', 'Mobile Documents', 'com~apple~CloudDocs', 'shop']] : []),
+    ...(process.platform === 'linux'
+      ? [
+          ['/srv', 'shop'],
+          ['/opt', 'shop'],
+        ]
+      : []),
+  ])
+    expect(reason(...way), join(...way)).toBeNull()
+  expect(reason(homedir(), '.config', 'shop')).not.toBeNull()
+  if (mac) {
+    expect(reason(homedir(), 'Library', 'shop')).not.toBeNull()
+    expect(reason('/Applications', 'Shop.app', 'Contents')).not.toBeNull()
+  }
+})
+
+test('only what the user wrote themselves in the chat of the bot names a folder', async () => {
+  const { folder, world } = setup()
+  const path = folder('home', 'shop')
+  const text = `Add ${path}`
+  const more = { folders: [{ path }] }
+  const said = (events: object[]) =>
+    saidByOwner({
+      getBot: () => ({ workspaceId: 'w', chatId: 'bot' }),
+      listTurns: () => [
+        { id: 'other', chatId: 'other' },
+        { id: 'own', chatId: 'bot' },
+      ],
+      readTurn: (id: string) => (id === 'own' ? events : [{ type: 'turn.started', text, ...more }]),
+    } as unknown as Store)
+  for (const event of [
+    { type: 'turn.started', text, ...more, byVecdo: true },
+    { type: 'turn.started', text, ...more, byVecdo: true, woke: {} },
+    { type: 'turn.started', text, ...more, byTask: true },
+    { type: 'turn.started', text, ...more, byTask: true, byVoice: true },
+    { type: 'turn.started', text, ...more, byTask: true, byBot: true },
+    { type: 'turn.started', text, ...more, byDecider: true },
+    { type: 'turn.started', text, ...more, byCorrection: true },
+    { type: 'turn.started', text, ...more, automationId: 'a' },
+    { type: 'turn.started', text, ...more, followUp: { id: 'f', title: 'Later' } },
+    { type: 'message.added', text, ...more, byTask: true },
+    { type: 'message.added', text, ...more, byBot: true },
+    { type: 'message.added', text, ...more, byCorrection: true },
+    // What they replied to is not theirs, nor what the bot itself says or a tool gives back.
+    { type: 'turn.started', text: 'Add that one', quote: { text } },
+    { type: 'message.added', text: 'Yes', quote: { text } },
+    { type: 'text.delta', text },
+  ]) {
+    const words = said([event])
+    await expect(projectCard({ path }, words, world), JSON.stringify(event)).rejects.toThrow('did not name')
+  }
+  for (const event of [
+    { type: 'turn.started', text },
+    { type: 'message.added', text },
+    { type: 'turn.started', text: 'This one', ...more },
+  ])
+    expect((await projectCard({ path }, said([event]), world)).path).toBe(path)
 })
 
 test('what changed since the card was shown is not added', async () => {
@@ -241,6 +329,11 @@ test('a repository whose own settings start a program gets no card, and looking 
     ['remote.origin.vcs', 'bad'],
     ['protocol.ext.allow', 'always'],
     ['diff.bad.textconv', run],
+    ['core.alternateRefsCommand', run],
+    ['gpg.ssh.defaultKeyCommand', run],
+    ['hook.bad.command', run],
+    ['tar.bad.command', run],
+    ['submodule.bad.update', `!${run}`],
     ['filter.lfs.clean', run],
     ['lfs.customtransfer.bad.path', run],
     ['include.path', join(shop, 'more')],

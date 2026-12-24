@@ -7700,7 +7700,7 @@ const CHANGES_CHECKOUT = new Set(
 
 /** Settings of git whose value is a command that git runs: those of `GIT_RUNS` but aliases, proxies and URLs. */
 const GIT_RUNS_COMMAND =
-  /sshcommand$|^core\.(pager|editor|askpass|fsmonitor|gitproxy)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^diff\.external$|^gpg\.(.*\.)?program$|^remote\..*\.(uploadpack|receivepack)$|^pager\.|^sequence\.editor$|^sendemail\..*cmd$/i
+  /sshcommand$|^core\.(pager|editor|askpass|fsmonitor|gitproxy|alternaterefscommand)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^diff\.external$|^gpg\.(.*\.)?program$|^gpg\.ssh\.defaultkeycommand$|^(hook|tar)\..*\.command$|^remote\..*\.(uploadpack|receivepack)$|^pager\.|^sequence\.editor$|^sendemail\..*cmd$/i
 /** Variables of git whose value is a command that it runs. */
 const GIT_COMMAND_VARIABLES = new Set([
   'GIT_SSH',
@@ -7844,6 +7844,8 @@ export function settingCommands(key: string, value: string): (string | null)[] {
   // ext:: URLs, which run a command.
   if (name === 'protocol.ext.allow' || name === 'protocol.allow') return /^(always|user)$/i.test(value) ? [null] : []
   if (/sshcommand$/.test(name)) return transportCommands(value)
+  // An update of a submodule that is a command, unlike checkout or rebase.
+  if (/^submodule\..*\.update$/.test(name)) return value.startsWith('!') ? [value.slice(1)] : []
   if (name === 'core.fsmonitor') return /^(true|false|yes|no|on|off|1|0|)$/i.test(value) ? [] : [value]
   if (/\.helper$/.test(name)) {
     if (value.startsWith('!')) return [value.slice(1)]
