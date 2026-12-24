@@ -115,6 +115,7 @@ function renderNewConversation(accounts: Account[]) {
       backups: [],
       localChanges: {},
       bot: null,
+      cards: null,
     },
   }
   const holder = document.createElement('div')
@@ -298,6 +299,7 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     pause: { all: null, pausing: [], kept: 0 },
     localChanges: {},
     bot: null,
+    cards: null,
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({

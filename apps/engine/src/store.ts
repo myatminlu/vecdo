@@ -17,6 +17,7 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAnswer,
+  type BotCard,
   botSubject,
   type Change,
   type Chat,
@@ -114,6 +115,7 @@ import {
   allowedCommands,
   automationRuns,
   automations,
+  botCards,
   botLog,
   chats,
   costs,
@@ -3395,6 +3397,34 @@ export class Store {
     if (changes > 0 && known) this.#changed({ kind: 'removed', what: 'backup', id })
   }
 
+  /** The cards that Vecdo Bot prepared for the user, the newest first (`cards.ts`). */
+  listCards(limit: number): StoredCard[] {
+    return this.#db.select().from(botCards).orderBy(desc(botCards.at), desc(sql`rowid`)).limit(limit).all()
+  }
+
+  /** Those that wait for the user, and those that Vecdo does now, the oldest first. */
+  openCards(): StoredCard[] {
+    const open = inArray(botCards.state, ['open', 'doing'])
+    return this.#db.select().from(botCards).where(open).orderBy(asc(botCards.at)).all()
+  }
+
+  findCard(id: string): StoredCard | undefined {
+    return this.#db.select().from(botCards).where(eq(botCards.id, id)).get()
+  }
+
+  addCard(card: StoredCard): void {
+    this.#db.insert(botCards).values(card).run()
+    this.#changed({ kind: 'card', card: cardOf(card) })
+  }
+
+  /** What a card says and stands for never changes, only what became of it. */
+  changeCard(id: string, changes: Partial<Omit<StoredCard, 'id' | 'kind' | 'change' | 'words'>>): StoredCard {
+    this.#db.update(botCards).set(changes).where(eq(botCards.id, id)).run()
+    const card = found('card', id, this.findCard(id))
+    this.#changed({ kind: 'card', card: cardOf(card) })
+    return card
+  }
+
   /** What a project has on this computer for its work, the first seen first (`local-setup.ts`). */
   localThings(projectId?: string): LocalRow[] {
     return this.#db
@@ -3779,6 +3809,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'unread.ran':
     case 'lead.asked':
     case 'lend.asked':
+    case 'card.asked':
     case 'handed':
     case 'review.finished':
     case 'secret.saved':
@@ -3836,6 +3867,16 @@ export function withKnownLimits(
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
   return { ...info, limits: before.limits, limitsAt: at ?? null }
 }
+
+/** A card of Vecdo Bot as the engine keeps it, with the change that it stands for. */
+export type StoredCard = typeof botCards.$inferSelect
+
+/** A card as clients see it, without the change, which only its kind reads. */
+export const cardOf = ({ id, kind, words, state, said, result, at, until, endedAt }: StoredCard): BotCard => ({
+  ...{ id, kind, title: words.title, state, said },
+  ...(result === null ? {} : { result }),
+  ...{ at, until, endedAt },
+})
 
 /** A thing of the local setup as the engine keeps it, with how it finds it again (`items`). */
 export type LocalRow = typeof localThings.$inferSelect

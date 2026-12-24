@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
@@ -700,6 +701,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * shows a card for it. It lends nothing: only `bot.lend` does, with the signature of the app.
    */
   z.object({ type: z.literal('lend.asked'), accountId: Id, text: z.string() }),
+  /**
+   * In the chat of Vecdo Bot: it prepared a change of a known kind that only the user makes, so the engine shows a card for
+   * it, with words of its own. It changes nothing: only `bot.pressCard` does, with the signature of the app. How the card
+   * stands now is in `bot.cards`. `text` says it for clients without buttons.
+   */
+  z.object({ type: z.literal('card.asked'), cardId: Id, kind: z.string(), words: CardWords, text: z.string() }),
   /**
    * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
@@ -3658,7 +3665,8 @@ export const BotAction = z.object({
    * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, `ended` when the time
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
-   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not
+   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, `card` of a card that it
+   * prepared and what the user did with it, while the user is not
    * asked `chose` for an answer of Vecdo itself, `way`, `aside` and `flood` when a task was paused for wanting too much, and
    * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
@@ -3704,6 +3712,8 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('backup'), backup: Backup }),
   /** Something of the local setup of a project is new, was used or went (`local.list`). */
   z.object({ kind: z.literal('local'), projectId: Id }),
+  /** A card that Vecdo Bot prepared is new, or stands otherwise now (`bot.cards`). */
+  z.object({ kind: z.literal('card'), card: BotCard }),
   /** Vecdo Bot or its board, at most once in a moment, however much changes. */
   z.object({ kind: z.literal('bot'), bot: VecdoBot }),
 ])
@@ -4414,6 +4424,21 @@ export const methods = {
    * limit resets at `until`, which the app of the user signs. `null`: the user takes it back.
    */
   'bot.lend': { params: z.object({ accountId: Id, until: z.int().nullable() }), result: VecdoBot },
+  /** The cards that Vecdo Bot prepared, the newest first, at most 200. */
+  'bot.cards': { params: z.object({}), result: z.array(BotCard) },
+  /**
+   * The user pressed the button of a card (`card.asked`). `words`: all that the card said when they pressed it, so that
+   * the signature of their app covers what they saw, and it is refused when the engine has the card otherwise. `choice`:
+   * what they chose on it, for a kind that lets them. The engine looks at everything again first, and does nothing when
+   * something is not so any more. A card counts once: pressed again, the answer is how it stands. That comes at once when
+   * the work takes longer, and its end as a change.
+   */
+  'bot.pressCard': {
+    params: z.object({ id: Id, words: CardWords, choice: z.unknown().optional() }),
+    result: BotCard,
+  },
+  /** "Not now": the card ends, and nothing was changed. */
+  'bot.leaveCard': { params: z.object({ id: Id }), result: BotCard },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
    * user's app covers exactly that, and it is refused when the engine has it otherwise by now.
@@ -4848,6 +4873,7 @@ export class RequestError extends Error {
   }
 }
 
+export * from './cards.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'

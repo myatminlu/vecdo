@@ -897,7 +897,12 @@ export class Authority {
   /** The marked task whose words the bot has before it in the turn that it works on. */
   #carriedIn(botId: string): string | null {
     const turn = this.#store.findChat(botId)?.lastTurn
-    return turn && this.#carries?.turnId === turn.id ? this.#carries.from : null
+    return turn ? this.carries(turn.id) : null
+  }
+
+  /** The same in one turn of the bot, for the card that it prepares there (`cards.ts`). */
+  carries(turnId: string): string | null {
+    return this.#carries?.turnId === turnId ? this.#carries.from : null
   }
 
   close(): void {

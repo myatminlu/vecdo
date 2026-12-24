@@ -30,6 +30,7 @@ import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
@@ -95,6 +96,7 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   vecdoBot: VecdoBot
+  cards: Cards
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -185,6 +187,7 @@ class Connection implements Viewer, Speaker {
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
+  readonly #cards: Cards
   readonly #confirmations: Confirmations
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
@@ -221,6 +224,7 @@ class Connection implements Viewer, Speaker {
       automations,
       followUps,
       vecdoBot,
+      cards,
       computer,
       pauses,
       ideas,
@@ -249,6 +253,7 @@ class Connection implements Viewer, Speaker {
     this.#socket = socket
     this.#store = store
     this.#devices = devices
+    this.#cards = cards
     this.#confirmations = confirmations
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
@@ -473,6 +478,12 @@ class Connection implements Viewer, Speaker {
       'bot.handEverything': (params) => vecdoBot.handEverything(params),
       'bot.manage': (params) => vecdoBot.manage(params),
       'bot.lend': (params) => vecdoBot.lend(params),
+      'bot.cards': () => cards.list(),
+      // Only with the signature of the user's app, see `#granting`.
+      'bot.pressCard': () => {
+        throw new RequestError('unauthorized', 'Only your app presses a card')
+      },
+      'bot.leaveCard': (params) => cards.leave(params),
       'bot.log': ({ limit }) => vecdoBot.log(limit),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
@@ -743,6 +754,12 @@ class Connection implements Viewer, Speaker {
       subjects = this.#devices.adoptable(subjects, deviceId)
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
+    }
+    // Its card looks at everything again first, and only then keeps the signature with what the press grants.
+    if (method === 'bot.pressCard') {
+      return this.#cards.press(params as Params<'bot.pressCard'>, (work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, subjects, work),
+      )
     }
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
