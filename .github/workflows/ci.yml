@@ -20,9 +20,9 @@ jobs:
         # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
         os: [macos-15-intel, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    # A check stops only when something hangs, not because a runner is slow that day. Windows takes 26 to 32 minutes, and
-    # on 2026-12-21 its runners needed up to 1.6 times as long for the same Rust code, and with it more than 40.
-    timeout-minutes: 60
+    # A check stops only when something hangs, not because a runner is slow that day. On 2026-12-24 Windows took 43 to 57
+    # minutes, and one of its slower runners was stopped after 60 in the middle of tests that all passed until then.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
