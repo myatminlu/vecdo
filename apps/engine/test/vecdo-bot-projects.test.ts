@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { type ChatEvent, type Decision, PERMISSION, type Project } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
+import { clock } from '../src/vecdo-bot-board.ts'
 import { temporaryRepository, writeDatabase } from './helpers.ts'
 import {
   DAY,
@@ -55,6 +56,11 @@ const another = ({ client }: World) =>
 
 /** What a task is told that fails at once. */
 const BROKE = 'fail invalid'
+
+/** The cards that the engine showed for what the owner asked the bot to lead. */
+const cardsOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
+/** A time as the bot writes it, to the minute. */
+const minute = (time: number) => Math.ceil(time / MINUTE) * MINUTE
 
 /** What its chat says of what was handed over. */
 const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
@@ -469,4 +475,55 @@ test('the bot hears of a task once: through its main chat while that is told, an
   await settled()
   expect(wakesOf()).toHaveLength(3)
   expect(wakesOf()[2]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Top' }])
+})
+
+test('the owner asks it to lead a whole project until a time: one card says that, and only their press does it', async () => {
+  const world = await setup()
+  const { tell, task, chat, project } = world
+  const { handProject, now, led } = hands(world)
+  await task('Mine', BROKE)
+  const theirs = await task('Theirs', BROKE, { in: (await another(world)).id })
+  const until = minute(Date.now() + DAY)
+  const asks = { projects: [project.name.toUpperCase(), project.id], tasks: ['Mine', 'Theirs'], until: clock(until) }
+  const said = await tell('Lead the shop and Theirs until tomorrow.', tool('ask_to_lead', asks))
+  // Mine comes with its project, so it needs no line of its own.
+  expect(cardsOf(chat.events)).toMatchObject([{ projectIds: [project.id], workspaceIds: [theirs.workspaceId], until }])
+  const [card] = cardsOf(chat.events)
+  expect(card?.text).toContain(
+    `until ${clock(until)}? The whole project "${project.name}", "Theirs". Nothing is handed`,
+  )
+  expect(said).toContain(`It says until ${clock(until)}`)
+  expect([await led(), (await now())?.handedAt]).toEqual([[], null])
+  await handProject(true, until)
+  expect(await led()).toEqual(['Mine'])
+  // What it leads already needs no card.
+  const again = await tell('Lead the shop.', tool('ask_to_lead', { projects: [project.name], tasks: ['Mine'] }))
+  expect(again).toContain(`You lead "${project.name}", "Mine" already.`)
+  expect(cardsOf(chat.events)).toHaveLength(1)
+  // Without a time of theirs it has no end, which the card and the bot say.
+  expect(await tell('And Theirs.', tool('ask_to_lead', { tasks: ['Theirs'] }))).toContain('because you gave no time')
+  expect(cardsOf(chat.events).at(-1)).toMatchObject({ projectIds: [], until: null })
+})
+
+test('no card says a time that nobody named, or what the owner cannot hand over with it', async () => {
+  const world = await setup()
+  const { tell, chat, project, get } = world
+  const { handProject } = hands(world)
+  const asks = (args: Record<string, unknown>) => tell('Lead it.', tool('ask_to_lead', args))
+  expect(await asks({ projects: [(await get()).projectId] })).toContain('task by task, not as a whole')
+  expect(await asks({ projects: ['Nowhere'] })).toContain('There is no project "Nowhere"')
+  expect(await asks({ projects: 'all', tasks: [7] })).toContain('Say which tasks or projects.')
+  expect(await asks({ projects: Array(21).fill(project.name) })).toContain('At most 20 tasks and projects')
+  const until = (time: string) => asks({ projects: [project.name], until: time })
+  expect(await until('2099-12-24')).toContain('the day with its time')
+  expect(await until('tomorrow at 8')).toContain('the day with its time')
+  expect(await until(clock(Date.now() - HOUR))).toContain('is over already')
+  expect(cardsOf(chat.events)).toEqual([])
+  // Longer than a week is no choice on the card, so it asks them how long, and the engine takes no such time anyway.
+  const long = minute(Date.now() + 14 * DAY)
+  expect(await until(clock(long))).toContain('It asks them how long')
+  expect(cardsOf(chat.events)).toMatchObject([
+    { until: long, text: expect.stringContaining('for at most seven days?') },
+  ])
+  await expect(handProject(true, long)).rejects.toThrow('At most seven days')
 })

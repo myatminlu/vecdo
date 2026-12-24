@@ -6,6 +6,7 @@ import {
   Effort,
   FAMILY_NAMES,
   leftNow,
+  MOST_HANDED_MS,
   methods,
   nextAccounts,
   type Project,
@@ -16,6 +17,7 @@ import {
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import type { Computer } from './computer.ts'
+import { timeOf } from './follow-ups.ts'
 import { withoutSecrets } from './masking.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
@@ -63,7 +65,7 @@ function hasNoKeys(...texts: string[]): void {
   )
 }
 
-/** How many tasks one card names, so that the user can read all of them. */
+/** How many tasks and projects one card names, so that the user can read all of them. */
 const LEAD_AT_ONCE = 20
 
 /** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
@@ -154,7 +156,7 @@ export class BotTools {
           ...gives,
         })
       case 'ask_to_lead':
-        return this.#askToLead(caller.turn, args.tasks)
+        return this.#askToLead(caller.turn, args, text('until'))
       case 'ask_to_borrow':
         return this.#askToBorrow(caller.turn, text('login'))
       case 'message_task':
@@ -299,29 +301,80 @@ export class BotTools {
   }
 
   /**
-   * The card with which the user hands over tasks that they asked the bot to lead, as the owner chose on 2026-12-23. It
-   * grants nothing: the press of its button does, which their app signs. The engine writes it, so nothing that the bot
-   * says is on it, and only after words of the user in this turn, so that no task or page brings one up by itself.
+   * The card with which the user hands over tasks or whole projects that they asked the bot to lead, as the owner chose
+   * on 2026-12-23. It grants nothing: the press of its button does, which their app signs. The engine writes it, so of
+   * what the bot says only the time is on it, as a choice that the user sees and can change, and it comes only after
+   * words of the user in this turn, so that no task or page brings one up by itself.
    */
-  #askToLead(turn: Turn, asked: unknown): string {
+  #askToLead(turn: Turn, asked: Record<string, unknown>, when: string): string {
     this.#bot.mayAct()
     this.#afterOwner(turn, 'lead.asked')
-    const names = Array.isArray(asked) ? asked.filter((one): one is string => typeof one === 'string') : []
-    if (names.length === 0) throw new BotRefused('Say which tasks.')
-    if (names.length > LEAD_AT_ONCE) throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks on one card.`)
-    const tasks = new Map(names.map((name) => this.#task(name)).map((task) => [task.workspace.id, task] as const))
-    for (const { workspace, chat } of tasks.values()) {
-      if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
-      if (this.#bot.leads(chat.id)) tasks.delete(workspace.id)
+    const { projects, tasks, already } = this.#toLead(asked)
+    const led = already.length > 0 ? [`You lead ${already.join(', ')} already.`] : []
+    if (tasks.length + projects.length === 0) {
+      const how = 'in the menu of a project, or by taking a task back and handing it over again'
+      return [...led, `Until when, the owner changes ${how}.`].join(' ')
     }
-    if (tasks.size === 0) return 'You lead all of them already.'
-    const said = [...tasks.values()].map(({ workspace }) => `"${inLine(workspace.name, 80)}"`).join(', ')
+    const until = when ? this.#untilOf(when) : null
+    const long = until !== null && until > this.#now() + MOST_HANDED_MS
+    const what = [
+      ...projects.map(({ name }) => `the whole project "${inLine(name, 80)}"`),
+      ...tasks.map(({ name }) => `"${inLine(name, 80)}"`),
+    ].join(', ')
+    const ends = long ? 'for at most seven days' : `until ${until === null ? 'you take it back' : clock(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
-      workspaceIds: [...tasks.keys()],
-      text: `Hand over to Vecdo Bot? ${said}. Nothing is handed over until you press the button in the app.`,
+      ...{ workspaceIds: tasks.map(({ id }) => id), projectIds: projects.map(({ id }) => id), until },
+      text: `Hand over to Vecdo Bot ${ends}? ${upperFirst(what)}. Nothing is handed over until you press the button in the app.`,
     })
-    return `The owner sees a card for ${said}. You do not lead them yet: you are woken when they hand them over. Say in a sentence that the card is there.`
+    const says = long
+      ? 'It asks them how long, because seven days are the most, or until they take it back.'
+      : until === null
+        ? 'It says until they take it back, because you gave no time, and they can choose another one there.'
+        : `It says until ${clock(until)}, and they can choose another time there.`
+    return [
+      `The owner sees a card for ${what}. ${says} You do not lead them yet: you are woken when they hand them over.`,
+      ...led,
+      'Say in a sentence that the card is there, and until when it says.',
+    ].join(' ')
+  }
+
+  /** What the bot names for the card: what it does not lead yet, and the names of what it leads `already`. */
+  #toLead(asked: Record<string, unknown>): { projects: Project[]; tasks: Workspace[]; already: string[] } {
+    const names = (given: unknown) =>
+      Array.isArray(given) ? given.filter((one): one is string => typeof one === 'string') : []
+    const [ofTasks, ofProjects] = [names(asked.tasks), names(asked.projects)]
+    if (ofTasks.length + ofProjects.length === 0) throw new BotRefused('Say which tasks or projects.')
+    if (ofTasks.length + ofProjects.length > LEAD_AT_ONCE)
+      throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks and projects on one card.`)
+    // Named twice, by the id and the name, it is still one.
+    const projects = [...new Map(ofProjects.map((name) => this.#project(name)).map((one) => [one.id, one])).values()]
+    const tasks = [...new Map(ofTasks.map((name) => this.#task(name)).map((one) => [one.workspace.id, one])).values()]
+    const computer = projects.find((project) => project.computer)
+    if (computer) throw new BotRefused(`${computer.name} is handed over task by task, not as a whole.`)
+    const archived = tasks.find(({ workspace }) => workspace.archivedAt !== null)
+    if (archived) throw new BotRefused(`"${archived.workspace.name}" is archived.`)
+    const open = projects.filter(({ handedAt }) => !handedAt)
+    const own = tasks.filter(({ chat }) => !this.#bot.leads(chat.id)).map(({ workspace }) => workspace)
+    return {
+      projects: open,
+      // One that comes with its project on this card needs no line of its own.
+      tasks: own.filter(({ projectId }) => !open.some(({ id }) => id === projectId)),
+      already: [
+        ...projects.filter(({ handedAt }) => handedAt),
+        ...tasks.map(({ workspace }) => workspace).filter((workspace) => !own.includes(workspace)),
+      ].map(({ name }) => `"${inLine(name, 80)}"`),
+    }
+  }
+
+  /** Until when the user wants to hand something over, as the bot read it in their words: a day with its time. */
+  #untilOf(when: string): number {
+    // A day alone would be nine in the morning, which nobody said.
+    const at = /\d[T ]\d/.test(when) ? timeOf(when) : null
+    if (at === null) throw new BotRefused('Give until as the day with its time, like 2026-12-24T08:00.')
+    const now = this.#now()
+    if (at <= now) throw new BotRefused(`${clock(at)} is over already: it is ${clock(now)} now.`)
+    return at
   }
 
   /**
@@ -356,14 +409,15 @@ export class BotTools {
     return `The owner sees a card for ${name}. You may not use it yet: you are woken when they lend it. Say in a sentence that the card is there.`
   }
 
-  /** Throws without words of the user in this turn, or when it has its card of this kind already. */
+  /** Throws without words of the user in this turn, or when they have a card of this kind for their last words already. */
   #afterOwner(turn: Turn, card: 'lead.asked' | 'lend.asked'): void {
     const events = this.#store.readTurn(turn.id)
-    if (!events.some(isOwners)) {
+    const last = events.findLastIndex(isOwners)
+    if (last < 0) {
       throw new BotRefused('The owner wrote nothing in this turn, so there is nothing to ask them for. Tell them why.')
     }
-    if (events.some(({ type }) => type === card))
-      throw new BotRefused('You showed them a card in this turn already. Wait for what they do with it.')
+    if (events.slice(last).some(({ type }) => type === card))
+      throw new BotRefused('You showed them a card for this already. Wait for what they do with it.')
   }
 
   /** The login that the bot names, by its id or its name. Never the first of several: the owner may have meant another. */
@@ -601,6 +655,8 @@ interface Gives {
 /** A list of names as a tool got it, at most as many as a message can have. */
 const listed = (given: unknown): string[] =>
   (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string').slice(0, 10)
+
+const upperFirst = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 
 /** A name to compare: letters like those of Burmese can be written in more than one way. */
 const alike = (name: string) => name.normalize('NFC').trim().toLowerCase()

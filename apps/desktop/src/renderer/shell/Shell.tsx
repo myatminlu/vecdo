@@ -21,7 +21,7 @@ import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
-import { HandOvers } from '../bot/hand-overs.ts'
+import { HandOvers, handables } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
@@ -1101,23 +1101,18 @@ export function Shell({ client }: { client: EngineClient }) {
       client.request('bot.handOver', { id, projectId, category, title, rule, covers }),
     takeBack: (id: string) => client.request('bot.takeBack', { id }),
   }
-  // The tasks on a card of its chat, as they are now, whatever they were when it was shown.
+  // What is on a card of its chat, as it is now, whatever it was when the card was shown.
   const handOvers = {
-    find: (workspaceId: string) => {
-      const workspace = everything.workspaces.find(({ id }) => id === workspaceId)
-      if (!workspace || workspace.archivedAt !== null) return null
-      const taken = workspace.handedAt || (bot?.chatId && workspace.leadChatId === bot.chatId)
-      return {
-        ...{ id: workspaceId, name: workspace.name },
-        project: everything.projects.find(({ id }) => id === workspace.projectId)?.name ?? 'a project that is gone',
-        led: led.has(workspaceId) ? (taken ? ('taken' as const) : ('with' as const)) : ('no' as const),
-      }
-    },
-    project: (projectId: string) => everything.projects.find(({ id }) => id === projectId) ?? null,
+    ...handables({
+      ...{ projects: allProjects, workspaces: allWorkspaces, led, botId: bot?.chatId ?? null },
+      titleOf: (workspaceId) => realTasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title,
+    }),
     on: bot?.on === true,
     answering: bot?.answering === true,
-    hand: (workspaceId: string, to: boolean) => client.request('bot.hand', { workspaceId, to }),
-    handProject: (projectId: string, to: boolean) => client.request('bot.handProject', { projectId, to }),
+    hand: (workspaceId: string, to: boolean, until?: number | null) =>
+      client.request('bot.hand', { workspaceId, to, ...(until === undefined ? {} : { until }) }),
+    handProject: (projectId: string, to: boolean, until?: number | null) =>
+      client.request('bot.handProject', { projectId, to, ...(until === undefined ? {} : { until }) }),
   }
   // The login on a card of its chat, as the engine knows it now.
   const lending = {
