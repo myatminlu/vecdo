@@ -859,10 +859,11 @@ export class Runner {
       hub: { url: `${this.#hub.url}/mcp`, token },
       // Like Figma, which lets only certain apps sign in: the CLIs on its list connect themselves.
       direct: bot ? [] : this.#hub.direct(),
-      useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> =>
-        readOnly
-          ? { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
-          : this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, toolDetail(args)),
+      useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> => {
+        if (readOnly) return { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
+        const { detail, cut } = toolDetail(args)
+        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, { cut })
+      },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.

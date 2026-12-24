@@ -694,14 +694,15 @@ export class Decisions {
    * Asks before an agent uses a tool of an MCP server that may change or delete something, or that says it only reads
    * when the server is not trusted. Then `trust` offers to believe the server from now on. `alsoFull`: asked also in a
    * project with Full access, which answers everything else of this kind. `reach`: what the engine knows of what it
-   * changes, by which Vecdo Bot may allow it for the user; without it, only the user does.
+   * changes, by which Vecdo Bot may allow it for the user; without it, only the user does. `exact` and `cut`: what its
+   * words do not say, see `Teaches`.
    */
   allowTool(
     turn: Turn,
     title: string,
     detail: string,
     trust: { server: string; trust: () => void } | null = null,
-    { alsoFull = false, reach }: { alsoFull?: boolean; reach?: Judged | undefined } = {},
+    { alsoFull = false, ...more }: Pick<Asking, 'exact' | 'cut'> & Reaching = {},
   ): Promise<Permission> {
     const extra = trust && {
       label: trustLabel(trust.server),
@@ -709,7 +710,7 @@ export class Decisions {
         'Believe what it says about its tools: those it marks as only reading run without asking from now on.',
       chosen: trust.trust,
     }
-    return this.#allow(turn, { category: 'tool', title, detail, about: null }, { extra, alsoFull, reach })
+    return this.#allow(turn, { category: 'tool', title, detail, about: null }, { extra, alsoFull, ...more })
   }
 
   /**
@@ -721,7 +722,8 @@ export class Decisions {
     const title = `Use ${site} in the browser`
     const covers = `everything agents do on ${site} in the browser`
     const id = randomUUID()
-    const decision = { category: 'tool' as const, title, detail, about: null }
+    const consequence = 'Its agent may then use this site until its answer ends, with your sign-ins there.'
+    const decision = { category: 'tool' as const, title, detail, about: null, consequence }
     const allowed = await this.#allow(turn, decision, { covering: covers, reach, id })
     return { ...allowed, byBot: this.#store.findDecision(id)?.byBot === true }
   }
@@ -906,12 +908,8 @@ export class Decisions {
    */
   async #allow(
     turn: Turn,
-    decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool' },
-    {
-      alsoFull = false,
-      reach,
-      ...asking
-    }: Pick<Asking, 'extra' | 'covering' | 'id'> & { alsoFull?: boolean; reach?: Judged | undefined },
+    decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; consequence?: string },
+    { alsoFull = false, reach, ...asking }: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const given = this.#given(turn, decision, null, before, alsoFull)
@@ -993,7 +991,7 @@ export class Decisions {
     decision: Pick<Decision, 'category' | 'title' | 'detail' | 'about' | 'also'> &
       Partial<Pick<Decision, 'backup' | 'consequence'>>,
     asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
-    { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID() }: Asking,
+    { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID(), exact, cut }: Asking,
   ): Promise<Permission> {
     const projectId = this.#store.projectOf(turn.chatId)
     // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
@@ -1054,10 +1052,8 @@ export class Decisions {
       options.splice(options.length - 1, 0, everything)
     }
     const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
-    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id, {
-      asked,
-      folder,
-    })
+    const lesson = { asked, folder, exact, cut }
+    const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id, lesson)
     // Vecdo Bot says once or no (authority.ts). Whatever else came in its name would allow nothing.
     if (this.#store.getDecision(id).byBot && answer !== PERMISSION.once) {
       return { allowed: false, message: this.#refusal(id, answer, 'allow this', NOT_ANOTHER_WAY, afterRefusal) }
@@ -1112,8 +1108,10 @@ export class Decisions {
     // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
     // there, with why the bot said it.
     if (decision.aside?.state === 'allowed') {
-      // They were asked because they let its task do it.
-      this.#store.changeAside(id, { state: allows(decision, answer) ? 'used' : 'dropped', at: Date.now() })
+      // They were asked because they let its task do it, which may have wanted the same once more while it waited.
+      const state = allows(decision, answer) ? 'used' : 'dropped'
+      this.#store.changeAside(id, { state, at: Date.now() })
+      this.#store.settleAside(decision, state)
     } else if (decision.category !== 'question' && !decision.aside) {
       if (allows(decision, answer)) this.#store.settleAside(decision, 'used')
       else if (by === 'user') this.#store.settleAside(decision, 'dropped')
@@ -1133,7 +1131,7 @@ export class Decisions {
     parts: readonly Part[],
     id: string = randomUUID(),
     /** What it asks to allow, by which an answer of the user teaches something. `null`: nothing. */
-    lesson: Pick<Lesson, 'asked' | 'folder'> | null = null,
+    lesson: (Pick<Lesson, 'asked' | 'folder'> & Pick<Asking, 'exact' | 'cut'>) | null = null,
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
     // ended while this question was made ready, which may take a while, asks nothing. Checked in the same tick as the
@@ -1144,8 +1142,11 @@ export class Decisions {
       // Kept with the question in the same moment, so that no app tells the user of what Vecdo Bot looks at first.
       const authority = this.#gate?.judge(turn.chatId, parts) ?? null
       const line = decision.detail ?? null
-      const learned = lesson && this.#gate?.teaches(turn.chatId, { ...lesson, parts, line }, authority)
-      const teaches: Teaches | null = learned ? { ...learned, folder: lesson.folder } : null
+      const { asked, folder, exact, cut } = lesson ?? { asked: [], folder: null }
+      const learned = lesson && this.#gate?.teaches(turn.chatId, { asked, folder, parts, line }, authority)
+      const teaches: Teaches | null = learned
+        ? { ...learned, folder, ...(exact ? { exact } : {}), ...(cut ? { cut } : {}) }
+        : null
       // As the store has them, so that a command with a secret of the task is the same command again.
       const step = this.#store.quoted(turn.chatId, { ...decision, detail: line })
       const aside = this.#letDo?.take({ ...step, chatId: turn.chatId, teaches }) ?? null
@@ -1214,6 +1215,15 @@ interface Asking {
   /** Where the command runs, see `placeIn`. */
   folder?: string | null
   id?: string
+  /** What its words do not say, and that they are too long to say all of it, see `Teaches`. */
+  exact?: string | undefined
+  cut?: boolean | undefined
+}
+
+/** How far a tool reaches: whether it is asked also with Full access, and by what Vecdo Bot may allow it. */
+interface Reaching {
+  alsoFull?: boolean
+  reach?: Judged | undefined
 }
 
 /** What an agent does not do after a refusal. */

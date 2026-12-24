@@ -39,7 +39,8 @@ export function toolTitle(server: string, tool: string): string {
   return server === HUB_NAME && rest.length > 0 ? `${inner}: ${rest.join('__')}` : `${server}: ${tool}`
 }
 
-const DETAIL_LENGTH = 2_000
+/** How much of the arguments of a tool its question has: as much as Vecdo Bot reads of a command (`isShownWhole`). */
+const DETAIL_LENGTH = 8_000
 const FOUND = 20
 
 /** The engine's own search. It never asks, because it only reads. */
@@ -375,13 +376,15 @@ export class Hub {
         !found.trusted && !asks(found.tool, { ...found, trusted: true })
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
+      const { detail, cut } = toolDetail(args)
       const permission = await this.#decisions.allowTool(
         caller.turn,
         `Use ${found.tool.name} of ${found.server}`,
-        toolDetail(args),
+        detail,
         trust,
         {
           reach: toolOf(found.tool.name, { trusted: found.trusted, deletes: found.tool.annotations?.destructiveHint }),
+          cut,
         },
       )
       if (!permission.allowed) return failure(permission.message)
@@ -474,7 +477,8 @@ export class Hub {
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
         // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
-        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
+        // Its words say what it is for, and not what is in it.
+        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND, exact: installer.digestOf(id) },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.
@@ -524,10 +528,11 @@ export class Hub {
   }
 }
 
-/** The arguments of a tool, for its question, cut when they are long. */
-export function toolDetail(args: Record<string, unknown>): string {
+/** The arguments of a tool, for its question. `cut`: they are long, so it does not show all of them. */
+export function toolDetail(args: Record<string, unknown>): { detail: string; cut: boolean } {
   const detail = JSON.stringify(args, null, 2)
-  return detail.length > DETAIL_LENGTH ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail
+  const cut = detail.length > DETAIL_LENGTH
+  return { detail: cut ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail, cut }
 }
 
 const text = (words: string): CallToolResult => ({ content: [{ type: 'text', text: words }] })
