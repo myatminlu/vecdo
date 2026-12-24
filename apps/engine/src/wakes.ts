@@ -83,8 +83,8 @@ export interface BotWakes {
   /** Whether a chat is the one of Vecdo Bot. */
   is(chatId: string): boolean
   isAwake(): boolean
-  /** Whether it answers the questions of its tasks, so that it is asked before anyone else. */
-  isAnswering(): boolean
+  /** Whether it answers the questions of this task, so that it is asked before anyone else. */
+  isAnswering(chatId: string): boolean
   /** What is so now of a row of one of its own kinds, `null` for one that the queue knows. */
   look(wake: Wake, now: number): Looked | null
   /** Wakes it for all of this. `null`: it was woken, else in how many milliseconds to look again. */
@@ -294,7 +294,7 @@ export class Wakes {
     const main = mainOf(this.#store, task)
     let told = [...lead, ...bot]
     if (main && managesOf(this.#store, main) === 'bot') told = bot
-    else if (main && kind === 'task.asks') told = [...lead, ...(this.#bot?.isAnswering() ? bot : [])]
+    else if (main && kind === 'task.asks') told = [...lead, ...(this.#bot?.isAnswering(chatId) ? bot : [])]
     else if (main && botId && (kind === 'task.failed' || kind === 'task.waits')) {
       const unsolved = { kind: 'task.unsolved', id: botRow(`unsolved:${id.slice(id.indexOf(':') + 1)}`) }
       return [...lead, { lead: botId, ...unsolved, inMs: this.#delays.unsolvedMs }]

@@ -313,10 +313,11 @@ const ENDS = [
   'its project is taken back',
   'the time of everything is over',
   'everything is taken back',
+  'its answering is taken away, which ends everything',
   'the bot is turned off, which ends everything',
 ]
 test.each(ENDS)('a main chat hears what only the bot was told when %s', async (how) => {
-  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const world = await setup({ answers: how.startsWith('its answering'), wakes: { unsolvedMs: 60_000 } })
   const { client, woken, project, clock, turnOn } = world
   const until = Date.now() + HOUR
   const isOver = how.endsWith('is over')
@@ -330,7 +331,9 @@ test.each(ENDS)('a main chat hears what only the bot was told when %s', async (h
   const done = await top.below('Done', 'Say hello')
   await woken(3)
   const asking = await top.below('Asking', 'ask Which one? | A | B')
-  await woken(4)
+  // With everything nothing waits for an answer: Vecdo gives one when the bot does not, and the task ends.
+  const asks = everything === undefined
+  await woken(asks ? 4 : 5)
   expect(wokenIn(top.events)).toEqual([])
   if (isOver) clock.ahead += 2 * HOUR
   else if (how === 'its project is taken back')
@@ -338,14 +341,15 @@ test.each(ENDS)('a main chat hears what only the bot was told when %s', async (h
   else if (how === 'everything is taken back') await client().request('bot.handEverything', { to: false })
   else {
     const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
-    await client().request('bot.switch', { on: false, ...places })
+    const off = how.startsWith('the bot is turned off') ? { on: false } : { on: true, answers: false }
+    await client().request('bot.switch', { ...off, ...places })
   }
   const heard = () => wokenIn(top.events).flat()
   await vi.waitFor(() => expect(heard()).toHaveLength(2), PATIENTLY)
   expect(new Map(heard().map(({ chatId, kind }) => [chatId, kind]))).toEqual(
     new Map([
       [done.id, 'task.finished'],
-      [asking.id, 'task.asks'],
+      [asking.id, asks ? 'task.asks' : 'task.finished'],
     ]),
   )
   const mine = async () =>
@@ -426,7 +430,7 @@ test('the bot starts a task under a main chat, within its brakes, and what its o
 
 test('a new task is of who leads the task that it comes from, also where someone else leads the main chat above', async () => {
   const world = await setup({ wakes: { unsolvedMs: 60_000 } })
-  const { has, tell, chat, client, project, task, start, inputs, eventsOf, get } = world
+  const { has, tell, chat, client, project, task, startOwn, inputs, eventsOf, get } = world
   await client().request('project.access', { id: project.id, access: 'full' })
   const named = async (name: string) =>
     (await client().request('workspace.list', { projectId: project.id })).find((one) => one.name === name)
@@ -441,7 +445,7 @@ test('a new task is of who leads the task that it comes from, also where someone
   const ofOwner = (under: string) => ({ under, led: false, unguarded: true })
   const byBot = (name: string, under: string) =>
     tell('One more.', tool('new_task', { project: project.id, name, task: `Say ${name}`, under }))
-  const byAgent = (chatId: string, name: string) => start(chatId, tool('new_task', { name, task: `Say ${name}` }))
+  const byAgent = (chatId: string, name: string) => startOwn(chatId, tool('new_task', { name, task: `Say ${name}` }))
 
   // Only one task of the user's own main chat is handed over.
   const top = await task('Top', 'Lead')

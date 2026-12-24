@@ -235,10 +235,10 @@ export function toldAccess(
   store: Store,
   projectId: string,
   chatId: string | null,
-): { access: ProjectAccess; led: boolean } {
-  if (chatId === null) return { access: store.getProject(projectId).access, led: false }
+): { access: ProjectAccess; led: boolean; unasked: boolean } {
+  if (chatId === null) return { access: store.getProject(projectId).access, led: false, unasked: false }
   const { unguarded, led } = accessOf(store, projectId, chatId)
-  return { access: unguarded ? 'full' : 'guarded', led }
+  return { access: unguarded ? 'full' : 'guarded', led, unasked: store.withoutAsking(chatId) }
 }
 
 /** The guard that Full access leaves the checks of a chat, `null` where they run in the data guard, see `accessOf`. */

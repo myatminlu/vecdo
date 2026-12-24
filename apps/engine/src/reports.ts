@@ -1,6 +1,6 @@
 import type { Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
-import { CONTINUE, problemsIn } from '@vecdo/protocol'
-import { aboutLines, inReplyTo } from './instructions.ts'
+import { answeredItself, CONTINUE, problemsIn } from '@vecdo/protocol'
+import { aboutLines, DECIDE_YOURSELF, inReplyTo } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
@@ -29,12 +29,10 @@ export function brief(
       ? []
       : [{ at: turn.createdAt, text: `## ${time(turn.createdAt)}\n${cut(texts.join('\n\nWhile it worked: '), LONG)}` }]
   })
-  const answers = decisions
-    .filter(({ status, category }) => status === 'answered' && category === 'question')
-    .map((d) => ({
-      at: d.createdAt,
-      text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"${d.byBot ? ` (${BY_BOT})` : ''}\n${d.answer}`,
-    }))
+  const answers = decisions.filter(isDecided).map((d) => ({
+    at: d.createdAt,
+    text: `## ${time(d.createdAt)}, answer to "${oneLine(d.title)}"${notTheirs(d)}\n${d.answer}`,
+  }))
   const parts = [...messages, ...answers].sort((a, b) => a.at - b.at).map(({ text }) => text)
   return page('What the user asked for in this task', 'The newer one counts when two contradict each other.', parts)
 }
@@ -133,8 +131,7 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'tool.started') add('tools', `- ${event.kind}: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
-    if (event.type === 'decision.answered')
-      add('other', `**${event.byBot ? 'Vecdo Bot, not the user' : 'User'}:** ${event.answer}`)
+    if (event.type === 'decision.answered') add('other', `**${answeredBy(event)}:** ${event.answer}`)
     if (event.type === 'task.moved' && event.did === 'moved')
       add('other', `**Vecdo:** The task moved from the project ${event.from.name} to ${event.to.name}.`)
     if (event.type === 'message.added') {
@@ -148,6 +145,13 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'turn.failed') add('other', `Failed: ${event.message}`)
   }
   return parts.map(({ text }) => text.trim()).filter(Boolean)
+}
+
+/** Who answered something, as the notes say it: what is no word of the user never stands there as one. */
+function answeredBy({ byBot, instead }: Extract<TurnEvent, { type: 'decision.answered' }>): string {
+  if (!byBot) return 'User'
+  if (!instead) return 'Vecdo Bot, not the user'
+  return `Vecdo, not the user${instead === 'aside' ? ', who has not decided it' : ''}`
 }
 
 /**
@@ -181,17 +185,31 @@ function checksIn(events: TurnEvent[]): string[] {
   return [...last].map(([name, ok]) => `${name}: ${ok ? 'passed' : 'failed'}`)
 }
 
-/** After an answer that Vecdo Bot gave, so that nobody takes it for a decision of the user. */
-export const BY_BOT = 'answered by Vecdo Bot, not by the user, who may still decide otherwise'
+/** After an answer that Vecdo Bot or Vecdo itself gave, so that nobody takes it for a decision of the user. */
+export function notTheirs(decision: Pick<Decision, 'category' | 'answer' | 'byBot' | 'bot' | 'aside'>): string {
+  // That its agent decides it itself says who says it.
+  if (!decision.byBot || decision.answer === DECIDE_YOURSELF) return ''
+  if (decision.aside) return ' (set aside for the user, who has not decided it)'
+  if (decision.bot?.way) return ' (told to do it in another way first: the user has not decided it)'
+  const who = answeredItself(decision) ? 'Vecdo, with what its agent recommended' : 'Vecdo Bot'
+  return ` (answered by ${who}, not by the user, who may still decide otherwise)`
+}
 
-/** What the user has decided in any task of the project. */
+/** Whether a question has an answer that others go by, and not only that its agent decides it itself. */
+const isDecided = ({ status, category, answer }: Decision) =>
+  status === 'answered' && category === 'question' && answer !== DECIDE_YOURSELF
+
+/**
+ * What the user has decided in any task of the project, and Vecdo Bot in their place. What Vecdo went on with because
+ * nobody answered holds for the task that asked alone: no other one takes it for settled.
+ */
 export function decisionLog(decisions: (Decision & { task: string })[]): string {
   const parts = decisions
-    .filter(({ status, category }) => status === 'answered' && category === 'question')
+    .filter((decision) => isDecided(decision) && !answeredItself(decision))
     .slice(-200)
     .map(
       (d) =>
-        `- ${time(d.createdAt)}, ${d.task}: **${oneLine(d.title)}** ${cut(oneLine(d.answer ?? ''), 500)}${d.byBot ? ` (${BY_BOT})` : ''}`,
+        `- ${time(d.createdAt)}, ${d.task}: **${oneLine(d.title)}** ${cut(oneLine(d.answer ?? ''), 500)}${notTheirs(d)}`,
     )
   return page('What the user has decided', 'Newest last. The newer one counts when two contradict each other.', [
     parts.join('\n') || 'Nothing yet.',

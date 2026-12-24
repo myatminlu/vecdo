@@ -8,7 +8,7 @@ import { phoneCards } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
 import { temporaryRepository } from './helpers.ts'
 import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
-import { atLimit, HOUR, PATIENTLY, settled, tool, works } from './vecdo-bot-setup.ts'
+import { atLimit, HOUR, hands, listOf, PATIENTLY, settled, tool, uses, works } from './vecdo-bot-setup.ts'
 
 // What a phone of the user is told of the engine beside the chat (`phone-view.ts`): what waits for them, how the tasks
 // stand and how the bot is, with the button that stops it, and nothing else.
@@ -151,6 +151,22 @@ test('a question that Vecdo Bot looks at first is no card, until it leaves it to
   await sees(line, { cards: [{ task: 'Colour', title: 'Which colour?' }] })
   // At no time before.
   expect(line.of('view').filter(({ cards }) => cards?.length)).toHaveLength(1)
+})
+
+test('what is set aside while everything is handed over never waits on a phone, and is not told there', async () => {
+  const world = await botWithPhone({ answers: true })
+  const { comes, plan, tell, task, has } = world
+  await tell('Build the shop while I sleep.', 'Yes.')
+  await hands(world).handEverything(true)
+  const line = await comes()
+  plan.tasks.set('Go on', uses('run gh release create v1', 'The rest.'))
+  await task('Shop', 'Go on')
+  await has('Shop', 'finished')
+  expect(await listOf(world)).toMatchObject([{ category: 'publish', detail: 'gh release create v1', name: 'Shop' }])
+  await sees(line, { cards: [], tasks: [{ name: 'Shop', led: true }] })
+  await settled()
+  expect(line.of('view').filter(({ cards }) => cards?.length)).toEqual([])
+  expect(line.frames.join('\n')).not.toContain('gh release')
 })
 
 // Of the questions that wait for the user here only one of an agent: those of the engine itself have a test of their own.

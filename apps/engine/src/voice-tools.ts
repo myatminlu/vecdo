@@ -83,7 +83,7 @@ const NOW: Record<ChatStatus, string> = {
   failed: 'failed',
   stopped: 'was stopped',
   interrupted: 'was cut off',
-  paused: 'is paused by the user',
+  paused: 'is paused',
 }
 
 /** How the model names what is on the screen. */

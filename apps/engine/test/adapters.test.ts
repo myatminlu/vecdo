@@ -242,6 +242,16 @@ test.each(['claude', 'codex'] as const)('%s: a question is answered in the words
   expect(events.map((e) => e.event.type)).toEqual(expect.arrayContaining(['decision.asked', 'decision.answered']))
 })
 
+test.each(['claude', 'codex'] as const)('%s: an answer that the user did not give says so', async (family) => {
+  const { client, account, say } = await setup({ minuteMs: 100 })
+  const id = await account(family, 'one')
+  await client.request('settings.set', { answerAfter: 1 })
+  const { text } = await say(id, 'ask Which one? | Sheet | Page (Recommended)')
+  const said = 'Nobody answered in time, so Vecdo went on with the option you recommended: Page (Recommended)'
+  const answers = family === 'claude' ? { 'Which one?': said } : { asked: { answers: [said] } }
+  expect(JSON.parse(text)).toEqual(answers)
+})
+
 test.each([
   ['question while working', 'while working: '],
   ['question and then nothing left to do', 'new turn: '],

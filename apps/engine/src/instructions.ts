@@ -5,6 +5,7 @@ import type {
   AutomationMode,
   Check,
   DeciderItem,
+  Decision,
   FailureReason,
   FollowUp,
   LeftToYou,
@@ -12,8 +13,9 @@ import type {
   Quote,
   Turn,
   TurnEvent,
+  Way,
 } from '@vecdo/protocol'
-import { type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
+import { answeredItself, type ProjectAccess, STATUS_FENCE } from '@vecdo/protocol'
 import type { FigmaApp } from './mcp-servers.ts'
 
 // What the engine says to agents. It is together in one file, because these texts refer to each other.
@@ -482,6 +484,19 @@ const LED_NOTE = `# Who leads this task
 Vecdo Bot, an agent, leads this task for the user, and what you ask may go to it first. When it answered or refused, the result says so: that is no word of the user, and what you have to ask them you still ask. What it leaves to them they answer themselves, which can take longer. Ask as you always do, each thing by itself, with what it does, why, and how it is undone. Vecdo tells from the command itself who may answer, never from what you say of it: so never word a question or a command to look smaller than it is, and do not try another way after a no.`
 
 /**
+ * The same while the user handed over everything and is not asked (`Store.withoutAsking`), as the owner decided on
+ * 2026-12-24: all that needs nobody is done first, and nothing waits for them.
+ */
+const UNASKED_NOTE = `# The user is not asked now
+The user handed everything over to Vecdo Bot and wants all of it to go on without them, safely. Nobody asks them anything while that lasts, so never wait for them:
+- Do first all that needs nobody. When something cannot go on, do everything else of the task that can, in whatever order works, before you end.
+- What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
+- What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.
+- One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
+- What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
+- Never end only to wait for the user. In the block at the end, "decide" has only what is really theirs: what you could decide, you have decided.`
+
+/**
  * How every final answer ends, so that the user always knows where the task stands: what is done, what still runs,
  * what is left, what they decide, and what they should know. It is a block that Vecdo draws as a checklist with a colour
  * for each kind, as the owner chose on 2026-12-09; the agent sorts each point itself. The rules of the user come after it
@@ -557,6 +572,7 @@ export interface Repository {
  * the same product. `main`: the branch that the Changes of the task compare it with, when it is known. `skills`: the
  * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`:
  * Vecdo Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
+ * `unasked`: and the user is not asked there, because they handed over everything.
  */
 export function instructions(
   notes: Notes | null,
@@ -569,6 +585,7 @@ export function instructions(
   main: MainBranch | null = null,
   skills: ReadonlySet<string> = new Set(),
   led = false,
+  unasked = false,
 ) {
   if (computer) {
     const guard = access === 'full' ? (led ? MINIMUM_GUARD_NOTE : COMPUTER_FULL_ACCESS) : COMPUTER_GUARD
@@ -581,7 +598,7 @@ export function instructions(
   const parts = [
     ...[WORK, aboutSkills(skills), SHOW_FIRST, CHECK_IT, SHOW_HERE],
     access === 'full' ? (led ? MINIMUM_GUARD_NOTE + SERVICES_IN_MINIMUM : FULL_ACCESS_NOTE) : GUARD_NOTE,
-    led && LED_NOTE,
+    ...[led && LED_NOTE, unasked && UNASKED_NOTE],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
@@ -1107,6 +1124,15 @@ export const rulesChanged = (rules: Rules) =>
       : 'The user has changed the rules. There are none any more, so the earlier ones do not count.',
   )
 
+/** Why a turn was paused, for the agent that goes on with it. */
+function pausedWhy(pause: TurnEvent | undefined): string {
+  if (pause?.type !== 'turn.paused') return 'because the task was paused for a while, and it goes on now'
+  if (pause.by === 'account') return 'because the user paused the account that worked on it, and it goes on now'
+  if (pause.why)
+    return 'because Vecdo paused the task until the user lets it go on, which they do now. Do first what needs nobody, and ask for little at once'
+  return 'because the user paused the task for a while, and it goes on now'
+}
+
 /** How the last turn ended, when it did not end by itself. */
 export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEvent[]): string {
   if (status === 'finished' || status === 'running') return ''
@@ -1115,13 +1141,10 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   // Notices and the wait for a limit may come after the failure.
   const end = events.findLast((event) => event.type === 'turn.failed')
   const pause = events.findLast((event) => event.type === 'turn.paused')
-  const byAccount = pause?.type === 'turn.paused' && pause.by === 'account'
   const why = {
     stopped: 'by the user',
     // Not an error and nothing to worry about: the user held the work for a while.
-    paused: byAccount
-      ? 'because the user paused the account that worked on it, and it goes on now'
-      : 'because the user paused the task for a while, and it goes on now',
+    paused: pausedWhy(pause),
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
@@ -1131,23 +1154,68 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
 }
 
+// ---- While the user is not asked ----
+
+/** The answer to a question of an agent that nobody answers while the user is not asked, see `ownAnswer`. */
+export const DECIDE_YOURSELF =
+  'Nobody answers this now, because the user handed everything over and is not asked. This is from Vecdo, the app, not from the user, and it is no permission. Decide it yourself: take what can be changed most easily later, go on with that, and say in your final answer what you chose and why.'
+
+/**
+ * What an agent is told of a step that is set aside for the user (`Aside`). `again`: nobody has decided it, which may be
+ * otherwise later: said at its first try alone, or it would try without an end. It does not say why it is theirs, so
+ * that a task that something fooled cannot word its next try by that: the user reads it on their list.
+ */
+export const asideWords = (again: boolean): string =>
+  `This is not possible now, so it has not been done. The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ' Nobody could look at this now, so try exactly the same once more when all the rest is done, and only once.' : ''}`
+
+/** Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. */
+export const spendAside = (label: string): string =>
+  `It works with "${label}", which costs money, and only you decide how much more it may spend. That is on your list.`
+
+/** How an agent is told to do something in another way first, so that nobody has to be asked. */
+export const WAY_WORDS: Record<Way, string> = {
+  plain:
+    'Nothing of this has run: Vecdo cannot read what it would run, and the user handed everything over and is not asked now. Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
+  alone:
+    'Nothing of this has run: the line takes something away and does more besides, so Vecdo cannot keep first what goes. Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. What one command takes away at once, like several files that one rm names, is one thing. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
+  own: 'Nothing of this has run: this push reaches more than the branch of this task, and the user handed everything over and is not asked now. Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use only the user changes, so say in your final answer what waits for them.',
+}
+
+/**
+ * What an agent reads as the answer to its question when it is not the user's, so that it does not tell them that they
+ * chose what others chose, nor takes it for their permission. `null` for an answer of the user.
+ */
+export function answeredFor(
+  decision: Pick<Decision, 'category' | 'byVecdo' | 'byDecider' | 'byBot' | 'bot'>,
+  answer: string,
+): string | null {
+  // It says itself who says it.
+  if (answer === DECIDE_YOURSELF) return answer
+  if (answeredItself(decision))
+    return `Nobody answered, because the user handed everything over and is not asked now, so Vecdo went on with the option you recommended: ${answer}\nIt is no permission of the user.`
+  if (decision.byBot)
+    return `Vecdo Bot, which leads this task for the user, answered in their place: ${answer}\nIt is no permission of the user: what you have to ask them, you still ask.`
+  if (decision.byVecdo) return `Nobody answered in time, so Vecdo went on with the option you recommended: ${answer}`
+  if (decision.byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
+  return null
+}
+
 /** The questions of Vecdo itself, which it asks again when it comes to them: never kept for a task that is paused. */
 export const isOwnQuestion = (title: string) => title.startsWith(CHECKS_STILL_FAIL)
 
 /**
- * What a task that goes on after a pause is told of what it waited for then: the questions that the user has answered
- * now, and the steps that waited for a permission, which did not happen and are done again, so that the user is asked.
+ * What a task that goes on after a pause is told of what it waited for then: the questions that are answered now, with
+ * who answered them (`answeredFor`), and the steps that waited for a permission, which did not happen and are done again,
+ * so that the user is asked.
  */
 export function keptThen(answered: { title: string; answer: string }[], again: string[]): string {
   const cut = (text: string) => text.slice(0, 2_000)
-  const answers = answered.map(
-    ({ title, answer }) => `\n- You asked: ${cut(title)}\n  The user answered: ${cut(answer)}`,
-  )
+  const answers = answered.map(({ title, answer }) => `\n- You asked: ${cut(title)}\n  ${cut(answer)}`)
   const steps = again.map((title) => `\n- ${title.slice(0, 500)}`)
   return (
     (answers.length > 0
       ? note(
-          `When the task was paused you waited for the user to answer. The user has answered now, so do not ask this again, and go on with the answer:${answers.join('')}`,
+          `When the task was paused you waited for the user to answer. It is answered now, so do not ask this again, and go on with the answer:${answers.join('')}`,
         )
       : '') +
     (steps.length > 0

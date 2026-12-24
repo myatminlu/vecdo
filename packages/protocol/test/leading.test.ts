@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { type Leading, ledTasks } from '../src/index.ts'
+import { type Leading, type LeadingBy, ledTasks, unaskedTasks } from '../src/index.ts'
 
 // Which tasks Vecdo Bot leads: the nearest word of the user counts, on the way from a task up through its main chats.
 
@@ -11,17 +11,18 @@ const task = (id: string, more: Partial<Leading> = {}): Leading => ({
   leadChatId: null,
   ...more,
 })
+const by = (projects: string[], everything: { kept: string[] } | null): LeadingBy => ({
+  botId: BOT,
+  projects: ['shop', 'site', 'computer'].map((id) => ({
+    ...{ id, computer: id === 'computer', handedAt: projects.includes(id) ? 1 : null },
+  })),
+  placeOf: (chatId) => (chatId.startsWith('chat-') ? chatId.slice('chat-'.length) : undefined),
+  everything,
+})
 const led = (tasks: Leading[], projects: string[] = [], everything: { kept: string[] } | null = null) =>
-  [
-    ...ledTasks(tasks, {
-      botId: BOT,
-      projects: ['shop', 'site', 'computer'].map((id) => ({
-        ...{ id, computer: id === 'computer', handedAt: projects.includes(id) ? 1 : null },
-      })),
-      placeOf: (chatId) => (chatId.startsWith('chat-') ? chatId.slice('chat-'.length) : undefined),
-      everything,
-    }),
-  ].toSorted()
+  [...ledTasks(tasks, by(projects, everything))].toSorted()
+const unasked = (tasks: Leading[], projects: string[] = [], everything: { kept: string[] } | null = null) =>
+  [...unaskedTasks(tasks, by(projects, everything))].toSorted()
 
 test('it leads what it started, what was handed over, and what these split off', () => {
   const tasks = [
@@ -96,4 +97,30 @@ test('everything is every project but This computer, and only what was taken bac
   expect(led(tasks, ['computer'], { kept: ['shop', 'site'] })).toEqual(['here-handed'])
   // Until its own time is over it is handed over by itself, also when it was taken back before that.
   expect(led([task('again', { handedAt: 2 })], [], { kept: ['again'] })).toEqual(['again'])
+})
+
+test('nobody is asked in what is handed over with everything, and in nothing that came one by one', () => {
+  const tasks = [
+    task('a'),
+    task('a-split', { leadChatId: 'chat-a', projectId: 'site' }),
+    task('b', { projectId: 'site' }),
+    task('b-split', { leadChatId: 'chat-b' }),
+    task('started', { leadChatId: BOT }),
+    task('handed', { handedAt: 1 }),
+    task('here', { projectId: 'computer', handedAt: 1 }),
+    task('here-split', { projectId: 'computer', leadChatId: 'chat-a' }),
+  ]
+  // Led as before, each asks.
+  expect(led(tasks, ['shop'])).toEqual(['a', 'a-split', 'b-split', 'handed', 'here', 'here-split', 'started'])
+  expect(unasked(tasks, ['shop', 'site'])).toEqual([])
+  const all = ['a', 'a-split', 'b', 'b-split', 'handed', 'started']
+  expect(unasked(tasks, [], { kept: [] })).toEqual(all)
+  // Taken back: a task asks with what it split off, and a project with all in it, whoever leads them.
+  expect(unasked(tasks, [], { kept: ['a'] })).toEqual(['b', 'b-split', 'handed', 'started'])
+  expect(unasked(tasks, [], { kept: ['shop'] })).toEqual(['a-split', 'b'])
+  // Handed over by themselves again they are led, and ask.
+  const again = tasks.map((one) => (one.id === 'a' ? { ...one, handedAt: 2 } : one))
+  expect(led(again, ['shop'], { kept: ['a', 'shop'] })).toContain('a-split')
+  expect(unasked(again, ['shop'], { kept: ['a'] })).toEqual(['b', 'b-split', 'handed', 'started'])
+  expect(unasked(again, ['shop'], { kept: ['a', 'shop'] })).toEqual(['b'])
 })

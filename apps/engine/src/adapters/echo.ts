@@ -131,7 +131,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           if (verb === 'ask') {
             const [title = '', ...options] = rest.split('|').map((part) => part.trim())
             const choices = options.map((label) => ({ label, description: null }))
-            text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false })}`
+            text = `You said: ${await ask({ title, detail: null, options: choices, multiple: false }, true)}`
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
             // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where

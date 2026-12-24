@@ -418,12 +418,7 @@ export class Hub {
     if ((await this.#servers.isSignedIn(server.name, account.id)) === true)
       return this.#goOn(turn, server.name, account.label)
     const answer = await this.#decisions.signIn(turn, { server: server.name, login: account.label, cli })
-    if (!answer.signIn) {
-      const said = answer.said ? ` They said: ${answer.said}` : ''
-      return text(
-        `The user does not sign in to ${server.name} now.${said} Go on without it, and say in your final answer what needs it.`,
-      )
-    }
+    if (!answer.signIn) return text(answer.told)
     const result = await this.#servers.signInLogin(server.name, account.id).catch((error: unknown) => {
       throw new Error(`The sign-in did not start: ${error instanceof Error ? error.message : String(error)}`)
     })

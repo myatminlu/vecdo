@@ -7,6 +7,7 @@ import {
   EFFORT_NAMES,
   type Job,
   type News,
+  pausedBy,
   problemsIn,
   type Quote,
   type Reference,
@@ -763,7 +764,7 @@ export function Conversation({
                 )
               }
               if (note.kind === 'paused') {
-                const who = note.by === 'user' ? 'Paused by you' : 'Paused, because its account is paused,'
+                const who = `${pausedBy(note)}${note.by === 'account' ? ',' : ''}`
                 return (
                   <Ended
                     key={block.key}

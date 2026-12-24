@@ -36,12 +36,15 @@ export async function setup({
   folder = temporaryFolder(),
   again,
   repository,
+  minuteMs,
 }: {
   platform?: NodeJS.Platform
   folder?: string
   again?: Awaited<ReturnType<typeof newChat>> & { turns: number }
   /** The repository of the project, for a test that needs more than an empty one. */
   repository?: string
+  /** How long a minute is for a question that is answered after some minutes. */
+  minuteMs?: number
 } = {}) {
   const guard = vi.fn((command: string[], _writable: string[], _closed?: string[], _logins?: string[]) => command)
   const userSkills = join(folder, 'skills')
@@ -65,7 +68,10 @@ export async function setup({
     else back.searchParams.set('code', 'a-code')
     await fetch(back)
   }
-  const options = { userSkills, secrets: memorySecrets(), guard: (command: string[]) => command, openBrowser }
+  const options = {
+    ...{ userSkills, secrets: memorySecrets(), guard: (command: string[]) => command, openBrowser },
+    ...{ minuteMs },
+  }
   const engine = await startEngine(
     join(folder, 'data'),
     {

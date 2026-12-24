@@ -66,6 +66,7 @@ import {
   aboutLocalSetup,
   aboutSecrets,
   andList,
+  answeredFor,
   askedAbout,
   attachedFiles,
   CHECKS_AGAIN,
@@ -107,6 +108,7 @@ import {
   sameAgain,
   secretsNotice,
   sharedFolders,
+  spendAside,
   TITLE_INSTRUCTIONS,
   takenOver,
   titleRequest,
@@ -169,7 +171,7 @@ type Running = {
    * The task is being paused: its agent ends the step that runs, and then the turn stops (`stoppedBy` is "pause" from
    * then on). `cut`: the step did not end in time.
    */
-  pausing: { by: 'user' | 'account'; cut: boolean; timer: NodeJS.Timeout | null } | null
+  pausing: { by: 'user' | 'account'; cut: boolean; timer: NodeJS.Timeout | null; why?: string | undefined } | null
   /** Whether the agent that works now is at a safe point: no step of it runs, or it waits for the user. */
   safe: (() => boolean) | null
   /** Something has changed for the agent that works now, like a question that waits: a pause looks again. */
@@ -862,10 +864,12 @@ export class Runner {
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
       // A question would keep Vecdo Bot waiting, and everything that happens with it: it asks in its answer.
-      ask: (question: Question) =>
-        bot
-          ? Promise.reject(new Error('Ask the owner at the end of your answer.'))
-          : this.#decisions.ask(turn, question),
+      ask: async (question: Question, inWords = false) => {
+        if (bot) throw new Error('Ask the owner at the end of your answer.')
+        const id = randomUUID()
+        const answer = await this.#decisions.ask(turn, question, id)
+        return (inWords && answeredFor(this.#store.getDecision(id), answer)) || answer
+      },
       permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
@@ -1190,9 +1194,10 @@ export class Runner {
    * a file it writes or a git operation, so that no lock and no half-written file is left, and is stopped then, after
    * two minutes at the latest. Checks and reviews that run stop at once: they change nothing, and run again when the
    * task goes on. What the turn waits for is kept, not dropped, and the turn ends as `paused`, which nothing wakes.
-   * Gives the turn when it has ended. A turn that has ended already stays as it is.
+   * Gives the turn when it has ended. A turn that has ended already stays as it is. `why`: Vecdo itself pauses it, and
+   * only the user lets it go on, as after a pause of theirs.
    */
-  async pause(turnId: string, by: 'user' | 'account' = 'user'): Promise<Turn> {
+  async pause(turnId: string, by: 'user' | 'account' = 'user', why?: string): Promise<Turn> {
     const turn = this.#store.findTurn(turnId)
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
     const running = this.#running.get(turnId)
@@ -1200,14 +1205,16 @@ export class Runner {
       // Nothing of it runs any more, like after an error of Vecdo: it is paused all the same.
       if (turn.status === 'running') {
         this.#decisions.cancel(turnId)
-        this.#store.pauseTurn(turn, by, false)
+        this.#store.pauseTurn(turn, by, false, why)
       }
       return this.#store.findTurn(turnId) ?? turn
     }
-    // The user's own pause counts more than that of an account, after which the task would go on with another one.
-    if (by === 'user' && running.pausing) running.pausing.by = by
+    // The user's own pause counts more than one of Vecdo, and both more than that of an account, after which the task
+    // would go on with another one.
+    const { pausing } = running
+    if (by === 'user' && pausing && (pausing.by === 'account' || !why)) Object.assign(pausing, { by, why })
     if (!running.stoppedBy && !running.pausing) {
-      running.pausing = { by, cut: false, timer: null }
+      running.pausing = { by, cut: false, timer: null, why }
       if (this.#atSafePoint(running)) this.#pauseNow(turnId, running, false)
       else {
         running.pausing.timer = setTimeout(() => this.#pauseNow(turnId, running, true), this.#pauseGraceMs)
@@ -1584,8 +1591,10 @@ export class Runner {
     this.#learn(turn, workspaceId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     await this.#decisions.settleEnv(turn)
-    if (end === 'pause') this.#store.pauseTurn(turn, running.pausing?.by ?? 'user', running.pausing?.cut ?? false)
-    else this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
+    if (end === 'pause') {
+      const { by = 'user', cut = false, why } = running.pausing ?? {}
+      this.#store.pauseTurn(turn, by, cut, why)
+    } else this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
     await this.#context.refresh(workspaceId).catch((error) => {
       console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
     })
@@ -1637,7 +1646,8 @@ export class Runner {
     const answers = await Promise.all(
       questions.map(async ({ id, title }) => {
         const answer = await this.#decisions.again(turn, id).catch(() => null)
-        return answer === null ? null : { title, answer }
+        if (answer === null) return null
+        return { title, answer: answeredFor(this.#store.getDecision(id), answer) ?? `The user answered: ${answer}` }
       }),
     )
     if (running.stoppedBy) return input
@@ -1775,9 +1785,9 @@ export class Runner {
     const project = this.#store.getProject(workspace.projectId)
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
-    const { access, led } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked } = toldAccess(this.#store, project.id, chatId)
     return {
-      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led),
+      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked),
       notes: null,
       writable: [],
     }
@@ -3100,8 +3110,8 @@ export class Runner {
           timer.refresh()
           input.log(line)
         },
-        ask: (question) => {
-          const asked = wait(input.ask(question))
+        ask: (question, inWords) => {
+          const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
           settled()
           return asked
@@ -3246,6 +3256,9 @@ export class Runner {
     // A stop of the turn ends the waiting.
     const usd = await this.#decisions.spend(turn, asked).catch(() => null)
     running?.own.delete(id)
+    // Set aside for the user, who is not asked now: nothing of this task can go on without it, so the task waits for
+    // them, and only it. They did not say that it may not spend more.
+    if (usd === null && this.#store.findDecision(id)?.aside) void this.pause(turn.id, 'user', spendAside(label))
     if (usd === null || left === 0) return false
     const granted = Math.min(usd, left)
     this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })

@@ -268,8 +268,8 @@ export type Block =
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
         | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
-        /** The user paused the task, or its account was paused: it goes on when they resume. */
-        | { kind: 'paused'; by: 'user' | 'account'; at: number; detail: string; ms?: number }
+        /** The user, Vecdo or an account that was paused has paused the task: it goes on when they resume. */
+        | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
     }
 
@@ -633,7 +633,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       case 'turn.paused':
         ended(turnId, key)
-        note(key, { kind: 'paused', by: event.by, at, detail: pausedDetail(event), ...worked() })
+        note(key, { kind: 'paused', by: event.by, why: event.why, at, detail: pausedDetail(event), ...worked() })
         break
       case 'retry':
         // Vecdo tries the turn again by itself: which try it is, and why.

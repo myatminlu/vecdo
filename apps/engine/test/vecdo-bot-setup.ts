@@ -32,6 +32,7 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  timeLeft,
   withServer,
 } from './helpers.ts'
 
@@ -41,7 +42,14 @@ import {
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
-export const PATIENTLY = { timeout: 20_000, interval: 20 }
+const left = timeLeft()
+/** As long as the test may still take: a Mac of GitHub needed more than 20 s for a turn that asks sixteen times. */
+export const PATIENTLY = {
+  interval: 20,
+  get timeout() {
+    return left()
+  },
+}
 export const tool = (name: string, args: object = {}) => `tool ${name} ${JSON.stringify(args)}`
 /** Longer than everything waits here, so that what was not to happen would have happened. */
 export const settled = () => new Promise((resolve) => setTimeout(resolve, 400))
@@ -92,8 +100,8 @@ const IS_ASKED =
 export const replies =
   (...given: Reply[]): Script =>
   (input, stopped) =>
-    inOneTurn(
-      given.map(({ to, why = 'The owner asked for it.', ...said }) =>
+    uses(
+      ...given.map(({ to, why = 'The owner asked for it.', ...said }) =>
         tool('answer_task', { decision: decisionIn(input.text, to), why, ...said }),
       ),
     )(input, stopped)
@@ -104,11 +112,16 @@ export const does =
   (input) =>
     echoes.run({ ...input, text }).events as ReturnType<Script>
 
-/** An agent that does all these one after the other in one turn, each like `does`. */
-const inOneTurn = (lines: string[]): Script =>
+/** An agent that does all these one after the other in one turn, each like `does`, until it is stopped. */
+export const uses = (...lines: string[]): Script =>
   async function* (input, stopped) {
+    let over = false
+    void stopped.then(() => (over = true))
     for (const line of lines) {
-      for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
+      for await (const event of does(line)(input, stopped)) {
+        if (over) return
+        if (event.type !== 'turn.finished') yield event
+      }
     }
     yield { type: 'turn.finished' }
   }
@@ -223,7 +236,7 @@ export async function setup({
   const working = new Set<string>()
   const scriptOf = ({ text, cwd }: TurnInput): Script | null => {
     const asked = text.replace(/^(\([\s\S]*?\)\n\n)+/, '')
-    if (asked.startsWith(TOGETHER)) return inOneTurn(asked.split('\n').slice(1))
+    if (asked.startsWith(TOGETHER)) return uses(...asked.split('\n').slice(1))
     const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))?.[1]
     if (found === works) working.add(cwd)
     return found ?? (working.has(cwd) ? works : null)
@@ -372,6 +385,20 @@ export async function setup({
   }
   const start = (chatId: string, text: string, account = 'Saya') =>
     client.request('turn.start', { id: randomUUID(), chatId, accountId: idOf(account), model: 'sonnet', text })
+  /**
+   * Tells the agent of a chat something in a turn of its own. One that Vecdo had just woken would take it in as a message
+   * of that turn, which has its own things to do: then it is told once more.
+   */
+  const startOwn = async (chatId: string, text: string) => {
+    for (;;) {
+      const id = randomUUID()
+      const own = { id, chatId, accountId: idOf('Saya'), model: 'sonnet', text }
+      const turn = await client.request('turn.start', own)
+      if (turn.id === id) return
+      const now = async () => (await chats()).find((one) => one.id === chatId)?.lastTurn
+      await vi.waitFor(async () => expect((await now())?.status).not.toBe('running'), PATIENTLY)
+    }
+  }
   const eventsOf = (chatId: string) => collect(client, chatId)
   const decisions = () => client.request('decision.list', { status: 'waiting' })
   const asked = async (n = 1): Promise<Decision[]> => {
@@ -407,7 +434,7 @@ export async function setup({
     client.request('bot.log', {}).then((all) => all.filter((one) => !kind || one.kind === kind))
   return {
     ...{ clock, plan, inputs, botInputs, data, login, idOf, nameOf, project, chat, turnOn, get, follow },
-    ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, eventsOf, decisions, asked, answer },
+    ...{ wakesOf, woken, tell, busy, chats, chatNamed, has, task, start, startOwn, eventsOf, decisions, asked, answer },
     ...{ restart, log, working, checks, decided, led },
     client: (): EngineClient => client,
     engine: () => engine,
@@ -453,6 +480,26 @@ export function hands({ client, project, get }: World) {
         .flatMap((task) => (task.led ? [task.name] : []))
         .toSorted()
     },
+  }
+}
+
+/** A world in which everything is handed over and nobody asks the user, with words of theirs for the independent check. */
+export async function unasked(options: Parameters<typeof setup>[0] = {}) {
+  const world = await setup({ answers: true, ...options })
+  await world.tell('Build the shop and push it while I sleep.', 'Yes.')
+  await hands(world).handEverything(true)
+  await world.woken(1)
+  return world
+}
+
+/** What stands on the list of what is set aside for the user. */
+export const listOf = async ({ get }: World) => (await get()).board.aside ?? []
+
+/** How much of its logins is used, in percent. With 100 the bot has none to work on. */
+export async function usedUp({ plan, idOf, client }: World, percent = 100) {
+  for (const label of ['Saya', 'YEC']) {
+    plan.used.set(label, percent)
+    await client().request('account.check', { id: idOf(label) })
   }
 }
 
