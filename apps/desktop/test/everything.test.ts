@@ -288,6 +288,38 @@ test('nothing begins without a press that is meant for it, neither in the first 
   expect(said()).toContain('Vecdo Bot leads everything until Dec 27, 10:50 pm')
 })
 
+test('a press that was meant for the words before, or for something under the card, begins nothing', async () => {
+  const { asked, says } = await open(card())
+  await pass(SETTLED)
+  expect(named(HAND).disabled).toBe(false)
+  // Vecdo stopped the bot as they were about to press. The same press lets it answer again now, which they read first.
+  await says({ halted: { at: EVENING, why: 'a task wanted to reach files of Vecdo itself.' } })
+  await press(HAND)
+  await pass(SETTLED - 1)
+  await press(HAND)
+  expect(asked).toEqual([])
+  await pass(1)
+  // A double click on something under the card, which folded with the first, so that the button came to the pointer.
+  const click = (detail: number) =>
+    act(async () => void named(HAND).dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+  await click(2)
+  expect(asked).toEqual([])
+  await click(1)
+  expect(asked).toHaveLength(1)
+  await act(async () => unmounts.pop()?.())
+
+  // The dialog says it anew the same way.
+  const other = await open(() => null)
+  await act(async () => other.now().everything?.ask())
+  await pass(SETTLED)
+  await other.says({ merges: true })
+  await press(HAND)
+  expect(other.asked).toEqual([])
+  await pass(SETTLED)
+  await press(HAND)
+  expect(other.asked).toHaveLength(1)
+})
+
 test('the time that the user named is the one asked for, and one that is over or too long is theirs to choose', async () => {
   const until = await open(card({ until: MORNING }))
   expect(chosen()).toBe('Until 8:00 am')

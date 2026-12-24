@@ -4,6 +4,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Button } from '../parts/parts.tsx'
 import type { EngineData } from '../state/engine-state.ts'
 import { useEveryMinute } from '../state/same.ts'
+import { MEANT_MS } from '../voice/presses.ts'
 import board from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import styles from './Everything.module.css'
@@ -54,17 +55,19 @@ export function AllHandOvers({
   )
 }
 
-/** So long a press was still meant for what stood there before, like a row of a menu that was clicked twice. */
-const MEANT_MS = 500
-
-/** Whether something stands there for long enough that a press is meant for it. */
-function useSettled(): boolean {
-  const [settled, setSettled] = useState(false)
+/**
+ * Whether it stands there for long enough that a press is meant for it, and not for what was there before, like a row of
+ * a menu that was clicked twice. The same once it says anew what the press does, like that a bot which Vecdo stopped
+ * answers again with it: a press in that moment was meant for the words before.
+ */
+function useSettled({ way, merges, full }: EverythingNow): boolean {
+  const says = [way, merges, ...full].join()
+  const [settled, setSettled] = useState<string | null>(null)
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(true), MEANT_MS)
+    const timer = setTimeout(() => setSettled(says), MEANT_MS)
     return () => clearTimeout(timer)
-  }, [])
-  return settled
+  }, [says])
+  return settled === says
 }
 
 /** How it stands by the clock, drawn again every minute and right when its time is over. */
@@ -189,7 +192,7 @@ function Asking({
   onHand: (until: number | null) => void
   onLeave: () => void
 }) {
-  const settled = useSettled()
+  const settled = useSettled(here)
   const [picked, setPicked] = useState<HowLong | null>(null)
   const how = picked === null || picked === 'asked' ? firstOfAll(asked, now) : picked
   return (
@@ -205,7 +208,8 @@ function Asking({
         <Button
           disabled={busy || !settled || !here.on || how === null}
           title={here.on ? undefined : 'Vecdo Bot is off'}
-          onClick={() => how && onHand(untilOf(how, now, asked))}
+          // The second of a double click is of the first: that was on something under it, which folded then and moved it.
+          onClick={({ detail }) => how && detail < 2 && onHand(untilOf(how, now, asked))}
         >
           {HAND}
         </Button>
@@ -231,7 +235,7 @@ export function HandEverything({ here, onClose }: { here: EverythingNow; onClose
 }
 
 function Begin({ here, now, onClose }: { here: EverythingNow; now: number; onClose: () => void }) {
-  const settled = useSettled()
+  const settled = useSettled(here)
   const [how, setHow] = useState<HowLong | null>(firstOfAll(null, now))
   return (
     <Confirm
@@ -261,7 +265,7 @@ function Change({
   now: number
   onClose: () => void
 }) {
-  const settled = useSettled()
+  const settled = useSettled(here)
   // Where a time counts already, the user chooses another one: none stands there chosen as if it were that one.
   const [how, setHow] = useState<HowLong | null>(handed.until === null ? 'open' : null)
   return (

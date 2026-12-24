@@ -169,10 +169,14 @@ test('a second press at once, or one while the list changes, never lets another 
   // Pressed down in that moment and let go after it: of the same press.
   await change({}, 1)
   const [button] = buttons('Do it')
-  const mouse = (type: string) => new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 })
+  const mouse = (type: string, detail = 1) => new MouseEvent(type, { bubbles: true, cancelable: true, detail })
   await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
   settle()
   await act(async () => void button?.dispatchEvent(mouse('click')))
+  expect(asked).toHaveLength(1)
+  // The second of a double click on a card over the list, which folded with the first, so that this came under it.
+  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
+  await act(async () => void button?.dispatchEvent(mouse('click', 2)))
   expect(asked).toHaveLength(1)
   await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
   await act(async () => void button?.dispatchEvent(mouse('click')))
