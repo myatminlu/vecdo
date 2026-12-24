@@ -1807,28 +1807,38 @@ export interface Start {
   effort: Effort | null
 }
 
+/** What says with which login, model and effort a new task starts. */
+export type StartSettings = Pick<Settings, 'startsOn' | 'lastUsed' | 'defaults'>
+
 /**
- * The login of the last message, while it is signed in and has something left, else the login of the same agent with the
- * most left, and else the usual one. Its model and effort are the "Model for new tasks" of its agent, else those of the
- * last message. Reads only what the accounts say already. `null` when no login is signed in, also when there are only
- * API keys, which are never chosen without asking.
+ * The login that the user set for new tasks, else that of the last message, while it is signed in and has something left,
+ * else the login of the same agent with the most left, and else the usual one. Its model and effort are the "Model for
+ * new tasks" of its agent, else those of the last message. Reads only what the accounts say already. `null` when no login
+ * is signed in, also when there are only API keys, which are never chosen without asking.
  */
-export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUsed' | 'defaults'>): Start | null {
-  const start = startingLogin(accounts, settings.lastUsed)
+export function startWith(accounts: Account[], settings: StartSettings): Start | null {
+  const start = startingLogin(accounts, settings)
   if (!start) return null
   const chosen = settings.defaults[start.account.family]
   if (chosen && start.account.info?.models.some((m) => m.id === chosen.model)) return { ...start, ...chosen }
   return start
 }
 
-function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
+function startingLogin(accounts: Account[], { startsOn, lastUsed, defaults }: StartSettings): Start | null {
   const logins = accounts.filter((account) => usableLogin(account))
-  const [last] = Object.values(lastUsed)
+  const uses = Object.values(lastUsed)
     .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
+  // The one that the user set counts as that of the last message, with the model and effort that they last used there.
+  const set = accounts.find((a) => a.kind === 'login' && a.id === startsOn)
+  const unused = set && { accountId: set.id, model: null, effort: null }
+  const last = set ? (uses.find(({ accountId }) => accountId === set.id) ?? unused) : uses[0]
   const before = last && accounts.find((a) => a.id === last.accountId)
   if (last && before) {
-    const left = (account: Account) => leftOf(account, last.model)
+    // For the model that it would start with, which can have a limit of its own.
+    const own = defaults[before.family]?.model
+    const left = (account: Account) =>
+      leftOf(account, (account.info?.models.some((m) => m.id === own) ? own : last.model) ?? undefined)
     if (usableLogin(before) && left(before) > 0) return { account: before, model: last.model, effort: last.effort }
     const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
     if (best && left(best) > 0) {
@@ -1838,6 +1848,23 @@ function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Sta
   }
   const account = mostLeft(logins)
   return account ? { account, model: null, effort: null } : null
+}
+
+/**
+ * `startWith` with the model and effort that a new task really gets, of those that its login lists now: what a new
+ * conversation shows first. `null` while no login has said which models it has.
+ */
+export function newTaskStart(accounts: Account[], settings: StartSettings): (Start & { model: string }) | null {
+  const start = startWith(
+    accounts.filter((a) => a.info?.models.length),
+    settings,
+  )
+  if (!start) return null
+  const { account, model, effort } = start
+  const listed = account.info?.models.find((m) => m.id === model)
+  if (listed) return { account, model: listed.id, effort: effort && listed.efforts.includes(effort) ? effort : null }
+  const pick = newTaskModel(account, settings.defaults)
+  return pick && { account, ...pick }
 }
 
 /** How many models the user can choose for the model menu. */
@@ -2246,6 +2273,12 @@ export const Settings = z.object({
    * them, in `modelOrder`.
    */
   menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
+  /**
+   * The login that new tasks of the user start with, as they set it in Settings › Accounts or with a card of Vecdo Bot.
+   * While it cannot be used or has nothing left, `startWith` finds another. Never an API key, which costs money. `null`:
+   * that of their last message. Older engines do not say it.
+   */
+  startsOn: Id.nullable().optional(),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
   /**

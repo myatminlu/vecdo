@@ -44,6 +44,7 @@
 
 /* Settings / Account: 54 high. The open one is raised, with its details under it. */
 .account {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
 }
@@ -83,8 +84,13 @@
   gap: 8px;
 }
 
-/* It uses the login of the terminal, which can change it. */
-.terminalBadge {
+/* A long name is cut, and what is special about the account stays whole. */
+.accountLabel {
+  composes: cut from "../type.module.css";
+}
+
+/* What is special about an account, beside its name, like that new tasks start on it. */
+.badge {
   composes: meta soft from "../type.module.css";
   flex: none;
   padding: 0 7px;
@@ -200,6 +206,39 @@
   width: 90px;
 }
 
+/* The name and what is special about the account come first: where they need the room of the week, it gives it. When the
+   week starts again is in its title then, and in Accounts. */
+.accountHead:has(.badge + .badge) .week {
+  width: 112px;
+}
+
+.accountHead:has(.badge + .badge) .weekResets {
+  display: none;
+}
+
+@container (width < 840px) {
+  .accountHead:has(.badge) .week {
+    width: 112px;
+  }
+
+  .accountHead:has(.badge) .weekResets {
+    display: none;
+  }
+}
+
+/* In a small window every row gives it, and the plan too, which is also in Accounts. */
+@container (width < 760px) {
+  .week,
+  .status {
+    width: 112px;
+  }
+
+  .weekResets,
+  .week ~ .plan {
+    display: none;
+  }
+}
+
 /* Settings / Account details: under the name, up to four facts and the buttons. */
 .details {
   display: flex;
@@ -250,20 +289,18 @@
 
 .buttons {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--line-card);
 }
 
-.space {
-  flex: 1;
-}
-
-/* Remove account: a button with only red words. */
+/* Remove account: a button with only red words, away from the others. */
 .remove {
   composes: uiMedium from "../type.module.css";
   flex: none;
+  margin-left: auto;
   height: 30px;
   padding: 0 12px;
   border: none;
