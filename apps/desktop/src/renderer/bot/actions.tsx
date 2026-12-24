@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Manages, Project, Resumed, VecdoBot, Workspace } from '@vecdo/protocol'
-import { type ReactNode, useRef, useState } from 'react'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import iconBot from '../assets/icon-bot.svg'
 import iconClock from '../assets/icon-clock.svg'
 import { Confirm } from '../parts/Confirm.tsx'
@@ -8,17 +8,20 @@ import type { MenuRow } from '../parts/Menu.tsx'
 import { projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
+import { HandEverything } from './Everything.tsx'
+import { allOfIt, type EverythingNow, everythingNow } from './everything.ts'
 import { HandProject } from './HandProject.tsx'
-import { backNote, keptIn, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
+import { backNote, keptIn, ledUntil, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
 import { familyOf, MANAGERS, untilWord } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** What is asked first: before the bot and its tasks go on, and before a whole project comes under it. */
+/** What is asked first: before the bot and its tasks go on, and before a whole project or everything comes under it. */
 type Asking =
   | { kind: 'offline'; id: string; keys?: boolean }
   | { kind: 'keys'; id: string; tasks: Resumed['keys'] }
   | { kind: 'project'; projectId: string }
+  | { kind: 'everything' }
 
 export interface BotActions {
   /** The one button: the bot is not woken, and all that it started pauses at a safe point. */
@@ -33,6 +36,8 @@ export interface BotActions {
   projectRows: (project: Project) => MenuRow[]
   /** Who manages the tasks of a main chat that the bot leads: that chat first, or the bot directly. */
   manage: (workspaceId: string, who: Manages) => void
+  /** Everything at once (`Everything`). `null`: the engine does not know it yet. */
+  everything: EverythingNow | null
   /** While a request is on its way. */
   busy: boolean
   dialog: ReactNode
@@ -90,6 +95,20 @@ export function useBotActions({
 
   const manage = (workspaceId: string, who: Manages) => run(() => client.request('bot.manage', { workspaceId, who }))
 
+  const all = useMemo(() => allOfIt(projects, workspaces), [projects, workspaces])
+  const askAll = () => setAsking({ kind: 'everything' })
+  const everything: EverythingNow | null =
+    bot === null || bot.everything === undefined
+      ? null
+      : {
+          ...all,
+          ...{ on: bot.on && bot.chatId !== null, handed: everythingNow(bot), merges: bot.merges === true },
+          hand: (until) => client.request('bot.handEverything', { to: true, until }),
+          takeBack: () => client.request('bot.handEverything', { to: false }),
+          ask: askAll,
+        }
+  const handed = everything?.handed ?? null
+
   const close = () => setAsking((now) => (now === asking ? null : now))
   let dialog: ReactNode = null
   if (asking?.kind === 'offline') {
@@ -144,11 +163,24 @@ export function useBotActions({
         />
       )
     }
+  } else if (asking?.kind === 'everything' && everything) {
+    dialog = <HandEverything key="everything" here={everything} onClose={close} />
   }
 
   const does = bot?.answering
     ? 'It answers what can be undone and what you handed over. The rest comes to you.'
     : 'Its questions stay yours.'
+
+  /** After the row that hands over one task or one project, where the user finds it without the chat of the bot. */
+  const allRow: MenuRow[] =
+    everything && !handed
+      ? [
+          {
+            ...{ key: 'bot-everything', icon: iconBot, name: 'Hand over everything…', onPick: askAll },
+            note: 'All projects, and you are not asked',
+          },
+        ]
+      : []
 
   const taskRows = ({ workspace }: Task): MenuRow[] => {
     const { id: workspaceId, projectId } = workspace
@@ -164,7 +196,7 @@ export function useBotActions({
           key: 'bot',
           icon: iconBot,
           name: 'Take back from Vecdo Bot',
-          note: backNote(workspace, project, bot.chatId),
+          note: backNote(workspace, project, bot.chatId, Date.now(), handed !== null),
           title: 'Vecdo Bot does not lead it any more. It works on as your own task.',
           onPick: () => hand({ to: false }),
         },
@@ -194,7 +226,7 @@ export function useBotActions({
         note: `Until ${morningWord(now)}`,
         onPick: () => hand({ to: true, until: nextMorning(now) }),
       },
-      ...(project && !project.computer && !project.handedAt
+      ...(project && !project.computer && ledUntil(project, handed) === undefined
         ? [
             {
               ...{ key: 'bot-project', icon: projectIcon(project), name: `All tasks of ${project.name}…` },
@@ -203,6 +235,7 @@ export function useBotActions({
             },
           ]
         : []),
+      ...allRow,
     ]
   }
 
@@ -210,7 +243,7 @@ export function useBotActions({
     if (!bot?.on || !bot.chatId || project.computer) return []
     const { id: projectId, name, handedAt, handedUntil } = project
     const ask = () => setAsking({ kind: 'project', projectId })
-    if (!handedAt)
+    if (ledUntil(project, handed) === undefined)
       return [
         {
           ...{
@@ -222,6 +255,7 @@ export function useBotActions({
           title: `Vecdo Bot watches them, goes on with them and writes to them, within its brakes. ${does}`,
           onPick: ask,
         },
+        ...allRow,
       ]
     return [
       {
@@ -230,11 +264,16 @@ export function useBotActions({
         title: 'Vecdo Bot leads none of them any more, also not those that it started. They work on as your own.',
         onPick: () => run(() => client.request('bot.handProject', { projectId, to: false })),
       },
-      {
-        ...{ key: 'bot-until', icon: iconClock, name: 'Change how long…' },
-        note: handedUntil ? `Until ${untilWord(handedUntil)}` : 'It has no end',
-        onPick: ask,
-      },
+      // One that came only with everything has no time of its own.
+      ...(handedAt
+        ? [
+            {
+              ...{ key: 'bot-until', icon: iconClock, name: 'Change how long…' },
+              note: handedUntil ? `Until ${untilWord(handedUntil)}` : 'It has no end',
+              onPick: ask,
+            },
+          ]
+        : []),
     ]
   }
 
@@ -244,6 +283,7 @@ export function useBotActions({
     taskRows,
     projectRows,
     manage,
+    everything,
     busy,
     dialog,
   }

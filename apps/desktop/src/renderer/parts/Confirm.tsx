@@ -31,8 +31,11 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
-  /** Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. */
-  enter?: boolean
+  /**
+   * Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. `cancel`:
+   * they start on the one that closes it, where an Enter that was meant for something else must not answer.
+   */
+  enter?: boolean | 'cancel'
   /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
   cancel?: string
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
@@ -66,7 +69,7 @@ export function Confirm({
         <div className={styles.text}>{typeof children === 'function' ? children(confirm) : children}</div>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
-          <Button look="ghost" disabled={busy} onClick={onClose}>
+          <Button look="ghost" disabled={busy} onClick={onClose} autoFocus={enter === 'cancel'}>
             {cancel}
           </Button>
           {other && (
@@ -82,7 +85,7 @@ export function Confirm({
             </Button>
           )}
           {/* The dialog asks one thing, and Enter answers it. */}
-          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter}>
+          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter === true}>
             {busy ? `${action}…` : action}
           </Button>
         </div>

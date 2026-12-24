@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { type Leading, type LeadingBy, ledTasks, unaskedTasks } from '../src/index.ts'
+import { type Leading, type LeadingBy, leadsProject, ledTasks, unaskedTasks } from '../src/index.ts'
 
 // Which tasks Vecdo Bot leads: the nearest word of the user counts, on the way from a task up through its main chats.
 
@@ -97,6 +97,19 @@ test('everything is every project but This computer, and only what was taken bac
   expect(led(tasks, ['computer'], { kept: ['shop', 'site'] })).toEqual(['here-handed'])
   // Until its own time is over it is handed over by itself, also when it was taken back before that.
   expect(led([task('again', { handedAt: 2 })], [], { kept: ['again'] })).toEqual(['again'])
+})
+
+test('a whole project is the bot’s by itself or with everything, and This computer never', () => {
+  const [shop, site] = [
+    { id: 'shop', handedAt: null },
+    { id: 'site', handedAt: 1 },
+  ]
+  expect([shop, site].map((project) => leadsProject(project, null))).toEqual([false, true])
+  expect([shop, site].map((project) => leadsProject(project, { kept: [] }))).toEqual([true, true])
+  // Taken back since, unless it was handed over by itself again.
+  expect([shop, site].map((project) => leadsProject(project, { kept: ['shop', 'site'] }))).toEqual([false, true])
+  const computer = { id: 'computer', computer: true, handedAt: 1 }
+  expect([null, { kept: [] }].map((everything) => leadsProject(computer, everything))).toEqual([false, false])
 })
 
 test('nobody is asked in what is handed over with everything, and in nothing that came one by one', () => {

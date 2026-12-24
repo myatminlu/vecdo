@@ -23,6 +23,8 @@ import iconShow from '../assets/icon-show.svg'
 import iconUsers from '../assets/icon-users.svg'
 import { BotMark } from '../bot/BotMark.tsx'
 import { BotRow } from '../bot/BotRow.tsx'
+import { stillHanded } from '../bot/everything.ts'
+import { ledUntil } from '../bot/hand-overs.ts'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
@@ -166,7 +168,11 @@ export const Sidebar = memo(function Sidebar({
   }
   /** The tasks that Vecdo Bot leads, which have its mark. */
   const led = new Set(data.bot?.led)
-  const botOn = data.bot !== null && data.bot.look !== 'off'
+  /** Until when it leads a whole project, by itself or with everything. */
+  const leadsUntil = (project: Project) =>
+    data.bot === null || data.bot.look === 'off'
+      ? undefined
+      : ledUntil(project, stillHanded(data.bot.everything, Date.now()))
   // What questions wait for comes from every task, also of a hidden project.
   const answers = useAllKept()
   const waiting = decisionBoxOf(
@@ -570,7 +576,7 @@ export const Sidebar = memo(function Sidebar({
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     led={led}
-                    handed={botOn && !!item.project.handedAt}
+                    handed={leadsUntil(item.project)}
                     colourOf={colourOf}
                     onFold={() => fold(id)}
                     onRoute={onRoute}
@@ -710,8 +716,8 @@ function ProjectRows({
   questionsIn: (lead: string, members: Member[]) => number
   /** The tasks that Vecdo Bot leads, by their workspaces. */
   led: ReadonlySet<string>
-  /** The user handed the whole project to it: its mark is after the name. */
-  handed: boolean
+  /** Until when it leads the whole project, `undefined` when it does not: its mark is after the name. */
+  handed: number | null | undefined
   /** The colour of the agent of a chat, for Pixel V while it works. */
   colourOf: (chat: Chat) => string
   onFold: () => void
@@ -751,7 +757,7 @@ function ProjectRows({
           }}
         >
           <span className={styles.projectName}>{project.name}</span>
-          {handed && <BotMark led="project" until={project.handedUntil} />}
+          {handed !== undefined && <BotMark led="project" until={handed} />}
           {!open && unread > 0 && (
             <span className={styles.projectUnread} title={`${unread} unread`}>
               <span className={styles.projectUnreadDot} />

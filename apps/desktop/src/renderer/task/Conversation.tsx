@@ -43,6 +43,8 @@ import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
+import { isAboutAll } from '../bot/everything.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -301,12 +303,19 @@ export function Conversation({
     ),
   )
 
-  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
+  // The user wrote on without handing over what these cards ask for, or handed over everything since, so they ask no more
+  // by themselves.
   const passed = new Set(
     blocks
-      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
+      .slice(0, blocks.findLastIndex((block) => isOwnWords(block) || isAboutAll(block)) + 1)
       .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
   )
+
+  // Everything at once is asked for, and said of it what the user can do then, only where that stands last.
+  const lastOfAll = new Set([
+    blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
+    blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
+  ])
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -518,7 +527,15 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return (
+              return block.everything ? (
+                <EverythingCard
+                  key={block.key}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                  last={lastOfAll.has(block.key)}
+                />
+              ) : (
                 <LeadCard
                   key={block.key}
                   workspaceIds={block.workspaceIds}
@@ -547,13 +564,14 @@ export function Conversation({
               return <MovedLine key={key} {...moved} />
             }
             case 'handed':
-              return (
+              return block.everything ? (
+                <EverythingLine key={block.key} did={block.did} text={block.text} last={lastOfAll.has(block.key)} />
+              ) : (
                 <HandedLine
                   key={block.key}
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
-                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )

@@ -4,6 +4,8 @@ import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
+import { EverythingOnBoard } from './Everything.tsx'
+import { Everything } from './everything.ts'
 import { Families } from './Families.tsx'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
@@ -48,6 +50,7 @@ export function Board({
 }) {
   const { board } = bot
   const { families = [] } = board
+  const everything = useContext(Everything)
   const numbers = numbersOf(board)
   const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -87,8 +90,9 @@ export function Board({
 
       {computer}
 
-      {bot.on && handed.length > 0 && (
+      {bot.on && (everything || handed.length > 0) && (
         <Part title="HANDED OVER">
+          <EverythingOnBoard />
           {handed.slice(0, SHOWN).map((row) => (
             <Handed
               key={row.id}

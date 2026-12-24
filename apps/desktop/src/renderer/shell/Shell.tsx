@@ -21,7 +21,8 @@ import { useBotActions } from '../bot/actions.tsx'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
-import { HandOvers, handables } from '../bot/hand-overs.ts'
+import { Everything } from '../bot/everything.ts'
+import { HandOvers, handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
@@ -1120,6 +1121,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const handOvers = {
     ...handables({
       ...{ projects: allProjects, workspaces: allWorkspaces, led, botId: bot?.chatId ?? null },
+      everything: bots.everything?.handed ?? null,
       titleOf: (workspaceId) => realTasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title,
     }),
     on: bot?.on === true,
@@ -1480,7 +1482,7 @@ export function Shell({ client }: { client: EngineClient }) {
                         accounts={data.allAccounts}
                         taskActions={taskRows}
                         projectActions={projectRows}
-                        led={bot?.on === true && !!home.handedAt}
+                        led={bot?.on ? ledUntil(home, bots.everything?.handed ?? null) : undefined}
                         onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                         onNew={() => go({ kind: 'new', projectId: home.id })}
                         onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
@@ -1563,11 +1565,13 @@ export function Shell({ client }: { client: EngineClient }) {
       <LearnedRules value={learned}>
         <WhenToAsk value={whenToAsk}>
           <HandOvers value={handOvers}>
-            <Lending value={lending}>
-              <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                <VoiceContext value={voice}>{screen}</VoiceContext>
-              </BotMood>
-            </Lending>
+            <Everything value={bots.everything}>
+              <Lending value={lending}>
+                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                  <VoiceContext value={voice}>{screen}</VoiceContext>
+                </BotMood>
+              </Lending>
+            </Everything>
           </HandOvers>
         </WhenToAsk>
       </LearnedRules>
