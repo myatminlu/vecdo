@@ -800,7 +800,7 @@ export class VecdoBot implements BotWakes {
 
   /** What the agent of the bot is told before its turn. The same each time, but for the rules of the user. */
   instructions(): string {
-    const unasked = this.#store.handedEverything(this.#now()) !== null
+    const unasked = this.#store.handedEverything(this.#now()) !== null && this.isAwake() && !this.#store.held()
     return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked })
   }
 

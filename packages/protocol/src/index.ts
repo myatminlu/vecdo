@@ -763,6 +763,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     answer: z.string(),
     /** Vecdo Bot answered it in the user's place (`Decision.bot` says why), so it is no word of the user. */
     byBot: z.literal(true).optional(),
+    /**
+     * With `byBot`: Vecdo Bot did not answer it either, and the user is not asked meanwhile. Of a question, `chose`: Vecdo
+     * took what the agent recommends, and `decides`: the agent decides it itself. Of a permission, `way`: the task is
+     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. More of them
+     * may come.
+     */
+    instead: z.string().optional(),
   }),
   // An agent in a clean session reviews what the turn has changed.
   z.object({
@@ -942,11 +949,14 @@ export const Aside = z.object({
    * want it. `same`: its task wanted again what stands in `of` already.
    */
   state: z.enum(['open', 'allowed', 'used', 'dropped', 'same']),
-  /** When its task wanted it last, and how often it did. */
+  /** When its task wanted it last, how often it did, and why it did not get it then, in the words of the engine. */
   at: z.int(),
   times: z.int(),
+  why: z.string().optional(),
   /** The first of the same, which is the one on the list. */
   of: Id.optional(),
+  /** Where its command would run, from the folder of its task. Not there: in that folder itself. */
+  folder: z.string().optional(),
   /** Until when it is allowed. */
   until: z.int().optional(),
 })
@@ -3496,6 +3506,8 @@ export const BotAside = z.object({
   title: z.string(),
   /** The command, or what a tool would be given, the beginning of it. */
   detail: z.string().nullable(),
+  /** Where the command would run, see `Aside`. */
+  folder: z.string().optional(),
   /** Why it is the user's, in the words of the engine. */
   why: z.string().nullable(),
   /** How often its task wanted it, and when last. */

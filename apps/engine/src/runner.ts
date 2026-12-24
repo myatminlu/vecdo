@@ -107,6 +107,7 @@ import {
   sameAgain,
   secretsNotice,
   sharedFolders,
+  spendAside,
   TITLE_INSTRUCTIONS,
   takenOver,
   titleRequest,
@@ -3241,6 +3242,9 @@ export class Runner {
     // A stop of the turn ends the waiting.
     const usd = await this.#decisions.spend(turn, asked).catch(() => null)
     running?.own.delete(id)
+    // Set aside for the user, who is not asked now: nothing of this task can go on without it, so the task waits for
+    // them, and only it. They did not say that it may not spend more.
+    if (usd === null && this.#store.findDecision(id)?.aside) void this.pause(turn.id, 'user', spendAside(label))
     if (usd === null || left === 0) return false
     const granted = Math.min(usd, left)
     this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })

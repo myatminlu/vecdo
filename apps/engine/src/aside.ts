@@ -1,5 +1,6 @@
 import { amountIn, type Decision, DONT_SPEND, PERMISSION, trashChosen } from '@vecdo/protocol'
 import { CHECKS_STOP, DECIDE_YOURSELF, isOwnQuestion } from './instructions.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // What becomes of what a task asks while the user handed over everything and is not asked (`Store.withoutAsking`), as the
 // owner decided on 2026-12-24. What Vecdo Bot may answer, it answers as always (authority.ts). Nothing else waits: Vecdo
@@ -19,6 +20,19 @@ export function allows(decision: Decision, answer: string): boolean {
   if (decision.category === 'spend') return amountIn(answer) !== null
   if (decision.trash) return trashChosen(answer, decision.trash) !== null
   return answer !== noOf(decision) && decision.options.some(({ label }) => label === answer)
+}
+
+/**
+ * Whether nobody has decided a permission that Vecdo Bot may give: it has no login, it answers nothing now, or it did not
+ * get to it. That says nothing against its task.
+ */
+export const isUndecided = ({ bot, authority }: Pick<Decision, 'bot' | 'authority'>): boolean =>
+  (bot?.why ?? null) === null && (authority?.class === 'A' || authority?.class === 'B')
+
+/** Why something is on the list of the user that Vecdo Bot said no to: they read its reason before they allow it. */
+export function refusedByBot(why: string | null): string {
+  const said = inLine(why ?? '', 300)
+  return `Vecdo Bot did not allow it${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
 }
 
 /** What the agent recommends as the answer to its question, `null` where it does not say it clearly. */

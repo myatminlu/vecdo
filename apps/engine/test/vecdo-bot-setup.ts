@@ -454,6 +454,26 @@ export function hands({ client, project, get }: World) {
   }
 }
 
+/** A world in which everything is handed over and nobody asks the user, with words of theirs for the independent check. */
+export async function unasked(options: Parameters<typeof setup>[0] = {}) {
+  const world = await setup({ answers: true, ...options })
+  await world.tell('Build the shop and push it while I sleep.', 'Yes.')
+  await hands(world).handEverything(true)
+  await world.woken(1)
+  return world
+}
+
+/** What stands on the list of what is set aside for the user. */
+export const listOf = async ({ get }: World) => (await get()).board.aside ?? []
+
+/** How much of its logins is used, in percent. With 100 the bot has none to work on. */
+export async function usedUp({ plan, idOf, client }: World, percent = 100) {
+  for (const label of ['Saya', 'YEC']) {
+    plan.used.set(label, percent)
+    await client().request('account.check', { id: idOf(label) })
+  }
+}
+
 /** A project beside the first one. */
 export const another = ({ client }: World) =>
   client().request('project.add', { id: randomUUID(), path: temporaryRepository() })

@@ -1,6 +1,6 @@
 import { type BotAnswer, Decision, DONT_SPEND, PERMISSION, trashOnly } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { allows, noOf, ownAnswer, recommendedIn } from '../src/aside.ts'
+import { allows, isUndecided, noOf, ownAnswer, recommendedIn } from '../src/aside.ts'
 import { answeredFor, CHECKS_STOP, checksStillFail, DECIDE_YOURSELF } from '../src/instructions.ts'
 import { brief, decisionLog, notTheirs } from '../src/reports.ts'
 
@@ -94,12 +94,33 @@ test('what answered a question is told as it was, and never as a word of the use
     '',
   ])
   const aside = { state: 'open', at: 0, times: 1 } as const
-  const kept = asked({ category: 'push', answer: PERMISSION.no, byBot: true, bot: said({}), aside })
-  expect(notTheirs(kept)).toBe(' (set aside for the user, who has not decided it)')
-  const all = [byUser, byBot, byVecdo, itself, kept].map((one) => ({ ...one, task: 'Shop' }))
-  for (const page of [decisionLog(all), brief([], all)]) {
-    expect(page.match(/Which\?/g)).toHaveLength(3)
+  const no = { category: 'push', answer: PERMISSION.no, byBot: true } as const
+  const kept = asked({ ...no, bot: said({}), aside })
+  const way = asked({ ...no, bot: said({ way: 'own' }) })
+  expect([kept, way].map(notTheirs)).toEqual([
+    ' (set aside for the user, who has not decided it)',
+    ' (told to do it in another way first: the user has not decided it)',
+  ])
+  // What nobody answered holds for the task that asked alone, and is no decision for the others.
+  const all = [byUser, byBot, byVecdo, itself, kept, way].map((one) => ({ ...one, task: 'Shop' }))
+  for (const [page, told] of [
+    [brief([], all), 3],
+    [decisionLog(all), 2],
+  ] as const) {
+    expect(page.match(/Which\?/g)).toHaveLength(told)
     expect(page).not.toContain(DECIDE_YOURSELF)
-    expect(page.match(/not by the user/g)).toHaveLength(2)
+    expect(page.match(/not by the user/g)).toHaveLength(told - 1)
   }
+})
+
+test('only what Vecdo Bot could have allowed, and said nothing about, was decided by nobody', () => {
+  const of = (name: 'A' | 'B' | 'C' | 'N') => ({ class: name, why: '' })
+  expect((['A', 'B', 'C', 'N'] as const).map((name) => isUndecided({ bot: null, authority: of(name) }))).toEqual([
+    ...[true, true, false, false],
+  ])
+  // It has no login, which Vecdo says and not the bot.
+  expect(isUndecided({ bot: said({ left: 'Vecdo Bot has no login to work on now.' }), authority: of('A') })).toBe(true)
+  // It said no, or yes before a check or a backup did not let that through.
+  expect(isUndecided({ bot: said({ why: 'Not now.' }), authority: of('A') })).toBe(false)
+  expect(isUndecided({ bot: null, authority: null })).toBe(false)
 })

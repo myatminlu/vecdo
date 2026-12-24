@@ -11,12 +11,15 @@ import {
   HOUR,
   hands,
   isLeft,
+  listOf,
   looks,
   MINUTE,
   PATIENTLY,
   settled,
   setup,
   tool,
+  unasked,
+  usedUp,
   uses,
   type World,
   waits,
@@ -43,18 +46,6 @@ const SET_ASIDE = 'put this on the list of what they decide themselves'
 const times = (text: string, part: string) => text.split(part).length - 1
 /** All that the agent of a task said, with what it was told of each step. */
 const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf(id))
-
-/** What stands on the list of the user. */
-const listOf = async ({ get }: World) => (await get()).board.aside ?? []
-
-/** A world in which everything is handed over and nobody asks the user, with words of theirs for the independent check. */
-async function unasked(options: Parameters<typeof setup>[0] = {}) {
-  const world = await setup({ answers: true, ...options })
-  await world.tell('Build the shop and push it while I sleep.', 'Yes.')
-  await hands(world).handEverything(true)
-  await world.woken(1)
-  return world
-}
 
 test('what only the user decides waits for nobody: it is set aside, and its task does the rest', async () => {
   const world = await unasked()
@@ -220,17 +211,14 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   plan.tasks.clear()
   await client().request('pause.resume', { id: crypto.randomUUID(), chatIds: [loop.id] })
   await has('Loop', 'finished')
-  expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task, which asked for very much in a short time')
+  expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task until the user lets it go on')
 })
 
 test('a task that asks and asks is paused as well, although every question is answered', async () => {
   const world = await unasked()
-  const { task, plan, has, log, get, idOf, client, eventsOf } = world
+  const { task, plan, has, log, get, eventsOf } = world
   // No login of the bot, so that Vecdo answers each at once.
-  for (const label of ['Saya', 'YEC']) {
-    plan.used.set(label, 100)
-    await client().request('account.check', { id: idOf(label) })
-  }
+  await usedUp(world)
   plan.tasks.set('Ask', uses(...Array.from({ length: 18 }, (_, n) => `ask Which ${n}? | A | B`), 'The rest.'))
   const loop = await task('Loop', 'Ask')
   await has('Loop', 'paused')
@@ -270,27 +258,21 @@ test('what the bot refuses counts too, so that no task tries until something goe
   await has('Loop', 'paused')
   expect(await log('deny')).toHaveLength(5)
   expect((await listOf(world)).map(({ why }) => why)).toEqual([
-    expect.stringMatching(/^Vecdo Bot did not allow it\. Its agent wanted more than 5 things/),
+    expect.stringMatching(/^Vecdo Bot did not allow it: No 5\. Its agent wanted more than 5 things/),
   ])
   expect((await get()).halted).toBeNull()
 })
 
 test('while the bot cannot answer, nothing waits either, and nothing is allowed', async () => {
   const world = await unasked({ settings })
-  const { task, plan, has, get, idOf, client, decided, data, log, chat } = world
+  const { task, has, get, decided, data, log, chat } = world
   const { handEverything } = hands(world)
   // It has no login to work on.
-  for (const label of ['Saya', 'YEC']) {
-    plan.used.set(label, 100)
-    await client().request('account.check', { id: idOf(label) })
-  }
+  await usedUp(world)
   await task('Shop', `run ${OWN_PUSH}`)
   expect((await decided('Push its own branch?', isAside)).bot?.left).toBe('Vecdo Bot has no login to work on now.')
   expect((await has('Shop', 'finished')).lastTurn.result).toContain('try exactly the same once more')
-  for (const label of ['Saya', 'YEC']) {
-    plan.used.set(label, 20)
-    await client().request('account.check', { id: idOf(label) })
-  }
+  await usedUp(world, 20)
 
   // It stopped itself, which the user hears of, and what comes then is not asked either.
   const kept = join(data, 'backups', 'kept')

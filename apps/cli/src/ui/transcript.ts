@@ -22,6 +22,7 @@ import {
   workedUntil,
 } from '@vecdo/protocol'
 import {
+  answeredWords,
   describeAbout,
   dollars,
   forUserWords,
@@ -189,7 +190,7 @@ export class Transcript extends Container {
       case 'decision.answered':
         this.#add(
           new Text(
-            `${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${bold(event.answer)}${event.byBot ? quiet(' · by Vecdo Bot') : ''}`,
+            `${amber('?')} ${this.#questions.get(event.decisionId) ?? ''}\n  ${event.instead ? quiet(answeredWords(event)) : `${bold(event.answer)}${event.byBot ? quiet(' · by Vecdo Bot') : ''}`}`,
             2,
             0,
           ),

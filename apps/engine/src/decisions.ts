@@ -23,7 +23,7 @@ import {
   type WordsPlace,
 } from '@vecdo/protocol'
 import type { Permission, Question, TurnInput } from './adapter.ts'
-import { allows, noOf, recommendedIn } from './aside.ts'
+import { allows, isUndecided, noOf, recommendedIn, refusedByBot } from './aside.ts'
 import type { Authority, Judged, Part } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
@@ -458,7 +458,10 @@ export class Decisions {
     const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const line = this.#judge(turn, command, concerns, run)
     const { worst, open, detail } = line
+    const at = placeIn(workspace, folder)
     const letRun = async (goes?: Goes) => {
+      // Done now, however it was allowed, it waits for the user no more.
+      this.#store.settleRun(turn.chatId, detail, at)
       await this.#local?.before(turn.chatId, reached, taken)
       return allowedWith(await this.#keepDatabases(turn, detail, taken, goes, () => line.ran()))
     }
@@ -528,7 +531,6 @@ export class Decisions {
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
-    const at = placeIn(workspace, folder)
     try {
       const permission = await this.#ask(turn, { ...decision, backup }, asked, {
         ...{ afterRefusal: others, parts, folder: at, id },
@@ -843,8 +845,8 @@ export class Decisions {
     // Its other parts are said there already, each in a line of its own.
     if (bot?.way) return WAY_WORDS[bot.way]
     if (!aside) return null
-    // It could have been the bot's, and nobody has looked at it.
-    const again = bot?.why === null && (authority?.class === 'A' || authority?.class === 'B')
+    // It could have been the bot's, and nobody has decided it: once more, never again and again.
+    const again = aside.state === 'open' && isUndecided({ bot, authority })
     return `${asideWords(again)}${others}`
   }
 
@@ -1048,10 +1050,12 @@ export class Decisions {
     waiting?.resolve(answer)
     this.#waiting.delete(id)
     const decision = this.#store.getDecision(id)
-    // Asked again and decided now, it is no longer on the list of the user.
+    // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
+    // there, with why the bot said it.
     if (decision.category !== 'question' && !decision.aside) {
       if (allows(decision, answer)) this.#store.settleAside(decision, 'used')
       else if (by === 'user') this.#store.settleAside(decision, 'dropped')
+      else if (bot && !bot.said.way) this.#store.asideAgain(decision, refusedByBot(bot.said.why), bot.log.at)
     }
     this.#decider?.answered(decision)
     this.#gate?.answered(decision)
@@ -1079,8 +1083,8 @@ export class Decisions {
       const authority = this.#gate?.judge(turn.chatId, parts) ?? null
       const bot = (authority && this.#gate?.begins(turn.chatId, authority)) ?? null
       const line = decision.detail ?? null
-      const teaches: Teaches | null =
-        (lesson && this.#gate?.teaches(turn.chatId, { ...lesson, parts, line }, authority)) ?? null
+      const learned = lesson && this.#gate?.teaches(turn.chatId, { ...lesson, parts, line }, authority)
+      const teaches: Teaches | null = learned ? { ...learned, folder: lesson.folder } : null
       this.#store.addDecision(turn, { id, ...decision, authority, bot, teaches })
       // What the user handed over by their own answers, the engine answers at once in the name of the bot, and while they
       // are not asked, what is not the bot's does not wait either.

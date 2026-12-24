@@ -684,7 +684,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
   )
   await saysNo(
     terminal.request('bot.handEverything', { to: true, until }),
-    'hand everything to Vecdo Bot, in every project and with what begins there later, and not be asked meanwhile until 2026-12-24 08:00',
+    'hand everything to Vecdo Bot, in every project and with what begins there later, which answers for you meanwhile, so that you are not asked until 2026-12-24 08:00',
     true,
   )
   await saysNo(

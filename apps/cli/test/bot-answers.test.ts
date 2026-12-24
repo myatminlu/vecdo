@@ -1,6 +1,6 @@
 import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
+import { answeredWords, botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
 // What Vecdo Bot does with the questions of its tasks, in the terminal: it is named, and never taken for the user.
@@ -33,6 +33,31 @@ test('an answer of Vecdo Bot is named as its own, on the screen and in what is p
   const printed = print.mock.calls.flat().join('\n')
   print.mockRestore()
   expect(printed).toContain('Vecdo Bot answered for you: Allow')
+})
+
+test('while the user is not asked, what nobody answered is never told as an answer of the bot', () => {
+  const answered = { type: 'decision.answered' as const, decisionId: 'd1', answer: 'Large', byBot: true as const }
+  const no = { ...answered, answer: PERMISSION.no }
+  const events = [
+    { ...answered, instead: 'chose' },
+    { ...answered, instead: 'decides' },
+    { ...no, instead: 'way' },
+    { ...no, instead: 'aside' },
+  ]
+  expect(events.map(answeredWords)).toEqual([
+    'Vecdo answered for you: Large',
+    'Vecdo let the agent decide this itself, because you are not asked now.',
+    'Vecdo told it to do this in another way first, for which nobody has to be asked.',
+    'Set aside for you to decide. The task goes on with the rest.',
+  ])
+  expect(answeredWords({ ...answered, instead: 'something new' })).toBe('Vecdo answered for you: Large')
+  for (const event of events) {
+    const screen = new Screen(() => 'Saya')
+    screen.show({ event, at: 0 })
+    const shown = screen.render(120).join('\n')
+    expect(shown).toContain(answeredWords(event))
+    expect(shown).not.toContain('by Vecdo Bot')
+  }
 })
 
 test('what Vecdo Bot learned stands in its chat, and a rule is handed over only in the app', () => {

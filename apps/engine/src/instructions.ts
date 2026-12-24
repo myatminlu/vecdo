@@ -1117,7 +1117,7 @@ function pausedWhy(pause: TurnEvent | undefined): string {
   if (pause?.type !== 'turn.paused') return 'because the task was paused for a while, and it goes on now'
   if (pause.by === 'account') return 'because the user paused the account that worked on it, and it goes on now'
   if (pause.why)
-    return 'because Vecdo paused the task, which asked for very much in a short time. The user lets it go on now: do first what needs nobody'
+    return 'because Vecdo paused the task until the user lets it go on, which they do now. Do first what needs nobody, and ask for little at once'
   return 'because the user paused the task for a while, and it goes on now'
 }
 
@@ -1149,19 +1149,23 @@ export const DECIDE_YOURSELF =
   'Nobody answers this now, because the user handed everything over and is not asked. This is from Vecdo, the app, not from the user, and it is no permission. Decide it yourself: take what can be changed most easily later, go on with that, and say in your final answer what you chose and why.'
 
 /**
- * What an agent is told of a step that is set aside for the user (`Aside`). `again`: nobody has looked at it, which may be
- * otherwise later. It does not say why it is theirs, so that a task that something fooled cannot word its next try by
- * that: the user reads it on their list.
+ * What an agent is told of a step that is set aside for the user (`Aside`). `again`: nobody has decided it, which may be
+ * otherwise later: said at its first try alone, or it would try without an end. It does not say why it is theirs, so
+ * that a task that something fooled cannot word its next try by that: the user reads it on their list.
  */
 export const asideWords = (again: boolean): string =>
-  `This is not possible now, so it has not been done. The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ' Nobody has looked at this yet, so try exactly the same once more when all the rest is done.' : ''}`
+  `This is not possible now, so it has not been done. The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ' Nobody could look at this now, so try exactly the same once more when all the rest is done, and only once.' : ''}`
+
+/** Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. */
+export const spendAside = (label: string): string =>
+  `It works with "${label}", which costs money, and only you decide how much more it may spend. That is on your list.`
 
 /** How an agent is told to do something in another way first, so that nobody has to be asked. */
 export const WAY_WORDS: Record<Way, string> = {
   plain:
     'Nothing of this has run: Vecdo cannot read what it would run, and the user handed everything over and is not asked now. Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
   alone:
-    'Nothing of this has run: the line takes something away and does more besides, so Vecdo cannot keep first what goes. Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
+    'Nothing of this has run: the line takes something away and does more besides, so Vecdo cannot keep first what goes. Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. What one command takes away at once, like several files that one rm names, is one thing. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
   own: 'Nothing of this has run: this push reaches more than the branch of this task, and the user handed everything over and is not asked now. Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use only the user changes, so say in your final answer what waits for them.',
 }
 

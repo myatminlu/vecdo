@@ -12,6 +12,7 @@ import {
   type AutomationRun,
   accessSubject,
   allowedSubject,
+  answeredItself,
   type Backup,
   BOT_DEFAULTS,
   type BotAction,
@@ -83,6 +84,7 @@ import Database from 'better-sqlite3'
 import {
   and,
   asc,
+  count,
   desc,
   eq,
   getTableColumns,
@@ -104,6 +106,7 @@ import {
 } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { DECIDE_YOURSELF } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notTheirs } from './reports.ts'
 import {
@@ -2514,35 +2517,69 @@ export class Store {
     })
     if (!answered) return false
     if (bot?.aside) this.#putAside(id, bot.log.at)
-    const { turnId } = this.getDecision(id)
-    const turn = found('turn', turnId, this.findTurn(turnId))
+    const decided = this.getDecision(id)
+    const turn = found('turn', decided.turnId, this.findTurn(decided.turnId))
     this.#publishDecision(id)
-    this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...(bot ? { byBot: true } : {}) })
+    const itself = answeredItself(decided) ? (answer === DECIDE_YOURSELF ? 'decides' : 'chose') : null
+    const instead = bot?.aside ? 'aside' : bot?.said.way ? 'way' : itself
+    const who = bot ? { byBot: true as const, ...(instead ? { instead } : {}) } : {}
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...who })
     return true
   }
 
   /** Puts a permission on the list of the user, once for each step, however often its task wants that. */
   #putAside(id: string, at: number): void {
-    const first = this.#sameAside(this.getDecision(id))
-    if (first?.aside) this.#setAside(first.id, { ...first.aside, at, times: first.aside.times + 1 })
-    this.#setAside(id, { state: first ? 'same' : 'open', at, times: 1, ...(first ? { of: first.id } : {}) })
+    const decision = this.getDecision(id)
+    const first = this.asideAgain(decision, decision.bot?.left ?? null, at)
+    const folder = this.teachesOf(id)?.folder
+    const row = { at, times: 1, ...(folder ? { folder } : {}) }
+    this.#setAside(id, first ? { state: 'same', ...row, of: first.id } : { state: 'open', ...row })
   }
 
-  /** What waits on the list of the user about exactly the same step of the same task. */
+  /**
+   * A task wants a step again that is on the list of the user, and does not get it. The list says why it was so the last
+   * time: what nobody could look at at first, Vecdo Bot may have refused since. The one on the list.
+   */
+  asideAgain(decision: Decision, why: string | null, at: number): Decision | undefined {
+    const first = this.#sameAside(decision)
+    if (first?.aside)
+      this.#setAside(first.id, { ...first.aside, at, times: first.aside.times + 1, ...(why ? { why } : {}) })
+    return first
+  }
+
+  /** What waits on the list of the user about exactly the same step of the same task, in the same folder. */
   #sameAside({ id, chatId, category, title, detail, also }: Decision): Decision | undefined {
+    const step = [eq(decisions.category, category), eq(decisions.title, title), eq(decisions.also, also)]
+    return this.#asideIn(chatId, detail, this.teachesOf(id)?.folder ?? null, [...step, ne(decisions.id, id)])[0]
+  }
+
+  /** What waits on the list of the user about this line of a task in this folder. */
+  #asideIn(chatId: string, detail: string | null, folder: string | null, also: SQL[] = []): Decision[] {
     return this.#db
       .select()
       .from(decisions)
       .where(
         and(
-          ...[eq(decisions.chatId, chatId), eq(decisions.category, category), eq(decisions.title, title)],
-          ...[detail === null ? isNull(decisions.detail) : eq(decisions.detail, detail), eq(decisions.also, also)],
-          ...[ne(decisions.id, id), IS_ASIDE],
+          ...[eq(decisions.chatId, chatId), IS_ASIDE, ...also],
+          detail === null ? isNull(decisions.detail) : eq(decisions.detail, detail),
+          sql`${decisions.teaches} ->> '$.folder' is ${folder}`,
         ),
       )
-      .limit(1)
       .all()
-      .map((row) => this.#withAccount(row))[0]
+      .map((row) => this.#withAccount(row))
+  }
+
+  /** How often a task has wanted a step that is on the list of the user: in all, and in the turn that wants it now. */
+  triesAside(decision: Decision): { all: number; here: number } {
+    const first = this.#sameAside(decision)
+    if (!first?.aside) return { all: 0, here: 0 }
+    const isOne = or(eq(decisions.id, first.id), sql`${decisions.aside} ->> '$.of' = ${first.id}`)
+    const { here } = this.#db
+      .select({ here: count() })
+      .from(decisions)
+      .where(and(eq(decisions.turnId, decision.turnId), isOne))
+      .get() ?? { here: 0 }
+    return { all: first.aside.times, here }
   }
 
   #setAside(id: string, aside: Aside): void {
@@ -2557,6 +2594,12 @@ export class Store {
   settleAside(decision: Decision, state: 'used' | 'dropped'): void {
     const first = this.#sameAside(decision)
     if (first?.aside) this.#setAside(first.id, { ...first.aside, state })
+  }
+
+  /** A command goes on now, also without a question, like after the user changed what is asked: it waits no more. */
+  settleRun(chatId: string, line: string, folder: string | null): void {
+    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder))
+      if (aside) this.#setAside(id, { ...aside, state: 'used' })
   }
 
   /** What is set aside for the user and waits for them, the newest first, but of tasks that were put away or deleted. */

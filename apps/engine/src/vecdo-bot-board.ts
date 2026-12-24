@@ -191,7 +191,9 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       return [
         {
           ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
-          ...{ detail: detail && inLine(detail, 400), why: bot?.left ?? null, times: aside.times, at: aside.at },
+          ...{ detail: detail && inLine(detail, 400), why: aside.why ?? bot?.left ?? null },
+          ...{ times: aside.times, at: aside.at },
+          ...(aside.folder ? { folder: aside.folder } : {}),
         },
       ]
     }),
