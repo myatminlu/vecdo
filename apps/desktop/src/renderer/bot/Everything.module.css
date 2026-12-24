@@ -3,13 +3,21 @@
  * waits for the user, like the banners of a bot that stopped: only the mark of the bot says who leads.
  */
 .banner {
-  composes: banner from "./BotPage.module.css";
-  border-bottom-color: var(--line-card);
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line-card);
   background: var(--bg-raised);
 }
 
 .words {
-  composes: bannerRest from "./BotPage.module.css";
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-soft);
 }
 
 .strong {
@@ -22,7 +30,8 @@
   color: var(--status-danger);
 }
 
-/* On the board, before anything is handed over at once: the one button of that part. */
+/* On the board, before anything is handed over at once: the one button of that part, whose words start like its lines. */
 .offer {
   display: flex;
+  margin-left: -6px;
 }

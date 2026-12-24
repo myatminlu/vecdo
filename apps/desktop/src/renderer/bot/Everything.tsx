@@ -352,7 +352,7 @@ export function EverythingOnBoard() {
   return (
     <div className={board.handed}>
       <button type="button" className={board.handedWhat} title="Change how long…" onClick={here.ask}>
-        <span className={board.handedName}>Everything, without asking you</span>
+        <span className={board.handedName}>Everything</span>
         <span className={board.handedUntil}>{problem ? notBack(problem) : endWord(handed, now)}</span>
       </button>
       <Button

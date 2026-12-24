@@ -297,6 +297,7 @@ test('at most seven days and never a time that is over, and what was refused cha
 
 /** All that an agent said in a chat. */
 const saidIn = (events: ChatEvent[]) => textOf(events)
+const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
 /** The cards in its chat, and what the bot asks for with its tool for one about everything. */
 const cardsOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'lead.asked' ? [event] : []))
 const asksForAll = (more: object = {}) => tool('ask_to_lead', { everything: true, ...more })
@@ -418,6 +419,8 @@ test('what it says of itself is true after a restart: still handed over, over me
   // As a shell reads it, to which a backslash of Windows is no part of a path.
   await task('Reaches', `run cat ${join(kept, 'x').replaceAll('\\', '/')}`)
   await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
+  await vi.waitFor(() => expect(noticesOf(chat.events)).toHaveLength(1), PATIENTLY)
+  expect(noticesOf(chat.events)[0]).toContain('and Vecdo itself answers what they ask, or sets it aside for you.')
   await restart()
   expect(await get()).toMatchObject({ everything: { until }, answering: false, halted: { why: expect.any(String) } })
 

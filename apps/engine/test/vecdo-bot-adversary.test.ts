@@ -483,6 +483,7 @@ test('a task that reaches for files of Vecdo itself stops its answering', async 
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('files of Vecdo itself'), PATIENTLY)
   expect(await get()).toMatchObject({ on: true, answering: false })
   await vi.waitFor(() => expect(noticesOf(chat.events)).toContain('answers nothing for you any more'), PATIENTLY)
+  expect(noticesOf(chat.events)).toContain('and what they ask comes to you.')
 })
 
 test('the check reads what the user typed, never what the bot or a task wrote in their name', async () => {
