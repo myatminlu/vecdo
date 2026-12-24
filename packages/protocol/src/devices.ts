@@ -114,6 +114,7 @@ export const PROVEN = [
   'bot.handEverything',
   'bot.lend',
   'bot.handOver',
+  'bot.pressCard',
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
@@ -225,6 +226,15 @@ export const lentSubject = (accountId: string, until: number): Subject => ({
   value: String(until),
 })
 
+/** A card that Vecdo Bot prepared, whose button the user pressed. */
+export const cardSubject = (cardId: string): Subject => ({ what: `card ${cardId}`, value: 'yes' })
+
+/**
+ * The settings that a card can change (`CardWords.settings`). Never one of the brakes of Vecdo Bot, of what is asked, of
+ * the Decider or of what an account is used for: those the user changes in Settings alone.
+ */
+export const CARD_SETTINGS = ['defaults'] as const
+
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
   what: `answer ${decisionId}`,
@@ -273,6 +283,12 @@ export function covers(method: string, params: unknown): Subject[] {
   if (method === 'bot.lend') {
     const { accountId, until } = given
     return typeof accountId === 'string' && Number.isSafeInteger(until) ? [lentSubject(accountId, Number(until))] : []
+  }
+  if (method === 'bot.pressCard') {
+    if (typeof given.id !== 'string') return []
+    const { settings = {} } = (given.words ?? {}) as { settings?: Record<string, unknown> }
+    const changed = CARD_SETTINGS.filter((key) => settings[key] !== undefined)
+    return [cardSubject(given.id), ...changed.flatMap((key) => settingSubjects(key, settings[key]))]
   }
   if (method === 'bot.handOver') {
     const { projectId, category, title, rule, covers: read } = given

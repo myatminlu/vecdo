@@ -35,6 +35,7 @@ import {
   whileBotLooks,
   withoutBot,
 } from '../bot/plan.ts'
+import { PreparedCards, preparedCards } from '../bot/prepared.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
@@ -1136,6 +1137,7 @@ export function Shell({ client }: { client: EngineClient }) {
     keep: data.settings?.vecdoBot?.keep ?? BOT_DEFAULTS.keep,
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
+  const prepared = preparedCards(data.cards, client)
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1564,9 +1566,11 @@ export function Shell({ client }: { client: EngineClient }) {
         <WhenToAsk value={whenToAsk}>
           <HandOvers value={handOvers}>
             <Lending value={lending}>
-              <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                <VoiceContext value={voice}>{screen}</VoiceContext>
-              </BotMood>
+              <PreparedCards value={prepared}>
+                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                  <VoiceContext value={voice}>{screen}</VoiceContext>
+                </BotMood>
+              </PreparedCards>
             </Lending>
           </HandOvers>
         </WhenToAsk>
