@@ -80,7 +80,19 @@ export function asideOf(decision: Decision): BotAside | null {
   const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside } = decision
   if (!aside) return null
   return {
-    ...{ decisionId, workspaceId: '', chatId, name: '', project: '', category, title, detail, about, also, consequence },
+    ...{
+      decisionId,
+      workspaceId: '',
+      chatId,
+      name: '',
+      project: '',
+      category,
+      title,
+      detail,
+      about,
+      also,
+      consequence,
+    },
     backup: backup ? { kept: backup.kept, text: backup.text } : null,
     ...{ why: aside.why ?? decision.bot?.left ?? null, times: aside.times, at: aside.at },
     ...(aside.folder ? { folder: aside.folder } : {}),
