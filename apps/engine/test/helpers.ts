@@ -34,10 +34,13 @@ export const STOPS_WITHIN_MS = process.platform === 'win32' ? 15_000 : 4_500
 export function timeLeft(): () => number {
   let ends = 0
   beforeEach(({ task }) => {
-    ends = Date.now() + task.timeout - 1_000
+    ends = realNow() + task.timeout - 1_000
   })
-  return () => ends - Date.now()
+  return () => Math.max(0, ends - realNow())
 }
+
+/** The clock of the computer itself, which no test moves or stops, unlike that of the engine. */
+const realNow = performance.now.bind(performance)
 
 export function temporaryFolder(): string {
   const folder = realPath(mkdtempSync(join(tmpdir(), 'vecdo-')))

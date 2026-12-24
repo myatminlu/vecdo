@@ -37,6 +37,7 @@ import {
   type Project,
   type ProjectBranch,
   type ProjectChecks,
+  pausedBy,
   pausedDetail,
   pausesAt,
   percentLeft,
@@ -66,6 +67,19 @@ import { taskName } from './tasks.ts'
 export const dim = (text: string) => styleText('dim', text)
 export const bold = (text: string) => styleText('bold', text)
 const warn = (text: string) => styleText('yellow', text)
+
+/**
+ * What became of a question of an agent, with who answered it when the user did not. While they handed over everything
+ * and are not asked, that may be nobody.
+ */
+export function answeredWords(event: Extract<TurnEvent, { type: 'decision.answered' }>): string {
+  const { answer, byBot, instead } = event
+  if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
+  if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
+  if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
+  if (instead) return `Vecdo answered for you: ${answer}`
+  return `${byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${answer}`
+}
 
 /**
  * What only the user can decide or do, in full and never folded, like in the app: its first line with "!" in the colour
@@ -730,7 +744,7 @@ export class Transcript {
         console.log(bold(event.title))
         break
       case 'decision.answered':
-        this.#line(dim(`${event.byBot ? 'Vecdo Bot answered for you' : 'Answer'}: ${event.answer}\n`))
+        this.#line(dim(`${answeredWords(event)}\n`))
         break
       case 'preference':
         this.#line(dim(`Remembered for all agents: ${event.text}\n`))
@@ -879,8 +893,7 @@ function describeEnd(
 ): string {
   const spent = cost ? dim(` It cost ${dollars(cost)}.`) : ''
   if (event.type === 'turn.paused') {
-    const who = event.by === 'user' ? 'Paused by you.' : 'Paused, because its account is paused.'
-    return `${warn(`${who} ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
+    return `${warn(`${pausedBy(event)}. ${pausedDetail(event)}`.trim())}${spent}${dim('\nGo on: vecdo resume')}`
   }
   if (event.type === 'turn.finished') return styleText('green', 'Done.') + spent
   if (event.type === 'turn.failed') {

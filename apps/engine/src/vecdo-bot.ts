@@ -330,7 +330,7 @@ export class VecdoBot implements BotWakes {
         const row = leadChatId === this.#store.getBot().chatId ? `asks:${id}` : botRow(`asks:${id}`)
         this.#wake('task.asks', row, asking, { turnId, decisionId: id }, now + this.#delays.soonMs, true)
       }
-    } else if (answers !== undefined && answers !== (this.#store.getSettings().vecdoBot?.answers ?? false)) {
+    } else if (answers !== undefined && answers !== this.#store.botRow().answers) {
       this.#store.switchBot(true, answers)
       this.answersSwitched(answers)
     }
@@ -342,7 +342,7 @@ export class VecdoBot implements BotWakes {
   async #turnOff(): Promise<VecdoBotState> {
     // By its row: the word of the device that turns it off counts before this runs (`devices.ts`), so it no longer
     // counts as on here, and a row that says on without such a word is put right too.
-    if (!this.#store.botRowIsOn()) return this.get()
+    if (!this.#store.botRow().on) return this.get()
     this.#store.switchBot(false)
     // What the user lent it is theirs again, also when they turn it on later, and so is everything that they handed over
     // at once: the most that it can have never comes back with a switch that does not say it.
@@ -373,6 +373,14 @@ export class VecdoBot implements BotWakes {
 
   /** The user let it answer the questions of its tasks, or took that away, which counts at once. */
   answersSwitched(answers: boolean): void {
+    // With everything handed over they are not asked, because it answers. Who takes that away wants to be asked again.
+    if (!answers && this.#store.handedEverything(this.#now())) {
+      this.#store.setEverything(null)
+      const text = 'You took the answering away, so everything that you handed over is yours again, and asks you again.'
+      this.#log('ended', text)
+      this.#sayOfAll('ended', text)
+      this.#settle()
+    }
     this.#gate?.switched(answers)
     this.#touch()
   }
@@ -549,7 +557,11 @@ export class VecdoBot implements BotWakes {
     this.#store.setEverything({ at: before?.at ?? now, until, kept: before?.kept ?? [] })
     if (before) return this.get()
     this.#settle()
+    // They want all of it to go on, also when it had stopped itself before.
+    if (this.#store.getBot().halted) this.#gate?.switched(true)
     this.#wake('bot.everything', `everything:${now}`, botId, {}, now + this.#delays.soonMs)
+    // What waits in those tasks waits for them no more.
+    this.#gate?.tick()
     return this.get()
   }
 
@@ -788,11 +800,12 @@ export class VecdoBot implements BotWakes {
 
   /** What the agent of the bot is told before its turn. The same each time, but for the rules of the user. */
   instructions(): string {
-    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false })
+    const unasked = this.#store.handedEverything(this.#now()) !== null && this.isAwake() && !this.#store.held()
+    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked })
   }
 
-  isAnswering(): boolean {
-    return this.#gate?.isAnswering() ?? false
+  isAnswering(chatId: string): boolean {
+    return this.#gate?.isAnswering(chatId) ?? false
   }
 
   /** Whether Vecdo may wake it now. */
@@ -1356,7 +1369,7 @@ export class VecdoBot implements BotWakes {
       .map((decision) => ({
         chatId: decision.chatId,
         text: questionText(decision, this.#nameOf(decision.chatId), {
-          answering: this.#gate?.isAnswering() === true && this.leads(decision.chatId),
+          answering: this.#gate?.isAnswering(decision.chatId) === true && this.leads(decision.chatId),
         }),
       }))
     const textOf = ({ text }: { text: string }) => text
@@ -1573,7 +1586,7 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     if (kind === 'bot.lent')
       return `- The owner lent you what is kept for them: ${detail}. Until then you and your tasks may use all that is left there, and only there. Go on with what waited for it.`
     if (kind === 'bot.everything')
-      return `- The owner handed you everything at once, ${detail}. You lead every task in every project from now on, also those that begin later, but none that they take back. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished needs nothing from you.`
+      return `- The owner handed you everything at once, ${detail}. You lead every task in every project from now on, also those that begin later, but none that they take back, and nobody asks them anything there meanwhile. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished and left nothing to decide needs nothing from you.`
     if (kind === 'bot.project')
       return `- The owner handed you the whole project "${inLine(name, 70)}", with ${detail}. You lead all its tasks from now on, also those that begin there later, but none that they keep for themselves. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished needs nothing from you.`
     if (kind === 'bot.cut')

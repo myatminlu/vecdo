@@ -277,9 +277,17 @@ export function retryLine(
   return `${why}${said}. Trying again in ${wait}, try ${attempt} of ${of}.`
 }
 
-/** What a chat says of a turn that was paused, after "Paused by you" and the time. */
-export function pausedDetail({ kept, cut }: { kept: number; cut?: boolean | undefined }): string {
+/** Who paused a turn, as a chat says it. `why`: Vecdo itself did, and why. */
+export function pausedBy({ by, why }: { by: 'user' | 'account'; why?: string | undefined }): string {
+  if (why) return 'Paused by Vecdo'
+  return by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
+}
+
+/** What it says of that after `pausedBy` and the time. */
+export function pausedDetail(paused: { kept: number; cut?: boolean | undefined; why?: string | undefined }): string {
+  const { kept, cut, why } = paused
   return [
+    why ?? '',
     kept === 1 ? 'Its question is kept and comes back when it goes on.' : '',
     kept > 1 ? `Its ${kept} questions are kept and come back when it goes on.` : '',
     cut ? 'A step ran longer than two minutes and was cut off, so the agent looks at it first.' : '',
@@ -755,6 +763,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: z.enum(['user', 'account']),
     kept: z.int().min(0),
     cut: z.boolean().optional(),
+    // Vecdo itself paused it, and why, in words for the user. Only they let it go on, as after a pause of theirs, so `by`
+    // is `user`. Older engines do not say it.
+    why: z.string().optional(),
   }),
   // The agent stopped for a reason that passes, like a lost connection, and Vecdo tries again in the same turn: try
   // `attempt` of `of`, after `message`, the error. `at`: when it tries. `null`: the internet is not there, so it waits
@@ -791,6 +802,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     answer: z.string(),
     /** Vecdo Bot answered it in the user's place (`Decision.bot` says why), so it is no word of the user. */
     byBot: z.literal(true).optional(),
+    /**
+     * With `byBot`: Vecdo Bot did not answer it either, and the user is not asked meanwhile. Of a question, `chose`: Vecdo
+     * took what the agent recommends, and `decides`: the agent decides it itself. Of a permission, `way`: the task is
+     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. More of them
+     * may come.
+     */
+    instead: z.string().optional(),
   }),
   // An agent in a clean session reviews what the turn has changed.
   z.object({
@@ -919,6 +937,13 @@ export type AuthorityClass = z.infer<typeof AuthorityClass>
 export const BotCheck = z.object({ says: z.enum(['yes', 'no', 'unsure']), why: z.string() })
 export type BotCheck = z.infer<typeof BotCheck>
 
+/**
+ * How something can be done so that nobody has to be asked. `plain`: with commands that Vecdo can read. `alone`: each
+ * thing in a line of its own, so that what goes is kept first. `own`: with the branch of the task and a pull request.
+ */
+export const Way = z.enum(['plain', 'alone', 'own'])
+export type Way = z.infer<typeof Way>
+
 /** What Vecdo Bot did with a question of a task that it leads. */
 export const BotAnswer = z.object({
   /**
@@ -928,7 +953,7 @@ export const BotAnswer = z.object({
   did: z.enum(['looks', 'answered', 'prepared', 'left']),
   /** What the bot would answer, or answered. */
   answer: z.string().nullable(),
-  /** Why, in the words of the bot. */
+  /** Why, in the words of the bot. `null` when it did not answer itself, see `answeredItself`. */
   why: z.string().nullable(),
   /** Why it is the user's, in the words of the engine. */
   left: z.string().nullable(),
@@ -943,9 +968,38 @@ export const BotAnswer = z.object({
    * `why` then says how often and when the user allowed the same. Older engines do not say it.
    */
   learned: Id.nullable().optional(),
+  /**
+   * While the user is not asked: the engine told the task to do it another way first, so that Vecdo can read it or keep
+   * what goes, or so that it is the task's own. Older engines do not say it.
+   */
+  way: Way.optional(),
   at: z.int(),
 })
 export type BotAnswer = z.infer<typeof BotAnswer>
+
+/**
+ * A permission that is set aside for the user, who handed over everything and is not asked meanwhile
+ * (`VecdoBot.everything`), as the owner decided on 2026-12-24. Its task was told that it is not possible now, which is no
+ * answer of theirs, and goes on with the rest.
+ */
+export const Aside = z.object({
+  /**
+   * `open`: it waits for the user. `allowed`: they let its task do it, once. `used`: it was done. `dropped`: they do not
+   * want it. `same`: its task wanted again what stands in `of` already.
+   */
+  state: z.enum(['open', 'allowed', 'used', 'dropped', 'same']),
+  /** When its task wanted it last, how often it did, and why it did not get it then, in the words of the engine. */
+  at: z.int(),
+  times: z.int(),
+  why: z.string().optional(),
+  /** The first of the same, which is the one on the list. */
+  of: Id.optional(),
+  /** Where its command would run, from the folder of its task. Not there: in that folder itself. */
+  folder: z.string().optional(),
+  /** Until when it is allowed. */
+  until: z.int().optional(),
+})
+export type Aside = z.infer<typeof Aside>
 
 /**
  * What Vecdo Bot does by itself because the user allowed the same again and again, as the owner decided on 2026-12-19
@@ -1089,8 +1143,17 @@ export const Decision = z.object({
   byBot: z.boolean().optional(),
   /** What Vecdo Bot did with it, in a task that it leads while it may answer. Older engines do not say it. */
   bot: BotAnswer.nullable().optional(),
+  /** Set aside for the user, who is not asked now, and how that stands. Older engines do not say it. */
+  aside: Aside.nullable().optional(),
 })
 export type Decision = z.infer<typeof Decision>
+
+/**
+ * Whether Vecdo itself answered a question of an agent, while the user handed over everything and is not asked: with what
+ * the agent recommended, or that it decides itself. Vecdo Bot did not, so nobody says why.
+ */
+export const answeredItself = ({ category, byBot, bot }: Pick<Decision, 'category' | 'byBot' | 'bot'>): boolean =>
+  category === 'question' && byBot === true && bot?.why === null
 
 /** For how long Vecdo keeps what a command took away, for Undo. */
 export const BACKUP_DAYS = 7
@@ -3478,6 +3541,28 @@ export const BotGoal = z.object({
 })
 export type BotGoal = z.infer<typeof BotGoal>
 
+/** Something that is set aside for the user and waits for them, see `Aside`. */
+export const BotAside = z.object({
+  decisionId: Id,
+  workspaceId: Id,
+  chatId: Id,
+  /** The name of the task that wanted it, and that of its project. */
+  name: z.string(),
+  project: z.string(),
+  category: DecisionCategory,
+  title: z.string(),
+  /** The command, or what a tool would be given, the beginning of it. */
+  detail: z.string().nullable(),
+  /** Where the command would run, see `Aside`. */
+  folder: z.string().optional(),
+  /** Why it is the user's, in the words of the engine. */
+  why: z.string().nullable(),
+  /** How often its task wanted it, and when last. */
+  times: z.int(),
+  at: z.int(),
+})
+export type BotAside = z.infer<typeof BotAside>
+
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0) })
 
 /** What Vecdo Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
@@ -3500,6 +3585,8 @@ export const BotBoard = z.object({
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
   brakes: z.object({ agents: Used, tasks: Used, wakes: Used.extend({ of: z.int().min(0).nullable() }) }),
   goals: z.array(BotGoal),
+  /** What waits for the user on their list, the newest first, at most a hundred. Older engines do not say it. */
+  aside: z.array(BotAside).optional(),
 })
 export type BotBoard = z.infer<typeof BotBoard>
 
@@ -3571,8 +3658,9 @@ export const BotAction = z.object({
    * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, `ended` when the time
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
-   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, and of what it learned:
-   * `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not
+   * asked `chose` for an answer of Vecdo itself, `way`, `aside` and `flood` when a task was paused for wanting too much, and
+   * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
   text: z.string(),

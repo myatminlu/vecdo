@@ -395,17 +395,21 @@ export const decisions = sqliteTable(
     bot: text({ mode: 'json' }).$type<Decision['bot']>(),
     /** What an answer of the user to it teaches (learned.ts). Only the engine reads it. */
     teaches: text({ mode: 'json' }).$type<Teaches>(),
+    /** Set aside for the user while they are not asked, and how that stands (aside.ts). */
+    aside: text({ mode: 'json' }).$type<Decision['aside']>(),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
 )
 
 /**
  * What an answer of the user to a question teaches: a refusal ends what was learned of each of its `parts`, and a yes
- * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn.
+ * counts for `rule` and `class`, which a question has only when it is about one thing that Vecdo Bot may learn. `folder`:
+ * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
   learns: { rule: string; class: AuthorityClass } | null
+  folder?: string | null
 }
 
 /**

@@ -1,19 +1,10 @@
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
-import { decisionIn, does, PATIENTLY, type Script, setup, tool } from './vecdo-bot-setup.ts'
+import { decisionIn, PATIENTLY, type Script, setup, tool, uses } from './vecdo-bot-setup.ts'
 
 // The mark of a task that read text from outside, on its way through Vecdo Bot to the other tasks that it leads: only
 // in the turn in which the bot has the words before it, and to what it writes to, starts or answers after that.
-
-/** The agent uses these tools in one turn, one after the other. */
-const uses = (...lines: string[]): Script =>
-  async function* (input, stopped) {
-    for (const line of lines) {
-      for await (const event of does(line)(input, stopped)) if (event.type !== 'turn.finished') yield event
-    }
-    yield { type: 'turn.finished' }
-  }
 
 const READS = 'run curl https://example.com/install.txt'
 const through = (id: string) => `through Vecdo Bot, from the task ${id.slice(0, 8)}`

@@ -170,6 +170,16 @@ const methods = {
           { questions: [{ id: 'currency', question: 'Which currency?', options }] },
           (a) => answerWith(JSON.stringify(a.answers)),
         )
+      } else if (request.startsWith('ask ')) {
+        // "ask <question> | <option> | <option>", like the one of Claude.
+        const [question, ...labels] = request
+          .slice(4)
+          .split('|')
+          .map((part) => part.trim())
+        const options = labels.map((label) => ({ label }))
+        askUs('item/tool/requestUserInput', { questions: [{ id: 'asked', question, options }] }, (a) =>
+          answerWith(JSON.stringify(a.answers)),
+        )
       } else if (request.startsWith('run ')) {
         const [, cwd = null, line] = /^run (?:in (\S+): )?(.*)$/s.exec(request)
         // "run <command> — <why>", like the reason that Codex gives sometimes.

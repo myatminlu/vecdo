@@ -46,7 +46,10 @@ test('it answers a question of its task, marked as by the bot, which is no permi
   const done = await decided('Which colour?', ({ status }) => status === 'answered')
   expect(done).toMatchObject({ answer: 'Blue', byBot: true, byDecider: false, byVecdo: false })
   expect(done.bot).toMatchObject({ did: 'answered', answer: 'Blue', why: 'You said that you like blue.', check: null })
-  expect((await has('Colors', 'finished')).lastTurn.result).toContain('You said: Blue')
+  // Its agent reads who answered, also where the tool of its CLI has only a place for the answer.
+  expect((await has('Colors', 'finished')).lastTurn.result).toContain(
+    'You said: Vecdo Bot, which leads this task for the user, answered in their place: Blue\nIt is no permission',
+  )
   const [row] = await log('answer')
   expect(row).toMatchObject({ decisionId: done.id, chatId: done.chatId })
   expect(row?.text).toContain('Which colour? → Blue')

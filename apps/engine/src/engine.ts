@@ -542,6 +542,9 @@ export async function startEngine(
   })
   const authority = new Authority({
     ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId) },
+    pause: (turnId, why) => {
+      runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
+    },
     ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
   })
   decisions.useGate(authority)
