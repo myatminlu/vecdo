@@ -131,13 +131,18 @@ export async function setup({
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
-  const clock = { ahead: 0 }
+  // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
+  // shows of it, and that comes only where a test moves the clock there.
+  const noon = new Date(real())
+  noon.setHours(12, 0, 0, 0)
+  if (noon.getTime() < real()) noon.setDate(noon.getDate() + 1)
+  const clock = { ahead: noon.getTime() - real() }
   vi.spyOn(Date, 'now').mockImplementation(() => real() + clock.ahead)
   onTestFinished(() => void vi.restoreAllMocks())
   const plan = {
     /** How much of each login is used, in percent. `null`: its CLI does not say. */
     used: new Map<string, number | null>(),
-    resetsAt: real() + 3 * DAY,
+    resetsAt: Date.now() + 3 * DAY,
     /** What the bot does in its next turns, one after the other: a line for the echo agent, or a script. */
     bot: [] as (string | Script)[],
     /** What it does with the next message of the owner, see `tell`. A wake-up that comes just before takes none of it. */

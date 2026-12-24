@@ -129,11 +129,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
 const MANY = 25
 
 test('nothing limits how often it is woken, in an hour or in a day', async () => {
-  const { led, start, woken, get, chat, log, clock } = await setup({ wakes: { finishedMs: 20 } })
-  // So that midnight does not come in between, which would begin the count of the day again.
-  const noon = new Date()
-  noon.setHours(12, 0, 0, 0)
-  clock.ahead += noon.getTime() + DAY - Date.now()
+  const { led, start, woken, get, chat, log } = await setup({ wakes: { finishedMs: 20 } })
   const one = await led('One')
   await woken(1)
   for (let n = 2; n <= MANY; n++) {
