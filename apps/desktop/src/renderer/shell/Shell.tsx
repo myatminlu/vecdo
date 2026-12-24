@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, type Project } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -18,6 +18,7 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
+import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
@@ -1136,6 +1137,15 @@ export function Shell({ client }: { client: EngineClient }) {
     keep: data.settings?.vecdoBot?.keep ?? BOT_DEFAULTS.keep,
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
+  // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
+  const setAside = {
+    list: bot?.board.aside ?? null,
+    decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
+    folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
+    letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),
+    drop: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.no }),
+    openTask: (workspaceId: string) => go({ kind: 'task', workspaceId }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1564,9 +1574,11 @@ export function Shell({ client }: { client: EngineClient }) {
         <WhenToAsk value={whenToAsk}>
           <HandOvers value={handOvers}>
             <Lending value={lending}>
-              <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                <VoiceContext value={voice}>{screen}</VoiceContext>
-              </BotMood>
+              <SetAside value={setAside}>
+                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                  <VoiceContext value={voice}>{screen}</VoiceContext>
+                </BotMood>
+              </SetAside>
             </Lending>
           </HandOvers>
         </WhenToAsk>

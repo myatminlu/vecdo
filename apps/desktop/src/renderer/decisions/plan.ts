@@ -1,4 +1,5 @@
 import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION, trashChosen } from '@vecdo/protocol'
+import { asideWords } from '../bot/aside.ts'
 
 // What the Decision Box page shows, without React, so that tests can check it.
 
@@ -41,9 +42,16 @@ export const allows = ({ answer, trash }: Pick<Decision, 'answer' | 'trash'>): b
 export const inOwnWords = (decision: Pick<Decision, 'answer' | 'trash'>): boolean =>
   decision.answer !== null && decision.answer !== PERMISSION.no && !allows(decision)
 
-/** What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”" or "Allowed up to $2". */
+/**
+ * What a decided row says on its right, like "Allowed", "Not allowed", "Answered “MMK”", "Allowed up to $2" or "Waits on
+ * your list".
+ */
 export function resultOf(decision: Decision): string {
   if (decision.status !== 'answered') return 'Not answered'
+  // Nobody answered here while the user is not asked: how it stands on their list, or that it was told another way.
+  const aside = asideWords(decision)
+  if (aside) return `${aside.charAt(0).toUpperCase()}${aside.slice(1)}`
+  if (decision.bot?.way) return 'Told another way'
   const answer = decision.answer ?? ''
   if (decision.category === 'question') return `Answered ${quoted(answer)}`
   // The first option signs in, like "Sign in to Figma"; the second goes on without it.

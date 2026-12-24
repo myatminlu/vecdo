@@ -2,6 +2,7 @@ import type { BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/pr
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
+import { asideTitle } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { Families } from './Families.tsx'
@@ -47,7 +48,7 @@ export function Board({
   onOpenLink: (url: string) => void
 }) {
   const { board } = bot
-  const { families = [] } = board
+  const { families = [], aside = [] } = board
   const numbers = numbersOf(board)
   const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -78,6 +79,24 @@ export function Board({
           </div>
         ))}
       </Part>
+
+      {aside.length > 0 && (
+        <Part title={`SET ASIDE FOR YOU · ${aside.length}`}>
+          {aside.slice(0, SHOWN).map(({ decisionId, workspaceId, title, project, name }) => (
+            <button
+              key={decisionId}
+              type="button"
+              className={styles.handedWhat}
+              title="Open its task, where you decide it. It stands at the end of this chat too."
+              onClick={() => onOpenTask(workspaceId)}
+            >
+              <span className={styles.handedName}>{asideTitle(title)}</span>
+              <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
+            </button>
+          ))}
+          {aside.length > SHOWN && <span className={styles.more}>and {aside.length - SHOWN} more</span>}
+        </Part>
+      )}
 
       {families.length > 0 && (
         <Part title={`MAIN CHATS · ${families.length}`}>
