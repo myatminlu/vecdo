@@ -18,6 +18,7 @@ import { outgoing } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
 import { adviceForDecision } from '../decider/plan.ts'
+import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
@@ -37,6 +38,7 @@ import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { transcript } from '../task/transcript.ts'
+import { AwayCard } from './AwayCard.tsx'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -52,6 +54,7 @@ import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
 import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
+import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -96,6 +99,8 @@ interface PageProps {
   onOpenSkill: (name: string) => void
   onOpenProject: (projectId: string) => void
   onSettings: () => void
+  /** Shows a part of what the bot did, one by one. */
+  onSeeLog?: (part: LogPart) => void
 }
 
 /**
@@ -300,6 +305,7 @@ function BotChat({
   onOpenSkill,
   onOpenProject,
   onSettings,
+  onSeeLog,
   board,
   picker,
   choose,
@@ -404,7 +410,10 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, showedFor, folded])
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  const happened = useWhileAway(client, bot)
+  const card = useRef<HTMLElement>(null)
+  useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
+  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !happened.away
 
   const toLatest = () => {
     const box = scroller.current
@@ -437,6 +446,7 @@ function BotChat({
       ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
     })
     following.current = true
+    happened.fold(true)
   }
   const send = async () => {
     const message = outgoing(text)
@@ -621,6 +631,18 @@ function BotChat({
               following.current = false
             }}
           />
+          {happened.away && (
+            <AwayCard
+              ref={card}
+              away={happened.away}
+              folded={happened.folded}
+              onFold={happened.fold}
+              onGotIt={happened.gotIt}
+              onOpenTask={onOpenTask}
+              onSee={onSeeLog}
+            />
+          )}
+          {/* What is set aside stands here, right under the card that counts it. */}
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

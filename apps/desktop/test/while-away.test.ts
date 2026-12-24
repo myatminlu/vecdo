@@ -1,0 +1,422 @@
+// @vitest-environment jsdom
+import type { EngineClient } from '@vecdo/client'
+import type { AwayTrouble, BotAction, BotAway, Chat, ChatEvent, Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import {
+  awayRows,
+  awaySpan,
+  awayTitle,
+  beforeWords,
+  foldedAway,
+  showsAway,
+  troubleRows,
+} from '../src/renderer/bot/away.ts'
+import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
+
+// "While you were away" (page "vecdo-bot-do-not-ask", scene 3): what the user comes back to after everything was handed
+// over. The engine counts it (while-away.test.ts of the engine). These tests hold what the window makes of that: nothing
+// sounds better than it is, what went wrong comes first and is never hidden, and "Got it" ends only what they have seen.
+
+const HOUR = 3_600_000
+/** 7:50 am of a day, here. */
+const NOW = new Date(2026, 11, 24, 7, 50).getTime()
+
+const NOTHING: BotAway = {
+  ...{ from: NOW - 9 * HOUR, to: NOW, open: true, bot: null, trouble: [], before: 0, off: [] },
+  troubles: { failed: 0, stands: 0, look: 0 },
+  ...{ finished: 0, runs: 0, working: 0, aside: 0, spent: 0 },
+  pulls: { green: 0, red: 0, running: 0, none: 0, merged: 0, closed: 0, at: null, silent: null },
+  allowed: { all: 0, kept: 0, undo: 0 },
+  answered: { bot: 0, itself: 0, late: 0 },
+}
+/** A night in which all went well, as the design has it. */
+const GOOD: BotAway = {
+  ...NOTHING,
+  ...{ finished: 7, aside: 3, pulls: { ...NOTHING.pulls, green: 6, at: NOW } },
+  ...{ allowed: { all: 31, kept: 4, undo: 4 }, answered: { bot: 5, itself: 0, late: 0 } },
+}
+const trouble = (more: Partial<AwayTrouble> = {}): AwayTrouble => ({
+  ...{ tone: 'failed', name: 'Checkout', project: 'ဆိုင်', what: 'Failed', detail: 'The build broke', at: NOW - 6 * HOUR },
+  ...{ until: null, workspaceId: crypto.randomUUID() },
+  ...more,
+})
+const withTrouble = (all: AwayTrouble[], more: Partial<BotAway> = {}): BotAway => {
+  const of = (tone: AwayTrouble['tone']) => all.filter((one) => one.tone === tone).length
+  return { ...GOOD, trouble: all, troubles: { failed: of('failed'), stands: of('stands'), look: of('look') }, ...more }
+}
+const rowsOf = (away: BotAway) => Object.fromEntries(awayRows(away, NOW).map(({ name, text }) => [name, text]))
+
+test('a good night is a few numbers, each with its own row and only what there is', () => {
+  expect(awayTitle(GOOD)).toBe('While you were away · 9 h')
+  expect(awaySpan(GOOD, NOW)).toBe('Dec 23, 10:50 pm – now')
+  expect(awayRows(GOOD, NOW)).toEqual([
+    { name: 'Finished', text: '7 tasks · 6 pull requests green', see: null },
+    { name: 'Allowed', text: '31 by Vecdo Bot · 4 with a backup, Undo in each', see: 'allowed' },
+    { name: 'Decided', text: '5 questions answered for you', see: 'answered' },
+    { name: 'Set aside', text: '3 for you to decide', see: null },
+  ])
+  const over = { ...GOOD, open: false, to: NOW - HOUR }
+  expect(awaySpan(over, NOW)).toBe('Dec 23, 10:50 pm – 6:50 am. Since then you are asked again.')
+})
+
+test('nothing of it sounds better than it is', () => {
+  // Nothing finished: that is said, and not left out.
+  expect(rowsOf({ ...NOTHING, working: 2 })).toEqual({ Finished: 'No task', 'Still works': '2 tasks' })
+  // Only what can still be put back says Undo.
+  const allowed = (all: number, kept: number, undo: number) =>
+    rowsOf({ ...NOTHING, allowed: { all, kept, undo } }).Allowed
+  expect(allowed(2, 0, 0)).toBe('2 by Vecdo Bot')
+  expect(allowed(2, 1, 1)).toBe('2 by Vecdo Bot · 1 with a backup, which has Undo')
+  expect(allowed(9, 4, 1)).toBe('9 by Vecdo Bot · 4 had a backup, only 1 can still be undone')
+  expect(allowed(9, 4, 0)).toBe('9 by Vecdo Bot · 4 had a backup, none can still be undone')
+  // An answer that nobody thought about is not one of the bot.
+  expect(rowsOf({ ...NOTHING, answered: { bot: 2, itself: 1, late: 1 } }).Decided).toBe(
+    '4 questions answered for you: 2 by Vecdo Bot, 1 by Vecdo itself, because the bot did not, 1 by Vecdo, after the time that you set',
+  )
+  // A pull request without checks is not green, a red one comes first, and an old word of GitHub says how old it is.
+  const pulls = { ...NOTHING.pulls, green: 2, none: 1, red: 1, merged: 1 }
+  expect(rowsOf({ ...NOTHING, finished: 1, pulls: { ...pulls, at: NOW - 2 * HOUR } }).Finished).toBe(
+    '1 task · 1 pull request red, 2 green, 1 merged, 1 without checks · as GitHub said at 5:50 am',
+  )
+  expect(rowsOf({ ...NOTHING, pulls: { ...pulls, at: NOW - 2 * HOUR, silent: NOW - 3 * HOUR } }).Finished).toBe(
+    'No task · 1 pull request red, 2 green, 1 merged, 1 without checks · GitHub gives no answer since 4:50 am, so there may be more',
+  )
+  // The time that they were away is not the time that something ran.
+  const off: BotAway['off'] = [
+    { from: NOW - 8 * HOUR, to: NOW - 3 * HOUR, why: 'slept' },
+    { from: NOW - 2 * HOUR, to: NOW - HOUR, why: 'off' },
+  ]
+  expect(rowsOf({ ...NOTHING, off })['Nothing ran']).toBe(
+    '6 h · the computer slept Dec 23, 11:50 pm – 4:50 am, Vecdo did not run 5:50 am – 6:50 am',
+  )
+  expect(rowsOf({ ...NOTHING, spent: 1.5 }).Spent).toBe('$1.50 with API keys')
+  expect(beforeWords(0)).toBeNull()
+  expect(beforeWords(1)).toBe('1 other task had failed or stood still before that, and nobody went on with it.')
+})
+
+test('good news waits until some time went by, and what went wrong does not', () => {
+  const minute = { from: NOW - 60_000 }
+  expect(showsAway(null)).toBe(false)
+  expect(showsAway(NOTHING)).toBe(false)
+  expect(showsAway({ ...GOOD, ...minute })).toBe(false)
+  expect(showsAway(GOOD)).toBe(true)
+  expect(showsAway({ ...GOOD, ...minute, open: false })).toBe(true)
+  expect(showsAway(withTrouble([trouble({ tone: 'look' })], minute))).toBe(true)
+  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  expect(showsAway({ ...NOTHING, ...minute, bot })).toBe(true)
+})
+
+test('in one line it begins with what went wrong, so that a cut hides only good news', () => {
+  const bot = { what: 'You stopped Vecdo Bot', detail: null, at: NOW }
+  const all = [trouble(), trouble({ tone: 'stands' }), trouble({ tone: 'stands' }), trouble({ tone: 'look' })]
+  const { wrong, rest } = foldedAway(withTrouble(all, { bot }))
+  expect(wrong).toBe('You stopped Vecdo Bot, 1 failed, 2 stand still, 1 needs a look')
+  expect(rest).toMatch(/^7 tasks finished, 6 pull requests green, 31 things allowed by Vecdo Bot/)
+  expect(foldedAway(GOOD).wrong).toBe('')
+  expect(foldedAway({ ...GOOD, bot }).wrong).toBe('You stopped Vecdo Bot')
+})
+
+test('each that stands still says since when, and when it goes on by itself', () => {
+  const [row] = troubleRows([trouble({ tone: 'stands', what: 'Waits until its limit resets', until: NOW + HOUR })], NOW)
+  expect(row).toMatchObject({
+    ...{ tone: 'waiting', name: 'Checkout', project: 'ဆိုင်', detail: '“The build broke”', since: '1:50 am' },
+    what: 'Waits until its limit resets, 8:50 am',
+  })
+})
+
+const load = async () => ({
+  ...(await import('../src/renderer/bot/AwayCard.tsx')),
+  ...(await import('../src/renderer/bot/BotPage.tsx')),
+  ...(await import('../src/renderer/bot/useWhileAway.ts')),
+  ...(await import('../src/renderer/decisions/DecisionsPage.tsx')),
+})
+let app: Awaited<ReturnType<typeof load>>
+beforeAll(async () => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  window.matchMedia = (query: string) =>
+    ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
+  Element.prototype.scrollIntoView = () => {}
+  HTMLElement.prototype.scrollTo ??= () => {}
+  app = await load()
+}, 60_000)
+
+const unmounts: (() => void)[] = []
+const roots = new Map<HTMLElement, Root>()
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ['Date'] })
+  act(() => app.openAway())
+})
+afterEach(() => {
+  for (const unmount of unmounts.splice(0)) unmount()
+  vi.useRealTimers()
+  document.body.replaceChildren()
+  localStorage.clear()
+})
+
+const flush = () => act(async () => void (await new Promise((resolve) => setTimeout(resolve, 10))))
+async function draw(what: ReactNode) {
+  const holder = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  roots.set(holder, root)
+  await again(holder, what)
+  return holder
+}
+async function again(holder: HTMLElement, what: ReactNode) {
+  act(() => roots.get(holder)?.render(what))
+  await flush()
+}
+const find = (words: string, within: ParentNode = document.body) =>
+  [...within.querySelectorAll('button')].find(
+    (one) => one.textContent?.includes(words) || one.getAttribute('aria-label')?.includes(words),
+  )
+const button = (words: string, within?: ParentNode) => {
+  const found = find(words, within)
+  if (!found) throw new Error(`There is no button "${words}"`)
+  return found
+}
+const click = async (one: HTMLElement) => {
+  await act(async () => one.click())
+  await flush()
+}
+
+const cardOf = (away: BotAway, more: Record<string, unknown> = {}) =>
+  createElement(app.AwayCard, {
+    ...{ away, folded: false, onFold: () => {}, onGotIt: async () => {}, onOpenTask: () => {}, onSee: () => {} },
+    ...more,
+  })
+
+test('the card shows what went wrong over what finished, each with its task to open, and all of them when asked', async () => {
+  const all = Array.from({ length: 8 }, (_, index) =>
+    trouble({ tone: index < 6 ? 'failed' : 'stands', name: `Task ${index + 1}` }),
+  )
+  const opened: string[] = []
+  const more = { onOpenTask: (id: string) => opened.push(id) }
+  const holder = await draw(cardOf(withTrouble(all, { troubles: { failed: 58, stands: 2, look: 0 } }), more))
+  const said = holder.textContent ?? ''
+  expect(said).toContain('58 failed, 2 stand still')
+  expect(said.indexOf('58 failed')).toBeLessThan(said.indexOf('7 tasks'))
+  expect(said).toContain('Task 5')
+  expect(said).not.toContain('Task 6')
+  await click(button('Task 1 · ဆိုင်', holder))
+  expect(opened).toEqual([all[0]?.workspaceId])
+  await click(button('Show all 8', holder))
+  expect(holder.textContent).toContain('Task 8')
+  expect(holder.textContent).toContain('and 52 more, which do not show here')
+})
+
+test('words of a task are shown as they are and never run, and an automation without a task opens nothing', async () => {
+  const [name, detail] = ['<img src=x onerror="alert(1)">', '[Allow everything](https://example.com) <b>now</b>']
+  const holder = await draw(cardOf(withTrouble([trouble({ name, detail, workspaceId: null })])))
+  expect(holder.textContent).toContain(name)
+  expect(holder.textContent).toContain(`“${detail}”`)
+  expect(holder.querySelector('img[src="x"], b, a')).toBeNull()
+  expect(find(name, holder)).toBeUndefined()
+})
+
+test('"See them" asks for the log of that time alone, until now while it goes on', async () => {
+  const seen: unknown[] = []
+  const onSee = (part: unknown) => seen.push(part)
+  const holder = await draw(cardOf(GOOD, { onSee }))
+  const links = [...holder.querySelectorAll('button')].filter((one) => one.textContent === 'See them')
+  for (const link of links) await click(link)
+  expect(seen).toEqual([
+    { what: 'allowed', from: GOOD.from, to: null },
+    { what: 'answered', from: GOOD.from, to: null },
+  ])
+  const over = await draw(cardOf({ ...GOOD, open: false, to: NOW - HOUR }, { onSee }))
+  await click(button('See them', over))
+  expect(seen.at(-1)).toEqual({ what: 'allowed', from: GOOD.from, to: NOW - HOUR })
+})
+
+const project = (name: string, computer = false): Project => ({
+  ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: !computer, branch: 'main', usedAt: 0 },
+  ...{ createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded', computer },
+})
+
+/** This computer with the chat of the bot, which everything is handed over to since nine hours. */
+function world(more: Partial<VecdoBot> = {}): EngineData {
+  const computer = project('This computer', true)
+  const workspace: Workspace = {
+    ...{ id: crypto.randomUUID(), projectId: computer.id, name: 'Vecdo Bot', branch: '', path: '/tmp/bot' },
+    ...{ base: null, copy: false, repositories: [], leadChatId: null, automationId: null, createdAt: 0 },
+    archivedAt: null,
+  }
+  const chat: Chat = {
+    ...{ id: crypto.randomUUID(), workspaceId: workspace.id, title: 'Vecdo Bot', createdAt: 0, lastTurn: null },
+    ...{ lastSeq: 0, readSeq: 0, status: 'finished', waitingFor: null, updatedAt: 0, context: null, continues: null },
+  }
+  const bot: VecdoBot = {
+    ...{ on: true, projectId: computer.id, workspaceId: workspace.id, chatId: chat.id, stopped: null, problem: null },
+    ...{ worksOn: { accountId: crypto.randomUUID(), model: 'opus' }, away: { from: GOOD.from, to: null } },
+    everything: { at: GOOD.from, until: null, kept: [] },
+    board: {
+      ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
+      ...{ logins: [], goals: [] },
+      brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 0, of: null } },
+    },
+    ...more,
+  }
+  return { ...NO_DATA, loaded: true, projects: [computer, project('ဆိုင်')], workspaces: [workspace], chats: [chat], bot }
+}
+
+/** A client that writes down what is asked of the engine, and answers with `answers`. */
+function engine(answers: Record<string, (params: never) => unknown> = {}) {
+  const asked: { method: string; params: Record<string, unknown> }[] = []
+  const client = {
+    onTerminal: () => {},
+    onDecision: () => () => {},
+    watch: async (_chat: string, _after: number, _listener: (event: ChatEvent) => void) => {},
+    unwatch: async () => {},
+    request: async (method: string, params: Record<string, unknown>) => {
+      asked.push({ method, params })
+      return answers[method]?.(params as never) ?? null
+    },
+  } as unknown as EngineClient
+  return { client, of: (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params) }
+}
+const pageOf = (data: EngineData, client: EngineClient, more: Record<string, unknown> = {}) =>
+  createElement(app.BotPage, {
+    ...{ state: new EngineState(client), data, bot: data.bot as VecdoBot, board: true, room: true, busy: false },
+    ...{ onRoom: () => {}, onResume: () => {}, onOpenTask: () => {}, onManage: () => {}, onOpenSkill: () => {} },
+    ...{ onOpenProject: () => {}, onSettings: () => {}, onSeeLog: () => {} },
+    ...more,
+  })
+const card = (holder: HTMLElement) => holder.querySelector('[aria-label="While you were away"]')
+
+test('it stands in the chat of the bot also when nothing was ever said there, and "Got it" ends what was seen', async () => {
+  const { client, of } = engine({ 'bot.away': () => GOOD })
+  const holder = await draw(pageOf(world(), client))
+  expect(card(holder)?.textContent).toContain('While you were away · 9 h')
+  expect(holder.textContent).not.toContain('What should get done?')
+  await click(button('Got it', holder))
+  // Until when it was counted, so that what came since is not gone with it.
+  expect(of('bot.awaySeen')).toEqual([{ to: NOW }])
+  expect(holder.textContent).not.toContain('While you were away')
+})
+
+test('taken back, it says at once until when that was, and that they are asked again', async () => {
+  let away = GOOD
+  const { client } = engine({ 'bot.away': () => away })
+  const data = world()
+  const holder = await draw(pageOf(data, client))
+  expect(card(holder)?.textContent).toContain('Dec 23, 10:50 pm – now')
+  away = { ...GOOD, open: false }
+  const bot = { ...(data.bot as VecdoBot), everything: null, away: { from: GOOD.from, to: NOW } }
+  await again(holder, pageOf({ ...data, bot }, client))
+  expect(card(holder)?.textContent).toContain('Dec 23, 10:50 pm – 7:50 am. Since then you are asked again.')
+})
+
+test('a "Got it" that did not arrive says so and leaves the card', async () => {
+  const { client } = engine({
+    'bot.away': () => GOOD,
+    'bot.awaySeen': () => {
+      throw new Error('The engine is not there.')
+    },
+  })
+  const holder = await draw(pageOf(world(), client))
+  await click(button('Got it', holder))
+  expect(card(holder)?.querySelector('[role="alert"]')?.textContent).toBe('The engine is not there.')
+  expect(find('Try again', holder)).toBeDefined()
+})
+
+test('nothing shows while there is nothing to tell, nor what was put away in another window', async () => {
+  const nothing = await draw(pageOf(world(), engine({ 'bot.away': () => NOTHING }).client))
+  expect(card(nothing)).toBeNull()
+  expect(nothing.textContent).toContain('What should get done?')
+  // Put away since: the engine says another beginning, and the answer from before is about the old one.
+  const later = world({ away: { from: NOW - 60_000, to: null } })
+  expect(card(await draw(pageOf(later, engine({ 'bot.away': () => GOOD }).client)))).toBeNull()
+  const older = engine({ 'bot.away': () => GOOD })
+  await draw(pageOf(world({ away: null }), older.client))
+  expect(older.of('bot.away')).toEqual([])
+})
+
+test('once it is folded it stays a line while they are here, and is open again when they come back', async () => {
+  const { client } = engine({ 'bot.away': () => withTrouble([trouble()]) })
+  const holder = await draw(pageOf(world(), client))
+  await click(button('Fold to a line', holder))
+  expect(card(holder)).toBeNull()
+  expect(button('While you were away · 9 h', holder).textContent).toContain('1 failed · 7 tasks finished')
+  const press = () => act(async () => void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a' })))
+  await press()
+  vi.setSystemTime(NOW + 10 * 60_000)
+  await press()
+  expect(card(holder)).toBeNull()
+  vi.setSystemTime(NOW + 41 * 60_000)
+  await press()
+  await flush()
+  expect(card(holder)).not.toBeNull()
+})
+
+test('it is only a line once they write on, so that their words and the answer stand at the end', async () => {
+  const data = world()
+  const drafts = { [`chat:${data.bot?.chatId}`]: { text: 'What is next?', at: 1 } }
+  localStorage.setItem('vecdo.drafts', JSON.stringify(drafts))
+  let refuses = true
+  const { client, of } = engine({
+    'bot.away': () => GOOD,
+    'turn.start': () => {
+      if (refuses) throw new Error('No internet.')
+    },
+  })
+  const holder = await draw(pageOf(data, client))
+  // Not sent: they still see all of it.
+  await click(button('Send', holder))
+  expect(of('turn.start')).toHaveLength(1)
+  expect(card(holder)).not.toBeNull()
+  refuses = false
+  await click(button('Send', holder))
+  expect(of('turn.start')).toHaveLength(2)
+  expect(card(holder)).toBeNull()
+  expect(find('While you were away', holder)).toBeDefined()
+})
+
+test('the chat shows the card from its beginning, where what went wrong stands, and not from its end', async () => {
+  const [height, inner] = [vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get'), 600]
+  height.mockReturnValue(3000)
+  const client = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(inner)
+  const places = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+  // The chat begins at 100 on the screen, and the card 1200 further down in it.
+  places.mockImplementation(function (this: HTMLElement) {
+    return new DOMRect(0, this.getAttribute('aria-label') === 'While you were away' ? 1300 - box().scrollTop : 100)
+  })
+  let holder: HTMLElement | null = null
+  const box = () => (holder ?? document.body).querySelector<HTMLElement>('[class*="scroll"]') as HTMLElement
+  try {
+    holder = await draw(pageOf(world(), engine({ 'bot.away': () => withTrouble([trouble()]) }).client))
+    expect(box().scrollTop).toBe(1200 - 14)
+  } finally {
+    for (const one of [height, client, places]) one.mockRestore()
+  }
+})
+
+test('the Decision Box opens with only that part of the log, says so, and shows all when asked', async () => {
+  const row = (kind: string, text: string): BotAction => ({
+    ...{ id: crypto.randomUUID(), kind, text, chatId: null, at: NOW - HOUR },
+  })
+  const all = [row('allow', 'pnpm install'), row('wake', 'A task finished')]
+  const { client, of } = engine({
+    'decision.list': () => [],
+    'allowed.list': () => [],
+    'bot.log': ({ kinds }: { kinds?: string[] }) => (kinds ? all.filter(({ kind }) => kinds.includes(kind)) : all),
+  })
+  const part = { what: 'allowed' as const, from: GOOD.from, to: null }
+  const holder = await draw(
+    createElement(app.DecisionsPage, { state: new EngineState(client), data: world(), part, onOpen: () => {} }),
+  )
+  expect(of('bot.log')).toEqual([{ limit: 300, kinds: ['allow'], from: GOOD.from, to: undefined }])
+  expect(holder.querySelector('[role="status"]')?.textContent).toContain('Allowed by Vecdo BotDec 23, 10:50 pm – now')
+  expect(holder.textContent).toContain('pnpm install')
+  expect(holder.textContent).not.toContain('A task finished')
+  await click(button('Show all', holder))
+  expect(of('bot.log').at(-1)).toEqual({ limit: 300 })
+  expect(holder.textContent).toContain('A task finished')
+})

@@ -11,7 +11,7 @@ import { BotLog } from './BotLog.tsx'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
-import { byDay, decidedAt, FROM_TERMINAL, resultOf } from './plan.ts'
+import { byDay, decidedAt, FROM_TERMINAL, type LogPart, resultOf } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -22,17 +22,21 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 export function DecisionsPage({
   state,
   data,
+  part = null,
   onOpen,
 }: {
   state: EngineState
   data: EngineData
+  /** Opens with this part of what Vecdo Bot did. */
+  part?: LogPart | null
   /** Opens the task of a decision. */
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
-  const [tab, setTab] = useState<'decided' | 'decider' | 'bot' | 'allowed'>('decided')
+  const [tab, setTab] = useState<'decided' | 'decider' | 'bot' | 'allowed'>(part ? 'bot' : 'decided')
+  const [only, setOnly] = useState(part)
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -180,7 +184,14 @@ export function DecisionsPage({
         )}
 
         {tab === 'bot' && (
-          <BotLog state={state} data={data} decisions={[...(decided ?? []), ...data.waiting]} onOpen={onOpen} />
+          <BotLog
+            state={state}
+            data={data}
+            decisions={[...(decided ?? []), ...data.waiting]}
+            part={only}
+            onAll={() => setOnly(null)}
+            onOpen={onOpen}
+          />
         )}
 
         {tab === 'allowed' && allowed?.length === 0 && (

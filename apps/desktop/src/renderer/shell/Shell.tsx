@@ -1254,6 +1254,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
+                    onSeeLog={(log) => go({ kind: 'decisions', log })}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1329,8 +1330,10 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'decisions' && data.loaded && (
                   <DecisionsPage
+                    key={route.log ? `${route.log.what} ${route.log.from}` : 'all'}
                     state={state}
                     data={data}
+                    part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                   />
                 )}

@@ -1,8 +1,18 @@
-import { type Account, type Automation, type Chat, type Decision, PERMISSION, type Turn } from '@vecdo/protocol'
+import {
+  type Account,
+  type Automation,
+  type Chat,
+  type Decision,
+  type FollowUp,
+  PERMISSION,
+  type Turn,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import {
   answerOf,
   badgeOf,
+  botNotes,
   changesOf,
   DEFAULT_PREFS,
   decidedNote,
@@ -285,4 +295,80 @@ test('that Vecdo Bot or a task that it leads is done is no news: it looks after 
   })
   const failed = chat({ status: 'failed', lastTurn: broken })
   expect(changesOf(seen(), seen({ chats: [failed], looked }), prefs()).show).toHaveLength(1)
+})
+
+test('while everything is handed over nothing of it calls the user, but a decision that waits for them does', () => {
+  const unasked = { chats: new Set(['chat-1']), projects: new Set(['project-1']) }
+  const broken = turn({ status: 'failed', endedAt: 1, failure: { reason: 'invalid', message: 'It broke' } })
+  const failed = chat({ status: 'failed', lastTurn: broken })
+  const rests = chat({
+    status: 'finished',
+    rests: { since: 5, todo: { text: 'Sign in', count: 1, at: 5 } },
+  } as Partial<Chat>)
+  const key = (spent: number) => account({ id: 'key', kind: 'key', label: 'Main key', budget: 50, spent })
+  const automation = { id: 'a-1', projectId: 'project-1', name: 'Nightly', on: true, stopped: null } as Automation
+  const off = { ...automation, on: false, stopped: 'It could not start.' }
+  const look = { id: 'f-1', chatId: 'chat-1', title: 'Look at the deploy', status: 'waiting', reason: null } as FollowUp
+  const lost = { ...look, status: 'failed' as const, reason: 'No login.' }
+  const all = { ...DEFAULT_PREFS.kinds, switched: true }
+  const before = seen({ accounts: [key(10)], automations: [automation], followUps: [look] })
+  const told = (more: Partial<Seen>) => {
+    const after = seen({ accounts: [key(50)], automations: [off], followUps: [lost], ...more })
+    return changesOf(before, after, prefs({ kinds: all })).show.map(({ id }) => id.split(':')[0])
+  }
+  expect(told({ chats: [failed] })).toEqual(['failed', 'automation', 'followup', 'budget'])
+  expect(told({ chats: [failed], unasked })).toEqual([])
+  const moved = chat({ lastTurn: turn({ accountId: personal }) })
+  expect(told({ chats: [moved] })).toContain('switched')
+  expect(told({ chats: [moved], unasked })).toEqual([])
+  // The number on the icon still counts it: that is quiet, and it is so.
+  expect(badgeOf(seen({ chats: [rests], unasked }), prefs())).toBe(badgeOf(seen({ chats: [rests] }), prefs()))
+  // Like one of This computer, or of a project that they took back: the engine asks them, so it is told.
+  expect(told({ waiting: [decision()], unasked })).toEqual(['decision'])
+  // What is not handed over is told as always, but money: that is in the summary.
+  const other = { chats: new Set(['chat-9']), projects: new Set(['project-9']) }
+  expect(told({ chats: [failed], unasked: other })).toEqual(['failed', 'automation', 'followup'])
+  const answered = decision({ status: 'answered', answer: 'Red', byVecdo: true })
+  expect(decidedNote(answered, [chat()], prefs(), unasked)).toBeNull()
+  expect(decidedNote(answered, [chat()], prefs(), other)).not.toBeNull()
+})
+
+test('the summary of a day is told once, silently, and that the bot stopped itself with a sound, both without a word of a task', () => {
+  const now = new Date(2026, 11, 24, 9, 1).getTime()
+  const day = { at: now - 60_000, title: 'Vecdo Bot: 2 failed', text: '7 tasks finished, 6 pull requests green' }
+  const halted = { at: now - 1000, why: 'the gate refused it 3 times in an hour in “Checkout”.' }
+  const bot = (more: Partial<VecdoBot>) => ({ on: true, told: null, halted: null, ...more }) as VecdoBot
+  const none = { day: null, halted: null }
+  const first = botNotes(bot({ told: day }), none, prefs(), now)
+  expect(first).toEqual({
+    show: [
+      {
+        ...{ id: `bot:day:${day.at}`, title: day.title, body: day.text, sound: false, actions: [], reply: false },
+        ...{ group: 'bot', whenIdle: true },
+      },
+    ],
+    last: { day: day.at, halted: null },
+  })
+  // Said again by the engine, or after a restart of the app: known by its time.
+  expect(botNotes(bot({ told: day }), first.last, prefs(), now).show).toEqual([])
+  const both = botNotes(
+    bot({ told: day, halted, everything: { at: 0, until: null, kept: [] } }),
+    first.last,
+    prefs(),
+    now,
+  )
+  expect(both.show).toHaveLength(1)
+  expect(both.show[0]).toMatchObject({ title: 'Vecdo Bot answers nothing for you any more', sound: true })
+  expect(both.show[0]?.body).toContain('you are still not asked')
+  expect(JSON.stringify(both.show)).not.toContain('Checkout')
+  expect(botNotes(bot({ halted }), none, prefs(), now).show[0]?.body).toContain('what they ask comes to you')
+  expect(botNotes(bot({ told: day, halted }), both.last, prefs(), now).show).toEqual([])
+  // Another stop is told again.
+  expect(botNotes(bot({ halted: { ...halted, at: now } }), both.last, prefs(), now).show).toHaveLength(1)
+  // Nothing of days ago, nor what the user turned off, which does not come up when they turn it on again.
+  expect(botNotes(bot({ told: day, halted }), none, prefs(), now + 25 * 3_600_000).show).toEqual([])
+  const without = prefs({ kinds: { ...DEFAULT_PREFS.kinds, bot: false } })
+  expect(botNotes(bot({ told: day }), none, without, now)).toEqual({ show: [], last: { day: day.at, halted: null } })
+  expect(botNotes(null, none, prefs(), now)).toEqual({ show: [], last: none })
+  expect(placeOf(`bot:day:${day.at}`, [])).toEqual({ kind: 'bot' })
 })
