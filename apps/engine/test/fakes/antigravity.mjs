@@ -51,13 +51,15 @@ if (args[0] === 'login') {
       mkdirSync(appData, { recursive: true })
       writeFileSync(tokenFile, JSON.stringify({ fake: true }))
     }
-    // It ends once the browser has its answer: ended before, on Windows the browser gets a reset connection.
-    response.setHeader('Connection', 'close')
-    response.end(code ? 'Signed in' : 'Sign-in cancelled', () => {
+    // It ends once the connection is over, so once the browser has read its answer. When the answer is only sent, the
+    // browser may not have it yet: ended there, on Windows it now and then got a reset connection instead.
+    request.socket.once('close', () => {
       if (!code) fail(process.env.FAKE_CANCEL_WORDS ?? 'Error: login cancelled: access_denied')
       console.log('Signed in.')
       process.exit(0)
     })
+    response.setHeader('Connection', 'close')
+    response.end(code ? 'Signed in' : 'Sign-in cancelled')
   })
   // FAKE_PAGE_DELAY_MS: like an agy that takes long to start, on a busy computer.
   const delay = Number(process.env.FAKE_PAGE_DELAY_MS ?? 0)
