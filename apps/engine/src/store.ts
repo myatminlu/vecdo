@@ -1775,6 +1775,25 @@ export class Store {
     )
   }
 
+  /**
+   * The whole paths of what the chats of a task handed over without a copy in the chat: folders, and files too large for
+   * one. They are only where they are.
+   */
+  handedOnDiskOf(workspaceId: string): string[] {
+    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const rows = this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(inArray(events.chatId, ofTask), sql`json_extract(${events.event}, '$.type') = 'delivered'`))
+      .all()
+    const paths = rows.flatMap(({ event }) =>
+      event.type === 'delivered'
+        ? event.items.flatMap((item) => (item.kind === 'large' || item.kind === 'folder' ? [item.from] : []))
+        : [],
+    )
+    return [...new Set(paths)]
+  }
+
   /** The whole paths of the folders that the user shared with the messages of a task's chats. */
   sharedFoldersOf(workspaceId: string): string[] {
     const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
@@ -1877,6 +1896,11 @@ export class Store {
   #restsOf(chatId: string, turnId: string | undefined): Rests | null {
     const known = this.#resting.get(chatId)
     return known && known.turnId === turnId ? known.rests : null
+  }
+
+  /** How many points the last answer of a chat left to the user (`decide` of its status). */
+  asksOf({ lastTurn }: Pick<Chat, 'lastTurn'>): number {
+    return (lastTurn && todoIn(lastWords(this.readTurn(lastTurn.id)))?.count) ?? 0
   }
 
   /**

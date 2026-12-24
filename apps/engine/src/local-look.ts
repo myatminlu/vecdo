@@ -33,6 +33,8 @@ export interface SeenContainer {
   /** The folder that compose started it in, with the names of its project and its service. */
   folder: string | null
   compose: { project: string; service: string } | null
+  /** The folders and files of this computer that it sees. */
+  mounts: string[]
 }
 
 /** A program with the folder that it works in, and a port of this computer that it listens on or is connected to. */
@@ -71,7 +73,7 @@ export const said = (
 export const COMPOSE_FOLDER = 'com.docker.compose.project.working_dir'
 
 const FIELDS = [
-  ...['.Id', '.Name', '.Config.Image', '.State.Running', '.Created', '.NetworkSettings.Ports'],
+  ...['.Id', '.Name', '.Config.Image', '.State.Running', '.Created', '.NetworkSettings.Ports', '.Mounts'],
   ...[TASK_LABEL, PROJECT_LABEL, COMPOSE_FOLDER].map((label) => `(index .Config.Labels "${label}")`),
   ...['com.docker.compose.project', 'com.docker.compose.service'].map((label) => `(index .Config.Labels "${label}")`),
 ]
@@ -79,7 +81,8 @@ const FIELDS = [
 const MOST_CONTAINERS = 300
 
 type Ports = Record<string, { HostPort?: string }[] | null> | null
-type Fields = [string, string, string, boolean, string, Ports, ...(string | null)[]]
+type Mounts = { Type?: string; Source?: string }[] | null
+type Fields = [string, string, string, boolean, string, Ports, Mounts, ...(string | null)[]]
 
 /** The containers in what `docker inspect` prints with `FIELDS`, one in a line. */
 export function containersIn(out: string): SeenContainer[] {
@@ -91,7 +94,7 @@ export function containersIn(out: string): SeenContainer[] {
     } catch {
       return []
     }
-    const [id, name, image, running, made, ports, task, project, folder, composed, service] = fields
+    const [id, name, image, running, made, ports, mounts, task, project, folder, composed, service] = fields
     if (!/^[0-9a-f]{64}$/.test(id)) return []
     const published = Object.values(ports ?? {}).flatMap((to) => (to ?? []).map(({ HostPort }) => Number(HostPort)))
     return [
@@ -100,6 +103,10 @@ export function containersIn(out: string): SeenContainer[] {
         ports: [...new Set(published.filter((port) => port > 0))],
         ...{ task: task || null, project: project || null, folder: folder || null },
         compose: composed && service ? { project: composed, service } : null,
+        // Docker Desktop can say a folder of the Mac by where its machine has it.
+        mounts: (mounts ?? []).flatMap(({ Type, Source }) =>
+          Type === 'bind' && Source ? [Source.replace(/^\/host_mnt(?=\/)/, '')] : [],
+        ),
       },
     ]
   })

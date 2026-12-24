@@ -73,18 +73,24 @@ test('containers are read from what Docker says, and lines that are none are lef
   const id = 'a'.repeat(64)
   const made = '2026-12-03T10:00:00.123456789Z'
   const ports = { '5432/tcp': [{ HostPort: '5432' }, { HostPort: '5432' }], '8080/tcp': null }
+  const mounts = [
+    { Type: 'bind', Source: '/Users/me/shop/data' },
+    { Type: 'bind', Source: '/host_mnt/Users/me/shop/init.sql' },
+    { Type: 'volume', Name: 'shop_db', Source: '/var/lib/docker/volumes/shop_db/_data' },
+  ]
   const line = JSON.stringify([
-    ...[id, '/shop-db-1', 'postgres:18', true, made, ports, 'task', 'project', '/Users/me/shop', 'shop', 'db'],
+    ...[id, '/shop-db-1', 'postgres:18', true, made, ports, mounts, 'task', 'project', '/Users/me/shop', 'shop', 'db'],
   ])
-  const bare = JSON.stringify([id, '/x', 'redis', false, 'never', null, '', '', null, null, null])
+  const bare = JSON.stringify([id, '/x', 'redis', false, 'never', null, null, '', '', null, null, null])
   expect(containersIn(`${line}\n\nError: no such object\n${JSON.stringify(['short', '/x'])}\n${bare}\n`)).toEqual([
     {
       ...{ id, name: 'shop-db-1', image: 'postgres:18', running: true, madeAt: Date.parse(made), ports: [5432] },
       ...{ task: 'task', project: 'project', folder: '/Users/me/shop', compose: { project: 'shop', service: 'db' } },
+      mounts: ['/Users/me/shop/data', '/Users/me/shop/init.sql'],
     },
     {
       ...{ id, name: 'x', image: 'redis', running: false, madeAt: null, ports: [] },
-      ...{ task: null, project: null, folder: null, compose: null },
+      ...{ task: null, project: null, folder: null, compose: null, mounts: [] },
     },
   ])
 })
