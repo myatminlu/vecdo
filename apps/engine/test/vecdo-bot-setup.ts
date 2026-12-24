@@ -92,6 +92,12 @@ export function decisionIn(text: string, words = ''): string {
   return /\(decision ([0-9a-f]{8}),/.exec(part ?? '')?.[1] ?? 'none'
 }
 
+/**
+ * A message that joined a turn which ran already comes at its end with these words, see `writtenMeanwhile`. What it asks
+ * for is not done there: `tell` says it again in a turn of its own, and done in both it would be done twice.
+ */
+const JOINED = /^While you worked, the user wrote /
+
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
@@ -212,7 +218,11 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
+      const own = !input.text.includes(OWNER_WRITES)
+        ? undefined
+        : JOINED.test(input.text)
+          ? 'Nothing to do.'
+          : plan.owner.shift()
       const checks = input.instructions === CHECKER_INSTRUCTIONS
       const asked = checks
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
