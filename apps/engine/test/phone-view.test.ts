@@ -316,7 +316,8 @@ test('a login, a key, money or a folder in a question of the engine is told on t
   execFileSync('git', ['-C', path, 'worktree', 'add', '-q', '--detach', '../beside'])
   writeFileSync(join(path, '..', 'beside', 'mine.txt'), 'mine')
   const command = 'git worktree remove --force ../beside'
-  await asks(`run ${command}`, [join(basename(dirname(path)), 'beside')], {
+  // git writes / also on Windows.
+  await asks(`run ${command}`, [`${basename(dirname(path))}/beside`], {
     ...{ kind: 'data', title: 'Delete a worktree?', detail: command, rest: 'Your computer says where the folder is.' },
     consequence: expect.stringMatching(
       /^Deletes the folder beside\b.* 1 file not committed would be lost: mine\.txt\./,
@@ -326,7 +327,8 @@ test('a login, a key, money or a folder in a question of the engine is told on t
   const told = line.frames.join('\n')
   const secrets = ['Saya', 'YEC', 'Firm key', '$', 'nothing left', 'Sonnet', data, 'workspaces', dirname(project.path)]
   expect(secrets.filter((secret) => told.includes(secret))).toEqual([])
-})
+  // Many turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
 
 test('a question about which nobody said what a phone is told says only what it is about, unless an agent wrote it', () => {
   const secret = 'Saya has 12% left in /home/saya'

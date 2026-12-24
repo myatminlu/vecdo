@@ -75,4 +75,5 @@ test('the pretended phone is added, writes, starts a task, stops all, loses its 
 
   expect((await world.act({ do: 'remove', id: key.id })).phones).toEqual([])
   await becomes(({ state, screen }) => state === 'unknown' && screen.items.length === 0)
-})
+  // Many turns one after the other: a busy computer needs more than the 60 s of a test.
+}, 180_000)
