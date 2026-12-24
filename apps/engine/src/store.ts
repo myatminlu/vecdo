@@ -453,6 +453,7 @@ export class Store {
       lastUsed: {},
       modelOrder: [],
       menuModels: [],
+      startsOn: null,
       defaults: {},
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
@@ -967,12 +968,11 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, cliPaths = {} } = changes
-    // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
-    // everything that Vecdo Bot does.
-    const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
-    if (vecdoBot?.worksOn) ticked.push(vecdoBot.worksOn)
-    for (const agent of [reviewer, decider?.thinker, decider?.second, ...ticked]) {
+    const { reviewer, decider, vecdoBot, voice, startsOn, cliPaths = {} } = changes
+    // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
+    // for, and for everything that Vecdo Bot does.
+    const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
+    for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)

@@ -138,6 +138,7 @@ export const GOVERNING = [
   'cliAutoUpdate',
   'askBefore',
   'answerAfter',
+  'startsOn',
   'defaults',
   'splitDefaults',
   'decider',
@@ -230,10 +231,11 @@ export const lentSubject = (accountId: string, until: number): Subject => ({
 export const cardSubject = (cardId: string): Subject => ({ what: `card ${cardId}`, value: 'yes' })
 
 /**
- * The settings that a card can change (`CardWords.settings`). Never one of the brakes of Vecdo Bot, of what is asked, of
- * the Decider or of what an account is used for: those the user changes in Settings alone.
+ * The settings that a card can change (`CardWords.settings`): with what new tasks of the user start. Never one of the
+ * brakes of Vecdo Bot, of what is kept of a login, of what is asked or of the Decider: those the user changes in Settings
+ * alone.
  */
-export const CARD_SETTINGS = ['defaults'] as const
+export const CARD_SETTINGS = ['startsOn', 'defaults'] as const
 
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({

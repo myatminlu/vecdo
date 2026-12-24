@@ -688,8 +688,9 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    const { reviewer, vecdoBot: bot } = store.getSettings()
+    const { reviewer, startsOn, vecdoBot: bot } = store.getSettings()
     if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (startsOn === id) store.changeSettings({ startsOn: null })
     if (bot?.logins.includes(id))
       store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)

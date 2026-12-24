@@ -1,4 +1,5 @@
 import { cleanUp } from './clean-up.ts'
+import { defaultModel } from './default-model.ts'
 import type { AnyCardKind } from './kind.ts'
 
 /**
@@ -8,4 +9,5 @@ import type { AnyCardKind } from './kind.ts'
 export const CARD_KINDS: readonly AnyCardKind[] = [
   // In the order of their names.
   cleanUp,
+  defaultModel,
 ]

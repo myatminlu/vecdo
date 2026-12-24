@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import type { Account, Family } from '@vecdo/protocol'
+import type { Account, Family, Model } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { startWith } from '../src/tasks.ts'
+import { startingFamilies, startWith } from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -67,4 +67,44 @@ test('the model for new tasks of an agent wins over the model of the last messag
   // A model that the account does not offer is no choice.
   const unknown = { ...settings, defaults: { claude: { model: 'haiku', effort: null } } }
   expect(startWith([second], unknown)).toEqual({ account: second, model: 'opus', effort: 'high' })
+})
+
+test('new tasks start on the login that the user set, also after a message on another one', () => {
+  const [work, home] = [login('Claude 1', 40), login('Claude 2', 88)]
+  const codex = login('Codex', 70, 'codex')
+  const accounts = [work, home, codex]
+  const settings = { startsOn: work.id, lastUsed: { claude: use(home, 1), codex: use(codex, 2) }, defaults: {} }
+  // Without a model of its own: the last message there was on none, so its CLI chooses.
+  expect(startWith(accounts, settings)).toEqual({ account: work, model: null, effort: null })
+  const there = { ...settings, lastUsed: { ...settings.lastUsed, claude: use(work, 1) } }
+  expect(startWith(accounts, there)).toEqual({ account: work, model: 'opus', effort: 'high' })
+  // Every agent it may choose from is asked first what it has left.
+  expect(startingFamilies(accounts, { ...settings, lastUsed: {} })).toEqual(new Set(['claude']))
+  expect(startingFamilies(accounts, { startsOn: codex.id, lastUsed: {}, defaults: {} })).toEqual(
+    new Set(['claude', 'codex']),
+  )
+  // While it has nothing left, is paused or signed out, another one of its agent does, and never a key.
+  const paused = { ...work, pause: { from: 0, until: null } }
+  const signedOut = { ...work, info: work.info && { ...work.info, signedIn: false } }
+  for (const gone of [{ ...login('Claude 1', 0), id: work.id }, paused, signedOut])
+    expect(startWith([gone, home, codex], settings).account).toEqual(home)
+  const key: Account = { ...work, kind: 'key' }
+  expect(startWith([key, home, codex], settings).account).toEqual(codex)
+  // One that is gone counts no more.
+  expect(startWith([home, codex], settings).account).toEqual(codex)
+})
+
+test('what is left counts for the model that new tasks start with', () => {
+  const only = (account: Account, model: string): Account => ({
+    ...account,
+    info: account.info && {
+      ...{ ...account.info, models: ['opus', 'sonnet'].map((id) => ({ ...account.info?.models[0], id }) as Model) },
+      limits: [{ period: 'week', model, usedPercent: 100, resetsAt: null, minutes: 10_080 }],
+    },
+  })
+  const [work, home] = [only(login('Claude 1', 100), 'opus'), only(login('Claude 2', 100), 'sonnet')]
+  const lastUsed = { claude: { ...use(work, 1), model: 'sonnet' } }
+  expect(startWith([work, home], { lastUsed, defaults: {} }).account).toEqual(work)
+  const defaults = { claude: { model: 'opus', effort: null } }
+  expect(startWith([work, home], { lastUsed, defaults })).toEqual({ account: home, model: 'opus', effort: null })
 })

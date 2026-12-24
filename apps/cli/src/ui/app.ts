@@ -68,6 +68,7 @@ import {
   pauseTasks,
   projectAt,
   resumeTasks,
+  startingFamilies,
   startWith,
   type Task,
   taskName,
@@ -672,21 +673,19 @@ class App {
 
   // ---- Accounts ----
 
-  /** Asks all CLIs what is left, and takes the best account of the same agent as the first one. */
-  /** The login, model and effort of the last message again, while that login has something left. */
+  /**
+   * Asks all CLIs what is left, and takes the login that the user set for new tasks, else that of the last message, by
+   * the rule of `startWith`.
+   */
   async #chooseAccount(): Promise<void> {
     if (this.#accounts.length === 0) return
     const checks = this.#accounts.map(({ id }) => ({ id, done: this.#check(id) }))
     this.#checked = Promise.all(checks.map(({ done }) => done))
     try {
       const settings = await this.#client.request('settings.get', {})
-      const { lastUsed } = settings
       this.#modelOrder = settings.modelOrder
       // Only the agents it may choose from have to answer first.
-      const families = new Set([
-        ...usualAccounts(this.#accounts).map(({ family }) => family),
-        ...Object.values(lastUsed).flatMap((use) => this.#accounts.find((a) => a.id === use?.accountId)?.family ?? []),
-      ])
+      const families = startingFamilies(this.#accounts, settings)
       const needed = this.#accounts.filter((a) => a.kind === 'login' && families.has(a.family)).map(({ id }) => id)
       await Promise.all(checks.filter(({ id }) => needed.includes(id)).map(({ done }) => done))
       // The user may have opened a task or chosen an account in the meantime.
