@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BotAway, BotTold } from './away.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
@@ -705,10 +706,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
    * everything is nearly over. `everything`: it is about everything at once (`bot.handEverything`), and names nothing by
    * itself. `text` says all of it, and how each stands now is in its project and its workspace.
+   *
+   * `day`: what happened since the last one, once a day while everything is handed over, and at its end (`BotAway`). It
+   * asks for nothing and names nothing but in its `text`.
    */
   z.object({
     type: z.literal('handed'),
-    did: z.enum(['ended', 'week', 'soon']),
+    did: z.enum(['ended', 'week', 'soon', 'day']),
     text: z.string(),
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),
@@ -3648,6 +3652,13 @@ export const VecdoBot = z.object({
   learned: z
     .object({ rules: z.array(LearnedRule), asked: z.object({ week: z.int().min(0), before: z.int().min(0) }) })
     .optional(),
+  /**
+   * The time in which everything was handed over and which the user has not put away yet (`bot.awaySeen`), also after it
+   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. Older engines do not say it.
+   */
+  away: z.object({ from: z.int(), to: z.int().nullable() }).nullable().optional(),
+  /** The last summary of a day, for clients to tell once. Older engines do not say it. */
+  told: BotTold.nullable().optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
@@ -4424,8 +4435,23 @@ export const methods = {
   },
   /** "Take back" and "Keep asking me": the user is asked again. A rule that was only offered is not offered again. */
   'bot.takeBack': { params: z.object({ id: Id }), result: VecdoBot },
-  /** What Vecdo Bot did, the newest first. */
-  'bot.log': { params: z.object({ limit: z.int().min(1).max(500).optional() }), result: z.array(BotAction) },
+  /** What Vecdo Bot did, the newest first: all, or only what is of these kinds and of this time. */
+  'bot.log': {
+    params: z.object({
+      limit: z.int().min(1).max(500).optional(),
+      kinds: z.array(z.string().max(40)).max(40).optional(),
+      from: z.int().optional(),
+      to: z.int().optional(),
+    }),
+    result: z.array(BotAction),
+  },
+  /**
+   * What happened while everything was handed over (`VecdoBot.away`), counted by the engine now. `null`: there is no such
+   * time, or the user has put it away.
+   */
+  'bot.away': { params: z.object({}), result: BotAway.nullable() },
+  /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
+  'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -4848,6 +4874,7 @@ export class RequestError extends Error {
   }
 }
 
+export * from './away.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'

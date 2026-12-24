@@ -503,8 +503,12 @@ export const another = ({ client }: World) =>
 /** What a task is told that fails at once. */
 export const BROKE = 'fail invalid'
 
-/** What its chat says of what was handed over. */
-export const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
+/** What its chat says of what was handed over, but for the summaries of the days. */
+export const saidOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did !== 'day' ? [event] : []))
+/** The summaries of the days in its chat. */
+export const summedOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did === 'day' ? [event.text] : []))
 
 /** Something that a script waits for, until the test lets it go on. */
 export function gate() {

@@ -17,6 +17,9 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAnswer,
+  type BotAway,
+  type BotPull,
+  type BotTold,
   botSubject,
   type Change,
   type Chat,
@@ -191,6 +194,9 @@ const SKILL_ORIGINS = 'skillOrigins'
 const PAUSE = 'pause'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
+/** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
+const AWAY = 'vecdoBotAway'
+const PULLS = 'vecdoBotPulls'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
 
@@ -252,6 +258,43 @@ const NO_BOT: BotState = {
     lent: {},
     everything: null,
   },
+}
+
+/** A time in which everything was handed over and the user was not asked (while-away.ts). */
+export interface AwayTime {
+  /** Since when they have not seen what happened: since they handed it over, or since they last looked. */
+  from: number
+  /** The same for what went wrong, also in a time before this one that they never looked at. */
+  since: number
+  /** Its end, `null` while it goes on. */
+  to: number | null
+  /** What they had taken back of it when it ended (`BotState.everything`). */
+  kept: string[]
+  /** When nothing ran although work was open. */
+  off: BotAway['off']
+}
+
+/** What the engine keeps for when the user comes back, beside `BotState`, which is read all the time. */
+export interface AwayState {
+  /** `null`: there is none, or the user has put it away. */
+  time: AwayTime | null
+  /** The last morning for which the summary is done, and the last summary that was told. */
+  day: number | null
+  told: BotTold | null
+  /** The automations that Vecdo turned off by itself in that time, by their ids, and when. */
+  turnedOff: Record<string, number>
+}
+
+const NO_AWAY: AwayState = { time: null, day: null, told: null, turnedOff: {} }
+const awaySince = (from: number, since = from): AwayTime => ({ from, since, to: null, kept: [], off: [] })
+
+/** A pull request as GitHub said it at the last look, and since when it is so. */
+export type KnownPull = BotPull & { since: number }
+
+/** The pull requests that the engine looked at, and since when GitHub gives no answer, `null` while it does. */
+export interface KnownPulls {
+  list: KnownPull[]
+  silent: number | null
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
@@ -499,6 +542,35 @@ export class Store {
     return value
   }
 
+  /** What the engine keeps for when the user comes back (while-away.ts). */
+  getAway(): AwayState {
+    const value = this.#db.select().from(settings).where(eq(settings.key, AWAY)).get()?.value
+    if (value) return { ...NO_AWAY, ...(value as Partial<AwayState>) }
+    // Handed over while an engine ran that did not keep it yet.
+    const { everything } = this.getBot()
+    return everything ? { ...NO_AWAY, time: awaySince(everything.at) } : NO_AWAY
+  }
+
+  changeAway(changes: Partial<AwayState>): AwayState {
+    const value = { ...this.getAway(), ...changes }
+    this.#keep(AWAY, value)
+    return value
+  }
+
+  /** The pull requests of tasks as they were at the last look, so that a restart does not forget what changed when. */
+  getPulls(): KnownPulls {
+    const value = this.#db.select().from(settings).where(eq(settings.key, PULLS)).get()?.value
+    return { list: [], silent: null, ...(value as Partial<KnownPulls> | undefined) }
+  }
+
+  setPulls(pulls: KnownPulls): void {
+    this.#keep(PULLS, pulls)
+  }
+
+  #keep(key: string, value: unknown): void {
+    this.#db.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
+  }
+
   /**
    * Turns Vecdo Bot on or off. Not through `changeSettings`, because turning it on also makes its chat. `answers`: whether
    * it answers the questions of its tasks, which stays as it is when it is not said.
@@ -530,9 +602,14 @@ export class Store {
     return action.chatId ? this.quoted(action.chatId, action) : action
   }
 
-  /** What Vecdo Bot did, the newest first. */
-  listBotLog(limit: number): BotAction[] {
-    return this.#db.select().from(botLog).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
+  /** What Vecdo Bot did, the newest first: all, or only what is of these kinds and of this time. */
+  listBotLog(limit: number, { kinds, from, to }: Omit<Params<'bot.log'>, 'limit'> = {}): BotAction[] {
+    const some = and(
+      kinds ? inArray(botLog.kind, kinds) : undefined,
+      from === undefined ? undefined : gte(botLog.at, from),
+      to === undefined ? undefined : lte(botLog.at, to),
+    )
+    return this.#db.select().from(botLog).where(some).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
   }
 
   /**
@@ -729,9 +806,24 @@ export class Store {
     return everything !== null && !everything.kept.includes(id)
   }
 
-  /** Everything is handed over since then, until a time or until the user takes it back, or with `null` no longer. */
-  setEverything(everything: BotState['everything']): void {
-    this.changeBot({ everything })
+  /**
+   * Everything is handed over since then, until a time or until the user takes it back, or with `null` no longer. With it
+   * begins or ends the time of which they are told when they come back.
+   */
+  setEverything(everything: BotState['everything'], now = Date.now()): void {
+    const { everything: before } = this.getBot()
+    const { time, turnedOff } = this.getAway()
+    this.#db.transaction(() => {
+      this.changeBot({ everything })
+      if (everything && everything.at !== before?.at) {
+        // What went wrong in a time before it, and what they never looked at, is still told.
+        const since = time?.since ?? everything.at
+        const still = Object.entries(turnedOff).filter(([, at]) => at >= since)
+        this.changeAway({ time: awaySince(everything.at, since), turnedOff: Object.fromEntries(still) })
+      } else if (!everything && before && time) {
+        this.changeAway({ time: { ...time, to: Math.min(now, before.until ?? now), kept: before.kept } })
+      }
+    })
     if (!everything) this.removeGranted(handedEverythingSubject().what)
   }
 
@@ -1316,6 +1408,17 @@ export class Store {
       .where(and(eq(turns.chatId, chatId), eq(costs.accountId, accountId)))
       .get()
     return { allowed: Number(allowed?.usd ?? 0), spent: Number(spent?.usd ?? 0) }
+  }
+
+  /** What was spent with each key between two times, in US dollars, and when last. */
+  spentBetween(from: number, to: number): { accountId: string; usd: number; at: number }[] {
+    return this.#db
+      .select({ accountId: costs.accountId, usd: sum(costs.usd), at: max(costs.at) })
+      .from(costs)
+      .where(and(gte(costs.at, from), lte(costs.at, to)))
+      .groupBy(costs.accountId)
+      .all()
+      .map(({ accountId, usd, at }) => ({ accountId, usd: Number(usd ?? 0), at: at ?? from }))
   }
 
   /** The answer to a `spend` decision: the task may spend this much more with the key. */
@@ -2462,6 +2565,20 @@ export class Store {
     }
   }
 
+  /** What was decided in the user's place between two times, also in tasks that are deleted since, the oldest first. */
+  decidedBetween(from: number, to: number): Decision[] {
+    const theirs = or(eq(decisions.byBot, true), eq(decisions.byVecdo, true), eq(decisions.byDecider, true))
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(
+        and(eq(decisions.status, 'answered'), gte(decisions.answeredAt, from), lte(decisions.answeredAt, to), theirs),
+      )
+      .orderBy(asc(decisions.answeredAt))
+      .all()
+      .map((row) => this.#withAccount(row))
+  }
+
   /** What an answer of the user to a question teaches, as the engine told it when it was asked (learned.ts). */
   teachesOf(id: string): Teaches | null {
     const row = this.#db.select({ teaches: decisions.teaches }).from(decisions).where(eq(decisions.id, id)).get()
@@ -3229,6 +3346,8 @@ export class Store {
   stopAutomation(id: string, why: string): Automation {
     this.getAutomation(id)
     this.#db.update(automations).set({ on: false, stopped: why }).where(eq(automations.id, id)).run()
+    const { time, turnedOff } = this.getAway()
+    if (time && time.to === null) this.changeAway({ turnedOff: { ...turnedOff, [id]: Date.now() } })
     return this.#automationChanged(id)
   }
 
@@ -3586,6 +3705,13 @@ export class Store {
     return this.getAutomationRun(id)
   }
 
+  /** The tasks of the runs whose agents found nothing to do or report. */
+  quietRuns(): Set<string> {
+    const { workspaceId, nothing } = automationRuns
+    const rows = this.#db.select({ workspaceId }).from(automationRuns).where(eq(nothing, true)).all()
+    return new Set(rows.flatMap((run) => run.workspaceId ?? []))
+  }
+
   findAutomationRun(id: string): AutomationRun | undefined {
     const row = this.#db.select().from(automationRuns).where(eq(automationRuns.id, id)).get()
     return row && runOf(row)
@@ -3658,6 +3784,21 @@ export class Store {
       .orderBy(asc(events.seq))
       .all()
       .map(({ event }) => event)
+  }
+
+  /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */
+  endsOf(turnIds: readonly string[]): Map<string, TurnEvent[]> {
+    const ends = new Map<string, TurnEvent[]>(turnIds.map((id) => [id, []]))
+    // Found by the beginning of their events, which is faster than reading each one, and not too many at once.
+    const kinds = ['check.finished"', 'review.', 'turn.paused"', 'turn.waits"']
+    const isEnd = or(...kinds.map((kind) => sql`${events.event} like ${`{"type":"${kind}%`}`))
+    for (let first = 0; first < turnIds.length; first += 500) {
+      const some = inArray(events.turnId, turnIds.slice(first, first + 500))
+      const found = this.#db.select({ turnId: events.turnId, event: events.event }).from(events)
+      for (const { turnId, event } of found.where(and(some, isEnd)).orderBy(asc(events.seq)).all())
+        ends.get(turnId)?.push(event)
+    }
+    return ends
   }
 
   /** The same with when each happened and its number in the chat. */
