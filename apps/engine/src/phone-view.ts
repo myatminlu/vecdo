@@ -163,6 +163,7 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   'review.finished': null,
   'secret.saved': null,
   merge: null,
+  'check.waiting': null,
   'check.started': null,
   'check.finished': null,
 }

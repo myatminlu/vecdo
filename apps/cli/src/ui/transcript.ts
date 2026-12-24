@@ -1,6 +1,7 @@
 import { Container, Markdown, Spacer, Text } from '@earendil-works/pi-tui'
 import {
   type ChatEvent,
+  checksWaitFor,
   EFFORT_NAMES,
   type Effort,
   findStatus,
@@ -101,8 +102,8 @@ export class Transcript extends Container {
     return worked ? workedUntil(worked, now) : 0
   }
 
-  show({ event, at }: Pick<ChatEvent, 'event' | 'at'>): void {
-    this.#work.add({ at, event })
+  show({ event, turnId = '', at }: Pick<ChatEvent, 'event' | 'at'> & Partial<Pick<ChatEvent, 'turnId'>>): void {
+    this.#work.add({ at, turnId, event })
     this.#reviews.add(event)
     if (event.type !== 'text.delta' && this.#text) {
       this.#showText(true)
@@ -253,6 +254,9 @@ export class Transcript extends Container {
         }
         break
       }
+      case 'check.waiting':
+        this.#tool(`  ${quiet(`The checks wait: ${checksWaitFor(event)}`)}`)
+        break
       case 'check.started':
         this.#lastTool = `check ${event.name}`
         this.#tool(`  ${blue('◆')} ${quiet(`Check ${event.name}: ${event.command}`)}`)

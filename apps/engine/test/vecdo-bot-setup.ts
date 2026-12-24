@@ -130,6 +130,8 @@ export async function setup({
   local = undefined as LocalEyes | undefined,
   /** Opens the door of the user's phones, see `phones.ts`. */
   phones = undefined as (Partial<PhoneDelays> & { origins?: string[] }) | undefined,
+  /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
+  checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -223,6 +225,7 @@ export async function setup({
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
         ...(phones ? { phones } : {}),
+        ...(checkQueue ? { checkQueue } : {}),
       },
     )
   let engine = await open()
