@@ -28,8 +28,9 @@ import type { Authority, Judged, Part } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
-import { asideWords, onlyReports, WAY_WORDS } from './instructions.ts'
+import { asideWords, DROPPED_WORDS, onlyReports, WAY_WORDS } from './instructions.ts'
 import { isKeptByUser, type Lesson } from './learned.ts'
+import type { LetDo } from './let-do.ts'
 import type { LocalSetup } from './local-setup.ts'
 import {
   type Concern,
@@ -125,6 +126,7 @@ export class Decisions {
   >()
   #decider: Decider | null = null
   #gate: Gate | null = null
+  #letDo: Pick<LetDo, 'take'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #hide: Hiding = (_turn, text) => text
@@ -296,6 +298,11 @@ export class Decisions {
    */
   useGate(gate: Gate): void {
     this.#gate = gate
+  }
+
+  /** What the user let a task do from their list goes on when the task comes to it (let-do.ts). */
+  useLetDo(letDo: Pick<LetDo, 'take'>): void {
+    this.#letDo = letDo
   }
 
   /** Vecdo Bot leaves a question to the user, so the Decider thinks about it as without the bot. */
@@ -866,7 +873,9 @@ export class Decisions {
     const { bot, aside, authority } = this.#store.getDecision(id)
     // Its other parts are said there already, each in a line of its own.
     if (bot?.way) return WAY_WORDS[bot.way]
-    if (!aside) return null
+    // Decided by the user, who was asked when its task came to it once more.
+    if (!aside || (aside.state !== 'open' && aside.state !== 'same')) return null
+    if (!this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
     // It could have been the bot's, and nobody has decided it: once more, never again and again.
     const again = aside.state === 'open' && isUndecided({ bot, authority })
     return `${asideWords(again)}${others}`
@@ -1007,8 +1016,9 @@ export class Decisions {
     const allowedBefore = this.#store
       .listDecisions({ status: 'answered' })
       .filter(isPermission)
-      // Not what was answered from a terminal, which is never the user's for what Vecdo learns.
-      .filter((d) => !d.fromTerminal && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
+      // Not what was answered from a terminal, which is never the user's for what Vecdo learns, nor what went on by itself
+      // because they let the task do it from their list.
+      .filter((d) => !d.fromTerminal && !d.aside && (d.answer === PERMISSION.once || d.answer === PERMISSION.forTask))
       .filter((d) => this.#store.projectOf(d.chatId) === projectId)
     const times = Math.min(
       ...asked.map(({ category, title }, n) => {
@@ -1101,7 +1111,10 @@ export class Decisions {
     const decision = this.#store.getDecision(id)
     // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
     // there, with why the bot said it.
-    if (decision.category !== 'question' && !decision.aside) {
+    if (decision.aside?.state === 'allowed') {
+      // They were asked because they let its task do it.
+      this.#store.changeAside(id, { state: allows(decision, answer) ? 'used' : 'dropped', at: Date.now() })
+    } else if (decision.category !== 'question' && !decision.aside) {
       if (allows(decision, answer)) this.#store.settleAside(decision, 'used')
       else if (by === 'user') this.#store.settleAside(decision, 'dropped')
       else if (bot && !bot.said.way) this.#store.asideAgain(decision, refusedByBot(bot.said.why), bot.log.at)
@@ -1130,11 +1143,17 @@ export class Decisions {
       this.#waiting.set(id, { turnId: turn.id, resolve, reject })
       // Kept with the question in the same moment, so that no app tells the user of what Vecdo Bot looks at first.
       const authority = this.#gate?.judge(turn.chatId, parts) ?? null
-      const bot = (authority && this.#gate?.begins(turn.chatId, authority)) ?? null
       const line = decision.detail ?? null
       const learned = lesson && this.#gate?.teaches(turn.chatId, { ...lesson, parts, line }, authority)
       const teaches: Teaches | null = learned ? { ...learned, folder: lesson.folder } : null
-      this.#store.addDecision(turn, { id, ...decision, authority, bot, teaches })
+      // As the store has them, so that a command with a secret of the task is the same command again.
+      const step = this.#store.quoted(turn.chatId, { ...decision, detail: line })
+      const aside = this.#letDo?.take({ ...step, chatId: turn.chatId, teaches }) ?? null
+      const bot = (!aside && authority && this.#gate?.begins(turn.chatId, authority)) || null
+      this.#store.addDecision(turn, { id, ...decision, authority, bot, teaches, aside })
+      // What the user let the task do from their list is their answer to it, once.
+      if (aside?.state === 'used') this.answer(id, PERMISSION.once)
+      if (aside) return
       // What the user handed over by their own answers, the engine answers at once in the name of the bot, and while they
       // are not asked, what is not the bot's does not wait either.
       this.#gate?.asked(id, parts)

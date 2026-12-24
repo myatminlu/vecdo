@@ -13,6 +13,7 @@ import {
   accessSubject,
   allowedSubject,
   answeredItself,
+  answerSubject,
   type Backup,
   BOT_DEFAULTS,
   type BotAction,
@@ -45,6 +46,7 @@ import {
   isPaused,
   type Leading,
   type LeadingBy,
+  type LetDo,
   type LimitCheck,
   type LimitWindow,
   lastStatusJson,
@@ -55,6 +57,7 @@ import {
   type Params,
   type Pause,
   type PauseState,
+  PERMISSION,
   type Preference,
   type Project,
   type ProjectAccess,
@@ -98,6 +101,7 @@ import {
   lte,
   max,
   ne,
+  not,
   notInArray,
   or,
   type SQL,
@@ -237,8 +241,14 @@ interface Handed {
 const isUnderWay = ({ handedAt, handedUntil }: Omit<Handed, 'id'>, now: number): boolean =>
   !!handedAt && (handedUntil == null || handedUntil > now)
 
-/** On the list of what is set aside for the user (`Aside`). */
-const IS_ASIDE = sql`${decisions.aside} ->> '$.state' = 'open'`
+/** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
+const ASIDE_STATE = sql<Aside['state']>`${decisions.aside} ->> '$.state'`
+/** Why something is on the list of the user again that they let its task do before. */
+const ASIDE_CHANGED =
+  'You let its task do this before, but it is not the same any more: what it does, or what Vecdo can keep of it, is different now.'
+
+/** The user let the task do this before, from their list, so it goes on without a new question. */
+const wasLet = ({ aside }: Decision): boolean => aside?.state === 'used'
 
 const NO_BOT: BotState = {
   ...{
@@ -315,6 +325,7 @@ export type TurnBy =
   | 'correction'
   | 'decider'
   | 'vecdo'
+  | 'letDo'
   | 'resume'
   | 'moved'
   | 'automation'
@@ -2133,6 +2144,7 @@ export class Store {
     chips: TextChip[] = [],
     woke: Woke | null = null,
     quote: Quote | null = null,
+    letDo: LetDo | null = null,
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -2152,13 +2164,14 @@ export class Store {
       const started = {
         ...{ type: 'turn.started' as const, accountId, model, effort, text },
         ...(byDecider ? { byDecider } : {}),
-        ...(by === 'vecdo' || by === 'moved' ? { byVecdo: true } : {}),
+        ...(by === 'vecdo' || by === 'moved' || by === 'letDo' ? { byVecdo: true } : {}),
         ...(by === 'resume' || (by === 'moved' && before?.status === 'paused') ? { resumed: true } : {}),
         ...((by === 'moved' || by === 'resume') && before && before.accountId !== accountId
           ? { movedFrom: before.accountId }
           : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
         ...(by === 'vecdo' && woke ? { woke } : {}),
+        ...(by === 'letDo' && letDo ? { letDo } : {}),
         // What Vecdo Bot writes, and what the user only said, is marked like what another task writes: nothing takes it
         // for words that the user wrote.
         ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
@@ -2194,6 +2207,7 @@ export class Store {
       folders = [],
       chips = [],
       by = 'user',
+      letDo = null,
     }: {
       id: string
       text: string
@@ -2203,6 +2217,7 @@ export class Store {
       folders?: SharedFolder[]
       chips?: TextChip[]
       by?: TurnBy
+      letDo?: LetDo | null
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -2214,7 +2229,9 @@ export class Store {
       if (turn?.status !== 'running') return null
       const added = {
         ...{ type: 'message.added' as const, id, text },
-        ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
+        ...(by === 'task' || by === 'bot' || by === 'voice' || by === 'letDo' ? { byTask: true } : {}),
+        ...(by === 'letDo' ? { byVecdo: true } : {}),
+        ...(by === 'letDo' && letDo ? { letDo } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
@@ -2397,7 +2414,10 @@ export class Store {
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
       Partial<
-        Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot'>
+        Pick<
+          Decision,
+          'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot' | 'aside'
+        >
       > & {
         teaches?: Teaches | null
       },
@@ -2470,7 +2490,7 @@ export class Store {
 
   /**
    * What the user was asked between two times, each with what it teaches: not what somebody answered in their place, nor
-   * what Vecdo Bot still looks at.
+   * what Vecdo Bot still looks at, nor what they let a task do from their list, about which nobody asked them again.
    */
   askedSince(since: number, until: number): (Teaches | null)[] {
     return this.#db
@@ -2483,6 +2503,7 @@ export class Store {
           eq(decisions.byBot, false),
           eq(decisions.byDecider, false),
           eq(decisions.byVecdo, false),
+          isNull(decisions.aside),
         ),
       )
       .all()
@@ -2568,18 +2589,52 @@ export class Store {
     this.#publishDecision(id)
     const itself = answeredItself(decided) ? (answer === DECIDE_YOURSELF ? 'decides' : 'chose') : null
     const instead = bot?.aside ? 'aside' : bot?.said.way ? 'way' : itself
-    const who = bot ? { byBot: true as const, ...(instead ? { instead } : {}) } : {}
+    const who = bot
+      ? { byBot: true as const, ...(instead ? { instead } : {}) }
+      : wasLet(decided)
+        ? { instead: 'let' }
+        : {}
     this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...who })
     return true
   }
 
-  /** Puts a permission on the list of the user, once for each step, however often its task wants that. */
+  /**
+   * Puts a permission on the list of the user, once for each step, however often its task wants that. When more than its
+   * words is the same as before, the row that is there stays, so that what they answer is what they read; else this one
+   * takes its place. A step that they do not want is not put there again.
+   */
   #putAside(id: string, at: number): void {
     const decision = this.getDecision(id)
-    const first = this.asideAgain(decision, decision.bot?.left ?? null, at)
+    const why = decision.bot?.left ?? null
     const folder = this.teachesOf(id)?.folder
     const row = { at, times: 1, ...(folder ? { folder } : {}) }
-    this.#setAside(id, first ? { state: 'same', ...row, of: first.id } : { state: 'open', ...row })
+    const dropped = this.droppedAside(decision)
+    const first = this.#sameAside(decision)
+    const isSame = !dropped && first !== undefined && this.#sameFacts(first, decision)
+    if (isSame) this.asideAgain(decision, why, at)
+    const of = dropped ?? (isSame ? first : undefined)
+    if (of) {
+      this.#setAside(id, { state: 'same', ...row, of: of.id })
+      return
+    }
+    if (first?.aside) {
+      const isOfFirst = sql`${decisions.aside} ->> '$.of' = ${first.id}`
+      const ofThis = { aside: sql`json_set(${decisions.aside}, '$.of', ${id})` }
+      this.#db.update(decisions).set(ofThis).where(isOfFirst).run()
+      this.#setAside(first.id, { ...first.aside, state: 'same', of: id })
+    }
+    const isChanged = first?.aside?.until !== undefined
+    this.#setAside(id, {
+      ...{ state: 'open', ...row, times: (first?.aside?.times ?? 0) + 1 },
+      ...(isChanged ? { why: `${ASIDE_CHANGED} ${why ?? ''}`.trim() } : {}),
+    })
+  }
+
+  /** Whether what the engine found about two steps with the same words is the same too. */
+  #sameFacts(one: Decision, other: Decision): boolean {
+    const factsOf = ({ id, consequence, backup }: Decision) =>
+      JSON.stringify([consequence, backup ?? null, this.teachesOf(id)?.parts ?? null])
+    return factsOf(one) === factsOf(other)
   }
 
   /**
@@ -2593,31 +2648,52 @@ export class Store {
     return first
   }
 
-  /** What waits on the list of the user about exactly the same step of the same task, in the same folder. */
-  #sameAside({ id, chatId, category, title, detail, also }: Decision): Decision | undefined {
+  /** What stands so about exactly the same step of the same task, in the same folder: on the list, unless it says else. */
+  #sameAside(
+    { id, chatId, category, title, detail, also }: Decision,
+    state: Aside['state'] = 'open',
+  ): Decision | undefined {
     const step = [eq(decisions.category, category), eq(decisions.title, title), eq(decisions.also, also)]
-    return this.#asideIn(chatId, detail, this.teachesOf(id)?.folder ?? null, [...step, ne(decisions.id, id)])[0]
+    const folder = this.teachesOf(id)?.folder ?? null
+    return this.#asideIn(chatId, detail, folder, [state], [...step, ne(decisions.id, id)]).at(-1)
   }
 
-  /** What waits on the list of the user about this line of a task in this folder. */
-  #asideIn(chatId: string, detail: string | null, folder: string | null, also: SQL[] = []): Decision[] {
+  /** What stands so about this line of a task in this folder, the oldest first. */
+  #asideIn(
+    chatId: string,
+    detail: string | null,
+    folder: string | null,
+    states: Aside['state'][],
+    also: SQL[] = [],
+  ): Decision[] {
     return this.#db
       .select()
       .from(decisions)
       .where(
         and(
-          ...[eq(decisions.chatId, chatId), IS_ASIDE, ...also],
+          ...[eq(decisions.chatId, chatId), inArray(ASIDE_STATE, states), ...also],
           detail === null ? isNull(decisions.detail) : eq(decisions.detail, detail),
           sql`${decisions.teaches} ->> '$.folder' is ${folder}`,
         ),
       )
+      .orderBy(asc(decisions.createdAt))
       .all()
       .map((row) => this.#withAccount(row))
   }
 
+  /**
+   * That the user does not want exactly this step of this task: they dropped it from their list, or refused it when it
+   * was asked again. Until they write something new there, which may change what they want of it.
+   */
+  droppedAside(decision: Decision): Decision | undefined {
+    const dropped = this.#sameAside(decision, 'dropped')
+    const [last] = dropped ? this.ownerWords(decision.chatId, 1) : []
+    return dropped?.aside && (last?.at ?? 0) <= dropped.aside.at ? dropped : undefined
+  }
+
   /** How often a task has wanted a step that is on the list of the user: in all, and in the turn that wants it now. */
   triesAside(decision: Decision): { all: number; here: number } {
-    const first = this.#sameAside(decision)
+    const first = this.#sameAside(decision) ?? this.droppedAside(decision)
     if (!first?.aside) return { all: 0, here: 0 }
     const isOne = or(eq(decisions.id, first.id), sql`${decisions.aside} ->> '$.of' = ${first.id}`)
     const { here } = this.#db
@@ -2628,9 +2704,29 @@ export class Store {
     return { all: first.aside.times, here }
   }
 
+  /** Whether something waits on the list of the user, itself or as the same step of its task. */
+  isOnList(id: string): boolean {
+    const { state, of } = this.findDecision(id)?.aside ?? {}
+    return state === 'open' || (state === 'same' && of !== undefined && this.findDecision(of)?.aside?.state === 'open')
+  }
+
+  /** The signature that let a task do something from the list counts once: it goes with the state that it made. */
   #setAside(id: string, aside: Aside): void {
+    const before = this.findDecision(id)?.aside
+    const wasLet = before?.state === 'allowed' && before.of === undefined
+    if (wasLet && aside.state !== 'allowed') this.removeGranted(answerSubject(id, PERMISSION.once).what)
     this.#db.update(decisions).set({ aside }).where(eq(decisions.id, id)).run()
     this.#publishDecision(id)
+  }
+
+  /** How something that is set aside for the user stands from now on (let-do.ts). */
+  changeAside(id: string, changes: Pick<Aside, 'state'> & Partial<Aside>): Decision {
+    const decision = this.getDecision(id)
+    if (!decision.aside) throw new Error(`${id} was not set aside`)
+    // Back on the list, where the same step may stand already, which its task wanted once more meanwhile: once only.
+    const there = changes.state === 'open' ? this.#sameAside(decision) : undefined
+    this.#setAside(id, { ...decision.aside, ...changes, ...(there ? { state: 'same', of: there.id } : {}) })
+    return this.getDecision(id)
   }
 
   /**
@@ -2638,14 +2734,27 @@ export class Store {
    * refused by the user. Then it is no longer on their list.
    */
   settleAside(decision: Decision, state: 'used' | 'dropped'): void {
-    const first = this.#sameAside(decision)
-    if (first?.aside) this.#setAside(first.id, { ...first.aside, state })
+    for (const before of ['open', 'allowed'] as const) {
+      const first = this.#sameAside(decision, before)
+      if (first?.aside) this.#setAside(first.id, { ...first.aside, state, at: Date.now() })
+    }
   }
 
   /** A command goes on now, also without a question, like after the user changed what is asked: it waits no more. */
   settleRun(chatId: string, line: string, folder: string | null): void {
-    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder))
-      if (aside) this.#setAside(id, { ...aside, state: 'used' })
+    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder, ['open', 'allowed']))
+      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
+  }
+
+  /** What the user let tasks do from their list and was not done yet, in one chat or in all, the oldest first. */
+  listLetDo(chatId?: string): Decision[] {
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(eq(ASIDE_STATE, 'allowed'), chatId === undefined ? undefined : eq(decisions.chatId, chatId)))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map((row) => this.#withAccount(row))
   }
 
   /** What is set aside for the user and waits for them, the newest first, but of tasks that were put away or deleted. */
@@ -2658,7 +2767,7 @@ export class Store {
     return this.#db
       .select()
       .from(decisions)
-      .where(and(IS_ASIDE, inArray(decisions.chatId, open)))
+      .where(and(eq(ASIDE_STATE, 'open'), inArray(decisions.chatId, open)))
       .orderBy(desc(sql`${decisions.aside} ->> '$.at'`))
       .limit(most)
       .all()
@@ -3104,8 +3213,8 @@ export class Store {
     const hasAll = (text: string | null) => words.every((word) => text?.toLowerCase().includes(word.toLowerCase()))
     return [
       ...turnRows.flatMap(({ turn, workspace }) => [
-        // Not what Vecdo wrote to wake a chat, in which tasks are quoted: nobody asked that.
-        ...(hasAll(turn.text) && !this.wokeOf(turn.id)
+        // Not what Vecdo wrote to wake a chat, in which tasks are quoted, or of a step of the list: nobody asked that.
+        ...(hasAll(turn.text) && !this.begunByVecdo(turn.id)
           ? [{ ...task(workspace, turn.chatId), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
           : []),
         ...(hasAll(turn.result)
@@ -3283,12 +3392,13 @@ export class Store {
    */
   userWrote(workspaceId: string): boolean {
     const type = sql`json_extract(${events.event}, '$.type')`
+    const byVecdo = sql`json_extract(${events.event}, '$.byVecdo') is 1`
     const byUser = or(
-      sql`${type} = 'message.added'`,
+      and(sql`${type} = 'message.added'`, not(byVecdo)),
       and(
         sql`${type} = 'turn.started'`,
         sql`json_extract(${events.event}, '$.byDecider') is not 1`,
-        sql`json_extract(${events.event}, '$.byVecdo') is not 1`,
+        not(byVecdo),
         sql`json_extract(${events.event}, '$.resumed') is not 1`,
         sql`json_extract(${events.event}, '$.automationId') is null`,
         sql`json_extract(${events.event}, '$.followUp') is null`,
@@ -3465,6 +3575,12 @@ export class Store {
    */
   wokeOf(turnId: string): Woke | null {
     return this.startOf(turnId)?.woke ?? null
+  }
+
+  /** Whether Vecdo wrote what a turn began with: news that woke the chat, or what the user let its task do. */
+  begunByVecdo(turnId: string): 'woke' | 'letDo' | null {
+    const { woke, letDo } = this.startOf(turnId) ?? {}
+    return woke ? 'woke' : letDo ? 'letDo' : null
   }
 
   /** How a turn began, like by whom. */

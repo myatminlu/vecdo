@@ -14,6 +14,7 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
+import { asksThen } from './let-do.ts'
 import { managesOf } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
@@ -44,6 +45,8 @@ const PLAN_LETTERS = 24_000
 const MOST_PLANS = 30
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
+/** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
+const ASIDE_LETTERS = 2_000
 /** How many main chats with their tasks, and how many tasks of each. */
 const FAMILIES = 40
 const OF_FAMILY = 30
@@ -184,15 +187,25 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     brakes,
     goals: goalsOf(todo, all),
     aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
-      const { id: decisionId, chatId, category, title, detail, bot, aside } = decision
+      const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, bot, aside } = decision
       const chat = chats.find(({ id }) => id === chatId)
       if (!chat || !aside) return []
       const { workspaceId, name, project } = taskOf(chat)
+      const isCut = detail !== null && detail.length > ASIDE_LETTERS
       return [
         {
           ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
-          ...{ detail: detail && inLine(detail, 400), why: aside.why ?? bot?.left ?? null },
-          ...{ times: aside.times, at: aside.at },
+          // With its lines as they are: they decide by it.
+          ...{
+            detail: detail?.slice(0, ASIDE_LETTERS) ?? null,
+            about: about && inLine(about, 600),
+            also,
+            consequence,
+          },
+          ...(isCut ? { cut: true } : {}),
+          backup: backup ? { kept: backup.kept, text: backup.text } : null,
+          asks: asksThen(decision, store.teachesOf(decisionId)),
+          ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
           ...(aside.folder ? { folder: aside.folder } : {}),
         },
       ]

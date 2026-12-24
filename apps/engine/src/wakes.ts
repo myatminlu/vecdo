@@ -583,20 +583,21 @@ type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' 
 
 /**
  * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn
- * itself, or, for a turn that Vecdo began to wake the chat (`woke`), in the last turn of that chat before it which
- * Vecdo did not begin so. The words of a wake-up are never the user's, and what tasks said in them reaches nobody as
- * what the user asked for.
+ * itself, or, for a turn that Vecdo began with words of its own (`begun`), like to wake the chat, in the last turn of
+ * that chat before it which Vecdo did not begin so. The words of a wake-up are never the user's, and what tasks said in
+ * them reaches nobody as what the user asked for.
  */
 export function askedIn(
-  store: Pick<Store, 'wokeOf' | 'getChat' | 'listTurns'>,
+  store: Pick<Store, 'begunByVecdo' | 'getChat' | 'listTurns'>,
   turn: Turn,
-): { turn: Turn | null; woke: boolean } {
-  if (!store.wokeOf(turn.id)) return { turn, woke: false }
+): { turn: Turn | null; begun: ReturnType<Store['begunByVecdo']> } {
+  const begun = store.begunByVecdo(turn.id)
+  if (!begun) return { turn, begun }
   const { workspaceId } = store.getChat(turn.chatId)
   const earlier = store
     .listTurns(workspaceId)
     .filter(({ chatId, createdAt, id }) => chatId === turn.chatId && createdAt <= turn.createdAt && id !== turn.id)
-  return { turn: earlier.findLast(({ id }) => !store.wokeOf(id)) ?? null, woke: true }
+  return { turn: earlier.findLast(({ id }) => !store.begunByVecdo(id)) ?? null, begun }
 }
 
 interface Happened {
