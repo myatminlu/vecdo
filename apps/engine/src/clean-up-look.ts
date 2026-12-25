@@ -369,7 +369,9 @@ export function usersOf(
  */
 export async function hasForeign(folder: string, own = process.getuid?.()): Promise<boolean | null> {
   if (process.platform !== 'linux' && own === process.getuid?.()) return false
-  const args = [folder, '-xdev', '-type', 'd', '!', '-user', String(own), '-print', '-quit']
+  // One of the user's own that they closed to themselves says nothing, and is not gone into: it is not removed either.
+  const closed = ['-type', 'd', '-user', String(own), '!', '-perm', '-500', '-prune']
+  const args = [folder, '-xdev', ...closed, '-o', '-type', 'd', '!', '-user', String(own), '-print', '-quit']
   return said(systemProgram('find'), args, { ms: MEASURE_MS }).then(
     (out) => out.trim() !== '',
     () => null,

@@ -113,7 +113,7 @@ test('what the user took out stays out when they go to look at it and come back,
 })
 
 test('the box above takes all of them out, and never ticks what the user took out or what speaks against one', async () => {
-  const KEPT = task(4, { name: 'Kept', doubt: 'You kept it on the card before this one' })
+  const KEPT = task(4, { name: 'Kept', doubt: 'You kept it when you last cleaned up' })
   const { asked, boxes, sum, tick, button, ticks } = shown({}, wordsOf(LOGIN, COLOURS, PRICES, KEPT))
   expect(ticks()).toEqual([false, true, false, true, false])
   // They take one out, and then click the words that say how many are ticked, which are no box.

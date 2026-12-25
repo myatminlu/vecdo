@@ -134,9 +134,9 @@ test('the owner asks for room, takes one out of the list, presses once, and only
   await tell('Once more, clean up.', card())
   const next = cardsIn(chat.events).at(-1) ?? expect.fail('No card')
   expect(viewOf(next).tasks).toMatchObject([
-    { workspaceId: colours.workspaceId, doubt: 'You kept it on the card before this one' },
+    { workspaceId: colours.workspaceId, doubt: 'You kept it when you last cleaned up' },
   ])
-  expect(next.words.rows[0]?.now).toMatch(/^You kept it on the card before this one · /)
+  expect(next.words.rows[0]?.now).toMatch(/^You kept it when you last cleaned up · /)
   await tell('Thanks', 'You are welcome.')
   expect(botInputs().at(-1)?.text).toMatch(/clean-up of .* was pressed and is done/)
 })

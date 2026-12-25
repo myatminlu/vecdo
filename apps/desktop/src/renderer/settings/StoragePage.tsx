@@ -184,6 +184,7 @@ export function StoragePage({
               <SettingsRow
                 name="Clean up finished tasks by itself"
                 detail={`Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back.${stayed ? ` ${stayed}` : ''}`}
+                wrap={stayed !== null}
                 control={
                   <Toggle
                     label="Clean up finished tasks by itself"

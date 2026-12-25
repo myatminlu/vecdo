@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process'
-import { linkSync, mkdirSync, realpathSync, statfsSync, statSync, symlinkSync } from 'node:fs'
+import { chmodSync, linkSync, mkdirSync, realpathSync, statfsSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 import {
   freesOf,
   hasDisk,
@@ -208,6 +208,12 @@ test.skipIf(process.platform === 'win32')(
     // As if somebody else asked: all of them are of another user then.
     expect(await hasForeign(folder, own + 1)).toBe(true)
     expect(await hasForeign(join(folder, 'nothing'), own + 1)).toBeNull()
+    // One of the user's own that is closed hides nobody's: only a look into it would fail.
+    const closed = join(folder, 'node_modules', 'closed')
+    mkdirSync(closed)
+    chmodSync(closed, 0o000)
+    onTestFinished(() => chmodSync(closed, 0o755))
+    expect(await hasForeign(folder, own)).toBe(false)
   },
 )
 

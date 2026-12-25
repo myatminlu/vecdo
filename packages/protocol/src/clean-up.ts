@@ -98,12 +98,15 @@ export function finishedText(task: Pick<FinishedTask, 'changed'>, copy: boolean)
   return copy ? 'Your folder has all of it' : 'Merged into the main branch'
 }
 
-/** What stayed when finished tasks were cleaned up by themselves, with the first of them and why. `null`: nothing did. */
+/** How many of the tasks that stayed are named, each with why. */
+const STAYED_NAMED = 3
+
+/** What stayed when finished tasks were cleaned up by themselves, the first of them each with why. `null`: nothing did. */
 export function stayedText(stayed: readonly { name: string; why: string }[]): string | null {
-  const [first] = stayed
-  if (!first) return null
-  const one = `“${first.name}” stays for now: ${first.why}.`
-  return stayed.length === 1 ? one : `${one} So do ${stayed.length - 1} more.`
+  if (stayed.length === 0) return null
+  const more = stayed.length - STAYED_NAMED
+  const named = stayed.slice(0, STAYED_NAMED).map(({ name, why }) => `“${name}” stays: ${why}.`)
+  return [...named, ...(more > 0 ? [`${more} more ${more === 1 ? 'stays' : 'stay'} too.`] : [])].join(' ')
 }
 
 /** What a finished task has that no git and no backup has, by names: ".env, data/ and 2 more". */

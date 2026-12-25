@@ -79,7 +79,7 @@ test('what the user kept on the last card, and what its main chat may go on with
   await pressed(1)
   expect((await doubts())?.map(([, doubt]) => doubt)).toEqual([null, null, null])
   await pressed(2, one.id, three.id)
-  const kept = 'You kept it on the card before this one'
+  const kept = 'You kept it when you last cleaned up'
   // Although the most gets free with it.
   expect((await doubts())?.at(-1)).toEqual([1, kept])
   // The last card counts, on which they ticked it.
@@ -199,11 +199,17 @@ test('Windows says nothing of what runs in an open terminal, so there it keeps i
 })
 
 test('what goes by itself is looked at as closely as for a card, because nobody ticks it', async () => {
-  const { store, storage, here, addProject, finished, gone, there } = setup({ finishedMs: 0 })
+  const { store, storage, here, addProject, make, turn, finished, there } = setup({ finishedMs: 0 })
   const { id: projectId } = await addProject()
   const quiet = (await finished('Quiet', projectId)).workspace
   const served = (await finished('Served', projectId)).workspace
   const lost = (await finished('Lost', projectId)).workspace
+  const asks = await finished('Asks', projectId)
+  turn(asks.chat.id, 'turn.finished', 'Done.\n```vecdo-status\n{"decide":{"items":["Name?"]}}\n```')
+  const split = (await finished('Split off', projectId)).workspace
+  const main = await make(projectId, 'Main')
+  const works = turn(main.chat.id, null)
+  store.setLead(split.id, main.chat.id)
   here.programs.push(program(50, 1, '/usr/local/bin/node', { folder: served.path }))
   git(lost.path, 'checkout', '--quiet', '--detach')
   write(join(lost.path, 'try.txt'), 'A try\n')
@@ -214,13 +220,23 @@ test('what goes by itself is looked at as closely as for a card, because nobody 
   expect(await storage.cleanFinished()).toEqual([])
   store.changeSettings({ cleanUpFinished: true })
   expect(await storage.cleanFinished()).toEqual([quiet.id])
-  expect([gone(quiet), there(served), there(lost)]).toEqual([true, true, true])
+  expect([quiet, served, lost, asks.workspace, split].map(there)).toEqual([false, true, true, true, true])
   // Nobody is there to see it, so the page with the switch says what stays, and why.
   const stayed = async () => (await storage.measure()).stayed
-  expect(await stayed()).toHaveLength(2)
+  expect(await stayed()).toHaveLength(4)
+  // What only keeps the tick away on a card, where the user looks at it, keeps it here.
+  expect(await stayed()).toContainEqual({ workspaceId: asks.workspace.id, why: 'Its last answer left you 1 point' })
+  expect(await stayed()).toContainEqual({
+    ...{ workspaceId: split.id, why: 'Its main chat works and may still go on with it' },
+  })
   expect(await stayed()).toContainEqual({ workspaceId: served.id, why: 'Node uses its folder' })
   expect(await stayed()).toContainEqual({ workspaceId: lost.id, why: '1 commit made in it is on no branch' })
   store.archiveWorkspace(lost.id, Date.now())
+  expect(await stayed()).toHaveLength(3)
+  // Once nothing speaks against them any more, they go too.
+  turn(asks.chat.id)
+  store.append(works, { type: 'turn.finished' })
+  expect((await storage.cleanFinished()).toSorted()).toEqual([asks.workspace.id, split.id].toSorted())
   expect(await stayed()).toHaveLength(1)
   store.changeSettings({ cleanUpFinished: false })
   expect(await stayed()).toEqual([])

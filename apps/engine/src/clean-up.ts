@@ -98,7 +98,7 @@ const WENT = 'It was cleaned up already'
 /** Whether a task went another way than by this card, so that this one did not win anything with it. */
 export const wentElsewhere = ({ state, why }: CleanUpOutcome) => state === 'gone' && (why === DELETED || why === WENT)
 const STOPPED = 'You stopped it before its turn'
-const KEPT = 'You kept it on the card before this one'
+const KEPT = 'You kept it when you last cleaned up'
 /** What only a folder has, for the bot. */
 const SOME_FILES = 'some files'
 /** How long a reason is at most, with the names in it, and the name of a task. */
@@ -280,8 +280,10 @@ export class CleanUp {
       const now = await this.#look(task, runs, mounts)
       if (now.kept) return stays(now.kept.why)
       if (was !== null && now.was !== was) return stays(CHANGED)
-      // Nobody ticked it, and the user has taken it off a card as it is now.
-      if (was === null && this.#keptBefore().get(id) === now.was) return stays(KEPT)
+      // Nobody ticked it: so what keeps the tick away on a card keeps it here, like that they took it off one as it is now.
+      const unasked = () => (was === null ? this.#against(id) : null)
+      const against = was === null && this.#keptBefore().get(id) === now.was ? KEPT : unasked()
+      if (against) return stays(against)
       let whole = true
       const how = {
         untouched: true,
@@ -289,7 +291,8 @@ export class CleanUp {
         still: () => {
           const same =
             this.#stateOf(id) === state && folders.every(({ path, made }) => !existsSync(path) || madeAt(path) === made)
-          const why = (this.#keeps(id) ?? this.#shellsUnknown(id))?.why ?? this.#leads(id) ?? (same ? null : CHANGED)
+          const why =
+            (this.#keeps(id) ?? this.#shellsUnknown(id))?.why ?? this.#leads(id) ?? unasked() ?? (same ? null : CHANGED)
           if (why) throw new RequestError('busy', why)
         },
         moved: () => {
@@ -571,9 +574,21 @@ export class CleanUp {
       project: plainly(this.#store.getProject(of.projectId).name, 60),
       because: finishedText(task, of.copy),
       unread: chats.some(({ lastSeq, readSeq }) => readSeq !== undefined && lastSeq > readSeq),
-      asks: chats.reduce((sum, chat) => sum + this.#store.asksOf(chat), 0),
+      asks: this.#asksOf(workspaceId),
       doubt: keptBefore ? KEPT : this.#mainWorks(of),
     }
+  }
+
+  /** What speaks against removing a task that nobody ticked, although nothing of it would be lost. */
+  #against(id: string): string | null {
+    const asks = this.#asksOf(id)
+    if (asks > 0) return `Its last answer left you ${asks === 1 ? '1 point' : `${asks} points`}`
+    return this.#mainWorks(this.#store.getWorkspace(id))
+  }
+
+  /** How many points the last answers in a task left to the user. */
+  #asksOf(id: string): number {
+    return this.#store.listChats(id).reduce((sum, chat) => sum + this.#store.asksOf(chat), 0)
   }
 
   /** That the chat which split off a task works now: it may want to go on with the task, which it cannot any more then. */
