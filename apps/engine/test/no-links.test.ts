@@ -843,9 +843,11 @@ onMac(
     ]) {
       expect(await inGuard(line, [], env), line).toBe(false)
     }
-    // Tools in the guard still make their settings and data there, like gh and uv.
-    const tools = 'mkdir -p "$H/.config/gh" "$H/.local/share/uv" && echo x > "$H/.config/gh/hosts.yml"'
+    // Tools in the guard still make their settings and data there, like uv.
+    const tools = 'mkdir -p "$H/.config/uv" "$H/.local/share/uv" && echo x > "$H/.config/uv/uv.toml"'
     expect(await inGuard(tools, [], env)).toBe(true)
+    // But not gh, by whose settings another server could answer the engine as GitHub (own-merges.ts).
+    expect(await inGuard('mkdir "$H/.config/gh"', [], env)).toBe(false)
     // When it is missing all the same while the guard runs, it is not made there, as a link or as a folder moved there.
     const gone = () => rmSync(join(home, '.config'), { recursive: true, force: true })
     for (const line of ['ln -s "$F/c2" "$H/.config"', 'mv "$F/c2" "$H/.config"']) {
