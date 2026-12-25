@@ -15,7 +15,6 @@ import { bridge } from './engine.ts'
 import { keepFadesRight } from './fade.ts'
 import { IdeaWindow } from './ideas/IdeaWindow.tsx'
 import { startIdeaKey } from './ideas/key-choice.ts'
-import { followPointer } from './parts/pointer.ts'
 import { startKeepKeyboard } from './settings/keyboard.ts'
 import { startSpelling } from './settings/spelling.ts'
 
@@ -31,8 +30,6 @@ if (!box) {
   startIdeaKey()
   // And whether words that are not right are underlined, which counts for that box too.
   startSpelling()
-  // Where the pointer rests before something comes under it that one press lets happen (parts/useMeant.ts).
-  followPointer()
 }
 // A list that fits again after it was scrolled loses the fade of its top (fade.ts).
 keepFadesRight()

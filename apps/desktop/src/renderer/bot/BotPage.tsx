@@ -635,7 +635,7 @@ function BotChat({
               following.current = false
             }}
           />
-          <AsideList moves={blocks.length} onDecide={() => setDecidedHere(true)} />
+          <AsideList onDecide={() => setDecidedHere(true)} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

@@ -1,14 +1,40 @@
 import { type RefCallback, useCallback, useLayoutEffect, useRef } from 'react'
 import { MEANT_MS } from '../voice/presses.ts'
-import { cameUnderPointer, lookUnderPointer, watchPointer } from './pointer.ts'
+
+/** So often it looks where the buttons stand. Every press looks once more. */
+const LOOK_MS = 100
+/** A button that moved by less stands where it stood. */
+const SAME_PX = 2
+
+/** Where a button stands, what of it is in sight, and since when. */
+interface Place {
+  sides: number[]
+  seen: string
+  since: number
+}
+
+const buttonOf = (target: EventTarget | null): Element | null =>
+  target instanceof Element ? target.closest('button') : null
+
+function placeOf(button: Element): Omit<Place, 'since'> {
+  const { left, top, width, height } = button.getBoundingClientRect()
+  // Something can cover only a part of it. What is not there without a window that draws, like in tests, covers nothing.
+  const seen = [0.25, 0.75].flatMap((across) =>
+    [0.25, 0.75].map((down) => {
+      const there = document.elementFromPoint?.(left + width * across, top + height * down)
+      return there && buttonOf(there) !== button ? '-' : '+'
+    }),
+  )
+  return { sides: [left, top, left + width, top + height], seen: seen.join('') }
+}
 
 /**
- * For a part of the screen that changes under the pointer, and in which one press lets something happen that nobody can
- * take back, like the list of what is set aside for the user: what they press in the moment after it changed, or began
- * to press in that moment, was meant for what stood there before, like the second half of a double click, and reaches
- * nothing. Gives the ref for that part. `key`: what stands in it and over it. A change of its size counts by itself, and
- * so does a button of it that comes under a pointer that stands still, like while an answer over it is written or when
- * a card over it goes.
+ * For a part of the screen in which one press lets something happen that nobody can take back, like the list of what is
+ * set aside for the user. A button there hears a press only when it stood in its place for a moment, with nothing over
+ * it: an earlier one was meant for what the user saw there before. That is so however it came there: because the list
+ * changed, because something over the list grew or went, or because a card or a page that covered it is gone. And it is
+ * so wherever the pointer was meanwhile, which a window is not always told. Gives the ref for that part. `key`: what its
+ * buttons are about, where that can change while they stay in their place.
  */
 export function useMeant(key: string): RefCallback<HTMLElement> {
   const changed = useRef(0)
@@ -18,67 +44,50 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
   }, [key])
   return useCallback<RefCallback<HTMLElement>>((box) => {
     if (!box) return
-    const change = () => {
-      changed.current = performance.now()
-    }
-    change()
+    changed.current = performance.now()
 
-    // While the pointer is over this part in every frame, so that it is known since when another button is there. When
-    // it goes down the window looks once more by itself, because one that is busy or was covered draws no frames.
-    const ends = watchPointer(box)
-    let frame = 0
+    const places = new WeakMap<Element, Place>()
     const look = () => {
-      lookUnderPointer()
-      frame = requestAnimationFrame(look)
+      const since = performance.now()
+      for (const button of box.querySelectorAll('button')) {
+        const now = placeOf(button)
+        const last = places.get(button)
+        const stays =
+          last?.seen === now.seen && last.sides.every((side, n) => Math.abs(side - (now.sides[n] ?? 0)) <= SAME_PX)
+        if (!stays) places.set(button, { ...now, since })
+      }
     }
-    const enter = () => {
-      if (!frame) look()
-    }
-    const leave = () => {
-      cancelAnimationFrame(frame)
-      frame = 0
-    }
-    // It leaves this part also when something covers it or moves it away, and the same button can come back.
-    const out = () => {
-      lookUnderPointer()
-      leave()
-    }
+    look()
+    const looks = setInterval(look, LOOK_MS)
 
-    /** The pointer went down in that moment: its click is of the same press, however late it comes. */
+    // A press from before a change can come late, when the window was busy.
+    const early = (event: Event, since: number) => Math.min(performance.now(), event.timeStamp) < since + MEANT_MS
+    /** The button that the pointer went down on, wherever in the window, and the one of the press before that. */
+    let pressed: Element | null = null
+    let before: Element | null = null
+    /** It went down too early: its click is of the same press, however late it comes. */
     let held = false
-    const early = (event: MouseEvent) => {
-      // Where the pointer rests says nothing of a press with the keys, whose click has no count, or with a finger.
-      const elsewhere =
-        (event.type === 'click' && event.detail === 0) || ('pointerType' in event && event.pointerType === 'touch')
-      const last = Math.max(changed.current, elsewhere ? 0 : cameUnderPointer())
-      // One from before the change can come late, when the window was busy.
-      return Math.min(performance.now(), event.timeStamp) < last + MEANT_MS
-    }
     const down = (event: PointerEvent) => {
-      held = early(event)
+      before = pressed
+      pressed = buttonOf(event.target)
+      look()
+      held = pressed !== null && early(event, places.get(pressed)?.since ?? 0)
     }
     const click = (event: MouseEvent) => {
-      // A click with the keys has no pointer that went down before it.
-      const before = held && event.detail > 0
-      held = false
-      if (!before && !early(event)) return
+      // The keys press the button that has the focus, wherever it stands.
+      const pointed = event.detail > 0
+      // The second half of a double click is of the first one, also when that closed a menu that only the system knows.
+      const half = event.detail > 1 && before !== buttonOf(event.target)
+      if (!early(event, changed.current) && !(pointed && (held || half))) return
       event.preventDefault()
       event.stopPropagation()
     }
-
-    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(change)
-    sizes?.observe(box)
-    box.addEventListener('pointerenter', enter)
-    box.addEventListener('pointerleave', out)
-    box.addEventListener('pointerdown', down, true)
+    // On the window, before any part of the page takes a press for itself.
+    window.addEventListener('pointerdown', down, true)
     box.addEventListener('click', click, true)
     return () => {
-      sizes?.disconnect()
-      ends()
-      leave()
-      box.removeEventListener('pointerenter', enter)
-      box.removeEventListener('pointerleave', out)
-      box.removeEventListener('pointerdown', down, true)
+      clearInterval(looks)
+      window.removeEventListener('pointerdown', down, true)
       box.removeEventListener('click', click, true)
     }
   }, [])

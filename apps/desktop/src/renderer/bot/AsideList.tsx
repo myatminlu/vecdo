@@ -24,10 +24,10 @@ const NONE: ReadonlyMap<string, BotAside> = new Map()
 /**
  * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what was set aside for them while they handed
  * over everything and are not asked, each with its whole command and why nobody did it. "Do it" lets its task do exactly
- * that, once, and "Drop" is their no. `moves`: how much stands over it, because what comes in there moves it.
- * `onDecide`: the user decided one here, whose words then stand here also when nothing waits any more.
+ * that, once, and "Drop" is their no. `onDecide`: the user decided one here, whose words then stand here also when
+ * nothing waits any more.
  */
-export function AsideList({ moves, onDecide }: { moves: number; onDecide?: () => void }) {
+export function AsideList({ onDecide }: { onDecide?: () => void }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
@@ -35,7 +35,7 @@ export function AsideList({ moves, onDecide }: { moves: number; onDecide?: () =>
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  const meant = useMeant([moves, ...shown.map(({ aside, state }) => `${aside.decisionId} ${state}`)].join())
+  const meant = useMeant('')
   if (!here || items.length === 0) return null
   return (
     <div className={styles.end}>
