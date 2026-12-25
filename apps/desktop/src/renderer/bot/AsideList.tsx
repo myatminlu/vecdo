@@ -24,9 +24,10 @@ const NONE: ReadonlyMap<string, BotAside> = new Map()
 /**
  * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what was set aside for them while they handed
  * over everything and are not asked, each with its whole command and why nobody did it. "Do it" lets its task do exactly
- * that, once, and "Drop" is their no. `moves`: how much stands over it, because what comes in there moves it.
+ * that, once, and "Drop" is their no. `onDecide`: the user decided one here, whose words then stand here also when
+ * nothing waits any more.
  */
-export function AsideList({ moves }: { moves: number }) {
+export function AsideList({ onDecide }: { onDecide?: () => void }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
@@ -34,11 +35,10 @@ export function AsideList({ moves }: { moves: number }) {
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  const meant = useMeant([moves, ...shown.map(({ aside, state }) => `${aside.decisionId} ${state}`)].join())
   if (!here || items.length === 0) return null
   return (
     <div className={styles.end}>
-      <section ref={meant} className={styles.card} aria-label="Set aside for you">
+      <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you · {waiting > 0 ? waiting : 'nothing waits any more'}</p>
         {waiting > 0 && (
           <p className={styles.what}>
@@ -52,7 +52,10 @@ export function AsideList({ moves }: { moves: number }) {
             folder={here.folderOf(aside.workspaceId)}
             became={decidedWords(state, aside.asks === true)}
             named
-            onDecide={() => setDecided((now) => new Map(now).set(aside.decisionId, aside))}
+            onDecide={() => {
+              setDecided((now) => new Map(now).set(aside.decisionId, aside))
+              onDecide?.()
+            }}
           />
         ))}
         {shown.length < items.length && (
@@ -81,10 +84,15 @@ function AsideRow({
 }) {
   const here = useContext(SetAside)
   const { busy, problem, say } = useSaying()
-  if (!here) return null
   const { decisionId, workspaceId, name, project, category, cut } = aside
   const title = asideTitle(aside.title)
   const why = asideWhy(aside)
+  const decision = here?.decisionOf(decisionId) ?? null
+  const detail = decision?.detail ?? aside.detail
+  const facts = asideFacts(aside, decision?.authority)
+  // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
+  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts]))
+  if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (
     <button
@@ -92,6 +100,7 @@ function AsideRow({
       className={styles.task}
       title="Open this task"
       data-copy="skip"
+      data-shows
       onClick={() => here.openTask(workspaceId)}
     >
       {task}
@@ -99,14 +108,12 @@ function AsideRow({
   )
   if (became)
     return (
-      <div className={styles.row} data-decided>
+      <div ref={meant} className={styles.row} data-decided>
         <p className={styles.words}>
           <b>{title}</b> · {became} {about}
         </p>
       </div>
     )
-  const decision = here.decisionOf(decisionId)
-  const detail = decision?.detail ?? aside.detail
   // Nobody lets a task do what they could not read to its end.
   const unread = cut === true && !decision
   const decide = (does: (id: string) => Promise<unknown>) => {
@@ -114,7 +121,7 @@ function AsideRow({
     say(() => does(decisionId))
   }
   return (
-    <div className={styles.row}>
+    <div ref={meant} className={styles.row}>
       <div className={styles.head}>
         <div className={styles.words}>
           <b>{title}</b>
@@ -139,7 +146,7 @@ function AsideRow({
       </div>
       {detail && (isPermission({ category }) ? <Command detail={detail} folder={folder} /> : <p>{detail}</p>)}
       {unread && <p>Only its beginning is here. Open its task to read all of it and to let it.</p>}
-      {asideFacts(aside, decision?.authority).map((fact) => (
+      {facts.map((fact) => (
         <p key={fact}>{fact}</p>
       ))}
       {problem && (
@@ -159,7 +166,7 @@ function Command({ detail, folder }: { detail: string; folder: string | null }) 
     <div className={styles.command}>
       <pre className={whole ? styles.whole : styles.code}>{whole || !cut ? text : start}</pre>
       {cut && (
-        <button type="button" className={styles.more} data-copy="skip" onClick={() => setWhole(!whole)}>
+        <button type="button" className={styles.more} data-copy="skip" data-shows onClick={() => setWhole(!whole)}>
           {whole ? 'Show less' : lines > 1 ? `Show all ${lines} lines` : 'Show all of it'}
         </button>
       )}
@@ -187,11 +194,10 @@ export function InsteadLine({
 }) {
   const here = useContext(SetAside)
   const state = decision?.aside?.state ?? null
-  const meant = useMeant(String(state))
   const aside = here?.list?.find(({ decisionId }) => decisionId === decision?.id) ?? (decision && asideOf(decision))
   if (here && aside && state === 'open')
     return (
-      <section ref={meant} className={styles.card} aria-label="Set aside for you">
+      <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you</p>
         <AsideRow aside={aside} folder={folder} />
       </section>
