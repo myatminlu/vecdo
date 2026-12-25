@@ -661,9 +661,11 @@ test('what GitHub refuses in the end is the user’s, and what it merged without
   github({ mergeError: null, answerLost: true, mergesAfter: 3 })
   expect(await does(`run ${MERGE}`)).toContain(DONE)
   expect(merged()).toHaveLength(2)
-  // Somebody sent it elsewhere in the very moment: that is said, never that it is in main.
-  push({})
-  github({ answerLost: false, mergesAfter: 0, mergesInto: 'release', pr: { state: 'OPEN' } })
+})
+
+test('a pull request that somebody sent elsewhere in the very moment is never told as merged into main', async () => {
+  const { plan, does, github, why, cards } = await shop()
+  github({ mergesInto: 'release' })
   plan.checks.push(says('yes'))
   expect(await does(`run ${MERGE}`)).toContain(SET_ASIDE)
   expect(await why()).toContain('It went into release, not into main')
