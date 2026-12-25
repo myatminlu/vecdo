@@ -15,7 +15,8 @@ const { codeOf } = await import('../src/code.ts')
 
 afterAll(async () => {
   await stopEngine()
-  rmSync(home, { recursive: true, force: true })
+  // Windows still holds the files of a program for a moment after it has ended, as for `temporaryFolder`.
+  rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
 /** Makes the running engine look like one of another version, like one that still runs after an update. */

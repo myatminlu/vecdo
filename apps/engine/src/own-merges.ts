@@ -39,6 +39,7 @@ import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
+import { weakensChecks } from './weakens-checks.ts'
 
 // While the user handed over everything and is not asked, a task that Vecdo Bot leads may have its own pull request merged
 // into the main branch, as the owner decided on 2026-12-24 (E2). Its agent asks for that with `gh pr merge`, and the line
@@ -455,7 +456,7 @@ export class OwnMerges {
     const standing = standingOf(first, { head, base, needed: [] })
     if (standing.is === 'not') return not(standing.not)
     const known = new Map<string, Promise<Files>>()
-    const rules = await this.#rulesAt(first.main.tip, found, known)
+    const rules = await this.#rulesAt(turn, first.main.tip, found, known)
     if (rules.why !== null) return not({ why: rules.why })
 
     const runId = randomUUID()
@@ -495,7 +496,12 @@ export class OwnMerges {
   }
 
   /** What bars a merge into the main branch at `tip`, and which workflows it is held to. `known`: files of commits. */
-  async #rulesAt(tip: string, { repo, pr, base, head }: Found, known: Map<string, Promise<Files>>): Promise<Rules> {
+  async #rulesAt(
+    turn: Turn,
+    tip: string,
+    { repo, pr, base, head }: Found,
+    known: Map<string, Promise<Files>>,
+  ): Promise<Rules> {
     const filesOf = (commit: string) => {
       const files = known.get(commit) ?? filesAt(this.#github, repo, commit)
       known.set(commit, files)
@@ -503,7 +509,13 @@ export class OwnMerges {
     }
     const { commit, tree: from } = await this.#github.parted(repo, tip, head)
     const [atTip, atHead, parted] = await Promise.all([filesOf(tip), filesOf(head), filesOf(commit)])
-    const changed = changesItsChecks(parted, atHead)
+    const { projectId } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+    const changed =
+      changesItsChecks(parted, atHead) ??
+      (await weakensChecks({
+        ...{ parted, head: atHead, checks: this.#store.getChecks(projectId) ?? [] },
+        textAt: (path, side) => this.#github.textAt(repo, path, side === 'head' ? head : commit),
+      }))
     if (changed !== null) {
       const why = `Pull request #${pr.number} changes ${changed}, which decides how it is checked or goes live.`
       return { tip, why, from, needed: [] }
@@ -553,7 +565,7 @@ export class OwnMerges {
         agreedTo = reads
         isFresh = false
       } else if (!isFresh || green.waited || green.now.main.tip !== rules.tip) {
-        rules = await this.#rulesAt(green.now.main.tip, found, known)
+        rules = await this.#rulesAt(turn, green.now.main.tip, found, known)
         if (rules.why !== null) return { why: rules.why }
         isFresh = true
       } else return this.#over(turn, signal, found)
