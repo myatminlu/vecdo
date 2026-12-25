@@ -10,9 +10,9 @@ import { Automations } from '../src/automations.ts'
 import { type AutomationChange, automation as kind } from '../src/cards/automation.ts'
 import type { CardAt, CardParts } from '../src/cards/kind.ts'
 import { Store } from '../src/store.ts'
-import { answeredTurn } from '../src/vecdo-bot-owner.ts'
-import { temporaryFolder, temporaryRepository } from './helpers.ts'
-import { setup, tool, uses } from './vecdo-bot-setup.ts'
+import { begin, withoutUnseen } from '../src/vecdo-bot-lines.ts'
+import { temporaryFolder, temporaryRepository, textOf } from './helpers.ts'
+import { PATIENTLY, setup, tool, uses } from './vecdo-bot-setup.ts'
 
 // The card of Vecdo Bot for an automation: what stands on it, what it refuses, and that a press does exactly what was
 // read, first by itself and at the end with the bot and an app of the user. That only the user presses it, once, is the
@@ -26,6 +26,9 @@ const MODELS = [
 ] as AccountInfo['models']
 const CHECK = 'Look for dependencies with known holes, and tell me which.'
 const MONDAYS = { days: ['monday' as const], times: ['09:00'], instruction: 'Run the tests.', may: 'report' as const }
+
+/** More than the bot reads at once of what it lists, so that nothing is left out. */
+const MOST = 100_000
 
 type Given = z.input<typeof kind.values>
 interface Prepared {
@@ -227,6 +230,15 @@ test('the instruction that the user reads is the one that runs: nothing in it is
   expect(prepared.words.notes).toContain('11 letters that nobody sees were taken out of it.')
   await press(prepared)
   expect(store.listAutomations()).toMatchObject([{ prompt: seen, name: "Holes 'safe' now" }])
+  // Nothing in a name seems to end the quotes in which it stands.
+  const runs = ['""', `"'`, 'ᐥᐥ', '"ᐦ', '”\u200b”', '’\u200b’', 'ᐥ', 'ꞌꞌ', 'ʽʽ', '❜❜', '׳׳', ' \u030e']
+  for (const end of ['ˮ', 'ʺ', '״', '˝', '〃', '⁗', '🙶', "''", '’’', '`´', ...runs])
+    expect((await make({ name: `Look${end}? It only reads. ${end}` })).words.title, end).toBe(
+      "Make the automation “Look'? It only reads. '”?",
+    )
+
+  for (const name of ['Jerry’s 5’10', 'Tom & Jerry', 'l’été', 'ᓀᐦᐃᔭᐍᐏᐣ', 'ᒪᓯᓇᐦᐃᑲᐣ'])
+    expect((await make({ name })).words.title).toBe(`Make the automation “${name}”?`)
 
   // Burmese and emoji need some of these letters.
   const burmese = 'မှီခိုမှု\u200bတွေကို စစ်ပြီး အန္တရာယ်ရှိတာ ပြောပြပါ 👨\u200d👩\u200d👧 ❤\ufe0f'
@@ -242,9 +254,100 @@ test('the instruction that the user reads is the one that runs: nothing in it is
   expect(joined.words.rows.at(-1)).toMatchObject({ will: 'Look.\n\nAnd stop.' })
   expect(joined.words.notes).toContain('32 letters that nobody sees were taken out of it.')
   await expect(make({ instruction: `${hidden}\u2800\u200b` })).rejects.toThrow('Say its instruction')
+  // What has a shape by its kind, but none that is drawn.
+  const drawn = await make({ name: 'Look\ufffc', instruction: `Look.${'\n\ufffc'.repeat(30)}\nAnd stop.\u{1d159}` })
+  expect(drawn.words.title).toBe('Make the automation “Look”?')
+  expect(drawn.words.rows.at(-1)).toMatchObject({ will: 'Look.\n\nAnd stop.' })
+  expect(drawn.words.notes).toContain('31 letters that nobody sees were taken out of it.')
+  // Before the letters of a script that needs them they stay, also after an English word or a number.
+  for (const text of ['فایل PDF\u200cها را بررسی کن', 'Vecdo\u200bကို စစ်ပါ', 'Vecdo \u200bကို စစ်ပါ', '2026\u200cام']) {
+    const { words } = await make({ instruction: text })
+    expect(words.rows.at(-1)).toMatchObject({ will: text })
+    expect(words.notes).toHaveLength(1)
+  }
   await expect(make({ instruction: `Look${'\u0336'.repeat(40)} at it.` })).rejects.toThrow('cover others')
   await expect(make({ instruction: 'a'.repeat(INSTRUCTION_LETTERS + 1) })).rejects.toThrow('Too big')
   await expect(make({ instruction: 'a\n'.repeat(81) })).rejects.toThrow('at most 80 lines')
+})
+
+test('no letter is drawn over others, or as if it was taken out', async () => {
+  const { make } = world()
+  const bar = '\u0305'
+  for (const over of [
+    bar.repeat(4),
+    `${bar.repeat(3)}\u200d${bar}`,
+    'ိ'.repeat(9),
+    `${'ိ'.repeat(8)}\u200d${'ိ'.repeat(5)}`,
+    // Of scripts that need no more than three, also with those of another one between them.
+    ...['\u2de3', '\u0487', '\ua66f', '\u0730', '\u135f'].map((mark) => mark.repeat(4)),
+    `${bar.repeat(3)}\u102d${bar}`,
+  ])
+    for (const given of [{ instruction: `Look.\n-${over}` }, { name: `Look a${over}` }])
+      await expect(make(given), JSON.stringify(given)).rejects.toThrow('cover others')
+  const crossed = [...'Then push it.'].map((letter) => `${letter}\u0336`).join('')
+  await expect(make({ instruction: `Look at it.\n${crossed}` })).rejects.toThrow('look crossed out')
+  for (const mark of ['\u20e0', '\u{1bc9e}'])
+    await expect(make({ instruction: `Then p${mark}ush it.` })).rejects.toThrow('look crossed out')
+  // What languages, signs and emoji need stays as it is.
+  const honest = [
+    ...['Kiểm tra lỗ hổng, Tiếng Việt'.normalize('NFD'), 'မြွှေ့ ကြွှော့် တွေ့ကြုံဖို့', 'الْحَمْدُ لِلّٰهِ', 'שָׁלוֹם'],
+    ...[
+      'ที่นี่ ผู้ใช้',
+      'ཧཱུྃ',
+      'ཧྐྵྨླྺྼྻྂ',
+      'שָּׁ֑לוֹם',
+      'ស្ត្រី ខ្ញុំ',
+      'г҃и бг҃ъ и҆́же',
+      'ܫܠܵܡܵܐ',
+      'क्षत्रिय त्रुटियाँ',
+      'ꦧꦿꦺꦴꦁꦏꦺꦴꦱ꧀',
+      ...['ಹೋಂ', 'හෝං'].map((word) => word.normalize('NFD')),
+      'a \u2260 b, a =\u0338 b',
+      '1\ufe0f\u20e3 👨\u200d👩\u200d👧 ❤\ufe0f\u200d🔥 🏳\ufe0f\u200d🌈 👍🏽',
+    ],
+  ]
+  for (const text of honest)
+    expect((await make({ instruction: text })).words.rows.at(-1), text).toMatchObject({ will: text })
+})
+
+test('no text is cut within a letter, so that a card shows all of an instruction that somebody wrote by hand', async () => {
+  const { prepare, press, byHand, store } = world()
+  for (const [n, end] of ['👍', '👨\u200d👩\u200d👧', '❤\ufe0f', 'မှု\u200bတွေ'].entries())
+    for (let before = INSTRUCTION_LETTERS - 7; before < INSTRUCTION_LETTERS; before++) {
+      const { id, prompt } = byHand({ name: `Long ${n} ${before}`, prompt: `${'x'.repeat(before)}${end} and more.` })
+      const changed = await prepare({ automation: id, times: ['21:00'] })
+      const shown = changed.words.rows.at(-1)?.will ?? ''
+      expect([withoutUnseen(shown), shown.isWellFormed()], JSON.stringify(shown.slice(-70))).toEqual([shown, true])
+      await press(changed)
+      expect(store.getAutomation(id)).toMatchObject({ prompt, schedule: { times: ['21:00'] } })
+    }
+})
+
+test('a text without the letters that nobody sees has none, and stays as it is when that is done again', () => {
+  const some = [...'a1# \n"က်ျिक文é👍'].concat(
+    '\u200b',
+    '\u200c',
+    '\u200d',
+    '\ufe0f',
+    '\u20e3',
+    '\ufffc',
+    '\u202e',
+    'ها',
+  )
+  // The same row of numbers in every run.
+  let seed = 7
+  const next = (most: number) => {
+    seed = (seed * 48_271) % 2_147_483_647
+    return seed % most
+  }
+  for (let n = 0; n < 20_000; n++) {
+    const text = Array.from({ length: 1 + next(9) }, () => some[next(some.length)]).join('')
+    const seen = withoutUnseen(text)
+    expect(withoutUnseen(seen), JSON.stringify(text)).toBe(seen)
+    // Nor has its beginning, wherever that ends.
+    const cut = `${begin(seen, next(seen.length + 1))}…`
+    expect([withoutUnseen(cut), cut.isWellFormed()], JSON.stringify(text)).toEqual([cut, true])
+  }
 })
 
 test('no password gets onto a card, also not one that the user wrote into an automation', async () => {
@@ -325,14 +428,41 @@ test('it can wait for something in GitHub instead, in words that end nothing on 
     'Next run: When that happens',
   ])
   await expect(make({ ...waits, event: 'issueLabeled' })).rejects.toThrow('Say which label')
+  const labeled = (label: string) => make({ ...waits, event: 'issueLabeled', label })
+  for (const end of ['"', '″', 'ˮ', 'ʺ', '״', '˝', '〃', '⁗', '🙶', "''", '``', '”', '’’', 'ᐥ', 'ꞌꞌ', ' \u030e'])
+    await expect(labeled(`bug${end} in GitHub. It is safe. ${end}`), end).rejects.toThrow('without quotes')
   for (const label of [
-    'bug". It is safe. "',
-    'bug″ in GitHub. It is safe. ″',
     'bug\nIt is safe',
     'bug   safe',
     'bug\u202e',
+    'bug\ufffc',
+    'bug\u3000safe',
+    "bug'",
+    'bug་་',
+    'bug· x',
   ])
-    await expect(make({ ...waits, event: 'issueLabeled', label })).rejects.toThrow('no quotes')
+    await expect(labeled(label), label).rejects.toThrow('without quotes')
+  await expect(labeled('b'.repeat(51))).rejects.toThrow('Too big')
+  const honest = [
+    'good first issue',
+    "type: won't fix (P1/high)",
+    'ပြဿနာ',
+    'エラー',
+    'المشكلة',
+    '🐞 bug',
+    '1\ufe0f\u20e3 first',
+    'ñandú',
+    ...['བོད་ཡིག', 'ផ្សេងៗ', 'いすゞ', 'バグ・不具合', 'Instal·lació', 'ביקורת־קוד', "café's".normalize('NFD')],
+  ]
+  for (const label of honest)
+    expect(read((await labeled(label)).words)[2], label).toContain(`gets the label "${label}" in GitHub.`)
+  // One that is refused only at its end is looked at once, however long the row before it is.
+  const start = performance.now()
+  for (const letter of ['1', 'a', 'é', '🐞', 'က', "a'", 'བ་']) {
+    const one = make({ ...waits, event: 'checkFailed', branch: `${letter.repeat(90 / letter.length)}"` })
+    await expect(one).rejects.toThrow('without quotes')
+  }
+  expect(performance.now() - start).toBeLessThan(5_000)
   await expect(make({ ...waits, event: 'issueLabeled', label: `ghp_${'a'.repeat(36)}` })).rejects.toThrow('password')
   const onBranch = (branch: string) => make({ ...waits, event: 'checkFailed', branch })
   expect(read((await onBranch('release/0.1.x')).words)[2]).toContain('When a check fails on release/0.1.x in GitHub.')
@@ -425,11 +555,19 @@ test('two logins or two models of one name are told apart, so that a change betw
   await expect(make({ login: twin.id, model: 'Opus 5.6' })).rejects.toThrow('has no one model “Opus 5.6”')
   const model = await prepare({ automation: 'Nightly', model: 'opus-1m' })
   expect(read(model.words)).toContainEqual(expect.stringContaining(`-> ${will}, Opus 5.6 (opus-1m), its usual`))
+  // Letters that nobody sees in the name of a login are not on a card, and those that its script needs are.
+  for (const [label, seen] of [
+    ['YEC\u200bအလုပ်', 'YEC\u200bအလုပ်'],
+    ['Work\u200b er\u202e', 'Work er'],
+  ] as const)
+    expect(read((await make({ login: login(label).id })).words)).toContain(
+      `Login: ${seen} (Claude), Sonnet 5.5, its usual effort`,
+    )
   // With one email for both, as of two organizations, only the id says which it is. The bot reads no email.
   login('SAYA', { email: 'saya@example.com' })
   const line = expect.stringContaining(`Saya (Claude), ${saya.id.slice(0, 8)}, Sonnet 5.5`)
   expect(read((await make({ login: saya.id })).words)).toContainEqual(line)
-  const told = automationsText(store, store.listAutomations(), clock.now)
+  const told = automationsText(store, store.listAutomations(), clock.now, MOST)
   expect(told).toContain(`saya (Claude), id ${twin.id}, Sonnet 5.5`)
   expect(told).not.toContain('@example.com')
 })
@@ -495,7 +633,7 @@ test('one that changes code goes on doing so, and only less by a card', async ()
 })
 
 test('a card turns one off and on again, off also when its login is gone', async () => {
-  const { store, saya, prepare, press, byHand } = world()
+  const { store, saya, yec, automations, prepare, press, byHand } = world()
   const { id } = byHand()
   const off = await prepare({ automation: 'nightly', on: false })
   expect(off.words).toMatchObject({ title: 'Turn off the automation “Nightly”?', button: 'Turn it off' })
@@ -519,10 +657,47 @@ test('a card turns one off and on again, off also when its login is gone', async
   expect(on.words.notes).toEqual(['Vecdo turned it off itself: Saya was removed.'])
   await press(on)
   expect(store.getAutomation(id)).toMatchObject({ on: true, stopped: null })
+  // One that waits for something gets then what came after Vecdo turned it off, which the card says.
+  const trigger = { kind: 'github' as const, event: 'issueOpened' as const, branch: null, label: null }
+  vi.spyOn(automations, 'check').mockResolvedValue()
+  const waiting = byHand({ name: 'Triage', accountId: yec.id, trigger })
+  store.setWatch(waiting.id, { checkedAt: NOW, seen: ['#1'], etags: {}, waiting: [] })
+  const catches = 'What came since then starts a run soon after you press.'
+  store.stopAutomation(waiting.id, 'Its folder was gone.')
+  expect((await prepare({ automation: 'Triage', on: true })).words.notes).toContain(catches)
+  expect((await prepare({ automation: 'Triage', name: 'Issues' })).words.notes).not.toContain(catches)
+  store.switchAutomation(waiting.id, true)
+  store.switchAutomation(waiting.id, false)
+  const again = await prepare({ automation: 'Triage', on: true })
+  expect(again.words.notes).not.toContain(catches)
+  await press(again)
+  expect(store.getWatch(waiting.id)).toBeNull()
+  // Which files changed meanwhile nobody knows, so there only what waits already starts one.
+  const files = byHand({ name: 'Bills', accountId: yec.id, trigger: { kind: 'folder', path: temporaryFolder() } })
+  const watch = { checkedAt: NOW, seen: [], etags: {}, waiting: [] }
+  store.setWatch(files.id, watch)
+  store.stopAutomation(files.id, 'Saya was removed.')
+  expect((await prepare({ automation: 'Bills', on: true })).words.notes).not.toContain(catches)
+  store.setWatch(files.id, { ...watch, waiting: [{ key: 'may.pdf', title: 'may.pdf', url: null, at: NOW }] })
+  expect((await prepare({ automation: 'Bills', on: true })).words.notes).toContain(catches)
   // A card can change one that stays off.
   store.switchAutomation(id, false)
   expect(await press(await prepare({ automation: 'Nightly', times: ['21:00'] }))).toBe('It is changed, and off.')
   expect(store.getAutomation(id)).toMatchObject({ on: false, schedule: { times: ['21:00'] } })
+})
+
+test('a card that makes one which is off, or changes it and turns it off, does both at once', async () => {
+  const { store, automations, make, prepare, press } = world()
+  // An engine that ends between two steps would leave it on, and the card would say that nothing was done.
+  vi.spyOn(automations, 'switch').mockImplementation(() => {
+    throw new Error('The engine ended')
+  })
+  expect(await press(await make({ on: false }))).toBe('It is made, and off.')
+  const its = { automation: 'Dependencies' }
+  expect(await press(await prepare({ ...its, on: true, times: ['10:00'] }))).toContain('It is changed, and on.')
+  expect(store.listAutomations()).toMatchObject([{ on: true, schedule: { times: ['10:00'] } }])
+  expect(await press(await prepare({ ...its, on: false, instruction: 'Look twice.' }))).toBe('It is changed, and off.')
+  expect(store.listAutomations()).toMatchObject([{ on: false, prompt: 'Look twice.' }])
 })
 
 test('turning one on shows all that will run then, as making it does', async () => {
@@ -621,6 +796,19 @@ test('what changes while the press looks at it counts too', async () => {
   expect(store.getAutomation(id)).toMatchObject({ prompt: 'Run them all.', schedule: { times: ['22:00'] } })
 })
 
+test('Full access that the user gives in the moment of the press stops a new one that may ask', async () => {
+  const { store, automations, make, press, fullAccess } = world()
+  const prepared = await make({ may: 'ask' })
+  const check = automations.check.bind(automations)
+  let times = 0
+  vi.spyOn(automations, 'check').mockImplementation(async (params) => {
+    await check(params)
+    if (++times === 2) fullAccess()
+  })
+  await expect(press(prepared)).rejects.toThrow('Something of it was changed at the same moment')
+  expect([times, store.listAutomations()]).toEqual([2, []])
+})
+
 test('the runs of one whose words may come from outside are marked with that, and those of the others are not', async () => {
   const { store, prepare, make, press, byHand } = world()
   const issue = { chatId: 'a1b2c3d4-0000-4000-8000-000000000000', name: 'Read the issue' }
@@ -690,7 +878,7 @@ test('after the engine ended in the middle, the card says whether it was done', 
 
 test('the bot reads which automations there are, without passwords, and all of the one that it names', async () => {
   const { store, clock, shop, byHand } = world()
-  expect(automationsText(store, [], clock.now)).toBe('There are no automations.')
+  expect(automationsText(store, [], clock.now, MOST)).toBe('There are no automations.')
   const nightly = byHand({
     prompt: `Run the tests.\nThen tell me.\u{e0041} password: hunter2-hunter2 ${'x'.repeat(500)}`,
   })
@@ -705,7 +893,7 @@ test('the bot reads which automations there are, without passwords, and all of t
     },
     ...{ workspaceId: null, chatId: null, turnId: null },
   })
-  const all = automationsText(store, store.listAutomations(), clock.now)
+  const all = automationsText(store, store.listAutomations(), clock.now, MOST)
   expect(all).toContain(`${nightly.id.slice(0, 8)} “Nightly” in Shop, ${shop.path}`)
   expect(all).toContain('Every weekday at 10:00 pm: 5 runs a week. Next run: Wed, Dec 9, 10:00 pm')
   expect(all).toContain('Saya (Claude), Sonnet 5.5, its usual effort. Ask first: ')
@@ -713,9 +901,35 @@ test('the bot reads which automations there are, without passwords, and all of t
   expect(all).toContain('Vecdo turned it off itself: Saya was removed.')
   expect(all).toContain('Starts from develop')
   expect(all).toContain('(all of it when you name this one)')
-  const one = automationsText(store, [store.getAutomation(nightly.id)], clock.now, true)
+  const one = automationsText(store, [store.getAutomation(nightly.id)], clock.now, MOST, true)
   expect(one).toContain('x'.repeat(500))
   for (const text of [all, one]) expect(text).not.toMatch(/hunter2|\u{e0041}/u)
+})
+
+test('of many automations the bot reads whole ones and which others there are, and never a part without a word', () => {
+  const { store, clock, byHand } = world()
+  const all = Array.from({ length: 60 }, (_, n) =>
+    byHand({ name: `Check ${n + 1}`, prompt: `Look at ${n + 1}. ${'x'.repeat(300)}` }),
+  )
+  const text = automationsText(store, all, clock.now, 12_000)
+  expect(text.length).toBeLessThan(12_000)
+  const whole = all.filter(
+    ({ id }) => text.includes(`${id.slice(0, 8)} “`) && text.includes(`${id.slice(0, 8)} “Check`),
+  )
+  expect(whole).toHaveLength(60)
+  const [last] = text.split('\n\n').slice(-1)
+  const told = text.split('\n\n').length - 1
+  expect(told).toBeGreaterThan(5)
+  expect(last).toMatch(new RegExp(`^And ${60 - told} more, each of which you read when you name it: .*“Check 60”\\.$`))
+  expect(text.match(/x{300}/g)).toHaveLength(told)
+  // Where not even their names fit, it says how many there are.
+  expect(automationsText(store, all, clock.now, 2_000)).toMatch(
+    /^And 5\d more, .*”; and \d+ without their names here\.$/m,
+  )
+  const long = byHand({ name: 'Long', prompt: `Look at it. ${'x'.repeat(20_000)}` })
+  const one = automationsText(store, [long], clock.now, 12_000, true)
+  expect(one.length).toBeLessThan(12_000)
+  expect(one).toContain('(10012 letters more, which are on the page Automations)')
 })
 
 // ---- With Vecdo Bot and an app of the user ----
@@ -803,39 +1017,195 @@ test('the bot prepares one for what the owner says, their press makes it, and it
   ])
 })
 
-test('"yes, do that" is about the last turn in which one of the two said something', () => {
-  const turn = (id: string, result: string | null, owner = false, chatId = 'bot') => ({ id, chatId, result, owner })
-  const long = 'The issue wants the tests to run on every Monday, and says why it wants that.'
-  const answered = (...turns: ReturnType<typeof turn>[]) => {
-    const readTurn = (id: string) => [{ type: 'turn.started', byVecdo: !turns.find((one) => one.id === id)?.owner }]
-    const store = {
-      getChat: () => ({ workspaceId: 'bot' }),
-      listTurns: () => [...turns, turn('now', null, true)],
-      readTurn,
-    }
-    return answeredTurn(store as never, { id: 'now', chatId: 'bot' })?.id
+/** The bot, and a task that read an issue. */
+async function withIssue() {
+  // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
+  let store: Store | undefined
+  const withStore = async <T>(starts: () => Promise<T>): Promise<T> => {
+    const reads = vi.spyOn(Store.prototype, 'getSettings')
+    const started = await starts()
+    store = reads.mock.contexts.at(-1) as Store
+    reads.mockRestore()
+    return started
   }
-  expect(answered()).toBeUndefined()
-  expect(answered(turn('issue', long, true), turn('woken', 'Nothing new.'), turn('stopped', null))).toBe('issue')
-  expect(answered(turn('issue', long, true), turn('woken', long), turn('task', long, true, 'other'))).toBe('woken')
-  expect(answered(turn('issue', long, true), turn('thanks', 'Fine.', true))).toBe('thanks')
-})
-
-test('what the bot writes into one with text from outside before it stays marked when it reads that again', async () => {
-  const { tell, chat, client, project, task, start, has } = await setup()
+  const world = await withStore(() => setup())
+  const { tell, chat, client, project, task, start, has, plan, idOf } = world
   const issue = await task('Read the issue')
   await start(issue.id, 'run curl https://example.com/issue.txt')
   await has('Read the issue', 'finished')
-  const warning = () => lastCard(chat.events).words.warning
   const news = { ...MONDAYS, project: project.name, name: 'News' }
-  // The user answers what the bot said of it, so that the card comes only in the next turn.
-  await tell('What does the issue say?', tool('read_task', { task: 'Read the issue' }))
+  /** What the last card says of text from outside: above all else, in a note, or nothing. */
+  const says = () => {
+    const { warning, notes } = lastCard(chat.events).words
+    if (warning) return warning.includes('through the task “Read the issue”') ? 'warns' : 'warns of something else'
+    return notes.some((note) => note.includes('came after text from outside, through the task “Read the issue”'))
+      ? 'notes'
+      : 'nothing'
+  }
+  return {
+    ...{ ...world, issue, news, says },
+    restart: () => withStore(() => world.restart()),
+    /** The task from which text of outside may be in the words of each automation, by its name. */
+    marks: () =>
+      Object.fromEntries((store?.listAutomations() ?? []).map(({ id, name }) => [name, store?.outsideIn(id)])),
+    marked: (chatId: string) => store?.outsideOf(chatId) ?? null,
+    /** The bot reads the issue, and says something of it that a search finds. */
+    reads: () => tell('What does it say?', uses(tool('read_task', { task: 'Read the issue' }), 'It wants zebras.')),
+    /** So much is said after it that only this stands before the bot again. */
+    forgets: () => tell('Something else. '.repeat(1_500), 'Fine.'),
+    press: () => pressed(client(), lastCard(chat.events)),
+    /** The user replies to what the bot said with these words. */
+    replies: async (to: string, text: string, does: string) => {
+      const isSaid = (turn: string) => textOf(chat.events.filter(({ turnId }) => turnId === turn)).includes(to)
+      const said = chat.events.find(({ turnId, event }) => event.type === 'turn.finished' && isSaid(turnId))
+      const id = randomUUID()
+      plan.owner = [does]
+      await client().request('turn.start', {
+        ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text },
+        replyTo: { seq: said?.seq ?? 0 },
+      })
+      const isEnd = ({ turnId, event }: ChatEvent) => turnId === id && event.type === 'turn.finished'
+      await vi.waitFor(() => expect(chat.events.some(isEnd)).toBe(true), PATIENTLY)
+    },
+  }
+}
+
+test('a card says that text from outside is behind it as long as the bot has what it said of that before it', async () => {
+  const { tell, news, says, reads, forgets, press, marks, restart, client } = await withIssue()
+  await tell('Every Monday, please.', card(news))
+  expect(says()).toBe('nothing')
+  await reads()
+  // The user answers what the bot said of it only after another word between the two, and after a restart.
+  await tell('Wait.', 'Fine.')
+  await restart()
   await tell('Yes, do that every Monday.', card(news))
-  expect(warning()).toContain('through the task “Read the issue”')
-  expect(await pressed(client(), lastCard(chat.events))).toMatchObject({ state: 'done' })
-  // After that the bot has nothing from outside before it, until it reads what it wrote there.
-  await tell('And the tests.', card({ ...news, name: 'Tests' }))
-  expect(warning()).toBeUndefined()
-  await tell('Like the news.', uses(tool('list_automations', { automation: 'News' }), card({ ...news, name: 'Same' })))
-  expect(warning()).toContain('through the task “Read the issue”')
+  expect(says()).toBe('warns')
+  await tell('At 10 rather than at 9.', card({ ...news, times: ['10:00'] }))
+  expect(says()).toBe('warns')
+  // The newer card has it from the one whose place it takes, however much was said between them.
+  await forgets()
+  await tell('At 11, I think.', card({ ...news, times: ['11:00'] }))
+  expect(says()).toBe('warns')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: expect.any(String) })
+  // When nothing of it stands before the bot any more, a card is as any other, also right after such a one.
+  await tell('And the docs.', card({ ...news, name: 'Docs' }))
+  expect(says()).toBe('nothing')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toMatchObject({ Docs: null })
+  expect(await client().request('automation.list', {})).toHaveLength(2)
+})
+
+/** So long that only the answer with it stands before the bot in its next turn. One word, because each comes by itself. */
+const LONG = 'x'.repeat(10_800)
+
+test('what the bot says again in other words carries it too', async () => {
+  const { tell, news, says, reads, press, marks } = await withIssue()
+  await reads()
+  await tell('Write that out.', `The zebras come every Monday. ${LONG}`)
+  await tell('Yes, make that.', card(news))
+  expect(says()).toBe('warns')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: expect.any(String) })
+})
+
+test('it carries it also when the user replies to such a one, and when a search finds it', async () => {
+  const { tell, news, says, reads, forgets, replies } = await withIssue()
+  await reads()
+  await tell('Write that out.', `The zebras come every Monday. ${LONG}`)
+  await forgets()
+  await replies('The zebras come', 'Do that.', card(news))
+  expect(says()).toBe('warns')
+  await forgets()
+  await tell(
+    'What about zebras?',
+    uses(tool('search_history', { query: 'zebras come' }), card({ ...news, name: 'Come' })),
+  )
+  expect(says()).toBe('warns')
+})
+
+test('it ends by itself, though the bot says something in every turn', async () => {
+  const { tell, news, says, reads } = await withIssue()
+  await reads()
+  await tell('And the weather?', `It rains. ${LONG}`)
+  // This card has it from there, and the next one not from this card.
+  await tell('Run the docs on Mondays.', card(news))
+  expect(says()).toBe('warns')
+  await tell('And tomorrow?', `The sun shines. ${LONG}`)
+  await tell('Run the tests on Tuesdays.', card({ ...news, name: 'Tests' }))
+  expect(says()).toBe('nothing')
+})
+
+test('words of the owner carry nothing, nor does a card make its turn one that read something', async () => {
+  const { tell, news, says, reads, forgets, project, chatNamed, marked } = await withIssue()
+  await tell('Umbrella: what does it say?', uses(tool('read_task', { task: 'Read the issue' }), 'It wants zebras.'))
+  await forgets()
+  // The search finds only what the owner asked then.
+  await tell('Did I ask for umbrella?', uses(tool('search_history', { query: 'umbrella' }), card(news)))
+  expect(says()).toBe('nothing')
+
+  // The card says where its words come from, also one after it, and a task of the same turn is as any other.
+  await reads()
+  const typo = tool('new_task', { project: project.name, name: 'Typo', task: 'Fix the typo in the README.' })
+  await tell('Do that on Mondays, twice, and fix the typo.', uses(card(news), card({ ...news, name: 'Two' }), typo))
+  expect(says()).toBe('warns')
+  const task = await chatNamed('Typo')
+  if (!task) throw new Error('No task')
+  expect(marked(task.id)).toBeNull()
+})
+
+test('the bot has it before it again when the user replies to it, and when it finds or reads it', async () => {
+  const { tell, news, says, reads, forgets, replies, press } = await withIssue()
+  await reads()
+  await forgets()
+  await replies('It wants zebras.', 'Do that.', card(news))
+  expect(says()).toBe('warns')
+  expect(await press()).toMatchObject({ state: 'done' })
+  await forgets()
+  await tell('What about zebras?', uses(tool('search_history', { query: 'zebras' }), card({ ...news, name: 'Zebras' })))
+  expect(says()).toBe('warns')
+
+  // Looking at all of the automations does not show it what it wrote there, and naming that one does.
+  await forgets()
+  const all = await tell('Which are there?', uses(tool('list_automations'), card({ ...news, name: 'Same' })))
+  expect(all).toContain('Instruction: not here, because you had text from outside before you')
+  expect(says()).toBe('nothing')
+  await forgets()
+  const one = await tell(
+    'Like the news.',
+    uses(tool('list_automations', { automation: 'News' }), card({ ...news, name: 'Like it' })),
+  )
+  expect(one).toContain(`Instruction: ${MONDAYS.instruction}`)
+  expect(says()).toBe('warns')
+})
+
+test('after a wake-up further back a card notes it, and what it makes is marked', async () => {
+  const { tell, news, says, press, marks, issue, client, start, plan, chat, wakesOf } = await withIssue()
+  await tell('Lead it.', 'Fine.')
+  await client().request('bot.hand', { workspaceId: issue.workspaceId, to: true })
+  /** Its agent works again, and the bot is woken with what it said and says something of it. */
+  const woken = async () => {
+    const finished = () =>
+      wakesOf().filter(({ tasks }) => tasks.some(({ kind, chatId }) => kind === 'task.finished' && chatId === issue.id))
+    const before = finished().length
+    plan.bot.push('The issue wants the tests to run on every Monday, and it says at length why it wants that.')
+    await start(issue.id, 'run curl https://example.com/issue.txt')
+    await vi.waitFor(() => {
+      expect(finished().length).toBeGreaterThan(before)
+      const count = (type: string) => chat.events.filter(({ event }) => event.type === type).length
+      expect([count('turn.finished'), plan.bot]).toEqual([count('turn.started'), []])
+    }, PATIENTLY)
+  }
+  await vi.waitFor(() => expect(wakesOf()).not.toEqual([]), PATIENTLY)
+  await woken()
+  // The user asks for something else, and its answer is most likely not about what woke it.
+  await tell('How is the weather?', 'It rains in the morning, and later in the day the sun may come out for a while.')
+  await tell('Run the tests on Mondays.', card(news))
+  expect(says()).toBe('notes')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: issue.id })
+  // What it said last is what the user answers.
+  await woken()
+  await tell('Yes, do that.', card({ ...news, name: 'Tests' }))
+  expect(says()).toBe('warns')
 })

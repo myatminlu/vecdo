@@ -26,6 +26,12 @@
   overflow-wrap: anywhere;
 }
 
+/* By themselves, so that what is now stays before what will be when both are written from the right to the left. */
+.was,
+.will {
+  unicode-bidi: isolate;
+}
+
 .was {
   color: var(--text-quiet);
 }
@@ -34,9 +40,10 @@
   color: var(--text-main);
 }
 
-/* All of a long text, as it is written: never folded, and never drawn as something else. */
+/* All of a long text, as it is written: never folded, never drawn as something else, and never over what stands around. */
 .whole {
   display: block;
+  overflow: clip;
   padding: 8px 10px;
   border-radius: 8px;
   background: var(--bg-code);

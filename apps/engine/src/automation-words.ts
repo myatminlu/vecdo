@@ -9,12 +9,12 @@ import {
   timeWords,
   triggerWords,
 } from '@vecdo/protocol'
-import { RUNS_A_DAY } from './automations.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { count, inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
+import { begin, count, inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { loginTold, modelTold } from './vecdo-bot-named.ts'
+import { RUNS_A_DAY } from './watchers.ts'
 
 // An automation in the words of Vecdo: for the user on a card that Vecdo Bot prepared (cards/automation.ts), and for the
 // bot when it looks which there are (`list_automations`). Both read the same words, without passwords and without letters
@@ -34,6 +34,10 @@ export const fieldsOf = (automation: AutomationFields): AutomationFields =>
 export const INSTRUCTION_LETTERS = 4_000
 /** So much of each instruction the bot reads when it looks at all of them. */
 const SOME_LETTERS = 400
+/** So much of what it reads at most is for whole ones when not all fit, and so much for the names of the rest. */
+const [WHOLE, NAMES] = [0.7, 0.25]
+/** What the lines above an instruction take at most, about. */
+const LINES_LETTERS = 2_000
 
 /** With the names of the editor, so that the user finds them there again. */
 const MAY: Record<AutomationMode, string> = {
@@ -43,7 +47,7 @@ const MAY: Record<AutomationMode, string> = {
 }
 const UNHELD = 'With the Full access of this project: no data guard holds it, and it asks only before what is critical'
 
-type Reads = Pick<Store, 'getAccount' | 'getProject' | 'getSettings' | 'leadsProject' | 'listAccounts'>
+type Reads = Pick<Store, 'getAccount' | 'getProject' | 'getSettings' | 'leadsProject' | 'listAccounts' | 'outsideIn'>
 
 /** What an automation is and does, but for what changes with the time alone (`nextRun`, `leftOf`). */
 export interface AutomationLines {
@@ -79,10 +83,11 @@ export function automationLines(store: Reads, fields: AutomationFields, forBot =
 
 const plain = (text: string) => withoutSecrets(withoutUnseen(text))
 
-const part = (text: string, most: number): string =>
-  text.length <= most
-    ? text
-    : `${text.slice(0, most)}…\n\n(${text.length - most} letters more, which are on the page Automations)`
+function part(text: string, most: number): string {
+  if (text.length <= most) return text
+  const some = begin(text, most)
+  return `${some}…\n\n(${text.length - some.length} letters more, which are on the page Automations)`
+}
 
 function whenWords({ trigger, schedule }: AutomationFields): string {
   const words = plain(triggerWords(trigger, schedule))
@@ -119,29 +124,55 @@ export function leftOf(store: Reads, { accountId, model }: AutomationFields, now
 }
 
 /**
- * The automations as Vecdo Bot reads them. `one`: the only one, with all of its instruction, else each with the beginning
- * of it.
+ * The automations as Vecdo Bot reads them, in at most about `most` letters, and never one of them cut without a word.
+ * `one`: the only one, with all of its instruction, else each with the beginning of it, but for those into which it wrote
+ * words with text from outside before it: looking at all of them does not bring their instruction before it again. Their
+ * name and what starts them stand there without a mark, like the names of tasks that read something outside.
  */
-export function automationsText(store: Reads, all: Automation[], now: number, one = false): string {
+export function automationsText(store: Reads, all: Automation[], now: number, most: number, one = false): string {
   if (all.length === 0) return 'There are no automations.'
-  return all
-    .map((automation) => {
-      const { project, name, when, login, may, from, others } = automationLines(store, automation, true)
-      const instruction = plain(automation.prompt)
-      const isLong = !one && instruction.length > SOME_LETTERS
-      const says = isLong ? `${instruction.slice(0, SOME_LETTERS)}… (all of it when you name this one)` : instruction
-      return [
-        `${shortId(automation.id)} “${name}” in ${project}`,
-        `  ${when}. Next run: ${nextRun(automation, now)}`,
-        `  ${login}. ${may}`,
-        ...(from ? [`  Starts from ${from}`] : []),
-        ...(others ? [`  May change too: ${others}`] : []),
-        ...(automation.stopped ? [`  Vecdo turned it off itself: ${inLine(automation.stopped, 300)}`] : []),
-        `  Last run: ${automation.lastRun ? ranWords(automation.lastRun) : 'none yet'}`,
-        `  Instruction: ${says.replaceAll('\n', '\n    ')}`,
-      ].join('\n')
-    })
-    .join('\n\n')
+  const texts = all.map((automation) => {
+    const { project, name, when, login, may, from, others } = automationLines(store, automation, true)
+    return [
+      `${shortId(automation.id)} “${name}” in ${project}`,
+      `  ${when}. Next run: ${nextRun(automation, now)}`,
+      `  ${login}. ${may}`,
+      ...(from ? [`  Starts from ${from}`] : []),
+      ...(others ? [`  May change too: ${others}`] : []),
+      ...(automation.stopped ? [`  Vecdo turned it off itself: ${inLine(automation.stopped, 300)}`] : []),
+      `  Last run: ${automation.lastRun ? ranWords(automation.lastRun) : 'none yet'}`,
+      `  Instruction: ${says(store, automation, one ? most - LINES_LETTERS : null)}`,
+    ].join('\n')
+  })
+  if (one || fitting(texts, most) === texts.length) return texts.join('\n\n')
+  const whole = Math.max(1, fitting(texts, most * WHOLE))
+  const names = all.slice(whole).map(({ id, name }) => `${shortId(id)} “${inLine(plain(name), 80)}”`)
+  const named = fitting(names, most * NAMES)
+  const more = names.length > named ? `; and ${names.length - named} without their names here` : ''
+  const rest = `And ${names.length} more, each of which you read when you name it: ${names.slice(0, named).join('; ')}${more}.`
+  return [...texts.slice(0, whole), rest].join('\n\n')
+}
+
+/** `most`: `null` when it is one of several. */
+function says(store: Reads, { id, prompt }: Automation, most: number | null): string {
+  if (most === null && store.outsideIn(id) !== null)
+    return 'not here, because you had text from outside before you when you wrote words of this one. You read it when you name it.'
+  const all = plain(prompt)
+  const isLong = most === null && all.length > SOME_LETTERS
+  const said = isLong
+    ? `${begin(all, SOME_LETTERS)}… (all of it when you name this one)`
+    : part(all, most ?? all.length)
+  return said.replaceAll('\n', '\n    ')
+}
+
+/** How many of these, the first first, fit into so many letters with the gaps between them. */
+function fitting(texts: string[], most: number): number {
+  let used = 0
+  const over = texts.findIndex((text) => {
+    used += text.length + 2
+    return used > most
+  })
+  return over < 0 ? texts.length : over
 }
 
 function ranWords({ createdAt, status, reason, nothing }: AutomationRun): string {

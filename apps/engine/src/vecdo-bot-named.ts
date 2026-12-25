@@ -2,7 +2,7 @@ import type { Account, Automation, Model, Project } from '@vecdo/protocol'
 import { loginName } from './references.ts'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { asSeen, inLine, shortId } from './vecdo-bot-lines.ts'
+import { asSeen, inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 
 // What Vecdo Bot means when it names a login, a model, a project or an automation, for its tools and the kinds of its
 // cards, and how a card names a login and a model. Never the first of several with one name: the user may have meant another.
@@ -12,7 +12,7 @@ export const alike = (name: string) => asSeen(name).normalize('NFC').toLowerCase
 
 /** A login as the user knows it, told apart from others of the same name. `forBot`: with the id, by which it names one. */
 export function loginTold(store: Pick<Store, 'listAccounts'>, account: Account, forBot = false): string {
-  const name = loginName(account)
+  const name = withoutUnseen(loginName(account))
   const twins = store
     .listAccounts()
     .filter(({ id, ...one }) => id !== account.id && alike(loginName(one)) === alike(name))
@@ -20,14 +20,14 @@ export function loginTold(store: Pick<Store, 'listAccounts'>, account: Account, 
   if (forBot) return `${name}, id ${account.id}`
   const email = account.info?.email
   const tells = email && twins.every(({ info }) => info?.email !== email) ? email : shortId(account.id)
-  return `${name}, ${tells}`
+  return `${name}, ${withoutUnseen(tells)}`
 }
 
 /** A model as the user knows it, told apart from others of the same name. */
 export function modelTold({ info }: Account, model: string): string {
   const name = info?.models.find(({ id }) => id === model)?.name ?? model
   const twin = info?.models.some((other) => other.id !== model && alike(other.name) === alike(name))
-  return inLine(twin ? `${name} (${model})` : name, 80)
+  return inLine(withoutUnseen(twin ? `${name} (${model})` : name), 80)
 }
 
 /** The login with this id or name. `undefined`: there is none. Throws when several have the name. */

@@ -116,6 +116,7 @@ import {
   automationRuns,
   automations,
   botCards,
+  botCarried,
   botLog,
   chats,
   costs,
@@ -173,6 +174,8 @@ export interface Found {
   at: number
   what: 'asked' | 'answered' | 'decided'
   text: string
+  /** The turn in which it was said, not known of a decision. */
+  turnId: string | null
 }
 
 type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
@@ -2001,6 +2004,16 @@ export class Store {
       .run()
   }
 
+  /** Of which marked task a turn of Vecdo Bot had words before it. The first one counts. */
+  carriedBy(turnId: string): string | null {
+    const row = this.#db.select({ chatId: botCarried.chatId }).from(botCarried).where(eq(botCarried.turnId, turnId))
+    return row.get()?.chatId ?? null
+  }
+
+  addCarried(turnId: string, chatId: string): void {
+    this.#db.insert(botCarried).values({ turnId, chatId }).onConflictDoNothing().run()
+  }
+
   #withActivity({ continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
     const ofChat = eq(turns.chatId, chat.id)
@@ -2116,6 +2129,21 @@ export class Store {
       .orderBy(asc(turns.createdAt))
       .all()
       .map(({ turn }) => turn)
+  }
+
+  /** The newest turns of a chat, the newest first. `before`: only those that came before this one. */
+  lastTurns(chatId: string, most: number, before: string | null = null): Turn[] {
+    const at = sql`(${turns.createdAt}, ${turns}.rowid)`
+    const older =
+      before === null ? undefined : sql`${at} < (select created_at, rowid from ${turns} where id = ${before})`
+    const order = [desc(turns.createdAt), sql`${turns}.rowid desc`]
+    return this.#db
+      .select()
+      .from(turns)
+      .where(and(eq(turns.chatId, chatId), older))
+      .orderBy(...order)
+      .limit(most)
+      .all()
   }
 
   setHead(turnId: string, head: string): void {
@@ -3108,12 +3136,17 @@ export class Store {
       ...turnRows.flatMap(({ turn, workspace }) => [
         // Not what Vecdo wrote to wake a chat, in which tasks are quoted: nobody asked that.
         ...(hasAll(turn.text) && !this.wokeOf(turn.id)
-          ? [{ ...task(workspace, turn.chatId), at: turn.createdAt, what: 'asked' as const, text: turn.text }]
+          ? [
+              {
+                ...{ ...task(workspace, turn.chatId), turnId: turn.id, at: turn.createdAt },
+                ...{ what: 'asked' as const, text: turn.text },
+              },
+            ]
           : []),
         ...(hasAll(turn.result)
           ? [
               {
-                ...task(workspace, turn.chatId),
+                ...{ ...task(workspace, turn.chatId), turnId: turn.id },
                 at: turn.endedAt ?? turn.createdAt,
                 what: 'answered' as const,
                 text: turn.result ?? '',
@@ -3122,7 +3155,7 @@ export class Store {
           : []),
       ]),
       ...decisionRows.map(({ decision, workspace }) => ({
-        ...task(workspace, decision.chatId),
+        ...{ ...task(workspace, decision.chatId), turnId: null },
         at: decision.answeredAt ?? decision.createdAt,
         what: 'decided' as const,
         text: `${decision.title} → ${decision.answer}${notTheirs(decision)}`,
@@ -3182,13 +3215,14 @@ export class Store {
   /**
    * Makes an automation, or changes it. Its times count from now when it is made or they change, so that a time that has
    * passed already does not run at once. The same request again changes nothing. `outside`: the task from which text of
-   * outside may be in its words, which stays with it like the mark of a chat (`markOutside`).
+   * outside may be in its words, which stays with it like the mark of a chat (`markOutside`). `on`: turned on or off too
+   * (`switchAutomation`).
    */
   saveAutomation(
-    params: Params<'automation.save'> & { branch: string | null; outside?: string | null },
+    params: Params<'automation.save'> & { branch: string | null; outside?: string | null | undefined; on?: boolean },
     now = Date.now(),
   ): Automation {
-    const { id, projectId, name, prompt, schedule, accountId, model, branch, outside } = params
+    const { id, projectId, name, prompt, schedule, accountId, model, branch, outside, on } = params
     const trigger = params.trigger ?? { kind: 'schedule' as const }
     const fields = {
       ...{ projectId, name, prompt, schedule, trigger, accountId, model, branch },
@@ -3200,7 +3234,7 @@ export class Store {
     if (!before) {
       this.#db
         .insert(automations)
-        .values({ id, ...fields, on: true, stopped: null, since: now, createdAt: now })
+        .values({ id, ...fields, on: on ?? true, stopped: null, since: now, createdAt: now })
         .run()
       return this.#automationChanged(id)
     }
@@ -3212,7 +3246,10 @@ export class Store {
     const sameWatch = JSON.stringify(before.trigger) === JSON.stringify(trigger) && before.projectId === projectId
     this.#db
       .update(automations)
-      .set({ ...fields, ...(sameTimes ? {} : { since: now }), ...(sameWatch ? {} : { watch: null }) })
+      .set({
+        ...{ ...fields, ...(sameTimes ? {} : { since: now }), ...(sameWatch ? {} : { watch: null }) },
+        ...(on === undefined || on === before.on ? {} : switched(before, on, now, sameWatch ? before.watch : null)),
+      })
       .where(eq(automations.id, id))
       .run()
     return this.#automationChanged(id)
@@ -3234,12 +3271,19 @@ export class Store {
     this.#db.update(automations).set({ watch: null }).where(eq(automations.id, id)).run()
   }
 
-  /** On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. */
+  /**
+   * On, with its times counting from now, or off. Turned on, it forgets why Vecdo turned it off. What one waits for counts
+   * from now too, but where Vecdo turned it off itself: what came meanwhile it still gets, except files, which nothing watches
+   * while it is off.
+   */
   switchAutomation(id: string, on: boolean, now = Date.now()): Automation {
     const automation = this.getAutomation(id)
     if (automation.on === on) return automation
-    const changes = on ? { on, stopped: null, since: now } : { on }
-    this.#db.update(automations).set(changes).where(eq(automations.id, id)).run()
+    this.#db
+      .update(automations)
+      .set(switched(automation, on, now, this.getWatch(id)))
+      .where(eq(automations.id, id))
+      .run()
     return this.#automationChanged(id)
   }
 
@@ -3786,6 +3830,23 @@ export const sortedSchedule = ({ days, times }: Automation['schedule']): Automat
   days: days.toSorted((a, b) => a - b),
   times: times.toSorted(),
 })
+
+/** What changes in an automation that is turned on or off, see `Store.switchAutomation`. */
+const switched = (
+  { stopped, trigger }: Pick<Automation, 'stopped' | 'trigger'>,
+  on: boolean,
+  now: number,
+  watch: WatchState | null,
+) => {
+  if (!on) return { on }
+  // An event of a calendar is news until it starts, so which of them had a run stays known, but not those that waited.
+  const again = watch && trigger.kind === 'service' && trigger.event === 'calendarSoon'
+  const waited = new Set(watch?.waiting.map(({ key }) => key))
+  const fromNow = again
+    ? { ...watch, checkedAt: 0, seen: watch.seen.filter((key) => !waited.has(key)), waiting: [] }
+    : null
+  return { on, stopped: null, since: now, ...(stopped === null ? { watch: fromNow } : {}) }
+}
 
 /** Parts that are no words but one of a few, a name or an id, which clients take only as they are. */
 const NO_WORDS = new Set([

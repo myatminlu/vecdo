@@ -563,7 +563,7 @@ export async function startEngine(
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
     ...{ store, bot: vecdoBot, kinds: options.vecdoBot?.cards ?? CARD_KINDS },
-    ...{ carried: (turnId) => authority.carries(turnId), now: options.vecdoBot?.now },
+    ...{ gate: authority, now: options.vecdoBot?.now },
   })
   vecdoBot.useCards(cards)
   hub.useTasks(taskTools)

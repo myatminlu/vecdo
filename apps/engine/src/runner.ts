@@ -731,7 +731,9 @@ export class Runner {
     // Words of another task that they quote carry what that one read from outside, once the message is taken and before
     // an agent does anything with it: one that is refused brings nothing here.
     const carries = () => {
-      if (quote && quote.chatId !== params.chatId) this.#authority?.spreads(quote.chatId, params.chatId)
+      if (!quote) return
+      const said = quote.who === 'user' ? null : this.#store.eventAt(quote.chatId, quote.seq)?.turnId
+      this.#authority?.spreads(quote.chatId, params.chatId, said)
     }
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))

@@ -27,13 +27,13 @@ import {
   leftOf,
   nextRun,
 } from '../automation-words.ts'
-import { RUNS_A_DAY } from '../automations.ts'
 import { withoutSecrets } from '../masking.ts'
 import { loginName } from '../references.ts'
 import { type Store, sortedSchedule } from '../store.ts'
 import { count, inLine, shortId, withoutUnseen } from '../vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, modelNamed, projectNamed } from '../vecdo-bot-named.ts'
 import { brokenLogin } from '../vecdo-bot-rules.ts'
+import { RUNS_A_DAY } from '../watchers.ts'
 import { type CardAt, CardRefused, cardKind } from './kind.ts'
 
 // The card with which Vecdo Bot makes an automation, changes one, or turns one on or off, as the owner chose on
@@ -56,16 +56,60 @@ import { type CardAt, CardRefused, cardKind } from './kind.ts'
 
 const INSTRUCTION_LINES = 80
 const NAME_LETTERS = 80
-/** How many marks one letter may carry: scripts like Burmese need a few, and more of them cover the lines around. */
-const COVERS = /\p{M}{9}/u
+/** What joins letters, in any number. */
+const JOINERS = '(?:[\\u200b-\\u200d]|\\ufe0f)*'
+/** Marks of scripts whose words have three on one letter at most, and those that belong to no script. */
+const FEW = ['Inherited', 'Cyrillic', 'Syriac', 'Ethiopic', 'Coptic', 'Glagolitic', 'Nko', 'Thai', 'Lao']
+const FEW_MARKS = `(?!\\ufe0f)(?=\\p{M})[${FEW.map((name) => `\\p{Script=${name}}`).join('')}]`
+/**
+ * How many marks one letter may carry, because more of them cover the lines around, also with joiners or other marks
+ * between them: eight, as scripts like Burmese may need, and three of those that need no more.
+ */
+const COVERS = new RegExp(
+  `(?:\\p{M}${JOINERS}){9}|(?:${FEW_MARKS}(?:[\\u200b-\\u200d]|\\ufe0f|(?!${FEW_MARKS})\\p{M})*){4}`,
+  'u',
+)
+/** Marks that are drawn through a letter, so that it looks taken out. */
+const STRIKES = /[\u0334-\u0338\u20d2\u20d3\u20d8-\u20da\u20e0\u20e5\u20e6\u20ea\u20eb\u{1bc9e}]/u
 /** What Claude Code takes for more than a word wherever it stands: every run would start many agents, or think longest. */
 const SWITCHES = /ultra(?:code|think)/i
 /** What the bot reads where Vecdo hid a password, a key or a sign-in. */
 const HID = /\[hidden\b|🔑[^\n]{1,200}\(hidden\)/u
 /** What git takes in no name of a branch. Without gaps, none reads like more words of Vecdo. */
 const NO_BRANCH = /[\s~^:?*[\\]|\.\.|@\{|^[-/.]|[/.]$/
-/** What would end a name that stands in quotes. */
-const QUOTES = /["\u201c-\u201f\u2033\u2036\u275d\u275e\u301d-\u301f\uff02«»]/g
+/** What reads as a quote of two strokes, and of one, of which only two in a row do. */
+const DOUBLE =
+  '"\\u02ba\\u02dd\\u02ee\\u02f5\\u02f6\\u05f4\\u201c-\\u201f\\u2033\\u2034\\u2036\\u2037\\u2057\\u275d\\u275e\\u3003\\u301d-\\u301f\\uff02\\u{1f676}-\\u{1f678}«»'
+const SINGLE = "'`´\\u02b9-\\u02bd\\u05f3\\u2018-\\u201b\\u2032\\u2035\\u275b\\u275c\\ua78b\\ua78c\\uff07"
+/** Two letters of Cree look like one too, and are letters only beside others of it. */
+const CREE = '(?![\\u1425\\u1426])\\p{Script=Canadian_Aboriginal}'
+const QUOTE = `[${DOUBLE}]|(?<!${CREE})[\\u1425\\u1426](?!${CREE})`
+/** What would end a name that stands in quotes: a whole run of them, also with joiners between, or over a gap. */
+const QUOTES = new RegExp(
+  `(?:${QUOTE}|\\s[\\u030b\\u030e])(?:${JOINERS}(?:${QUOTE}|[${SINGLE}]))*|[${SINGLE}](?:${JOINERS}(?:${QUOTE}|[${SINGLE}]))+`,
+  'gu',
+)
+/**
+ * All that a branch or a label is made of. They stand in quotes among the words of Vecdo, so it is a list of what they may
+ * have, and not of what would end those: letters with their marks, digits, emoji, and the signs of a keyboard without
+ * quotes, but for an apostrophe and the dots and dashes of other scripts within a word. No sign fits two of these, so
+ * that a long one is looked at only once.
+ */
+const PLAIN = new RegExp(
+  `^(?:${[
+    /[ !#-&(-@[-_{-~](?:(?<=[\d#*])\ufe0f?\u20e3)?/,
+    /(?:(?![\p{Lm}\p{Script=Canadian_Aboriginal}\ua78b\ua78c])\p{L}|[\u30fc\u3005\u309d\u309e\u30fd\u30fe\u17d7\u0e46\u0ec6\u0640])(?:\p{M}|[\u200b-\u200d])*/u,
+    /(?<=[\p{L}\p{M}])['\u00b7\u05be\u0f0b\u30fb](?=\p{L})/u,
+    /(?!\p{ASCII})\p{N}/u,
+    /\p{RI}/u,
+    /(?![\p{L}\p{N}])\p{Extended_Pictographic}(?:\ufe0f|\u200d|[\u{1f3fb}-\u{1f3ff}])*/u,
+  ]
+    .map(({ source }) => source)
+    .join('|')})+$`,
+  'u',
+)
+/** GitHub takes no longer one. */
+const LABEL_LETTERS = 50
 /** The days as the bot says them, each at its number in a schedule. */
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const
 /** The times of one that waits for something in GitHub, as the editor gives it: they start nothing there. */
@@ -99,7 +143,7 @@ const values = z.object({
     .describe('At which times, like 09:00, by the clock of this computer'),
   event: GithubEvent.optional().describe('What starts it in GitHub, instead of days and times'),
   branch: Named.optional().describe('With checkFailed: on which branch. Without it: the main one'),
-  label: z.string().trim().min(1).max(100).optional().describe('With issueLabeled: which label'),
+  label: z.string().trim().min(1).max(LABEL_LETTERS).optional().describe('With issueLabeled: which label'),
   login: Named.optional().describe('Its login. Without it: the one with which the owner begins new tasks'),
   model: Named.optional().describe('The id or the name of a model of this login'),
   effort: Effort.exclude(['ultracode']).optional().describe('How much it thinks'),
@@ -177,9 +221,11 @@ export const automation = cardKind<typeof values, AutomationChange>({
     }
     still()
     const wanted = wantedOf(store.findAutomation(id) ?? null, sets)
-    if (!onlySwitches(sets))
-      await automations.save(paramsOf(id, wanted), { still, outside: writes(sets) ? outside?.chatId : null })
-    automations.switch(id, wanted.on)
+    if (onlySwitches(sets)) automations.switch(id, wanted.on)
+    else {
+      const from = writes(sets) ? outside?.chatId : null
+      await automations.save(paramsOf(id, wanted), { still, outside: from, on: wanted.on })
+    }
     return { said: doneWords(change, wanted, now) }
   },
 
@@ -245,10 +291,20 @@ function describe(change: AutomationChange, { parts: { store }, now }: Told): Ca
   const does = was === null ? 'Make' : !isSwitch ? 'Change' : after.on ? 'Turn on' : 'Turn off'
   return {
     ...{ title: `${does} the automation ${quoted(before?.name ?? after.name)}?`, rows, ...ENDS[does] },
-    notes: notesOf(change, before, after, before !== null && store.outsideIn(id) !== null),
+    notes: notesOf(change, before, after, {
+      outside: before !== null && store.outsideIn(id) !== null,
+      waits: before !== null && catchesUp(before, store.getWatch(id)),
+    }),
   }
 }
 type Told = { parts: { store: Store }; now: CardAt['now'] }
+
+/**
+ * Whether one that is turned on again finds what came meanwhile: only when it had a first look, from which it counts. Which
+ * files changed while it was off nobody knows, so there only what waits already.
+ */
+const catchesUp = ({ trigger }: Automation, watch: ReturnType<Store['getWatch']>) =>
+  watch !== null && (trigger.kind !== 'folder' || watch.waiting.length > 0)
 
 /** What belongs below a line, and changes with the time by itself. */
 function moving(
@@ -275,12 +331,14 @@ function moving(
 /** All that a card says but for the lines that move. */
 const lasting = ({ rows, ...words }: CardWords) => ({ ...words, rows: rows.filter(({ moves }) => !moves) })
 
-/** `outside`: words of it are from the bot, which had text from outside before it then. */
+/**
+ * `outside`: words of it are from the bot, which had text from outside before it then. `waits`: see `catchesUp`.
+ */
 function notesOf(
   { sets, was, unseen }: AutomationChange,
   before: Automation | null,
   after: AutomationFields,
-  outside: boolean,
+  { outside, waits }: { outside: boolean; waits: boolean },
 ): string[] {
   const notes: string[] = []
   // Only at the press: where the lines do not show what changed, like in the end of a long instruction, this does.
@@ -296,7 +354,11 @@ function notesOf(
   const hidden = [...after.prompt].length - [...withoutUnseen(after.prompt)].length
   if (hidden > 0) notes.push(`Its instruction has ${count(hidden, 'letter')} that nobody sees, but its agent reads.`)
   if (before && RIGHTS[after.mode] > RIGHTS[before.mode]) notes.push('Its runs may do more than now.')
-  if (before?.stopped) notes.push(`Vecdo turned it off itself: ${inLine(before.stopped, 300)}`)
+  if (before?.stopped) {
+    notes.push(`Vecdo turned it off itself: ${inLine(withoutUnseen(before.stopped), 300)}`)
+    // As the store keeps it then (`switchAutomation`): what the user turned off themselves counts from now.
+    if (after.on && waits && !('trigger' in sets)) notes.push('What came since then starts a run soon after you press.')
+  }
   return notes
 }
 
@@ -409,6 +471,9 @@ function instructionOf({ instruction }: Values, before: Automation | null): { te
 /** Throws where the card would not show the words, or must not, and where they are more than words to an agent. */
 function readable(text: string): string {
   if (COVERS.test(text)) throw new CardRefused('It has letters with so many marks that they cover others.')
+  // Not where one is a part of a sign, like that of "not equal".
+  if (STRIKES.test(text.normalize('NFC')))
+    throw new CardRefused('It has letters that look crossed out, but are read like the others.')
   if (withoutSecrets(text) !== text)
     throw new CardRefused(
       'This has what looks like a password, a key or a token, which never stands in an automation. Leave it out.',
@@ -430,11 +495,12 @@ function startsOf(given: Values, before: Automation | null): Pick<AutomationFiel
     if (branch && event !== 'checkFailed') throw new CardRefused('Only checkFailed has a branch.')
     if ((label !== undefined) !== (event === 'issueLabeled'))
       throw new CardRefused(label ? 'Only issueLabeled has a label.' : 'Say which label.')
-    // They stand among the words of Vecdo on the card, so they are nothing that would end those, or go on like them.
     if (branch && NO_BRANCH.test(branch)) throw new CardRefused('This is no name of a branch.')
     for (const one of [branch, label])
-      if (one && (withoutUnseen(one) !== one || one.search(QUOTES) >= 0 || /\n|\s{2}/.test(readable(one))))
-        throw new CardRefused('A branch or a label has no quotes, no wide gaps and no letters that nobody sees.')
+      if (one && (withoutUnseen(one) !== one || !PLAIN.test(one) || readable(one).includes('  ')))
+        throw new CardRefused(
+          'A card shows only a branch or a label of letters, digits, emoji and plain signs, without quotes, wide gaps and letters that nobody sees. Another one is set by hand, on the page Automations.',
+        )
     const trigger = { kind: 'github' as const, event, branch: branch ?? null, label: label ?? null }
     return { schedule: before?.schedule ?? UNUSED, trigger }
   }

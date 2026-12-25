@@ -138,6 +138,16 @@ export const FAILS_IN_A_ROW = 3
 /** Something that the bot can do something about, said to it as the result of its tool. */
 export class BotRefused extends Error {}
 
+/** At most this many of its turns are looked at for the last words of the owner and of the bot. */
+const SAID_TURNS = 40
+/** One of them: what stands of it before the bot, and whether words of the owner and of the bot are in it. */
+interface Said {
+  turnId: string
+  byOwner: boolean
+  byBot: boolean
+  part: string
+}
+
 /** Words of more than one line in what the bot reads again. */
 const indented = (text: string) => text.replace(/\r\n?|\n/g, '\n  ')
 
@@ -1326,16 +1336,27 @@ export class VecdoBot implements BotWakes {
     ]
   }
 
+  /**
+   * The turns in which it said what stood before it in one of its turns, the newest first, and whether the owner wrote in
+   * them: what it says there may be what it read then. Of the others only words of the owner stand there.
+   */
+  recalls({ id }: Pick<Turn, 'id'>): { turnId: string; byOwner: boolean }[] {
+    const said = this.#lastSaid(BOT_LIMITS.said, id).filter(({ byBot }) => byBot)
+    return said.map(({ turnId, byOwner }) => ({ turnId, byOwner }))
+  }
+
   /** The last words of the owner and of the bot, word for word, the oldest first, as many as fit. */
   #said(tokens: number): string {
-    const { workspaceId, chatId } = this.#store.getBot()
-    if (!workspaceId) return ''
-    const turns = this.#store
-      .listTurns(workspaceId)
-      .filter((turn) => turn.chatId === chatId)
-      .slice(-40)
-      .toReversed()
-    const parts: string[] = []
+    const parts = this.#lastSaid(tokens).map(({ part }) => part)
+    return parts.toReversed().join('\n\n')
+  }
+
+  /** The same, each turn by itself, the newest first. `until`: only those before this one. */
+  #lastSaid(tokens: number, until?: string): Said[] {
+    const { chatId } = this.#store.getBot()
+    if (!chatId) return []
+    const turns = this.#store.lastTurns(chatId, SAID_TURNS, until)
+    const parts: Said[] = []
     let used = 0
     for (const turn of turns) {
       const events = this.#store.readTurn(turn.id)
@@ -1358,14 +1379,16 @@ export class VecdoBot implements BotWakes {
         ...(answer ? [`YOU: ${indented(answer)}`] : []),
       ].join('\n')
       used += tokensOf(part)
+      const byBot = Boolean(answer) || words.some(({ quote }) => quote && quote.who !== 'user')
+      const its = { turnId: turn.id, byOwner: words.length > 0, byBot }
       if (used > tokens) {
         // The newest exchange is never left out, only cut.
-        if (parts.length === 0) parts.push(cutTo(part, tokens))
+        if (parts.length === 0) parts.push({ ...its, part: cutTo(part, tokens) })
         break
       }
-      parts.push(part)
+      parts.push({ ...its, part })
     }
-    return parts.toReversed().join('\n\n')
+    return parts
   }
 
   /**
