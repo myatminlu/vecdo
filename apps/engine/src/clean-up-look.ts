@@ -78,12 +78,15 @@ const logOf = async (path: string): Promise<Entry[]> =>
     return { commit: line.slice(0, at), what: line.slice(at + 1) }
   })
 
+/** What git writes down of a commit that was made there. A merge that only moved a branch forward made none. */
+const MADE = /^(?:(?:commit|rebase|cherry-pick|revert|am)\b|(?:merge|pull)\b[^:]*: Merge made)/
+
 /**
  * The branches that a folder was on and whose newest commit was made in it. Not one that it only looked at, like one of
  * the user.
  */
 async function madeBy(path: string, log: Entry[]): Promise<string[]> {
-  const own = new Set(log.filter(({ what }) => /^(commit|rebase|cherry-pick|revert|am)\b/.test(what)).map(commitOf))
+  const own = new Set(log.filter(({ what }) => MADE.test(what)).map(commitOf))
   const names = new Set(log.flatMap(({ what }) => /^checkout: moving from (\S+) to (\S+)$/.exec(what)?.slice(1) ?? []))
   const made: string[] = []
   for (const name of names) {
@@ -95,8 +98,9 @@ async function madeBy(path: string, log: Entry[]): Promise<string[]> {
 /**
  * What git writes down of the steps of a rebase: each makes a commit that is a copy of one that was there before, alone
  * or put together, and those of a rebase that was given up, or that came before the last of a few, are on no branch.
+ * Not `continue`: that commit has what somebody wrote where the rebase stopped, like how a conflict was solved.
  */
-const COPIED = /^(?:rebase|pull)\b[^:]*\((?:start|pick|fixup|squash|reword|continue|finish|abort)\):/
+const COPIED = /^(?:rebase|pull)\b[^:]*\((?:start|pick|fixup|squash|reword|finish|abort)\):/
 
 /**
  * Another branch that a task made and that is not in the main branch, like that of a second pull request. It stays in the
@@ -192,9 +196,23 @@ export async function handedOnlyHere(folder: string, handed: readonly string[]):
     return isInside(real, at) && at !== real ? [relative(real, at)] : []
   })
   // What git does not ignore is in a commit, or was found before as not committed.
+  // With the letters that they wrote, big or small, by which a Mac finds it all the same, and git does not by itself. It
+  // knows only those of English as the same, so the rules are asked for that name too.
   const args = ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '--']
-  const ignored = await Promise.all(names.map((name) => git(folder, ['--literal-pathspecs', ...args, name])))
-  return names.filter((_, n) => (ignored[n] ?? []).length > 0)
+  const ignored = await Promise.all(names.map((name) => git(folder, [...args, `:(icase,literal)${name}`])))
+  const byRule = await ruledOut(folder, names)
+  return names.filter((name, n) => (ignored[n] ?? []).length > 0 || byRule.has(name))
+}
+
+/** Which of these names git ignores in a folder, by its rules alone. */
+async function ruledOut(folder: string, names: string[]): Promise<Set<string>> {
+  if (names.length === 0) return new Set()
+  const args = ['--no-optional-locks', 'check-ignore', '-z', '--stdin']
+  const said = await gitWith(folder, args, names.map((name) => `${name}\0`).join('')).catch((error) => {
+    if ((error as { code?: unknown }).code === 1) return '' // it ignores none of them
+    throw error
+  })
+  return new Set(said.split('\0'))
 }
 
 /**

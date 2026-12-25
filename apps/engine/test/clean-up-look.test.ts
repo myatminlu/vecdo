@@ -182,10 +182,12 @@ test('Docker is asked where it can run unseen, and where nobody can say whether 
     return [container({ name: 'runs' })]
   }
   const found = { containers: [{ name: 'runs' }] }
-  // On Windows its server runs in a machine that says nothing of itself, as a program of Windows sees it.
-  const desktop = [program(60, 1, 'com.docker.backend.exe'), program(61, 1, 'vmmemWSL')]
-  expect(await runsNow(eyes('windows', node, ...desktop), docker)).toMatchObject(found)
-  expect(await runsNow(eyes('windows', node, ...desktop), async () => null)).toMatchObject({
+  // On Windows its server runs in a machine that says nothing of itself, as a program of Windows sees it. Also where
+  // nothing finds the program `docker`, because Docker Desktop itself is seen, by its name without ".exe".
+  const desktop = [program(60, 1, '/com.docker.backend'), program(61, 1, '/vmmemWSL')]
+  const notFound = { hasDocker: () => false }
+  expect(await runsNow(eyes('windows', node, ...desktop), docker, notFound)).toMatchObject(found)
+  expect(await runsNow(eyes('windows', node, ...desktop), async () => null, notFound)).toMatchObject({
     ...{ containers: null, unseen: 'Docker did not say which containers use its folder' },
   })
   // On Linux beside Windows, or in a container that was given the socket, it runs outside of what can be seen.

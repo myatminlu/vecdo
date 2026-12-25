@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { CleanUp } from '../src/clean-up.ts'
 import type { Running } from '../src/computer-look.ts'
+import { isWindows } from '../src/platform.ts'
 import { container, git, setup, write } from './clean-up-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import { program } from './pretend-computer.ts'
@@ -135,10 +136,10 @@ test('who works in a folder keeps it: programs, containers, another task, and ne
   expect(
     await runs(program(50, 1, '/usr/bin/vim', { folder: path }), program(51, 1, '/bin/zsh', { folder: path })),
   ).toBe('Vim, zsh use its folder')
-  // One that was built there, like an app, and that works elsewhere.
-  expect(await runs(program(50, 1, join(path, 'dist', 'Shop.app', 'Shop'), { folder: '/' }))).toBe(
-    'Shop uses its folder',
-  )
+  // One that was built there, like an app, and that works elsewhere. Windows does not say where the file of a program is,
+  // and moves no folder with one that runs.
+  const built = isWindows ? '/Shop' : join(path, 'dist', 'Shop.app', 'Shop')
+  expect(await runs(program(50, 1, built, { folder: '/' }))).toBe(isWindows ? null : 'Shop uses its folder')
   // Next to it, with a name that begins the same.
   expect(await runs(program(50, 1, '/usr/local/bin/node', { folder: `${path}-2` }))).toBeNull()
   // The git that the engine itself runs there now, and the git of somebody else.
@@ -358,6 +359,26 @@ test('what nobody else has keeps a folder: what it handed over, and what an agen
   })
   store.append(started, { type: 'turn.finished' })
   expect(await why(workspace)).toBe(`Only its folder has ${join('dist', 'Shop.dmg')}`)
+  // Written with other letters, where the disk finds it all the same, and the project ignores only what is in the folder.
+  for (const [title, name] of [
+    ['Other letters', 'Shop.dmg'],
+    ['Letters that English does not have', 'Übersicht.dmg'],
+  ] as const) {
+    const other = await finished(title, projectId)
+    write(join(other.workspace.path, '.gitignore'), 'node_modules/\ndist/*\n!dist/keep.txt\n.env\n.context/\n')
+    merged(other.workspace, 'dist/keep.txt')
+    write(join(other.workspace.path, 'dist', name), 'the installer\n')
+    const written = join(other.workspace.path, 'dist', name.toLowerCase())
+    const hands = turn(other.chat.id, null)
+    store.append(hands, {
+      ...{ type: 'delivered', title: null },
+      items: [{ kind: 'large', name, size: 90e6, from: written, title: null }],
+    })
+    store.append(hands, { type: 'turn.finished' })
+    expect(await why(other.workspace)).toBe(
+      existsSync(written) ? `Only its folder has ${join('dist', name.toLowerCase())}` : null,
+    )
+  }
 
   // The main chat hands over what this task built: a folder of which git ignores only what is in it, and a link.
   const main = await finished('Main', projectId)

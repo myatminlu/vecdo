@@ -150,6 +150,8 @@ test('a folder that says it is the worktree of somebody else has git forget noth
   // As an agent without a guard could write it. The folder itself was moved away already.
   const aside = join(temporaryFolder(), 'aside')
   renameSync(evil.path, aside)
+  // Windows writes into no hidden file, as git makes this one there.
+  rmSync(join(aside, '.git'))
   writeFileSync(join(aside, '.git'), `gitdir: ${others}\n`)
   await forgetWorktree(join(shop.path, '.git'), evil.path, aside)
   expect(existsSync(others)).toBe(true)

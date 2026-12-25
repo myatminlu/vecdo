@@ -89,7 +89,9 @@ export const cleanUp = cardKind({
     return { said: saidOf(result, card), result }
   },
 
-  settle({ card }, { parts: { cleanUp }, choice, result }) {
+  async settle({ card }, { parts: { cleanUp, workspaces }, choice, result }) {
+    // A task whose folder had only just moved can come back as the engine starts.
+    await workspaces.cameBack()
     const waits = { state: 'waits' as const, why: null }
     const chosen = (choice?.workspaceIds ?? []).map((workspaceId) => ({ workspaceId, ...waits }))
     const settled = cleanUp.settled(result ?? { tasks: chosen, free: null })

@@ -285,6 +285,7 @@ export class CleanUp {
       const against = was === null && this.#keptBefore().get(id) === now.was ? KEPT : unasked()
       if (against) return stays(against)
       let whole = true
+      const stayed: string[] = []
       const how = {
         untouched: true,
         // Seconds later, in the same breath as each of its folders goes: one that went already is not there any more.
@@ -301,12 +302,18 @@ export class CleanUp {
         partly: () => {
           whole = false
         },
+        left: (path: string) => {
+          stayed.push(path)
+        },
       }
       await endingIn(ARCHIVE_MS, () => this.#workspaces.archive(id, how))
-      return {
-        state: 'gone',
-        why: whole ? null : 'Some of its files could not be removed yet. Vecdo tries again when it starts.',
-      }
+      // Somebody else was before it, like the app's own list, for which it waited.
+      if (!moved) return stays(CHANGED)
+      const why = [
+        ...stayed.map((path) => `A file was written in its folder as it went, so Vecdo kept that folder: ${path}`),
+        ...(whole ? [] : ['Some of its files could not be removed yet. Vecdo tries again when it starts.']),
+      ].join(' ')
+      return { state: 'gone', why: why ? plainly(why, WHY_LETTERS) : null }
     } catch (error) {
       if (!(error instanceof RequestError)) console.error(`The task ${id} could not be cleaned up`, error)
       const why = whyOf(error)

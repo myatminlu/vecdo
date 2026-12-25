@@ -15,6 +15,8 @@ import { samePath } from './platform.ts'
  * for the other. So only a folder that is not here to ask is found by that place.
  */
 export async function forgetWorktree(common: string, path: string, moved?: string | null): Promise<void> {
+  // Made again meanwhile, and git knows it by the same name.
+  if (existsSync(join(path, '.git'))) return
   const worktrees = join(common, 'worktrees')
   if (!lstatSync(worktrees, { throwIfNoEntry: false })?.isDirectory()) return
   const named = moved ? adminOf(moved, worktrees) : null
@@ -50,9 +52,8 @@ function isOfAnother(admin: string, path: string): boolean {
   return own !== null && samePath(realOrNull(own) ?? own, realOrNull(admin) ?? admin)
 }
 
-/** The folders that git has of the worktree at `path`, by the place in them. None while git could still work there. */
+/** The folders that git has of the worktree at `path`, by the place in them. */
 function adminsByPlace(worktrees: string, path: string): string[] {
-  if (existsSync(join(path, '.git'))) return []
   const names = namesOf(path)
   return readdirSync(worktrees, { withFileTypes: true }).flatMap((entry) => {
     if (!entry.isDirectory()) return [] // a link that something put there

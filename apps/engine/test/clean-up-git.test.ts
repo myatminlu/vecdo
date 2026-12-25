@@ -67,6 +67,24 @@ test('a second branch with commits that were made in the folder counts, whoever 
   expect(await why(workspace)).toBe('It has 1 stashed change')
   git(path, 'stash', 'drop', '--quiet')
   expect(await why(workspace)).toBeNull()
+
+  // Its newest commit is a merge that was made in the folder, not one of its own work.
+  git(path, 'checkout', '--quiet', '-b', 'half-of-it')
+  commit(path, 'half-of-it.txt')
+  commit(repository, 'meanwhile.txt')
+  git(path, 'merge', '--quiet', '--no-edit', 'main')
+  git(path, 'checkout', '--quiet', branch)
+  expect(await why(workspace)).toBe('Its branch half-of-it is not in the main branch')
+  squashed(repository, 'half-of-it')
+  // That of the user only moved forward in there.
+  git(repository, 'branch', 'ahead-of-it', 'of-the-user')
+  git(path, 'checkout', '--quiet', 'of-the-user')
+  git(repository, 'checkout', '--quiet', 'ahead-of-it')
+  commit(repository, 'more-of-it.txt')
+  git(repository, 'checkout', '--quiet', 'main')
+  git(path, 'merge', '--quiet', '--ff-only', 'ahead-of-it')
+  git(path, 'checkout', '--quiet', branch)
+  expect(await why(workspace)).toBeNull()
 })
 
 test('a rebase that was given up, or that put commits together, leaves nothing behind that anybody misses', async () => {
@@ -107,6 +125,32 @@ test('a rebase that was given up, or that put commits together, leaves nothing b
   commit(tidy.path, 'try.txt')
   git(tidy.path, 'checkout', '--quiet', tidy.branch)
   expect(await why(tidy)).toBe('1 commit made in it is on no branch')
+})
+
+test('how a conflict was solved in a rebase that was given up later is work that nobody else has', async () => {
+  const { addProject, make, turn, why } = setup()
+  const { id: projectId, path: repository } = await addProject()
+  const { workspace, chat } = await make(projectId, 'Solved')
+  turn(chat.id)
+  const { path, branch } = workspace
+  const says = (folder: string, name: string, words: string) => {
+    write(join(folder, name), `${words}\n`)
+    git(folder, 'add', '-A')
+    git(folder, 'commit', '--quiet', '-m', words)
+  }
+  says(path, 'README.md', 'Of the task')
+  says(path, 'login.txt', 'Of the task')
+  says(repository, 'README.md', 'Of the main branch')
+  says(repository, 'login.txt', 'Of the main branch')
+  expect(() => git(path, 'rebase', 'main')).toThrow()
+  write(join(path, 'README.md'), 'Of both\n')
+  git(path, 'add', '-A')
+  // It goes on to the next one, which does not fit either.
+  expect(() => git(path, '-c', 'core.editor=true', 'rebase', '--continue')).toThrow()
+  git(path, 'rebase', '--abort')
+  git(path, 'merge', '--quiet', '-X', 'ours', '--no-edit', 'main')
+  squashed(repository, branch)
+  expect(await why(workspace)).toBe('1 commit made in it is on no branch')
 })
 
 test('where the system does not say whose folders are in a task, it stays', async () => {

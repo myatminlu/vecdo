@@ -245,7 +245,8 @@ test('what is written in a folder in the last moment is never lost', async () =>
     expect(there(workspace)).toBe(true)
     expect(readFileSync(join(workspace.path, file), 'utf8')).toBe('The last words\n')
     expect(store.getWorkspace(workspace.id).manager).toEqual(manager)
-    expect(git(repository, 'worktree', 'list')).toContain(realpathSync(workspace.path))
+    expect(git(repository, 'worktree', 'list')).toContain(`[${workspace.branch}]`)
+    expect(git(workspace.path, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe(workspace.branch)
     unlinkSync(join(workspace.path, file))
   }
   expect((await cleanUp.clean(items, [workspace.id])).tasks).toMatchObject([{ state: 'gone' }])
