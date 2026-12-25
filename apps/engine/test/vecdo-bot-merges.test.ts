@@ -301,13 +301,14 @@ test('nothing but its own pull request into the main branch of its project count
   expect([merged(), reviews()]).toEqual([[], []])
 })
 
-test('what changes its own checks, or may go live, is the user’s before anything runs for it', async () => {
+/** A shop whose checks run a script, and how its task asks for a merge that is the user's. */
+async function shopWithScript() {
   const files = {
     'package.json': '{ "scripts": { "test": "node scripts/test.mjs" } }',
     'scripts/test.mjs': 'process.exitCode = 1\n',
   }
   const world = await shop({ files })
-  const { does, github, push, path, repository, merged, why, reviews, checks } = world
+  const { does, github, push, path, why } = world
   /** Asks for the merge with these files in the pull request, or with what GitHub says so, and takes them out again. */
   const asks = async (what: { files?: Record<string, string>; says?: Plan }, back: Plan = {}) => {
     const before = git(path, 'rev-parse', 'HEAD')
@@ -318,6 +319,13 @@ test('what changes its own checks, or may go live, is the user’s before anythi
     github(back)
     return why()
   }
+  return { ...world, asks }
+}
+
+// Every merge that is asked for is a turn of its own, which takes a slow Mac of GitHub 5 s. So these are two tests, each
+// with the time that it needs, and so are those of what is not green.
+test('what changes its own checks is the user’s before anything runs for it', async () => {
+  const { asks, merged, reviews, checks } = await shopWithScript()
   const its = (file: string) => `Pull request #12 changes ${file}, which decides how it is checked or goes live.`
   // A green CI that the pull request made green itself says nothing.
   expect(await asks({ files: { [CI]: CI_FILE.replace('pnpm test', 'true') } })).toBe(its(CI))
@@ -327,6 +335,11 @@ test('what changes its own checks, or may go live, is the user’s before anythi
   expect(await asks({ files: { 'package.json': '{ "scripts": { "test": "true" } }' } })).toBe(its('package.json'))
   expect(await asks({ files: { 'package.json': '{ "scripts": {} }' } })).toBe(its('package.json'))
   expect(await asks({ files: { 'scripts/test.mjs': '' } })).toBe(its('scripts/test.mjs'))
+  expect([merged(), reviews(), checks()]).toEqual([[], [], []])
+})
+
+test('what may go live is the user’s before anything runs for it', async () => {
+  const { asks, repository, merged, reviews, checks } = await shopWithScript()
   // What follows the main branch without a workflow.
   expect(await asks({ says: { pages: true } }, { pages: false })).toContain('goes live there: GitHub Pages')
   const deployments = [{ app: 'vercel', by: 'vercel[bot]' }]
@@ -373,13 +386,34 @@ test('checks that the user did not set are those of the main branch, never what 
   expect([merged(), reviews()]).toEqual([[], []])
 })
 
-test('what is not green on GitHub in the end is never merged', async () => {
-  const world = await shop({ merging: { pollMs: 20, waitMs: 400, noChecksMs: 100 } })
-  const { does, github, push, merged, cards } = world
+/** How long the engine waits here for what GitHub does not say. */
+const SHORTLY = { pollMs: 20, waitMs: 400, noChecksMs: 100 }
+
+test('a commit that its CI on GitHub did not run on is never merged', async () => {
+  const { does, github, push, merged, cards } = await shop({ merging: SHORTLY })
   for (const [checks, rollup, said] of [
     [[], null, 'CI did not run on the newest commit'],
     [[ran('SUCCESS', 'check', { event: 'workflow_dispatch' })], 'SUCCESS', 'CI did not run on the newest commit'],
     [[{ __typename: 'StatusContext', context: 'CI', state: 'SUCCESS' }], 'SUCCESS', 'CI did not run'],
+  ] as [unknown[], string | null, string][]) {
+    push({})
+    github({ checks, rollup })
+    expect(await does(`run ${MERGE}`), said).toContain(said)
+  }
+  // All of it ran while the pull request still went into another branch, so for other files than would be in main.
+  push({})
+  github({ checks: [ran('SUCCESS')], rollup: 'SUCCESS', baseChangedAt: '2026-12-24T11:00:00Z' })
+  expect(await does(`run ${MERGE}`)).toContain('CI did not run on the newest commit')
+  expect(merged()).toEqual([])
+  // What it waited for ends on its card, and nothing goes on there.
+  const last = (await cards()).at(-1)
+  expect(last?.steps.filter(({ state }) => state === 'running')).toEqual([])
+})
+
+test('what still runs, failed or was skipped on GitHub in the end is never merged', async () => {
+  const world = await shop({ merging: SHORTLY })
+  const { does, github, push, merged, cards } = world
+  for (const [checks, rollup, said] of [
     [[ran('SUCCESS'), ran(null, 'slow')], 'PENDING', 'slow still runs on GitHub after an hour'],
     [[ran('SUCCESS'), ran('CANCELLED', 'build')], 'FAILURE', 'build did not pass on GitHub'],
     [[ran('SUCCESS'), ran('SKIPPED', 'docs')], 'SUCCESS', SET_ASIDE],
@@ -389,10 +423,6 @@ test('what is not green on GitHub in the end is never merged', async () => {
     expect(await does(`run ${MERGE}`), said).toContain(said)
   }
   expect((await listOf(world))[0]?.why).toContain('docs was skipped')
-  // All of it ran while the pull request still went into another branch, so for other files than would be in main.
-  push({})
-  github({ checks: [ran('SUCCESS')], rollup: 'SUCCESS', baseChangedAt: '2026-12-24T11:00:00Z' })
-  expect(await does(`run ${MERGE}`)).toContain('CI did not run on the newest commit')
   expect(merged()).toEqual([])
   // What it waited for ends on its card, and nothing goes on there.
   const last = (await cards()).at(-1)
