@@ -118,6 +118,34 @@ test('what an agent leaves running ends with it', async () => {
   await gone(await readPids(folder))
 }, 150_000)
 
+// Like a server that an agent starts with `setsid`: the end of its group does not reach it, and it holds the output of
+// the agent for as long as it runs. Waiting for the end of that output, a task stayed "running" for good, Stop got no
+// answer and the engine could not end, so that no update came in (2026-12-25).
+test('an agent that has ended counts as ended, also while a program that it left holds its output', async () => {
+  const folder = temporaryFolder()
+  const holds = `
+    const holder = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+    })
+    holder.unref()
+    require('node:fs').writeFileSync('pids', process.pid + ' ' + holder.pid)
+    console.log('done')`
+  const agent = new AgentProcess([process.execPath, '-e', holds], { cwd: folder, env: process.env })
+  const started = readPids(folder)
+  onTestFinished(async () => {
+    for (const pid of await started) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
+  })
+  const lines = []
+  for await (const line of agent.lines) lines.push(line)
+  expect(lines).toEqual(['done'])
+  await agent.finish()
+  const [pid = 0, holder = 0] = await started
+  expect(isAlive(pid)).toBe(false)
+  // On Windows everything that the agent started is in its job, which has ended.
+  if (process.platform !== 'win32') expect(isAlive(holder)).toBe(true)
+}, 60_000)
+
 // Windows keeps no zombies.
 test.skipIf(process.platform === 'win32')(
   'a process that has ended but is not collected by its parent yet counts as ended',
