@@ -3,7 +3,7 @@ import type { Aside, BotAside, Decision } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { AsideList, InsteadLine } from '../src/renderer/bot/AsideList.tsx'
 import {
   asideFacts,
@@ -31,6 +31,11 @@ beforeAll(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
 })
 afterAll(() => void vi.restoreAllMocks())
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  for (const unmount of unmounts.splice(0)) unmount()
+  document.body.replaceChildren()
+})
 
 const row = (n: number, more: Partial<BotAside> = {}): BotAside => ({
   ...{ decisionId: `d${n}`, workspaceId: `w${n}`, chatId: `c${n}`, name: `Task ${n}`, project: 'Shop' },
@@ -59,6 +64,7 @@ async function show(
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
   const engine = { list: rows, known }
   const asked: string[][] = []
   const opened: string[] = []

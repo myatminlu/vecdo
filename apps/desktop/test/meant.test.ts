@@ -115,10 +115,9 @@ async function draw(what: () => ReactNode) {
   await again()
   return again
 }
-const doIt = () => [...document.querySelectorAll('button')].filter(({ textContent }) => textContent === 'Do it')
-function nth(n: number): HTMLButtonElement {
-  const button = doIt()[n]
-  if (!button) throw new Error(`There is no "Do it" number ${n}`)
+function nth(n: number, words = 'Do it'): HTMLButtonElement {
+  const button = [...document.querySelectorAll('button')].filter(({ textContent }) => textContent === words)[n]
+  if (!button) throw new Error(`There is no "${words}" number ${n}`)
   return button
 }
 
@@ -328,13 +327,27 @@ test('the second half of a double click that began somewhere else lets nothing h
   tell('pointerdown', other, { x: 0, y: 0 })
   await press(middle(nth(0)), { count: 2 })
   expect(asked).toEqual([])
-  // Who presses the same one again, because the first press was too early, means it.
+  // Or it was for this one, but came too early. Whoever presses once more after that means it.
   comesTo(nth(1), middle(nth(0)))
   const place = middle(nth(1))
+  for (const count of [1, 2, 3]) {
+    await press(place, { count })
+    seen()
+  }
+  expect(asked).toEqual([])
   await press(place)
-  seen()
-  await press(place, { count: 2 })
   expect(asked).toEqual(['let d2'])
+})
+
+test('a double click on a button that stands there presses it once, and what takes its place not at all', async () => {
+  const { asked } = await list(row(1), row(2))
+  seen()
+  const place = middle(nth(0))
+  await press(place)
+  comesTo(nth(0), place)
+  await press(place, { count: 2 })
+  await press(middle(nth(0, 'Drop')))
+  expect(asked).toEqual(['let d1'])
 })
 
 test('what only shows something need not stand still, and half a double click for something else opens nothing', async () => {

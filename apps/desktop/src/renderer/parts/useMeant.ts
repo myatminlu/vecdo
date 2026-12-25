@@ -18,7 +18,7 @@ const buttonOf = (target: EventTarget | null): Element | null =>
 
 function placeOf(button: Element): Omit<Place, 'since'> {
   const { left, top, width, height } = button.getBoundingClientRect()
-  // Something can cover only a part of it. What is not there without a window that draws, like in tests, covers nothing.
+  // Something can cover only a part of it. Where nothing is drawn, nothing covers it.
   const seen = [0.25, 0.75].flatMap((across) =>
     [0.25, 0.75].map((down) => {
       const there = document.elementFromPoint?.(left + width * across, top + height * down)
@@ -63,7 +63,8 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       }
     }
     look()
-    const looks = setInterval(look, LOOK_MS)
+    // Where nothing is drawn, like in most tests, nothing moves by itself, and it only looks at a press.
+    const looks = 'elementFromPoint' in document ? setInterval(look, LOOK_MS) : undefined
 
     // One from before a change can come late, when the window was busy.
     const timeOf = (event: Event) => Math.min(performance.now(), event.timeStamp)
@@ -73,6 +74,8 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
     /** When it went down, and since when that button stood there: the click is of that moment, however late it comes. */
     let at = 0
     let stood = 0
+    /** The click before this one reached nothing. */
+    let held = false
     const down = (event: PointerEvent) => {
       before = pressed
       pressed = buttonOf(event.target)
@@ -85,10 +88,12 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       // The keys press the button that has the focus, wherever it stands.
       const keys = event.detail === 0
       const [began, since] = keys ? [timeOf(event), changed.current] : [at, Math.max(changed.current, stood)]
-      // The second half of a double click is of the first one, also when that closed a menu that only the system knows.
-      const elsewhere = !keys && (pressed !== button || (event.detail > 1 && before !== button))
       const early = began < since + MEANT_MS && !button?.hasAttribute('data-shows')
-      if (!early && !elsewhere) return
+      // The second half of a double click is of the first one, so it means no more than that did: that one came too early,
+      // or was for something else, like a menu that closed with it, of which only the system may know.
+      const half = event.detail > 1 && (held || before !== button)
+      held = early || half || (!keys && pressed !== button)
+      if (!held) return
       event.preventDefault()
       event.stopPropagation()
     }
