@@ -3,7 +3,7 @@ import type { Aside, BotAside, Decision } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { AsideList, InsteadLine } from '../src/renderer/bot/AsideList.tsx'
 import {
   asideFacts,
@@ -31,6 +31,11 @@ beforeAll(() => {
   vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
 })
 afterAll(() => void vi.restoreAllMocks())
+const unmounts: (() => void)[] = []
+afterEach(() => {
+  for (const unmount of unmounts.splice(0)) unmount()
+  document.body.replaceChildren()
+})
 
 const row = (n: number, more: Partial<BotAside> = {}): BotAside => ({
   ...{ decisionId: `d${n}`, workspaceId: `w${n}`, chatId: `c${n}`, name: `Task ${n}`, project: 'Shop' },
@@ -53,16 +58,16 @@ async function show(
   {
     known = rows.map((each) => decision(each)),
     fails = () => false,
-    part = (moves: number): ReactNode => createElement(AsideList, { moves }),
-  }: { known?: Decision[]; fails?: (id: string) => boolean; part?: (moves: number) => ReactNode } = {},
+    part = (): ReactNode => createElement(AsideList),
+  }: { known?: Decision[]; fails?: (id: string) => boolean; part?: () => ReactNode } = {},
 ) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
   const engine = { list: rows, known }
   const asked: string[][] = []
   const opened: string[] = []
-  let moves = 0
   const does = (did: string, state: Aside['state']) => async (id: string) => {
     asked.push([did, id])
     if (fails(id)) throw new Error('Its task is paused. Let it go on first, in its chat.')
@@ -87,7 +92,7 @@ async function show(
             openTask: (id) => void opened.push(id),
           },
         },
-        part(moves),
+        part(),
       ),
     )
   await act(async () => draw())
@@ -106,10 +111,9 @@ async function show(
     },
     /** At once, like the second half of a double click. */
     pressNow: (name: string, at = 0) => act(async () => buttons(name)[at]?.click()),
-    change: (to: Partial<typeof engine>, moved = 0) =>
+    change: (to: Partial<typeof engine>) =>
       act(async () => {
         Object.assign(engine, to)
-        moves += moved
         draw()
       }),
   }
@@ -144,43 +148,13 @@ test('each one says whose it is, why nobody did it, and its whole command, and i
   expect(said()).toContain('Deploy 2 · Dropped. Its task does not do it.')
 })
 
-test('a second press at once, or one while the list changes, never lets another step happen', async () => {
-  const { press, pressNow, asked, buttons, change, settle, engine } = await show([row(1), row(2), row(3)])
-  // In the first moment nobody has read it.
+test('in the first moment nobody has read it, and nothing is pressed (more of that in meant.test.ts)', async () => {
+  const { press, pressNow, asked } = await show([row(1), row(2)])
   await pressNow('Do it')
+  await pressNow('Drop')
   expect(asked).toEqual([])
   await press('Do it')
   expect(asked).toEqual([['letDo', 'd1']])
-  // The next one came under the pointer.
-  await pressNow('Do it')
-  await pressNow('Drop')
-  expect(asked).toEqual([['letDo', 'd1']])
-
-  // Another one came in over the one that they were about to press.
-  settle()
-  await change({ list: [row(0), ...engine.list], known: [decision(row(0)), ...engine.known] })
-  await pressNow('Do it')
-  // What comes into the chat over it moves it as well.
-  settle()
-  await change({}, 1)
-  await pressNow('Do it')
-  expect(asked).toHaveLength(1)
-
-  // Pressed down in that moment and let go after it: of the same press.
-  await change({}, 1)
-  const [button] = buttons('Do it')
-  const mouse = (type: string, detail = 1) => new MouseEvent(type, { bubbles: true, cancelable: true, detail })
-  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
-  settle()
-  await act(async () => void button?.dispatchEvent(mouse('click')))
-  expect(asked).toHaveLength(1)
-  // The second of a double click on a card over the list, which folded with the first, so that this came under it.
-  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
-  await act(async () => void button?.dispatchEvent(mouse('click', 2)))
-  expect(asked).toHaveLength(1)
-  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
-  await act(async () => void button?.dispatchEvent(mouse('click')))
-  expect(asked.slice(1)).toEqual([['letDo', 'd0']])
 })
 
 test('what its task could not be told stays open, with why, and what was not done stands there again', async () => {

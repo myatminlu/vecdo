@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
 import type { VoiceHere, VoiceSettings } from '@vecdo/protocol'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { bridge } from '../engine.ts'
 import { useStable } from '../state/same.ts'
 import type { Voice } from './context.ts'
@@ -33,7 +33,7 @@ export function useVoice(
   // Before any key or click, so that "this task" is the one that the user sees.
   const { workspaceId, projectId, start } = here
   const [accountId, model, effort] = [start?.accountId, start?.model, start?.effort ?? null]
-  useEffect(() => {
+  useLayoutEffect(() => {
     const chosen = accountId && model ? { accountId, model, effort } : null
     control?.talk.at({ workspaceId, projectId, start: chosen })
   }, [control, workspaceId, projectId, accountId, model, effort])
