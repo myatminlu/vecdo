@@ -18,6 +18,7 @@ export function Confirm({
   look = 'danger',
   enter = true,
   cancel = 'Cancel',
+  onCancel,
   ready = true,
   other,
 }: {
@@ -35,6 +36,8 @@ export function Confirm({
   enter?: boolean
   /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
   cancel?: string
+  /** What that button says besides closing it, where it is an answer of its own. Esc only closes. */
+  onCancel?: () => void
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
   ready?: boolean
   /** Another answer next to it, like "When they are done", which closes the dialog. */
@@ -66,7 +69,14 @@ export function Confirm({
         <div className={styles.text}>{typeof children === 'function' ? children(confirm) : children}</div>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
-          <Button look="ghost" disabled={busy} onClick={onClose}>
+          <Button
+            look="ghost"
+            disabled={busy}
+            onClick={() => {
+              onCancel?.()
+              onClose()
+            }}
+          >
             {cancel}
           </Button>
           {other && (

@@ -107,7 +107,7 @@ export function FollowUpCard({
             {[
               state?.words ?? dueWords(block.dueAt),
               task,
-              block.onlyReads ? 'only reads and reports' : 'asks before it changes something',
+              block.onlyReads ? 'only reads and reports' : 'may change something, like any message',
             ]
               .filter(Boolean)
               .join(' · ')}

@@ -1,0 +1,152 @@
+import { ASK_ME_FIRST, FULL_PERMISSION, hasFullPermission, type Project, type Settings } from '@vecdo/protocol'
+import type { EngineData } from '../state/engine-state.ts'
+
+// Where the app shows full permission, and what each place says of a project, as the owner decided on 2026-12-25. The
+// words that the terminal says too are in packages/protocol (permission.ts). No React here, so that tests can check it.
+
+/** Whether the engine knows it. One from before it says nothing of it, and asks as it always did. */
+export const knowsFullPermission = (settings: Pick<Settings, 'fullPermission'> | null): boolean =>
+  settings?.fullPermission !== undefined
+
+/**
+ * Whether the user still has to hear of it: they have Vecdo from before it, and nothing changes for them until they have
+ * read the risk and said so. Also who added their accounts in the terminal, and so never saw the first launch, which
+ * asks the same before this window opens.
+ */
+export const isToldNext = (settings: Pick<Settings, 'fullPermission'> | null): boolean =>
+  settings !== null && settings.fullPermission === null
+
+/**
+ * Whether the agent of a chat works with full permission, as the engine has it (`Store.fullPermissionIn`): as its project
+ * says, but never where an automation with "Ask first" started its task, or the one that split it off. Of an automation
+ * that was removed nobody knows it here, so nothing says that it is on.
+ */
+export function isOnIn(
+  chatId: string,
+  data: Pick<EngineData, 'settings' | 'projects' | 'workspaces' | 'chats' | 'automations'>,
+): boolean {
+  const taskOf = (id: string | null) => {
+    const chat = data.chats.find((one) => one.id === id)
+    return chat && data.workspaces.find((one) => one.id === chat.workspaceId)
+  }
+  const task = taskOf(chatId)
+  const project = data.projects.find(({ id }) => id === task?.projectId)
+  if (!project || !hasFullPermission(data.settings, project)) return false
+  const seen = new Set<string>()
+  for (let at = task; at && !seen.has(at.id); at = taskOf(at.leadChatId)) {
+    seen.add(at.id)
+    const { automationId } = at
+    if (automationId && (data.automations.find(({ id }) => id === automationId)?.mode ?? 'ask') === 'ask') return false
+  }
+  return true
+}
+
+/** What a project can say for itself. This computer has no "as in Settings": only its own word turns it on there. */
+export type OwnWord = 'settings' | 'on' | 'off'
+
+export const ownWordOf = ({ fullPermission, computer }: Pick<Project, 'fullPermission' | 'computer'>): OwnWord =>
+  fullPermission === true ? 'on' : fullPermission === false || computer ? 'off' : 'settings'
+
+export const saysOf = (word: OwnWord): boolean | null => (word === 'settings' ? null : word === 'on')
+
+/** The choices of a project, each with its words. */
+export function wordsFor(
+  settings: Pick<Settings, 'fullPermission'>,
+  { computer }: Pick<Project, 'computer'>,
+): { word: OwnWord; label: string }[] {
+  const both: { word: OwnWord; label: string }[] = [
+    { word: 'on', label: FULL_PERMISSION },
+    { word: 'off', label: ASK_ME_FIRST },
+  ]
+  const asSet = settings.fullPermission === true ? FULL_PERMISSION : ASK_ME_FIRST
+  return computer ? both : [{ word: 'settings', label: `As in Settings: ${asSet}` }, ...both]
+}
+
+/** The projects that are not as in the settings, and This computer, which never is. */
+export const withOwnWord = (projects: readonly Project[]): Project[] =>
+  projects.filter((project) => project.computer || ownWordOf(project) !== 'settings')
+
+/** What full permission says of a project on its page. */
+export function detailOf(settings: Pick<Settings, 'fullPermission'>, project: Project): string {
+  if (!hasFullPermission(settings, project))
+    return project.computer
+      ? 'Its agents stop and ask you before they change or delete something. What is deleted here is yours and not a task’s, so it is off unless you turn it on here.'
+      : 'Its agents stop and ask you before what cannot be undone.'
+  return project.access === 'full'
+    ? 'Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish. Deleting what Vecdo cannot keep first, passwords and money are set aside for you.'
+    : 'Its agents never stop for a permission. What cannot be undone is set aside for you. They work in the data guard.'
+}
+
+/** What Full access means of a project: no data guard, whether its agents stop for a permission or not. */
+export function fullAccessIs(settings: Pick<Settings, 'fullPermission'> | null, project: Project): string {
+  const { computer } = project
+  if (project.access === 'full') {
+    const work = computer
+      ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first.'
+      : 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal.'
+    return hasFullPermission(settings, project)
+      ? `${work} They also merge, deploy and publish. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are set aside for you.`
+      : `${work} Deleting ${computer ? 'something' : 'data'}, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.`
+  }
+  if (hasFullPermission(settings, project))
+    return computer
+      ? 'Off: agents read everything, and the data guard keeps them from changing what is not in their own folder. On: as in your own terminal, without the guard.'
+      : 'Off: agents work in the data guard. On: as in your own terminal, without the guard.'
+  return computer
+    ? 'Off: agents read everything, and ask you before they change something outside their own folder. On: as in your own terminal, but deleting is still asked.'
+    : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
+}
+
+/** What a chat of This computer says under its box: that its agents ask, or that they do not. */
+export const onComputerWords = (settings: Pick<Settings, 'fullPermission'> | null, project: Project | null): string =>
+  project && hasFullPermission(settings, project)
+    ? 'No folder, no git · it reads and changes this computer without asking'
+    : 'No folder, no git · it reads this computer, and asks before it changes it'
+
+/**
+ * What agents do with it, in the groups of Settings › When to ask. `ask`: what the user does not want to be asked about
+ * either way is not set aside, but done, so it does not stand there.
+ */
+export const withFullPermission = (
+  ask: Pick<Settings['askBefore'], 'push' | 'publish'>,
+): { look: 'done' | 'aside' | 'never'; title: string; items: string[] }[] => [
+  {
+    look: 'done',
+    title: 'Done without asking, and written down',
+    items: [
+      'Scripts, builds, tests and installs, also a script that Vecdo cannot read first.',
+      'Changing and deleting the files of the task and temporary files. In the data guard nothing else can go.',
+      'Deleting other files and rewriting git history when Vecdo could keep first what goes. Undo for 7 days.',
+      'Pushing branches, but not the main one, a release branch or a tag. Pull requests, issues and comments.',
+      'Tools of MCP servers, and sites in the browser of the task.',
+      'On a Mac, what the data guard blocks: outside it, in the minimum guard, unless the task read something from outside, like a web page.',
+      'With an API key, up to the monthly budget that you set for it.',
+    ],
+  },
+  {
+    look: 'aside',
+    title: 'Set aside for you, while the agent goes on with the rest',
+    items: [
+      ...(ask.push
+        ? [
+            'Deploying, but for a preview on Vercel or Netlify, and changing a server.',
+            'What reaches the main branch: pushing to it and merging into it.',
+          ]
+        : []),
+      ...(ask.publish ? ['Publishing and releasing.'] : []),
+      'Showing a password or a key, and signing in.',
+      'Deleting what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.',
+      'Tools that delete, publish, pay or send, as their name or their server says, and buttons on sites that say so, like “Merge pull request”.',
+      'On a Mac, what every guard keeps closed, like the Simulator, Shortcuts and what Docker refuses a task.',
+    ],
+  },
+  {
+    look: 'never',
+    title: 'Never, whatever is on',
+    items: [
+      'In the data guard, reading the files of Vecdo itself, the logins of your other accounts, and files with passwords, keys and tokens.',
+      'In the data guard, changing the settings and hooks of git or what starts programs, like LaunchAgents and the files of your shell.',
+      'Typing a password, a code or the number of a card in the browser of the task.',
+    ],
+  },
+]

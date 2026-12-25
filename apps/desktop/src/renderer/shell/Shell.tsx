@@ -66,6 +66,8 @@ import {
 import { Menu } from '../parts/Menu.tsx'
 import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
+import { FullPermissionNotice, PermissionHere } from '../permission/FullPermission.tsx'
+import { isOnIn, isToldNext } from '../permission/plan.ts'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AboutPage } from '../settings/AboutPage.tsx'
@@ -1110,6 +1112,14 @@ export function Shell({ client }: { client: EngineClient }) {
   }
   // From what ran without a question in a chat to where the user can want to be asked.
   const whenToAsk = () => go({ kind: 'settings', page: 'when' })
+  // Whether agents stop for a permission at all, for the box of a message, Settings and the page of a project.
+  const permission = {
+    settings: data.settings,
+    isOn: (chatId: string) => isOnIn(chatId, data),
+    change: (project: string, on: boolean | null) => client.request('project.fullPermission', { project, on }),
+    openSettings: whenToAsk,
+    openLog: (chatId: string | null) => go({ kind: 'decisions', tab: 'done', chatId }),
+  }
   // What Vecdo Bot learned from the user's own answers, for its chat, the log and its settings.
   const learned = {
     rules: data.bot?.learned?.rules ?? null,
@@ -1141,7 +1151,9 @@ export function Shell({ client }: { client: EngineClient }) {
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
-    decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
+    decisionOf: (decisionId: string) =>
+      [everything.byBot, everything.setAside].flatMap((all) => all.find(({ id }) => id === decisionId) ?? [])[0] ??
+      null,
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),
     drop: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.no }),
@@ -1214,6 +1226,7 @@ export function Shell({ client }: { client: EngineClient }) {
                       projectActions={projectActions}
                       onShowProject={onShowProject}
                       finished={finishedTasks.length >= OFFERED_FROM ? finishedTasks.length : 0}
+                      aside={listedAside(bot)?.length ?? 0}
                       onCleanUp={onCleanUp}
                       notice={notice}
                       pause={pauseRow}
@@ -1231,6 +1244,10 @@ export function Shell({ client }: { client: EngineClient }) {
               />
               <main className={styles.panel}>
                 <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
+                {/* Only where the user can say it: another window, like a browser, only reads. */}
+                {state.level === 'app' && data.loaded && data.settings && isToldNext(data.settings) && (
+                  <FullPermissionNotice client={client} settings={data.settings} projects={data.projects} />
+                )}
                 {pausing.banner}
                 {problem && <p className={styles.problem}>{problem}</p>}
                 {note && (
@@ -1340,8 +1357,11 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'decisions' && data.loaded && (
                   <DecisionsPage
+                    key={`${route.tab ?? ''}:${route.chatId ?? ''}`}
                     state={state}
                     data={data}
+                    first={route.tab}
+                    chatId={route.chatId}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                   />
                 )}
@@ -1393,7 +1413,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'settings' && route.page === 'usage' && <UsagePage state={state} />}
                 {route.kind === 'settings' && data.settings && route.page === 'when' && (
-                  <WhenToAskPage state={state} settings={data.settings} />
+                  <WhenToAskPage state={state} settings={data.settings} projects={data.projects} />
                 )}
                 {route.kind === 'settings' && data.loaded && route.page === 'devices' && (
                   <DevicesPage
@@ -1573,15 +1593,17 @@ export function Shell({ client }: { client: EngineClient }) {
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
         <WhenToAsk value={whenToAsk}>
-          <HandOvers value={handOvers}>
-            <Lending value={lending}>
-              <SetAside value={setAside}>
-                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                  <VoiceContext value={voice}>{screen}</VoiceContext>
-                </BotMood>
-              </SetAside>
-            </Lending>
-          </HandOvers>
+          <PermissionHere value={permission}>
+            <HandOvers value={handOvers}>
+              <Lending value={lending}>
+                <SetAside value={setAside}>
+                  <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                    <VoiceContext value={voice}>{screen}</VoiceContext>
+                  </BotMood>
+                </SetAside>
+              </Lending>
+            </HandOvers>
+          </PermissionHere>
         </WhenToAsk>
       </LearnedRules>
     </KeptBackups>

@@ -28,13 +28,13 @@ export function HandRows({
         does: 'It watches the task, writes to it and answers what can be undone.',
         doesLess: 'It watches the task and writes to it. What it asks stays yours.',
         guard:
-          'While the bot leads it, its agent keeps a guard. Docker and simulators are closed to it, and it asks you for what needs those.',
+          'While the bot leads it, its agent keeps a guard. Docker and simulators are closed to it, and what needs those is left to you.',
       }
     : {
         does: 'It watches them, writes to them and answers what can be undone.',
         doesLess: 'It watches them and writes to them. What they ask stays yours.',
         guard:
-          'While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and they ask you for what needs those.',
+          'While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and what needs those is left to you.',
       }
   return (
     <dl className={styles.rows}>

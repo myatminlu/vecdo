@@ -9,6 +9,7 @@ import {
   todoOf,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
+import { asideTitle } from '../bot/aside.ts'
 import { botLooks } from '../bot/plan.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
@@ -230,9 +231,22 @@ export const waitingFor = (decisions: Decision[]) =>
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
- * recommended, because nobody answered in time.
+ * recommended, because nobody answered in time. What Vecdo set aside for them says so once and without a sound, because
+ * its task goes on meanwhile: what Vecdo Bot leads tells its chat instead.
  */
 export function decidedNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note | null {
+  const { aside } = decision
+  if (aside) {
+    if (decision.byBot || !prefs.kinds.needs || aside.state !== 'open' || aside.times > 1) return null
+    return {
+      id: `aside:${decision.chatId}:${decision.id}`,
+      title: `${taskOf(chats, decision.chatId)} set something aside for you`,
+      body: short(`${asideTitle(decision.title)}. It goes on with the rest.`),
+      ...{ sound: false, actions: [], reply: false, group: decision.chatId },
+    }
+  }
+  // Vecdo told the task another way to do it, for which nobody has to be asked.
+  if (decision.way) return null
   const forUser = decision.byVecdo || decision.byDecider
   if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
   return {
@@ -284,12 +298,13 @@ export function placeOf(
   chats: Chat[],
 ):
   | { kind: 'task'; workspaceId: string }
-  | { kind: 'decisions' }
+  | { kind: 'decisions'; tab?: 'aside' }
   | { kind: 'accounts' }
   | { kind: 'automation'; id: string }
   | null {
   const [kind, chatId] = id.split(':')
   if (kind === 'waiting') return { kind: 'decisions' }
+  if (kind === 'aside') return { kind: 'decisions', tab: 'aside' }
   if (kind === 'budget') return { kind: 'accounts' }
   if (kind === 'automation' && chatId) return { kind: 'automation', id: chatId }
   const chat = chats.find(({ id: each }) => each === chatId)

@@ -35,8 +35,11 @@ export type Route =
   | { kind: 'bot' }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
-  /** What was decided, and what is always allowed. What waits is in the sidebar. */
-  | { kind: 'decisions' }
+  /**
+   * What was decided, and what is always allowed. What waits is in the sidebar. `tab`: with what is set aside for the
+   * user, or the log of what was done without asking, of one chat or of all.
+   */
+  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
   | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */
@@ -103,6 +106,16 @@ export function leftToUser({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn
   if (leftIn.size >= 1_000) leftIn.delete(leftIn.keys().next().value ?? '')
   leftIn.set(lastTurn.id, left)
   return left
+}
+
+/**
+ * What stands beside "Decision Box": how many wait, what finished tasks left to the user, and what is set aside for them.
+ * There is room for a dozen letters, so nothing stands beside "4 set aside" while nothing waits.
+ */
+export function boxCount({ waiting, left, aside }: { waiting: number; left: number; aside: number }): string {
+  if (aside > 0 && waiting === 0 && left === 0) return `${aside} set aside`
+  const counts = [String(waiting), left > 0 ? `${left} left` : '', aside > 0 ? `${aside} aside` : '']
+  return counts.filter(Boolean).join(' · ')
 }
 
 /** A point as one line of a list: without its address, and without the marks of Markdown. */

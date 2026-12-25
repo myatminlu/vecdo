@@ -1,0 +1,40 @@
+/* What was done without asking, at the end of a turn: as quiet as the activity, and a list that drops out of its line. */
+.block {
+  composes: block from "./UnreadLine.module.css";
+}
+
+.head {
+  composes: head from "./UnreadLine.module.css";
+}
+
+.words {
+  composes: words from "./UnreadLine.module.css";
+}
+
+.chevron {
+  composes: chevron from "./UnreadLine.module.css";
+}
+
+.chevronOpen {
+  composes: chevronOpen from "./UnreadLine.module.css";
+}
+
+.list {
+  composes: list from "./UnreadLine.module.css";
+}
+
+/* A long turn does many of them: they scroll in their list, so that the chat stays in its place. */
+.steps {
+  display: flex;
+  flex-direction: column;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.why {
+  composes: why from "./UnreadLine.module.css";
+}
+
+.link {
+  composes: link from "./UnreadLine.module.css";
+}

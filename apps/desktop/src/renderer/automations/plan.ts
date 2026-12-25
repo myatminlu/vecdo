@@ -113,12 +113,12 @@ export const MODES: { mode: AutomationMode; name: string; what: string }[] = [
   {
     mode: 'ask',
     name: 'Ask first',
-    what: 'Prepares, and asks before what changes something: send, create, post. The Decider answers when you turned it on.',
+    what: 'Prepares, and asks before what changes something, also with full permission: send, create, post. The Decider answers when you turned it on.',
   },
   {
     mode: 'code',
     name: 'Change code',
-    what: 'On one branch of its own with one draft PR, updated until you merge it. Asks before the rest.',
+    what: 'On one branch of its own with one draft PR, updated until you merge it. The rest is as in Settings › When to ask.',
   },
 ]
 

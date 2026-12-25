@@ -21,6 +21,8 @@ import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Icon, projectIcon } from '../parts/parts.tsx'
+import { PermissionChip } from '../permission/FullPermission.tsx'
+import { onComputerWords } from '../permission/plan.ts'
 import { shortPath } from '../settings/plan.ts'
 import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
@@ -578,6 +580,7 @@ export const NewConversation = memo(function NewConversation({
       low={choice ? isLow(choice.account, choice.model) : false}
       sending={sending}
       onSend={() => void send()}
+      permission={<PermissionChip project={project ?? null} />}
       chips={chips}
       bounces={bounces}
       limits={
@@ -666,7 +669,7 @@ export const NewConversation = memo(function NewConversation({
         </button>
       )}
       {project?.computer ? (
-        <span className={styles.noGit}>No folder, no git · it reads this computer, and asks before it changes it</span>
+        <span className={styles.noGit}>{onComputerWords(data.settings, project)}</span>
       ) : (
         project && !project.git && <span className={styles.noGit}>No git · Vecdo keeps the history</span>
       )}

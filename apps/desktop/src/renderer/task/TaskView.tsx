@@ -57,6 +57,7 @@ import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
+import { PermissionChip } from '../permission/FullPermission.tsx'
 import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
@@ -1029,6 +1030,7 @@ export function TaskView({
                       running={running}
                       onSend={() => void send()}
                       onStop={stop}
+                      permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       mentions={mentions}
                       to={
                         members.length > 0 && !decision

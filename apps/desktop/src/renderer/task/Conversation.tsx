@@ -86,6 +86,7 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
+import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
@@ -115,8 +116,10 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  hasFailed,
   isOwnWords,
   JUST_NOW_MS,
+  notRunNote,
   sentAt,
   skillLine,
   stepsOf,
@@ -466,7 +469,7 @@ export function Conversation({
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
-              const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
+              const failed = block.tools.some(hasFailed) || block.checks.some((check) => check.ok === false)
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
@@ -549,6 +552,8 @@ export function Conversation({
               )
             case 'unread':
               return <UnreadLine key={block.key} ran={block.ran} folder={folder} />
+            case 'done':
+              return <DoneLine key={block.key} steps={block.steps} folder={folder} chatId={chatId} />
             case 'moved': {
               const { key, type: _, ...moved } = block
               return <MovedLine key={key} {...moved} />
@@ -1724,6 +1729,13 @@ const VERBS: Record<ToolStep['kind'], string> = {
 /** Whether a step runs, worked or failed. */
 const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? styles.markDone : styles.markFailed)
 
+/** Of a step that did not run, because nobody was asked about it, the mark says why. */
+function StepMark({ tool }: { tool: ToolStep }) {
+  const note = notRunNote(tool)
+  if (note) return <span className={styles.markSkipped} role="img" aria-label={note} title={note} />
+  return <span className={markOf(tool.ok)} />
+}
+
 /**
  * One step of an activity: whether it worked and what it did. A file it read or edited in the task opens beside the
  * chat with a click; a command opens to show all of it, and the folder it went to with cd shows among the files.
@@ -1772,7 +1784,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
             rowMenu.open(tool.id, rows, event.currentTarget)
           }}
         >
-          <span className={markOf(tool.ok)} />
+          <StepMark tool={tool} />
           <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
           <code className={styles.stepLink}>{text.split('\n')[0]}</code>
         </button>
@@ -1785,7 +1797,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
   return (
     <div className={styles.stepLine}>
       <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
-        <span className={markOf(tool.ok)} />
+        <StepMark tool={tool} />
         <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
         <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
           {whole ? text : text.split('\n')[0]}

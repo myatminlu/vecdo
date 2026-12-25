@@ -1,8 +1,11 @@
 import type { Allowed, Decision } from '@vecdo/protocol'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useContext, useEffect, useState } from 'react'
 import iconRepository from '../assets/icon-repository.svg'
+import { AsideList } from '../bot/AsideList.tsx'
+import { SetAside } from '../bot/aside.ts'
 import { whoAnswered } from '../bot/plan.ts'
 import { Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { knowsFullPermission } from '../permission/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { LazyPicture } from '../task/ShownFiles.tsx'
 import { pickedPicture } from '../task/shown.ts'
@@ -11,28 +14,39 @@ import { BotLog } from './BotLog.tsx'
 import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
+import { DoneLog } from './DoneLog.tsx'
 import { byDay, decidedAt, FROM_TERMINAL, resultOf } from './plan.ts'
+
+type Tab = 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /**
- * Screen "3 Decision Box": what was decided, by day, and the commands that are always allowed. What waits is in the
- * sidebar, and is answered in its chat.
+ * Screen "3 Decision Box": what is set aside for the user, what was decided, by day, what was done without asking, and
+ * the commands that are always allowed. What waits is in the sidebar, and is answered in its chat.
  */
 export function DecisionsPage({
   state,
   data,
+  first,
+  chatId = null,
   onOpen,
 }: {
   state: EngineState
   data: EngineData
+  /** What it opens with. When not given, what is set aside for the user, or what was decided when nothing is. */
+  first?: Tab | undefined
+  /** The chat whose log it shows at first. */
+  chatId?: string | null | undefined
   /** Opens the task of a decision. */
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
-  const [tab, setTab] = useState<'decided' | 'decider' | 'bot' | 'allowed'>('decided')
+  const aside = useContext(SetAside)?.list ?? []
+  const [tab, setTab] = useState<Tab>(first ?? (aside.length > 0 ? 'aside' : 'decided'))
+  const knows = data.settings !== null && knowsFullPermission(data.settings)
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
@@ -66,56 +80,54 @@ export function DecisionsPage({
   const workspaceOf = (chatId: string) => data.chats.find((chat) => chat.id === chatId)?.workspaceId
   const accountOf = (id: string) => data.allAccounts.find((account) => account.id === id)
   const projectOf = (id: string) => data.projects.find((project) => project.id === id)
+  const tabs: { id: Tab; name: string }[] = [
+    ...(knows || aside.length > 0
+      ? [{ id: 'aside' as const, name: aside.length > 0 ? `Set aside ${aside.length}` : 'Set aside' }]
+      : []),
+    { id: 'decided', name: decided ? `Decided ${decided.length}` : 'Decided' },
+    ...(knows ? [{ id: 'done' as const, name: 'Done without asking' }] : []),
+    { id: 'decider', name: 'Decider' },
+    ...(data.bot?.chatId ? [{ id: 'bot' as const, name: 'By the bot' }] : []),
+    { id: 'allowed', name: allowed ? `Always allowed ${allowed.length}` : 'Always allowed' },
+  ]
 
   return (
     <div className={styles.page}>
       <div className={styles.content}>
         <h1 className={styles.title}>Decision Box</h1>
         <p className={styles.intro}>
-          Agents work without asking. They stop only when something could lose data, go public or cost money. A chat
-          that waits moves to the Decision Box in the sidebar, and you answer it in the chat.
+          {data.settings?.fullPermission
+            ? 'Agents work until they are done. What nobody was asked about is written down here, and what only you can do is set aside for you. A question about the work waits in the sidebar, and you answer it in its chat.'
+            : 'Agents work without asking. They stop only when something could lose data, go public or cost money. A chat that waits moves to the Decision Box in the sidebar, and you answer it in the chat.'}
         </p>
         <div className={styles.filter} role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'decided'}
-            className={tab === 'decided' ? styles.chipSelected : styles.chip}
-            onClick={() => setTab('decided')}
-          >
-            {decided ? `Decided ${decided.length}` : 'Decided'}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'decider'}
-            className={tab === 'decider' ? styles.chipSelected : styles.chip}
-            onClick={() => setTab('decider')}
-          >
-            Decider
-          </button>
-          {data.bot?.chatId && (
+          {tabs.map(({ id, name }) => (
             <button
+              key={id}
               type="button"
               role="tab"
-              aria-selected={tab === 'bot'}
-              className={tab === 'bot' ? styles.chipSelected : styles.chip}
-              onClick={() => setTab('bot')}
+              aria-selected={tab === id}
+              className={tab === id ? styles.chipSelected : styles.chip}
+              onClick={() => setTab(id)}
             >
-              By the bot
+              {name}
             </button>
-          )}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'allowed'}
-            className={tab === 'allowed' ? styles.chipSelected : styles.chip}
-            onClick={() => setTab('allowed')}
-          >
-            {allowed ? `Always allowed ${allowed.length}` : 'Always allowed'}
-          </button>
+          ))}
         </div>
         {problem && <p className={styles.problem}>{problem}</p>}
+
+        {tab === 'aside' && (
+          <AsideList
+            moves={0}
+            none={
+              <p className={styles.empty}>
+                Nothing is set aside for you. What only you can let an agent do, like a release, waits here while its
+                task goes on with the rest.
+              </p>
+            }
+          />
+        )}
+        {tab === 'done' && <DoneLog state={state} data={data} chatId={chatId} onOpen={onOpen} />}
 
         {tab === 'decided' && decided?.length === 0 && <p className={styles.empty}>Nothing has been decided yet.</p>}
         {tab === 'decided' &&

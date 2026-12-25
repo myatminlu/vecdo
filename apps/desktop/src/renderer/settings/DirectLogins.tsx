@@ -62,7 +62,7 @@ export function DirectLogins({
       <p className={styles.explain}>
         {capital(server.name)} lets only certain apps sign in, so Claude Code and Codex connect to it themselves, and
         each login signs in to it by itself. Vecdo never sees those sign-ins. Its tools that may change a file ask you
-        first.
+        first, but not where full permission is on.
       </p>
       {server.logins.map((login) => (
         <LoginRow

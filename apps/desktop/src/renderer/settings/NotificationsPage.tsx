@@ -16,7 +16,8 @@ const KINDS: { kind: NoteKind; name: string; detail: string }[] = [
   {
     kind: 'decided',
     name: 'Vecdo answers for me',
-    detail: 'When a question waited longer than you allowed in When to ask.',
+    detail:
+      'When a question waited longer than you allowed in When to ask, or when it sets something aside for you with full permission.',
   },
   { kind: 'budget', name: 'A key nears its monthly budget', detail: 'At 80%, and when it is used up. With a sound.' },
   {
