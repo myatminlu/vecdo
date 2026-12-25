@@ -31,6 +31,8 @@ export interface EverythingNow extends AllOfIt {
   handed: Handed | null
   /** Whether the engine lets a task merge its own green pull request meanwhile. Only then the card says so. */
   merges: boolean
+  /** Whether the user let the Decider merge: then it does so in every task, however it was handed over. */
+  deciderMerges: boolean
   /** What is in the way of it now (`inTheWay`), for before it is handed over. `null`: nothing. */
   way: string | null
   /** Why the tasks ask the user although everything is handed over (`asksAnyway`). `null`: they do not. */
@@ -51,9 +53,16 @@ export const Everything = createContext<EverythingNow | null>(null)
 export const stillHanded = (handed: Handed | null | undefined, now: number): Handed | null =>
   handed && (handed.until === null || handed.until > now) ? handed : null
 
-/** Whether a task gets its own green pull request merged now: only while everything is handed over. */
-export const mergesNow = (everything: Pick<EverythingNow, 'merges' | 'handed'> | null, now = Date.now()): boolean =>
-  everything?.merges === true && stillHanded(everything.handed, now) !== null
+/**
+ * Whether a task gets its own green pull request merged now without the user: by the engine while everything is handed
+ * over, and by the Decider wherever they let it merge.
+ */
+export const mergesNow = (
+  everything: Pick<EverythingNow, 'merges' | 'deciderMerges' | 'handed'> | null,
+  now = Date.now(),
+): boolean =>
+  everything !== null &&
+  (everything.deciderMerges || (everything.merges && stillHanded(everything.handed, now) !== null))
 
 /** What the engine says of it. While the bot is off nothing is handed over. */
 export const everythingNow = (bot: VecdoBot | null, now = Date.now()): Handed | null =>

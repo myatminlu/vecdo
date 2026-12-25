@@ -136,6 +136,8 @@ async function open(
     workspaces?: Workspace[]
     /** The user paused all tasks. */
     paused?: boolean
+    /** They let the Decider merge. */
+    deciderMerges?: boolean
     /** Why the engine refuses, when it does, and how long it takes to answer. */
     fails?: () => string | null | Promise<null>
   } = {},
@@ -163,6 +165,7 @@ async function open(
     const of = {
       ...{ client, bot, led: new Set<string>(), projects: given.projects ?? PROJECTS },
       ...{ workspaces: given.workspaces ?? PLACES, paused: given.paused ?? false, onProblem: () => {} },
+      deciderMerges: given.deciderMerges ?? false,
     }
     const hold = (now: BotActions) => {
       held.now = now
@@ -887,14 +890,18 @@ test('what Vecdo says of everything later folds no card for one project, which n
       },
       chat(blocks)(),
     )
-  // Where the user let the Decider merge, it does so in this project too, however they hand it over.
   const yours = 'Stays yoursMoney, passwords, sign-ins, production'
   const but = 'but for what you let go without a question before.'
   expect((await open(chatWith([shop]))).said()).toContain(`${yours}, releases and the main branch, ${but}`)
   // A project or a task alone: they are still asked for a merge there, also where the engine can do it.
   const alone = await open(chatWith([shop]), { bot: { merges: true } })
   expect(alone.said()).toContain(`${yours}, releases and the main branch, ${but}`)
+  // But for the Decider, where the user let it merge: also when nothing else is handed over, and when that is over.
   const everything = { at: Date.now(), until: null, kept: [] }
+  for (const bot of [{ merges: true }, { merges: true, everything: { ...everything, until: Date.now() - 1 } }]) {
+    const decides = await open(chatWith([shop]), { bot, deciderMerges: true })
+    expect(decides.said()).toContain(`${yours} and releases, ${but}`)
+  }
   const merging = await open(chatWith([shop]), { bot: { merges: true, everything } })
   expect(merging.said()).toContain(`${yours} and releases, ${but}`)
   const isAsked = async (...blocks: Block[]) => {

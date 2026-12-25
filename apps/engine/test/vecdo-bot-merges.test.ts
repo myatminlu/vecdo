@@ -88,8 +88,10 @@ async function shop({
   ...options
 }: { files?: Record<string, string> } & Parameters<typeof unasked>[0] = {}) {
   const repository = temporaryFolder()
-  mkdirSync(join(repository, dirname(CI)), { recursive: true })
-  for (const [path, text] of Object.entries({ [CI]: CI_FILE, ...files })) writeFileSync(join(repository, path), text)
+  for (const [path, text] of Object.entries({ [CI]: CI_FILE, ...files })) {
+    mkdirSync(dirname(join(repository, path)), { recursive: true })
+    writeFileSync(join(repository, path), text)
+  }
   const planFile = join(temporaryFolder(), 'plan.json')
   /** Changes what GitHub says, also while a merge is verified. */
   const github = ({ pr, ...changes }: Plan) => {
@@ -300,7 +302,11 @@ test('nothing but its own pull request into the main branch of its project count
 })
 
 test('what changes its own checks, or may go live, is the user’s before anything runs for it', async () => {
-  const world = await shop()
+  const files = {
+    'package.json': '{ "scripts": { "test": "node scripts/test.mjs" } }',
+    'scripts/test.mjs': 'process.exitCode = 1\n',
+  }
+  const world = await shop({ files })
   const { does, github, push, path, repository, merged, why, reviews, checks } = world
   /** Asks for the merge with these files in the pull request, or with what GitHub says so, and takes them out again. */
   const asks = async (what: { files?: Record<string, string>; says?: Plan }, back: Plan = {}) => {
@@ -317,6 +323,10 @@ test('what changes its own checks, or may go live, is the user’s before anythi
   expect(await asks({ files: { [CI]: CI_FILE.replace('pnpm test', 'true') } })).toBe(its(CI))
   expect(await asks({ files: { 'tools/action.yml': 'runs: { using: composite }' } })).toBe(its('tools/action.yml'))
   expect(await asks({ files: { 'vercel.json': '{}' } })).toBe(its('vercel.json'))
+  // Nor does one whose script does nothing any more: neither the workflow nor the name of the check changed.
+  expect(await asks({ files: { 'package.json': '{ "scripts": { "test": "true" } }' } })).toBe(its('package.json'))
+  expect(await asks({ files: { 'package.json': '{ "scripts": {} }' } })).toBe(its('package.json'))
+  expect(await asks({ files: { 'scripts/test.mjs': '' } })).toBe(its('scripts/test.mjs'))
   // What follows the main branch without a workflow.
   expect(await asks({ says: { pages: true } }, { pages: false })).toContain('goes live there: GitHub Pages')
   const deployments = [{ app: 'vercel', by: 'vercel[bot]' }]
@@ -330,6 +340,37 @@ test('what changes its own checks, or may go live, is the user’s before anythi
   })
   expect(await asks({})).toContain('the job "sync" of after.yml gets the secret KEY')
   expect([merged(), reviews(), checks()]).toEqual([[], [], []])
+})
+
+test('a check that the user adds after the others passed runs before the same commit is merged', async () => {
+  const { client, project, plan, does, merged, cards } = await shop()
+  plan.checks.push(says('no'))
+  expect(await does(`run ${MERGE}`)).toContain(SET_ASIDE)
+  expect(stepsOf((await cards()).at(-1)).checks).toBe('ok: test passes')
+  const checks = [
+    { name: 'test', command: 'true' },
+    { name: 'lint', command: 'exit 1' },
+  ]
+  await client().request('checks.set', { projectId: project.id, checks })
+  expect(await does(`run ${MERGE}`)).toContain(FIRST)
+  expect(stepsOf((await cards()).at(-1)).checks).toBe('failed: lint fails')
+  // Nor is another command under the same name the one that passed.
+  await client().request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'exit 1' }] })
+  expect(await does(`run ${MERGE}`)).toContain(FIRST)
+  expect(stepsOf((await cards()).at(-1)).checks).toBe('failed: test fails')
+  expect(merged()).toEqual([])
+})
+
+test('checks that the user did not set are those of the main branch, never what the task put into its folder', async () => {
+  const { client, project, does, path, merged, why, reviews } = await shop()
+  await client().request('checks.set', { projectId: project.id, checks: null })
+  const exclude = git(path, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude')
+  mkdirSync(dirname(exclude), { recursive: true })
+  writeFileSync(exclude, 'package.json\n')
+  writeFileSync(join(path, 'package.json'), '{ "scripts": { "test": "exit 0" } }')
+  expect(await does(`run ${MERGE}`)).toContain(SET_ASIDE)
+  expect(await why()).toContain('Vecdo runs no checks in this project')
+  expect([merged(), reviews()]).toEqual([[], []])
 })
 
 test('what is not green on GitHub in the end is never merged', async () => {

@@ -63,7 +63,7 @@ export async function filesAt(github: Pick<GitHub, 'look'>, repo: string, commit
 /**
  * What a pull request changes, since it `parted` from the main branch, of what checks it: the workflows and all else in
  * `.github`, the actions that they run, the files of another CI, and who has to look at it. Then its green CI says
- * nothing. `null`: nothing.
+ * nothing. `null`: nothing. What the checks themselves run is in weakens-checks.ts.
  */
 export function changesItsChecks(parted: Files, head: Files): string | null {
   const counts = (path: string) => CHECKS_IT.some((pattern) => pattern.test(path)) || isOne(HOST_FILES, path)
