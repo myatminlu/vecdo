@@ -1,8 +1,9 @@
 import { stripVTControlCharacters } from 'node:util'
 import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { answeredWords, botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
+import { answeredWords, botLooks, botWords, cardRows, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
+import { FakeTerminal } from './screen.ts'
 
 // What Vecdo Bot does with the questions of its tasks, in the terminal: it is named, and never taken for the user.
 
@@ -58,6 +59,26 @@ test('a long text on a card stays set in where the screen breaks it', () => {
   expect(printed(60).slice(2, -1).length).toBeGreaterThan(5)
   for (const row of printed(60).slice(2, -1)) expect(row).toMatch(/^ {2}\| .{0,56}$|^ {2}\|$/)
   expect(printed(undefined).join('\n')).toBe(text)
+})
+
+test('a long text with tabs on a card stays set in as a terminal shows it', async () => {
+  const text = `Says (written by Vecdo Bot):\n  | ${'a\tword\t'.repeat(14)}\nThat is all.`
+  const words = { title: 'Change it?', rows: [], notes: [], back: 'Ask.', button: 'Change it' }
+  const screen = new Screen(() => 'Saya')
+  screen.show({ event: { type: 'card.asked', cardId: 'c1', kind: 'automation', words, text }, at: 0 })
+  for (const [rows, before] of [
+    [cardRows(text, 60), '  | '],
+    [screen.render(60), '    | '],
+  ] as const) {
+    const terminal = new FakeTerminal(60, 30)
+    terminal.write(rows.join('\r\n'))
+    const shown = (await terminal.text()).split('\n').filter((row) => row.trim())
+    const own = shown.slice(1, -1)
+    expect([shown[0]?.trim(), shown.at(-1)?.trim()]).toEqual(['Says (written by Vecdo Bot):', 'That is all.'])
+    expect(own.length).toBeGreaterThan(1)
+    for (const row of own) expect(row.slice(0, before.length)).toBe(before)
+    expect(own.join(' ').match(/word/g)).toHaveLength(14)
+  }
 })
 
 test('an answer of Vecdo Bot is named as its own, on the screen and in what is printed', () => {

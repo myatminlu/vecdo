@@ -898,14 +898,18 @@ const SET_IN = '  | '
 
 /**
  * The words of a card of Vecdo Bot in rows of this width. A line of a long text on it, which the bot may have written, stays
- * set in where it breaks, so that no part of it looks like a line of Vecdo.
+ * set in where it breaks, so that no part of it looks like a line of Vecdo. Tabs are spaces, because a terminal goes further
+ * for one than what is counted here, and would break the row itself.
  */
 export const cardRows = (text: string, width: number): string[] =>
-  text.split('\n').flatMap((line) => {
-    const before = line.startsWith(SET_IN) ? SET_IN : ''
-    const rows = wrapTextWithAnsi(line.slice(before.length), Math.max(1, width - before.length))
-    return rows.map((row) => `${before}${row}`)
-  })
+  text
+    .replaceAll('\t', '   ')
+    .split('\n')
+    .flatMap((line) => {
+      const before = line.startsWith(SET_IN) ? SET_IN : ''
+      const rows = wrapTextWithAnsi(line.slice(before.length), Math.max(1, width - before.length))
+      return rows.map((row) => `${before}${row}`)
+    })
 
 function describeEnd(
   event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
