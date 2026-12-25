@@ -280,10 +280,11 @@ test('while the bot cannot answer, nothing waits either, and nothing is allowed'
   // As a shell reads it, to which a backslash of Windows is no part of a path.
   await task('Bad', `run cat ${join(kept, 'x').replaceAll('\\', '/')}`)
   await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
-  await vi.waitFor(
-    () => expect(chat.events.some(({ event }) => event.type === 'notice' && event.needsYou)).toBe(true),
-    PATIENTLY,
-  )
+  const stopped = () =>
+    chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
+  await vi.waitFor(() => expect(stopped()).toHaveLength(1), PATIENTLY)
+  // Not that they are asked now, because they are not.
+  expect(stopped()[0]).toContain('you are still not asked: what needs your permission is set aside for you')
   await task('Asks', 'ask Which? | A | B (Recommended)')
   expect(await decided('Which?', isAnswered)).toMatchObject({
     ...{ answer: 'B (Recommended)', bot: { left: expect.stringContaining('answers nothing now') } },

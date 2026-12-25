@@ -808,7 +808,8 @@ export class Authority {
     this.#store.changeBot({ halted: { at: this.#now(), why } })
     this.#bot.noteAction('halted', `It answers nothing any more: ${why}`)
     const last = chatId ? this.#store.findChat(chatId)?.lastTurn : null
-    if (last) this.#store.append(last, { type: 'notice', text: botHalted(why), needsYou: true })
+    const unasked = this.#store.handedEverything(this.#now()) !== null
+    if (last) this.#store.append(last, { type: 'notice', text: botHalted(why, unasked), needsYou: true })
     this.release()
   }
 

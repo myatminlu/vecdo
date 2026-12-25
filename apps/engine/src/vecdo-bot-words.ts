@@ -211,9 +211,12 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
   'pull.green': 'has a pull request whose checks are all green',
 }
 
-/** What its chat says when a trip wire was touched and it answers nothing any more (authority.ts). */
-export const botHalted = (why: string) =>
-  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and what they ask comes to you. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
+/**
+ * What its chat says when a trip wire was touched and it answers nothing any more (authority.ts). `unasked`: everything is
+ * handed over, so nothing that a task asks comes to the user, also now.
+ */
+export const botHalted = (why: string, unasked = false) =>
+  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and ${unasked ? 'you are still not asked: what needs your permission is set aside for you, and a question is answered with what the agent recommends' : 'what they ask comes to you'}. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
 
 /**
  * What the independent check is told (R8, checker.ts). It judges for the owner and sees neither what the task said nor
