@@ -84,10 +84,17 @@ test('a hidden folder without git shows again when it is added, and what was lea
     store.addLesson({ id: randomUUID(), projectId, text: `Of ${projectId ? 'it' : 'all'}`, runId: null })
   lesson(id)
   lesson(null)
+  const accountId = randomUUID()
+  store.addAccount({ id: accountId, family: 'echo', label: 'Me', home: null })
+  store.saveAutomation({
+    ...{ id: randomUUID(), projectId: id, name: 'News', prompt: 'Read the news', accountId, model: 'any' },
+    ...{ schedule: { days: [1], times: ['09:00'] }, branch: null },
+  })
   const removed: string[] = []
   store.onChange((change) => change.kind === 'removed' && removed.push(change.what))
   store.removeProject(id)
-  expect(removed.at(-1)).toBe('project')
+  // The project last, so that it can be removed again when the engine ends in between.
+  expect(removed).toEqual(['automation', 'project'])
   expect(await add()).toMatchObject({ id, access: 'guarded' })
   expect(store.listLessons(id).map(({ text }) => text)).toEqual(['Of all'])
 })

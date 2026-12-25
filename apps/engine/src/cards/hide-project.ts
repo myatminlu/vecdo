@@ -51,7 +51,7 @@ export const hideProject = cardKind({
       ],
       notes: ['Its tasks go on, and their questions still come.'],
       back: change.hidden
-        ? 'Show in the sidebar, in the menu of the project under Hidden projects.'
+        ? 'Hidden projects, in the menu of the sidebar: a press on its name shows it again.'
         : 'Hide from the sidebar, in the menu of the project.',
       button: change.hidden ? 'Hide' : 'Show',
     }

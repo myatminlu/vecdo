@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, parse } from 'node:path'
 import { promisify } from 'node:util'
@@ -182,15 +182,43 @@ async function ask(folder: string, ...args: string[]): Promise<string | null> {
   )
 }
 
+const IS_WEB = /^https?:\/\//i
+/** A folder of this computer, as git tells it from `host:path`. */
+const isFolder = (address: string) => /^(file:\/\/|[a-z]:[\\/]|[^:]*\/|[^:]*$)/i.test(address)
+
+/**
+ * Whether an address goes to the server that it seems to name. In one of ssh or of git itself, git and ssh take what is
+ * around a `%2F`, a `?` or a `#` as a part of the server, so `ssh://elsewhere.example%2Fx@github.com/me/shop.git` goes
+ * to elsewhere.example. No server needs one of these there.
+ */
+const isPlain = (address: string) => IS_WEB.test(address) || isFolder(address) || !/[?#]|%.*@/s.test(address)
+
 /** The address of a repository without who signs in there, and without what may be a token in it. */
 export function shownServer(address: string): string {
-  const [plain = ''] = address.split(/[?#]/)
+  const [plain = ''] = isFolder(address) ? [address] : address.split(/[?#]/)
   // `git@` names no person, and is how the address is known. An address can have another one in it, like `gcrypt::`.
   return inLine(plain.replace(/([a-z][\w+.-]*:\/\/)(?!git@)[^/]*@/gi, '$1'), 300)
 }
 
 /** The card names all of them, because what an agent pushes goes to one of them. */
 const MOST_SERVERS = 40
+
+/**
+ * Whether the repository has servers in files of their own, `.git/remotes/origin` or `.git/branches/origin`, as git did
+ * it long ago. Git still goes there, but lists them nowhere. An empty folder is one that older versions of git made.
+ */
+async function hasOldServers(repository: string): Promise<boolean> {
+  for (const name of ['remotes', 'branches']) {
+    const folder = await ask(repository, 'rev-parse', '--path-format=absolute', '--git-path', name)
+    if (folder === null) return true
+    try {
+      if (readdirSync(folder).length > 0) return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true
+    }
+  }
+  return false
+}
 
 /** Every address that git takes for this repository by itself, first the one that it fetches `origin` from. */
 async function serversOf(repository: string): Promise<string[]> {
@@ -214,8 +242,7 @@ async function serversOf(repository: string): Promise<string[]> {
   })
   const first = lines.filter(({ isFirst }) => isFirst)
   const rest = lines.filter(({ isFirst }) => !isFirst)
-  const all = [...[...first, ...rest].map(({ address }) => address), ...more]
-  return [...new Set(all.map(shownServer))]
+  return [...[...first, ...rest].map(({ address }) => address), ...more]
 }
 
 /**
@@ -254,12 +281,14 @@ export async function lookAtFolder(
   }
   if (projects.some((project) => !project.computer && here.holds(project.path)))
     throw refuse(`other projects are in it. ${byHand}`)
+  const unknown = `its own git settings have something that Vecdo does not know as harmless. ${byHand}`
   if (top !== null) {
     const settings = await ask(path, 'config', '--list', '--show-scope', '--includes', '-z')
-    if (settings === null || !areHarmless(settings))
-      throw refuse(`its own git settings have something that Vecdo does not know as harmless. ${byHand}`)
+    if (settings === null || !areHarmless(settings) || (await hasOldServers(path))) throw refuse(unknown)
   }
-  const servers = top === null ? [] : await serversOf(path)
+  const addresses = top === null ? [] : await serversOf(path)
+  if (!addresses.every(isPlain)) throw refuse(unknown)
+  const servers = [...new Set(addresses.map(shownServer))]
   if (servers.length > MOST_SERVERS) throw refuse(`it has more servers than a card shows. ${byHand}`)
   const hasCommit = top !== null && (await ask(path, 'rev-parse', '--verify', '--quiet', 'HEAD')) !== null
   // Last, after all that was looked at.

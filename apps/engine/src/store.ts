@@ -1384,7 +1384,9 @@ export class Store {
   /**
    * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
    * without its tasks and as a new one: nothing that the user had set for it counts any more, like Full access, commands
-   * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. One that was hidden shows again, since the user asked for it.
+   * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. Only its rules
+   * and its memory do, which are files that stay (`context.ts`). One that was hidden shows again, since the user asked
+   * for it.
    */
   addProject(
     project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
@@ -1395,11 +1397,7 @@ export class Store {
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
-    const forgotten = this.#db
-      .select({ id: projects.id })
-      .from(projects)
-      .where(and(eq(projects.path, project.path), isNotNull(projects.removedAt)))
-      .get()
+    const forgotten = this.#forgotten(project.path)
     if (forgotten) {
       const { name, git, branch, computer = false } = project
       const anew = { access: 'guarded' as const, checks: null, ci: null, repositories: [], usedAt: null }
@@ -1427,6 +1425,19 @@ export class Store {
     )
     this.#changed({ kind: 'project', project: added })
     return added
+  }
+
+  #forgotten(path: string): { id: string } | undefined {
+    return this.#db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.path, path), isNotNull(projects.removedAt)))
+      .get()
+  }
+
+  /** Whether a folder was a project that the user removed, see `addProject`. */
+  wasProject(path: string): boolean {
+    return this.#forgotten(path) !== undefined
   }
 
   getProject(id: string): Project {

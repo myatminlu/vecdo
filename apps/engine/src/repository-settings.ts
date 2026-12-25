@@ -23,8 +23,7 @@ const PLAIN = new Set(
     diff: `algorithm autorefreshindex colormoved colormovedws context dirstat ignoresubmodules indentheuristic
       interhunkcontext mnemonicprefix noprefix relative renamelimit renames statgraphwidth submodule suppressblankempty
       wordregex wserrorhighlight`,
-    extensions:
-      'compatobjectformat noop objectformat partialclone preciousobjects refstorage relativeworktrees worktreeconfig',
+    extensions: 'compatobjectformat noop objectformat partialclone preciousobjects relativeworktrees worktreeconfig',
     feature: 'experimental manyfiles',
     fetch: `all fsckobjects negotiationalgorithm output parallel prune prunetags recursesubmodules showforcedupdates
       unpacklimit writecommitgraph`,
@@ -102,6 +101,8 @@ function isHarmlessValue(section: string, between: string | null, name: string, 
   if (between === null) {
     if (section === 'core' && name === 'fsmonitor') return /^(true|false|yes|no|on|off|1|0|)$/i.test(value)
     if (section === 'core' && name === 'sshcommand') return SSH.test(value)
+    // Only how it keeps its branches. With a path behind it, `files://…`, they are those of another repository.
+    if (section === 'extensions' && name === 'refstorage') return /^(files|reftable)$/i.test(value)
     return section === 'credential' && name === 'helper' && HELPER.test(value)
   }
   if (section === 'credential' && name === 'helper') return HELPER.test(value)

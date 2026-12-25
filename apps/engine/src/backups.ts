@@ -23,8 +23,9 @@ import { type FindServer, TookTooLong } from './database-servers.ts'
 import { shown } from './databases.ts'
 import { type DatabaseAt, keyOfDatabase } from './databases-taken.ts'
 import { envFilesIn, stampOf } from './env-files.ts'
-import { gitEnv, gitProgram, NO_SUBMODULES, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
+import { notCommitted } from './not-committed.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
 import { isInside, sshCommand } from './platform.ts'
 import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
@@ -1349,10 +1350,7 @@ export class Backups {
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
     const { head, branch } = found
-    const changed = (await gitWith(path, ['status', '--porcelain', '-z', NO_SUBMODULES, '--untracked-files=all'], ''))
-      .split('\0')
-      .filter(Boolean)
-      .map((line) => line.slice(3))
+    const changed = (await notCommitted(path, 'all')).map((file) => file.path)
     const ignored = (
       await gitWith(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], '')
     )

@@ -27,6 +27,7 @@ test('what many repositories have is harmless', () => {
     ['gpg.format', 'ssh'],
     ['rerere.enabled', 'true'],
     ['extensions.worktreeconfig', 'true'],
+    ['extensions.refstorage', 'reftable'],
     ['alias.x', '!anything'],
     ['credential.helper', 'osxkeychain'],
     ['credential.https://example.com.helper', ''],
@@ -44,6 +45,7 @@ test('what many repositories have is harmless', () => {
 test('what starts a program or sends something elsewhere is not, nor what nobody knows', () => {
   for (const [key, value] of [
     ['core.fsmonitor', 'bad'],
+    ['extensions.refstorage', 'files:///elsewhere/.git'],
     ['core.sshcommand', 'bad'],
     ['core.sshcommand', 'ssh -o ProxyCommand=bad'],
     ['core.sshcommand', 'ssh -F ./config'],

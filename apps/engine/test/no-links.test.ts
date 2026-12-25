@@ -1215,7 +1215,7 @@ withLinks('the git of the engine never goes into a submodule that an agent made 
 })
 
 withLinks('nor does it when the .gitmodules of the agent says that git should look into its submodule', async () => {
-  const { client } = await setup()
+  const { client, accountId } = await setup()
   const project = realpathSync(temporaryRepository())
   const marker = join(realpathSync(temporaryFolder()), 'ran')
   const git = (cwd: string, ...args: string[]) =>
@@ -1267,6 +1267,16 @@ withLinks('nor does it when the .gitmodules of the agent says that git should lo
   expect(git(task.path, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
   expect(readFileSync(join(task.path, 'main.txt'), 'utf8')).toBe('main\n')
   expect(readFileSync(join(task.path, 'x', 'f'), 'utf8')).toBe('bbbb\n')
+  expect(existsSync(marker)).toBe(false)
+
+  // Nor at the end of a turn, when the notes say what is not committed.
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: task.id, title: 'Shop' })
+  const events = await collect(client, chat.id)
+  writeFileSync(join(task.path, 'note.txt'), 'new\n')
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'hello' })
+  await ended(events, 1)
+  const progress = join(task.path, '.context', 'task', 'progress.md')
+  await expect.poll(() => readFileSync(progress, 'utf8')).toContain('?? note.txt')
   expect(existsSync(marker)).toBe(false)
 
   // Many set this for themselves, and git then starts another one in the submodule, with the settings there.

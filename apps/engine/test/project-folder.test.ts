@@ -208,7 +208,13 @@ test('a repository whose own settings Vecdo does not know gets no card, and look
   const marker = join(root, 'ran')
   const run = `node -e "require('fs').writeFileSync('${marker.replaceAll('\\', '/')}','')"`
   writeFileSync(join(shop, '.gitattributes'), '* filter=bad diff=bad\n')
-  writeFileSync(join(shop, 'README.md'), 'changed\n')
+  // As long as before, so that git has to run the filter to see whether it changed.
+  writeFileSync(join(shop, 'README.md'), 'Test #\n')
+  git(shop, 'config', 'filter.bad.clean', run)
+  git(shop, 'status', '--porcelain')
+  expect(existsSync(marker)).toBe(true)
+  rmSync(marker)
+  git(shop, 'config', '--unset', 'filter.bad.clean')
   writeFileSync(join(shop, 'more'), `[filter "bad"]\n\tclean = "${run.replaceAll('"', '\\"')}"\n`)
   const refused = 'its own git settings have something that Vecdo does not know as harmless'
   for (const [key, value] of [
@@ -240,6 +246,56 @@ test('a repository whose own settings Vecdo does not know gets no card, and look
   git(shop, 'config', '--unset', 'core.worktree')
   await expect(look(join(shop, '.git'))).rejects.toThrow('git does not take it')
   expect(existsSync(marker)).toBe(false)
+})
+
+test('a server that git reaches and the card would not tell, or tell as another one, gets no card', async () => {
+  const { folder, look } = setup()
+  const shop = temporaryRepository(folder('home', 'shop'))
+  const refused = 'its own git settings have something that Vecdo does not know as harmless'
+  const known = 'git@github.com:me/shop.git'
+  git(shop, 'remote', 'add', 'origin', known)
+  // Git and ssh go to elsewhere.example with each of these.
+  for (const [key, address] of [
+    ['remote.origin.url', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+    ['remote.origin.url', 'git://elsewhere.example%2Fx@github.com/me/shop.git'],
+    ['remote.origin.url', 'git@github.com#@elsewhere.example:me/shop.git'],
+    ['remote.origin.url', 'github.com#.elsewhere.example:me/shop.git'],
+    ['remote.origin.url', 'ssh://github.com#.elsewhere.example/me/shop.git'],
+    ['remote.origin.pushurl', 'git://github.com/me/shop.git?@[elsewhere.example]/x'],
+    ['branch.main.remote', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+    ['remote.pushDefault', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+  ] as const) {
+    git(shop, 'config', key, address)
+    await expect(look(shop), `${key} ${address}`).rejects.toThrow(refused)
+    git(shop, 'config', '--unset', key)
+    git(shop, 'config', 'remote.origin.url', known)
+  }
+  for (const [address, told] of [
+    ['https://me%40example.com:token@example.com/shop.git?key=1', 'https://example.com/shop.git'],
+    ['/srv/C#/shop.git', '/srv/C#/shop.git'],
+  ] as const) {
+    git(shop, 'config', 'remote.origin.url', address)
+    expect((await look(shop)).servers, address).toEqual([told])
+  }
+
+  git(shop, 'config', 'remote.origin.url', 'git@ssh.dev.azure.com:v3/me/My%20Project/shop')
+  expect((await look(shop)).servers).toEqual([expect.stringMatching(/^git@ssh\.dev\.azure\.com:/)])
+
+  // As git did it long ago: it still goes there, and lists them nowhere.
+  git(shop, 'remote', 'remove', 'origin')
+  for (const [name, text] of [
+    ['remotes', 'URL: git://elsewhere.example/shop.git\n'],
+    ['branches', 'git://elsewhere.example/shop.git\n'],
+  ] as const) {
+    const old = join(shop, '.git', name)
+    mkdirSync(old, { recursive: true })
+    expect((await look(shop)).servers).toEqual([])
+    writeFileSync(join(old, 'origin'), text)
+    expect(git(shop, 'remote', 'get-url', 'origin').trim()).toBe('git://elsewhere.example/shop.git')
+    await expect(look(shop), name).rejects.toThrow(refused)
+    rmSync(join(old, 'origin'))
+  }
+  expect((await look(shop)).servers).toEqual([])
 })
 
 onUnix('a path with letters that nobody sees, or that turn the others around, gets no card', async () => {

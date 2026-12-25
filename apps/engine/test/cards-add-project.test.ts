@@ -8,7 +8,7 @@ import { Backups } from '../src/backups.ts'
 import { addProjectAt } from '../src/cards/add-project.ts'
 import type { CardAt } from '../src/cards/kind.ts'
 import { linkFolder } from '../src/platform.ts'
-import { type Places, placesOf } from '../src/project-folder.ts'
+import type { Places } from '../src/project-folder.ts'
 import { Store } from '../src/store.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -47,7 +47,13 @@ async function world() {
       () => 'a card',
       (error: Error) => error.message,
     )
-  const press = ({ cardId, words }: Asked) => client().request('bot.pressCard', { id: cardId, words })
+  /** What the press did. The answer comes before that on a busy computer. */
+  const press = async ({ cardId, words }: Asked) => {
+    const card = await client().request('bot.pressCard', { id: cardId, words })
+    const now = async () => (await client().request('bot.cards', {})).find(({ id }) => id === cardId) ?? card
+    await vi.waitFor(async () => expect((await now()).state).not.toBe('doing'), PATIENTLY)
+    return now()
+  }
   const paths = async () => (await client().request('project.list', {})).map(({ path }) => path)
   return { ...own, kind, home, folder, adds, cards, shown, heard, press, paths }
 }
@@ -235,7 +241,7 @@ test('a folder that is swapped while it is being added is not added', async () =
   }
 })
 
-test('one that was removed comes back with nothing that was set for it, and the real places are those of the engine', async () => {
+test('one that was removed comes back with nothing that was set for it but its rules, which the card says', async () => {
   const { folder, press, shown, client } = await world()
   const shop = temporaryRepository(folder('shop'))
   writeFileSync(join(shop, 'a'), '')
@@ -244,9 +250,17 @@ test('one that was removed comes back with nothing that was set for it, and the 
   await client().request('project.rename', { id, name: 'Mine' })
   await client().request('project.remove', { id })
   const asked = await shown(`Add ${shop} again`, shop)
+  expect(asked.words.notes).toContain('It was a project before: its rules and its memory count again.')
   expect(await press(asked)).toMatchObject({ state: 'done' })
   const again = (await client().request('project.list', {})).find(({ path }) => path === shop)
   expect(again).toMatchObject({ id, name: 'shop', access: 'guarded' })
-  // The kind that Vecdo has closes its temporary folders, where all of this is.
-  expect(placesOf('/data').inside.length).toBeGreaterThan(3)
+})
+
+test('the kind that Vecdo has closes the places of this computer and its own data', async () => {
+  const bot = await setup()
+  const prepare = (path: string) =>
+    bot.tell(`Add ${path} as a project`, tool('prepare_card', { kind: 'add-project', values: { path } }))
+  expect(await prepare(realpathSync.native(temporaryFolder()))).toContain('the system, its programs or temporary files')
+  expect(await prepare(realpathSync.native(bot.data))).toContain('this belongs to Vecdo itself')
+  expect(await bot.client().request('bot.cards', {})).toEqual([])
 })

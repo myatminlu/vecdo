@@ -45,8 +45,9 @@ import {
   keepPlain,
   US,
 } from './backups.ts'
-import { gitEnv, gitProgram, isWhereItShouldBe, NO_SUBMODULES, UNGUARDED_GIT, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
+import { notCommitted } from './not-committed.ts'
 import {
   createOwn,
   isOwnFolder,
@@ -283,15 +284,6 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   } catch (error) {
     throw new RequestError('invalid', (error as { stderr?: string }).stderr?.trim() || String(error))
   }
-}
-
-/**
- * `git status --porcelain` of a folder, without the lock that git takes to write down what it found while it looked: the
- * agent's or the user's own git may need the index at that moment, and would stop with "index.lock: File exists", and an
- * engine that is killed while it looks would leave the lock there.
- */
-function statusOf(folder: string, ...args: string[]): Promise<string> {
-  return git(folder, '--no-optional-locks', 'status', '--porcelain', NO_SUBMODULES, ...args)
 }
 
 /** What `addProject` is about to store: the real path, and whether its tasks work in worktrees of its git. */
@@ -565,8 +557,8 @@ export class Workspaces {
     const ours = checkedOutIn === real(project.path) || workspaceId !== null
     if (!ours || !existsSync(checkedOutIn)) return 'elsewhere'
     if (workspaceId && this.#works(workspaceId)) return 'working'
-    const changed = await statusOf(checkedOutIn, '--untracked-files=no').catch(() => '?')
-    return changed ? 'changed' : 'ready'
+    const open = await notCommitted(checkedOutIn, 'no').catch(() => null)
+    return open?.length === 0 ? 'ready' : 'changed'
   }
 
   /** Whether an agent works in a task now, or waits for an answer. */
@@ -805,7 +797,7 @@ export class Workspaces {
         )
       }
     }
-    const changed = (await statusOf(folder).catch(() => '')).split('\n').filter(Boolean).length
+    const changed = (await notCommitted(folder).catch(() => [])).length
     lines.push(
       changed === 0
         ? 'Nothing is changed without a commit, so nothing is lost.'
@@ -1647,7 +1639,7 @@ export class Workspaces {
   async hasWork(id: string): Promise<boolean> {
     for (const part of this.#parts(id)) {
       if ((await git(part.path, 'rev-parse', 'HEAD').catch(() => null)) !== part.base) return true
-      if ((await statusOf(part.path).catch(() => '?')) !== '') return true
+      if ((await notCommitted(part.path).catch(() => null))?.length !== 0) return true
     }
     return false
   }
@@ -1692,8 +1684,7 @@ export class Workspaces {
       // Never 0: what is in no main branch is work, however git counts it.
       commits += Math.max(1, Number(await git(source, 'rev-list', '--count', ...range)) || 0)
     }
-    const status = await statusOf(path, '--untracked-files=all')
-    const files = status.split('\n').filter(Boolean).length
+    const files = (await notCommitted(path, 'all')).length
     return { changed: head !== base || files > 0, commits, files, onlyHere: await onlyHereOf(path, source) }
   }
 
@@ -1921,34 +1912,29 @@ export class Workspaces {
           () => {},
         )
       }
-      const commits = Number(await git(part.path, 'rev-list', '--count', `HEAD..${into.ref}`))
+      // Both as they are now: a fetch or another task can move main while git works, and the files of one main with the
+      // commits of a newer one would take back what came in between.
+      const [head, main] = await Promise.all(
+        ['HEAD', into.ref].map((ref) => git(part.path, 'rev-parse', '--verify', `${ref}^{commit}`)),
+      )
+      if (!head || !main) throw new RequestError('invalid', `${part.name} has no commit to update.`)
       const branch = into.name
+      const commits = Number(await git(part.path, 'rev-list', '--count', `${head}..${main}`))
       if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
       // Git works the merge out first without touching the folder: lines that both changed are for the agent.
-      const head = await git(part.path, 'rev-parse', 'HEAD')
-      const tried = await exec(
-        gitProgram(),
-        [
-          ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
-          ...[head, into.ref],
-        ],
-        { env: gitEnv() },
-      ).then(
-        ({ stdout }) => ({ tree: stdout.trim(), files: [], said: '' }),
-        ({ stdout = '', stderr = '' }: { stdout?: string; stderr?: string }) => ({
-          ...{ tree: null, files: stdout.split('\n').slice(1).filter(Boolean), said: stderr.trim() },
-        }),
-      )
-      if (tried.files.length > 0) return { state: 'agent', branch, commits, files: tried.files }
-      if (!tried.tree) throw new RequestError('invalid', `Git could not work out the merge of ${branch}: ${tried.said}`)
+      const tried = (await isAncestor(part.path, head, main)) ? null : await mergedTree(part.path, head, main)
+      if (tried && 'files' in tried) return { state: 'agent', branch, commits, files: tried.files }
       // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
-      const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
-      const open = notCommitted(await statusOf(part.path, '-z', '--untracked-files=all'))
+      const changes = await git(part.path, 'diff', '--name-only', '--no-renames', '-z', `${head}...${main}`)
+      const incoming = new Set(changes.split('\0').filter(Boolean))
+      const open = (await notCommitted(part.path, 'all')).flatMap(({ path, from }) => (from ? [path, from] : [path]))
       const touched = [...new Set(open.filter((file) => incoming.has(file)))]
       if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
-      const isForward = await isAncestor(part.path, head, into.ref)
-      const merged = isForward ? into.ref : await mergeCommit(part.path, tried.tree, head, into.ref)
-      await git(part.path, 'merge', '--ff-only', '--quiet', merged)
+      if (tried) {
+        await provenMain(part.path, main, branch)
+        const merged = await mergeCommit(part.path, tried.tree, head, { ref: into.ref, commit: main })
+        await git(part.path, 'merge', '--ff-only', '--no-verify-signatures', '--quiet', merged)
+      } else await git(part.path, 'merge', '--ff-only', '--quiet', main)
       return { state: 'updated', branch, commits, files: [] }
     })
   }
@@ -2573,19 +2559,6 @@ async function currentBranch(folder: string): Promise<string | null> {
   return (await git(folder, 'symbolic-ref', '--short', '--quiet', 'HEAD').catch(() => '')) || null
 }
 
-/** The paths in `git status --porcelain -z`, with both names of a file that was renamed or copied. */
-function notCommitted(status: string): string[] {
-  const entries = status.split('\0')
-  const paths: string[] = []
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index] ?? ''
-    if (entry.length < 4) continue
-    paths.push(entry.slice(3))
-    if (/[RC]/.test(entry.slice(0, 2))) paths.push(entries[++index] ?? '')
-  }
-  return paths.filter(Boolean)
-}
-
 /** How many of what came to main a folder of a task lists at most, see `Behind`. */
 const BEHIND_TITLES = 10
 /** GitHub's own message of a merge of a pull request, whose next line is the title of the pull request. */
@@ -2894,18 +2867,48 @@ async function remotesOf(path: string): Promise<Set<string>> {
 const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | 'workspaceId'>) =>
   branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null
 
+/** What a merge of two commits gives, without touching a folder: its files, or those with lines that both changed. */
+async function mergedTree(path: string, head: string, main: string): Promise<{ tree: string } | { files: string[] }> {
+  const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', head, main]
+  try {
+    const command = [...unguardedGit(path), ...args]
+    const { stdout } = await exec(gitProgram(), command, { maxBuffer: GIT_OUTPUT, env: gitEnv() })
+    return { tree: stdout.trim() }
+  } catch (error) {
+    const { code, stdout = '', stderr = '' } = error as { code?: unknown; stdout?: string; stderr?: string }
+    const files = stdout.split('\n').slice(1).filter(Boolean)
+    if (files.length > 0) return { files }
+    // Git answers with how it is used when it does not know something.
+    const why = code === 129 ? 'this needs git 2.38 or newer.' : stderr.trim()
+    throw new RequestError('invalid', `Git could not work out the merge: ${why}`)
+  }
+}
+
+/** `merge.verifySignatures` of the user, which git would ask of the merge that Vecdo makes, and not of main. */
+async function provenMain(path: string, main: string, branch: string): Promise<void> {
+  const asks = await git(path, 'config', '--type=bool', '--get', 'merge.verifySignatures').catch(() => '')
+  if (asks !== 'true' || (await git(path, 'show', '-s', '--no-show-signature', '--format=%G?', main)) === 'G') return
+  const why = `the newest commit of ${branch} has no signature that git trusts, which merge.verifySignatures of your git settings asks for`
+  throw new RequestError('invalid', `Nothing was merged: ${why}.`)
+}
+
 /**
  * The commit of a merge whose files git has worked out already, like that of `git merge`, which then is a fast-forward:
  * for any other, git first puts aside what is not committed, and looks into the submodules for it (`UNGUARDED_GIT`).
  */
-async function mergeCommit(path: string, tree: string, head: string, into: string): Promise<string> {
-  const name = into.replace(/^refs\/(remotes|heads)\//, '')
-  const what = into.startsWith('refs/remotes/') ? 'remote-tracking branch' : 'branch'
+async function mergeCommit(
+  path: string,
+  tree: string,
+  head: string,
+  main: { ref: string; commit: string },
+): Promise<string> {
+  const name = main.ref.replace(/^refs\/(remotes|heads)\//, '')
+  const what = main.ref.startsWith('refs/remotes/') ? 'remote-tracking branch' : 'branch'
   const branch = await currentBranch(path)
   const message = `Merge ${what} '${name}'${branch ? ` into ${branch}` : ''}`
   const signs = await git(path, 'config', '--type=bool', '--get', 'commit.gpgSign').catch(() => '')
   const sign = signs === 'true' ? ['-S'] : []
-  return git(path, 'commit-tree', ...sign, tree, '-p', head, '-p', into, '-m', message)
+  return git(path, 'commit-tree', ...sign, tree, '-p', head, '-p', main.commit, '-m', message)
 }
 
 /** Whether commit `older` is in the history of `newer`. */

@@ -25,7 +25,8 @@ import { type CardAt, CardRefused, cardKind } from './kind.ts'
 // - It is more than one project, like the home folder, or holds what no agent may read, like keys, the logins of the
 //   accounts or Vecdo's own data (`closedPlace`).
 // - It comes with more than a new project has. It has the default permissions, never Full access, and one that was
-//   removed before comes back with nothing that was set for it (`Store.addProject`).
+//   removed before comes back with nothing that was set for it (`Store.addProject`) but its rules and its memory, which
+//   agents read from the first task on, so the card says that they count again.
 
 interface Change extends ProjectFound {
   /** The id of the project, the same however often it is added. */
@@ -42,7 +43,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
   return cardKind({
     name: 'add-project',
     about:
-      'The owner wants a folder of this computer to be a project in Vecdo. Only one that they named in their message to you now, by its whole path or with ~, or that they added to it. For any other ask them to write its whole path or to add the folder to their message.',
+      'The owner wants a folder of this computer to be a project in Vecdo. Only one that they named in their message to you now, by its whole path or with ~, or that they added to it. For any other ask them to write its whole path in quotes or to add the folder to their message.',
     values: z.object({
       path: z.string().trim().min(1).max(4_000).describe('The folder, by its path as the owner wrote it'),
       goesOn: z
@@ -58,7 +59,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       const path = /^(~\/|\/|[a-z]:[\\/])/i.test(plain) ? wholePath(plain, home, home) : null
       if (path === null || !isNamed(path, at.owner, { home, windows: isWindows })) {
         throw new CardRefused(
-          'The owner did not name this folder in their message, so nothing looked for it. Ask them to write its whole path, in quotes when it has spaces, or to add the folder to their message.',
+          'The owner did not name this folder in their message, so nothing looked for it. Ask them to write its whole path in quotes, or to add the folder to their message.',
         )
       }
       const real = onDisk(path)
@@ -100,6 +101,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
           ...twins
             .map((twin) => `There is a project with this name already, in ${inLine(twin.path, 300)}.`)
             .slice(0, 3),
+          ...(store.wasProject(path) ? ['It was a project before: its rules and its memory count again.'] : []),
           'Adding it changes nothing in the folder.',
           ...(goesOn ? ['Vecdo Bot is told once it is there, and goes on with what you asked for in it.'] : []),
         ],

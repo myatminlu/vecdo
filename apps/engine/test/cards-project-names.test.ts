@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { temporaryRepository } from './helpers.ts'
-import { setup, tool } from './vecdo-bot-setup.ts'
+import { PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
 
 // The cards with which Vecdo Bot renames a project (cards/rename-project.ts) and hides it from the sidebar
 // (cards/hide-project.ts).
@@ -21,7 +21,13 @@ async function world() {
     if (!asked) throw new Error(said)
     return asked
   }
-  const press = ({ cardId, words }: Asked) => client().request('bot.pressCard', { id: cardId, words })
+  /** What the press did. The answer comes before that on a busy computer. */
+  const press = async ({ cardId, words }: Asked) => {
+    const card = await client().request('bot.pressCard', { id: cardId, words })
+    const now = async () => (await client().request('bot.cards', {})).find(({ id }) => id === cardId) ?? card
+    await vi.waitFor(async () => expect((await now()).state).not.toBe('doing'), PATIENTLY)
+    return now()
+  }
   const add = async (name: string) => {
     const { id } = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
     return client().request('project.rename', { id, name })
