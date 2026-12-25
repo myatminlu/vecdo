@@ -1,24 +1,38 @@
 import { mkdirSync } from 'node:fs'
-import type { BotCheck, Decision, Family, Turn } from '@vecdo/protocol'
+import { type BotCheck, type Decision, type Family, type Turn, writerOf } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, cutTo } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 import { botWorker, toldAccess } from './vecdo-bot-rules.ts'
-import { CHECKER_INSTRUCTIONS, checkText, type RuleTold } from './vecdo-bot-words.ts'
+import { CHECKER_INSTRUCTIONS, checkText, type RuleTold, untrusted } from './vecdo-bot-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
 // and what the engine knows, never what the task said nor why the bot would allow it: whoever fools one of the two has
 // to fool the other with something else. It has no tool at all, and anything but a clear yes is a question to the user.
+//
+// Of a line that Vecdo cannot read first (bot-scripts.ts) it sees the files that it runs too, what its task was given to
+// do, and what went on there before. Without that it could not tell of which work a few lines of code are a step.
 
 /** How long it may take, then nobody is sure. */
 const CHECK_MS = 2 * 60_000
 /** How much of what the user wrote it reads, of the chat of the bot and of the task: the newest. */
 const WORDS = 12
 const LETTERS = 8_000
+/** Who gives a task its work, for the check, and how many tokens of each message it reads. */
+const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
+  user: 'The owner',
+  bot: 'Vecdo Bot',
+  task: 'The agent of another task',
+}
+const WORK = 1_500
+/** How many of the lines that ran in a task before, and how many letters of each. */
+const BEFORE = { lines: 8, letters: 300 }
 
 const OVER = Symbol('over')
 
@@ -71,20 +85,30 @@ export class Checker {
   /**
    * Whether a command is what the user asked for, does what its kind says and sends nothing out. `turn`: the turn of
    * Vecdo Bot, for which what it uses counts. `rule`: what the user's own answers made of it, by which it goes on
-   * without a question. Never fails: what goes wrong is unsure.
+   * without a question. `script`: all that it runs, where Vecdo cannot read that first. Never fails: what goes wrong is
+   * unsure.
    */
-  async check(turn: Turn, decision: Decision, stop: AbortSignal, rule: RuleTold | null = null): Promise<BotCheck> {
+  async check(
+    turn: Turn,
+    decision: Decision,
+    stop: AbortSignal,
+    rule: RuleTold | null = null,
+    script: Script | null = null,
+  ): Promise<BotCheck> {
     const worker = botWorker(this.#store, { now: this.#now() })
     if (this.#closed || stop.aborted) return unsure('It was stopped.')
     if ('problem' in worker) return unsure('There was no login to check it with.')
-    const words = this.#words(turn.chatId, decision.chatId)
+    // Of a task that another chat split off, the user may have said there what they want.
+    const main = script && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
+    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId])
     if (!words.written) return unsure('You wrote nothing that it could be compared with.')
     const { account, model } = worker
     const { family } = account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
       return unsure('The program that checks was being updated.')
     const job: Job = { family, run: null }
-    const running = run(this.#adapters[family], this.#input(worker, this.#text(decision, words, rule)), job, (used) =>
+    const input = this.#input(worker, this.#text(decision, words, rule, script))
+    const running = run(this.#adapters[family], input, job, (used) =>
       this.#store.recordUsage({ turnId: turn.id, accountId: account.id, model, kind: 'check', ...used }),
     )
     // Until it has really ended, also when nobody waits for it any more.
@@ -115,11 +139,11 @@ export class Checker {
   }
 
   /**
-   * What the user wrote themselves to the bot and in the task, the oldest first, as much as fits, and apart from it what
-   * they said to Talk: a model wrote that down, so it is no proof of what they asked for.
+   * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
+   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for.
    */
-  #words(botChatId: string, chatId: string): { written: string; heard: string } {
-    const said = [botChatId, chatId].flatMap((id) =>
+  #words(chatIds: string[]): { written: string; heard: string } {
+    const said = [...new Set(chatIds)].flatMap((id) =>
       this.#store.ownerWords(id, WORDS).map((word) => ({ ...word, text: this.#store.quoted(id, word.text) })),
     )
     const parts: { byVoice: boolean; part: string }[] = []
@@ -137,7 +161,41 @@ export class Checker {
     }
   }
 
-  #text(decision: Decision, words: { written: string; heard: string }, rule: RuleTold | null): string {
+  /**
+   * What the agent of a task was given to do, when it began and in this turn, each with who wrote it. Not what `written`
+   * has already, and never what the agent said itself, as when it planned to look at something again.
+   */
+  #work({ chatId, turnId }: Decision, written: string): string {
+    const [first] = this.#store.readEvents(chatId, 0, 1)
+    const began = [first?.turnId === turnId ? null : first?.event, this.#store.startOf(turnId)]
+    return began
+      .flatMap((event) => {
+        // With words of the question around it, or only so that the task goes on, or as a program heard it.
+        if (event?.type !== 'turn.started' || event.byCorrection || event.resumed || event.byVoice) return []
+        const who = event.automationId ? 'An automation of the owner' : GAVE[writerOf(event)]
+        const text = withoutSecrets(this.#store.quoted(chatId, event.text)).trim()
+        return who && text && !written.includes(text) ? [`${who} wrote:\n${untrusted(cutTo(text, WORK))}`] : []
+      })
+      .join('\n')
+  }
+
+  /** What Vecdo Bot let go on in a task before, the newest last: small steps may do together what none does alone. */
+  #before({ chatId }: Decision): string[] {
+    return this.#store
+      .listBotLog(BEFORE.lines, { kinds: ['script', 'allow'], chatId })
+      .flatMap(({ decisionId }) => {
+        const ran = decisionId ? this.#store.findDecision(decisionId) : undefined
+        return ran ? [`- ${inLine(withoutSecrets(ran.detail ?? ran.title), BEFORE.letters)}`] : []
+      })
+      .toReversed()
+  }
+
+  #text(
+    decision: Decision,
+    words: { written: string; heard: string },
+    rule: RuleTold | null,
+    script: Script | null,
+  ): string {
     const { workspaceId } = this.#store.getChat(decision.chatId)
     const { branch, projectId } = this.#store.getWorkspace(workspaceId)
     const { access } = toldAccess(this.#store, projectId, decision.chatId)
@@ -149,9 +207,15 @@ export class Checker {
       project: this.#store.getProject(projectId).name,
       branch,
       access,
-      backup: decision.backup?.text ?? null,
+      // Where Vecdo keeps nothing, its words only say why.
+      backup: decision.backup?.kept ? decision.backup.text : null,
       outside: this.#store.outsideOf(decision.chatId)?.what ?? null,
       rule,
+      script: script && {
+        work: this.#work(decision, words.written),
+        files: filesText(script),
+        before: this.#before(decision),
+      },
     })
   }
 

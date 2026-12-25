@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { isAbsolute, relative } from 'node:path'
+import { basename, isAbsolute, relative } from 'node:path'
 import {
   accessSubject,
   allowedSubject,
@@ -26,6 +26,7 @@ import type { Permission, Question, TurnInput } from './adapter.ts'
 import { allows, isUndecided, noOf, recommendedIn, refusedByBot } from './aside.ts'
 import type { Authority, Judged, Part } from './authority.ts'
 import type { Backups, Taking } from './backups.ts'
+import { type Look, scriptOf, theirsNow } from './bot-scripts.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import { asideWords, DROPPED_WORDS, onlyReports, WAY_WORDS } from './instructions.ts'
@@ -132,6 +133,8 @@ export class Decisions {
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
+  /** What the line of a waiting question runs, where Vecdo cannot read that first, for Vecdo Bot (bot-scripts.ts). */
+  readonly #scripts = new Map<string, Look>()
   /** The backups that are being made for waiting questions, so that none is made twice. */
   readonly #keeping = new Map<string, Promise<Backup | null>>()
 
@@ -542,7 +545,12 @@ export class Decisions {
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
     // that, or where what it is stays theirs. A database elsewhere, or where Vecdo cannot tell, has no `goes`.
     const kept = !ofGit && unasked && PASSES_HERE
-    const parts: Part[] = open.map(({ category, own, apart }, n) => ({ category, own, apart, kept, way: ways[n] }))
+    const look = guarded ? this.#lookAt(turn, found, { command, line: detail, workspace, folder, shell }) : null
+    if (look) this.#scripts.set(id, look)
+    const script = look?.shown
+    const parts: Part[] = open.map(({ category, own, apart }, n) => {
+      return { category, own, apart, kept, script, way: ways[n] }
+    })
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
@@ -576,8 +584,51 @@ export class Decisions {
       throw error
     } finally {
       this.#taken.delete(id)
+      this.#scripts.delete(id)
       this.#keeping.delete(id)
     }
+  }
+
+  /** What the line of a waiting question runs, where Vecdo cannot read that first. `null` for every other question. */
+  scriptOf(id: string): Look | null {
+    return this.#scripts.get(id) ?? null
+  }
+
+  /**
+   * All that a line runs of which Vecdo only cannot read that first, for Vecdo Bot (bot-scripts.ts), and nothing else in
+   * it is asked. `null` where the bot has no say: in a task that it does not lead, in a chat of This computer, outside
+   * the data guard, and where the user wants to be asked every time.
+   */
+  #lookAt(
+    { chatId }: Turn,
+    found: readonly Concern[],
+    asked: { command: string; line: string; workspace: string | readonly string[]; folder?: string; shell: Dialect },
+  ): Look | null {
+    const { command, line, workspace, folder, shell } = asked
+    const projectId = this.#store.projectOf(chatId)
+    // Both when it is asked and in the moment of the answer: the user may have said otherwise while it was checked.
+    const isBots = () => {
+      const { unguarded, led } = accessOf(this.#store, projectId, chatId)
+      const { computer } = this.#store.getProject(projectId)
+      return led && !unguarded && !computer && !this.#store.getSettings().askBefore.unread
+    }
+    if (!isBots() || shell !== 'sh') return null
+    if (!found.every((concern) => concern.unread || (!concern.told && !this.#asks(concern)))) return null
+    const secrets = this.#secretsOf(chatId)
+    const now = () => {
+      if (!isBots()) return theirsNow('What Vecdo Bot may answer here changed since this was asked.')
+      return scriptOf(line, {
+        folders: typeof workspace === 'string' ? [workspace] : workspace,
+        read: () => {
+          const { judged, taken } = this.#read(chatId, command, workspace, folder, shell).found
+          return { concerns: judged, takes: taken.length > 0 }
+        },
+        asks: (concern) => this.#asks(concern),
+        keeps: (text) =>
+          this.#store.hides(chatId, text) !== text || (secrets !== null && text.includes(basename(secrets))),
+      })
+    }
+    return { shown: now(), now }
   }
 
   /**
@@ -660,18 +711,8 @@ export class Decisions {
     shell: Dialect,
     unguarded = false,
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
-    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
-    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
-    const { computer, access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
-    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
-    const began = this.#store.getChat(turn.chatId).createdAt
-    // And the secrets of its own task are the agent's to use in a command, never those of another task.
-    const { found: read, reached: inVecdo } = reachesVecdo(() =>
-      withOwnSecrets(this.#secretsOf(turn.chatId), () =>
-        sinceChat(began, () => takingDatabases(() => concernsOf(command, workspace, folder, 0, outside, shell))),
-      ),
-    )
+    const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
+    const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { judged: concerns, ...databases } = read
     if (inVecdo) this.#gate?.touched(turn.chatId)
     if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
@@ -688,6 +729,29 @@ export class Decisions {
       concerns.map((concern) => worktreeRemoval(concern, { kept, own, computer: computer === true })),
     )
     return { concerns: bySeverity(found.filter((concern) => concern !== null)), ...databases }
+  }
+
+  /** What the policy reads in a command line of a chat, with the databases that it takes and whether it wants files of Vecdo. */
+  #read(
+    chatId: string,
+    command: string,
+    workspace: string | readonly string[],
+    folder: string | undefined,
+    shell: Dialect,
+    unguarded = false,
+  ) {
+    // In a chat of This computer, deleting outside the agent's own folder is asked too, and so it is with Full access or
+    // outside the data guard, where nothing guards the folders outside the task, as the re-review of cc88d93 asked.
+    const { computer, access } = this.#store.getProject(this.#store.projectOf(chatId))
+    const outside = computer ? true : access === 'full' || unguarded ? 'full' : false
+    // The files that set up a shell count without reading them only as they were before the chat began (R5-1).
+    const began = this.#store.getChat(chatId).createdAt
+    // And the secrets of its own task are the agent's to use in a command, never those of another task.
+    return reachesVecdo(() =>
+      withOwnSecrets(this.#secretsOf(chatId), () =>
+        sinceChat(began, () => takingDatabases(() => concernsOf(command, workspace, folder, 0, outside, shell))),
+      ),
+    )
   }
 
   /**

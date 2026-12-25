@@ -541,9 +541,10 @@ export class Store {
     return action.chatId ? this.quoted(action.chatId, action) : action
   }
 
-  /** What Vecdo Bot did, the newest first. */
-  listBotLog(limit: number): BotAction[] {
-    return this.#db.select().from(botLog).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
+  /** What Vecdo Bot did, the newest first, also only of some kinds in one chat. */
+  listBotLog(limit: number, { kinds, chatId }: { kinds?: string[]; chatId?: string } = {}): BotAction[] {
+    const only = and(kinds ? inArray(botLog.kind, kinds) : undefined, chatId ? eq(botLog.chatId, chatId) : undefined)
+    return this.#db.select().from(botLog).where(only).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
   }
 
   /**
