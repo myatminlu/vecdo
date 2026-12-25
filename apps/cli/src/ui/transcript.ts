@@ -22,6 +22,7 @@ import {
   wokeTasks,
   workedUntil,
 } from '@vecdo/protocol'
+import { DoneCount, notRunWords } from '../done.ts'
 import {
   answeredWords,
   describeAbout,
@@ -65,6 +66,8 @@ export class Transcript extends Container {
   /** The reviews of the turn, and whether the one of now looks at only the fixes of what the one before found. */
   readonly #reviews = new TurnReviews()
   #fixes = false
+  /** What went without asking in the turn of now, for one line at its end: every command is in the log. */
+  readonly #done = new DoneCount()
 
   constructor(accountName: (id: string) => string) {
     super()
@@ -118,6 +121,7 @@ export class Transcript extends Container {
       case 'turn.started': {
         this.#cost = 0
         this.#skills.clear()
+        this.#done.clear()
         if (event.movedFrom)
           this.say(
             `${this.#accountName(event.movedFrom)} is paused. ${this.#accountName(event.accountId)} goes on.`,
@@ -171,7 +175,9 @@ export class Transcript extends Container {
         // Right below it when nothing came in between, otherwise with the name.
         if (!event.ok) {
           const name = event.id === this.#lastTool ? '' : ` ${this.#tools.get(event.id) ?? ''}`
-          this.#tool(`  ${red('└ failed')}${quiet(name)}`)
+          this.#tool(
+            event.instead ? quiet(`  └ ${notRunWords(event.instead)}${name}`) : `  ${red('└ failed')}${quiet(name)}`,
+          )
         }
         break
       case 'message.added':
@@ -220,6 +226,9 @@ export class Transcript extends Container {
         break
       case 'unread.ran':
         this.say(unreadWords(event), quiet)
+        break
+      case 'passed':
+        this.#done.add(event)
         break
       case 'lead.asked':
       case 'lend.asked':
@@ -352,6 +361,9 @@ export class Transcript extends Container {
   }
 
   #end(event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>): void {
+    const done = this.#done.line()
+    if (done) this.say(done)
+    this.#done.clear()
     const took = duration(this.#work.worked?.ms ?? 0) + (this.#cost ? ` · ${dollars(this.#cost)}` : '')
     if (event.type === 'turn.paused') {
       this.say(`${pausedBy(event)} after ${took}. ${pausedDetail(event)} To go on: /unpause`.replace('  ', ' '), amber)
