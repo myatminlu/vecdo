@@ -6,6 +6,7 @@ import {
   type Decision,
   EFFORT_NAMES,
   type Job,
+  letDoLine,
   type News,
   pausedBy,
   problemsIn,
@@ -13,6 +14,7 @@ import {
   type Reference,
   retriesOf,
   type SharedFolder,
+  stoppedBy,
   type TextChip,
   type Worked,
   workedUntil,
@@ -42,7 +44,11 @@ import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
+import { InsteadLine } from '../bot/AsideList.tsx'
+import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
+import { isAboutAll } from '../bot/everything.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -127,7 +133,7 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
-import { WakeLine } from './WakeLine.tsx'
+import { VecdoLine, WakeLine } from './WakeLine.tsx'
 
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
@@ -278,9 +284,11 @@ export function Conversation({
   const lastKey = blocks.findLast(
     (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
   )?.key
-  // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user.
+  // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
+  // what nobody answered.
   const notOfUser = (block: AnswerBlock) =>
     block.byBot === true ||
+    block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const shown = withAnswersTogether(blocks, notOfUser)
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
@@ -301,12 +309,22 @@ export function Conversation({
     ),
   )
 
-  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
-  const passed = new Set(
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves. That everything
+  // was handed over since answers only a card for that: what came with it says so on its own card.
+  const passedBy = (answers: (block: Block) => boolean, all: boolean) =>
     blocks
-      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
-      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
-  )
+      .slice(0, blocks.findLastIndex(answers) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' && !!block.everything === all ? [block.key] : []))
+  const passed = new Set([
+    ...passedBy((block) => isOwnWords(block) || isAboutAll(block), true),
+    ...passedBy(isOwnWords, false),
+  ])
+
+  // Everything at once is asked for, and said of it what the user can do then, only where that stands last.
+  const lastOfAll = new Set([
+    blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
+    blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
+  ])
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -385,6 +403,8 @@ export function Conversation({
                     onOpenTask={onOpenTask}
                   />
                 )
+              // What the user let the task do, as Vecdo told it: they pressed a button and wrote nothing.
+              if (block.letDo) return <VecdoLine key={block.key} words={letDoLine(block.letDo)} at={block.at} />
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key} data-message={block.key}>
@@ -518,9 +538,19 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return (
+              return block.everything ? (
+                <EverythingCard
+                  key={block.key}
+                  id={block.key}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                  last={lastOfAll.has(block.key)}
+                />
+              ) : (
                 <LeadCard
                   key={block.key}
+                  id={block.key}
                   workspaceIds={block.workspaceIds}
                   projectIds={block.projectIds}
                   until={block.until}
@@ -547,13 +577,14 @@ export function Conversation({
               return <MovedLine key={key} {...moved} />
             }
             case 'handed':
-              return (
+              return block.everything ? (
+                <EverythingLine key={block.key} did={block.did} text={block.text} last={lastOfAll.has(block.key)} />
+              ) : (
                 <HandedLine
                   key={block.key}
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
-                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
@@ -659,6 +690,17 @@ export function Conversation({
                 />
               )
             case 'answer': {
+              if (block.instead)
+                return (
+                  <InsteadLine
+                    key={block.key}
+                    question={block.question}
+                    answered={block}
+                    at={block.at}
+                    decision={answered.get(block.decisionId) ?? byBot.find(({ id }) => id === block.decisionId) ?? null}
+                    folder={folder}
+                  />
+                )
               if (block.byBot) {
                 const why = byBot.find(({ id }) => id === block.decisionId) ?? null
                 return <BotAnswered key={block.key} question={block.question} answer={block.answer} decision={why} />
@@ -779,7 +821,7 @@ export function Conversation({
               if (note.by === 'user') {
                 return (
                   <Ended key={block.key} ms={note.ms} copy={copy}>
-                    Stopped by you
+                    {stoppedBy(note)}
                   </Ended>
                 )
               }
@@ -2183,8 +2225,18 @@ function MemberLine({
           </button>
         </div>
       )
+    case 'letDo':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <p className={styles.memberEnded}>{line.text}</p>
+        </div>
+      )
     case 'answered': {
-      const permission = line.byBot ? null : permissionOf(answered, line.decisionId)
+      const decided = answered.get(line.decisionId) ?? null
+      const instead = insteadWords(line, decided, answered.get(decided?.aside?.of ?? ''))
+      const question = instead && decided && isPermission(decided) ? asideTitle(line.question) : line.question
+      const permission = line.byBot || instead ? null : permissionOf(answered, line.decisionId)
       if (permission)
         return (
           <div className={styles.memberLine}>
@@ -2200,12 +2252,12 @@ function MemberLine({
       return (
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
-          <p className={styles.memberAnswered} data-copy-text={`${line.question} → ${line.answer}`}>
-            <span className={styles.memberQuestion}>{line.question}</span>
+          <p className={styles.memberAnswered} data-copy-text={`${question} → ${instead ?? line.answer}`}>
+            <span className={styles.memberQuestion}>{question}</span>
             <span className={styles.memberArrow}>→</span>
             <span className={styles.memberAnswer}>
-              {line.answer}
-              {line.byBot && ` · ${BY_THE_BOT}`}
+              {instead ?? line.answer}
+              {line.byBot && !instead && ` · ${BY_THE_BOT}`}
             </span>
             <span className={styles.memberTime} data-copy="skip">
               {timeOfDay(line.at)}

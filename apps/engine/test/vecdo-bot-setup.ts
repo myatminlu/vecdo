@@ -98,6 +98,13 @@ export function decisionIn(text: string, words = ''): string {
  */
 const JOINED = /^While you worked, the user wrote /
 
+/**
+ * The owner writes now: these words are a line of their own. An answer of the bot that repeats them, like that of the echo
+ * agent when a message joined its turn, stands in every later message among the last words, but never at the start of a
+ * line. Taken for the owner there, a wake-up does what they are about to ask for, and their own turn does it again.
+ */
+const WRITES_NOW = new RegExp(`^${OWNER_WRITES.trimEnd()}$`, 'm')
+
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
@@ -218,11 +225,11 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = !input.text.includes(OWNER_WRITES)
-        ? undefined
-        : JOINED.test(input.text)
-          ? 'Nothing to do.'
-          : plan.owner.shift()
+      const own = JOINED.test(input.text)
+        ? 'Nothing to do.'
+        : WRITES_NOW.test(input.text)
+          ? plan.owner.shift()
+          : undefined
       const checks = input.instructions === CHECKER_INSTRUCTIONS
       const asked = checks
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
@@ -517,8 +524,12 @@ export const another = ({ client }: World) =>
 /** What a task is told that fails at once. */
 export const BROKE = 'fail invalid'
 
-/** What its chat says of what was handed over. */
-export const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
+/** What its chat says of what was handed over, but for the summaries of the days. */
+export const saidOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did !== 'day' ? [event] : []))
+/** The summaries of the days in its chat. */
+export const summedOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did === 'day' ? [event.text] : []))
 
 /** Something that a script waits for, until the test lets it go on. */
 export function gate() {

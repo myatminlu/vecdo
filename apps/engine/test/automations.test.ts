@@ -86,6 +86,7 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     engine,
     dataDir,
     client,
+    store,
     clock,
     told,
     inputs,
@@ -323,7 +324,8 @@ test('a run that only reports is refused what changes something, and one that fo
 })
 
 test('an automation that changes code goes on with its one branch until its work is merged', async () => {
-  const { client, save, told, github } = await setup()
+  const { client, store, save, told, github } = await setup()
+  store.setEverything({ at: Date.now(), until: null, kept: [] })
   const project = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop') })
   const automation = await save({ mode: 'code', projectId: project.id })
   expect(automation.branch).toBe('vecdo/auto/dependency-check')
@@ -347,7 +349,9 @@ test('an automation that changes code goes on with its one branch until its work
   expect(gitIn(second.workspace.path, 'rev-parse', 'HEAD')).toBe(work)
   expect(told.at(-1)).toContain('has the work of the runs before, which is not merged yet')
   const tasks = await client.request('workspace.list', {})
-  expect(tasks.find(({ id }) => id === first.workspace.id)?.archivedAt).not.toBeNull()
+  const archivedAt = tasks.find(({ id }) => id === first.workspace.id)?.archivedAt
+  expect(archivedAt).not.toBeNull()
+  expect(store.getAway().tidied).toEqual({ [first.workspace.id]: archivedAt })
 
   // GitHub says that its pull request was merged with a squash, which git alone cannot see: it starts again from main.
   github([{ state: 'MERGED', headRefOid: work }])
@@ -358,8 +362,10 @@ test('an automation that changes code goes on with its one branch until its work
 
 // Seven runs, each with a worktree of its own, take a while where git starts slowly, like on Windows.
 test('of the runs of an automation the newest five tasks stay, and those the user wrote in', async () => {
-  const { client, save, project } = await setup()
+  const { client, store, save, project } = await setup()
   const automation = await save()
+  // While everything is handed over, it is written down what Vecdo put away by itself (while-away.ts).
+  store.setEverything({ at: Date.now(), until: null, kept: [] })
   const made: Awaited<ReturnType<typeof runNow>>[] = []
   for (let n = 0; n < 7; n++) {
     made.push(await runNow(client, automation.id))
@@ -379,6 +385,7 @@ test('of the runs of an automation the newest five tasks stay, and those the use
       [made[0], ...made.slice(2)].map((one) => one?.workspace.id).toSorted(),
     )
   }, PATIENTLY)
+  expect(Object.keys(store.getAway().tidied)).toEqual([made[1]?.workspace.id])
   // The branch of the one that was put away had nothing of its own, so it went too.
   await vi.waitFor(
     () => expect(gitIn(project.path, 'branch', '--list', made[1]?.workspace.branch ?? '')).toBe(''),
