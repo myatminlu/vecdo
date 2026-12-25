@@ -480,20 +480,17 @@ posix('what the owner turns on while it is checked counts for that line already'
 })
 
 posix('a question that began without the command before the bot is none that it was shown', async () => {
-  const { run, tell, plan, card, asked, log, client, chatNamed, checks } = await world()
+  const { run, tell, card, asked, log, client, chatNamed, checks } = await world()
   await client().request('settings.set', { vecdoBot: { answers: false } })
   await run()
   await vi.waitFor(async () => expect((await chatNamed('Shop'))?.status).toBe('waiting'), PATIENTLY)
   const [{ id } = { id: '' }] = await asked(1)
-  // The owner lets it answer in the middle of a turn that began while it answered nothing.
-  const again = gate()
-  plan.bot.push(async function* (input, stopped) {
+  // The owner lets it answer in the middle of a turn that began while it answered nothing. That is the turn of their own
+  // message: a wake-up that runs already takes the message in, and what waited for the next turn would never be done.
+  await tell('How is it going?', async function* (input, stopped) {
     await client().request('settings.set', { vecdoBot: { answers: true } })
-    again.open()
     yield* uses(tool('answer_task', { decision: id, ...yes }))(input, stopped)
   })
-  await tell('How is it going?')
-  await again.opened
   expect(await card(isLeft)).toMatchObject({ id, bot: { left: 'Vecdo Bot was not shown all of it in this turn.' } })
   expect(checks()).toEqual([])
   expect(await log('script')).toEqual([])
