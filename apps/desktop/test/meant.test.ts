@@ -550,6 +550,30 @@ const Says = ({ what, off = false, onPress }: { what: string; off?: boolean; onP
     createElement('button', { type: 'button', disabled: off, onClick: onPress }, 'Do it'),
   )
 
+function Later({ here, onPress }: { here: boolean; onPress: () => void }) {
+  const meant = useMeant('')
+  if (!here) return null
+  return createElement(
+    'section',
+    { ref: meant },
+    createElement('button', { type: 'button', onClick: onPress }, 'Do it'),
+  )
+}
+
+test('what comes later than the part around it is seen only from then on, also for the keys', async () => {
+  let [here, pressed] = [false, 0]
+  const again = await draw(() => createElement(Later, { here, onPress: () => void pressed++ }))
+  seen()
+  here = true
+  await again()
+  await press(middle(nth(0)))
+  await act(async () => nth(0).click())
+  expect(pressed).toBe(0)
+  seen()
+  await act(async () => nth(0).click())
+  expect(pressed).toBe(1)
+})
+
 test('a double click that began on a button which was still off lets nothing happen, for as long as it goes on', async () => {
   let [off, pressed] = [true, 0]
   const again = await draw(() => createElement(Says, { what: 'everything', off, onPress: () => void pressed++ }))
