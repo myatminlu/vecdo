@@ -288,7 +288,10 @@ export class StorageOfData {
         const left = await this.#workspaces.leftIn(workspaceId).catch(() => null)
         if (!left?.read || left.commits > 0 || left.files > 0 || left.onlyHere.length > 0) continue
         if (await this.#terminalRuns(workspaceId)) continue
-        if (await this.#workspaces.archive(workspaceId).catch(() => null)) cleaned.push(workspaceId)
+        const archived = await this.#workspaces.archive(workspaceId).catch(() => null)
+        if (!archived) continue
+        this.#store.markTidied(archived)
+        cleaned.push(workspaceId)
       }
     } finally {
       this.#cleaning = false

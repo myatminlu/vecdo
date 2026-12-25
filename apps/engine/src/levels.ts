@@ -145,6 +145,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.handOver': 'authority',
   'bot.takeBack': 'work',
   'bot.log': 'read',
+  'bot.away': 'read',
+  'bot.awaySeen': 'work',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',

@@ -29,7 +29,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
-import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -647,7 +647,7 @@ export class BotTools {
     if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
-    await this.#runner.stop(turn.id, 'user')
+    await this.#runner.stop(turn.id, 'user', 'bot')
     this.#tells(chat.id)
     this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
     if (!main) return `Stopped "${workspace.name}". What it has done stays.`
@@ -733,8 +733,6 @@ interface Gives {
 /** A list of names as a tool got it, all of it: what is too much is refused where it is used, never left out. */
 const listed = (given: unknown): string[] =>
   (Array.isArray(given) ? given : []).filter((one): one is string => typeof one === 'string')
-
-const upperFirst = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
 
 /** A name to compare: letters like those of Burmese can be written in more than one way. */
 const alike = (name: string) => name.normalize('NFC').trim().toLowerCase()
