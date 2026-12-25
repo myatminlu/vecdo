@@ -19,7 +19,7 @@ import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { inLine, shortId, UNSEEN } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -439,13 +439,6 @@ function wordsIn(args: Record<string, unknown>, key: string): string {
   if (words.length > MOST_LETTERS) throw new VoiceRefused('This is too long for a talk. The user can write it.')
   return words
 }
-
-/**
- * What nobody sees on the screen, but an agent reads: letters without a shape, and those that turn the others around. Some
- * scripts and emoji need the joiners between their letters, one or two at a time: more of them only hide something.
- */
-const UNSEEN =
-  /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu
 
 /**
  * What the user sees is what the agent gets. Never what looks like a password or a key: it would stand in the chat, and it

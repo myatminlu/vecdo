@@ -332,7 +332,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   {
     name: 'Without asking',
     detail:
-      'Start, stop and go on with tasks · answer their questions · push a task’s own branch to the project’s own server, with its pull request · with tools of servers you trust, make or change one issue, task, page or note · on a Mac, a command outside the data guard, once, after an independent check',
+      'Start, stop and go on with tasks · answer their questions · push a task’s own branch to the project’s own server, with its pull request · with tools of servers you trust, make or change one issue, task, page or note · on a Mac, a command outside the data guard, once, after an independent check · in the data guard, a command that Vecdo cannot read first, once, after an independent check, when all that it runs was shown and its task read no text from outside',
     how: 'by the bot',
   },
   {
@@ -592,6 +592,7 @@ const ACTIONS: Record<string, string> = {
   reminded: 'Still handed over',
   answer: 'Answered',
   allow: 'Allowed once',
+  script: 'Allowed once',
   deny: 'Not allowed',
   prepared: 'Prepared',
   left: 'Left to you',
@@ -623,7 +624,7 @@ export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 /** What the log says of a day: what it answered, left to the user and set aside, its wake-ups, and what it started. */
 export function daySummary(actions: readonly { kind: string }[]): string {
   const of = (...kinds: string[]) => actions.filter(({ kind }) => kinds.includes(kind)).length
-  const answers = of('answer', 'allow', 'deny')
+  const answers = of('answer', 'allow', 'script', 'deny')
   const left = of('prepared', 'left')
   const aside = of('aside', 'unseen')
   return [
