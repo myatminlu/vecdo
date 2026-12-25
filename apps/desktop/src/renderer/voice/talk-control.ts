@@ -151,7 +151,7 @@ export class TalkControl {
   at(here: VoiceHere): void {
     if (here.workspaceId !== this.#here.workspaceId) {
       // A long chat takes a while to come, and only now the user sees something else.
-      if (here.workspaceId === this.#opening) ignorePresses()
+      if (this.#opening !== null && here.workspaceId === this.#opening) ignorePresses()
       this.#opening = null
     }
     this.#here = here

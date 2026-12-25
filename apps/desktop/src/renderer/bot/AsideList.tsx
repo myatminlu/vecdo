@@ -91,7 +91,7 @@ function AsideRow({
   const detail = decision?.detail ?? aside.detail
   const facts = asideFacts(aside, decision?.authority)
   // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
-  const meant = useMeant(JSON.stringify([title, why, detail, facts]))
+  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts]))
   if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (

@@ -282,6 +282,35 @@ test('the card in the chat of a task, which moves with every line of its agent, 
   expect(asked).toEqual(['d1'])
 })
 
+test('the card in the chat of another task is another one, also where it says the same', async () => {
+  const [one, other] = [row(1), { ...row(1), decisionId: 'd2' }]
+  const asked: string[] = []
+  const letDo = async (id: string) => void asked.push(id)
+  let now = one
+  const again = await draw(() => {
+    const value = {
+      list: [one, other],
+      decisionOf: () => null,
+      folderOf: () => null,
+      letDo,
+      drop: letDo,
+      openTask() {},
+    }
+    const answered = { instead: 'aside', answer: PERMISSION.no }
+    const card = { question: 'Deploy 1?', answered, at: 0, decision: decision(now), folder: null }
+    return createElement(SetAside, { value }, createElement(InsteadLine, card))
+  })
+  seen()
+  const place = middle(nth(0))
+  now = other
+  await again()
+  await press(place)
+  expect(asked).toEqual([])
+  seen()
+  await press(place)
+  expect(asked).toEqual(['d2'])
+})
+
 test('a press from before the change can come late, when the window was busy, and reaches nothing', async () => {
   const { asked } = await list(row(1), row(2))
   seen()

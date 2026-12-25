@@ -12,16 +12,16 @@ export const beganAt = (event: Event): number =>
   Math.min(performance.now(), event.timeStamp || Number.POSITIVE_INFINITY)
 
 let until = 0
-/** The pointer went down in that time: what comes of it, like its click, is of the same press. */
-let held = false
+/** When the pointer went down last: what comes of it, like its click, is of the same press, however long that is. */
+let down = 0
 let listens = false
 
 function swallow(event: Event): void {
   if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return
-  const early = beganAt(event) < until
-  if (event.type === 'pointerdown') held = early
+  if (event.type === 'pointerdown') down = beganAt(event)
   // A click that comes of the keys counts none, and is of no press of the pointer.
-  if (!early && !(held && event instanceof MouseEvent && event.detail > 0)) return
+  const began = event instanceof MouseEvent && event.detail > 0 ? down : beganAt(event)
+  if (began >= until) return
   event.preventDefault()
   event.stopImmediatePropagation()
 }
