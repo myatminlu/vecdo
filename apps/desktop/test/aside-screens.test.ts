@@ -11,9 +11,9 @@ import {
   type VecdoBot,
   type Workspace,
 } from '@vecdo/protocol'
-import { act, type ComponentProps, createElement, type ReactNode } from 'react'
+import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, beforeAll, expect, test } from 'vitest'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { SetAside } from '../src/renderer/bot/aside.ts'
 import { actionName, daySummary, logDetail, sideOf, whoAnswered } from '../src/renderer/bot/plan.ts'
 import { resultOf } from '../src/renderer/decisions/plan.ts'
@@ -154,8 +154,14 @@ const deciding = (list: BotAside[] | null, known: Decision[], what: ReactNode) =
   )
 
 test('the chat of the bot ends with the list, also while the bot is off, and its board leads to each task', async () => {
-  for (const on of [true, false]) {
-    const { data, bot, aside, led } = world({ on })
+  // Where nobody has written to the bot yet, and no login was free to wake it, there is nothing else in its chat.
+  for (const [on, lastSeq] of [
+    [true, 4],
+    [false, 4],
+    [true, 0],
+  ] as const) {
+    const { data: all, bot, aside, led } = world({ on })
+    const data = { ...all, chats: all.chats.map((chat) => (chat.id === bot.chatId ? { ...chat, lastSeq } : chat)) }
     const opened: string[] = []
     const nothing = () => {}
     const holder = await draw(
@@ -187,6 +193,46 @@ test('the chat of the bot ends with the list, also while the bot is off, and its
     await act(async () => button('Deploy', part).click())
     expect(opened).toEqual([led.workspace.id])
   }
+})
+
+const STATE = new EngineState(engine())
+/** The page of the bot over the engine: one that is decided, here or somewhere else, does not wait any more. */
+function Decides({ world: { data, bot, aside, led } }: { world: ReturnType<typeof world> }) {
+  const [state, setState] = useState<Aside['state']>('open')
+  const list = state === 'open' ? aside : []
+  const now = { ...bot, board: bot.board && { ...bot.board, aside: list } }
+  const drop = async () => setState('dropped')
+  const nothing = () => {}
+  const page = createElement(app.BotPage, {
+    ...{ state: STATE, data: { ...data, bot: now }, bot: now, board: true, room: true, busy: false, onRoom: nothing },
+    ...{ onResume: nothing, onManage: nothing, onOpenSkill: nothing, onOpenProject: nothing, onSettings: nothing },
+    onOpenTask: nothing,
+  } as ComponentProps<typeof app.BotPage>)
+  const value = { list, folderOf: () => null, letDo: async () => {}, drop, openTask: nothing }
+  return createElement(
+    SetAside,
+    { value: { ...value, decisionOf: () => setAside(led.chat, state) } },
+    page,
+    createElement('button', { type: 'button', onClick: drop }, 'In another window'),
+  )
+}
+
+test('in a chat that nobody wrote to, the last one that the user decides says there what became of it', async () => {
+  const here = world()
+  for (const chat of here.data.chats) chat.lastSeq = 0
+  const pressed = async (name: string) => {
+    const holder = await draw(createElement(Decides, { world: here }))
+    // After the time to read it.
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000)
+    await act(async () => button(name, holder).click())
+    clock.mockRestore()
+    return holder.textContent
+  }
+  const said = await pressed('Drop')
+  expect(said).toContain('Deploy · Dropped. Its task does not do it.')
+  expect(said).not.toContain('What should get done?')
+  // The list has nothing to say of one that was decided somewhere else.
+  expect(await pressed('In another window')).toContain('What should get done?')
 })
 
 test('its row in the sidebar says quietly how much there is, and first what holds a task up', async () => {
