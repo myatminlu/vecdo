@@ -622,7 +622,7 @@ export class Decisions {
     const line = withoutShell(command)
     // What they let the task do from their list is their own answer, once (let-do.ts), and of nothing else.
     if (this.#letDo?.hasLet(turn.chatId, line, folder)) return { aside: 'It is no merge that Vecdo does itself.' }
-    return this.#merges.instead(turn, line, { folder, shell: dialectOf(command, shell) })
+    return this.#merges.instead(turn, line, { folder, dialect: dialectOf(command, shell) })
   }
 
   /**

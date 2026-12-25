@@ -90,8 +90,8 @@ interface Asked {
  * with `--admin`, merges later with `--auto`, or does something before or after it.
  */
 export function mergeIn(line: string, shell: Dialect): Asked | null {
-  const [gh, pr, merge, ...words] = plainWords(line, shell)?.map(({ text }) => text) ?? []
-  if (gh !== 'gh' || pr !== 'pr' || merge !== 'merge') return null
+  const words = plainWords(line, shell)?.map(({ text }) => text) ?? []
+  if (words.splice(0, 3).join(' ') !== 'gh pr merge') return null
   const asked: Asked = { which: null, repo: null, commit: null }
   while (words.length > 0) {
     const word = words.shift() ?? ''
@@ -339,7 +339,7 @@ export class OwnMerges {
   async instead(
     turn: Turn,
     line: string,
-    { folder, shell }: { folder: string | null; shell: Dialect },
+    { folder, dialect }: { folder: string | null; dialect: Dialect },
   ): Promise<Answer | null> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const own = { turnId: turn.id, stop: new AbortController() }
@@ -353,7 +353,7 @@ export class OwnMerges {
       }
       if (signal.aborted || this.#store.findTurn(turn.id)?.status !== 'running') throw new TurnEnded()
       if (!this.#store.withoutAsking(turn.chatId)) return null
-      const asked = folder !== null && isAbsolute(folder) ? null : mergeIn(line, shell)
+      const asked = folder !== null && isAbsolute(folder) ? null : mergeIn(line, dialect)
       const done = this.#answer(turn, asked, signal)
       this.#running.set(workspaceId, { line, done })
       return await done.finally(() => this.#running.delete(workspaceId))
