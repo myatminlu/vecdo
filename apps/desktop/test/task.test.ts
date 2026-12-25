@@ -821,6 +821,47 @@ test('a merge of the Decider is one card where it began, which shows how it is n
   expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
 })
 
+test('a merge that a task asked for goes on no more once its turn has ended, also when the engine ended first', () => {
+  const merge = {
+    ...{ number: 12, title: 'Login API', url: 'https://github.com/me/shop/pull/12', head: 'login-api', base: 'main' },
+    ...{ sha: 'a1b2c3d', state: 'checking' as const, why: null, method: null, at: null, unasked: true as const },
+    steps: [
+      { kind: 'checks' as const, state: 'ok' as const, text: 'test passes' },
+      { kind: 'github' as const, state: 'running' as const, text: '1 of 2 checks done' },
+    ],
+  }
+  const cardsOf = (...more: TurnEvent[]) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'opus', text: 'Build the login API' },
+        { type: 'merge', runId: 'first', merge: { ...merge, state: 'fixing', why: 'test fails.' } },
+        { type: 'merge', runId: 'second', merge },
+        ...more,
+      ),
+    ).flatMap((block) => (block.type === 'merge' ? [block.merge] : []))
+  expect(cardsOf().map(({ state }) => state)).toEqual(['fixing', 'checking'])
+  const [first, second] = cardsOf({ type: 'turn.stopped', by: 'engine' })
+  expect(first).toMatchObject({ state: 'fixing', why: 'test fails.' })
+  expect(second).toMatchObject({ state: 'left', why: 'Its turn ended before Vecdo had merged it.' })
+  expect(second?.steps.map(({ state, text }) => [state, text])).toEqual([
+    ['ok', 'test passes'],
+    ['failed', 'did not end'],
+  ])
+  // Once GitHub was told to, nobody knows here what became of it.
+  const told = [...merge.steps.slice(0, 1), { kind: 'merge' as const, state: 'running' as const }]
+  const mergeOf = (text: string): TurnEvent => ({
+    ...{ type: 'merge', runId: 'second' },
+    merge: { ...merge, steps: told.map((step) => ({ text, ...step })) },
+  })
+  const whyOf = (text: string) => cardsOf(mergeOf(text), { type: 'turn.stopped', by: 'engine' }).at(-1)?.why
+  expect(whyOf('merges into main')).toBe('Vecdo ended while GitHub merged it. Look there whether it is merged.')
+  expect(whyOf('an independent check looks at it')).toBe('Its turn ended before Vecdo had merged it.')
+  // What the engine says of it after that counts, like that it was merged in the same moment.
+  const merged = { ...merge, state: 'merged' as const }
+  const said = cardsOf({ type: 'turn.stopped', by: 'user' }, { type: 'merge', runId: 'second', merge: merged })
+  expect(said.at(-1)?.state).toBe('merged')
+})
+
 test('what is left to the user shows open with all of it, and quiet once they wrote after it or answered', () => {
   const left: LeftToYou = {
     items: [

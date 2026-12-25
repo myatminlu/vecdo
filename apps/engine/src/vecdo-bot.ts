@@ -280,6 +280,8 @@ export class VecdoBot implements BotWakes {
       answering: this.#gate?.isAnswering() ?? false,
       halted,
       everything: this.#store.handedEverything(now),
+      // While that lasts, by own-merges.ts.
+      merges: true,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
       next: 'problem' in next ? null : { accountId: next.account.id, model: next.model, effort: next.effort },
       instead: insteadWords(worker, next),
