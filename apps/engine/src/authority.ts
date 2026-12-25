@@ -74,6 +74,8 @@ export interface Part {
   way?: Way | undefined
   /** All that it runs, where Vecdo only cannot read that first, as the bot is shown it (bot-scripts.ts). */
   script?: Script | undefined
+  /** Why it is the user's, where the engine looked into it itself, like a merge that is not green (own-merges.ts). */
+  why?: string | undefined
 }
 
 /**
@@ -87,15 +89,15 @@ export const CLASSES: Record<DecisionCategory, (part: Part) => Judged> = {
     unguarded
       ? C('The task works in the minimum guard already, and only you let something run without any.')
       : A('One command, once, in the minimum guard.'),
-  push: ({ own }) =>
+  push: ({ own, why }) =>
     own
       ? A('Only the branch and the pull request of the task itself.')
-      : C('It changes what others use on a server, and no backup takes that back.'),
+      : C(why ?? 'It changes what others use on a server, and no backup takes that back.'),
   deploy: () => C('It changes what runs elsewhere, and no backup takes that back.'),
   publish: () => C('What is public once cannot be taken back.'),
-  data: ({ kept, script }) => {
-    if (script) return script.hidden === null ? A(SHOWN) : C(script.hidden)
-    return kept ? B('Vecdo keeps what goes first, and proves it.') : C('No backup of Vecdo undoes it.')
+  data: ({ kept, script, why }) => {
+    if (script && why === undefined) return script.hidden === null ? A(SHOWN) : C(script.hidden)
+    return kept ? B('Vecdo keeps what goes first, and proves it.') : C(why ?? 'No backup of Vecdo undoes it.')
   },
   history: ({ kept }) => (kept ? B('Vecdo keeps what goes first, and proves it.') : C('No backup of Vecdo undoes it.')),
   secret: () => N('Passwords, keys and tokens are never the bot’s.'),
@@ -443,6 +445,11 @@ export class Authority {
   /** Whether it answers questions now, of the task of this chat or of any. */
   isAnswering(chatId?: string): boolean {
     return this.#whyNot(chatId) === null
+  }
+
+  /** Why Vecdo itself may do nothing for the user in a turn that the bot could not allow either, `null` when it may. */
+  whyNotIn({ id, chatId }: Turn): string | null {
+    return this.#whyNot(chatId) || (this.#unguarded(id) ? NO_GUARD : null)
   }
 
   /** Why it answers nothing now, in words for the user, `null` while it does. */
@@ -1012,7 +1019,7 @@ const NO_GUARD =
 const haltedNow = (why: string) =>
   `You answer nothing any more: ${why} The owner was told, and lets you again when they want.`
 
-const saidOf = ({ says, why }: BotCheck) =>
+export const saidOf = ({ says, why }: BotCheck) =>
   `The independent check ${says === 'no' ? 'said no' : 'was not sure'}${why ? `: ${why}` : '.'}`
 
 /** Its words without passwords and keys, and not longer than a card shows. */

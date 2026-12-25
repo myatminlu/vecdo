@@ -1,5 +1,7 @@
-// A GitHub CLI for the tests of the merges of the Decider. It answers from a plan in a JSON file, its first argument,
-// which a test can change while a merge waits, and keeps each call in the file next to it.
+// A GitHub CLI for the tests of merges. It answers from a plan in a JSON file, its first argument, which a test can
+// change while a merge waits, and keeps each call in the file next to it. What GitHub knows of commits and files it takes
+// from the repository of the plan. With `--jq` it gives what jq would make of the answer.
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 
 const [planFile = '', ...args] = process.argv.slice(2)
@@ -12,10 +14,89 @@ const fail = (message) => {
   process.exit(1)
 }
 const idIn = (path, pattern) => pattern.exec(path)?.[1] ?? ''
+const git = (...words) => execFileSync('git', ['-C', plan.repository, ...words], { encoding: 'utf8' }).trimEnd()
+const main = plan.defaultBranch ?? 'main'
+
+/** Everything of the pull request at one moment, as GraphQL gives it. */
+function pullNow() {
+  const { headRefOid: oid, headRefName: name, state } = plan.pr
+  // A run is of this pull request, and began after it was opened, where a test says nothing else.
+  const suite = { createdAt: '2026-12-24T10:00:00Z', branch: { name } }
+  const nodes = (plan.checks ?? []).map((node) =>
+    node.checkSuite ? { ...node, checkSuite: { ...suite, ...node.checkSuite } } : node,
+  )
+  const suites = (plan.suites ?? []).map((one) => ({ ...suite, ...one }))
+  const statusCheckRollup = nodes.length > 0 && {
+    state: plan.rollup ?? 'SUCCESS',
+    contexts: { pageInfo: { hasNextPage: false }, nodes },
+  }
+  return {
+    defaultBranchRef: { name: main, target: { oid: git('rev-parse', main) } },
+    pullRequest: {
+      ...{ isMergeQueueEnabled: false, createdAt: '2026-12-24T09:00:00Z' },
+      timelineItems: { nodes: plan.baseChangedAt ? [{ createdAt: plan.baseChangedAt }] : [] },
+      headRef: {
+        associatedPullRequests: { nodes: [{ number: plan.pr.number, closedAt: null }, ...(plan.others ?? [])] },
+      },
+      latestOpinionatedReviews: { nodes: [] },
+      mergeCommit: state === 'MERGED' ? { oid: 'c'.repeat(40) } : null,
+      ...plan.pr,
+      commits: {
+        nodes: [
+          {
+            commit: {
+              oid,
+              tree: { oid: git('rev-parse', `${oid}^{tree}`) },
+              checkSuites: { pageInfo: { hasNextPage: false }, nodes: suites },
+              statusCheckRollup: statusCheckRollup || null,
+            },
+          },
+        ],
+      },
+    },
+  }
+}
+
+/** Who works with the newest commits of the main branch. */
+function around() {
+  const seen = {
+    status: null,
+    checkSuites: {
+      nodes: (plan.apps ?? ['github-actions']).map((slug) => ({ app: { slug }, checkRuns: { totalCount: 1 } })),
+    },
+  }
+  return { head: seen, defaultBranchRef: { target: { history: { nodes: [seen] } } } }
+}
+
+/** What the API says of the repository to who may merge without asking. `undefined` for what it is not asked here. */
+function said(path) {
+  if (path.startsWith('orgs/')) return plan.sharedHooks
+  const [, what = ''] = /^repos\/[^/]+\/[^/]+\/?(.*)$/.exec(path) ?? []
+  const [, from, to] = /^compare\/(\w+)\.\.\.(\w+)$/.exec(what) ?? []
+  const [, tree] = /^git\/trees\/(\w+)\?recursive=1$/.exec(what) ?? []
+  const [, file, at] = /^contents\/(.+)\?ref=(\w+)$/.exec(what) ?? []
+  if (what === '') return { pages: plan.pages ?? false, organisation: plan.organisation ?? null }
+  if (what === 'actions/permissions/workflow') return 'read'
+  if (what.startsWith('hooks?')) return plan.hooks === null ? undefined : (plan.hooks ?? 0)
+  if (what.startsWith('keys?')) return plan.keys ?? 0
+  if (what.startsWith('deployments?')) return plan.deployments ?? []
+  if (from) {
+    const commit = git('merge-base', from, to)
+    return { commit, tree: git('rev-parse', `${commit}^{tree}`) }
+  }
+  if (tree) {
+    const files = git('ls-tree', '-r', tree).split('\n')
+    return { truncated: false, files: files.map((line) => [line.split('\t')[1], line.split(/\s/)[2]]) }
+  }
+  return file && git('show', `${at}:${decodeURIComponent(file)}`)
+}
 
 const [group, verb] = args
-if (group === 'api') {
-  const path = args.find((arg) => arg === 'user' || arg.startsWith('repos/')) ?? ''
+if (group === 'api' && verb === 'graphql') {
+  if (plan.down) fail('gh: could not reach the server')
+  say({ data: { repository: args.some((arg) => arg.startsWith('number=')) ? pullNow() : around() } })
+} else if (group === 'api') {
+  const path = args.find((arg) => arg === 'user' || /^(repos|orgs)\//.test(arg)) ?? ''
   if (path === 'user') say(`${plan.login}\n`)
   else if (/\/commits\/[^/]+\/check-runs/.test(path)) say({ check_runs: plan.checkRuns ?? [] })
   else if (/\/commits\/[^/]+\/status$/.test(path)) say({ statuses: plan.statuses ?? [] })
@@ -28,7 +109,7 @@ if (group === 'api') {
       },
     )
   else if (/\/check-runs\/\d+\/annotations$/.test(path)) say(plan.annotations?.[idIn(path, /check-runs\/(\d+)/)] ?? [])
-  else fail(`gh: no answer for api ${path}`)
+  else say((plan.repository && said(path)) ?? fail(`gh: no answer for api ${path}`))
 } else if (group === 'repo' && verb === 'view') {
   say({
     defaultBranchRef: { name: plan.defaultBranch ?? 'main' },
@@ -38,9 +119,18 @@ if (group === 'api') {
   })
 } else if (group === 'pr' && verb === 'view') {
   if (!plan.pr) fail(`no pull requests found for branch "${args[2]}"`)
+  if (plan.pr.mergesAfter) {
+    plan.pr.mergesAfter--
+    if (plan.pr.mergesAfter === 0) plan.pr.state = 'MERGED'
+    writeFileSync(planFile, JSON.stringify(plan))
+  }
   say(plan.pr)
 } else if (group === 'pr' && verb === 'merge') {
   if (plan.mergeError) fail(plan.mergeError)
-  plan.pr.state = 'MERGED'
+  // It merges in the end, and says so only after some looks at it.
+  if (plan.mergesAfter) plan.pr.mergesAfter = plan.mergesAfter
+  else plan.pr.state = 'MERGED'
+  if (plan.mergesInto) plan.pr.baseRefName = plan.mergesInto
   writeFileSync(planFile, JSON.stringify(plan))
+  if (plan.answerLost) fail('unexpected end of JSON input')
 } else fail(`gh: no answer for ${args.join(' ')}`)

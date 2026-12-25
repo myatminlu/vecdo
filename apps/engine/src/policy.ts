@@ -4091,6 +4091,12 @@ const CHANGED_GIT = 'Run git with hooks or settings that the line changes? Vecdo
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
 /** The question about a push that reaches more than the branch of its task, or a server that Vecdo does not know. */
 export const PUSH_ELSEWHERE = 'Push to the server?'
+/** The questions of the rule of gh about the merge of a pull request, also in a script that the line runs. */
+export const MERGE_PULL = 'Merge the pull request?'
+export const MERGES: ReadonlySet<string> = new Set([MERGE_PULL, 'Merge the pull request and delete its branch?'])
+/** The addresses of the API of GitHub that merge a pull request or a branch, and the mutations that do, now or later. */
+const MERGES_AT = /(^|\/)(pulls\/[^/]+\/merge|repos\/[^/]+\/[^/]+\/merges)\/?(\?.*)?$/
+const MERGING = /\b((merge|enqueue)PullRequest|enablePullRequestAutoMerge|mergeBranch)\b/
 
 /**
  * Whether Vecdo cannot read a script first: the whole of it is a variable or what a command prints, like sh -c "$X",
@@ -9848,18 +9854,20 @@ const gh: Rule = (given, at) => {
     const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
     if (method === 'DELETE') return data('Delete something on GitHub?')
     // A query of GraphQL only reads; a mutation changes, and one that deletes is data. One from a file cannot be read.
-    const graphql = args.includes('graphql')
+    // Never by what a field says, like the text of a comment about merging.
+    const isField = (at: number) => /^(-f|-F|--field|--raw-field)$/.test(args[at - 1] ?? '')
+    const graphql = args.some((arg, at) => !isField(at) && /^(https?:\/\/[^/]+\/(api\/)?|\/)?graphql\/?$/i.test(arg))
+    const merges = graphql
+      ? args.some((arg) => MERGING.test(arg))
+      : args.some((arg, at) => !arg.startsWith('-') && !isField(at) && MERGES_AT.test(arg))
+    const changes = push(merges ? 'Merge the pull request?' : 'Change something on GitHub?')
     if (graphql && method === undefined) {
-      const query = args
-        .map((arg, at) => (/^(-f|-F|--field|--raw-field)$/.test(args[at - 1] ?? '') ? arg : ''))
-        .join(' ')
+      const query = args.map((arg, at) => (isField(at) ? arg : '')).join(' ')
       if (/\bmutation\b[\s\S]*\bdelete\w*/i.test(query)) return data('Delete something on GitHub?')
       const unseen = /\bquery=@/.test(query) || args.includes('--input')
-      return unseen || /\bmutation\b/i.test(query) || !/\bquery\s*=/.test(query)
-        ? push('Change something on GitHub?')
-        : null
+      return unseen || /\bmutation\b/i.test(query) || !/\bquery\s*=/.test(query) ? changes : null
     }
-    return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : push('Change something on GitHub?')
+    return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : changes
   }
   // With --delete-branch, a merge or a close also deletes the branch of the pull request on the server, like
   // git push --delete: asked every time, so that a standing permission to merge, or Full access, never covers it.

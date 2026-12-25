@@ -313,9 +313,8 @@ test('the apps hear that it began, that it has another end and that it is over b
   expect(heard.at(-1)).toBeUndefined()
 })
 
-test('it says that a green pull request goes into main once the user turned that on for the Decider', async () => {
-  const { client, get } = await setup()
-  await client().request('settings.set', { decider: { mode: 'on', merge: true } })
+test('it says that a green pull request goes into main meanwhile, also without the Decider', async () => {
+  const { get } = await setup()
   expect((await get()).merges).toBe(true)
 })
 

@@ -38,6 +38,11 @@ const OVER = Symbol('over')
 
 const unsure = (why: string): BotCheck => ({ says: 'unsure', why })
 
+/** What is checked: a permission that was asked for, or what the engine would do itself for the user. */
+type ToCheck = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail' | 'also' | 'backup'> &
+  // The turn that asked, where one did: what it was given to do goes with a script.
+  Partial<Pick<Decision, 'turnId'>>
+
 interface Job {
   family: Family
   run: AgentRun | null
@@ -90,7 +95,7 @@ export class Checker {
    */
   async check(
     turn: Turn,
-    decision: Decision,
+    decision: ToCheck,
     stop: AbortSignal,
     rule: RuleTold | null = null,
     script: Script | null = null,
@@ -165,9 +170,9 @@ export class Checker {
    * What the agent of a task was given to do, when it began and in this turn, each with who wrote it. Not what `written`
    * has already, and never what the agent said itself, as when it planned to look at something again.
    */
-  #work({ chatId, turnId }: Decision, written: string): string {
+  #work({ chatId, turnId }: ToCheck, written: string): string {
     const [first] = this.#store.readEvents(chatId, 0, 1)
-    const began = [first?.turnId === turnId ? null : first?.event, this.#store.startOf(turnId)]
+    const began = [first?.turnId === turnId ? null : first?.event, turnId ? this.#store.startOf(turnId) : null]
     return began
       .flatMap((event) => {
         // With words of the question around it, or only so that the task goes on, or as a program heard it.
@@ -180,7 +185,7 @@ export class Checker {
   }
 
   /** What Vecdo Bot let go on in a task before, the newest last: small steps may do together what none does alone. */
-  #before({ chatId }: Decision): string[] {
+  #before({ chatId }: ToCheck): string[] {
     return this.#store
       .listBotLog(BEFORE.lines, { kinds: ['script', 'allow'], chatId })
       .flatMap(({ decisionId }) => {
@@ -191,7 +196,7 @@ export class Checker {
   }
 
   #text(
-    decision: Decision,
+    decision: ToCheck,
     words: { written: string; heard: string },
     rule: RuleTold | null,
     script: Script | null,
