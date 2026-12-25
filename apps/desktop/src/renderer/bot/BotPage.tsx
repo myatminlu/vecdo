@@ -415,7 +415,7 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, showedFor, folded, asides])
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && asides === 0
 
   const toLatest = () => {
     const box = scroller.current

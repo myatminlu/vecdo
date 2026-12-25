@@ -1,11 +1,14 @@
 import { type RefCallback, useCallback, useLayoutEffect, useRef } from 'react'
 import { MEANT_MS } from '../voice/presses.ts'
+import { buttonOf, cameUnderPointer, lookUnderPointer, watchPointer } from './pointer.ts'
 
 /**
  * For a part of the screen that changes under the pointer, and in which one press lets something happen that nobody can
  * take back, like the list of what is set aside for the user: what they press in the moment after it changed, or began
  * to press in that moment, was meant for what stood there before, like the second half of a double click, and reaches
- * nothing. Gives the ref for that part. `key`: what stands in it and over it. A change of its size counts by itself.
+ * nothing. Gives the ref for that part. `key`: what stands in it and over it. A change of its size counts by itself, and
+ * so does a button of it that comes under a pointer that stands still, like while an answer over it is written or when
+ * a card over it goes.
  */
 export function useMeant(key: string): RefCallback<HTMLElement> {
   const changed = useRef(0)
@@ -15,12 +18,37 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
   }, [key])
   return useCallback<RefCallback<HTMLElement>>((box) => {
     if (!box) return
-    changed.current = performance.now()
+    const change = () => {
+      changed.current = performance.now()
+    }
+    change()
+
+    // While the pointer is over this part in every frame, so that it is known since when another button is there, and
+    // once more when it goes down, because a window that is busy or was covered draws no frames.
+    const ends = watchPointer()
+    let frame = 0
+    const look = () => {
+      lookUnderPointer()
+      frame = requestAnimationFrame(look)
+    }
+    const enter = () => {
+      if (!frame) look()
+    }
+    const leave = () => {
+      cancelAnimationFrame(frame)
+      frame = 0
+    }
+
     /** The pointer went down in that moment: its click is of the same press, however late it comes. */
     let held = false
-    // One from before the change can come late, when the window was busy.
-    const early = (event: Event) => Math.min(performance.now(), event.timeStamp) < changed.current + MEANT_MS
+    const early = (event: Event) => {
+      const button = event.target instanceof Element ? buttonOf(event.target) : null
+      const last = Math.max(changed.current, cameUnderPointer(button))
+      // One from before the change can come late, when the window was busy.
+      return Math.min(performance.now(), event.timeStamp) < last + MEANT_MS
+    }
     const down = (event: PointerEvent) => {
+      lookUnderPointer()
       held = early(event)
     }
     const click = (event: MouseEvent) => {
@@ -31,19 +59,21 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       event.preventDefault()
       event.stopPropagation()
     }
-    const watching =
-      typeof ResizeObserver === 'undefined'
-        ? null
-        : new ResizeObserver(() => {
-            changed.current = performance.now()
-          })
+
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(change)
+    sizes?.observe(box)
+    box.addEventListener('pointerenter', enter)
+    box.addEventListener('pointerleave', leave)
     box.addEventListener('pointerdown', down, true)
     box.addEventListener('click', click, true)
-    watching?.observe(box)
     return () => {
+      sizes?.disconnect()
+      ends()
+      leave()
+      box.removeEventListener('pointerenter', enter)
+      box.removeEventListener('pointerleave', leave)
       box.removeEventListener('pointerdown', down, true)
       box.removeEventListener('click', click, true)
-      watching?.disconnect()
     }
   }, [])
 }

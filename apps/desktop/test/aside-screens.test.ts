@@ -154,8 +154,14 @@ const deciding = (list: BotAside[] | null, known: Decision[], what: ReactNode) =
   )
 
 test('the chat of the bot ends with the list, also while the bot is off, and its board leads to each task', async () => {
-  for (const on of [true, false]) {
-    const { data, bot, aside, led } = world({ on })
+  // Where nobody has written to the bot yet, and no login was free to wake it, there is nothing else in its chat.
+  for (const [on, lastSeq] of [
+    [true, 4],
+    [false, 4],
+    [true, 0],
+  ] as const) {
+    const { data: all, bot, aside, led } = world({ on })
+    const data = { ...all, chats: all.chats.map((chat) => (chat.id === bot.chatId ? { ...chat, lastSeq } : chat)) }
     const opened: string[] = []
     const nothing = () => {}
     const holder = await draw(

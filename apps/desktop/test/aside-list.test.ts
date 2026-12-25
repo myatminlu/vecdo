@@ -29,6 +29,8 @@ beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
   const now = performance.now.bind(performance)
   vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+  // jsdom draws nothing, so nothing stands anywhere.
+  document.elementFromPoint = () => null
 })
 afterAll(() => void vi.restoreAllMocks())
 
@@ -177,6 +179,151 @@ test('a second press at once, or one while the list changes, never lets another 
   await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
   await act(async () => void button?.dispatchEvent(mouse('click')))
   expect(asked.slice(1)).toEqual([['letDo', 'd0']])
+})
+
+/** The pointer as Chrome tells of it, in a window of which `stand` says what stands where, by how far down it is. */
+function pointer() {
+  const stand = new Map<number, Element>()
+  document.elementFromPoint = (_, y) => stand.get(Math.round(y / 10) * 10) ?? document.body
+  const tell = (name: string, on: Element, y: number, bubbles = true) =>
+    void on.dispatchEvent(new MouseEvent(name, { bubbles, clientX: 700, clientY: y, detail: 1 }))
+  return {
+    stand,
+    /** First that it comes into the list, and then where. */
+    move: (on: Element, y: number) => {
+      const list = on.closest('section')
+      if (list) tell('pointerenter', list, y, false)
+      tell('pointermove', on, y)
+    },
+    press: async (on: Element, y: number) => {
+      tell('pointerdown', on, y)
+      await act(async () => tell('click', on, y))
+    },
+    frames: () => new Promise((resolve) => setTimeout(resolve, 60)),
+    away: (list: Element) => {
+      tell('pointerleave', list, 0, false)
+      document.elementFromPoint = () => null
+    },
+  }
+}
+
+test('what moves the list never brings another step under a pointer that stands still', async () => {
+  const { buttons, asked, settle, holder } = await show([row(1), row(2)])
+  const [first, second] = buttons('Do it')
+  const list = holder.querySelector('section')
+  if (!first || !second || !list) throw new Error('Two of them wait')
+  const { stand, move, press, frames, away } = pointer()
+  /** The button that closes a card over the list. */
+  const over = document.body.appendChild(document.createElement('button'))
+
+  // They close the card over it, and the list comes up under the second half of a double click.
+  settle()
+  stand.set(300, over)
+  move(over, 300)
+  await press(over, 300)
+  stand.set(300, first)
+  await press(first, 300)
+  expect(asked).toEqual([])
+
+  // They point at the second one and read it, and an answer over the list grows by a few lines. The window drew no
+  // frame since.
+  settle()
+  const reads = async () => {
+    stand.set(400, second)
+    move(second, 400)
+    await frames()
+    settle()
+    stand.set(400, first)
+  }
+  await reads()
+  await press(first, 400)
+  // It drew some, and the hand that presses moves the pointer a little.
+  await reads()
+  await frames()
+  move(first, 401)
+  await press(first, 401)
+  // It moves before the next frame.
+  await reads()
+  move(first, 402)
+  await press(first, 402)
+  expect(asked).toEqual([])
+  // After the time to see it, they mean it.
+  settle()
+  await press(first, 402)
+  expect(asked).toEqual([['letDo', 'd1']])
+
+  // Whoever goes to a button by hand need not wait.
+  settle()
+  stand.set(400, list)
+  stand.set(300, second)
+  move(second, 300)
+  await press(second, 300)
+  expect(asked.slice(1)).toEqual([['letDo', 'd2']])
+  over.remove()
+  away(list)
+})
+
+test('a pointer that rested before the list came is known, wherever it stands', async () => {
+  const one = row(1)
+  const inTask = () => inChat(decision(one), { instead: 'aside', answer: PERMISSION.no })
+  // The list of the bot, and the card in the chat of a task, which moves with every line that its agent writes.
+  for (const part of [undefined, inTask]) {
+    // With the button under a pointer that did not move at all, and that the pressing hand moved a little.
+    for (const y of [500, 501]) {
+      const { stand, move, press, away } = pointer()
+      const words = document.body.appendChild(document.createElement('p'))
+      stand.set(500, words)
+      move(words, 500)
+      const { buttons, asked, settle, holder } = await show([one], part ? { part } : {})
+      const [button] = buttons('Do it')
+      const list = holder.querySelector('section')
+      if (!button || !list) throw new Error('One of them waits')
+      // Long after it came, more words bring it under the pointer.
+      settle()
+      stand.set(500, button)
+      if (y !== 500) move(button, y)
+      await press(button, y)
+      expect(asked).toEqual([])
+      settle()
+      await press(button, y)
+      expect(asked).toEqual([['letDo', 'd1']])
+      words.remove()
+      away(list)
+    }
+  }
+})
+
+const Part = ({
+  useMeant,
+  onPress,
+}: {
+  useMeant: typeof import('../src/renderer/parts/useMeant.ts').useMeant
+  onPress: () => void
+}) => createElement('section', { ref: useMeant('') }, createElement('button', { type: 'button', onClick: onPress }))
+
+test('a press of a pointer that nobody knew yet waits like one that something came under', async () => {
+  // A window of its own, in which the pointer did nothing yet.
+  vi.resetModules()
+  const { useMeant } = await import('../src/renderer/parts/useMeant.ts')
+  const pressed: string[] = []
+  const holder = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(holder)
+  await act(async () => root.render(createElement(Part, { useMeant, onPress: () => pressed.push('it') })))
+  const button = holder.querySelector('button')
+  if (!button) throw new Error('No button')
+  const { stand, press, away } = pointer()
+  stand.set(600, button)
+  later += MEANT_MS + 1
+  await press(button, 600)
+  expect(pressed).toEqual([])
+  later += MEANT_MS + 1
+  await press(button, 600)
+  expect(pressed).toEqual(['it'])
+  // With the keys nothing has to come under anything.
+  await act(async () => button.click())
+  expect(pressed).toHaveLength(2)
+  away(button)
+  await act(async () => root.unmount())
 })
 
 test('what its task could not be told stays open, with why, and what was not done stands there again', async () => {
