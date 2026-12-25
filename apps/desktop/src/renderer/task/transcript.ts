@@ -218,8 +218,8 @@ export type Block =
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
   /**
-   * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
-   * everything is green.
+   * A merge that the Decider decided, or that its task asked for while the user is not asked, where it began, with how
+   * it is now: the engine verifies it, and merges only when everything is green.
    */
   | { type: 'merge'; key: string; runId: string; merge: DeciderMerge }
   /**
@@ -325,6 +325,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
+  /** The merges that the agent of the running turn asked for while the user is not asked. */
+  let merging: Extract<Block, { type: 'merge' }>[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
   /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
@@ -368,6 +370,9 @@ export function transcript(events: ChatEvent[]): Block[] {
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
     unanswered('turn')
+    // A merge that the agent asked for ends with its turn, also when the engine ended before it could say so.
+    for (const card of merging) if (card.merge.state === 'checking') card.merge = cutOff(card.merge)
+    merging = []
   }
 
   /** The thought that goes on now, and since when: what came before it. */
@@ -616,7 +621,16 @@ export function transcript(events: ChatEvent[]): Block[] {
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
-        else blocks.push({ type: 'merge', key, runId: event.runId, merge: event.merge })
+        else {
+          const begun: Extract<Block, { type: 'merge' }> = {
+            type: 'merge',
+            key,
+            runId: event.runId,
+            merge: event.merge,
+          }
+          blocks.push(begun)
+          if (event.merge.unasked) merging.push(begun)
+        }
         break
       }
       case 'file.shown':
@@ -878,7 +892,7 @@ export const notRunNote = ({ instead }: ToolStep): string | null =>
   instead === 'aside'
     ? 'Not run: it is set aside for you'
     : instead
-      ? 'Not run: Vecdo told the agent to do it in another way, for which nobody has to be asked'
+      ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
       : null
 
 /**
@@ -1058,6 +1072,19 @@ export function withoutFolder(command: string, folder: string | null): string {
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** A merge that its task asked for, and whose turn ended before it did. */
+const cutOff = (merge: DeciderMerge): DeciderMerge => ({
+  ...merge,
+  state: 'left',
+  // GitHub was told to merge it, and Vecdo ended before it heard the answer, like when the computer went off.
+  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
+    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
+    : 'Its turn ended before Vecdo had merged it.',
+  steps: merge.steps.map((step) =>
+    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
+  ),
+})
 
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>

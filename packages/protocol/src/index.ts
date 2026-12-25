@@ -409,9 +409,9 @@ export const MergeStep = z.object({
 export type MergeStep = z.infer<typeof MergeStep>
 
 /**
- * A pull request of a task that the Decider decided to merge, as the user allowed in its settings (`merge`), and what
- * became of it. The engine merges it only when every step is green, on exactly the commit `sha`, as the owner decided on
- * 2026-12-10.
+ * A pull request of a task that the Decider decided to merge, as the user allowed in its settings (`merge`), or that the
+ * task asked to merge while the user is not asked (`unasked`), and what became of it. The engine merges it only when every
+ * step is green, on exactly the commit `sha`, as the owner decided on 2026-12-10 and 2026-12-24.
  */
 export const DeciderMerge = z.object({
   number: z.int().positive(),
@@ -435,6 +435,10 @@ export const DeciderMerge = z.object({
   method: z.enum(['merge', 'squash', 'rebase']).nullable(),
   /** When it was merged, or not. `null` while it is checked. */
   at: z.int().nullable(),
+  /** Not by the Decider: its task asked for it while everything was handed over to Vecdo Bot and nobody is asked. */
+  unasked: z.literal(true).optional(),
+  /** The commit that the merge made in the main branch, by which it can be taken back. */
+  commit: z.string().optional(),
 })
 export type DeciderMerge = z.infer<typeof DeciderMerge>
 
@@ -648,6 +652,7 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * project. `task`: they allowed it for this task. `bypass`: they allowed everything in this task. `guard`: Vecdo could
  * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
+ * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
  */
 export const PassedBy = z.enum([
   'fullPermission',
@@ -659,6 +664,7 @@ export const PassedBy = z.enum([
   'settings',
   'kept',
   'here',
+  'green',
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
@@ -3849,9 +3855,10 @@ export const BotAction = z.object({
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
    * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not
-   * asked `chose` for an answer of Vecdo itself, `way`, `aside` and `flood` when a task was paused for wanting too much, of
-   * what was set aside for them `letDo`, `done`, `notDone`, `dropped` and `unwanted` when its task wanted that once more, and
-   * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for wanting too much and
+   * `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`, `notDone`, `dropped` and
+   * `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`, `handedOver`, `kept`,
+   * `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
   text: z.string(),

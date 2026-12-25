@@ -68,6 +68,7 @@ const PASSED_BY = [
   'settings',
   'kept',
   'here',
+  'green',
 ] as const
 
 /** One row per setting that was changed. */

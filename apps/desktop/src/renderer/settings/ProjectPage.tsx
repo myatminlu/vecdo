@@ -2,7 +2,7 @@ import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
-import { BUT, Everything, neverList } from '../bot/everything.ts'
+import { BUT, Everything, mergesNow, neverList } from '../bot/everything.ts'
 import { ledUntil } from '../bot/hand-overs.ts'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
@@ -95,8 +95,8 @@ export function ProjectPage({
   /** Everything at once, with which the project can have come under the bot too. */
   const everything = useContext(Everything)
   const ledTo = ledUntil(project, everything?.handed ?? null)
-  /** Said for each project that the bot leads: the Decider merges in all of them, however the user handed them over. */
-  const merges = everything?.merges === true
+  /** Not for a project that was handed over alone: there the user is still asked for a merge. */
+  const merges = mergesNow(everything)
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
   const rename = (name: string | null) => {

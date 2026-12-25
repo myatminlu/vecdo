@@ -211,7 +211,7 @@ const stepOf = (merge: DeciderMerge | null | undefined, kind: DeciderMerge['step
   merge?.steps.find((step) => step.kind === kind)
 
 test('when everything is green, the engine merges exactly the verified commit with a merge commit, and the agent hears it', async () => {
-  const { say, thought, events, merges, calls, started, told, sha, runs } = await setup()
+  const { client, say, thought, events, merges, calls, started, told, sha, runs } = await setup()
   await say('Build the login API')
   const run = await thought()
   expect(run).toMatchObject({ status: 'decided', topic: null })
@@ -230,6 +230,11 @@ test('when everything is green, the engine merges exactly the verified commit wi
       .flat()
       .filter((arg) => /--admin|--auto|--delete-branch|--force/.test(arg)),
   ).toEqual([])
+  // Nobody was asked right before, so the log of what was done has it, as the command that it is.
+  const detail = `gh pr merge 12 --repo 127.0.0.1/me/shop --merge --match-head-commit ${sha}`
+  expect((await client.request('passed.list', {})).passed).toMatchObject([
+    { category: 'push', title: 'Merge the pull request?', detail, by: 'green' },
+  ])
   // The card shows how it went, the first and the last state.
   expect(cards(events)[0]?.state).toBe('checking')
   expect(cards(events).at(-1)?.state).toBe('merged')

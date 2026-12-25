@@ -276,7 +276,7 @@ export class VecdoBot implements BotWakes {
   }
 
   get(): VecdoBotState {
-    const { vecdoBot = BOT_DEFAULTS, decider } = this.#store.getSettings()
+    const { vecdoBot = BOT_DEFAULTS } = this.#store.getSettings()
     const { chatId, workspaceId, stopped, halted } = this.#store.getBot()
     const now = this.#now()
     const place = workspaceId ? this.#store.findWorkspace(workspaceId) : undefined
@@ -299,8 +299,8 @@ export class VecdoBot implements BotWakes {
       answering: this.#gate?.isAnswering() ?? false,
       halted,
       everything: this.#store.handedEverything(now),
-      // The Decider does it, where the user turned that on, also in the tasks that the bot leads (merging.ts).
-      merges: decider.mode === 'on' && decider.merge,
+      // While that lasts, by own-merges.ts.
+      merges: true,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
       next: 'problem' in next ? null : { accountId: next.account.id, model: next.model, effort: next.effort },
       instead: insteadWords(worker, next),

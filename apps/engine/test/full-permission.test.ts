@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import { probe } from '../src/databases.ts'
 import {
   critical,
   type Fate,
@@ -37,6 +38,15 @@ function folder(): string {
   writeFileSync(join(path, 'scripts/run.sh'), 'echo done\n')
   writeFileSync(join(path, 'scripts/ship.sh'), 'git push origin main\n')
   return path
+}
+
+/** What listens on the ports of this computer in a test, whatever really does: a server of a database, or a tunnel. */
+function listensHere(program: 'postgres' | 'ssh'): void {
+  const { listener } = probe
+  probe.listener = () => [program]
+  onTestFinished(() => {
+    probe.listener = listener
+  })
 }
 
 /** What becomes of a line in the data guard, or without a guard, `-` when nothing of it is asked at all. */
@@ -84,6 +94,7 @@ test('a question without a place in the table is the user’s, by its category',
 
 posix('what agents do all day runs, in the data guard and without one', () => {
   const cwd = folder()
+  listensHere('postgres')
   const lines: Record<string, string> = {
     // Tests, builds and scripts, also those that Vecdo cannot read first.
     ...{ 'pnpm test': '-', './scripts/run.sh': '-', 'bash "$F" --check': 'unread', 'eval "$(cat c.txt)"': 'unread' },
@@ -125,6 +136,9 @@ posix('what takes something away goes once it is kept, and only alone in its lin
     ['diskutil eraseDisk x', 'unkept'],
   ] as const)
     for (const guarded of [true, false]) expect([line, becomes(line, cwd, guarded)]).toEqual([line, what])
+  // A tunnel on a port of this computer may lead to a database that people use.
+  listensHere('ssh')
+  expect(becomes('psql postgres://me@localhost/shop -c "drop table users"', cwd, true)).toBe('unkept')
 })
 
 posix('the data guard holds what is outside the task, and without it that is kept first', () => {

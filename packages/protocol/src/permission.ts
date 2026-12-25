@@ -102,6 +102,7 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   settings: 'You do not want to be asked about it',
   kept: 'Vecdo kept first what went',
   here: 'It is data of this computer',
+  green: 'Vecdo merged it itself, as all of it was green',
 }
 
 /** What the user reads at the end of a turn, where all of it is listed or named. */

@@ -314,8 +314,8 @@ export class Transcript extends Container {
   }
 
   /**
-   * A merge that the Decider decided, as the engine verifies it: a line when it starts, one for each step that is done,
-   * and one at the end. Never again what was shown.
+   * A merge that the Decider decided, or that its task asked for while the user is not asked, as the engine verifies it: a
+   * line when it starts, one for each step that is done, and one at the end. Never again what was shown.
    */
   #merge({ runId, merge }: Extract<TurnEvent, { type: 'merge' }>): void {
     const shown = this.#merges.get(runId) ?? new Set<string>()
@@ -325,25 +325,28 @@ export class Transcript extends Container {
       shown.add(key)
       this.#tool(line)
     }
-    const { number, title, base, sha } = merge
-    once(
-      'start',
-      `  ${blue('◆')} ${quiet(`The Decider merges #${number} ${title} into ${base} when everything is green`)}`,
-    )
+    const { number, title, base, sha, unasked, commit } = merge
+    const who = unasked ? 'Vecdo' : 'The Decider'
+    once('start', `  ${blue('◆')} ${quiet(`${who} merges #${number} ${title} into ${base} when everything is green`)}`)
     for (const { kind, state, text } of merge.steps) {
       if (state === 'waiting' || state === 'running') continue
       const mark = state === 'ok' ? green('✓') : state === 'not-run' ? amber('!') : red('✗')
       once(`${kind} ${state} ${text}`, `  ${mark} ${quiet(`${MERGE_STEPS[kind]}: ${text}`)}`)
     }
-    if (merge.state === 'merged')
+    if (merge.state === 'merged') {
+      const said = `#${number} into ${base}, exactly ${sha.slice(0, 7)}`
+      once('end', `  ${green(unasked ? '◆ Merged by Vecdo' : '◆ Merged by the Decider')} ${quiet(said)}`)
+      // Comes a moment later, when GitHub says which one it is.
+      if (commit)
+        once('commit', `  ${quiet(`It is commit ${commit.slice(0, 10)}. Press Revert on GitHub to take it back.`)}`)
+    }
+    if (merge.state === 'fixing')
+      once('end', `  ${amber('◆ Not merged yet:')} ${quiet(`${merge.why ?? ''} The agent fixes it first.`)}`)
+    if (merge.state === 'left')
       once(
         'end',
-        `  ${green('◆ Merged by the Decider')} ${quiet(`#${number} into ${base}, exactly ${sha.slice(0, 7)}`)}`,
+        `  ${amber(unasked ? '◆ Not merged:' : '◆ The Decider leaves the merge to you:')} ${quiet(merge.why ?? '')}`,
       )
-    else if (merge.state === 'fixing')
-      once('end', `  ${amber('◆ Not merged yet:')} ${quiet(`${merge.why ?? ''} The agent fixes it first.`)}`)
-    else if (merge.state === 'left')
-      once('end', `  ${amber('◆ The Decider leaves the merge to you:')} ${quiet(merge.why ?? '')}`)
   }
 
   /** Where a new or another task begins. */
