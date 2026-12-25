@@ -26,7 +26,8 @@ const quotes = (events: ChatEvent[]) =>
 async function answered(...words: string[]) {
   // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
   const reads = vi.spyOn(Store.prototype, 'getSettings')
-  const world = await setup({ on: false })
+  // The chat is not woken when a task of it ends: a message would join that turn, and nothing is refused there.
+  const world = await setup({ on: false, wakes: { finishedMs: 60_000 } })
   const store = reads.mock.contexts.at(-1) as Store
   reads.mockRestore()
   world.plan.tasks.set('Make', says(...words))

@@ -98,6 +98,13 @@ export function decisionIn(text: string, words = ''): string {
  */
 const JOINED = /^While you worked, the user wrote /
 
+/**
+ * The owner writes only where these words begin a line, as the engine puts them. The echo agent says again what it
+ * heard, and the next wake-up tells it that as its own last words, further in: taken for the owner, that wake-up would do
+ * what `tell` has ready for the next message, which then does it once more.
+ */
+const OWNER_WROTE = new RegExp(`^${OWNER_WRITES}`, 'm')
+
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
@@ -218,7 +225,7 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = !input.text.includes(OWNER_WRITES)
+      const own = !OWNER_WROTE.test(input.text)
         ? undefined
         : JOINED.test(input.text)
           ? 'Nothing to do.'
