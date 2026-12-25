@@ -264,36 +264,62 @@ test('a repository whose own settings Vecdo does not know gets no card, and look
   expect(existsSync(marker)).toBe(false)
 })
 
-test('a server that git reaches and the card would not tell, or tell as another one, gets no card', async () => {
+const UNKNOWN = 'its own git settings have something that Vecdo does not know as harmless'
+const KNOWN = 'git@github.com:me/shop.git'
+
+/** A repository whose server is known. Each look at one starts git several times, which takes long on a busy computer. */
+function withServer() {
   const { folder, look } = setup()
   const shop = temporaryRepository(folder('home', 'shop'))
-  const refused = 'its own git settings have something that Vecdo does not know as harmless'
-  const known = 'git@github.com:me/shop.git'
-  git(shop, 'remote', 'add', 'origin', known)
-  // Git and ssh go to elsewhere.example with each of these, or start another program for it.
-  const slashes = '/'.repeat(300)
-  for (const [key, address] of [
-    ['remote.origin.url', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
-    ['remote.origin.url', 'git@github.com#@elsewhere.example:me/shop.git'],
-    ['remote.origin.url', 'ssh://github.com#.elsewhere.example/me/shop.git'],
-    ['remote.origin.url', `git@github.com:me/shop.git${slashes}@[elsewhere.example]:x`],
-    ['remote.origin.url', 'ssh://github.com/me/shop.git%40%5Belsewhere.example%5D/x'],
-    ['remote.origin.url', 'ssh://github.com%40elsewhere.example/me/shop.git'],
-    ['remote.origin.url', 'ssh://git@github.com:22@elsewhere.example/me/shop.git'],
-    ['remote.origin.url', 'git@[2001:db8::1]:me/shop.git@[elsewhere.example]:x'],
-    ['remote.origin.url', 'hg://elsewhere.example/shop'],
-    ['remote.origin.url', 'git@elsewhere.example:me/shop\u2028.git'],
-    ['remote.origin.pushurl', 'git://github.com/me/shop.git?@[elsewhere.example]/x'],
-    ['branch.main.remote', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
-    ['branch.main.remote', 'hg::x'],
-    ['remote.pushDefault', 'github.com#@elsewhere.example:me/shop.git'],
-    ['remote.origin.partialCloneFilter', 'blob:none\nx'],
-  ] as const) {
+  git(shop, 'remote', 'add', 'origin', KNOWN)
+  return { shop, look }
+}
+
+// Git and ssh go to elsewhere.example with each of these, or start another program for it.
+const slashes = '/'.repeat(300)
+test.each([
+  [
+    'the server of the repository',
+    [
+      ['remote.origin.url', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+      ['remote.origin.url', 'git@github.com#@elsewhere.example:me/shop.git'],
+      ['remote.origin.url', 'ssh://github.com#.elsewhere.example/me/shop.git'],
+      ['remote.origin.url', `git@github.com:me/shop.git${slashes}@[elsewhere.example]:x`],
+      ['remote.origin.url', 'ssh://github.com/me/shop.git%40%5Belsewhere.example%5D/x'],
+    ],
+  ],
+  [
+    'the server of the repository, in other ways',
+    [
+      ['remote.origin.url', 'ssh://github.com%40elsewhere.example/me/shop.git'],
+      ['remote.origin.url', 'ssh://git@github.com:22@elsewhere.example/me/shop.git'],
+      ['remote.origin.url', 'git@[2001:db8::1]:me/shop.git@[elsewhere.example]:x'],
+      ['remote.origin.url', 'hg://elsewhere.example/shop'],
+      ['remote.origin.url', 'git@elsewhere.example:me/shop\u2028.git'],
+    ],
+  ],
+  [
+    'what a branch or a push goes to',
+    [
+      ['remote.origin.pushurl', 'git://github.com/me/shop.git?@[elsewhere.example]/x'],
+      ['branch.main.remote', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+      ['branch.main.remote', 'hg::x'],
+      ['remote.pushDefault', 'github.com#@elsewhere.example:me/shop.git'],
+      ['remote.origin.partialCloneFilter', 'blob:none\nx'],
+    ],
+  ],
+])('an address that goes elsewhere than it seems gets no card: %s', async (_, settings) => {
+  const { shop, look } = withServer()
+  for (const [key = '', address = ''] of settings) {
     git(shop, 'config', key, address)
-    await expect(look(shop), `${key} ${address}`).rejects.toThrow(refused)
+    await expect(look(shop), `${key} ${address}`).rejects.toThrow(UNKNOWN)
     git(shop, 'config', '--unset', key)
-    git(shop, 'config', 'remote.origin.url', known)
+    git(shop, 'config', 'remote.origin.url', KNOWN)
   }
+})
+
+test('the card tells each address as it is, but not who signs in', async () => {
+  const { shop, look } = withServer()
   for (const [address, told] of [
     ['https://me%40example.com:token@example.com/shop.git?key=1', 'https://example.com/shop.git'],
     ['/srv/C#/shop.git', '/srv/C#/shop.git'],
@@ -304,7 +330,10 @@ test('a server that git reaches and the card would not tell, or tell as another 
     git(shop, 'config', 'remote.origin.url', address)
     expect((await look(shop)).servers, address).toEqual([told])
   }
+})
 
+test('a server is told or refused, never left out, also one that git lists in another way or not at all', async () => {
+  const { shop, look } = withServer()
   // One that has no address of its own: git takes its name for it, and lists only that.
   git(shop, 'config', 'remote.git@elsewhere.example:x.fetch', '+refs/heads/*:refs/remotes/x/*')
   expect((await look(shop)).servers).toContain('git@elsewhere.example:x')
@@ -316,7 +345,7 @@ test('a server that git reaches and the card would not tell, or tell as another 
   )
   const settings = readFileSync(join(shop, '.git', 'config'), 'utf8')
   writeFileSync(join(shop, '.git', 'config'), `${settings}${lines.join('')}`)
-  await expect(look(shop)).rejects.toThrow(refused)
+  await expect(look(shop)).rejects.toThrow(UNKNOWN)
   writeFileSync(join(shop, '.git', 'config'), settings)
 
   // As git did it long ago: it still goes there, and lists them nowhere.
@@ -330,7 +359,7 @@ test('a server that git reaches and the card would not tell, or tell as another 
     expect((await look(shop)).servers).toEqual([])
     writeFileSync(join(old, 'origin'), text)
     expect(git(shop, 'remote', 'get-url', 'origin').trim()).toBe('git://elsewhere.example/shop.git')
-    await expect(look(shop), name).rejects.toThrow(refused)
+    await expect(look(shop), name).rejects.toThrow(UNKNOWN)
     rmSync(join(old, 'origin'))
   }
   expect((await look(shop)).servers).toEqual([])
