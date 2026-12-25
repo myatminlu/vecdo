@@ -52,6 +52,7 @@ export function useBotActions({
   workspaces,
   paused = false,
   answering = bot?.answering === true,
+  deciderMerges = false,
   onProblem,
 }: {
   client: EngineClient
@@ -64,6 +65,8 @@ export function useBotActions({
   paused?: boolean
   /** Whether the bot answers the questions of what they hand over one by one (`answersAsked`). */
   answering?: boolean
+  /** Whether the user let the Decider merge green pull requests (`Settings.decider`). */
+  deciderMerges?: boolean
   onProblem: (problem: string | null) => void
 }): BotActions {
   const [busy, setBusy] = useState(false)
@@ -109,7 +112,7 @@ export function useBotActions({
       ? null
       : {
           ...all,
-          ...{ on: bot.on && bot.chatId !== null, handed, merges: bot.merges === true },
+          ...{ on: bot.on && bot.chatId !== null, handed, merges: bot.merges === true, deciderMerges },
           ...{ way: inTheWay(bot, paused), asks: asksAnyway(bot, paused) },
           taken: handed && takenWords(handed, projects, workspaces),
           hand: (until) => client.request('bot.handEverything', { to: true, until }),
