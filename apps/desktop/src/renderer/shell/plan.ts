@@ -26,6 +26,7 @@ export interface Task {
 }
 
 /** Where the main part of the window is. */
+import type { LogPart } from '../decisions/plan.ts'
 import type { SettingsPage } from '../settings/plan.ts'
 
 export type Route =
@@ -37,9 +38,9 @@ export type Route =
   | { kind: 'accounts'; adding: boolean }
   /**
    * What was decided, and what is always allowed. What waits is in the sidebar. `tab`: with what is set aside for the
-   * user, or the log of what was done without asking, of one chat or of all.
+   * user, or the log of what was done without asking, of one chat or of all. `log`: a part of what the bot did.
    */
-  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null }
+  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null; log?: LogPart }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
   | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */

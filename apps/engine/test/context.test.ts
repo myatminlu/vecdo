@@ -8,7 +8,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import { askedAbout, cutOff, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -769,4 +769,13 @@ test('the work goes on when the notes cannot be written', async () => {
   expect(events.at(-1)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)[0]).toContain('could not be written')
   expect(input.instructions).not.toContain('brief.md')
+})
+
+test('an agent whose turn was stopped hears who stopped it, and never that the user did what another agent did', () => {
+  const turn = { status: 'stopped' } as Parameters<typeof cutOff>[1]
+  const command: TurnEvent = { type: 'tool.started', id: 'a', kind: 'command', title: 'npm run migrate' }
+  const said = (more: object = {}) => cutOff('Your', turn, [command, { type: 'turn.stopped', by: 'user', ...more }])
+  expect(said()).toContain('Your last turn was cut off by the user.')
+  expect(said({ byTask: true })).toContain('Your last turn was cut off by the agent of another task.')
+  expect(said({ byTask: true, byBot: true })).toContain('Your last turn was cut off by Vecdo Bot.')
 })

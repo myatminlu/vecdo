@@ -211,7 +211,9 @@ test('before a project is handed over, the user reads what comes with it, how lo
   const said = dialog()?.textContent
   expect(said).toContain('4 tasks, and those that begin later, also the one that you keep for yourself until now.')
   expect(said).toContain('It watches them, writes to them and answers what can be undone.')
-  expect(said).toContain('Money, passwords, sign-ins, production, releases and the main branch.')
+  expect(said).toContain(
+    'Money, passwords, sign-ins, production, releases and the main branch, but for what you let go without a question before.',
+  )
   expect(said).toContain('Docker and simulators are closed to them, and what needs those is left to you.')
   // It has no end unless the user chooses one, as the owner chose it, and says so.
   expect(said).toContain('It has no end. Every seven days the chat of the bot says that it is still handed over.')

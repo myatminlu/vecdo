@@ -2,6 +2,20 @@ import { amountIn, type Decision, dollars, FULL_ACCESS, PERMISSION, trashChosen 
 
 // What the Decision Box page shows, without React, so that tests can check it.
 
+/** A part of what Vecdo Bot did, as the card "While you were away" shows it. `to`: `null` for until now. */
+export interface LogPart {
+  what: 'allowed' | 'answered'
+  from: number
+  to: number | null
+}
+
+/** What each part is called, and the kinds of the log that are in it. */
+export const LOG_PARTS: Record<LogPart['what'], { name: string; kinds: string[] }> = {
+  allowed: { name: 'Allowed by Vecdo Bot', kinds: ['allow'] },
+  // Those that Vecdo answered itself stand there too, each with who it was.
+  answered: { name: 'Questions answered for you', kinds: ['answer', 'chose'] },
+}
+
 /** An answer in quotes, on one line, cut when it is long. */
 function quoted(answer: string): string {
   const line = answer.replace(/\s+/g, ' ').trim()
@@ -79,7 +93,7 @@ export function resultOf(decision: Decision): string {
   // Nobody answered here while the user is not asked: how it stands on their list, or that it was told another way.
   const aside = asideWords(decision)
   if (aside) return `${aside.charAt(0).toUpperCase()}${aside.slice(1)}`
-  if (decision.bot?.way) return 'Told another way'
+  if (decision.bot?.way ?? decision.way) return 'Told another way'
   const answer = decision.answer ?? ''
   if (decision.category === 'question') return `Answered ${quoted(answer)}`
   // The first option signs in, like "Sign in to Figma"; the second goes on without it.

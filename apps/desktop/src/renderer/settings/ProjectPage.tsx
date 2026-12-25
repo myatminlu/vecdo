@@ -1,7 +1,9 @@
 import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import { BUT, Everything, neverList } from '../bot/everything.ts'
+import { ledUntil } from '../bot/hand-overs.ts'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
@@ -90,6 +92,11 @@ export function ProjectPage({
   const withBot = computer
     ? []
     : projectActions(project, names.size).filter(({ key }) => key === 'bot' || key === 'bot-until')
+  /** Everything at once, with which the project can have come under the bot too. */
+  const everything = useContext(Everything)
+  const ledTo = ledUntil(project, everything?.handed ?? null)
+  /** Said for each project that the bot leads: the Decider merges in all of them, however the user handed them over. */
+  const merges = everything?.merges === true
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
   const rename = (name: string | null) => {
@@ -314,15 +321,15 @@ export function ProjectPage({
               name="Vecdo Bot"
               wrap
               detail={
-                project.handedAt
-                  ? `It leads the tasks of the project, and those that begin later, until ${project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}. Money, passwords, sign-ins, production, releases and the main branch stay yours.`
+                ledTo !== undefined
+                  ? `It leads the tasks of the project, and those that begin later, until ${ledTo ? untilWord(ledTo) : 'you take it back'}. ${neverList(merges)} stay yours, ${BUT}.`
                   : 'The tasks here are your own. Handed over, it leads all of them, and those that begin later, until a time or until you take it back.'
               }
               control={
                 <span className={own.buttons}>
                   {withBot.toReversed().map(({ key, title, onPick }) => (
                     <Button key={key} look="ghost" title={title} onClick={onPick}>
-                      {key === 'bot-until' ? 'Change how long…' : project.handedAt ? 'Take back' : 'Hand over…'}
+                      {key === 'bot-until' ? 'Change how long…' : ledTo !== undefined ? 'Take back' : 'Hand over…'}
                     </Button>
                   ))}
                 </span>

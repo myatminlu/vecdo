@@ -14,6 +14,7 @@ import {
   type Reference,
   retriesOf,
   type SharedFolder,
+  stoppedBy,
   type TextChip,
   type Worked,
   workedUntil,
@@ -46,6 +47,8 @@ import iconZap from '../assets/icon-zap-12.svg'
 import { InsteadLine } from '../bot/AsideList.tsx'
 import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
+import { isAboutAll } from '../bot/everything.ts'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -309,12 +312,22 @@ export function Conversation({
     ),
   )
 
-  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
-  const passed = new Set(
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves. That everything
+  // was handed over since answers only a card for that: what came with it says so on its own card.
+  const passedBy = (answers: (block: Block) => boolean, all: boolean) =>
     blocks
-      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
-      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
-  )
+      .slice(0, blocks.findLastIndex(answers) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' && !!block.everything === all ? [block.key] : []))
+  const passed = new Set([
+    ...passedBy((block) => isOwnWords(block) || isAboutAll(block), true),
+    ...passedBy(isOwnWords, false),
+  ])
+
+  // Everything at once is asked for, and said of it what the user can do then, only where that stands last.
+  const lastOfAll = new Set([
+    blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
+    blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
+  ])
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -528,9 +541,19 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return (
+              return block.everything ? (
+                <EverythingCard
+                  key={block.key}
+                  id={block.key}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                  last={lastOfAll.has(block.key)}
+                />
+              ) : (
                 <LeadCard
                   key={block.key}
+                  id={block.key}
                   workspaceIds={block.workspaceIds}
                   projectIds={block.projectIds}
                   until={block.until}
@@ -559,13 +582,14 @@ export function Conversation({
               return <MovedLine key={key} {...moved} />
             }
             case 'handed':
-              return (
+              return block.everything ? (
+                <EverythingLine key={block.key} did={block.did} text={block.text} last={lastOfAll.has(block.key)} />
+              ) : (
                 <HandedLine
                   key={block.key}
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
-                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
                 />
               )
@@ -802,7 +826,7 @@ export function Conversation({
               if (note.by === 'user') {
                 return (
                   <Ended key={block.key} ms={note.ms} copy={copy}>
-                    Stopped by you
+                    {stoppedBy(note)}
                   </Ended>
                 )
               }

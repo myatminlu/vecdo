@@ -1015,7 +1015,7 @@ export class TaskTools {
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user')
+    await this.#runner.stop(turn.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 

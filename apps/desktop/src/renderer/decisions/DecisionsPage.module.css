@@ -106,6 +106,28 @@
   background: color-mix(in srgb, var(--bg-control) 60%, transparent);
 }
 
+/* Only a part of what Vecdo Bot did shows: which, of when, and the way to all of it. */
+.part {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin-top: 8px;
+  padding: 6px 8px 6px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+}
+
+.partName {
+  composes: uiMedium main from "../type.module.css";
+}
+
+.partTime {
+  composes: meta quiet from "../type.module.css";
+  flex: 1;
+}
+
 /* A row of what Vecdo Bot did: the row itself opens the task, and Undo stands beside it. */
 .botRow {
   display: flex;

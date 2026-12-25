@@ -15,7 +15,7 @@ import { DeciderLearned } from './DeciderLearned.tsx'
 import { DeciderLog } from './DeciderLog.tsx'
 import styles from './DecisionsPage.module.css'
 import { DoneLog } from './DoneLog.tsx'
-import { byDay, decidedAt, FROM_TERMINAL, resultOf } from './plan.ts'
+import { byDay, decidedAt, FROM_TERMINAL, type LogPart, resultOf } from './plan.ts'
 
 type Tab = 'aside' | 'decided' | 'done' | 'decider' | 'bot' | 'allowed'
 
@@ -30,14 +30,20 @@ export function DecisionsPage({
   data,
   first,
   chatId = null,
+  part = null,
   onOpen,
 }: {
   state: EngineState
   data: EngineData
-  /** What it opens with. When not given, what is set aside for the user, or what was decided when nothing is. */
+  /**
+   * What it opens with. When not given, what Vecdo Bot did for a `part` of that, else what is set aside for the user, or
+   * what was decided when nothing is.
+   */
   first?: Tab | undefined
   /** The chat whose log it shows at first. */
   chatId?: string | null | undefined
+  /** Opens with this part of what Vecdo Bot did. */
+  part?: LogPart | null
   /** Opens the task of a decision. */
   onOpen: (workspaceId: string) => void
 }) {
@@ -45,7 +51,8 @@ export function DecisionsPage({
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const aside = useContext(SetAside)?.list ?? []
-  const [tab, setTab] = useState<Tab>(first ?? (aside.length > 0 ? 'aside' : 'decided'))
+  const [tab, setTab] = useState<Tab>(first ?? (part ? 'bot' : aside.length > 0 ? 'aside' : 'decided'))
+  const [only, setOnly] = useState(part)
   const knows = data.settings !== null && knowsFullPermission(data.settings)
   const [decided, setDecided] = useState<Decision[] | null>(null)
   const [allowed, setAllowed] = useState<Allowed[] | null>(null)
@@ -195,7 +202,14 @@ export function DecisionsPage({
         )}
 
         {tab === 'bot' && (
-          <BotLog state={state} data={data} decisions={[...(decided ?? []), ...data.waiting]} onOpen={onOpen} />
+          <BotLog
+            state={state}
+            data={data}
+            decisions={[...(decided ?? []), ...data.waiting]}
+            part={only}
+            onAll={() => setOnly(null)}
+            onOpen={onOpen}
+          />
         )}
 
         {tab === 'allowed' && allowed?.length === 0 && (

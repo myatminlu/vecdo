@@ -1212,14 +1212,15 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   // Notices and the wait for a limit may come after the failure.
   const end = events.findLast((event) => event.type === 'turn.failed')
   const pause = events.findLast((event) => event.type === 'turn.paused')
+  const stop = events.findLast((event) => event.type === 'turn.stopped')
   const why = {
-    stopped: 'by the user',
+    stopped: stop?.byBot ? 'by Vecdo Bot' : stop?.byTask ? 'by the agent of another task' : 'by the user',
     // Not an error and nothing to worry about: the user held the work for a while.
     paused: pausedWhy(pause),
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  // The user stopped it on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
+  // Whoever stopped it did so on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
   // kept, and said by `keptThen`.
   const waited = status === 'stopped' || status === 'paused' ? '' : unanswered(events, full)
   return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)

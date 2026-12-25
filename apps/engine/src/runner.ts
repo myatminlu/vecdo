@@ -157,6 +157,10 @@ const noTries = (): Tries => ({ row: 0, unknown: 0, all: 0 })
 const isUnknown = ({ reason, of }: { reason: FailureReason; of: number }) =>
   reason === 'other' && of === RETRIES_UNKNOWN
 
+/** An agent that stopped the turn of another task: Vecdo Bot, or one of a task, like the main chat of that task. */
+type StoppedFor = 'task' | 'bot' | null
+const stopMarks = (agent: StoppedFor) => (agent ? { byTask: true, ...(agent === 'bot' ? { byBot: true } : {}) } : {})
+
 type Running = {
   /** What an agent with this conversation missed before the turn, for the one that the user switches to. */
   before: (session: Session | null) => string
@@ -169,6 +173,8 @@ type Running = {
   /** What the user has written while the turn runs, oldest first. */
   messages: Message[]
   stoppedBy: Stopped | null
+  /** Whose agent stopped it, `null` when the user did, whose Stop counts more. */
+  stoppedFor: StoppedFor
   /**
    * The task is being paused: its agent ends the step that runs, and then the turn stops (`stoppedBy` is "pause" from
    * then on). `cut`: the step did not end in time.
@@ -886,7 +892,7 @@ export class Runner {
     const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
     const running: Running = {
       ...{ before, words, attachments },
-      ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
+      ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
       // A turn that Vecdo goes on with after a restart keeps the tries of the one that was cut off.
@@ -1179,9 +1185,11 @@ export class Runner {
     return turn
   }
 
-  async stop(turnId: string, by: 'user' | 'engine'): Promise<Turn> {
+  /** `agent`: the agent of another task stops it, not the user themselves, which the chat and the user are told. */
+  async stop(turnId: string, by: 'user' | 'engine', agent: StoppedFor = null): Promise<Turn> {
     const running = this.#running.get(turnId)
     if (running) {
+      if (by === 'user') running.stoppedFor = running.stoppedBy === 'user' && agent ? running.stoppedFor : agent
       // A task that is being paused when the engine ends is paused: that is what the user asked for.
       if (by === 'engine' && running.pausing && !running.stoppedBy) this.#pauseNow(turnId, running, true)
       // Stop of the user counts more than their pause: the turn ends as stopped, and drops what it waited for.
@@ -1199,7 +1207,7 @@ export class Runner {
     // Nothing of it runs any more, like after an error of Vecdo: Stop ends it all the same.
     if (!running && turn.status === 'running') {
       this.#decisions.cancel(turnId)
-      this.#store.append(turn, { type: 'turn.stopped', by })
+      this.#store.append(turn, { type: 'turn.stopped', by, ...stopMarks(agent) })
       return this.#store.findTurn(turnId) ?? turn
     }
     return turn
@@ -1610,7 +1618,13 @@ export class Runner {
     if (end === 'pause') {
       const { by = 'user', cut = false, why } = running.pausing ?? {}
       this.#store.pauseTurn(turn, by, cut, why)
-    } else this.#store.append(turn, typeof end === 'string' ? { type: 'turn.stopped', by: end } : end)
+    } else if (typeof end !== 'string') this.#store.append(turn, end)
+    else
+      this.#store.append(turn, {
+        type: 'turn.stopped',
+        by: end,
+        ...stopMarks(end === 'user' ? running.stoppedFor : null),
+      })
     await this.#context.refresh(workspaceId).catch((error) => {
       console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
     })
@@ -2519,7 +2533,7 @@ export class Runner {
   #runningFor(signal: AbortSignal): Running {
     const running: Running = {
       ...{ before: () => '', words: '', attachments: [] },
-      ...{ run: null, worker: null, messages: [], stoppedBy: null, next: null, makeWay: null },
+      ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
       ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null },
       tries: noTries(),

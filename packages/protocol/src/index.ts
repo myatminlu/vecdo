@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BotAway, BotTold } from './away.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
@@ -281,6 +282,12 @@ export function retryLine(
 export function pausedBy({ by, why }: { by: 'user' | 'account'; why?: string | undefined }): string {
   if (why) return 'Paused by Vecdo'
   return by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
+}
+
+/** Who stopped a task, in the words of its chat: what an agent did is never told as something that the user did. */
+export function stoppedBy({ byTask, byBot }: { byTask?: boolean | undefined; byBot?: boolean | undefined }): string {
+  if (byBot) return 'Stopped by Vecdo Bot'
+  return byTask ? 'Stopped by the agent of another task' : 'Stopped by you'
 }
 
 /** What it says of that after `pausedBy` and the time. */
@@ -788,6 +795,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * card for them. It hands nothing over: only `bot.hand` and `bot.handProject` do, with the signature of the app in
    * which the user presses the button. `until`: the time that they named, which the card shows as chosen, and `null` when
    * they named none. `text` says it for clients without buttons, and how each stands now is in its workspace and project.
+   * `everything`: they asked for all of it at once, without being asked meanwhile, so the card names nothing by itself.
+   * Only `bot.handEverything` hands that over, in the same way, and how it stands now is in `VecdoBot.everything`.
    */
   z.object({
     type: z.literal('lead.asked'),
@@ -795,6 +804,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     projectIds: z.array(Id).max(20).optional(),
     until: z.int().nullable().optional(),
     text: z.string(),
+    everything: z.literal(true).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to use one login also below what is kept for them there, so the engine
@@ -806,10 +816,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
    * everything is nearly over. `everything`: it is about everything at once (`bot.handEverything`), and names nothing by
    * itself. `text` says all of it, and how each stands now is in its project and its workspace.
+   *
+   * `day`: what happened since the last one, once a day while everything is handed over, and at its end (`BotAway`). It
+   * asks for nothing and names nothing but in its `text`.
    */
   z.object({
     type: z.literal('handed'),
-    did: z.enum(['ended', 'week', 'soon']),
+    did: z.enum(['ended', 'week', 'soon', 'day']),
     text: z.string(),
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),
@@ -856,8 +869,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     title: z.string().nullable(),
     items: z.array(Delivered).min(1).max(MOST_DELIVERED),
   }),
-  // "engine" means the engine was shut down or crashed while the turn was running.
-  z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
+  // "engine" means the engine was shut down or crashed while the turn was running. `byTask`: not the user pressed Stop, but
+  // the agent of another task did, like of its main chat, and with `byBot` Vecdo Bot. Older engines do not say it.
+  z.object({
+    ...{ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) },
+    ...{ byTask: z.boolean().optional(), byBot: z.boolean().optional() },
+  }),
   // The task was paused (`pause.start`): its agent ended the step that ran, and stopped. Nothing wakes it until it is
   // resumed. `by`: the user, or an account that was paused at its time, whose task then goes on with another login when
   // one can, and else says why not and waits for the user. `kept`: how many questions and permissions waited, which are
@@ -3630,6 +3647,8 @@ export const BotTask = z.object({
   detail: z.string().nullable(),
   /** What it asks waits for Vecdo Bot, which looks at it first, and for nobody else yet. Older engines do not say it. */
   asksBot: z.literal(true).optional(),
+  /** Whose agent stopped it, where it was not the user: one of another task, or Vecdo Bot. */
+  stoppedBy: z.enum(['task', 'bot']).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -3785,6 +3804,11 @@ export const VecdoBot = z.object({
     .object({ at: z.int(), until: z.int().nullable(), kept: z.array(Id) })
     .nullable()
     .optional(),
+  /**
+   * Whether a task that it leads may merge its own pull request into the main branch while everything is handed over,
+   * once every check is green, so that the card for that says so. Only an engine that can do it says `true`.
+   */
+  merges: z.boolean().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
   /**
@@ -3807,6 +3831,13 @@ export const VecdoBot = z.object({
   learned: z
     .object({ rules: z.array(LearnedRule), asked: z.object({ week: z.int().min(0), before: z.int().min(0) }) })
     .optional(),
+  /**
+   * The time in which everything was handed over and which the user has not put away yet (`bot.awaySeen`), also after it
+   * is over: what happened in it is in `bot.away`. `to`: `null` while it goes on. Older engines do not say it.
+   */
+  away: z.object({ from: z.int(), to: z.int().nullable() }).nullable().optional(),
+  /** The last summary of a day, for clients to tell once. Older engines do not say it. */
+  told: BotTold.nullable().optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
@@ -4590,8 +4621,23 @@ export const methods = {
   },
   /** "Take back" and "Keep asking me": the user is asked again. A rule that was only offered is not offered again. */
   'bot.takeBack': { params: z.object({ id: Id }), result: VecdoBot },
-  /** What Vecdo Bot did, the newest first. */
-  'bot.log': { params: z.object({ limit: z.int().min(1).max(500).optional() }), result: z.array(BotAction) },
+  /** What Vecdo Bot did, the newest first: all, or only what is of these kinds and of this time. */
+  'bot.log': {
+    params: z.object({
+      limit: z.int().min(1).max(500).optional(),
+      kinds: z.array(z.string().max(40)).max(40).optional(),
+      from: z.int().optional(),
+      to: z.int().optional(),
+    }),
+    result: z.array(BotAction),
+  },
+  /**
+   * What happened while everything was handed over (`VecdoBot.away`), counted by the engine now. `null`: there is no such
+   * time, or the user has put it away.
+   */
+  'bot.away': { params: z.object({}), result: BotAway.nullable() },
+  /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
+  'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -5034,6 +5080,7 @@ export class RequestError extends Error {
   }
 }
 
+export * from './away.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
