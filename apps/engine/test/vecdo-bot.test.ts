@@ -658,19 +658,23 @@ test('what these tests tell it while it works for a wake-up is done once, in a t
   expect(names).toEqual(['Vecdo Bot', 'One', 'Part'])
 })
 
-test('a wake-up that tells it its own last words does nothing of what these tests have for the next message', async () => {
-  const { tell, plan, start, led, woken, botInputs } = await setup()
-  const one = await led('One')
-  // Like the echo agent, which says again what it heard while it worked.
-  await tell('Go', async function* () {
-    yield { type: 'text.delta', text: 'Nothing to do.\n\nHeard: # OWNER: writes to you now\nGo' }
-    yield { type: 'turn.finished' }
+test('what the bot of these tests repeats of a message is no message, so a wake-up takes nothing of the next one', async () => {
+  const { tell, plan, project, client, chat, idOf, start, has, wakesOf, woken } = await setup()
+  // So long that a message joins the turn of the first wake-up, whose agent then repeats it in its answer.
+  plan.bot.push('Looking. '.repeat(400))
+  await tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  const { id } = await has('Part', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(1), PATIENTLY)
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And the footer' },
   })
-  plan.owner = ['For the next message']
-  await start(one.id, 'Hello')
   await woken(1)
-  expect(botInputs().at(-1)?.text).toContain('# OWNER: writes to you now\n  Go')
-  expect(plan.owner).toEqual(['For the next message'])
+  expect(textOf(chat.events)).toContain('Heard: # OWNER: writes to you now')
+  // The user is about to write, and something else happens just before.
+  plan.owner = ['For them.']
+  await start(id, 'Once more')
+  await woken(2)
+  expect(plan.owner).toEqual(['For them.'])
 })
 
 test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {

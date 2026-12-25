@@ -99,11 +99,11 @@ export function decisionIn(text: string, words = ''): string {
 const JOINED = /^While you worked, the user wrote /
 
 /**
- * The owner writes only where these words begin a line, as the engine puts them. The echo agent says again what it
- * heard, and the next wake-up tells it that as its own last words, further in: taken for the owner, that wake-up would do
- * what `tell` has ready for the next message, which then does it once more.
+ * The owner writes now: these words are a line of their own. An answer of the bot that repeats them, like that of the echo
+ * agent when a message joined its turn, stands in every later message among the last words, but never at the start of a
+ * line. Taken for the owner there, a wake-up does what they are about to ask for, and their own turn does it again.
  */
-const OWNER_WROTE = new RegExp(`^${OWNER_WRITES}`, 'm')
+const WRITES_NOW = new RegExp(`^${OWNER_WRITES.trimEnd()}$`, 'm')
 
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
@@ -225,11 +225,11 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = !OWNER_WROTE.test(input.text)
-        ? undefined
-        : JOINED.test(input.text)
-          ? 'Nothing to do.'
-          : plan.owner.shift()
+      const own = JOINED.test(input.text)
+        ? 'Nothing to do.'
+        : WRITES_NOW.test(input.text)
+          ? plan.owner.shift()
+          : undefined
       const checks = input.instructions === CHECKER_INSTRUCTIONS
       const asked = checks
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
