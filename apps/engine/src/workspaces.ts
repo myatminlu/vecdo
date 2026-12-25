@@ -700,7 +700,7 @@ export class Workspaces {
           // Looked at again just before: the folder still has the branch, and still nothing that is not committed.
           if ((await currentBranch(folder)) !== branch.name) continue
           if ((await this.#hindrance(project, branch)) !== 'ready') continue
-          await git(folder, 'merge', '--ff-only', '--quiet', target)
+          await goForward(folder, target)
         } else {
           await vecdoChanges(project.path, ref)
           await git(project.path, 'update-ref', '-m', `sync: fast-forward to ${branch.remote}`, ref, target, old)
@@ -1933,8 +1933,8 @@ export class Workspaces {
       if (tried) {
         await provenMain(part.path, main, branch)
         const merged = await mergeCommit(part.path, tried.tree, head, { ref: into.ref, commit: main })
-        await git(part.path, 'merge', '--ff-only', '--no-verify-signatures', '--quiet', merged)
-      } else await git(part.path, 'merge', '--ff-only', '--quiet', main)
+        await goForward(part.path, merged, '--no-verify-signatures')
+      } else await goForward(part.path, main)
       return { state: 'updated', branch, commits, files: [] }
     })
   }
@@ -2867,16 +2867,26 @@ async function remotesOf(path: string): Promise<Set<string>> {
 const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | 'workspaceId'>) =>
   branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null
 
+/**
+ * Brings a folder forward to a commit that has all of its own. Without `--no-autostash`, which counts more than the
+ * settings of the user, git could put aside what is not committed, and would look into the submodules for it
+ * (`UNGUARDED_GIT`).
+ */
+async function goForward(folder: string, commit: string, ...more: string[]): Promise<void> {
+  await git(folder, 'merge', '--ff-only', '--no-autostash', '--quiet', ...more, commit)
+}
+
 /** What a merge of two commits gives, without touching a folder: its files, or those with lines that both changed. */
 async function mergedTree(path: string, head: string, main: string): Promise<{ tree: string } | { files: string[] }> {
-  const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', head, main]
+  // The tree, and then the files, each with its whole name.
+  const args = ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, main]
   try {
     const command = [...unguardedGit(path), ...args]
     const { stdout } = await exec(gitProgram(), command, { maxBuffer: GIT_OUTPUT, env: gitEnv() })
-    return { tree: stdout.trim() }
+    return { tree: stdout.split('\0')[0]?.trim() ?? '' }
   } catch (error) {
     const { code, stdout = '', stderr = '' } = error as { code?: unknown; stdout?: string; stderr?: string }
-    const files = stdout.split('\n').slice(1).filter(Boolean)
+    const files = stdout.split('\0').slice(1).filter(Boolean)
     if (files.length > 0) return { files }
     // Git answers with how it is used when it does not know something.
     const why = code === 129 ? 'this needs git 2.38 or newer.' : stderr.trim()
@@ -2886,8 +2896,17 @@ async function mergedTree(path: string, head: string, main: string): Promise<{ t
 
 /** `merge.verifySignatures` of the user, which git would ask of the merge that Vecdo makes, and not of main. */
 async function provenMain(path: string, main: string, branch: string): Promise<void> {
-  const asks = await git(path, 'config', '--type=bool', '--get', 'merge.verifySignatures').catch(() => '')
-  if (asks !== 'true' || (await git(path, 'show', '-s', '--no-show-signature', '--format=%G?', main)) === 'G') return
+  const setting = (...args: string[]) => git(path, 'config', ...args).catch(() => '')
+  if ((await setting('--type=bool', '--get', 'merge.verifySignatures')) !== 'true') return
+  // As git does it: a good signature of a key that is trusted as much as the user asks, or somewhat when they do not say.
+  const good = await git(path, 'verify-commit', main).then(
+    () => true,
+    () => false,
+  )
+  const trusted = async () =>
+    (await setting('--get', 'gpg.minTrustLevel')) !== '' ||
+    (await git(path, 'show', '-s', '--no-show-signature', '--format=%G?', main)) === 'G'
+  if (good && (await trusted())) return
   const why = `the newest commit of ${branch} has no signature that git trusts, which merge.verifySignatures of your git settings asks for`
   throw new RequestError('invalid', `Nothing was merged: ${why}.`)
 }

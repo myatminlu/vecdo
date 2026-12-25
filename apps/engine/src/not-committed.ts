@@ -23,13 +23,19 @@ export interface NotCommitted {
 
 async function ask(folder: string, args: string[]): Promise<string> {
   const command = [...unguardedGit(folder), ...args]
-  return exec(gitProgram(), command, { maxBuffer: LISTS, env: gitEnv() }).then(({ stdout }) => stdout)
+  return exec(gitProgram(), command, { maxBuffer: LISTS, env: gitEnv() }).then(
+    ({ stdout }) => stdout,
+    (error: { stderr?: string }) => {
+      throw new RequestError('invalid', error.stderr?.trim() || String(error))
+    },
+  )
 }
 
 /**
  * The submodules that their repository wants git to say nothing of, by their paths: `ignore = all` in its `.gitmodules`,
  * or in the settings, which count more. `NO_SUBMODULES` counts more than both, so what git would leave out is left out
- * here. Reading them starts nothing.
+ * here. Reading them starts nothing. Only what is a submodule in the index, as git does it: a `.gitmodules` can name any
+ * other file too, whose changes would then go unseen with the folder of the task.
  */
 async function leftOut(folder: string): Promise<Set<string>> {
   if (!lstatSync(join(folder, '.gitmodules'), { throwIfNoEntry: false })?.isFile()) return new Set()
@@ -49,9 +55,14 @@ async function leftOut(folder: string): Promise<Set<string>> {
   const ignore = new Map(
     [...said, ...own].flatMap(({ name, what, value }) => (what === 'ignore' ? [[name, value]] : [])),
   )
-  return new Set(
+  const paths = new Set(
     said.flatMap(({ name, what, value }) => (what === 'path' && ignore.get(name) === 'all' ? [value] : [])),
   )
+  if (paths.size === 0) return paths
+  // Each entry is its mode, its commit and its stage, a tab, and its path.
+  const entries = (await ask(folder, ['ls-files', '--stage', '-z'])).split('\0')
+  const submodules = entries.filter((entry) => entry.startsWith('160000 '))
+  return new Set(submodules.map((entry) => entry.slice(entry.indexOf('\t') + 1)).filter((path) => paths.has(path)))
 }
 
 /**
@@ -63,10 +74,7 @@ async function leftOut(folder: string): Promise<Set<string>> {
 export async function notCommitted(folder: string, untracked?: 'all' | 'no'): Promise<NotCommitted[]> {
   const status = ['--no-optional-locks', 'status', '--porcelain', '-z', NO_SUBMODULES]
   if (untracked) status.push(`--untracked-files=${untracked}`)
-  const said = await ask(folder, status).catch((error: { stderr?: string }) => {
-    throw new RequestError('invalid', error.stderr?.trim() || String(error))
-  })
-  const entries = said.split('\0')
+  const entries = (await ask(folder, status)).split('\0')
   const found: NotCommitted[] = []
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index] ?? ''

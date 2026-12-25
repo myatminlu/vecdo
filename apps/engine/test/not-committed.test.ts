@@ -70,3 +70,18 @@ test('a submodule that its repository wants git to say nothing of is told as git
   expect(await told(shop)).toEqual([[' M', '.gitmodules']])
   expect(plain()).toEqual([[' M', '.gitmodules']])
 })
+
+test('a file that is no submodule is told, whatever .gitmodules says of it', async () => {
+  const shop = temporaryRepository()
+  writeFileSync(join(shop, 'notes.md'), 'notes\n')
+  const lines = ['README.md', 'notes.md'].map((name) => `[submodule "${name}"]\n\tpath = ${name}\n\tignore = all\n`)
+  writeFileSync(join(shop, '.gitmodules'), lines.join(''))
+  git(shop, 'add', '-A')
+  git(shop, 'commit', '--quiet', '-m', 'Names files')
+  writeFileSync(join(shop, 'README.md'), 'changed\n')
+  rmSync(join(shop, 'notes.md'))
+  expect(await told(shop)).toEqual([
+    [' M', 'README.md'],
+    [' D', 'notes.md'],
+  ])
+})

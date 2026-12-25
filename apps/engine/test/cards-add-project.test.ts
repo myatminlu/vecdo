@@ -190,8 +190,10 @@ test('what is not as the card says any more is not added', async () => {
   renameSync(join(home, 'moved'), shop)
 
   const third = await card()
-  git(shop, 'remote', 'set-url', '--push', 'origin', 'https://example.com/b.git')
+  git(shop, 'remote', 'set-url', '--push', 'origin', 'ssh://git@example.com:2222/b.git')
   await nothing(third, 'Its repository has other servers by now.')
+  // Whole on the card, also with a port, which else looks like the password of `git`.
+  expect((await card()).words.rows[4]).toMatchObject({ will: 'ssh://git@example.com:2222/b.git' })
   const fourth = await card()
   git(shop, 'config', 'filter.x.clean', 'cat')
   await nothing(fourth, 'does not know as harmless')

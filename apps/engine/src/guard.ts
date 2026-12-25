@@ -90,9 +90,8 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
  * `ignore = none` counts more than `diff.ignoreSubmodules` (2026-12-25), and only an option of the command counts more
  * than that. So every `git status` takes `NO_SUBMODULES` too (`notCommitted`), `git switch` is quiet, which else shows
  * what is not committed, the engine compares only commits and trees and merges only what is a fast-forward, because git
- * puts the rest aside first (`Workspaces.update`), and with `merge.autostash` of the user it would do so for that too,
- * and it adds without submodules (`addAll`). What a diff says of a submodule is only its commit: more it would ask a git
- * that it starts there.
+ * puts the rest aside first (`Workspaces.update`), and nothing aside for that either (`goForward`), and it adds without
+ * submodules (`addAll`). What a diff says of a submodule is only its commit: more it would ask a git that it starts there.
  * Nor does git tidy up after a fetch: that is the work of the user's own git, and it runs `gc.recentObjectsHook`.
  * Nor does a repository that it makes, with `init` or `clone`, get the files of git's template folder: Homebrew's git
  * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
@@ -101,8 +100,7 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
 export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
-  ...['-c', 'diff.submodule=short', '-c', 'merge.autostash=false'],
-  ...['-c', 'maintenance.auto=false', '-c', 'gc.auto=0'],
+  ...['-c', 'diff.submodule=short', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'],
 ]
 
 /** For `git status`, beside `UNGUARDED_GIT`: whether a submodule is at another commit, and never what is in it. */

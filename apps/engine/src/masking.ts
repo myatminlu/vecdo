@@ -294,10 +294,11 @@ const NAMED: Named[] = [
     always: true,
   },
   // A login written as "name@example.com, Pa55word", also with an IP as its host: "root@10.0.0.5, Pa55word". Not the
-  // folder of "scp x root@10.0.0.5:/srv/app2".
+  // folder of "scp x root@10.0.0.5:/srv/app2", nor the port or the path of a repository, as in
+  // "ssh://git@example.com:2222/team/shop.git" and "git@example.com:team2/shop.git": git@ signs in with a key.
   {
     kind: 'password',
-    find: /((?<![\w.+-])[\w.+-]+@(?:[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?:\s*[,/|:]\s*|\s+))(?![/~])([^\s,;]{6,})/g,
+    find: /((?<![\w.+-])(?!git@[\w.-]+:[^\s,;]*(?:\/|\.git\b))[\w.+-]+@(?:[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}|\d{1,3}(?:\.\d{1,3}){3})(?:\s*[,/|:]\s*|\s+))(?![/~])([^\s,;]{6,})/g,
     strict: true,
   },
 ]

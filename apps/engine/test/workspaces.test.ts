@@ -691,7 +691,7 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test('a file that main changes too is for the agent, also as the first one that is only changed, and by its old name', async () => {
-  const { other, task, client, push, update } = await behindMain()
+  const { other, task, client, commit, push, update } = await behindMain()
   push('b.ts')
   expect(await update()).toMatchObject({ state: 'updated' })
   // The first line of the status, which begins with a space.
@@ -709,6 +709,12 @@ test('a file that main changes too is for the agent, also as the first one that 
   expect(await update()).toMatchObject({ state: 'agent', files: ['b.ts'] })
   expect(readFileSync(join(task.path, 'b.ts'), 'utf8')).toBe('mine\n')
   expect((await client.request('workspace.changes', { id: task.id })).behind).toMatchObject({ commits: 1 })
+  // Lines that both changed, in a file whose name the user can read.
+  git(task.path, 'checkout', '--quiet', 'b.ts')
+  commit(task.path, 'ဈေး.md')
+  writeFileSync(join(other, 'ဈေး.md'), 'theirs\n')
+  push('f.ts')
+  expect(await update()).toMatchObject({ state: 'agent', files: ['ဈေး.md'] })
 })
 
 test.skipIf(process.platform === 'win32')(
@@ -750,6 +756,10 @@ test.skipIf(process.platform === 'win32')(
     const who = ['-c', 'user.name=T', '-c', 'user.email=t@example.com']
     git(other, ...who, ...signed, 'commit', '--quiet', '--allow-empty', '-S', '-m', 'Signed')
     git(other, 'push', '--quiet', 'origin', 'main')
+    // By a key that they trust less than they ask for. Those of ssh are trusted fully.
+    git(repository, 'config', 'gpg.minTrustLevel', 'ultimate')
+    await expect(update()).rejects.toThrow('has no signature that git trusts')
+    git(repository, 'config', 'gpg.minTrustLevel', 'fully')
     expect(await update()).toMatchObject({ state: 'updated', commits: 2 })
     expect(git(task.path, 'log', '-1', '--format=%P').split(' ')).toHaveLength(2)
   },

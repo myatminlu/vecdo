@@ -183,19 +183,28 @@ async function ask(folder: string, ...args: string[]): Promise<string | null> {
 }
 
 const IS_WEB = /^https?:\/\//i
-/** A folder of this computer, as git tells it from `host:path`. */
-const isFolder = (address: string) => /^(file:\/\/|[a-z]:[\\/]|[^:]*\/|[^:]*$)/i.test(address)
+/** A folder of this computer, as git tells it from `server:path`. */
+const IS_FOLDER = isWindows ? /^(?:file:\/\/|[a-z]:[\\/]|[^:]*\/|[^:]*$)/i : /^(?:file:\/\/|[^:]*\/|[^:]*$)/i
+/** Who signs in, and the server, by its name or its number. */
+const AT_SERVER = String.raw`(?:[^@/:%?#[]*@)?(?:\[[\da-f:.]+\]|[\w.-]+)`
+/** Git takes what is in brackets behind an `@` as the server, wherever it stands: `git@github.com:a@[elsewhere]:b`. */
+const NO_OTHER_SERVER = String.raw`(?:(?!(?:@|%40)(?:\[|%5b))[^?#])*`
+/** `ssh://git@example.com:22/me/shop.git` and `git@example.com:me/shop.git`. */
+const OF_SSH = new RegExp(
+  String.raw`^(?:(?:ssh|git|git\+ssh|ssh\+git)://${AT_SERVER}(?::\d*)?/|${AT_SERVER}:(?!:|//))${NO_OTHER_SERVER}$`,
+  'i',
+)
 
 /**
- * Whether an address goes to the server that it seems to name. In one of ssh or of git itself, git and ssh take what is
- * around a `%2F`, a `?` or a `#` as a part of the server, so `ssh://elsewhere.example%2Fx@github.com/me/shop.git` goes
- * to elsewhere.example. No server needs one of these there.
+ * Whether an address goes to the server that it seems to name, and git needs no other program for it. A list of what an
+ * address of ssh or of git itself may look like, because git and ssh find the server in more ways than a person who
+ * reads it: `ssh://elsewhere.example%2Fx@github.com/me/shop.git` goes to elsewhere.example.
  */
-const isPlain = (address: string) => IS_WEB.test(address) || isFolder(address) || !/[?#]|%.*@/s.test(address)
+const isPlain = (address: string) => IS_WEB.test(address) || IS_FOLDER.test(address) || OF_SSH.test(address)
 
 /** The address of a repository without who signs in there, and without what may be a token in it. */
 export function shownServer(address: string): string {
-  const [plain = ''] = isFolder(address) ? [address] : address.split(/[?#]/)
+  const [plain = ''] = IS_FOLDER.test(address) ? [address] : address.split(/[?#]/)
   // `git@` names no person, and is how the address is known. An address can have another one in it, like `gcrypt::`.
   return inLine(plain.replace(/([a-z][\w+.-]*:\/\/)(?!git@)[^/]*@/gi, '$1'), 300)
 }
@@ -220,13 +229,23 @@ async function hasOldServers(repository: string): Promise<boolean> {
   return false
 }
 
-/** Every address that git takes for this repository by itself, first the one that it fetches `origin` from. */
-async function serversOf(repository: string): Promise<string[]> {
-  // Each line is a name, a tab, the address as git uses it, and what for.
-  const lines = ((await ask(repository, 'remote', '--verbose')) ?? '').split('\n').flatMap((line) => {
-    const [, name, address, what] = /^([^\t]*)\t(.*) \((fetch|push)\)(?: \[.*\])?$/.exec(line) ?? []
-    return name && address ? [{ name, address, isFirst: name === 'origin' && what === 'fetch' }] : []
-  })
+/**
+ * Every address that git takes for this repository by itself, first the one that it fetches `origin` from. `null` when
+ * git says something else than expected: then one of them would be missing.
+ */
+async function serversOf(repository: string): Promise<string[] | null> {
+  const listed = await ask(repository, 'remote', '--verbose')
+  if (listed === null) return null
+  const lines: { name: string; address: string; isFirst: boolean }[] = []
+  for (const line of listed.split('\n').filter(Boolean)) {
+    // A name, a tab, the address as git uses it, and what for.
+    const [, name, address, what] = /^([^\t]+)\t(.+) \((fetch|push)\)(?: \[.*\])?$/.exec(line) ?? []
+    // Or only a name, like for a setting of the user for all that are called origin. Git takes it as the address then.
+    const [, alone] = /^([^\t]+)\t?$/.exec(line) ?? []
+    if (name && address) lines.push({ name, address, isFirst: name === 'origin' && what === 'fetch' })
+    else if (alone?.includes(':')) lines.push({ name: alone, address: alone, isFirst: false })
+    else if (!alone) return null
+  }
   // A branch, or all of them, can fetch from or push to an address without the name of a server.
   const others = await ask(
     repository,
@@ -287,7 +306,7 @@ export async function lookAtFolder(
     if (settings === null || !areHarmless(settings) || (await hasOldServers(path))) throw refuse(unknown)
   }
   const addresses = top === null ? [] : await serversOf(path)
-  if (!addresses.every(isPlain)) throw refuse(unknown)
+  if (!addresses?.every(isPlain)) throw refuse(unknown)
   const servers = [...new Set(addresses.map(shownServer))]
   if (servers.length > MOST_SERVERS) throw refuse(`it has more servers than a card shows. ${byHand}`)
   const hasCommit = top !== null && (await ask(path, 'rev-parse', '--verify', '--quiet', 'HEAD')) !== null

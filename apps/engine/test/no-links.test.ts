@@ -1261,6 +1261,10 @@ withLinks('nor does it when the .gitmodules of the agent says that git should lo
   writeFileSync(join(second, 'main.txt'), 'main\n')
   git(second, 'add', '-A')
   git(second, 'commit', '--quiet', '-m', 'On main')
+  // Not even where the user wants git to put aside what is not committed, which would go into the submodule.
+  writeFileSync(join(task.path, 'README.md'), 'mine\n')
+  git(second, 'config', 'merge.autostash', 'true')
+  git(second, 'config', `branch.${task.branch}.mergeOptions`, '--autostash')
   expect((await client.request('workspace.changes', { id: task.id })).files).not.toEqual([])
   expect(await client.request('workspace.update', { id: task.id })).toMatchObject({ state: 'updated', commits: 1 })
   expect(git(task.path, 'log', '-1', '--format=%s')).toBe(`Merge branch 'main' into ${task.branch}`)

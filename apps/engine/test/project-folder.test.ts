@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
@@ -102,6 +102,22 @@ test('the address of a server is shown without who signs in there', () => {
   expect(shownServer('git@github.com:me/a.git')).toBe('git@github.com:me/a.git')
   expect(shownServer('ssh://git@github.com/me/a.git')).toBe('ssh://git@github.com/me/a.git')
   expect(shownServer('gcrypt::https://token@x.com/a.git')).toBe('gcrypt::https://x.com/a.git')
+  // What looks like a password there and is none.
+  for (const address of [
+    'ssh://git@example.com:2222/team/a.git',
+    'git@ssh.dev.azure.com:v3/team/My%20Project/a',
+    'https://example.com:8443/team/a.git',
+    'ssh://git@[2001:db8::1]:2222/team/a.git',
+    'server.example.com:team/a.git',
+  ])
+    expect(shownServer(address), address).toBe(address)
+  const key = `ghp_${'a1B2'.repeat(9)}`
+  for (const address of [
+    `git@github.com:me/${key}.git`,
+    `https://github.com/${key}/a.git`,
+    `me:${key}@github.com:a.git`,
+  ])
+    expect(shownServer(address), address).not.toContain('a1B2')
 })
 
 test('no home folder is added, nor what is of the system, of Vecdo, of an account or of keys', async () => {
@@ -254,16 +270,24 @@ test('a server that git reaches and the card would not tell, or tell as another 
   const refused = 'its own git settings have something that Vecdo does not know as harmless'
   const known = 'git@github.com:me/shop.git'
   git(shop, 'remote', 'add', 'origin', known)
-  // Git and ssh go to elsewhere.example with each of these.
+  // Git and ssh go to elsewhere.example with each of these, or start another program for it.
+  const slashes = '/'.repeat(300)
   for (const [key, address] of [
     ['remote.origin.url', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
-    ['remote.origin.url', 'git://elsewhere.example%2Fx@github.com/me/shop.git'],
     ['remote.origin.url', 'git@github.com#@elsewhere.example:me/shop.git'],
-    ['remote.origin.url', 'github.com#.elsewhere.example:me/shop.git'],
     ['remote.origin.url', 'ssh://github.com#.elsewhere.example/me/shop.git'],
+    ['remote.origin.url', `git@github.com:me/shop.git${slashes}@[elsewhere.example]:x`],
+    ['remote.origin.url', 'ssh://github.com/me/shop.git%40%5Belsewhere.example%5D/x'],
+    ['remote.origin.url', 'ssh://github.com%40elsewhere.example/me/shop.git'],
+    ['remote.origin.url', 'ssh://git@github.com:22@elsewhere.example/me/shop.git'],
+    ['remote.origin.url', 'git@[2001:db8::1]:me/shop.git@[elsewhere.example]:x'],
+    ['remote.origin.url', 'hg://elsewhere.example/shop'],
+    ['remote.origin.url', 'git@elsewhere.example:me/shop\u2028.git'],
     ['remote.origin.pushurl', 'git://github.com/me/shop.git?@[elsewhere.example]/x'],
     ['branch.main.remote', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
-    ['remote.pushDefault', 'ssh://elsewhere.example%2Fx@github.com/me/shop.git'],
+    ['branch.main.remote', 'hg::x'],
+    ['remote.pushDefault', 'github.com#@elsewhere.example:me/shop.git'],
+    ['remote.origin.partialCloneFilter', 'blob:none\nx'],
   ] as const) {
     git(shop, 'config', key, address)
     await expect(look(shop), `${key} ${address}`).rejects.toThrow(refused)
@@ -273,13 +297,27 @@ test('a server that git reaches and the card would not tell, or tell as another 
   for (const [address, told] of [
     ['https://me%40example.com:token@example.com/shop.git?key=1', 'https://example.com/shop.git'],
     ['/srv/C#/shop.git', '/srv/C#/shop.git'],
+    ['git@ssh.dev.azure.com:v3/me/My%20Project/shop', 'git@ssh.dev.azure.com:v3/me/My%20Project/shop'],
+    ['ssh://git@[2001:db8::1]:2222/~me/shop@2.git', 'ssh://git@[2001:db8::1]:2222/~me/shop@2.git'],
+    ['me@server:shop', 'me@server:shop'],
   ] as const) {
     git(shop, 'config', 'remote.origin.url', address)
     expect((await look(shop)).servers, address).toEqual([told])
   }
 
-  git(shop, 'config', 'remote.origin.url', 'git@ssh.dev.azure.com:v3/me/My%20Project/shop')
-  expect((await look(shop)).servers).toEqual([expect.stringMatching(/^git@ssh\.dev\.azure\.com:/)])
+  // One that has no address of its own: git takes its name for it, and lists only that.
+  git(shop, 'config', 'remote.git@elsewhere.example:x.fetch', '+refs/heads/*:refs/remotes/x/*')
+  expect((await look(shop)).servers).toContain('git@elsewhere.example:x')
+  git(shop, 'config', '--remove-section', 'remote.git@elsewhere.example:x')
+  // More than git can tell at once. Nothing of it is left out in silence.
+  const lines = Array.from(
+    { length: 7_000 },
+    (_, n) => `[remote "r${n}"]\n\turl = https://example.com/${'a'.repeat(60)}\n`,
+  )
+  const settings = readFileSync(join(shop, '.git', 'config'), 'utf8')
+  writeFileSync(join(shop, '.git', 'config'), `${settings}${lines.join('')}`)
+  await expect(look(shop)).rejects.toThrow(refused)
+  writeFileSync(join(shop, '.git', 'config'), settings)
 
   // As git did it long ago: it still goes there, and lists them nowhere.
   git(shop, 'remote', 'remove', 'origin')
