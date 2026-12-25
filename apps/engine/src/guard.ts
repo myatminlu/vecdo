@@ -114,9 +114,13 @@ export const NO_SUBMODULES = '--ignore-submodules=dirty'
  * there, like osxkeychain. Only on macOS: elsewhere agents run in the guard of Windows or with Full access, and there the
  * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
  * of git-lfs that its packages for Linux put there.
+ *
+ * Everywhere without the replacements of `git replace`, by which an agent could show the engine other files than a commit
+ * has, like to the review before a merge.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return process.platform === 'darwin' ? { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : env
+  const ofSystem = process.platform === 'darwin' ? { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : {}
+  return { ...env, ...ofSystem, GIT_NO_REPLACE_OBJECTS: '1' }
 }
 
 // The programs that the engine runs itself, outside the guard, by their whole paths: see there.
@@ -172,6 +176,9 @@ const AUTORUN = [
   '.oh-my-zsh/custom',
   '.gitconfig',
   '.config/git',
+  // Its aliases, editor and pager are commands, and by its `http_unix_socket` whatever listens there would answer the gh
+  // of the engine as GitHub, by which it tells whether a pull request is green (own-merges.ts).
+  '.config/gh',
   '.npmrc',
 ]
 
@@ -2025,6 +2032,7 @@ const WINDOWS_AUTORUN = [
   '.ssh',
   '.gitconfig',
   '.config/git',
+  'AppData/Roaming/GitHub CLI',
   '.npmrc',
   'Documents/PowerShell',
   'Documents/WindowsPowerShell',

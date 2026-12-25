@@ -212,7 +212,7 @@ test('an agent tells another task something, and stops it, after the user says y
   await answerIn(here.chat.id, PERMISSION.once)
   expect(await stopped).toBe('Stopped "Busy".')
   await ended(busy.events)
-  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
   expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
 })
 

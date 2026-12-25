@@ -1,7 +1,53 @@
-import { MOST_HANDED_MS, type Project, type Workspace } from '@vecdo/protocol'
+import { leadsProject, MOST_HANDED_MS, type Project, type VecdoBot, type Workspace } from '@vecdo/protocol'
 import { createContext } from 'react'
 import { timeOfDay } from '../task/transcript.ts'
 import { untilWord } from './plan.ts'
+
+/** Everything that is handed over at once, while it counts (`everythingNow`). `null`: it is not. */
+type All = VecdoBot['everything']
+
+/** Whether a project comes with everything: not This computer, nor one that the user took back since. */
+const comesWith = (
+  everything: All,
+  { id, computer }: Pick<Project, 'id' | 'computer'>,
+): everything is NonNullable<All> => leadsProject({ id, computer }, everything)
+
+/** The later of two ends. One without an end is the latest. */
+const later = (a: number | null, b: number | null) => (a === null || b === null ? null : Math.max(a, b))
+
+/**
+ * Until when the bot leads a whole project, by itself or with everything: `null` until the user takes it back, and
+ * `undefined` when it does not.
+ */
+export function ledUntil(
+  project: Pick<Project, 'id' | 'computer' | 'handedAt' | 'handedUntil'>,
+  everything: All,
+): number | null | undefined {
+  const own = project.handedAt ? (project.handedUntil ?? null) : undefined
+  if (!comesWith(everything, project)) return own
+  return own === undefined ? everything.until : later(own, everything.until)
+}
+
+/**
+ * Until when the bot leads a task that the user handed over by itself: the later one, where it comes with its project or
+ * with everything too. Not with everything where they took it back since, or a main chat above it (`ledTasks`).
+ * `mainOf`: the task of the main chat that split one off.
+ */
+export function endOfTask(
+  workspace: Workspace,
+  project: Project | undefined,
+  everything: All,
+  mainOf: (task: Workspace) => Workspace | undefined,
+): number | null {
+  const own = ownEnd(workspace, project)
+  if (!project || !comesWith(everything, project)) return own
+  const seen = new Set<string>()
+  for (let at: Workspace | undefined = workspace; at && !seen.has(at.id); at = mainOf(at)) {
+    if (everything.kept.includes(at.id)) return own
+    seen.add(at.id)
+  }
+  return later(own, everything.until)
+}
 
 /** What the user can hand to Vecdo Bot, as it is now. */
 interface Handable {
@@ -51,6 +97,8 @@ export function handables({
   workspaces,
   led,
   botId,
+  everything = null,
+  placeOf = () => undefined,
   titleOf,
 }: {
   projects: readonly Project[]
@@ -58,14 +106,21 @@ export function handables({
   /** The workspaces of the tasks that the bot leads. */
   led: ReadonlySet<string>
   botId: string | null
+  everything?: All
+  /** The workspace of a chat. */
+  placeOf?: (chatId: string) => string | undefined
   titleOf: (workspaceId: string) => string | undefined
 }): Handables {
   const projectOf = (id: string) => projects.find((one) => one.id === id)
+  const mainOf = ({ leadChatId }: Workspace) => {
+    const place = leadChatId === null ? undefined : placeOf(leadChatId)
+    return place === undefined ? undefined : workspaces.find(({ id }) => id === place)
+  }
   const untilOfTask = (workspace: Workspace) => {
     const project = projectOf(workspace.projectId)
-    if (workspace.handedAt) return ownEnd(workspace, project)
+    if (workspace.handedAt) return endOfTask(workspace, project, everything, mainOf)
     if (workspace.leadChatId !== null) return workspace.leadChatId === botId ? null : undefined
-    return project?.handedAt ? (project.handedUntil ?? null) : undefined
+    return project && ledUntil(project, everything)
   }
   return {
     task: (id) => {
@@ -82,11 +137,12 @@ export function handables({
     project: (id) => {
       const project = projectOf(id)
       if (!project) return null
-      const { name, access, handedAt, handedUntil = null } = project
+      const { name, access } = project
+      const until = ledUntil(project, everything)
       const tasks = tasksIn(workspaces, id)
       return {
-        ...{ id, name, full: access === 'full', led: !!handedAt, tasks: tasks.length, kept: keptIn(tasks) },
-        ...(handedAt ? { until: handedUntil } : {}),
+        ...{ id, name, full: access === 'full', led: until !== undefined, tasks: tasks.length, kept: keptIn(tasks) },
+        ...(until === undefined ? {} : { until }),
       }
     },
   }
@@ -182,14 +238,16 @@ export const howMany = (projects: number, tasks: number): string =>
 
 /**
  * What taking one task back means, under "Take back from Vecdo Bot": until when the bot would have had it, or what stays
- * with the bot, because the task came with its project or with its main chat.
+ * with the bot, because the task came with everything, with its project or with its main chat.
  */
 export function backNote(
   task: Pick<Workspace, 'handedAt' | 'handedUntil' | 'keptAt' | 'leadChatId'>,
   project: Pick<Project, 'name' | 'handedAt'> | null,
   botId: string,
   now = Date.now(),
+  everything = false,
 ): string {
+  if (everything) return 'Only this one. All the rest stays with it'
   const { handedAt, handedUntil, leadChatId } = task
   if (handedAt && handedUntil && !goesOn(task, project)) return `Handed over until ${untilWord(handedUntil, now)}`
   if (project?.handedAt) return `Only this one. ${project.name} stays with it`

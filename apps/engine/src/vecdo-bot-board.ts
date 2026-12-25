@@ -14,7 +14,8 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
-import { managesOf } from './managing.ts'
+import { asksThen } from './let-do.ts'
+import { managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
@@ -44,6 +45,8 @@ const PLAN_LETTERS = 24_000
 const MOST_PLANS = 30
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
+/** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
+const ASIDE_LETTERS = 2_000
 /** How many main chats with their tasks, and how many tasks of each. */
 const FAMILIES = 40
 const OF_FAMILY = 30
@@ -124,6 +127,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
   const chats = store.listChats().filter(({ id, workspaceId }) => id !== botChat && workspaces.has(workspaceId))
   const led = store.ledChats()
   const asking = store.askingBot()
+  const stops = store.stoppedByAgent(chats)
   const taskOf = (chat: Chat): BotTask => {
     const workspace = workspaces.get(chat.workspaceId)
     // As the bot reads it: without what the task keeps as secrets, also where the user typed one, like in its name.
@@ -133,6 +137,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       project: projects.get(workspace?.projectId ?? '') ?? '',
       ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
       ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
+      ...(stops.has(chat.id) ? { stoppedBy: stops.get(chat.id) } : {}),
     }
   }
   const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
@@ -184,15 +189,25 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     brakes,
     goals: goalsOf(todo, all),
     aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
-      const { id: decisionId, chatId, category, title, detail, bot, aside } = decision
+      const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, bot, aside } = decision
       const chat = chats.find(({ id }) => id === chatId)
       if (!chat || !aside) return []
       const { workspaceId, name, project } = taskOf(chat)
+      const isCut = detail !== null && detail.length > ASIDE_LETTERS
       return [
         {
           ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
-          ...{ detail: detail && inLine(detail, 400), why: aside.why ?? bot?.left ?? null },
-          ...{ times: aside.times, at: aside.at },
+          // With its lines as they are: they decide by it.
+          ...{
+            detail: detail?.slice(0, ASIDE_LETTERS) ?? null,
+            about: about && inLine(about, 600),
+            also,
+            consequence,
+          },
+          ...(isCut ? { cut: true } : {}),
+          backup: backup ? { kept: backup.kept, text: backup.text } : null,
+          asks: asksThen(decision, store.teachesOf(decisionId)),
+          ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
           ...(aside.folder ? { folder: aside.folder } : {}),
         },
       ]
@@ -291,7 +306,7 @@ export function todoText(todo: string, tasks: BotTask[]): string {
       const id = STEP.test(line) ? OF_TASK.exec(line)?.[1]?.toLowerCase() : undefined
       if (!id) return line
       const task = tasks.find(({ chatId }) => chatId.startsWith(id))
-      return `${line} — ENGINE: ${task ? (task.asksBot ? ASKS_BOT : (STATUS_WORDS[task.status] ?? task.status)) : 'there is no such task any more'}`
+      return `${line} — ENGINE: ${task ? statusOf(task) : 'there is no such task any more'}`
     })
     .join('\n')
 }
@@ -311,7 +326,8 @@ function asideLines(aside: readonly BotAside[]): string[] {
 }
 
 /** The status of a task in words, for the bot. */
-const statusOf = ({ status, asksBot }: BotTask): string => (asksBot ? ASKS_BOT : (STATUS_WORDS[status] ?? status))
+const statusOf = ({ status, asksBot, stoppedBy }: BotTask): string =>
+  asksBot ? ASKS_BOT : stoppedBy ? STOPPED_BY[stoppedBy] : (STATUS_WORDS[status] ?? status)
 
 /** A main chat with its tasks below it, each with its number and how it stands. */
 function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): string[] {

@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { type ChatEvent, type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { Store } from '../src/store.ts'
+import { isShownWhole } from '../src/vecdo-bot-board.ts'
 import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, together, tool, works } from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
@@ -201,6 +203,31 @@ test('it reads the whole of a command with its lines, and allows none that it co
   expect(botInputs().some(({ text }) => text.includes('more than you are shown, so you cannot allow it'))).toBe(true)
   await answer(PERMISSION.no)
   await has('Long', 'finished')
+})
+
+test('it allows no tool whose arguments it could not read to their end, whatever makes them look short', async () => {
+  const { client, plan, led, start, decided, answer, botInputs, has } = await setup({ answers: true, settings })
+  const command = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+  const { id } = await client().request('mcp.add', { id: randomUUID(), name: 'notes', command })
+  await client().request('mcp.trust', { id, trusted: true })
+  const task = await led('Notes')
+  // As long as a command may be, it reads all of them.
+  plan.answers.push([yes])
+  await start(task.id, tool('notes__add_note', { text: `${'word '.repeat(600)}and the end` }))
+  await decided('Use add_note', ({ byBot, answer }) => byBot === true && answer === ONCE)
+  expect(botInputs().some(({ text }) => text.includes('and the end'))).toBe(true)
+  await has('Notes', 'finished')
+  // A key in them is hidden, so that the rest is short enough to look like all of it, and its end is not there.
+  plan.answers.push([yes])
+  const key = ['-----BEGIN', 'PRIVATE KEY-----', 'x9'.repeat(2_500), '-----END', 'PRIVATE KEY-----'].join(' ')
+  await start(task.id, tool('notes__add_note', { key, text: `${'word '.repeat(1_500)}and the end` }))
+  const left = await decided('Use add_note', isLeft)
+  expect(left.detail).toContain('(hidden)')
+  expect(left.detail).not.toContain('and the end')
+  expect(isShownWhole(left.detail ?? '')).toBe(true)
+  expect(left.bot?.left).toContain('longer than Vecdo Bot reads')
+  await answer(PERMISSION.no)
+  await has('Notes', 'finished')
 })
 
 test('a task that read the web gets no command outside the guard from it, and everything else is checked', async () => {
@@ -483,6 +510,7 @@ test('a task that reaches for files of Vecdo itself stops its answering', async 
   await vi.waitFor(async () => expect((await get()).halted?.why).toContain('files of Vecdo itself'), PATIENTLY)
   expect(await get()).toMatchObject({ on: true, answering: false })
   await vi.waitFor(() => expect(noticesOf(chat.events)).toContain('answers nothing for you any more'), PATIENTLY)
+  expect(noticesOf(chat.events)).toContain('and what they ask comes to you.')
 })
 
 test('the check reads what the user typed, never what the bot or a task wrote in their name', async () => {

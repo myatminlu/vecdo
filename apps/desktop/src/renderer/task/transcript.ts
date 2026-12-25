@@ -11,6 +11,7 @@ import {
   forUser,
   goesOnAt,
   type Job,
+  type LetDo,
   lastStatusJson,
   type News,
   OLD_LEFT,
@@ -116,6 +117,8 @@ export type Block =
       quote?: Quote
       /** Vecdo woke the chat with it, about the tasks it split off: those it tells of. The user wrote none of it. */
       woke?: Woke
+      /** Vecdo told the task what the user lets it do from their list, for its agent. The user wrote none of it. */
+      letDo?: LetDo
       /** Vecdo sent it, as an agent planned in this chat: the title of the follow-up. */
       followUp?: string
       /** The words of an automation of the user, which Vecdo sent at one of its times. */
@@ -166,6 +169,8 @@ export type Block =
       at: number
       /** Vecdo Bot answered it in the user's place. */
       byBot?: boolean
+      /** Nobody answered it, and what became of it instead, see `insteadLine`. */
+      instead?: string
     }
   /**
    * How long a turn worked, without the time it waited for the user, after it finished, and what became of the problems
@@ -210,8 +215,8 @@ export type Block =
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
   /**
-   * A merge that the Decider decided, where it began, with how it is now: the engine verifies it, and merges only when
-   * everything is green.
+   * A merge that the Decider decided, or that its task asked for while the user is not asked, where it began, with how
+   * it is now: the engine verifies it, and merges only when everything is green.
    */
   | { type: 'merge'; key: string; runId: string; merge: DeciderMerge }
   /**
@@ -267,7 +272,7 @@ export type Block =
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
-        | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
+        | { kind: 'stopped'; by: 'user' | 'engine'; byTask?: boolean; byBot?: boolean; ms?: number }
         /** The user, Vecdo or an account that was paused has paused the task: it goes on when they resume. */
         | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
@@ -317,6 +322,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** Messages of the running turn that its agent has not taken in yet. */
   let waiting: Added[] = []
+  /** The merges that the agent of the running turn asked for while the user is not asked. */
+  let merging: Extract<Block, { type: 'merge' }>[] = []
   /** What the agent of the running turn said last, whose status ends its answer. */
   let said: Extract<Block, { type: 'text' }> | null = null
   /** Where the list of what this turn handed over shows now: with an answer, or as a card of its own. */
@@ -356,6 +363,9 @@ export function transcript(events: ChatEvent[]): Block[] {
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
     for (const line of skills.values()) for (const use of line.uses) use.ok ??= true
     unanswered('turn')
+    // A merge that the agent asked for ends with its turn, also when the engine ended before it could say so.
+    for (const card of merging) if (card.merge.state === 'checking') card.merge = cutOff(card.merge)
+    merging = []
   }
 
   /** The thought that goes on now, and since when: what came before it. */
@@ -405,6 +415,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...(event.byVecdo ? { byVecdo: true } : {}),
           ...repliesOf(event),
           ...(event.woke ? { woke: event.woke } : {}),
+          ...(event.letDo ? { letDo: event.letDo } : {}),
           ...(event.automationId ? { byAutomation: true } : {}),
           ...(event.followUp ? { followUp: event.followUp.title } : {}),
           ...(event.news?.length ? { news: event.news } : {}),
@@ -418,6 +429,8 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'user', key, id: event.id, text: event.text, about: event.about ?? null, at, added },
           ...(event.byBot ? { byBot: true } : {}),
           ...(event.byVoice ? { byVoice: true } : {}),
+          ...(event.byVecdo ? { byVecdo: true } : {}),
+          ...(event.letDo ? { letDo: event.letDo } : {}),
           ...repliesOf(event),
           ...filesOf(event),
         })
@@ -540,6 +553,7 @@ export function transcript(events: ChatEvent[]): Block[] {
           ...{ type: 'answer', key, decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer, at },
           ...(event.byBot ? { byBot: true } : {}),
+          ...(event.instead ? { instead: event.instead } : {}),
         })
         break
       case 'account.switched':
@@ -594,7 +608,16 @@ export function transcript(events: ChatEvent[]): Block[] {
         // One card for each merge, where it began, which shows how it is now.
         const card = blocks.find((block) => block.type === 'merge' && block.runId === event.runId)
         if (card?.type === 'merge') card.merge = event.merge
-        else blocks.push({ type: 'merge', key, runId: event.runId, merge: event.merge })
+        else {
+          const begun: Extract<Block, { type: 'merge' }> = {
+            type: 'merge',
+            key,
+            runId: event.runId,
+            merge: event.merge,
+          }
+          blocks.push(begun)
+          if (event.merge.unasked) merging.push(begun)
+        }
         break
       }
       case 'file.shown':
@@ -626,10 +649,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended(turnId, key)
         note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
         break
-      case 'turn.stopped':
+      case 'turn.stopped': {
+        const { by, byTask, byBot } = event
         ended(turnId, key)
-        note(key, { kind: 'stopped', by: event.by, ...worked() })
+        note(key, { kind: 'stopped', by, ...(byTask && { byTask }), ...(byBot && { byBot }), ...worked() })
         break
+      }
       case 'turn.paused':
         ended(turnId, key)
         note(key, { kind: 'paused', by: event.by, why: event.why, at, detail: pausedDetail(event), ...worked() })
@@ -1009,6 +1034,19 @@ export function withoutFolder(command: string, folder: string | null): string {
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** A merge that its task asked for, and whose turn ended before it did. */
+const cutOff = (merge: DeciderMerge): DeciderMerge => ({
+  ...merge,
+  state: 'left',
+  // GitHub was told to merge it, and Vecdo ended before it heard the answer, like when the computer went off.
+  why: merge.steps.some(({ kind, state, text }) => kind === 'merge' && state === 'running' && text.startsWith('merges'))
+    ? 'Vecdo ended while GitHub merged it. Look there whether it is merged.'
+    : 'Its turn ended before Vecdo had merged it.',
+  steps: merge.steps.map((step) =>
+    step.state === 'running' ? { ...step, state: 'failed', text: 'did not end' } : step,
+  ),
+})
 
 /** An answer of the user to a question or a permission. */
 export type AnswerBlock = Extract<Block, { type: 'answer' }>

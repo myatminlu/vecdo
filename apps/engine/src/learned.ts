@@ -165,8 +165,9 @@ export class Learned {
    * without which nothing widens, but it still counts.
    */
   answered(decision: Decision, answering: boolean): void {
-    const { id, chatId, category, answer, byBot, byDecider, byVecdo, fromTerminal } = decision
-    if (category === 'question' || answer === null || byBot || byDecider || byVecdo) return
+    const { id, chatId, category, answer, byBot, byDecider, byVecdo, fromTerminal, aside } = decision
+    // What they let a task do from their list says something of one step alone, a while ago.
+    if (category === 'question' || answer === null || byBot || byDecider || byVecdo || aside) return
     const teaches = this.#store.teachesOf(id)
     if (!teaches) return
     const projectId = this.#store.projectOf(chatId)
@@ -198,6 +199,12 @@ export class Learned {
     })
     if (answering) this.#settle()
     this.#bot.changed()
+  }
+
+  /** The user does not want what was set aside for them, which is a refusal like any other. */
+  dropped({ id, chatId }: Decision): void {
+    const teaches = this.#store.teachesOf(id)
+    if (teaches) this.#refused(this.#store.projectOf(chatId), teaches)
   }
 
   /** One refusal ends whatever was learned of it in this project, and in every project. The count begins at zero. */

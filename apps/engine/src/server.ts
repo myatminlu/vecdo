@@ -16,6 +16,7 @@ import {
   type Method,
   methods,
   type Params,
+  PERMISSION,
   PROTOCOL_VERSION,
   type Proof,
   RequestError,
@@ -44,6 +45,7 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import { findGit } from './install.ts'
+import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
 import type { McpServers } from './mcp-servers.ts'
@@ -97,6 +99,7 @@ interface Parts {
   followUps: FollowUps
   vecdoBot: VecdoBot
   cards: Cards
+  letDo: LetDo
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -189,6 +192,8 @@ class Connection implements Viewer, Speaker {
   readonly #devices: Devices
   readonly #cards: Cards
   readonly #confirmations: Confirmations
+  readonly #letDo: LetDo
+  readonly #vecdoBot: VecdoBot
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
   /**
@@ -225,6 +230,7 @@ class Connection implements Viewer, Speaker {
       followUps,
       vecdoBot,
       cards,
+      letDo,
       computer,
       pauses,
       ideas,
@@ -255,6 +261,8 @@ class Connection implements Viewer, Speaker {
     this.#devices = devices
     this.#cards = cards
     this.#confirmations = confirmations
+    this.#letDo = letDo
+    this.#vecdoBot = vecdoBot
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
     const own = (): string => {
@@ -484,7 +492,9 @@ class Connection implements Viewer, Speaker {
         throw new RequestError('unauthorized', 'Only your app presses a card')
       },
       'bot.leaveCard': (params) => cards.leave(params),
-      'bot.log': ({ limit }) => vecdoBot.log(limit),
+      'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
+      'bot.away': () => vecdoBot.away(),
+      'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
@@ -550,8 +560,13 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
-      // From a terminal, while an app is known, an answer counts once, whatever was picked.
-      'decision.answer': ({ id, answer }) => decisions.answer(id, answer, 'user', this.#level() === 'terminal'),
+      'decision.answer': ({ id, answer }) => {
+        // From a terminal, while an app is known, an answer counts once, whatever was picked.
+        const fromTerminal = this.#level() === 'terminal'
+        return letDo.isOpen(id)
+          ? letDo.decide(id, answer, fromTerminal)
+          : decisions.answer(id, answer, 'user', fromTerminal)
+      },
       'decider.list': ({ chatId, decisionId, limit }) => store.listDeciderRuns({ chatId, decisionId, limit }),
       'decider.rate': ({ id, rating, wanted = null, why = null }) => decider.rate(id, rating, wanted, why),
       'decider.lessons': () => store.listLessons(),
@@ -744,8 +759,10 @@ class Connection implements Viewer, Speaker {
       // Only what the question named for this answer, and only while it waits: an answer that comes too late grants nothing.
       const { id, answer, grants = [] } = params as Params<'decision.answer'>
       const decision = this.#store.getDecision(id)
-      if (decision.status !== 'waiting') return handler(params)
-      const named = decision.lasting?.[answer] ?? []
+      const waits = decision.status === 'waiting'
+      // What was set aside for them waits no more: "Do it" lets its task do it, once and nothing beyond that.
+      if (!waits && !(this.#letDo.isOpen(id) && answer === PERMISSION.once)) return handler(params)
+      const named = (waits && decision.lasting?.[answer]) || []
       const strange = grants.find((each) => !named.some((one) => one.what === each.what && one.value === each.value))
       if (strange) throw new RequestError('invalid', 'This answer does not grant that')
     }
@@ -761,6 +778,8 @@ class Connection implements Viewer, Speaker {
         this.#devices.keeping(deviceId, proof, method, raw, some, work),
       )
     }
+    // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
+    if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
 

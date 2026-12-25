@@ -1,5 +1,5 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, type Project } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -18,10 +18,13 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
+import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
-import { HandOvers, handables } from '../bot/hand-overs.ts'
+import { AllHandOvers } from '../bot/Everything.tsx'
+import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
+import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
 import type { BotPages } from '../bot/panel.ts'
@@ -30,6 +33,7 @@ import {
   botRoute,
   headWords,
   ledByBot,
+  listedAside,
   managesTasksOf,
   sideOf,
   whileBotLooks,
@@ -582,8 +586,10 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
+  const paused = data.pause.all !== null
+  const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
   const bots = useBotActions({
-    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces },
+    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
@@ -1121,10 +1127,12 @@ export function Shell({ client }: { client: EngineClient }) {
   const handOvers = {
     ...handables({
       ...{ projects: allProjects, workspaces: allWorkspaces, led, botId: bot?.chatId ?? null },
+      everything: bots.everything?.handed ?? null,
+      placeOf: (chatId) => data.chats.find(({ id }) => id === chatId)?.workspaceId,
       titleOf: (workspaceId) => realTasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title,
     }),
     on: bot?.on === true,
-    answering: bot?.answering === true,
+    answering,
     hand: (workspaceId: string, to: boolean, until?: number | null) =>
       client.request('bot.hand', { workspaceId, to, ...(until === undefined ? {} : { until }) }),
     handProject: (projectId: string, to: boolean, until?: number | null) =>
@@ -1138,6 +1146,15 @@ export function Shell({ client }: { client: EngineClient }) {
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
   const prepared = preparedCards(data.cards, client)
+  // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
+  const setAside = {
+    list: listedAside(bot),
+    decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
+    folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
+    letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),
+    drop: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.no }),
+    openTask: (workspaceId: string) => go({ kind: 'task', workspaceId }),
+  }
   const editModels = () => go({ kind: 'settings', page: 'models' })
 
   // The sidebar and "New conversation" are drawn again only for what they show (state/same.ts): their lists stay the
@@ -1256,6 +1273,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
+                    onSeeLog={(log) => go({ kind: 'decisions', log })}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1331,8 +1349,10 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'decisions' && data.loaded && (
                   <DecisionsPage
+                    key={route.log ? `${route.log.what} ${route.log.from}` : 'all'}
                     state={state}
                     data={data}
+                    part={route.log}
                     onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                   />
                 )}
@@ -1461,6 +1481,14 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    botAnswers={
+                      bot && led.has(task.workspace.id)
+                        ? questionWords(bot, {
+                            unasked: unaskedOf(everything, bot, paused).has(task.workspace.id),
+                            answers: answering,
+                          })
+                        : ''
+                    }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
                   />
@@ -1482,7 +1510,7 @@ export function Shell({ client }: { client: EngineClient }) {
                         accounts={data.allAccounts}
                         taskActions={taskRows}
                         projectActions={projectRows}
-                        led={bot?.on === true && !!home.handedAt}
+                        led={bot?.on ? ledUntil(home, bots.everything?.handed ?? null) : undefined}
                         onOpen={(workspaceId) => go({ kind: 'task', workspaceId })}
                         onNew={() => go({ kind: 'new', projectId: home.id })}
                         onSettings={() => go({ kind: 'settings', page: `project:${home.id}` })}
@@ -1564,15 +1592,17 @@ export function Shell({ client }: { client: EngineClient }) {
     <KeptBackups value={kept}>
       <LearnedRules value={learned}>
         <WhenToAsk value={whenToAsk}>
-          <HandOvers value={handOvers}>
+          <AllHandOvers each={handOvers} everything={bots.everything}>
             <Lending value={lending}>
               <PreparedCards value={prepared}>
-                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                  <VoiceContext value={voice}>{screen}</VoiceContext>
-                </BotMood>
+                <SetAside value={setAside}>
+                  <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                    <VoiceContext value={voice}>{screen}</VoiceContext>
+                  </BotMood>
+                </SetAside>
               </PreparedCards>
             </Lending>
-          </HandOvers>
+          </AllHandOvers>
         </WhenToAsk>
       </LearnedRules>
     </KeptBackups>

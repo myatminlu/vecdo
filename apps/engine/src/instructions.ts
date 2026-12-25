@@ -492,6 +492,7 @@ The user handed everything over to Vecdo Bot and wants all of it to go on withou
 - Do first all that needs nobody. When something cannot go on, do everything else of the task that can, in whatever order works, before you end.
 - What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
 - What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.
+- Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge and its number, alone in the line. That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. Never merge, or push to the main branch, in another way.
 - One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
 - What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
 - Never end only to wait for the user. In the block at the end, "decide" has only what is really theirs: what you could decide, you have decided.`
@@ -835,8 +836,11 @@ const oneLineOf = (text: string, most: number) => {
  * the Decider, a reviewer or the title: the user wrote nothing in it, and what the tasks said in it is told to none of
  * them, so that words of a task never reach them as what the user asked for.
  */
-export const WOKE_ASKED =
-  'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.'
+export const BEGUN_ASKED = {
+  woke: 'In this turn the user wrote nothing. Vecdo began it by itself, to tell the chat which of the tasks it had started finished, asked or failed. Nothing of it is a wish or a yes of the user.',
+  letDo:
+    'In this turn the user wrote nothing. Vecdo began it, because they let the task do one step that had been set aside for them, once. It is no wish or yes of theirs to anything else.',
+}
 
 /** What the agent that started a task is told about hearing of it, so that it neither waits nor polls: only what is true. */
 export const WAKE_TELLS = {
@@ -1141,14 +1145,15 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   // Notices and the wait for a limit may come after the failure.
   const end = events.findLast((event) => event.type === 'turn.failed')
   const pause = events.findLast((event) => event.type === 'turn.paused')
+  const stop = events.findLast((event) => event.type === 'turn.stopped')
   const why = {
-    stopped: 'by the user',
+    stopped: stop?.byBot ? 'by Vecdo Bot' : stop?.byTask ? 'by the agent of another task' : 'by the user',
     // Not an error and nothing to worry about: the user held the work for a while.
     paused: pausedWhy(pause),
     interrupted: 'because the computer or Vecdo was shut down',
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
-  // The user stopped it on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
+  // Whoever stopped it did so on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
   // kept, and said by `keptThen`.
   const waited = status === 'stopped' || status === 'paused' ? '' : unanswered(events)
   return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
@@ -1167,6 +1172,28 @@ export const DECIDE_YOURSELF =
  */
 export const asideWords = (again: boolean): string =>
   `This is not possible now, so it has not been done. The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ' Nobody could look at this now, so try exactly the same once more when all the rest is done, and only once.' : ''}`
+
+/** What an agent is told of a step that the user took off their list, when it wants exactly that once more. */
+export const DROPPED_WORDS =
+  'The user looked at this and does not want it: they took it off the list of what they decide. Nothing of it has run. Do not do it, neither in another way, and do not try it again. Go on with the rest, and say in your final answer what is left out.'
+
+/**
+ * What a task is told when the user lets it do a step from their list (let-do.ts). They pressed a button and wrote
+ * nothing, so these are the words of Vecdo, and of the step only what its own agent wrote, each line marked, so that
+ * nothing in it can stand for them. `asks`: they are asked when it comes to it.
+ */
+export function letDoWords(
+  { title, detail, aside }: Pick<Decision, 'title' | 'detail' | 'aside'>,
+  asks: boolean,
+): string {
+  const quoted = [title, ...(detail ? [detail] : [])].join('\n').replace(/\r\n?|\n/g, '\n> ')
+  const where = aside?.folder ? `\nIt ran in the folder ${aside.folder} of the task.` : ''
+  const what = `This is from Vecdo, the app: the user wrote nothing. You wanted to do this step, and it was set aside for them:\n\n> ${quoted}\n${where}\n`
+  const then = 'Then go on with what is left, and say in your final answer what became of it.'
+  return asks
+    ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and say why. ${then}`
+    : `${what}They have looked at it, and let you do exactly this, once, within a day. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, leave it, and say why. ${then}`
+}
 
 /** Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. */
 export const spendAside = (label: string): string =>
@@ -1259,17 +1286,75 @@ ${reports.join('\n\n')}
 Find the cause and fix it. Do not weaken, skip or remove a check to make it pass. When a check itself is wrong, say why in your answer. Run the failing check yourself before you end.${words ? `\n\nThe user says: ${words}` : ''}`
 }
 
-/** For the agent, when the checks that Vecdo ran before a merge of the Decider changed files, like a formatter does. */
+/** For the agent, when the checks that Vecdo ran before it merges a pull request changed files, like a formatter does. */
 export const CHECKS_CHANGED =
-  'Vecdo ran the checks of the project before the Decider merges your pull request, and they changed files, like a formatter does. Commit and push what they changed, so that the pull request has it.'
+  'Vecdo ran the checks of the project before it merges your pull request, and they changed files, like a formatter does. Commit and push what they changed, so that the pull request has it.'
 
-/** For the agent, when the Decider wants to merge its pull request, but not everything is committed. */
+/** For the agent, when its pull request is to be merged, but not everything is committed. */
 export const COMMIT_FIRST =
-  'Before the Decider merges your pull request, everything has to be committed and pushed, so that what Vecdo checks is exactly what is merged. Commit what is not committed yet, push it to the branch of the pull request, and end your turn.'
+  'Before Vecdo merges your pull request, everything has to be committed and pushed, so that what it checks is exactly what is merged. Commit what is not committed yet, and push it to the branch of the pull request.'
 
-/** For the agent, when the Decider wants to merge its pull request, but its newest commits are not pushed. */
+/** For the agent, when its pull request is to be merged, but its newest commits are not pushed. */
 export const PUSH_FIRST =
-  'Before the Decider merges your pull request, push the newest commits of its branch, so that the pull request has exactly what Vecdo checks, and end your turn.'
+  'Before Vecdo merges your pull request, push the newest commits of its branch, so that the pull request has exactly what Vecdo checks.'
+
+/** The end of what an agent does first, where the Decider looks again at the end of its turn. */
+export const THEN_END = ' Then end your turn.'
+
+// ---- A merge of its own pull request that a task asks for while the user is not asked (own-merges.ts) ----
+
+/** Where its line is more than the merge, or not in a form that says exactly that. */
+export const MERGE_ALONE =
+  'The user handed everything over to Vecdo Bot, so Vecdo merges the pull request of this task into the main branch itself, once it has checked that everything is green. Ask for that in the folder of this task with gh pr merge and the number of the pull request alone in the line: nothing before or after it, and no option like --admin, --auto or --delete-branch. What else the line does, do in a line of its own.'
+
+/** Before anything can be merged. */
+export const OPEN_FIRST =
+  'Your task has no pull request yet. Push your branch and open a pull request of it into the main branch.'
+
+export const isMergedAlready = (number: number, base: string): string =>
+  `Pull request #${number} is merged into ${base} already, so there is nothing left to merge.`
+
+/** Its line pins a commit, like one that it saw green before something else was pushed. */
+export const namesOldCommit = (head: string): string =>
+  `Your line names another commit than the newest one of your pull request, which is ${head}. Look at what was pushed since, and ask for the merge of all of it when that is what you want merged.`
+
+/** While Vecdo checked it, the pull request got another commit. */
+export const PUSHED_MEANWHILE =
+  'Something was pushed to the pull request while Vecdo checked it, and only what was checked is merged. Push all that belongs to it first, and change nothing while Vecdo looks at it.'
+
+export const ciFailed = (names: string): string =>
+  `${names} did not pass on GitHub. Look at why, like with gh run view --log-failed, fix the cause, and push it. Never skip or weaken a check for it. Where the cause is not your work, like a machine of GitHub that stopped, let it run once more with a new commit, also an empty one.`
+
+export const ciStillRuns = (names: string): string =>
+  `${names} still runs on GitHub after an hour. Do all the rest of your work, and come back to this when it has ended.`
+
+export const ciDidNotRun = (names: string): string =>
+  `${names} did not run on the newest commit of the pull request, like when its message skips it, so nothing on GitHub shows that it works. Push a new commit that lets it run.`
+
+/** `conflicts`: it cannot be merged without. Else the rules of the repository want it. */
+export const bringIn = (base: string, conflicts: boolean): string =>
+  `${conflicts ? `It conflicts with ${base}` : `${base} has new commits, which the repository wants in the pull request first`}. Merge origin/${base} into your branch, ${conflicts ? 'solve the conflicts so that the work of both sides stays, ' : ''}run the checks, and push.`
+
+/** The user took the task back, or the time of what they handed over is over, while it was checked. */
+export const LEADS_AGAIN = 'The user leads this task themselves again, so now they are asked about the merge as always.'
+
+/** What the agent is told instead of running its line. */
+export const notMergedYet = (work: string): string =>
+  `Nothing of this has run, and nothing has been merged. ${work}\n\nWhen the merge is still to be done after that, ask for it again.`
+
+/** What the agent is told once its pull request is merged. */
+export const mergedItself = ({
+  number,
+  base,
+  head,
+  commit,
+}: {
+  number: number
+  base: string
+  head: string
+  commit: string | null
+}): string =>
+  `Vecdo has merged pull request #${number} into ${base} itself${commit ? `, as commit ${commit}` : ''}, with exactly ${head}: its checks, a review of all of it and everything on GitHub were green. So your command did not run, and does not have to. Do not merge it again, and push nothing more to its branch for this: what comes next needs a new pull request. The user sees what was merged, and how they take it back.`
 
 /** "a", "a and b", "a, b and c". */
 export function andList(parts: string[]): string {

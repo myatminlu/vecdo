@@ -633,6 +633,48 @@ test('a message while it works reaches the same turn, marked as from the owner',
   expect(textOf(chat.events)).toContain('Thinking.')
 })
 
+test('what these tests tell it while it works for a wake-up is done once, in a turn of its own', async () => {
+  const { tell, plan, project, client, chat, start, led } = await setup()
+  const one = await led('One')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  let began = () => {}
+  const begins = new Promise<void>((resolve) => (began = resolve))
+  plan.bot.push(async function* () {
+    began()
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await start(one.id, 'Hello')
+  await begins
+  const told = tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  // It joined the turn of the wake-up, whose agent gets it at the end.
+  await vi.waitFor(() => expect(chat.events.some(({ event }) => event.type === 'message.added')).toBe(true), PATIENTLY)
+  release()
+  expect(await told).toMatch(/^Started "Part"/)
+  const names = (await client().request('workspace.list', {})).map(({ name }) => name)
+  expect(names).toEqual(['Vecdo Bot', 'One', 'Part'])
+})
+
+test('what the bot of these tests repeats of a message is no message, so a wake-up takes nothing of the next one', async () => {
+  const { tell, plan, project, client, chat, idOf, start, has, wakesOf, woken } = await setup()
+  // So long that a message joins the turn of the first wake-up, whose agent then repeats it in its answer.
+  plan.bot.push('Looking. '.repeat(400))
+  await tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  const { id } = await has('Part', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(1), PATIENTLY)
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And the footer' },
+  })
+  await woken(1)
+  expect(textOf(chat.events)).toContain('Heard: # OWNER: writes to you now')
+  // The user is about to write, and something else happens just before.
+  plan.owner = ['For them.']
+  await start(id, 'Once more')
+  await woken(2)
+  expect(plan.owner).toEqual(['For them.'])
+})
+
 test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {
   const { tell, plan, client, idOf, chat, chats, chatNamed, has, woken, wakesOf, project } = await setup()
   const byUser = async () => (await chats()).find(({ id }) => id === chat.id)?.byUser

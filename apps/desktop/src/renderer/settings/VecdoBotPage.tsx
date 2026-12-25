@@ -1,10 +1,13 @@
 import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { useContext, useRef, useState } from 'react'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
+import { useHanded } from '../bot/Everything.tsx'
+import { Everything } from '../bot/everything.ts'
 import { botLogins, haltedWords, loginDetail, MAY_DO, problemHere, typedNumber } from '../bot/plan.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
 import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { BotEverything } from './BotEverything.tsx'
 import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
@@ -50,6 +53,10 @@ export function VecdoBotPage({
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
+  const here = useContext(Everything)
+  /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
+  const unasked = useHanded(here).handed !== null
+  const asks = here?.asks ?? null
 
   if (!bot)
     return (
@@ -80,9 +87,9 @@ export function VecdoBotPage({
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
-  /** Whether it answers, or would once it is on. */
-  const answers = own.answers ?? !bot.on
-  const halted = bot.on && bot.halted ? haltedWords(bot.halted) : null
+  /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
+  const answers = unasked || (own.answers ?? !bot.on)
+  const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked && !asks) : null
 
   return (
     <div className={page.page}>
@@ -117,14 +124,17 @@ export function VecdoBotPage({
             name="Answers for you"
             wrap
             detail={
-              answers
-                ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
-                : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
+              unasked
+                ? `${asks ?? (bot.halted || bot.problem ? 'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you' : 'It answers while everything is handed over, and what it may not answer is set aside for you')}. Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.`
+                : answers
+                  ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
+                  : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
             }
             control={
               <Toggle on={answers} label="Vecdo Bot answers for you" onChange={(on) => void change({ answers: on })} />
             }
           />
+          <BotEverything />
           <SettingsRow
             name="Works on"
             wrap

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -163,6 +163,25 @@ export class SkillInstaller {
 
   #notStaged(id: string): string | null {
     return this.#notOwn(join(this.#staging, basename(id), 'skill'), this.#staging, OF_AN_AGENT)
+  }
+
+  /**
+   * One number for all that the copy that `stage` made has in it, the names of its files and what they say: the same
+   * folder gives the same one again, and one that changed another.
+   */
+  digestOf(id: string): string {
+    this.checkStaged(id)
+    const copy = join(this.#staging, basename(id), 'skill')
+    const files = readdirSync(copy, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(copy, join(entry.parentPath, entry.name)))
+    const digest = createHash('sha256')
+    for (const file of files.toSorted()) {
+      const said = readFileSync(join(copy, file))
+      // With its length, so that no two folders run into the same text.
+      digest.update(JSON.stringify([file.split(sep), said.length])).update(said)
+    }
+    return digest.digest('hex')
   }
 
   /**

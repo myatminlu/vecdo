@@ -6,6 +6,7 @@ import {
   agentLabel,
   ciStoodIn,
   mergeHeadline,
+  mergeOutcome,
   mergeReason,
   mergeSure,
   outcomeOf,
@@ -157,6 +158,14 @@ test('a merge that the Decider decided says how it goes, and why it was merged o
   expect(mergeHeadline(merge({ state: 'merged' }))).toBe('Merged by the Decider')
   expect(mergeHeadline(merge({ state: 'fixing' }))).toBe('Not merged yet: the agent fixes something first')
   expect(mergeHeadline(merge({ state: 'left' }))).toBe('The Decider would merge this, but leaves it to you')
+  expect(mergeOutcome(merge())).toBeNull()
+  expect(mergeOutcome(merge({ state: 'merged' }))).toBeNull()
+  expect(mergeOutcome(merge({ state: 'fixing', why: 'The review found problems.' }))).toBe(
+    'Not yet: The review found problems.',
+  )
+  expect(mergeOutcome(merge({ state: 'left', why: 'It conflicts with main.' }))).toBe(
+    'It leaves this to you: It conflicts with main.',
+  )
   expect(stepText({ kind: 'github', state: 'waiting', text: '' })).toBe('waits')
   expect(stepText({ kind: 'merge', state: 'waiting', text: '' })).toBe('when everything is green')
   expect(stepText({ kind: 'review', state: 'ok', text: 'found nothing' })).toBe('found nothing')
@@ -192,6 +201,20 @@ test('a merge that the Decider decided says how it goes, and why it was merged o
   expect(outcomeOf(run({ merge: merge() }))).toBe('Checks #12 before merging…')
   expect(outcomeOf(run({ merge: merge({ state: 'fixing' }) }))).toBe('#12 gets fixed first')
   expect(outcomeOf(run({ status: 'advised', merge: merge({ state: 'left' }) }))).toBe('Left to you')
+})
+
+test('a merge that nobody was asked about never names the Decider, and says how it is taken back', () => {
+  const own = (fields: Partial<DeciderMerge>) => merge({ unasked: true, ...fields })
+  expect(mergeHeadline(own({}))).toBe('Vecdo merges this when everything is green')
+  expect(mergeHeadline(own({ state: 'fixing' }))).toBe('Not merged yet: the agent fixes something first')
+  const left = own({ state: 'left', why: 'It conflicts with main.' })
+  expect([mergeHeadline(left), mergeOutcome(left)]).toEqual(['Not merged by Vecdo', 'It conflicts with main.'])
+  expect(mergeHeadline(own({ state: 'merged' }))).toBe('Merged by Vecdo, while you were not asked')
+  const back = 'To take it back, press Revert on the pull request on GitHub.'
+  expect(mergeOutcome(own({ state: 'merged' }))).toBe(back)
+  expect(mergeOutcome(own({ state: 'merged', commit: 'c0ffee1234567890' }))).toBe(
+    `It is commit c0ffee1234 of main. ${back}`,
+  )
 })
 
 test('adviceOfRun, adviceForDecision, and deciderOptions extract waiting Question Box advice cleanly', () => {

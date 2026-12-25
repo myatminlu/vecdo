@@ -130,6 +130,9 @@ test.runIf(process.platform === 'darwin')('nothing may make what starts programs
   expect(make('.zshenv')).toBe(false)
   expect(make('.gitconfig')).toBe(false)
   expect(make('.ssh')).toBe(false)
+  // By its settings gh, also that of the engine, would run what they name or take another server for GitHub.
+  expect(make('.config/gh')).toBe(false)
+  expect(make('.config/other')).toBe(true)
   // Nor any file directly in the home folder, which a startup file or a tool would read if it were there (L1).
   expect(make('notes.txt')).toBe(false)
   mkdirSync(join(home, 'Documents'))

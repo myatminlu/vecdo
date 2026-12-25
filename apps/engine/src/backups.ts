@@ -163,6 +163,23 @@ export async function currentTree(path: string, index: string, keep = false): Pr
 }
 
 /**
+ * The files of a folder as a tree, each read again. `currentTree` begins with the index of the folder, which an agent can
+ * tell to leave a file as it was (`git update-index --assume-unchanged`): it would then count as that of the commit,
+ * whatever is in it. For where the files have to be those of a commit, like before a merge.
+ */
+export async function treeAfresh(path: string, index: string): Promise<string> {
+  const own = { ...US, GIT_INDEX_FILE: index }
+  rmSync(index, { force: true })
+  try {
+    await git(path, ['read-tree', 'HEAD'], own)
+    await addAll(path, own)
+    return await git(path, ['write-tree'], own)
+  } finally {
+    rmSync(index, { force: true })
+  }
+}
+
+/**
  * The biggest index of a worktree that is copied, a part at a time: one of a huge repository has some ten megabytes. A
  * bigger one is made again by git from the files, rather than copied at every turn, like a sparse file of an agent.
  */
