@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { type Account, BOT_DEFAULTS, type BotBoard, type BotPull, type BotTask } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import type { CiCheck } from '../src/github.ts'
-import type { Store } from '../src/store.ts'
+import type { KnownPulls, Store } from '../src/store.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -96,6 +96,11 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(text).toContain('- [ ] The screens\n')
   expect(todoText(todo, [{ ...done, status: 'waiting' }])).toContain('ENGINE: waits for the owner')
   expect(todoText(todo, [{ ...done, status: 'waiting', asksBot: true }])).toContain('ENGINE: waits for your answer')
+  // Who stopped it: the bot must not take its own stop, or that of a main chat, for one of the owner.
+  const stopped = { ...done, status: 'stopped' as const }
+  expect(todoText(todo, [stopped])).toContain('ENGINE: stopped by the owner')
+  expect(todoText(todo, [{ ...stopped, stoppedBy: 'bot' }])).toContain('ENGINE: stopped by you')
+  expect(todoText(todo, [{ ...stopped, stoppedBy: 'task' }])).toContain('ENGINE: stopped by the agent of another task')
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)
@@ -198,29 +203,42 @@ test('what the checks of a commit come to', () => {
   expect(of()).toBe('none')
 })
 
-test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
+/** The pull request of one task, as GitHub says it, which an engine that began anew looks at again (`open`). */
+function pullOfOne() {
   const workspace = { id: 'w', projectId: 'p', branch: 'vecdo/a', archivedAt: null as number | null, copy: false }
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: {} }
+  let kept: KnownPulls = { list: [], silent: null }
   const store = {
     findChat: () => chat,
     findWorkspace: () => workspace,
     getProject: () => ({ name: 'cafe-app' }),
+    getPulls: () => kept,
+    setPulls: (pulls: KnownPulls) => {
+      kept = pulls
+    },
   } as unknown as Store
   const github = { state: 'OPEN', sha: 'one', checks: 'running', asked: 0, fails: false }
   const heard: string[] = []
-  const pulls = new BotPulls({
-    store,
-    origin: async () => 'https://github.com/owner/cafe-app.git',
-    ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
-    github: {
-      pullRequestOf: async () => {
-        github.asked++
-        if (github.fails) throw new Error('No internet')
-        return { number: 7, title: 'A', url: 'https://x/7', state: github.state, headRefOid: github.sha } as never
+  const open = () =>
+    new BotPulls({
+      store,
+      origin: async () => 'https://github.com/owner/cafe-app.git',
+      ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
+      github: {
+        pullRequestOf: async () => {
+          github.asked++
+          if (github.fails) throw new Error('No internet')
+          return { number: 7, title: 'A', url: 'https://x/7', state: github.state, headRefOid: github.sha } as never
+        },
+        ci: async () => [{ name: 'test', state: github.checks }] as never,
       },
-      ci: async () => [{ name: 'test', state: github.checks }] as never,
-    },
-  })
+    })
+  return { workspace, chat, github, heard, open }
+}
+
+test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
+  const { workspace, github, heard, open } = pullOfOne()
+  const pulls = open()
   const look = () => pulls.look(['c'], 2_000)
   await look()
   expect(heard).toEqual([])
@@ -241,4 +259,40 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {
+  const { chat, github, heard, open } = pullOfOne()
+  const first = open()
+  // Green for a while when it is first seen: not later than its task last did something.
+  github.checks = 'pass'
+  await first.look(['c'], 9_000)
+  expect(first.known()).toMatchObject({ list: [{ state: 'green', since: 1_000, at: 9_000 }], silent: null })
+  const next = open()
+  await next.look(['c'], 10_000)
+  // Nothing is told once more, and it is so since then.
+  expect([heard, next.known().list[0]]).toMatchObject([['c one green'], { since: 1_000, at: 10_000 }])
+  github.checks = 'failed'
+  await next.look(['c'], 11_000)
+  expect(next.known().list[0]).toMatchObject({ state: 'red', since: 11_000 })
+
+  github.fails = true
+  await next.look(['c'], 12_000)
+  const silent = open()
+  await silent.look(['c'], 13_000)
+  expect(silent.known()).toMatchObject({ list: [{ state: 'red', at: 11_000 }], silent: 12_000 })
+  github.fails = false
+  const back = open()
+  github.state = 'MERGED'
+  await back.look(['c'], 14_000)
+  expect(back.known()).toMatchObject({ list: [{ state: 'merged', since: 14_000 }], silent: null })
+
+  // Nothing changes in a merged one, so GitHub is not asked, until its task goes on, like with another one.
+  const { asked } = github
+  await back.look(['c'], 15_000)
+  expect([github.asked, back.list(14_000).length, back.list(14_001).length]).toEqual([asked, 1, 0])
+  Object.assign(github, { state: 'OPEN', sha: 'two', checks: 'running' })
+  chat.updatedAt = 16_000
+  await back.look(['c'], 17_000)
+  expect(back.known().list).toMatchObject([{ state: 'running', sha: 'two', since: 17_000 }])
 })

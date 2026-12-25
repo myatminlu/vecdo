@@ -12,10 +12,12 @@ import {
   type ChatEvent,
   type Decision,
   isPaused,
+  lasted,
   ledTasks,
   leftOf,
   type Manages,
   PERMISSION,
+  unaskedTasks,
   type VecdoBot,
   type Woke,
   type Workspace,
@@ -31,6 +33,8 @@ import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
 // something, what it leads and what it is told are the engine's. No React here, so that tests can check it.
+
+export { lasted }
 
 export const BOT_NAME = 'Vecdo Bot'
 
@@ -107,6 +111,32 @@ export function lookedAfter(data: Pick<EngineData, 'bot' | 'projects' | 'workspa
   return new Set(looked.map(({ id }) => id))
 }
 
+/** The chats and projects of what the user handed over with everything, where nothing asks or tells them anything. */
+export interface Unasked {
+  chats: ReadonlySet<string>
+  projects: ReadonlySet<string>
+}
+
+/**
+ * What stays quiet while everything is handed over, as the engine asks nobody there (`Store.withoutAsking`), with the
+ * chat of the bot itself while it worked for what woke it: the summary of the day has it. `null`: they are asked and told
+ * as always, also while the bot is off or stopped.
+ */
+export function unaskedNow({
+  bot,
+  projects,
+  workspaces,
+  chats,
+}: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): Unasked | null {
+  if (!bot?.on || bot.stopped || !bot.chatId || !bot.everything) return null
+  const { chatId: botId, everything } = bot
+  const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
+  const tasks = unaskedTasks(workspaces, { botId, projects, placeOf: (chatId) => placeOf.get(chatId), everything })
+  const quiet = chats.filter(({ id, workspaceId, byUser }) => (id === botId ? !byUser : tasks.has(workspaceId)))
+  const handed = projects.filter(({ id, computer }) => !computer && !everything.kept.includes(id))
+  return { chats: new Set(quiet.map(({ id }) => id)), projects: new Set(handed.map(({ id }) => id)) }
+}
+
 /** The questions and permissions of its tasks that are the user's to answer, the one asked first first. */
 export function botQuestions(
   led: ReadonlySet<string>,
@@ -129,7 +159,7 @@ export function lookOf(bot: VecdoBot, questions: number, works: boolean): BotLoo
   if (!bot.on) return 'off'
   if (bot.stopped) return 'stopped'
   if (questions > 0) return 'asking'
-  if (bot.problem) return 'problem'
+  if (bot.problem || bot.halted) return 'problem'
   return works ? 'working' : 'quiet'
 }
 
@@ -172,7 +202,7 @@ export function sideOf(
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
     asking: `${count(asks, 'question')} of its tasks ${asks === 1 ? 'waits' : 'wait'} for you`,
-    problem: bot.problem ?? '',
+    problem: bot.problem ?? 'It answers nothing for you any more',
     working: [
       own ? 'It works' : '',
       agents > 0 ? `${count(agents, 'agent')} of its tasks ${agents === 1 ? 'works' : 'work'}` : '',
@@ -511,15 +541,6 @@ export function askerName(project: string | undefined, task: string): string {
   return project ? `${project} · ${task}` : task
 }
 
-/** How long nothing ran, like "6 h 28 min". */
-export function lasted(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / 60_000))
-  const hours = Math.floor(minutes / 60)
-  return [hours > 0 ? `${hours} h` : '', minutes % 60 > 0 || hours === 0 ? `${minutes % 60} min` : '']
-    .filter(Boolean)
-    .join(' ')
-}
-
 /** The card for the time when nothing ran, as the design has it: how long, what reset, and what waits since. */
 export function awayLines(woke: Woke & { away: NonNullable<Woke['away']> }): { title: string; lines: string[] } {
   const { from, to, why, limits, wentOn } = woke.away
@@ -559,6 +580,7 @@ const ACTIONS: Record<string, string> = {
   stop: 'Stopped a task',
   suggest: 'Suggested',
   manage: 'Who manages',
+  day: 'Summary',
   stopped: 'Stopped',
   resumed: 'Resumed',
   on: 'On',

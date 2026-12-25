@@ -11,5 +11,8 @@ export function inLine(text: string, most: number): string {
 /** A number with what it counts, like "1 task". */
 export const count = (n: number, what: string): string => `${n} ${what}${n === 1 ? '' : 's'}`
 
+/** Words as the beginning of a sentence. */
+export const upperFirst = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`
+
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)

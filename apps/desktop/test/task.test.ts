@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn } from '@vecdo/protocol'
+import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -228,6 +228,16 @@ test('the end of a turn says how it ended, with what became of the review, and h
   expect(end([start, ...review(false), { type: 'turn.finished' }])).toMatchObject({ review: 'found' })
   expect(end([start, ...review(true), { type: 'turn.finished' }])).not.toHaveProperty('review')
   expect(end([start, { type: 'turn.stopped', by: 'user' }])).toMatchObject({ note: { kind: 'stopped', ms: 1_000 } })
+  // What an agent stopped the user did not stop.
+  const stopped = (by: { byTask?: boolean; byBot?: boolean }) => {
+    const block = end([start, { type: 'turn.stopped', by: 'user', ...by }])
+    return block?.type === 'note' && block.note.kind === 'stopped' && stoppedBy(block.note)
+  }
+  expect([stopped({}), stopped({ byTask: true }), stopped({ byTask: true, byBot: true })]).toEqual([
+    'Stopped by you',
+    'Stopped by the agent of another task',
+    'Stopped by Vecdo Bot',
+  ])
   const blocks = transcript(events(start, ...review(false)))
   const activity = blocks.find((block) => block.type === 'activity')
   expect(activity && activityLine(activity as Extract<Block, { type: 'activity' }>, () => 'Saya')).toBe(

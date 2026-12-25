@@ -8,9 +8,9 @@ import { useSaying } from './LearnedLine.tsx'
 type Said = Extract<ChatEvent['event'], { type: 'handed' }>
 
 /**
- * In the chat of Vecdo Bot, about what the user handed over: that its time is over, or, every seven days, which whole
- * projects it still leads because they have no end. Each of those can be taken back here, as long as it is handed over.
- * What is said of everything at once is an `EverythingLine`.
+ * In the chat of Vecdo Bot, about what the user handed over: that its time is over, what happened since the last summary
+ * while they were not asked, or, every seven days, which whole projects it still leads because they have no end. Each of
+ * those can be taken back here, as long as it is handed over. What is said of everything at once is an `EverythingLine`.
  */
 export function HandedLine({
   did,
@@ -27,7 +27,7 @@ export function HandedLine({
   const over = did === 'week' && here && still.length === 0
   return (
     <div className={styles.line}>
-      <span className={styles.chip}>handed over</span>
+      <span className={styles.chip}>{did === 'day' ? 'summary' : 'handed over'}</span>
       <span className={styles.words}>
         {text}
         {over && (

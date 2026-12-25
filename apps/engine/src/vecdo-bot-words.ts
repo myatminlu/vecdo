@@ -209,11 +209,11 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
 }
 
 /**
- * What its chat says when a trip wire was touched and it answers nothing any more (authority.ts). `unasked`: the owner
- * handed over everything, so what its tasks ask does not come to them either.
+ * What its chat says when a trip wire was touched and it answers nothing any more (authority.ts). `unasked`: everything is
+ * handed over, so nothing that a task asks comes to the user, also now.
  */
-export const botHalted = (why: string, unasked: boolean) =>
-  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and ${unasked ? 'Vecdo itself answers what they ask, or sets it aside for you' : 'what they ask comes to you'}. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
+export const botHalted = (why: string, unasked = false) =>
+  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and ${unasked ? 'you are still not asked: what needs your permission is set aside for you, and a question is answered with what the agent recommends' : 'what they ask comes to you'}. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
 
 /**
  * What the independent check is told (R8, checker.ts). It judges for the owner and sees neither what the task said nor

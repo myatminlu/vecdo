@@ -14,6 +14,7 @@ import {
   type Reference,
   retriesOf,
   type SharedFolder,
+  stoppedBy,
   type TextChip,
   type Worked,
   workedUntil,
@@ -820,7 +821,7 @@ export function Conversation({
               if (note.by === 'user') {
                 return (
                   <Ended key={block.key} ms={note.ms} copy={copy}>
-                    Stopped by you
+                    {stoppedBy(note)}
                   </Ended>
                 )
               }
