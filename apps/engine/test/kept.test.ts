@@ -610,6 +610,86 @@ notOnWindowsYet('files are kept only where the engine can tell exactly which, in
 })
 
 notOnWindowsYet(
+  'with full permission files go without a question once they are kept and proven, with Undo',
+  async () => {
+    const { client, task, backups } = await setup()
+    const { say, project, repository, chat } = await task({ lasting: true })
+    // Where nothing holds the agent: the data guard keeps all outside the folders of the task as it is.
+    await client.request('project.access', { id: project.id, access: 'full' })
+    await client.request('settings.set', { fullPermission: true })
+    const assets = join(repository, 'assets')
+    mkdirSync(join(assets, 'icons'), { recursive: true })
+    writeFileSync(join(assets, 'icons', 'logo.svg'), '<svg/>')
+    const before = everythingIn(assets)
+
+    const command = `rm -rf ${assets}`
+    const said = await say(`do ${command}`)
+    expect(said).toMatchObject({ text: 'ran', asked: [] })
+    expect(existsSync(assets)).toBe(false)
+    const [backup, ...others] = await backups()
+    expect(others).toEqual([])
+    expect(backup).toMatchObject({ kind: 'files', status: 'kept', what: 'Folder assets', command })
+    // The chat says what was kept, and the log which step it was, so that Undo stands beside it.
+    expect(said.kept).toEqual([expect.objectContaining({ id: backup?.id, asked: false })])
+    const { passed } = await client.request('passed.list', { chatId: chat.id })
+    expect(passed).toMatchObject([
+      { category: 'data', title: 'Delete files?', detail: command, by: 'fullPermission', backupId: backup?.id },
+    ])
+    await client.request('backup.undo', { id: backup?.id ?? '' })
+    expect(everythingIn(assets)).toBe(before)
+
+    // Nothing of it is there, so nothing goes, and nobody has to know.
+    const nothing = await say(`do rm -f ${join(repository, 'not-there.log')}`)
+    expect(nothing).toMatchObject({ text: 'ran', asked: [], kept: [] })
+  },
+)
+
+notOnWindowsYet('with full permission what cannot be kept first is set aside, and nothing of it is gone', async () => {
+  const { client, task, backups } = await setup({ limits: { each: 4 } })
+  const { say, project, repository } = await task({ lasting: true })
+  await client.request('project.access', { id: project.id, access: 'full' })
+  await client.request('settings.set', { fullPermission: true })
+  const elsewhere = lastingFolder()
+  const [theirs, big] = [join(elsewhere, 'mine.txt'), join(repository, 'big.bin')]
+  for (const file of [theirs, big]) writeFileSync(file, 'more than four bytes')
+  for (const [command, file, why] of [
+    [`rm ${theirs}`, theirs, /in no folder of this project/],
+    [`rm ${big}`, big, /bigger than the/],
+  ] as const) {
+    const said = await say(`do ${command}`)
+    expect(said.text, command).toContain('This is not possible now, so it has not been done.')
+    expect(said.asked, command).toMatchObject([
+      { status: 'answered', answer: PERMISSION.no, byVecdo: true, aside: { state: 'open' } },
+    ])
+    expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(why) })
+    expect(existsSync(file), command).toBe(true)
+  }
+  expect(await backups()).toEqual([])
+  const { board } = await client.request('bot.get', {})
+  expect(board.aside).toHaveLength(2)
+  expect((await client.request('passed.list', {})).passed).toEqual([])
+})
+
+notOnWindowsYet('with full permission git history goes as before: kept first, with Undo, and in the log', async () => {
+  const { client, task, backups } = await setup()
+  const { say, path, chat } = await task()
+  // Also where the user wants to be asked about what Vecdo kept: with full permission they are not.
+  const { askBefore } = await client.request('settings.get', {})
+  await client.request('settings.set', { fullPermission: true, askBefore: { ...askBefore, backedUp: true } })
+  const tip = branchWith(path, 'feature', 2)
+  expect(await say('do git branch -D feature')).toMatchObject({ text: 'ran', asked: [] })
+  const [backup] = await backups()
+  const { passed } = await client.request('passed.list', { chatId: chat.id })
+  expect(passed).toMatchObject([{ detail: 'git branch -D feature', by: 'fullPermission', backupId: backup?.id }])
+  forgetLost(path)
+  await client.request('backup.undo', { id: backup?.id ?? '' })
+  expect(git(path, 'rev-parse', 'feature')).toBe(tip)
+  // What nobody could bring back, like the reflog itself, is the user's.
+  const expires = await say('do git reflog expire --expire=now --all')
+  expect(expires.asked).toMatchObject([{ status: 'answered', aside: { state: 'open' } }])
+})
+
+notOnWindowsYet(
   'a push with force is kept from the server first, also what someone else pushed in between',
   async () => {
     const { client, task, backups } = await setup()

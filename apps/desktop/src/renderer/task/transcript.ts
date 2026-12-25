@@ -890,19 +890,20 @@ export function activityLine(
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
-    const count = tools.filter((tool) => tool.kind === kind).length
+    const count = tools.filter((tool) => tool.kind === kind && !tool.instead).length
     return count ? [TOOL_WORDS[kind](count)] : []
   })
   const thought = thoughts.reduce((sum, { ms }) => sum + (ms ?? 0), 0)
   const thinks = thoughts.length > 0 ? `thought ${workedFor(thought)}` : ''
   const count = (what: (tool: ToolStep) => boolean) => tools.filter(what).length
-  const but = [
-    [count(hasFailed), 'failed'] as const,
+  const failed = count(hasFailed)
+  const did = list(parts) + (failed ? ` (${failed} failed)` : '')
+  // What did not run is none of what it did.
+  const left = [
     [count(({ instead }) => instead === 'aside'), 'set aside'] as const,
     [count(({ instead }) => instead === 'way'), 'not run'] as const,
-  ].flatMap(([times, how]) => (times > 0 ? [`${times} ${how}`] : []))
-  const did = list(parts) + (but.length > 0 ? ` (${but.join(', ')})` : '')
-  const sentences = [[thinks, did].filter(Boolean).join(', ')]
+  ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
+  const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
   if (checks.length) {
     const names = list(checks.map((check) => check.name))
     const done = checks.every((check) => check.ok !== null)
@@ -1008,13 +1009,21 @@ export function stepsOf({
   ]
 }
 
-/** What a step of an activity was, for its list when it is opened. */
-export function stepLine(tool: ToolStep): string {
-  const verb = { command: 'Ran', read: 'Read', edit: 'Edited', search: 'Searched', web: 'Opened', other: 'Used' }[
-    tool.kind
-  ]
-  return `${verb} ${tool.title.split('\n')[0]}`
+const VERBS: Record<ToolKind, string> = {
+  command: 'Ran',
+  read: 'Read',
+  edit: 'Edited',
+  search: 'Searched',
+  web: 'Opened',
+  other: 'Used',
 }
+
+/** What became of a step, like "Ran", or "Set aside" for one that did not run because nobody was asked about it. */
+export const stepVerb = ({ kind, instead }: ToolStep): string =>
+  instead === 'aside' ? 'Set aside' : instead ? 'Not run' : VERBS[kind]
+
+/** What a step of an activity was, for its list when it is opened. */
+export const stepLine = (tool: ToolStep): string => `${stepVerb(tool)} ${tool.title.split('\n')[0]}`
 
 /** How long a turn works so far, to a tenth of a second: "20.0s", "13m, 20.0s", "1h, 2m, 15.3s". */
 export function elapsed(ms: number): string {

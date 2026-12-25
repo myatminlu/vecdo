@@ -30,6 +30,7 @@ import {
   notRunNote,
   sentAt,
   skillLine,
+  stepLine,
   stepsOf,
   thoughtsNow,
   timesOf,
@@ -103,15 +104,19 @@ test('a command that nobody was asked about did not fail: the chat says that it 
   const line = (...list: TurnEvent[]) => {
     const [block] = transcript(events(...list))
     if (block?.type !== 'activity') throw new Error('An activity expected')
-    return [activityLine(block, nameOf), block.tools.some(hasFailed), block.tools.map(notRunNote)]
+    const { tools } = block
+    return { says: activityLine(block, nameOf), failed: tools.some(hasFailed), steps: tools.map(stepLine), tools }
   }
-  expect(line(...ran('a', { ok: true }), ...ran('b', { ok: false, instead: 'aside' }))).toEqual([
-    'Ran 2 commands (1 set aside)',
-    false,
-    [null, 'Not run: it is set aside for you'],
-  ])
+  const aside = line(...ran('a', { ok: true }), ...ran('b', { ok: false, instead: 'aside' }))
+  expect(aside).toMatchObject({ says: 'Ran 1 command, 1 set aside', failed: false, steps: ['Ran a', 'Set aside b'] })
+  expect(aside.tools.map(notRunNote)).toEqual([null, 'Not run: it is set aside for you'])
+  // What did not run is never counted as what ran.
+  expect(line(...ran('b', { ok: false, instead: 'aside' })).says).toBe('1 command set aside')
   const mixed = [ran('a', { ok: false }), ran('b', { ok: false, instead: 'way' }), ran('c', { ok: true })]
-  expect(line(...mixed.flat()).slice(0, 2)).toEqual(['Ran 3 commands (1 failed, 1 not run)', true])
+  expect(line(...mixed.flat())).toMatchObject({
+    ...{ says: 'Ran 2 commands (1 failed), 1 not run', failed: true },
+    steps: ['Ran a', 'Not run b', 'Ran c'],
+  })
 })
 
 test('checks that wait for their turn say so, and never look as if they ran', () => {

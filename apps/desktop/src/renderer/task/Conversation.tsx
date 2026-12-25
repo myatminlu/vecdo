@@ -126,6 +126,7 @@ import {
   sentAt,
   skillLine,
   stepsOf,
+  stepVerb,
   type ToolStep,
   thoughtsNow,
   thoughtText,
@@ -1741,15 +1742,6 @@ function Ended({
   )
 }
 
-const VERBS: Record<ToolStep['kind'], string> = {
-  command: 'Ran',
-  read: 'Read',
-  edit: 'Edited',
-  search: 'Searched',
-  web: 'Opened',
-  other: 'Used',
-}
-
 /** Whether a step runs, worked or failed. */
 const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? styles.markDone : styles.markFailed)
 
@@ -1809,7 +1801,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
           }}
         >
           <StepMark tool={tool} />
-          <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+          <span className={styles.stepVerb}>{stepVerb(tool)}</span>
           <code className={styles.stepLink}>{text.split('\n')[0]}</code>
         </button>
         {reveal(file.repository, file.path)}
@@ -1822,7 +1814,7 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
     <div className={styles.stepLine}>
       <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
         <StepMark tool={tool} />
-        <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+        <span className={styles.stepVerb}>{stepVerb(tool)}</span>
         <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
           {whole ? text : text.split('\n')[0]}
         </code>
