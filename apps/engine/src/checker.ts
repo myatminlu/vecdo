@@ -24,6 +24,9 @@ const OVER = Symbol('over')
 
 const unsure = (why: string): BotCheck => ({ says: 'unsure', why })
 
+/** What is checked: a permission that was asked for, or what the engine would do itself for the user. */
+type ToCheck = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail' | 'also' | 'backup'>
+
 interface Job {
   family: Family
   run: AgentRun | null
@@ -73,7 +76,7 @@ export class Checker {
    * Vecdo Bot, for which what it uses counts. `rule`: what the user's own answers made of it, by which it goes on
    * without a question. Never fails: what goes wrong is unsure.
    */
-  async check(turn: Turn, decision: Decision, stop: AbortSignal, rule: RuleTold | null = null): Promise<BotCheck> {
+  async check(turn: Turn, decision: ToCheck, stop: AbortSignal, rule: RuleTold | null = null): Promise<BotCheck> {
     const worker = botWorker(this.#store, { now: this.#now() })
     if (this.#closed || stop.aborted) return unsure('It was stopped.')
     if ('problem' in worker) return unsure('There was no login to check it with.')
@@ -137,7 +140,7 @@ export class Checker {
     }
   }
 
-  #text(decision: Decision, words: { written: string; heard: string }, rule: RuleTold | null): string {
+  #text(decision: ToCheck, words: { written: string; heard: string }, rule: RuleTold | null): string {
     const { workspaceId } = this.#store.getChat(decision.chatId)
     const { branch, projectId } = this.#store.getWorkspace(workspaceId)
     const { access } = toldAccess(this.#store, projectId, decision.chatId)

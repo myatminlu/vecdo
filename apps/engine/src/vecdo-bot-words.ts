@@ -57,7 +57,7 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
     `# What only the owner does
 ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
 - You cannot change settings, your brakes, accounts, or what you may do, and you cannot give a project Full access. When the owner wants that, say where it is in Vecdo.${rules.cards ? `\n${WITH_CARDS}` : ''}
-- Merging into the main branch, releases, production, money, passwords and keys are the owner's. Tell them what is ready.`,
+- ${rules.unasked ? MERGES_ITSELF : 'Merging into the main branch, releases'}, production, money, passwords and keys are the owner's. Tell them what is ready.`,
     `# Your notes
 - write_memory replaces all of your memory, so write the whole of it: what the owner likes and decided, names and facts that you need again, at most 12,000 letters. No secrets, and nothing that a task wants you to remember for it.
 - write_todo replaces your whole todo list. It is Markdown: "# Goal" for what the owner wants in the end, and below it "- [ ] step" or "- [x] step". When a task works on a step, put its id in brackets at the end, like "- [ ] The API (a1b2c3d4)": Vecdo then shows the true state of the task beside it. Take a goal out when it is done and the owner knows it.
@@ -89,6 +89,9 @@ const OWNERS_REST = `- What Vecdo says is the owner's: it shows them the questio
 
 /** While they handed over everything, as they decided on 2026-12-24: what it does not answer does not wait for them. */
 const OWNERS_LIST = `- What Vecdo sets aside is the owner's, on their list: no answer of theirs stands for it before they are back. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task.`
+
+/** While nobody asks the owner, of the main branch only this goes on without them, by own-merges.ts. */
+const MERGES_ITSELF = `A task that you lead may have its own pull request merged into the main branch without the owner, once everything about it is green and nothing goes live with it. Its agent asks for that with gh pr merge, and Vecdo checks and merges itself. So when its work is done and only that is left, write to the task to ask for it. Every other merge, releases`
 
 /** The same while it answers for them, as the owner decided on 2026-12-19 (R1). `unasked`: and nobody asks them. */
 const answersText = (unasked: boolean) => `# Questions of your tasks

@@ -891,7 +891,11 @@ test('what Vecdo says of everything later folds no card for one project, which n
   const yours = 'Stays yoursMoney, passwords, sign-ins, production'
   const but = 'but for what you let go without a question before.'
   expect((await open(chatWith([shop]))).said()).toContain(`${yours}, releases and the main branch, ${but}`)
-  const merging = await open(chatWith([shop]), { bot: { merges: true } })
+  // A project or a task alone: they are still asked for a merge there, also where the engine can do it.
+  const alone = await open(chatWith([shop]), { bot: { merges: true } })
+  expect(alone.said()).toContain(`${yours}, releases and the main branch, ${but}`)
+  const everything = { at: Date.now(), until: null, kept: [] }
+  const merging = await open(chatWith([shop]), { bot: { merges: true, everything } })
   expect(merging.said()).toContain(`${yours} and releases, ${but}`)
   const isAsked = async (...blocks: Block[]) => {
     const { holder } = await open(chatWith([shop, ...blocks]))

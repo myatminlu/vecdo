@@ -105,12 +105,13 @@ export const UNGUARDED_GIT = [
  * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
  * of git-lfs that its packages for Linux put there.
  *
- * And everywhere without the refs of `git replace`, which every task of a repository may make, and by which git shows
- * another commit in the place of one: a branch that is merged nowhere would look as if the main branch had all of it.
+ * Everywhere without the replacements of `git replace`, which every task of a repository may make, and by which an agent
+ * could show the engine other files than a commit has, like to the review before a merge, or another commit in the place
+ * of one: a branch that is merged nowhere would look as if the main branch had all of it.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const own = { ...env, GIT_NO_REPLACE_OBJECTS: '1' }
-  return process.platform === 'darwin' ? { ...own, GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : own
+  const ofSystem = process.platform === 'darwin' ? { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : {}
+  return { ...env, ...ofSystem, GIT_NO_REPLACE_OBJECTS: '1' }
 }
 
 // The programs that the engine runs itself, outside the guard, by their whole paths: see there.
@@ -166,6 +167,9 @@ const AUTORUN = [
   '.oh-my-zsh/custom',
   '.gitconfig',
   '.config/git',
+  // Its aliases, editor and pager are commands, and by its `http_unix_socket` whatever listens there would answer the gh
+  // of the engine as GitHub, by which it tells whether a pull request is green (own-merges.ts).
+  '.config/gh',
   '.npmrc',
 ]
 
@@ -2032,6 +2036,7 @@ const WINDOWS_AUTORUN = [
   '.ssh',
   '.gitconfig',
   '.config/git',
+  'AppData/Roaming/GitHub CLI',
   '.npmrc',
   'Documents/PowerShell',
   'Documents/WindowsPowerShell',

@@ -151,6 +151,20 @@ export class LetDo {
     return this.#store.isGranted(answerSubject(id, PERMISSION.once))
   }
 
+  /** Whether the user let a task do exactly this line in this folder, so that nothing but `take` decides it now. */
+  hasLet(chatId: string, line: string, folder: string | null): boolean {
+    const detail = this.#store.hides(chatId, line)
+    return this.#store
+      .listLetDo(chatId)
+      .some(
+        ({ id, aside, detail: first }) =>
+          first === detail &&
+          (this.#store.teachesOf(id)?.folder ?? null) === folder &&
+          (aside?.until ?? 0) > this.#now() &&
+          this.#isLet(id),
+      )
+  }
+
   /**
    * A task comes to a step now. What the user let it do goes with this one: `used` when it passes without a question,
    * and `allowed` when they are asked now. `null`: it is no such step, so it is decided as always.

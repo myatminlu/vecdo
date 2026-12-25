@@ -65,12 +65,13 @@ import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
-import { Merging } from './merging.ts'
+import { type Green, Merging } from './merging.ts'
 import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
@@ -627,13 +628,19 @@ export async function startEngine(
   taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
-  decider.useMerging(
-    new Merging({
-      ...{ store, workspaces, github, ...options.merging },
-      green: (turn, how) => runner.greenForMerge(turn, how),
-      localCi: (turn, how) => runner.localCiForMerge(turn, how),
-    }),
-  )
+  const green: Green = (turn, how) => runner.greenForMerge(turn, how)
+  const merging = new Merging({
+    ...{ store, workspaces, github, green, ...options.merging },
+    localCi: (turn, how) => runner.localCiForMerge(turn, how),
+  })
+  decider.useMerging(merging)
+  // And what a task asks to merge while the user handed over everything and is not asked.
+  const ownMerges = new OwnMerges({
+    ...{ store, github, merging, green, checker, ...options.merging },
+    whyNot: (turn) => authority.whyNotIn(turn),
+    note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
+  })
+  decisions.useMerges(ownMerges)
   // It goes on with the account, model and effort of the turn it answers.
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
   decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))
@@ -1161,6 +1168,8 @@ export async function startEngine(
       moves.close()
       authority.close()
       await cards.close()
+      // Before the independent check, which it may wait for, and long before the database.
+      await ownMerges.close()
       await checker.close()
       await decider.close()
       await runner.close()

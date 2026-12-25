@@ -1,6 +1,6 @@
 import type { DeciderMerge, MergeStep, Turn } from '@vecdo/protocol'
 import { type CiCheck, type GitHub, type MergeMethod, type PullRequest, repositoryOf } from './github.ts'
-import { andList, COMMIT_FIRST, PUSH_FIRST } from './instructions.ts'
+import { andList, COMMIT_FIRST, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_END } from './instructions.ts'
 import type { GreenForMerge, LocalCiResult } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -14,29 +14,53 @@ import type { Workspaces } from './workspaces.ts'
 // left to the user, with why, or to the agent to fix first.
 
 /** What became of a merge that the Decider decided. */
-export type Merged =
-  | { kind: 'merged'; merge: DeciderMerge }
-  /** Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. */
-  | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string }
-  /** The user decides, for `why`. */
-  | { kind: 'left'; merge: DeciderMerge | null; why: string }
+export type Merged = { kind: 'merged'; merge: DeciderMerge } | NotMerged
+
+/** Why a pull request is not merged. `work`: what its agent does first, where it asked for the merge itself. */
+export type NotMerged =
+  /**
+   * Not yet: the agent fixes what `work` says first, and the Decider decides again at the end of its turn. `commit`: what
+   * it was looked at on.
+   */
+  | { kind: 'fix'; merge: DeciderMerge | null; why: string; work: string; commit?: string }
+  /** The user decides, for `why`. `done`: it is merged already, so there is nothing to decide, and `work` says so. */
+  | { kind: 'left'; merge: DeciderMerge | null; why: string; work?: string; done?: boolean }
   /** No pull request into the main branch, like one into another branch or none yet: as if merging was not allowed. */
-  | { kind: 'other' }
+  | { kind: 'other'; why?: string; work?: string }
+
+/** The pull request of a task into the main branch: open, the user's own, and exactly what the task has. */
+export interface Found {
+  kind: 'found'
+  /** The repository on GitHub, like `me/shop`. */
+  repo: string
+  pr: PullRequest
+  /** Whose sign-in of GitHub the engine has: the user's. */
+  login: string
+  /** The main branch of the repository. */
+  base: string
+  /** The commit that is verified, and the only one that is merged. */
+  head: string
+  /** How the repository lets it be merged, the one that keeps the most of the work first. */
+  methods: MergeMethod[]
+}
 
 /** How a merge hears and tells what happens. */
 type How = { signal: AbortSignal; step: (step: MergeStep) => void }
 
-/** Vecdo's checks and a review of what a task's own folder has now, see `Runner.greenForMerge`. */
-export type Green = (turn: Turn, how: How & { base: string }) => Promise<GreenForMerge>
+/**
+ * Vecdo's checks and a review of what a task's own folder has now, see `Runner.greenForMerge`. `from`: the files where
+ * its branch parted from `base`, when they are known better than from the git of the task.
+ */
+export type Green = (turn: Turn, how: How & { base: string; from?: string }) => Promise<GreenForMerge>
 /** The CI of the project on this computer, see `Runner.localCiForMerge`. */
 export type LocalCi = (turn: Turn, how: How & { sha: string }) => Promise<LocalCiResult>
 
 /** How often GitHub is asked again while its checks run or it works out whether it can merge. */
-const POLL_MS = 30_000
+export const POLL_MS = 30_000
 /** How long the checks on GitHub may take, as the owner chose (2A). Then what still runs is the user's. */
-const WAIT_MS = 60 * 60_000
+export const WAIT_MS = 60 * 60_000
 /** How long GitHub may take to show the checks of a new commit. */
-const NO_CHECKS_MS = 3 * 60_000
+export const NO_CHECKS_MS = 3 * 60_000
 /** How long GitHub may take to work out whether it can merge. */
 const MERGEABLE_MS = 2 * 60_000
 
@@ -45,6 +69,53 @@ const METHOD_WORDS: Record<MergeMethod, string> = {
   merge: 'with a merge commit',
   squash: 'squashed into one commit',
   rebase: 'rebased onto it',
+}
+
+/** A merge as the chat shows it while the engine verifies it: one card for all of it. */
+export class MergeCard {
+  #merge: DeciderMerge
+  readonly #show: (merge: DeciderMerge) => void
+
+  constructor({ pr, base, head }: Found, show: (merge: DeciderMerge) => void, more: Partial<DeciderMerge> = {}) {
+    this.#show = show
+    this.#merge = {
+      ...{ number: pr.number, title: pr.title, url: pr.url, head: pr.headRefName, base, sha: head },
+      state: 'checking',
+      steps: (['checks', 'review', 'github', 'conflicts', 'merge'] as const).map((kind) => ({
+        ...{ kind, state: 'waiting' as const, text: '' },
+      })),
+      ...{ why: null, method: null, at: null },
+      ...more,
+    }
+    show(this.#merge)
+  }
+
+  get merge(): DeciderMerge {
+    return this.#merge
+  }
+
+  publish(changes: Partial<DeciderMerge>): DeciderMerge {
+    this.#merge = { ...this.#merge, ...changes }
+    this.#show(this.#merge)
+    return this.#merge
+  }
+
+  /** Shows how one of its steps goes, and nothing where that is as it was. */
+  readonly step = (next: MergeStep): void => {
+    const { steps } = this.#merge
+    const before = steps.find(({ kind }) => kind === next.kind)
+    if (before?.state === next.state && before.text === next.text) return
+    // The CI on this computer shows only when it stands in for the one on GitHub, right after it.
+    this.publish({
+      steps: before
+        ? steps.map((one) => (one.kind === next.kind ? next : one))
+        : steps.flatMap((one) => (one.kind === 'github' ? [one, next] : [one])),
+    })
+  }
+
+  end(state: 'fixing' | 'left', why: string): DeciderMerge {
+    return this.publish({ state, why, at: Date.now() })
+  }
 }
 
 /** What the CI on GitHub said in the end. */
@@ -90,17 +161,9 @@ export class Merging {
     this.#noChecksMs = noChecksMs
   }
 
-  /**
-   * Merges the pull request of the task of `turn` into the main branch, as the Decider decided in its run `runId`, when
-   * everything is green. `still` says why it may no longer merge, like when the user wrote in the chat meanwhile, else
-   * `null`. `signal` stops it, with its reason as why.
-   */
-  async merge(
-    turn: Turn,
-    runId: string,
-    { still, signal }: { still: () => string | null; signal: AbortSignal },
-  ): Promise<Merged> {
-    const left = (why: string, merge: DeciderMerge | null = null): Merged => ({ kind: 'left', merge, why })
+  /** The pull request of the task of `turn` that may be verified for a merge into the main branch, else why not. */
+  async find(turn: Turn): Promise<Found | NotMerged> {
+    const left = (why: string): NotMerged => ({ kind: 'left', merge: null, why })
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const workspace = this.#store.getWorkspace(workspaceId)
     if (workspace.copy) return left('The task works in a copy of a folder without git, which has no pull request.')
@@ -120,10 +183,15 @@ export class Merging {
     } catch (error) {
       return left(`GitHub could not be asked: ${messageOf(error)}`)
     }
-    const [{ defaultBranch, methods }, pr, login] = found
+    const [{ defaultBranch: base, methods }, pr, login] = found
     // None yet, or into another branch: like without the switch, the merge asks the user.
-    if (!pr || (pr.state === 'OPEN' && pr.baseRefName !== defaultBranch)) return { kind: 'other' }
-    if (pr.state === 'MERGED') return left(`Pull request #${pr.number} is merged already.`)
+    if (!pr) return { kind: 'other', why: 'The task has no pull request.', work: OPEN_FIRST }
+    if (pr.state === 'OPEN' && pr.baseRefName !== base)
+      return { kind: 'other', why: `Pull request #${pr.number} goes into ${pr.baseRefName}, not into ${base}.` }
+    if (pr.state === 'MERGED') {
+      const why = `Pull request #${pr.number} is merged already.`
+      return { kind: 'left', merge: null, why, work: isMergedAlready(pr.number, pr.baseRefName), done: true }
+    }
     if (pr.state === 'CLOSED') return left(`Pull request #${pr.number} is closed.`)
     if (pr.isCrossRepository || pr.headRefName !== workspace.branch)
       return left(`Pull request #${pr.number} comes from another repository.`)
@@ -131,115 +199,127 @@ export class Merging {
     if (pr.isDraft) return left(`Pull request #${pr.number} is a draft.`)
     // What is merged has to be what is checked: everything committed, and pushed as it is.
     const { head, clean } = await this.#workspaces.committed(workspaceId)
-    if (!clean) return { kind: 'fix', why: 'Not everything is committed.', work: COMMIT_FIRST, merge: null }
+    const fix = (why: string, work: string): NotMerged => ({ kind: 'fix', why, work, merge: null, commit: head })
+    if (!clean) return fix('Not everything is committed.', COMMIT_FIRST)
     if (pr.headRefOid !== head) {
       if (await this.#workspaces.contains(workspaceId, pr.headRefOid))
-        return { kind: 'fix', why: 'The newest commits are not pushed.', work: PUSH_FIRST, merge: null }
+        return fix('The newest commits are not pushed.', PUSH_FIRST)
       return left(`Pull request #${pr.number} has commits that the task does not have.`)
     }
+    return { kind: 'found', repo, pr, login, base, head, methods }
+  }
 
-    let merge: DeciderMerge = {
-      ...{ number: pr.number, title: pr.title, url: pr.url, head: pr.headRefName, base: defaultBranch, sha: head },
-      state: 'checking',
-      steps: (['checks', 'review', 'github', 'conflicts', 'merge'] as const).map((kind) => ({
-        ...{ kind, state: 'waiting' as const, text: '' },
-      })),
-      ...{ why: null, method: null, at: null },
-    }
-    const publish = (changes: Partial<DeciderMerge>) => {
-      merge = { ...merge, ...changes }
+  /**
+   * Merges the pull request of the task of `turn` into the main branch, as the Decider decided in its run `runId`, when
+   * everything is green. `still` says why it may no longer merge, like when the user wrote in the chat meanwhile, else
+   * `null`. `signal` stops it, with its reason as why.
+   */
+  async merge(
+    turn: Turn,
+    runId: string,
+    { still, signal }: { still: () => string | null; signal: AbortSignal },
+  ): Promise<Merged> {
+    const found = await this.find(turn)
+    if (found.kind === 'fix') return { ...found, work: found.work + THEN_END }
+    if (found.kind !== 'found') return found
+    const { repo, pr, login, base, head } = found
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const card = new MergeCard(found, (merge) => {
       this.#store.changeDeciderRun(runId, { merge })
       this.#store.append(turn, { type: 'merge', runId, merge })
-    }
-    const step = (next: MergeStep) => {
-      const before = merge.steps.find(({ kind }) => kind === next.kind)
-      if (before?.state === next.state && before.text === next.text) return
-      // The CI on this computer shows only when it stands in for the one on GitHub, right after it.
-      const steps = before
-        ? merge.steps.map((one) => (one.kind === next.kind ? next : one))
-        : merge.steps.flatMap((one) => (one.kind === 'github' ? [one, next] : [one]))
-      publish({ steps })
-    }
-    const end = (state: 'fixing' | 'left', why: string) => {
-      publish({ state, why, at: Date.now() })
-      return merge
-    }
-    const stopped = () => {
-      const why = typeof signal.reason === 'string' ? signal.reason : 'Vecdo stopped before it merged.'
-      return left(why, end('left', why))
-    }
-    publish({})
+    })
+    const { step } = card
+    const left = (why: string): Merged => ({ kind: 'left', why, merge: card.end('left', why) })
+    const stopped = () => left(typeof signal.reason === 'string' ? signal.reason : 'Vecdo stopped before it merged.')
 
-    const green = await this.#green(turn, { base: defaultBranch, signal, step })
+    const green = await this.#green(turn, { base, signal, step })
     if (signal.aborted) return stopped()
     if (!green.ok) {
-      if (green.fix) return { kind: 'fix', why: green.why, work: green.work, merge: end('fixing', green.why) }
-      return left(green.why, end('left', green.why))
+      if (green.fix) return { kind: 'fix', why: green.why, work: green.work, merge: card.end('fixing', green.why) }
+      return left(green.why)
     }
 
     // A workflow that could not start is the pull request's own fault when it changes the workflows.
     const workflowsChanged = async () => {
-      const { commit } = await this.#workspaces.mergeBase(workspaceId, defaultBranch)
+      const { commit } = await this.#workspaces.mergeBase(workspaceId, base)
       const files = await this.#workspaces.changedBetween(workspaceId, commit, head)
       return files.some((file) => file === '.github' || file.startsWith('.github/'))
     }
     const ci = await this.#githubCi(repo, pr.number, head, { step, still, signal, workflowsChanged })
     if (signal.aborted) return stopped()
-    if (ci.kind === 'left') return left(ci.why, end('left', ci.why))
+    if (ci.kind === 'left') return left(ci.why)
     if (ci.kind === 'not-run') {
       // Only what GitHub could not run, never what failed there, as the owner decided on 2026-12-10, and only the work
       // of the user's own task: a branch of this repository, which has exactly the commits of the task. Never code of
       // someone else, which would run on this computer, maybe without the guard.
-      const own = !pr.isCrossRepository && pr.author === login && pr.headRefName === workspace.branch
+      const { branch } = this.#store.getWorkspace(workspaceId)
+      const own = !pr.isCrossRepository && pr.author === login && pr.headRefName === branch
       if (!own || pr.headRefOid !== head) {
-        const why = `The CI on GitHub could not run (${ci.why}), and the CI on this computer runs only the work of your own task.`
-        return left(why, end('left', why))
+        return left(
+          `The CI on GitHub could not run (${ci.why}), and the CI on this computer runs only the work of your own task.`,
+        )
       }
       const local = await this.#localCi(turn, { sha: head, signal, step })
       if (signal.aborted) return stopped()
-      if (!local.ok) {
-        const why = `The CI on GitHub could not run (${ci.why}), and ${local.why}`
-        return left(why, end('left', why))
-      }
+      if (!local.ok) return left(`The CI on GitHub could not run (${ci.why}), and ${local.why}`)
     }
 
-    const blocked = await this.#mergeable(repo, pr.number, defaultBranch, { step, signal })
+    const blocked = await this.#mergeable(repo, pr.number, base, { step, signal })
     if (signal.aborted) return stopped()
-    if (blocked !== null) return left(blocked, end('left', blocked))
+    if (blocked !== null) return left(blocked)
 
     // The last look before what cannot be undone.
     const late = still() ?? this.#turnedOff()
-    if (late !== null) return left(late, end('left', late))
+    if (late !== null) return left(late)
+    const why = await this.putIn(found, card)
+    return why === null ? { kind: 'merged', merge: card.merge } : left(why)
+  }
+
+  /**
+   * Has GitHub merge exactly the commit that was verified, never as an admin, never deleting the branch. Gives `null`
+   * once it is merged, else why it is not.
+   */
+  async putIn({ repo, pr, base, head, methods }: Found, card: MergeCard): Promise<string | null> {
+    const { step } = card
     // A merge commit keeps every commit of the work as it is.
     const [method] = methods
     if (!method) {
-      const why = 'The repository allows no way to merge a pull request.'
       step({ kind: 'merge', state: 'failed', text: 'not allowed' })
-      return left(why, end('left', why))
+      return 'The repository allows no way to merge a pull request.'
     }
-    step({ kind: 'merge', state: 'running', text: `merges into ${defaultBranch}` })
+    step({ kind: 'merge', state: 'running', text: `merges into ${base}` })
+    let refused: string | null = null
     try {
-      // Only exactly the commit that was verified, never as an admin, never deleting the branch.
       await this.#github.merge(repo, pr.number, method, head)
     } catch (error) {
-      const why = `GitHub did not merge it: ${messageOf(error)}`
-      step({ kind: 'merge', state: 'failed', text: 'GitHub refused' })
-      return left(why, end('left', why))
+      refused = messageOf(error)
     }
-    // GitHub may take a moment to say so.
+    // GitHub may take a moment to say so. What it refused may be merged all the same, like when only its answer was lost.
+    // Nothing takes back what it was told, so no stop makes these looks shorter.
     let after: PullRequest | null = null
     for (let look = 0; look < 5 && after?.state !== 'MERGED'; look++) {
-      if (look > 0) await pause(Math.min(this.#pollMs, 2_000), signal)
-      after = await this.#github.pullRequestOf(repo, pr.number).catch(() => null)
+      if (look > 0) await pause(Math.min(this.#pollMs, 2_000))
+      after = (await this.#github.pullRequestOf(repo, pr.number).catch(() => null)) ?? after
     }
-    if (after?.state !== 'MERGED') {
-      const why = 'GitHub has not merged it yet, like when it waits in a merge queue. It merges it itself.'
+    if (after === null) {
+      step({ kind: 'merge', state: 'failed', text: 'GitHub does not say' })
+      return 'Vecdo cannot tell whether GitHub merged it. Look at it there.'
+    }
+    if (after.state === 'MERGED' && after.baseRefName !== base) {
+      step({ kind: 'merge', state: 'failed', text: `went into ${after.baseRefName}` })
+      return `It went into ${after.baseRefName}, not into ${base}: somebody changed that in the moment of the merge.`
+    }
+    if (after.state !== 'MERGED') {
+      if (refused !== null) {
+        step({ kind: 'merge', state: 'failed', text: 'GitHub refused' })
+        return `GitHub did not merge it: ${refused}`
+      }
       step({ kind: 'merge', state: 'running', text: 'GitHub merges it later' })
-      return left(why, end('left', why))
+      return 'GitHub has not merged it yet, like when it waits in a merge queue. It merges it itself.'
     }
     step({ kind: 'merge', state: 'ok', text: `${METHOD_WORDS[method]}, exactly ${head.slice(0, 7)}` })
-    publish({ state: 'merged', method, at: Date.now() })
-    return { kind: 'merged', merge }
+    card.publish({ state: 'merged', method, at: Date.now() })
+    return null
   }
 
   /** Why it may not merge after the user turned merging off meanwhile, else `null`. */
@@ -399,17 +479,18 @@ const BLOCKED: Record<string, { short: (base: string) => string; long: (base: st
   DRAFT: { short: () => 'a draft', long: () => 'It is a draft.' },
 }
 
-/** Waits, or less when `signal` stops it. */
-function pause(ms: number, signal: AbortSignal): Promise<void> {
+/** Waits, or less when `signal` stops it, also where it did before. */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
   return new Promise((resolve) => {
     const done = () => {
       clearTimeout(timer)
-      signal.removeEventListener('abort', done)
+      signal?.removeEventListener('abort', done)
       resolve()
     }
     const timer = setTimeout(done, ms)
-    signal.addEventListener('abort', done, { once: true })
+    signal?.addEventListener('abort', done, { once: true })
   })
 }
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+export const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
