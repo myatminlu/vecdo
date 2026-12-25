@@ -535,6 +535,25 @@ test('what is set aside stands right under the card, and the second half of a do
   }
 })
 
+test('a double click on its line opens the card, and nothing that comes there with it', async () => {
+  const opened: string[] = []
+  const { client, of } = engine({ 'bot.away': () => withTrouble([trouble()]) })
+  const holder = await draw(pageOf(world(), client, { onOpenTask: (id: string) => opened.push(id) }))
+  await press(button('Fold to a line', holder))
+  await press(button('While you were away', holder))
+  expect(card(holder)).not.toBeNull()
+  await press(button('Checkout', holder), 2)
+  await press(button('Got it', holder), 2)
+  expect([opened, of('bot.awaySeen')]).toEqual([[], []])
+  // Whoever goes there now means it, and what cannot be taken back they had the time to read.
+  await press(button('Checkout', holder))
+  await press(button('Got it', holder))
+  expect([opened.length, of('bot.awaySeen')]).toEqual([1, []])
+  reads()
+  await press(button('Got it', holder))
+  expect(of('bot.awaySeen')).toHaveLength(1)
+})
+
 test('the Decision Box opens with only that part of the log, says so, and shows all when asked', async () => {
   const row = (kind: string, text: string): BotAction => ({
     ...{ id: crypto.randomUUID(), kind, text, chatId: null, at: NOW - HOUR },

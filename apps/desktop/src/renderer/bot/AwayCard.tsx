@@ -49,7 +49,7 @@ export function AwayCard({
     const { wrong, rest, tone } = foldedAway(away)
     return (
       <div className={styles.end}>
-        <button type="button" className={styles.line} aria-expanded={false} onClick={() => onFold(false)}>
+        <button type="button" className={styles.line} aria-expanded={false} data-shows onClick={() => onFold(false)}>
           <span className={styles.lineTitle}>{awayTitle(away)}</span>
           <span className={styles.lineWords}>
             {wrong && <span className={tone === 'failed' ? styles.wrong : styles.stands}>{wrong}</span>}
@@ -78,6 +78,7 @@ export function AwayCard({
             title="Fold to a line"
             aria-expanded
             data-copy="skip"
+            data-shows
             onClick={() => onFold(true)}
           >
             <Icon src={iconChevronUp} size={14} colour="currentColor" />
@@ -103,6 +104,7 @@ export function AwayCard({
                     type="button"
                     className={styles.link}
                     data-copy="skip"
+                    data-shows
                     onClick={() => onSee({ what: see, from, to: open ? null : to })}
                   >
                     See them
@@ -167,6 +169,7 @@ function Trouble({
             type="button"
             className={styles.item}
             title="Open this task"
+            data-shows
             onClick={() => onOpenTask(workspaceId)}
           >
             {words}
@@ -178,7 +181,7 @@ function Trouble({
         )
       })}
       {shown.length < rows.length && (
-        <button type="button" className={styles.more} data-copy="skip" onClick={() => setAll(true)}>
+        <button type="button" className={styles.more} data-copy="skip" data-shows onClick={() => setAll(true)}>
           Show all {rows.length}
         </button>
       )}

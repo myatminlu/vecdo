@@ -60,7 +60,7 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
           />
         ))}
         {shown.length < items.length && (
-          <button type="button" className={styles.more} onClick={() => setAll(true)}>
+          <button type="button" className={styles.more} data-shows onClick={() => setAll(true)}>
             Show all {waiting}
           </button>
         )}
@@ -96,6 +96,7 @@ function AsideRow({
       className={styles.task}
       title="Open this task"
       data-copy="skip"
+      data-shows
       onClick={() => here.openTask(workspaceId)}
     >
       {task}
@@ -163,7 +164,7 @@ function Command({ detail, folder }: { detail: string; folder: string | null }) 
     <div className={styles.command}>
       <pre className={whole ? styles.whole : styles.code}>{whole || !cut ? text : start}</pre>
       {cut && (
-        <button type="button" className={styles.more} data-copy="skip" onClick={() => setWhole(!whole)}>
+        <button type="button" className={styles.more} data-copy="skip" data-shows onClick={() => setWhole(!whole)}>
           {whole ? 'Show less' : lines > 1 ? `Show all ${lines} lines` : 'Show all of it'}
         </button>
       )}

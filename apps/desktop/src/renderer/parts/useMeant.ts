@@ -33,8 +33,9 @@ function placeOf(button: Element): Omit<Place, 'since'> {
  * set aside for the user. A button there hears a press only when it stood in its place for a moment, with nothing over
  * it: an earlier one was meant for what the user saw there before. That is so however it came there: because the list
  * changed, because something over the list grew or went, or because a card or a page that covered it is gone. And it is
- * so wherever the pointer was meanwhile, which a window is not always told. Gives the ref for that part. `key`: what its
- * buttons are about, where that can change while they stay in their place.
+ * so wherever the pointer was meanwhile, which a window is not always told. A button that only shows something, like the
+ * task of a row, says so with `data-shows`: whoever scrolls to it need not wait. Gives the ref for that part. `key`: what
+ * its buttons are about, where that can change while they stay in their place.
  */
 export function useMeant(key: string): RefCallback<HTMLElement> {
   const changed = useRef(0)
@@ -86,7 +87,8 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       const [began, since] = keys ? [timeOf(event), changed.current] : [at, Math.max(changed.current, stood)]
       // The second half of a double click is of the first one, also when that closed a menu that only the system knows.
       const elsewhere = !keys && (pressed !== button || (event.detail > 1 && before !== button))
-      if (began >= since + MEANT_MS && !elsewhere) return
+      const early = began < since + MEANT_MS && !button?.hasAttribute('data-shows')
+      if (!early && !elsewhere) return
       event.preventDefault()
       event.stopPropagation()
     }

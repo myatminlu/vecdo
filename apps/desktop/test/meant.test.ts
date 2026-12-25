@@ -122,7 +122,7 @@ function nth(n: number): HTMLButtonElement {
   return button
 }
 
-/** The list with these in it, and what the user let happen. */
+/** The list with these in it, and what the user let happen or opened. */
 async function list(...rows: BotAside[]) {
   const all = new Map(rows.map((each) => [each.decisionId, decision(each)]))
   const engine = { rows }
@@ -136,7 +136,8 @@ async function list(...rows: BotAside[]) {
   }
   const value = () => ({
     ...{ list: engine.rows, decisionOf: (id: string) => all.get(id) ?? null, folderOf: () => null },
-    ...{ letDo: does('let', 'allowed'), drop: does('drop', 'dropped'), openTask: () => {} },
+    ...{ letDo: does('let', 'allowed'), drop: does('drop', 'dropped') },
+    openTask: (id: string) => void asked.push(`opens ${id}`),
   })
   const again = await draw(() => createElement(SetAside, { value: value() }, createElement(AsideList)))
   return {
@@ -334,6 +335,21 @@ test('the second half of a double click that began somewhere else lets nothing h
   seen()
   await press(place, { count: 2 })
   expect(asked).toEqual(['let d2'])
+})
+
+test('what only shows something need not stand still, and half a double click for something else opens nothing', async () => {
+  const { asked } = await list(row(1), row(2))
+  const task = [...document.querySelectorAll('button')].find(({ title }) => title === 'Open this task') as Element
+  await press(middle(task))
+  // The user scrolls, and presses it at once.
+  down -= 60
+  await press(middle(task))
+  expect(asked).toEqual(['opens w1', 'opens w1'])
+  tell('pointerdown', document.body, { x: 0, y: 0 })
+  await press(middle(task), { count: 2 })
+  // Nor does it let what stands beside it happen.
+  await press(middle(nth(0)))
+  expect(asked).toHaveLength(2)
 })
 
 test('with the keys nothing has to stand still, because they press what has the focus', async () => {
