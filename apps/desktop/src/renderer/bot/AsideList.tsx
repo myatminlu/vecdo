@@ -25,8 +25,9 @@ const NONE: ReadonlyMap<string, BotAside> = new Map()
  * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what was set aside for them while they handed
  * over everything and are not asked, each with its whole command and why nobody did it. "Do it" lets its task do exactly
  * that, once, and "Drop" is their no. `moves`: how much stands over it, because what comes in there moves it.
+ * `onDecide`: the user decided one here, whose words then stand here also when nothing waits any more.
  */
-export function AsideList({ moves }: { moves: number }) {
+export function AsideList({ moves, onDecide }: { moves: number; onDecide?: () => void }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
@@ -52,7 +53,10 @@ export function AsideList({ moves }: { moves: number }) {
             folder={here.folderOf(aside.workspaceId)}
             became={decidedWords(state, aside.asks === true)}
             named
-            onDecide={() => setDecided((now) => new Map(now).set(aside.decisionId, aside))}
+            onDecide={() => {
+              setDecided((now) => new Map(now).set(aside.decisionId, aside))
+              onDecide?.()
+            }}
           />
         ))}
         {shown.length < items.length && (

@@ -3,7 +3,7 @@ import type { Aside, BotAside, Decision } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterAll, beforeAll, expect, test, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { AsideList, InsteadLine } from '../src/renderer/bot/AsideList.tsx'
 import {
   asideFacts,
@@ -15,6 +15,7 @@ import {
   SetAside,
 } from '../src/renderer/bot/aside.ts'
 import { asideWords } from '../src/renderer/decisions/plan.ts'
+import type { useMeant } from '../src/renderer/parts/useMeant.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, as the owner chose on 2026-12-24:
@@ -23,13 +24,18 @@ import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 const DEPLOY = 'vercel deploy --prod'
 
-/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
-let later = 0
+/** The clock of the window. Only the tests move it, so that no slow computer lets the time of a guard pass. */
+let clock = 10_000
+/** What ends the windows of a test: what is not there any more needs no pointer. */
+const closes: (() => Promise<void>)[] = []
 beforeAll(() => {
   ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-  const now = performance.now.bind(performance)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+  vi.spyOn(performance, 'now').mockImplementation(() => clock)
   // jsdom draws nothing, so nothing stands anywhere.
+  document.elementFromPoint = () => null
+})
+afterEach(async () => {
+  for (const close of closes.splice(0)) await close()
   document.elementFromPoint = () => null
 })
 afterAll(() => void vi.restoreAllMocks())
@@ -61,6 +67,11 @@ async function show(
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
+  const close = async () => {
+    await act(async () => root.unmount())
+    holder.remove()
+  }
+  closes.push(close)
   const engine = { list: rows, known }
   const asked: string[][] = []
   const opened: string[] = []
@@ -95,10 +106,10 @@ async function show(
   await act(async () => draw())
   const buttons = (name: string) => [...holder.querySelectorAll('button')].filter((one) => one.textContent === name)
   const settle = () => {
-    later += MEANT_MS + 1
+    clock += MEANT_MS + 1
   }
   return {
-    ...{ holder, asked, opened, engine, buttons, settle },
+    ...{ holder, asked, opened, engine, buttons, settle, close },
     said: () => holder.textContent ?? '',
     rows: () => [...holder.querySelectorAll('b')].map((one) => one.textContent),
     /** What the user presses after they had the time to read it. */
@@ -185,39 +196,64 @@ test('a second press at once, or one while the list changes, never lets another 
 function pointer() {
   const stand = new Map<number, Element>()
   document.elementFromPoint = (_, y) => stand.get(Math.round(y / 10) * 10) ?? document.body
-  const tell = (name: string, on: Element, y: number, bubbles = true) =>
-    void on.dispatchEvent(new MouseEvent(name, { bubbles, clientX: 700, clientY: y, detail: 1 }))
+  const tell = (name: string, on: Element, y: number, more: object = {}) => {
+    const event = new MouseEvent(name, { bubbles: true, cancelable: true, clientX: 700, clientY: y, detail: 1 })
+    // Chrome counts the time of an event like the clock of the window, which jsdom does not.
+    for (const [key, value] of Object.entries({ pointerType: 'mouse', timeStamp: clock, ...more }))
+      Object.defineProperty(event, key, { value })
+    on.dispatchEvent(event)
+  }
+  const list = (on: Element) => on.closest('section')
   return {
-    stand,
-    /** First that it comes into the list, and then where. */
+    ...{ stand, tell },
+    /** The user moves it there from further up. */
     move: (on: Element, y: number) => {
-      const list = on.closest('section')
-      if (list) tell('pointerenter', list, y, false)
+      for (const up of [60, 40, 20]) {
+        clock += 16
+        tell('pointermove', document.body, y - up)
+      }
+      clock += 16
+      // First that it comes into the list, and then where.
+      const into = list(on)
+      if (into) tell('pointerenter', into, y, { bubbles: false })
       tell('pointermove', on, y)
     },
-    press: async (on: Element, y: number) => {
-      tell('pointerdown', on, y)
-      await act(async () => tell('click', on, y))
+    /** The hand that presses moves it a little. */
+    shake: (on: Element, y: number) => {
+      clock += 16
+      tell('pointermove', on, y)
+    },
+    press: async (on: Element, y: number, more: object = {}) => {
+      tell('pointerdown', on, y, more)
+      await act(async () => tell('click', on, y, more))
     },
     frames: () => new Promise((resolve) => setTimeout(resolve, 60)),
-    away: (list: Element) => {
-      tell('pointerleave', list, 0, false)
-      document.elementFromPoint = () => null
+    /** Out of the list, also when only something else came over it. */
+    leaves: (on: Element, y: number) => {
+      const from = list(on)
+      if (from) tell('pointerleave', from, y, { bubbles: false })
     },
   }
 }
 
+/** Two of them wait since long ago, with the pointer of that window. */
+async function two() {
+  const here = await show([row(1), row(2)])
+  const [first, second] = here.buttons('Do it')
+  const card = here.holder.querySelector('section')
+  if (!first || !second || !card) throw new Error('Two of them wait')
+  here.settle()
+  return { ...here, ...pointer(), first, second, card }
+}
+const LET_1 = ['letDo', 'd1']
+const LET_2 = ['letDo', 'd2']
+
 test('what moves the list never brings another step under a pointer that stands still', async () => {
-  const { buttons, asked, settle, holder } = await show([row(1), row(2)])
-  const [first, second] = buttons('Do it')
-  const list = holder.querySelector('section')
-  if (!first || !second || !list) throw new Error('Two of them wait')
-  const { stand, move, press, frames, away } = pointer()
+  const { first, second, asked, settle, stand, move, shake, press, frames } = await two()
   /** The button that closes a card over the list. */
   const over = document.body.appendChild(document.createElement('button'))
 
   // They close the card over it, and the list comes up under the second half of a double click.
-  settle()
   stand.set(300, over)
   move(over, 300)
   await press(over, 300)
@@ -240,27 +276,170 @@ test('what moves the list never brings another step under a pointer that stands 
   // It drew some, and the hand that presses moves the pointer a little.
   await reads()
   await frames()
-  move(first, 401)
+  shake(first, 401)
   await press(first, 401)
   // It moves before the next frame.
   await reads()
-  move(first, 402)
+  shake(first, 402)
   await press(first, 402)
   expect(asked).toEqual([])
   // After the time to see it, they mean it.
   settle()
   await press(first, 402)
-  expect(asked).toEqual([['letDo', 'd1']])
+  expect(asked).toEqual([LET_1])
 
   // Whoever goes to a button by hand need not wait.
   settle()
-  stand.set(400, list)
+  stand.clear()
   stand.set(300, second)
   move(second, 300)
   await press(second, 300)
-  expect(asked.slice(1)).toEqual([['letDo', 'd2']])
+  expect(asked.slice(1)).toEqual([LET_2])
   over.remove()
-  away(list)
+})
+
+test('the hand that presses shakes the pointer onto a button beside it, and nothing happens', async () => {
+  const { first, asked, settle, stand, move, shake, press, frames } = await two()
+  // It rests on words, and the list moves until the button begins 1 px under it.
+  move(document.body, 394)
+  settle()
+  stand.set(400, first)
+  await frames()
+  shake(first, 396)
+  await press(first, 396)
+  expect(asked).toEqual([])
+
+  // The button came right under it, and the hand goes off it and on it again.
+  stand.clear()
+  move(document.body, 396)
+  settle()
+  stand.set(400, first)
+  shake(document.body, 394)
+  shake(first, 396)
+  await press(first, 396)
+  expect(asked).toEqual([])
+  settle()
+  await press(first, 396)
+  expect(asked).toEqual([LET_1])
+})
+
+test('a press where nobody saw the pointer go waits, and one after a movement told late does not', async () => {
+  const { first, second, asked, settle, stand, move, tell, press } = await two()
+  move(document.body, 100)
+  settle()
+  // A menu of the system was over the list, and its last click closed it.
+  stand.set(400, first)
+  await press(first, 400)
+  expect(asked).toEqual([])
+  settle()
+  await press(first, 400)
+  expect(asked).toEqual([LET_1])
+
+  // The window was busy while the user went to the button, and hears of all of it at once.
+  settle()
+  stand.set(600, second)
+  const steps = [450, 500, 550, 600].map((clientY, n) => ({ clientX: 700, clientY, timeStamp: clock + n * 8 }))
+  clock += 400
+  tell('pointermove', second, 600, { getCoalescedEvents: () => steps })
+  await press(second, 600)
+  expect(asked.slice(1)).toEqual([LET_2])
+})
+
+test('a card that comes over the list and goes by itself gives the button under it back only after a moment', async () => {
+  const { first, asked, settle, stand, move, leaves, press } = await two()
+  stand.set(400, first)
+  move(first, 400)
+  // Before the next frame Chrome says that the pointer left the list, which nobody moved.
+  const over = document.body.appendChild(document.createElement('button'))
+  stand.set(400, over)
+  leaves(first, 400)
+  settle()
+  stand.set(400, first)
+  await press(first, 400)
+  expect(asked).toEqual([])
+  settle()
+  await press(first, 400)
+  expect(asked).toEqual([LET_1])
+  over.remove()
+})
+
+test('who reads what came under the pointer, and then presses, means it the first time', async () => {
+  const { first, second, asked, settle, stand, move, leaves, press, frames } = await two()
+  stand.set(400, second)
+  move(second, 400)
+  await frames()
+  // Out of the list and back into it.
+  leaves(second, 400)
+  move(document.body, 900)
+  move(second, 400)
+  stand.set(400, first)
+  await frames()
+  settle()
+  await press(first, 400)
+  expect(asked).toEqual([LET_1])
+})
+
+test('where the pointer rests stops no press with the keys and none with a finger', async () => {
+  const { first, second, asked, settle, stand, move, tell, press, frames, change } = await two()
+  move(document.body, 400)
+  settle()
+  // It came under the pointer this moment. With the keys they press that one, or another.
+  stand.set(400, first)
+  tell('pointerenter', first.closest('section') as Element, 400, { bubbles: false })
+  await frames()
+  await act(async () => first.click())
+  expect(asked).toEqual([LET_1])
+
+  settle()
+  stand.set(400, second)
+  await press(second, 402, { pointerType: 'touch' })
+  expect(asked.slice(1)).toEqual([LET_2])
+
+  // They let go beside the button that they pressed too early, and take the keys later.
+  const more = row(3)
+  await change({ list: [more], known: [decision(more)] })
+  const third = [...document.querySelectorAll('button')].find((one) => one.textContent === 'Do it')
+  if (!third) throw new Error('One of them waits')
+  tell('pointerdown', third, 700)
+  settle()
+  await act(async () => third.click())
+  expect(asked.slice(2)).toEqual([['letDo', 'd3']])
+})
+
+test('a press from before the list changed is late when the window was busy, and reaches nothing', async () => {
+  const { first, asked, settle, stand, move, press, change } = await two()
+  stand.set(400, first)
+  move(first, 400)
+  settle()
+  await change({}, 1)
+  const timeStamp = clock + 5
+  clock += MEANT_MS + 200
+  await press(first, 400, { timeStamp })
+  expect(asked).toEqual([])
+  await press(first, 400)
+  expect(asked).toEqual([LET_1])
+})
+
+test('a list that grows by itself is another one for a moment', async () => {
+  let grows = () => {}
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(change: () => void) {
+        grows = change
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  const { asked, settle, pressNow, press } = await show([row(1)])
+  settle()
+  grows()
+  await pressNow('Do it')
+  expect(asked).toEqual([])
+  await press('Do it')
+  expect(asked).toEqual([LET_1])
+  vi.unstubAllGlobals()
 })
 
 test('a pointer that rested before the list came is known, wherever it stands', async () => {
@@ -270,60 +449,89 @@ test('a pointer that rested before the list came is known, wherever it stands', 
   for (const part of [undefined, inTask]) {
     // With the button under a pointer that did not move at all, and that the pressing hand moved a little.
     for (const y of [500, 501]) {
-      const { stand, move, press, away } = pointer()
-      const words = document.body.appendChild(document.createElement('p'))
-      stand.set(500, words)
-      move(words, 500)
-      const { buttons, asked, settle, holder } = await show([one], part ? { part } : {})
+      const { stand, tell, move, shake, press } = pointer()
+      // A list was there, went, and nobody asked about the pointer when it moved.
+      const before = await show([row(9)])
+      move(document.body, 100)
+      await before.close()
+      move(document.body, 500)
+      const { buttons, asked, settle, close } = await show([one], part ? { part } : {})
       const [button] = buttons('Do it')
-      const list = holder.querySelector('section')
-      if (!button || !list) throw new Error('One of them waits')
+      const card = button?.closest('section')
+      if (!button || !card) throw new Error('One of them waits')
       // Long after it came, more words bring it under the pointer.
       settle()
       stand.set(500, button)
-      if (y !== 500) move(button, y)
+      if (y === 500) tell('pointerenter', card, y, { bubbles: false })
+      else shake(button, y)
       await press(button, y)
       expect(asked).toEqual([])
       settle()
       await press(button, y)
-      expect(asked).toEqual([['letDo', 'd1']])
-      words.remove()
-      away(list)
+      expect(asked).toEqual([LET_1])
+      await close()
     }
   }
 })
 
-const Part = ({
-  useMeant,
-  onPress,
-}: {
-  useMeant: typeof import('../src/renderer/parts/useMeant.ts').useMeant
-  onPress: () => void
-}) => createElement('section', { ref: useMeant('') }, createElement('button', { type: 'button', onClick: onPress }))
+const Part = ({ meant, onPress }: { meant: typeof useMeant; onPress: () => void }) =>
+  createElement('section', { ref: meant('') }, createElement('button', { type: 'button', onClick: onPress }))
+
+/** A window of its own, in which the pointer did nothing yet. */
+async function fresh() {
+  vi.resetModules()
+  const [{ useMeant: meant }, { followPointer }] = await Promise.all([
+    import('../src/renderer/parts/useMeant.ts'),
+    import('../src/renderer/parts/pointer.ts'),
+  ])
+  const pressed: string[] = []
+  const draw = async () => {
+    const holder = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(holder)
+    closes.push(async () => {
+      await act(async () => root.unmount())
+      holder.remove()
+    })
+    await act(async () => root.render(createElement(Part, { meant, onPress: () => pressed.push('it') })))
+    const button = holder.querySelector('button')
+    if (!button) throw new Error('No button')
+    return button
+  }
+  return { pressed, draw, followPointer }
+}
 
 test('a press of a pointer that nobody knew yet waits like one that something came under', async () => {
-  // A window of its own, in which the pointer did nothing yet.
-  vi.resetModules()
-  const { useMeant } = await import('../src/renderer/parts/useMeant.ts')
-  const pressed: string[] = []
-  const holder = document.body.appendChild(document.createElement('div'))
-  const root = createRoot(holder)
-  await act(async () => root.render(createElement(Part, { useMeant, onPress: () => pressed.push('it') })))
-  const button = holder.querySelector('button')
-  if (!button) throw new Error('No button')
-  const { stand, press, away } = pointer()
+  const { pressed, draw } = await fresh()
+  const button = await draw()
+  const { stand, press } = pointer()
   stand.set(600, button)
-  later += MEANT_MS + 1
+  clock += MEANT_MS + 1
+  // A finger is nowhere before it touches something.
+  await press(button, 600, { pointerType: 'touch' })
+  expect(pressed).toHaveLength(1)
   await press(button, 600)
-  expect(pressed).toEqual([])
-  later += MEANT_MS + 1
+  expect(pressed).toHaveLength(1)
+  clock += MEANT_MS + 1
   await press(button, 600)
-  expect(pressed).toEqual(['it'])
+  expect(pressed).toHaveLength(2)
   // With the keys nothing has to come under anything.
   await act(async () => button.click())
-  expect(pressed).toHaveLength(2)
-  away(button)
-  await act(async () => root.unmount())
+  expect(pressed).toHaveLength(3)
+})
+
+test('the window follows the pointer from its beginning, before any list is there', async () => {
+  const { pressed, draw, followPointer } = await fresh()
+  followPointer()
+  const { stand, move, tell, press, frames } = pointer()
+  move(document.body, 600)
+  const button = await draw()
+  stand.set(600, button)
+  tell('pointerenter', button.closest('section') as Element, 600, { bubbles: false })
+  await frames()
+  clock += MEANT_MS + 1
+  // They had the time to see it.
+  await press(button, 600)
+  expect(pressed).toEqual(['it'])
 })
 
 test('what its task could not be told stays open, with why, and what was not done stands there again', async () => {

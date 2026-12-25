@@ -38,12 +38,20 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       cancelAnimationFrame(frame)
       frame = 0
     }
+    // It leaves this part also when something covers it or moves it away, and the same button can come back.
+    const out = () => {
+      lookUnderPointer()
+      leave()
+    }
 
     /** The pointer went down in that moment: its click is of the same press, however late it comes. */
     let held = false
-    const early = (event: Event) => {
+    const early = (event: MouseEvent) => {
       const button = event.target instanceof Element ? buttonOf(event.target) : null
-      const last = Math.max(changed.current, cameUnderPointer(button))
+      // Where the pointer rests says nothing of a press with the keys, whose click has no count, or with a finger.
+      const elsewhere =
+        (event.type === 'click' && event.detail === 0) || ('pointerType' in event && event.pointerType === 'touch')
+      const last = Math.max(changed.current, elsewhere ? 0 : cameUnderPointer(button))
       // One from before the change can come late, when the window was busy.
       return Math.min(performance.now(), event.timeStamp) < last + MEANT_MS
     }
@@ -63,7 +71,7 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(change)
     sizes?.observe(box)
     box.addEventListener('pointerenter', enter)
-    box.addEventListener('pointerleave', leave)
+    box.addEventListener('pointerleave', out)
     box.addEventListener('pointerdown', down, true)
     box.addEventListener('click', click, true)
     return () => {
@@ -71,7 +79,7 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       ends()
       leave()
       box.removeEventListener('pointerenter', enter)
-      box.removeEventListener('pointerleave', leave)
+      box.removeEventListener('pointerleave', out)
       box.removeEventListener('pointerdown', down, true)
       box.removeEventListener('click', click, true)
     }

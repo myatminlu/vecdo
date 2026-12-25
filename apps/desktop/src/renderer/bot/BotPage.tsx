@@ -415,7 +415,10 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, showedFor, folded, asides])
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && asides === 0
+  /** The user decided something of the list here, which then says what became of it. */
+  const [decidedHere, setDecidedHere] = useState(false)
+  const listed = asides > 0 || decidedHere
+  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !listed
 
   const toLatest = () => {
     const box = scroller.current
@@ -632,7 +635,7 @@ function BotChat({
               following.current = false
             }}
           />
-          <AsideList moves={blocks.length} />
+          <AsideList moves={blocks.length} onDecide={() => setDecidedHere(true)} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}
@@ -643,7 +646,7 @@ function BotChat({
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}
-        {away && (
+        {away && !empty && (
           <LatestTab
             fresh={Math.max(0, blocks.length - seen.current)}
             working={running}
