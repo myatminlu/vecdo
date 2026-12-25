@@ -15,9 +15,12 @@ import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 /** The clock of the window. Only the tests move it, so that no slow computer lets the time of the guard pass. */
 let clock = 0
-/** How far down the list stands, and what lies over the window from one height to another. */
+/** How far down the list stands, what lies over the window from one height to another, and how high the window is. */
 let down = 0
 let over: { from: number; to: number } | null = null
+let high = 800
+/** What waits until the window draws. */
+const frames = new Map<number, () => void>()
 const LEFT: Record<string, number> = { Drop: 620, 'Do it': 700 }
 const [ROW, LINE] = [100, 40]
 
@@ -31,7 +34,8 @@ function standsAt(button: Element): DOMRect {
   return new DOMRect(LEFT[button.textContent ?? ''] ?? 10, top + 10, 60, 28)
 }
 type Point = { x: number; y: number }
-function thereIs({ x, y }: Point): Element {
+function thereIs({ x, y }: Point): Element | null {
+  if (y >= high) return null
   if (over && y >= over.from && y < over.to) return document.body
   const here = [...document.querySelectorAll('section button')].find((button) => {
     const { left, right, top, bottom } = standsAt(button)
@@ -48,8 +52,15 @@ beforeAll(() => {
   }
   document.elementFromPoint = (x, y) => thereIs({ x, y })
   vi.spyOn(performance, 'now').mockImplementation(() => clock)
+  let asked = 0
+  vi.stubGlobal('requestAnimationFrame', (then: () => void) => {
+    frames.set(++asked, then)
+    return asked
+  })
+  vi.stubGlobal('cancelAnimationFrame', (id: number) => void frames.delete(id))
 })
 afterAll(() => {
+  vi.unstubAllGlobals()
   if (itsOwn) Object.defineProperty(HTMLButtonElement.prototype, 'getBoundingClientRect', itsOwn)
   else Reflect.deleteProperty(HTMLButtonElement.prototype, 'getBoundingClientRect')
   Reflect.deleteProperty(document, 'elementFromPoint')
@@ -58,22 +69,31 @@ afterAll(() => {
 
 const roots: Root[] = []
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
-  ;[clock, down, over] = [10_000, 200, null]
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  ;[clock, down, over, high] = [10_000, 200, null, 800]
 })
-afterEach(async () => {
+/** The user goes to another page. */
+async function leaves(): Promise<void> {
   for (const root of roots.splice(0)) await act(async () => root.unmount())
   document.body.replaceChildren()
-  // What is gone does not look any more.
-  expect(vi.getTimerCount()).toBe(0)
+}
+afterEach(async () => {
+  await leaves()
+  frames.clear()
   vi.useRealTimers()
 })
 
-/** So much time goes by in a window that has nothing else to do. */
-function goes(ms: number): void {
+function draws(): void {
+  const now = [...frames.values()]
+  frames.clear()
+  for (const then of now) then()
+}
+/** So much time goes by in a window that has nothing else to do, or that is too busy to draw. */
+function goes(ms: number, busy = false): void {
   for (let gone = 0; gone < ms; gone += 10) {
     clock += 10
     vi.advanceTimersByTime(10)
+    if (!busy) draws()
   }
 }
 /** Long enough to see what stands there. */
@@ -88,6 +108,7 @@ const tell = (name: string, on: Element, { x, y }: Point, more: object = {}) => 
 /** `count`: which one of quick presses at one place, as the system counts them. */
 async function press(point: Point, { count = 1, at = clock }: { count?: number; at?: number } = {}) {
   const on = thereIs(point)
+  if (!on) throw new Error('Nobody can press outside the window')
   tell('pointerdown', on, point, { timeStamp: at })
   await act(async () => tell('click', on, point, { timeStamp: at, detail: count }))
 }
@@ -146,6 +167,12 @@ async function list(...rows: BotAside[]) {
       engine.rows = [one, ...engine.rows]
       await again()
     },
+    /** Somebody decided it somewhere else, or it says something else now. */
+    becomes: async (id: string, now: BotAside | null) => {
+      if (now) all.set(id, decision(now))
+      engine.rows = engine.rows.flatMap((each) => (each.decisionId !== id ? [each] : now ? [now] : []))
+      await again()
+    },
   }
 }
 
@@ -156,6 +183,7 @@ function comesTo(button: Element, { y }: Point, under = 14): void {
 
 test('what comes to the place that the user presses is not pressed before they could see it', async () => {
   const { asked } = await list(row(1), row(2), row(3))
+  goes(10)
   // In the first moment nobody has read any of it.
   await press(middle(nth(0)))
   expect(asked).toEqual([])
@@ -198,18 +226,20 @@ test('one that comes in over the others moves them, and the one that was there b
   expect(asked).toEqual(['let d2'])
 })
 
-test('what lay over a button and goes gives it back only after a moment, also where it covered a part', async () => {
+test('what hid a button and goes gives it back only after a moment, also where it hid a part', async () => {
   const { asked } = await list(row(1))
   seen()
   const place = middle(nth(0))
   const { top, bottom } = standsAt(nth(0))
-  for (const covered of [
-    { from: 0, to: 800 },
-    { from: top + 16, to: bottom },
-  ]) {
-    over = covered
+  // Something lies over it, or it stands under the edge of a window that is higher then.
+  const hides = [
+    ...[() => (over = { from: 0, to: 800 }), () => (over = { from: top + 16, to: bottom })],
+    ...[() => (high = top), () => (high = top + 16)],
+  ]
+  for (const hide of hides) {
+    hide()
     seen()
-    over = null
+    ;[over, high] = [null, 800]
     await press(place)
     goes(MEANT_MS - 150)
     await press(place)
@@ -271,8 +301,111 @@ test('a press from before the change can come late, when the window was busy, an
   expect(asked).toEqual(['let d2'])
 })
 
+test('what a busy window did not draw yet nobody has seen, however long it is there already', async () => {
+  const { asked } = await list(row(1), row(2))
+  goes(MEANT_MS + 200, true)
+  await press(middle(nth(0)))
+  await act(async () => nth(0).click())
+  expect(asked).toEqual([])
+  seen()
+  await press(middle(nth(0)))
+  expect(asked).toEqual(['let d1'])
+  // The list moves, and the user still sees it where it was.
+  const place = middle(nth(0))
+  comesTo(nth(0), { ...place, y: place.y + 40 })
+  goes(MEANT_MS + 200, true)
+  await press(middle(nth(0)))
+  expect(asked).toHaveLength(1)
+  // That the user pressed there shows them nothing, so the next press is no more of what is there now.
+  goes(MEANT_MS + 200, true)
+  await press(middle(nth(0)))
+  goes(50)
+  await press(middle(nth(0)))
+  expect(asked).toHaveLength(1)
+  seen()
+  await press(middle(nth(0)))
+  expect(asked).toEqual(['let d1', 'let d2'])
+})
+
+test('what gave its place to another one and has it back while the window was busy did not stand there', async () => {
+  const { asked, comesIn, becomes } = await list(row(2), row(3))
+  seen()
+  const place = middle(nth(0))
+  await comesIn(row(1))
+  // The window draws that once, and is busy until the one that came is gone again.
+  clock += 60
+  const pressed = clock
+  await becomes('d1', null)
+  clock += 200
+  expect(middle(nth(0))).toEqual(place)
+  await press(place, { at: pressed })
+  expect(asked).toEqual([])
+  seen()
+  await press(place)
+  expect(asked).toEqual(['let d2'])
+})
+
+test('a step that says something else now is one to read again, and only that one', async () => {
+  const one = row(1)
+  const { asked, becomes } = await list(one, row(2))
+  seen()
+  const place = middle(nth(0))
+  const now: Partial<BotAside>[] = [
+    // Its task wanted it once more, and the bot said no.
+    ...[{ times: 2 }, { why: 'Vecdo Bot did not allow it: it goes live tonight.' }],
+    ...[{ detail: 'vercel deploy --prod' }, { title: 'Deploy to everybody?' }],
+    { also: [{ category: 'push', title: 'Push to a server?' }] },
+  ]
+  for (const more of now) {
+    await becomes('d1', { ...one, ...more })
+    expect(middle(nth(0))).toEqual(place)
+    await press(place)
+    await act(async () => nth(0).click())
+    expect(asked).toEqual([])
+    seen()
+    await becomes('d1', one)
+    seen()
+  }
+  await becomes('d1', { ...one, times: 2 })
+  await press(middle(nth(1)))
+  expect(asked).toEqual(['let d2'])
+  await press(place)
+  expect(asked).toHaveLength(1)
+  seen()
+  // Told once more, it is the same.
+  await becomes('d1', { ...one, times: 2 })
+  await press(place)
+  expect(asked).toEqual(['let d2', 'let d1'])
+})
+
+test('a program that presses for the user and gives no time presses now', async () => {
+  const { asked } = await list(row(1), row(2))
+  goes(10)
+  const keys = () => act(async () => tell('click', nth(0), middle(nth(0)), { detail: 0, timeStamp: 0 }))
+  await press(middle(nth(0)), { at: 0 })
+  await keys()
+  expect(asked).toEqual([])
+  seen()
+  await press(middle(nth(0)), { at: 0 })
+  await keys()
+  expect(asked).toEqual(['let d1', 'let d2'])
+})
+
+test('what is gone does not look any more, whether it waited for its time or for the window to draw', async () => {
+  for (const waits of [20, 100]) {
+    await list(row(1))
+    goes(10)
+    goes(waits, true)
+    expect(vi.getTimerCount() + frames.size).toBe(1)
+    await leaves()
+    draws()
+    expect(vi.getTimerCount()).toBe(0)
+  }
+})
+
 test('whoever goes to a button that stands still need not wait, however they come and whatever else changes', async () => {
   const { asked } = await list(row(1), row(2), row(3))
+  goes(10)
   clock += MEANT_MS
   await press(middle(nth(1)))
   expect(asked).toEqual(['let d2'])
@@ -381,12 +514,31 @@ test('with the keys nothing has to stand still, because they press what has the 
   expect(asked).toEqual(['let d1'])
 })
 
-const Says = ({ what, onPress }: { what: string; onPress: () => void }) =>
+const Says = ({ what, off = false, onPress }: { what: string; off?: boolean; onPress: () => void }) =>
   createElement(
     'section',
     { ref: useMeant(what) },
-    createElement('button', { type: 'button', onClick: onPress }, 'Do it'),
+    createElement('button', { type: 'button', disabled: off, onClick: onPress }, 'Do it'),
   )
+
+test('a double click that began on a button which was still off lets nothing happen, for as long as it goes on', async () => {
+  let [off, pressed] = [true, 0]
+  const again = await draw(() => createElement(Says, { what: 'everything', off, onPress: () => void pressed++ }))
+  goes(MEANT_MS - 80)
+  const place = middle(nth(0))
+  // A button that is off hears no click, but the window hears that the pointer went down there.
+  tell('pointerdown', nth(0), place)
+  goes(90)
+  off = false
+  await again()
+  for (const count of [2, 3]) {
+    goes(90)
+    await press(place, { count })
+  }
+  expect(pressed).toBe(0)
+  await press(place)
+  expect(pressed).toBe(1)
+})
 
 test('a button that stays in its place and is about something else now is another one', async () => {
   const pressed: string[] = []

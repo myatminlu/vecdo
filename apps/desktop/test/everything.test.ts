@@ -342,6 +342,30 @@ test('a press that was meant for the words before, or for something under the ca
   expect(other.asked).toHaveLength(2)
 })
 
+test('a double click that began before the button took any press begins nothing', async () => {
+  const ways = [
+    { button: HAND, bot: {}, what: card() },
+    { button: HAND, bot: {}, what: () => null },
+    { button: 'Change', bot: { everything: handed(null) }, what: () => null },
+  ]
+  for (const [at, { button, bot, what }] of ways.entries()) {
+    const { asked, now } = await open(what, { bot })
+    if (at > 0) await act(async () => now().everything?.ask())
+    if (button === 'Change') await choose('7 days')
+    await pass(SETTLED - 80)
+    expect(named(button).disabled).toBe(true)
+    // While it is off it hears no click, but the window hears that the pointer went down on it.
+    await act(async () => void named(button).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+    await pass(180)
+    expect(named(button).disabled).toBe(false)
+    for (const half of [2, 3]) await hold(button, 0, half)
+    expect(asked).toEqual([])
+    await hold(button)
+    expect(asked).toHaveLength(1)
+    await act(async () => unmounts.pop()?.())
+  }
+})
+
 test('the morning that the user chose stays that morning, and is never made the next one for them', async () => {
   const early = new Date(2026, 11, 24, 6, 58).getTime()
   const ways = [

@@ -35,11 +35,10 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  const meant = useMeant('')
   if (!here || items.length === 0) return null
   return (
     <div className={styles.end}>
-      <section ref={meant} className={styles.card} aria-label="Set aside for you">
+      <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you · {waiting > 0 ? waiting : 'nothing waits any more'}</p>
         {waiting > 0 && (
           <p className={styles.what}>
@@ -60,7 +59,7 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
           />
         ))}
         {shown.length < items.length && (
-          <button type="button" className={styles.more} data-shows onClick={() => setAll(true)}>
+          <button type="button" className={styles.more} onClick={() => setAll(true)}>
             Show all {waiting}
           </button>
         )}
@@ -85,10 +84,15 @@ function AsideRow({
 }) {
   const here = useContext(SetAside)
   const { busy, problem, say } = useSaying()
-  if (!here) return null
   const { decisionId, workspaceId, name, project, category, cut } = aside
   const title = asideTitle(aside.title)
   const why = asideWhy(aside)
+  const decision = here?.decisionOf(decisionId) ?? null
+  const detail = decision?.detail ?? aside.detail
+  const facts = asideFacts(aside, decision?.authority)
+  // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
+  const meant = useMeant(JSON.stringify([title, why, detail, facts]))
+  if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (
     <button
@@ -104,14 +108,12 @@ function AsideRow({
   )
   if (became)
     return (
-      <div className={styles.row} data-decided>
+      <div ref={meant} className={styles.row} data-decided>
         <p className={styles.words}>
           <b>{title}</b> · {became} {about}
         </p>
       </div>
     )
-  const decision = here.decisionOf(decisionId)
-  const detail = decision?.detail ?? aside.detail
   // Nobody lets a task do what they could not read to its end.
   const unread = cut === true && !decision
   const decide = (does: (id: string) => Promise<unknown>) => {
@@ -119,7 +121,7 @@ function AsideRow({
     say(() => does(decisionId))
   }
   return (
-    <div className={styles.row}>
+    <div ref={meant} className={styles.row}>
       <div className={styles.head}>
         <div className={styles.words}>
           <b>{title}</b>
@@ -144,7 +146,7 @@ function AsideRow({
       </div>
       {detail && (isPermission({ category }) ? <Command detail={detail} folder={folder} /> : <p>{detail}</p>)}
       {unread && <p>Only its beginning is here. Open its task to read all of it and to let it.</p>}
-      {asideFacts(aside, decision?.authority).map((fact) => (
+      {facts.map((fact) => (
         <p key={fact}>{fact}</p>
       ))}
       {problem && (
@@ -192,11 +194,10 @@ export function InsteadLine({
 }) {
   const here = useContext(SetAside)
   const state = decision?.aside?.state ?? null
-  const meant = useMeant(String(state))
   const aside = here?.list?.find(({ decisionId }) => decisionId === decision?.id) ?? (decision && asideOf(decision))
   if (here && aside && state === 'open')
     return (
-      <section ref={meant} className={styles.card} aria-label="Set aside for you">
+      <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you</p>
         <AsideRow aside={aside} folder={folder} />
       </section>

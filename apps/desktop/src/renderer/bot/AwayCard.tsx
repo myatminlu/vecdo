@@ -4,6 +4,7 @@ import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
 import type { LogPart } from '../decisions/plan.ts'
 import { Button, Icon } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import styles from './AwayCard.module.css'
 import {
   awayRows,
@@ -45,10 +46,13 @@ export function AwayCard({
 }) {
   const { busy, problem, say } = useSaying()
   const now = Date.now()
+  const rows = troubleRows(away.trouble, now)
+  // "Got it" puts away what went wrong with the rest, so one more of that is something to read before it.
+  const meant = useMeant(JSON.stringify([away.bot, away.troubles, rows]))
   if (folded) {
     const { wrong, rest, tone } = foldedAway(away)
     return (
-      <div className={styles.end}>
+      <div ref={meant} className={styles.end}>
         <button type="button" className={styles.line} aria-expanded={false} data-shows onClick={() => onFold(false)}>
           <span className={styles.lineTitle}>{awayTitle(away)}</span>
           <span className={styles.lineWords}>
@@ -64,7 +68,7 @@ export function AwayCard({
   const { from, to, open, bot, before } = away
   const earlier = beforeWords(before)
   return (
-    <div className={styles.end}>
+    <div ref={meant} className={styles.end}>
       <section ref={ref} className={styles.card} aria-label="While you were away">
         <div className={styles.head}>
           <div className={styles.titles}>
@@ -92,7 +96,7 @@ export function AwayCard({
             {bot.detail && <p>{bot.detail}</p>}
           </div>
         )}
-        <Trouble away={away} rows={troubleRows(away.trouble, now)} onOpenTask={onOpenTask} />
+        <Trouble away={away} rows={rows} onOpenTask={onOpenTask} />
         <dl className={styles.rows}>
           {awayRows(away, now).map(({ name, text, see }) => (
             <div key={name} className={styles.row}>

@@ -1,12 +1,15 @@
 import { type RefCallback, useCallback, useLayoutEffect, useRef } from 'react'
-import { MEANT_MS } from '../voice/presses.ts'
+import { beganAt, MEANT_MS } from '../voice/presses.ts'
 
-/** So often it looks where the buttons stand. Every press looks once more. */
+/** So often it looks where the buttons stand. It does once more at every press, and when their part is made anew. */
 const LOOK_MS = 100
 /** A button that moved by less stands where it stood. */
 const SAME_PX = 2
 
-/** Where a button stands, what of it is in sight, and since when. */
+/** Where nothing is drawn, like in most tests, what is there is seen at once, and nothing moves by itself. */
+const draws = () => 'elementFromPoint' in document
+
+/** Where a button stands, what of it is in sight, and since when the user sees it so. */
 interface Place {
   sides: number[]
   seen: string
@@ -18,11 +21,11 @@ const buttonOf = (target: EventTarget | null): Element | null =>
 
 function placeOf(button: Element): Omit<Place, 'since'> {
   const { left, top, width, height } = button.getBoundingClientRect()
-  // Something can cover only a part of it. Where nothing is drawn, nothing covers it.
+  // Something can cover only a part of it, and a part can be outside the window, where nothing is.
   const seen = [0.25, 0.75].flatMap((across) =>
     [0.25, 0.75].map((down) => {
-      const there = document.elementFromPoint?.(left + width * across, top + height * down)
-      return there && buttonOf(there) !== button ? '-' : '+'
+      const point = [left + width * across, top + height * down] as const
+      return !draws() || buttonOf(document.elementFromPoint(...point)) === button ? '+' : '-'
     }),
   )
   return { sides: [left, top, left + width, top + height], seen: seen.join('') }
@@ -38,75 +41,99 @@ function placeOf(button: Element): Omit<Place, 'since'> {
  * its buttons are about, where that can change while they stay in their place.
  */
 export function useMeant(key: string): RefCallback<HTMLElement> {
+  /** Since when the user sees what the buttons are about. */
   const changed = useRef(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what says that something changed
-  useLayoutEffect(() => {
-    changed.current = performance.now()
-  }, [key])
-  return useCallback<RefCallback<HTMLElement>>((box) => {
-    if (!box) return
-    /** Nobody has seen any of it yet. */
-    const comes = () => {
+  /** Looks where the buttons stand now, while the part is there. */
+  const looksNow = useRef<(() => void) | null>(null)
+  /** Nobody has seen what is there now before the window drew it, which a busy one does late. */
+  const comes = useCallback(() => {
+    const drawn = () => {
       changed.current = performance.now()
     }
-    comes()
-
-    const places = new WeakMap<Element, Place>()
-    const look = () => {
-      const since = performance.now()
-      for (const button of box.querySelectorAll('button')) {
-        const now = placeOf(button)
-        const last = places.get(button)
-        const stays =
-          last?.seen === now.seen && last.sides.every((side, n) => Math.abs(side - (now.sides[n] ?? 0)) <= SAME_PX)
-        if (!stays) places.set(button, { ...now, since })
-      }
-    }
-    look()
-    // Where nothing is drawn, like in most tests, nothing moves by itself, and it only looks at a press.
-    const looks = 'elementFromPoint' in document ? setInterval(look, LOOK_MS) : undefined
-
-    // One from before a change can come late, when the window was busy.
-    const timeOf = (event: Event) => Math.min(performance.now(), event.timeStamp)
-    /** The button that the pointer went down on, wherever in the window, and the one of the press before that. */
-    let pressed: Element | null = null
-    let before: Element | null = null
-    /** When it went down, and since when that button stood there: the click is of that moment, however late it comes. */
-    let at = 0
-    let stood = 0
-    /** The click before this one reached nothing. */
-    let held = false
-    const down = (event: PointerEvent) => {
-      before = pressed
-      pressed = buttonOf(event.target)
-      at = timeOf(event)
-      look()
-      stood = (pressed && places.get(pressed)?.since) ?? 0
-    }
-    const click = (event: MouseEvent) => {
-      const button = buttonOf(event.target)
-      // The keys press the button that has the focus, wherever it stands.
-      const keys = event.detail === 0
-      const [began, since] = keys ? [timeOf(event), changed.current] : [at, Math.max(changed.current, stood)]
-      const early = began < since + MEANT_MS && !button?.hasAttribute('data-shows')
-      // The second half of a double click is of the first one, so it means no more than that did: that one came too early,
-      // or was for something else, like a menu that closed with it, of which only the system may know.
-      const half = event.detail > 1 && (held || before !== button)
-      held = early || half || (!keys && pressed !== button)
-      if (!held) return
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    // On the window, before any part of the page takes a press for itself.
-    window.addEventListener('pointerdown', down, true)
-    box.addEventListener('click', click, true)
-    // A window that was hidden comes back all at once, like from under something that covered all of it.
-    document.addEventListener('visibilitychange', comes)
-    return () => {
-      clearInterval(looks)
-      window.removeEventListener('pointerdown', down, true)
-      box.removeEventListener('click', click, true)
-      document.removeEventListener('visibilitychange', comes)
-    }
+    if (!draws()) return drawn()
+    changed.current = Number.POSITIVE_INFINITY
+    requestAnimationFrame(drawn)
   }, [])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key is what says that something changed
+  useLayoutEffect(comes, [key])
+  // What goes away and comes back while the window is busy did not stand there all the time. Only once all of the page is
+  // as it will be drawn, because a chat that follows its end is moved after its parts.
+  useLayoutEffect(() => queueMicrotask(() => looksNow.current?.()))
+  return useCallback<RefCallback<HTMLElement>>(
+    (box) => {
+      if (!box) return
+      comes()
+
+      const places = new WeakMap<Element, Place>()
+      /** A place counts from when the window draws it (`drawn`), and until then nobody has seen it. */
+      const look = (drawn: boolean) => {
+        for (const button of box.querySelectorAll('button')) {
+          const now = placeOf(button)
+          const last = places.get(button)
+          const stays =
+            last?.seen === now.seen && last.sides.every((side, n) => Math.abs(side - (now.sides[n] ?? 0)) <= SAME_PX)
+          const place = stays ? last : { ...now, since: Number.POSITIVE_INFINITY }
+          if (drawn) place.since = Math.min(place.since, performance.now())
+          places.set(button, place)
+        }
+      }
+      const lookNow = () => look(!draws())
+      looksNow.current = lookNow
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let frame = 0
+      /** Again and again as the window draws. One that is hidden draws nothing. */
+      const looks = () => {
+        look(true)
+        timer = setTimeout(() => {
+          frame = requestAnimationFrame(looks)
+        }, LOOK_MS)
+      }
+      if (draws()) frame = requestAnimationFrame(looks)
+
+      /** The button that the pointer went down on, wherever in the window. */
+      let pressed: Element | null = null
+      /** When that was, and since when that button stood there: the click is of that moment, however late it comes. */
+      let at = 0
+      let stood = 0
+      /** The button that this press reached, and the one that the press before it did. One that is off hears no click. */
+      let reached: Element | null = null
+      let before: Element | null = null
+      const down = (event: PointerEvent) => {
+        before = reached
+        reached = null
+        pressed = buttonOf(event.target)
+        at = beganAt(event)
+        lookNow()
+        stood = (pressed && places.get(pressed)?.since) ?? 0
+      }
+      const click = (event: MouseEvent) => {
+        const button = buttonOf(event.target)
+        // The keys press the button that has the focus, wherever it stands.
+        const keys = event.detail === 0
+        const [began, since] = keys ? [beganAt(event), changed.current] : [at, Math.max(changed.current, stood)]
+        const early = began < since + MEANT_MS && !button?.hasAttribute('data-shows')
+        // The second half of a double click is of the first one, so it means no more than that did: that one came too
+        // early, or was for something else, like a menu that closed with it, of which only the system may know.
+        const half = event.detail > 1 && before !== button
+        if (early || half || (!keys && pressed !== button)) {
+          event.preventDefault()
+          event.stopPropagation()
+        } else reached = button
+      }
+      // On the window, before any part of the page takes a press for itself.
+      window.addEventListener('pointerdown', down, true)
+      box.addEventListener('click', click, true)
+      // A window that was hidden comes back all at once, like from under something that covered all of it.
+      document.addEventListener('visibilitychange', comes)
+      return () => {
+        looksNow.current = null
+        clearTimeout(timer)
+        cancelAnimationFrame(frame)
+        window.removeEventListener('pointerdown', down, true)
+        box.removeEventListener('click', click, true)
+        document.removeEventListener('visibilitychange', comes)
+      }
+    },
+    [comes],
+  )
 }

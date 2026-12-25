@@ -554,6 +554,44 @@ test('a double click on its line opens the card, and nothing that comes there wi
   expect(of('bot.awaySeen')).toHaveLength(1)
 })
 
+test('what fails as they are about to press "Got it" is not put away with the rest before they could read it', async () => {
+  const first = trouble()
+  let away = withTrouble([first])
+  const { client, of } = engine({ 'bot.away': () => away })
+  const data = world()
+  const holder = await draw(pageOf(data, client))
+  /** The engine counts anew because something happened. */
+  const counts = async (next: BotAway) => {
+    vi.setSystemTime(Date.now() + 10_000)
+    away = { ...next, to: Date.now() }
+    await again(holder, pageOf({ ...data, bot: { ...(data.bot as VecdoBot) } }, client))
+  }
+  const seen = () => of('bot.awaySeen')
+  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const both = [first, trouble({ name: 'Deploy' })]
+  // Each time one thing alone is another one, like only the number where there are more than are told one by one.
+  const more: [Partial<BotAway>, string][] = [
+    [withTrouble(both), '2 failed'],
+    [{ troubles: { failed: 51, stands: 0, look: 0, yours: 0 } }, '51 failed'],
+    [{ trouble: both.map((one) => ({ ...one, detail: 'It lost the data' })) }, 'It lost the data'],
+    [{ bot }, bot.what],
+  ]
+  for (const [next, says] of more) {
+    reads()
+    await counts({ ...away, ...next })
+    expect(card(holder)?.textContent).toContain(says)
+    // The card is as high as it was, or grew upwards, so that the button is where it was.
+    await press(button('Got it', holder))
+    await clickNow(button('Got it', holder))
+    expect(seen()).toEqual([])
+  }
+  // What only went well and what still works are numbers that are no less true a moment later.
+  reads()
+  await counts({ ...away, finished: 8, working: 2 })
+  await press(button('Got it', holder))
+  expect(seen()).toEqual([{ to: Date.now() }])
+})
+
 test('the Decision Box opens with only that part of the log, says so, and shows all when asked', async () => {
   const row = (kind: string, text: string): BotAction => ({
     ...{ id: crypto.randomUUID(), kind, text, chatId: null, at: NOW - HOUR },
