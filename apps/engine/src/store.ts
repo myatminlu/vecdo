@@ -1582,6 +1582,18 @@ export class Store {
     return this.#forgotten(path) !== undefined
   }
 
+  /**
+   * Until when Vecdo Bot leads a folder from the moment it becomes a project, because the user handed over everything,
+   * which is every project that is added later too. `null` when it does not, also for one that comes back with its id
+   * as a project that they took back since (`addProject`).
+   */
+  leadsFrom(path: string): { until: number | null } | null {
+    const everything = this.handedEverything()
+    if (!everything) return null
+    const before = this.#forgotten(path)
+    return before && everything.kept.includes(before.id) ? null : { until: everything.until }
+  }
+
   getProject(id: string): Project {
     return this.#provenProject(found('project', id, this.#projects(eq(projects.id, id)).get()))
   }

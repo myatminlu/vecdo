@@ -4,6 +4,7 @@ import { realOrNull, wholePath } from '../locate.ts'
 import { isNamed } from '../named-folders.ts'
 import { isWindows } from '../platform.ts'
 import { folderAt, lookAtFolder, onDisk, type Places, type ProjectFound, placesOf } from '../project-folder.ts'
+import { clock } from '../vecdo-bot-board.ts'
 import { inLine } from '../vecdo-bot-lines.ts'
 import { alike } from '../vecdo-bot-named.ts'
 import type { FoundFolder } from '../workspaces.ts'
@@ -27,12 +28,16 @@ import { type CardAt, CardRefused, cardKind } from './kind.ts'
 // - It comes with more than a new project has. It has the default permissions, never Full access, and one that was
 //   removed before comes back with nothing that was set for it (`Store.addProject`) but its rules and its memory, which
 //   agents read from the first task on, so the card says that they count again.
+// - It comes under Vecdo Bot at once, and nobody asks the user there: they handed over everything, which is every project
+//   that is added later too. The card says so, and until when, and the press adds nothing when that is otherwise by then.
 
 interface Change extends ProjectFound {
   /** The id of the project, the same however often it is added. */
   id: string
   /** The bot goes on in the project, so it is woken. */
   goesOn: boolean
+  /** Until when Vecdo Bot leads it from the start, because everything is handed over (`Store.leadsFrom`). */
+  led?: { until: number | null } | null
 }
 
 /** The kind, with the places of a computer. Other ones only in tests, whose folders are all temporary. */
@@ -64,7 +69,8 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       }
       const real = onDisk(path)
       if (real === null) throw new CardRefused('There is no folder with this path.')
-      return { ...(await look(real, at)), id: randomUUID(), goesOn }
+      const found = await look(real, at)
+      return { ...found, id: randomUUID(), goesOn, led: at.parts.store.leadsFrom(found.path) }
     },
 
     of: ({ path }) => path,
@@ -77,10 +83,14 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       if (now.git !== change.git) throw new CardRefused('Its git is not as it was.')
       if (now.servers.join('\n') !== change.servers.join('\n'))
         throw new CardRefused('Its repository has other servers by now.')
+      const [led, was] = [at.parts.store.leadsFrom(change.path), change.led ?? null]
+      if ((led === null) !== (was === null) || led?.until !== was?.until)
+        throw new CardRefused('What you handed over to Vecdo Bot is not as the card says any more.')
     },
 
-    describe: ({ path, name, git, servers: [server, ...more], goesOn }, { parts: { store } }) => {
+    describe: ({ path, name, git, servers: [server, ...more], goesOn, led }, { parts: { store } }) => {
       const twins = store.listProjects().filter((project) => alike(project.name) === alike(name))
+      const end = led && (led.until === null ? 'until you take it back' : `until ${clock(led.until)}`)
       return {
         title: `Add “${inLine(name, 200)}” as a project?`,
         rows: [
@@ -97,6 +107,11 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
           },
         ],
         notes: [
+          ...(end
+            ? [
+                `You handed over everything ${end}: Vecdo Bot leads this project too once it is there, and you are not asked there meanwhile.`,
+              ]
+            : []),
           ...(git === 'repository' ? [] : ['Its tasks work in copies of the folder, until it has git with a commit.']),
           ...twins
             .map((twin) => `There is a project with this name already, in ${inLine(twin.path, 300)}.`)

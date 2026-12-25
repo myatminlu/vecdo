@@ -10,9 +10,10 @@ import type { CardAt } from '../src/cards/kind.ts'
 import { linkFolder } from '../src/platform.ts'
 import type { Places } from '../src/project-folder.ts'
 import { Store } from '../src/store.ts'
+import { clock } from '../src/vecdo-bot-board.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { temporaryFolder, temporaryRepository } from './helpers.ts'
-import { PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
+import { HOUR, hands, PATIENTLY, setup, tool } from './vecdo-bot-setup.ts'
 
 // The card with which Vecdo Bot adds a project (cards/add-project.ts), as the bot and the user use it.
 
@@ -256,6 +257,73 @@ test('one that was removed comes back with nothing that was set for it but its r
   expect(await press(asked)).toMatchObject({ state: 'done' })
   const again = (await client().request('project.list', {})).find(({ path }) => path === shop)
   expect(again).toMatchObject({ id, name: 'shop', access: 'guarded' })
+})
+
+const LEADS = (end: string) =>
+  `You handed over everything ${end}: Vecdo Bot leads this project too once it is there, and you are not asked there meanwhile.`
+
+test('while everything is handed over the card says that Vecdo Bot leads the project too, and nothing is added when that is otherwise by then', async () => {
+  const own = await world()
+  const { folder, shown, press, paths, woken } = own
+  const { handEverything } = hands(own)
+  const shop = folder('shop')
+  const before = await paths()
+  const card = () => shown(`Add ${shop}`, shop)
+  const otherwise = {
+    state: 'changed',
+    said: expect.stringContaining('What you handed over to Vecdo Bot is not as the card says any more.'),
+  }
+
+  // Theirs on the card, and handed over when they press.
+  const plain = await card()
+  expect(plain.words.notes.join(' ')).not.toContain('handed over')
+  const until = Date.now() + HOUR
+  await handEverything(true, until)
+  await woken(1)
+  expect(await press(plain)).toMatchObject(otherwise)
+  // Until another time, and no longer.
+  const first = await card()
+  expect(first.words.notes[0]).toBe(LEADS(`until ${clock(until)}`))
+  await handEverything(true, null)
+  expect(await press(first)).toMatchObject(otherwise)
+  const second = await card()
+  expect(second.words.notes[0]).toBe(LEADS('until you take it back'))
+  await handEverything(false)
+  expect(await press(second)).toMatchObject(otherwise)
+  expect(await paths()).toEqual(before)
+})
+
+test('one that is added while everything is handed over is led by Vecdo Bot, and one that they took back since comes back as theirs', async () => {
+  const own = await world()
+  const { folder, shown, press, client, woken, task, has } = own
+  const { handEverything, handProject, led } = hands(own)
+  const shop = folder('shop')
+  const card = () => shown(`Add ${shop}`, shop)
+  await handEverything(true, null)
+  await woken(1)
+
+  // As the card says: the bot leads what begins there.
+  const asked = await card()
+  expect(asked.words.notes[0]).toBe(LEADS('until you take it back'))
+  expect(await press(asked)).toMatchObject({ state: 'done' })
+  const { id = '' } = (await client().request('project.list', {})).find(({ path }) => path === shop) ?? {}
+  await task('In it', 'Hello', { in: id })
+  await has('In it', 'finished')
+  expect(await led()).toContain('In it')
+
+  // What they took back is theirs when it comes back, with its id, also after they removed it, and its card says so.
+  await handProject(false, undefined, id)
+  await client().request('project.remove', { id })
+  const again = await card()
+  expect(again.words.notes).toEqual([
+    'Its tasks work in copies of the folder, until it has git with a commit.',
+    'It was a project before: its rules and its memory count again.',
+    'Adding it changes nothing in the folder.',
+  ])
+  expect(await press(again)).toMatchObject({ state: 'done' })
+  await task('Theirs', 'Hello', { in: id })
+  await has('Theirs', 'finished')
+  expect(await led()).not.toContain('Theirs')
 })
 
 test('the kind that Vecdo has closes the places of this computer and its own data', async () => {
