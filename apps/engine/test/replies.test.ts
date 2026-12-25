@@ -5,7 +5,7 @@ import { isPartOf } from '../src/replies.ts'
 import { Store } from '../src/store.ts'
 import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { ended, isEnd } from './helpers.ts'
-import { PATIENTLY, type Script, setup, tool } from './vecdo-bot-setup.ts'
+import { HOUR, PATIENTLY, type Script, setup, tool } from './vecdo-bot-setup.ts'
 
 // A message that replies to another one: a client says only which, and the engine quotes it from its database.
 
@@ -26,7 +26,8 @@ const quotes = (events: ChatEvent[]) =>
 async function answered(...words: string[]) {
   // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
   const reads = vi.spyOn(Store.prototype, 'getSettings')
-  const world = await setup({ on: false })
+  // The end of a task below it does not wake it: a message that joined that turn would be none of its own.
+  const world = await setup({ on: false, wakes: { finishedMs: HOUR } })
   const store = reads.mock.contexts.at(-1) as Store
   reads.mockRestore()
   world.plan.tasks.set('Make', says(...words))

@@ -7,7 +7,7 @@ export function writerOf(event: Extract<TurnEvent, { type: 'turn.started' | 'mes
   if (event.type === 'turn.started') {
     if (event.byDecider) return 'decider'
     if (!event.byBot && !event.byTask && (event.byVecdo || event.automationId || event.followUp)) return 'vecdo'
-  }
+  } else if (event.byVecdo) return 'vecdo'
   if (event.byVoice) return 'user'
   return event.byBot ? 'bot' : event.byTask ? 'task' : 'user'
 }

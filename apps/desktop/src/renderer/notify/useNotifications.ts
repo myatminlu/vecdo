@@ -1,11 +1,22 @@
 import { useEffect, useRef } from 'react'
 import type { Note } from '../../shared/notes.ts'
-import { lookedAfter } from '../bot/plan.ts'
+import { lookedAfter, unaskedNow } from '../bot/plan.ts'
+import { openAway } from '../bot/useWhileAway.ts'
 import { bridge } from '../engine.ts'
 import type { Route } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
-import { answerOf, badgeOf, changesOf, decidedNote, placeOf, type Seen, together, waitingFor } from './plan.ts'
-import { useNotePrefs } from './prefs.ts'
+import {
+  answerOf,
+  badgeOf,
+  botNotes,
+  changesOf,
+  decidedNote,
+  placeOf,
+  type Seen,
+  together,
+  waitingFor,
+} from './plan.ts'
+import { botToldLast, keepBotTold, useNotePrefs } from './prefs.ts'
 
 /** How long a notification waits for others that come with it, like the decisions of several tasks at once. */
 const TOGETHER_MS = 1_500
@@ -47,7 +58,12 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
       automations: data.automations,
       followUps: data.followUps,
       looked: lookedAfter(data),
+      unasked: unaskedNow(data),
     }
+    // Also with the first lists: by what was told last on this computer, not by what this window has seen.
+    const told = botNotes(data.bot, botToldLast(), prefs)
+    keepBotTold(told.last)
+    queue(told.show)
     const before = seen.current
     seen.current = now
     // Said to the app only when the number is another one: this runs for every change that the engine says.
@@ -65,7 +81,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     () =>
       state.onDecision((decision) => {
         const { data: now, prefs: wanted } = latest.current
-        const note = decidedNote(decision, now.chats, wanted)
+        const note = decidedNote(decision, now.chats, wanted, unaskedNow(now))
         if (note) queue([note])
       }),
     [state, queue],
@@ -77,6 +93,8 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     return bridge.onNote((response) => {
       const { data: now, prefs: wanted, go: open } = latest.current
       const place = placeOf(response.id, now.chats)
+      // What it is about is on the card, which opens again for that.
+      if (place?.kind === 'bot') openAway()
       const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
       const answer = answerOf(response, now.waiting, wanted)
       if (!answer) return show()

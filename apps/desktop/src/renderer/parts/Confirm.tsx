@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Confirm.module.css'
 import { Button } from './parts.tsx'
+import { useMeant } from './useMeant.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -19,6 +20,7 @@ export function Confirm({
   enter = true,
   cancel = 'Cancel',
   ready = true,
+  says,
   other,
 }: {
   title: string
@@ -31,17 +33,26 @@ export function Confirm({
   onClose: () => void
   /** Red for what deletes, the main look for what only asks, like a message to the agent. */
   look?: 'danger' | 'primary'
-  /** Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. */
-  enter?: boolean
+  /**
+   * Whether the keys start on the button, so that Enter answers. Not in a dialog with a field, which has them. `cancel`:
+   * they start on the one that closes it, where an Enter that was meant for something else must not answer.
+   */
+  enter?: boolean | 'cancel'
   /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
   cancel?: string
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
   ready?: boolean
+  /**
+   * For what is too much to begin with a press that was meant for something else: all that the user reads before it. The
+   * button takes none that began in the moment after that came or changed, nor the second of a double click (`useMeant`).
+   */
+  says?: string
   /** Another answer next to it, like "When they are done", which closes the dialog. */
   other?: { label: string; onClick: () => void }
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const meant = useMeant(says ?? '')
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !busy) onClose()
@@ -66,7 +77,7 @@ export function Confirm({
         <div className={styles.text}>{typeof children === 'function' ? children(confirm) : children}</div>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
-          <Button look="ghost" disabled={busy} onClick={onClose}>
+          <Button look="ghost" disabled={busy} onClick={onClose} autoFocus={enter === 'cancel'}>
             {cancel}
           </Button>
           {other && (
@@ -82,9 +93,11 @@ export function Confirm({
             </Button>
           )}
           {/* The dialog asks one thing, and Enter answers it. */}
-          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter}>
-            {busy ? `${action}…` : action}
-          </Button>
+          <span ref={says === undefined ? undefined : meant}>
+            <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter === true}>
+              {busy ? `${action}…` : action}
+            </Button>
+          </span>
         </div>
       </div>
     </div>,

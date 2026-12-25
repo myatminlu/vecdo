@@ -24,6 +24,11 @@ const KINDS: { kind: NoteKind; name: string; detail: string }[] = [
     name: 'A task goes on with another account',
     detail: 'At a limit, when that is turned on in General.',
   },
+  {
+    kind: 'bot',
+    name: 'Vecdo Bot sums up the day, or stops itself',
+    detail: 'Once a day while everything is handed to it, instead of each thing by itself. A stop comes with a sound.',
+  },
 ]
 
 const HOW: { key: Exclude<keyof NotePrefs, 'kinds'>; name: string; detail: string }[] = [

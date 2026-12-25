@@ -40,24 +40,31 @@ function message(...parts: (string | [string, Reference])[]): { text: string; ch
   return { text, chips }
 }
 
-/** The user sends this to the bot, which does `does` with it. What the bot read, and what it said. */
+/**
+ * The user sends this to the bot, which does `does` with it. What the bot read, and what it said. When Vecdo had just
+ * woken it, the message joins that turn, which has its own things to do: then they send it once more, as in `tell`.
+ */
 async function send(
   world: World,
   params: { text: string; chips?: TextChip[]; attachments?: object[]; folders?: string[] },
   does = 'Nothing to do.',
 ) {
   const { client, chat, plan, botInputs, idOf } = world
-  await vi.waitFor(
-    async () =>
-      expect((await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.status).not.toBe('running'),
-    PATIENTLY,
-  )
-  plan.owner = [does]
-  const id = randomUUID()
-  await client().request('turn.start', {
-    ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet' },
-    ...(params as { text: string }),
-  })
+  const started = async (): Promise<string> => {
+    await vi.waitFor(
+      async () =>
+        expect((await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.status).not.toBe('running'),
+      PATIENTLY,
+    )
+    plan.owner = [does]
+    const id = randomUUID()
+    const turn = await client().request('turn.start', {
+      ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet' },
+      ...(params as { text: string }),
+    })
+    return turn.id === id ? id : started()
+  }
+  const id = await started()
   const own = () => chat.events.filter(({ turnId }) => turnId === id)
   await vi.waitFor(() => expect(own().some(({ event }) => event.type === 'turn.finished')).toBe(true), PATIENTLY)
   const input = botInputs().findLast(({ text }) => text.endsWith(params.text))

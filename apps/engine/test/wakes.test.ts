@@ -8,11 +8,11 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  BEGUN_ASKED,
   DECIDER_INSTRUCTIONS,
   DECIDER_NEXT_INSTRUCTIONS,
   REVIEW_INSTRUCTIONS,
   WAKE_TELLS,
-  WOKE_ASKED,
   wakeText,
 } from '../src/instructions.ts'
 import { isOfUser } from '../src/preferences.ts'
@@ -559,7 +559,7 @@ test('whoever judges the turn of a wake-up, like a reviewer and the Decider, nev
   for (const { text } of [...judged(REVIEW_INSTRUCTIONS), ...judged(DECIDER_NEXT_INSTRUCTIONS)]) {
     // What the user asked for is what they wrote before, and that Vecdo began this turn.
     expect(text).toContain('Split the work')
-    expect(text).toContain(WOKE_ASKED)
+    expect(text).toContain(BEGUN_ASKED.woke)
     expect(text).not.toContain('PLANTED')
     expect(text).not.toContain('Vecdo woke you')
   }

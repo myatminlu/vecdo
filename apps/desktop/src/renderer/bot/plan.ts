@@ -1,6 +1,8 @@
 import {
   type Account,
+  answeredItself,
   type Backup,
+  type BotAside,
   type BotCheck,
   type BotFamily,
   type BotLogin,
@@ -10,15 +12,18 @@ import {
   type ChatEvent,
   type Decision,
   isPaused,
+  lasted,
   ledTasks,
   leftOf,
   type Manages,
   PERMISSION,
+  unaskedTasks,
   type VecdoBot,
   type Woke,
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asideWords } from '../decisions/plan.ts'
 import { modelName } from '../new-conversation/plan.ts'
 import { canUndo, dayOf } from '../settings/kept.ts'
 import type { Route } from '../shell/plan.ts'
@@ -28,6 +33,8 @@ import { LEARNED_FROM_YOU } from './learned.ts'
 
 // What the app shows of Vecdo Bot, from the data of the engine. The app decides nothing here: whether the bot may do
 // something, what it leads and what it is told are the engine's. No React here, so that tests can check it.
+
+export { lasted }
 
 export const BOT_NAME = 'Vecdo Bot'
 
@@ -104,6 +111,32 @@ export function lookedAfter(data: Pick<EngineData, 'bot' | 'projects' | 'workspa
   return new Set(looked.map(({ id }) => id))
 }
 
+/** The chats and projects of what the user handed over with everything, where nothing asks or tells them anything. */
+export interface Unasked {
+  chats: ReadonlySet<string>
+  projects: ReadonlySet<string>
+}
+
+/**
+ * What stays quiet while everything is handed over, as the engine asks nobody there (`Store.withoutAsking`), with the
+ * chat of the bot itself while it worked for what woke it: the summary of the day has it. `null`: they are asked and told
+ * as always, also while the bot is off or stopped.
+ */
+export function unaskedNow({
+  bot,
+  projects,
+  workspaces,
+  chats,
+}: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats'>): Unasked | null {
+  if (!bot?.on || bot.stopped || !bot.chatId || !bot.everything) return null
+  const { chatId: botId, everything } = bot
+  const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
+  const tasks = unaskedTasks(workspaces, { botId, projects, placeOf: (chatId) => placeOf.get(chatId), everything })
+  const quiet = chats.filter(({ id, workspaceId, byUser }) => (id === botId ? !byUser : tasks.has(workspaceId)))
+  const handed = projects.filter(({ id, computer }) => !computer && !everything.kept.includes(id))
+  return { chats: new Set(quiet.map(({ id }) => id)), projects: new Set(handed.map(({ id }) => id)) }
+}
+
 /** The questions and permissions of its tasks that are the user's to answer, the one asked first first. */
 export function botQuestions(
   led: ReadonlySet<string>,
@@ -126,7 +159,7 @@ export function lookOf(bot: VecdoBot, questions: number, works: boolean): BotLoo
   if (!bot.on) return 'off'
   if (bot.stopped) return 'stopped'
   if (questions > 0) return 'asking'
-  if (bot.problem) return 'problem'
+  if (bot.problem || bot.halted) return 'problem'
   return works ? 'working' : 'quiet'
 }
 
@@ -137,12 +170,16 @@ export interface BotSide {
   look: BotLook
   /** How many questions of its tasks wait. */
   asks: number
+  /** How much is set aside for the user, who is not asked now: it waits on their list in its chat, and holds nothing up. */
+  aside: number
   /** In words, for the pointer and for screen readers. */
   words: string
   /** It wrote something that the user has not seen yet. */
   unread: boolean
   /** The workspaces of the tasks that it leads, for the mark on their rows. */
   led: string[]
+  /** Everything as it is handed over at once, for the mark on the projects that came with it. */
+  everything: VecdoBot['everything']
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
@@ -160,24 +197,29 @@ export function sideOf(
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
+  const aside = listedAside(bot)?.length ?? 0
   const words: Record<BotLook, string> = {
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
     asking: `${count(asks, 'question')} of its tasks ${asks === 1 ? 'waits' : 'wait'} for you`,
-    problem: bot.problem ?? '',
+    problem: bot.problem ?? 'It answers nothing for you any more',
     working: [
       own ? 'It works' : '',
       agents > 0 ? `${count(agents, 'agent')} of its tasks ${agents === 1 ? 'works' : 'work'}` : '',
     ]
       .filter(Boolean)
       .join(' · '),
-    quiet: 'Nothing to do now',
+    quiet: aside > 0 ? '' : 'Nothing to do now',
   }
+  const said = [words[look], aside > 0 && look !== 'off' ? `${aside} set aside for you` : '']
+    .filter(Boolean)
+    .join(' · ')
   const unread = !seeing && !!chat && chat.readSeq !== undefined && chat.lastSeq > chat.readSeq && !own
   const computer = data.projects.find((project) => project.computer)?.id ?? null
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
-  return { look, asks, words: words[look], unread, led: [...led].toSorted(), hides }
+  const all = bot.on ? (bot.everything ?? null) : null
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -211,16 +253,38 @@ export function stoppedWords(
   }
 }
 
-/** The banner over its chat after a trip wire was touched: it answers nothing any more, and leads its tasks on. */
-export function haltedWords({ at, why }: NonNullable<VecdoBot['halted']>): { strong: string; rest: string } {
+/**
+ * The banner over its chat after a trip wire was touched: it answers nothing any more, and leads its tasks on. `unasked`:
+ * everything is handed over, so what they ask does not come to the user either.
+ */
+export function haltedWords(
+  { at, why }: NonNullable<VecdoBot['halted']>,
+  unasked = false,
+): { strong: string; rest: string } {
+  const asks = unasked
+    ? 'Vecdo itself answers what its tasks ask, or sets it aside for you'
+    : 'what its tasks ask comes to you'
   return {
     strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
-    rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so what its tasks ask comes to you.`,
+    rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
   }
 }
 
+/**
+ * What is on the list, the newest first. `null` while the engine says nothing of it, like an older one: the sidebar and
+ * every screen read this, and the window never fails for it.
+ */
+export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
+
 /** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
 export const BY_THE_BOT = 'by the bot'
+
+/**
+ * Who answered in the user's place, in the Decision Box. While they are not asked it is Vecdo itself that tells a task to
+ * do something another way or answers its question, and what is set aside for them nobody answered.
+ */
+export const whoAnswered = (decision: Decision): string =>
+  decision.aside ? 'set aside' : decision.bot?.way || answeredItself(decision) ? 'by Vecdo' : BY_THE_BOT
 
 /** An answer of it as the chat says it: a permission in words, a question as it was answered. */
 export const answeredWords = (answer: string): string =>
@@ -477,15 +541,6 @@ export function askerName(project: string | undefined, task: string): string {
   return project ? `${project} · ${task}` : task
 }
 
-/** How long nothing ran, like "6 h 28 min". */
-export function lasted(ms: number): string {
-  const minutes = Math.max(1, Math.round(ms / 60_000))
-  const hours = Math.floor(minutes / 60)
-  return [hours > 0 ? `${hours} h` : '', minutes % 60 > 0 || hours === 0 ? `${minutes % 60} min` : '']
-    .filter(Boolean)
-    .join(' ')
-}
-
 /** The card for the time when nothing ran, as the design has it: how long, what reset, and what waits since. */
 export function awayLines(woke: Woke & { away: NonNullable<Woke['away']> }): { title: string; lines: string[] } {
   const { from, to, why, limits, wentOn } = woke.away
@@ -525,6 +580,7 @@ const ACTIONS: Record<string, string> = {
   stop: 'Stopped a task',
   suggest: 'Suggested',
   manage: 'Who manages',
+  day: 'Summary',
   stopped: 'Stopped',
   resumed: 'Resumed',
   on: 'On',
@@ -532,6 +588,7 @@ const ACTIONS: Record<string, string> = {
   handed: 'Handed over',
   taken: 'Taken back',
   ended: 'Time is over',
+  soon: 'Ends soon',
   reminded: 'Still handed over',
   answer: 'Answered',
   allow: 'Allowed once',
@@ -548,17 +605,32 @@ const ACTIONS: Record<string, string> = {
   kept: 'You keep it',
   takenBack: 'Asks again',
   week: 'This week',
+  lent: 'Lent',
+  unlent: 'Lent no more',
+  // While the user handed over everything and is not asked: what Vecdo did instead, and what they decided on their list.
+  chose: 'Vecdo chose',
+  way: 'Another way',
+  aside: 'Set aside',
+  unseen: 'Set aside',
+  unwanted: 'Not wanted',
+  flood: 'Paused a task',
+  letDo: 'You let it',
+  done: 'Done once',
+  notDone: 'Not done',
+  dropped: 'You dropped',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 
-/** What the log says of a day: what it answered and left to the user, its wake-ups, and what it started and suggested. */
+/** What the log says of a day: what it answered, left to the user and set aside, its wake-ups, and what it started. */
 export function daySummary(actions: readonly { kind: string }[]): string {
   const of = (...kinds: string[]) => actions.filter(({ kind }) => kinds.includes(kind)).length
   const answers = of('answer', 'allow', 'deny')
   const left = of('prepared', 'left')
+  const aside = of('aside', 'unseen')
   return [
     answers > 0 ? count(answers, 'answer') : '',
     left > 0 ? `${left} left to you` : '',
+    aside > 0 ? `${aside} set aside` : '',
     of('wake') > 0 ? count(of('wake'), 'wake-up') : '',
     of('start') > 0 ? `${count(of('start'), 'task')} started` : '',
     of('suggest') > 0 ? `${count(of('suggest'), 'answer')} suggested` : '',
@@ -569,12 +641,18 @@ export function daySummary(actions: readonly { kind: string }[]): string {
 
 /**
  * The quiet line under a question in the log: why the bot answered so, the backup, what the check said, or how it ended
- * when it was the user's. `null`: there is nothing to say.
+ * when it was the user's, or how it stands on their list. `null`: there is nothing to say.
  */
 export function logDetail(decision: Decision | null, backup: Backup | null, now = Date.now()): string | null {
   if (!decision?.bot) return null
   const { bot, byBot, status } = decision
-  const own = !byBot && (status === 'waiting' ? 'waits for you' : status === 'answered' ? 'you answered it' : '')
+  const own = byBot
+    ? asideWords(decision)
+    : status === 'waiting'
+      ? 'waits for you'
+      : status === 'answered'
+        ? 'you answered it'
+        : ''
   const kept = bot.backup
     ? backup && canUndo(backup, now)
       ? `backup proven, until ${dayOf(backup.expiresAt)}`
@@ -583,7 +661,9 @@ export function logDetail(decision: Decision | null, backup: Backup | null, now 
         : 'no longer kept'
     : ''
   // The backup before the check, so that a line that is cut still says that it can be undone.
-  const parts = [bot.learned && LEARNED_FROM_YOU, byBot ? bot.why : bot.left, kept, byBot && checkWords(bot.check), own]
+  // What Vecdo answered itself, or set aside, has no reason of the bot, but why it is the user's.
+  const why = byBot ? (bot.why ?? bot.left) : bot.left
+  const parts = [bot.learned && LEARNED_FROM_YOU, why, kept, byBot && checkWords(bot.check), own]
   return parts.filter(Boolean).join(' · ') || null
 }
 

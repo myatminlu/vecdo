@@ -1,0 +1,37 @@
+/*
+ * While everything is handed over, over the chat of Vecdo Bot. It is as it should be, so it has not the colour of what
+ * waits for the user, like the banners of a bot that stopped: only the mark of the bot says who leads.
+ */
+.banner {
+  composes: meta from "../type.module.css";
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 12px 8px 16px;
+  border-bottom: 1px solid var(--line-card);
+  background: var(--bg-raised);
+}
+
+.words {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--text-soft);
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+/* Taking it back did not work, so it is still handed over. */
+.problem {
+  color: var(--status-danger);
+}
+
+/* On the board, before anything is handed over at once: the one button of that part, whose words start like its lines. */
+.offer {
+  display: flex;
+  margin-left: -6px;
+}

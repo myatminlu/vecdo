@@ -155,6 +155,7 @@ export function TaskView({
   onOpenSkill,
   onResume,
   onOpenBot,
+  botAnswers = '',
   tasksOfBot = false,
   handOver,
 }: {
@@ -186,6 +187,8 @@ export function TaskView({
   onResume?: (chatId: string) => void
   /** Vecdo Bot leads this task: opens its chat. */
   onOpenBot?: (() => void) | undefined
+  /** What it does with the questions of this task (`questionWords`). */
+  botAnswers?: string
   /** It manages the tasks of this main chat too, not the chat. */
   tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
@@ -823,9 +826,7 @@ export function TaskView({
                   <BotMark />
                   <span className={styles.partText}>
                     Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it.{' '}
-                    {data.bot?.answering
-                      ? 'It answers what can be undone and what you handed over. The rest comes to you.'
-                      : 'You answer its questions, here or there.'}
+                    {botAnswers}
                   </span>
                   <button type="button" className={styles.partOpen} onClick={onOpenBot}>
                     Open Vecdo Bot

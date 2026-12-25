@@ -117,6 +117,8 @@ test('another site is asked first, and what the user did not allow is not done',
     category: 'tool',
     title: 'Use shop.example.com in the browser',
     detail: 'Open https://shop.example.com/cart',
+    // Once is until the answer ends, for all that the agent does there.
+    consequence: 'Its agent may then use this site until its answer ends, with your sign-ins there.',
   })
   expect(asked?.options.find(({ label }) => label === PERMISSION.always)?.description).toBe(
     'Also later in this project: everything agents do on shop.example.com in the browser',

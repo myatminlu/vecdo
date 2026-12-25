@@ -2,13 +2,22 @@
 import type { BotCard, CardWords, Change } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, onTestFinished, test } from 'vitest'
+import { afterAll, beforeAll, expect, onTestFinished, test, vi } from 'vitest'
 import { type CardMiddle, MIDDLES, type MiddleProps } from '../src/renderer/bot/middles.ts'
 import { PreparedCard } from '../src/renderer/bot/PreparedCard.tsx'
 import { CHOSEN, PreparedCards, preparedCards, rowDoes, saysNew } from '../src/renderer/bot/prepared.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // The card in the chat of Vecdo Bot for what it prepared and only the user presses.
+
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
+beforeAll(() => {
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+})
+afterAll(() => void vi.restoreAllMocks())
 
 const WORDS: CardWords = {
   title: 'Begin new tasks with Opus?',
@@ -45,13 +54,16 @@ function shown(card: Partial<BotCard> | null | undefined, { words = WORDS, fails
   }
   draw(card)
   const buttons = () => [...holder.querySelectorAll('button')]
-  const press = (name: string) =>
-    act(async () =>
-      buttons()
-        .find((one) => one.textContent === name)
-        ?.click(),
-    )
-  return { holder, asked, press, draw, names: () => buttons().map(({ textContent }) => textContent), root }
+  const button = (name: string) => buttons().find((one) => one.textContent === name)
+  /** At once, like the second half of a double click. */
+  const pressNow = (name: string, detail = 0) =>
+    act(async () => void button(name)?.dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+  /** After the user had the time to read it. */
+  const press = (name: string) => {
+    later += MEANT_MS + 1
+    return pressNow(name)
+  }
+  return { holder, asked, press, pressNow, draw, names: () => buttons().map(({ textContent }) => textContent), root }
 }
 
 test('it shows every word of the engine, and its press sends back exactly these', async () => {
@@ -75,6 +87,18 @@ test('it shows every word of the engine, and its press sends back exactly these'
   expect(asked).toEqual([['bot.pressCard', { id: 'c', words: WORDS }]])
   await press('Not now')
   expect(asked[1]).toEqual(['bot.leaveCard', { id: 'c' }])
+})
+
+test('a press that was meant for what stood there before reaches neither button', async () => {
+  const { asked, press, pressNow } = shown({})
+  await pressNow('Use Opus')
+  await pressNow('Not now')
+  later += MEANT_MS + 1
+  // The second of a double click on something that folded away under the pointer.
+  await pressNow('Use Opus', 2)
+  expect(asked).toEqual([])
+  await press('Use Opus')
+  expect(asked).toHaveLength(1)
 })
 
 test('it warns of text from outside before everything else, and says what went wrong', async () => {

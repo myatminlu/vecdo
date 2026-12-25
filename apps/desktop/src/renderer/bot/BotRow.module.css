@@ -11,6 +11,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.aside {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .dot {
   flex: none;
   width: 7px;
