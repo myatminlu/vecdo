@@ -53,3 +53,17 @@
   justify-content: flex-end;
   gap: 8px;
 }
+
+/* In a low window long words scroll, and the title and the buttons stay in sight. The room around keeps the focus whole. */
+@media (height < 720px) {
+  .dialog {
+    max-height: calc(100vh - 32px);
+  }
+
+  .text {
+    min-height: 0;
+    margin: 0 -4px;
+    padding: 0 4px;
+    overflow-y: auto;
+  }
+}

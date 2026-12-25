@@ -4,6 +4,7 @@ import {
   type CSSProperties,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -49,6 +50,8 @@ import { BotPanel, type ChatNews } from './BotPanel.tsx'
 import { ComputerPart } from './ComputerPart.tsx'
 import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
+import { EverythingBanner, useHanded } from './Everything.tsx'
+import { Everything } from './everything.ts'
 import { cursorPoint, type Point } from './gaze.ts'
 import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
@@ -553,7 +556,10 @@ function BotChat({
   )
   const stopped = bot.on ? bot.stopped : null
   const words = stopped ? stoppedWords(stopped) : null
-  const halted = bot.on && !stopped && bot.halted ? haltedWords(bot.halted) : null
+  const everything = useContext(Everything)
+  const { handed } = useHanded(everything)
+  const unasked = handed !== null && !everything?.asks
+  const halted = bot.on && !stopped && bot.halted ? haltedWords(bot.halted, unasked) : null
   const letAnswer = () => {
     setProblem(null)
     client
@@ -564,6 +570,7 @@ function BotChat({
 
   return (
     <div className={styles.chat}>
+      <EverythingBanner bot={bot} data={data} led={led} />
       {words && (
         <div className={styles.banner} role="status" data-bot="stopped">
           <span className={styles.bannerStrong}>{words.strong}</span>

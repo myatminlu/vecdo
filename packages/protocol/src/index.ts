@@ -726,6 +726,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * card for them. It hands nothing over: only `bot.hand` and `bot.handProject` do, with the signature of the app in
    * which the user presses the button. `until`: the time that they named, which the card shows as chosen, and `null` when
    * they named none. `text` says it for clients without buttons, and how each stands now is in its workspace and project.
+   * `everything`: they asked for all of it at once, without being asked meanwhile, so the card names nothing by itself.
+   * Only `bot.handEverything` hands that over, in the same way, and how it stands now is in `VecdoBot.everything`.
    */
   z.object({
     type: z.literal('lead.asked'),
@@ -733,6 +735,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     projectIds: z.array(Id).max(20).optional(),
     until: z.int().nullable().optional(),
     text: z.string(),
+    everything: z.literal(true).optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to use one login also below what is kept for them there, so the engine
@@ -3688,6 +3691,11 @@ export const VecdoBot = z.object({
     .object({ at: z.int(), until: z.int().nullable(), kept: z.array(Id) })
     .nullable()
     .optional(),
+  /**
+   * Whether a task that it leads may merge its own pull request into the main branch while everything is handed over,
+   * once every check is green, so that the card for that says so. Only an engine that can do it says `true`.
+   */
+  merges: z.boolean().optional(),
   /** The login and model that it would work on now. */
   worksOn: z.object({ accountId: Id, model: z.string() }).nullable(),
   /**
