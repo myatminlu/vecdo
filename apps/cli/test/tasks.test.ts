@@ -32,7 +32,8 @@ const none = { lastUsed: {}, defaults: {} }
 test('a client starts with the login of the last message, not with the one that has the most left', () => {
   const [first, second, third] = [login('Claude 1', 40), login('Claude 2', 88), login('Claude 3', 97)]
   const accounts = [first, second, third]
-  expect(startWith(accounts, none)).toEqual({ account: third, model: null, effort: null })
+  // Nothing is set and nothing was used yet: the default model of its CLI, as the app shows it.
+  expect(startWith(accounts, none)).toEqual({ account: third, model: 'opus', effort: null })
   expect(startWith(accounts, { lastUsed: { claude: use(second, 1) }, defaults: {} })).toEqual({
     account: second,
     model: 'opus',
@@ -55,7 +56,7 @@ test('at its limit, the login of the same agent with the most left goes on, and 
   // A login that is gone does not count.
   expect(startWith([other], { lastUsed: { claude: use(used, 2) }, defaults: {} })).toEqual({
     account: other,
-    model: null,
+    model: 'opus',
     effort: null,
   })
 })
@@ -67,6 +68,9 @@ test('the model for new tasks of an agent wins over the model of the last messag
   // A model that the account does not offer is no choice.
   const unknown = { ...settings, defaults: { claude: { model: 'haiku', effort: null } } }
   expect(startWith([second], unknown)).toEqual({ account: second, model: 'opus', effort: 'high' })
+  // Nor does an effort go along that the model does not have, so that the CLI is never told one.
+  const max = { lastUsed: { claude: { ...use(second, 1), effort: 'max' as const } }, defaults: {} }
+  expect(startWith([second], max)).toEqual({ account: second, model: 'opus', effort: null })
 })
 
 test('new tasks start on the login that the user set, also after a message on another one', () => {
@@ -74,10 +78,13 @@ test('new tasks start on the login that the user set, also after a message on an
   const codex = login('Codex', 70, 'codex')
   const accounts = [work, home, codex]
   const settings = { startsOn: work.id, lastUsed: { claude: use(home, 1), codex: use(codex, 2) }, defaults: {} }
-  // Without a model of its own: the last message there was on none, so its CLI chooses.
-  expect(startWith(accounts, settings)).toEqual({ account: work, model: null, effort: null })
-  const there = { ...settings, lastUsed: { ...settings.lastUsed, claude: use(work, 1) } }
-  expect(startWith(accounts, there)).toEqual({ account: work, model: 'opus', effort: 'high' })
+  // The model and effort of the last message to its agent come along, also from another login of it.
+  expect(startWith(accounts, settings)).toEqual({ account: work, model: 'opus', effort: 'high' })
+  // Not where the login does not have that model, and never one of another agent.
+  const strange = { ...settings, lastUsed: { ...settings.lastUsed, claude: { ...use(home, 1), model: 'haiku' } } }
+  expect(startWith(accounts, strange)).toEqual({ account: work, model: 'opus', effort: null })
+  const none = { ...settings, lastUsed: { codex: use(codex, 2) } }
+  expect(startWith(accounts, none)).toEqual({ account: work, model: 'opus', effort: null })
   // Every agent it may choose from is asked first what it has left.
   expect(startingFamilies(accounts, { ...settings, lastUsed: {} })).toEqual(new Set(['claude']))
   expect(startingFamilies(accounts, { startsOn: codex.id, lastUsed: {}, defaults: {} })).toEqual(

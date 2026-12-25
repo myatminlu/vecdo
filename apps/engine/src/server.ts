@@ -757,8 +757,8 @@ class Connection implements Viewer, Speaker {
     }
     // Its card looks at everything again first, and only then keeps the signature with what the press grants.
     if (method === 'bot.pressCard') {
-      return this.#cards.press(params as Params<'bot.pressCard'>, (work) =>
-        this.#devices.keeping(deviceId, proof, method, raw, subjects, work),
+      return this.#cards.press(params as Params<'bot.pressCard'>, (some, work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, some, work),
       )
     }
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))

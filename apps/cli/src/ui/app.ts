@@ -63,11 +63,13 @@ import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
   defaultModel,
+  leftOf,
   listTasks,
   ONLY_KEYS,
   pauseTasks,
   projectAt,
   resumeTasks,
+  type Start,
   startingFamilies,
   startWith,
   type Task,
@@ -191,6 +193,8 @@ class App {
   #account: Account | null = null
   #model: string | null = null
   #effort: Effort | null = null
+  /** The user chose these here, and has not used them yet: a new task keeps them then. */
+  #chosen = false
   /** The last message of the open task, for /retry. */
   #last: { text: string; about: About | null } | null = null
   /** Resolves when it is known which account to use. */
@@ -258,9 +262,7 @@ class App {
     })
     tui.addInputListener((data) => (this.#key(data) ? { consume: true } : undefined))
     this.#client.onDecision((decision) => this.#decided(decision))
-    const everyone = await this.#client.request('account.list', { removed: true })
-    this.#accounts = everyone.filter(({ removedAt }) => removedAt === null)
-    this.#removed = everyone.filter(({ removedAt }) => removedAt !== null)
+    this.#setAccounts(await this.#client.request('account.list', { removed: true }))
     this.#waiting = await this.#client.request('decision.list', { status: 'waiting' })
     this.#ready = this.#chooseAccount()
     tui.start()
@@ -541,6 +543,7 @@ class App {
         about,
       }
       await this.#client.request('turn.start', turn)
+      this.#chosen = false
     } catch (error) {
       this.#complain(error)
       if (!this.#prompt.getText()) this.#prompt.setText(text) // so that nothing has to be written again
@@ -590,8 +593,10 @@ class App {
     this.#worker = this.#accounts.find((a) => a.id === lastTurn?.accountId)
     // An account that was chosen here and not used was meant for something else, like a new task.
     const account = this.#accounts.find((a) => a.id === lastTurn?.accountId)
-    if (account && lastTurn) this.#use(account, lastTurn.model, lastTurn.effort)
-    else this.#use(this.#account, this.#model)
+    if (account && lastTurn) {
+      this.#use(account, lastTurn.model, lastTurn.effort)
+      this.#chosen = false
+    } else this.#use(this.#account, this.#model)
     this.#last = null
 
     let history: ChatEvent[] | null = []
@@ -698,6 +703,35 @@ class App {
       this.#complain(error)
     }
     this.#tui.requestRender()
+  }
+
+  #setAccounts(everyone: Account[]): void {
+    this.#accounts = everyone.filter(({ removedAt }) => removedAt === null)
+    this.#removed = everyone.filter(({ removedAt }) => removedAt !== null)
+  }
+
+  /**
+   * With what the next new task starts, as in the app: what is set for that can be something else than when this screen
+   * was opened, and the open task may have worked with another login. `null`: with what this screen has now, like what the
+   * user chose here for it.
+   */
+  async #nextStart(): Promise<Start | null> {
+    if (this.#chosen) return null
+    try {
+      const [everyone, settings] = await Promise.all([
+        this.#client.request('account.list', { removed: true }),
+        this.#client.request('settings.get', {}),
+      ])
+      // One that the user paused or removed meanwhile is not taken by itself.
+      this.#setAccounts(everyone)
+      const start = startWith(this.#accounts, settings)
+      if (this.#chosen || !start.model) return null
+      // While no login has anything left, it stays where the user worked last, like on another agent or an API key.
+      const own = this.#accounts.find(({ id }) => id === this.#account?.id)
+      return leftOf(start.account, start.model) > 0 || !own || isPaused(own) ? start : null
+    } catch {
+      return null // the same without a login that can be used
+    }
   }
 
   /** The effort stays when the model has it too. */
@@ -958,6 +992,15 @@ class App {
     this.#turn = null
     this.#animate()
     this.#tui.terminal.setTitle(APP.name)
+    await this.#ready
+    const start = await this.#nextStart()
+    // The user may have opened another task meanwhile. That keeps its login, and these words still begin a new one.
+    if (text) {
+      this.#task = null
+      this.#turn = null
+    }
+    if (start && !this.#task) this.#use(start.account, start.model, start.effort)
+    this.#tui.requestRender()
     if (text) await this.#send(text)
   }
 
@@ -1014,6 +1057,7 @@ class App {
       )
     }
     this.#use(account, choice.model, choice.effort)
+    this.#chosen = true
     this.#check(account.id)
     this.#tui.requestRender()
   }
@@ -1038,7 +1082,10 @@ class App {
     if (items.length === 0) return this.#transcript.say('The account does not say which models it has.')
     const title = `Models of ${this.#account ? this.#nameOf(this.#account.id) : ''}`
     const id = name ? this.#one(name, items, 'model') : await this.#pick(title, items, this.#model ?? '')
-    if (id) this.#use(this.#account, id)
+    if (id) {
+      this.#use(this.#account, id)
+      this.#chosen = true
+    }
     this.#tui.requestRender()
   }
 
@@ -1069,6 +1116,7 @@ class App {
       : await this.#pick('Effort, more is better and uses up the plan faster', items, this.#effort ?? 'default')
     if (!level) return
     this.#use(this.#account, this.#model, level === 'default' ? null : Effort.parse(level))
+    this.#chosen = true
     this.#transcript.say(`Effort: ${this.#effortName() || 'what the CLI chooses'}, from the next message on.`)
     this.#tui.requestRender()
   }

@@ -1,5 +1,6 @@
+import { stripVTControlCharacters } from 'node:util'
 import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { answeredWords, botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
 
@@ -21,6 +22,42 @@ test('a question that Vecdo Bot looks at or prepared says so, and only what it k
     'What changes: Version 1.4 goes live.',
     'Why you: It puts something live.',
   ])
+})
+
+test('a long text on a card stays set in where the screen breaks it', () => {
+  const screen = new Screen(() => 'Saya')
+  const text = `Change it?\nSays (written by Vecdo Bot):\n  | ${'More of it. '.repeat(20)}\n  | \n  | End.\nThat is all.`
+  const words = { title: 'Change it?', rows: [], notes: [], back: 'Ask.', button: 'Change it' }
+  const event: TurnEvent = { type: 'card.asked', cardId: 'c1', kind: 'automation', words, text }
+  screen.show({ event, at: 0 })
+  const rows = screen.render(60).map((row) => stripVTControlCharacters(row).trimEnd())
+  const [first, last] = [
+    rows.findIndex((row) => row.includes('Says')),
+    rows.findIndex((row) => row.includes('That is')),
+  ]
+  expect(last - first).toBeGreaterThan(5)
+  for (const row of rows.slice(first + 1, last)) expect(row).toMatch(/^ {4}\|/)
+  expect(
+    rows
+      .slice(first + 1, last)
+      .join(' ')
+      .match(/More/g),
+  ).toHaveLength(20)
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(60)
+  // The same where it is only printed, and as it is when that goes into a file.
+  const { columns } = process.stdout
+  onTestFinished(() => void Object.assign(process.stdout, { columns }))
+  const printed = (width: number | undefined) => {
+    Object.assign(process.stdout, { columns: width })
+    const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+    new Printer([], 'Checkout').show({ event, at: 0, seq: 1, turnId: 't1', chatId: 'c1' } as ChatEvent)
+    const said = stripVTControlCharacters(print.mock.calls.flat().join('\n')).trimEnd().split('\n')
+    print.mockRestore()
+    return said
+  }
+  expect(printed(60).slice(2, -1).length).toBeGreaterThan(5)
+  for (const row of printed(60).slice(2, -1)) expect(row).toMatch(/^ {2}\| .{0,56}$|^ {2}\|$/)
+  expect(printed(undefined).join('\n')).toBe(text)
 })
 
 test('an answer of Vecdo Bot is named as its own, on the screen and in what is printed', () => {

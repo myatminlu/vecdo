@@ -38,7 +38,7 @@ import {
   whenWords,
 } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
-import { Lines, spokenText } from './parts.ts'
+import { cardText, Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
 /**
@@ -215,9 +215,11 @@ export class Transcript extends Container {
         break
       case 'lead.asked':
       case 'lend.asked':
-      case 'card.asked':
       case 'handed':
         this.say(event.text, quiet)
+        break
+      case 'card.asked':
+        this.#add(cardText(event.text))
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
