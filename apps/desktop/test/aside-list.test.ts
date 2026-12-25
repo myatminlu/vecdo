@@ -321,8 +321,20 @@ test('the hand that presses shakes the pointer onto a button beside it, and noth
   shake(first, 396)
   await press(first, 396)
   expect(asked).toEqual([])
+  // One that came under it is not reached by a movement on it.
+  stand.clear()
+  settle()
+  move(document.body, 396)
+  settle()
+  stand.set(400, first)
+  shake(first, 397)
+  shake(first, 404)
+  await press(first, 404)
+  expect(asked).toEqual([])
+
   // Chrome tells of a pointer that stands still too, when the page moves, and that is no movement.
   stand.clear()
+  settle()
   move(document.body, 394)
   for (let told = 0; told < 10; told++) {
     clock += 50
@@ -335,6 +347,7 @@ test('the hand that presses shakes the pointer onto a button beside it, and noth
 
   // Who stopped just beside it, and then goes well into it, goes there by hand.
   stand.clear()
+  settle()
   move(document.body, 394)
   settle()
   stand.set(400, first)
@@ -447,6 +460,7 @@ test('where the pointer rests stops no press with the keys and none with a finge
 
   settle()
   stand.set(400, second)
+  await frames()
   await press(second, 402, { pointerType: 'touch' })
   expect(asked.slice(1)).toEqual([LET_2])
 
@@ -585,6 +599,18 @@ test('a press of a pointer that nobody knew yet waits like one that something ca
   // With the keys nothing has to come under anything.
   await act(async () => button.click())
   expect(pressed).toHaveLength(3)
+})
+
+test('a list that is gone asks no more what stands under the pointer', async () => {
+  const { close, move } = await two()
+  const asks = vi.fn(() => null)
+  document.elementFromPoint = asks
+  move(document.body, 300)
+  expect(asks).toHaveBeenCalled()
+  await close()
+  asks.mockClear()
+  move(document.body, 700)
+  expect(asks).not.toHaveBeenCalled()
 })
 
 test('the window follows the pointer from its beginning, before any list is there', async () => {
