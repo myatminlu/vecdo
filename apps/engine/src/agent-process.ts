@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { cliFolders, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
+import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
 import { jobbed, noteStartFailure } from './windows-helper.ts'
 
@@ -69,7 +69,11 @@ export class AgentProcess {
         : spawn(file, args, { cwd, env, detached: !isWindows, stdio: 'pipe', windowsHide: true })
     ) as ChildProcessWithoutNullStreams
     this.#child = child
-    this.lines = createInterface({ input: child.stdout })
+    const lines = createInterface({ input: child.stdout })
+    this.lines = lines
+    // Nothing tells the lines of an output that is closed before its end: they would wait for more for ever.
+    child.stdout.on('close', () => lines.close())
+    endsWithItsProgram(child)
     this.#closed = new Promise((resolve) => child.on('close', () => resolve()))
     child.on('error', (error) => (this.stderr = error.message))
     child.stderr.on('data', (data) => {
@@ -88,7 +92,6 @@ export class AgentProcess {
       agentFolders.delete(pid)
       alive?.destroy()
       this.kill() // what the CLI started and left behind
-      setTimeout(() => child.stdout.destroy(), 2 * KILL_AFTER_MS).unref()
     })
   }
 

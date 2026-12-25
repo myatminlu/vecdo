@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import { afterAll, expect, onTestFinished, test, vi } from 'vitest'
-import { temporaryRepository } from './helpers.ts'
+import { isAlive, temporaryRepository } from './helpers.ts'
 
 // The launcher reads where the engine is from VECDO_HOME when it is loaded, and the engine it starts gets it too.
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-launch-')))
@@ -137,5 +137,26 @@ test.skipIf(process.platform === 'win32')(
       await expect(openEngine({ node: nodeAfter(end) }), end).rejects.toThrow('The engine did not start. See ')
       expect(performance.now() - started, end).toBeLessThan(30_000)
     }
+  },
+)
+
+// Like one of 0.1.6, which waits for ever for an agent that never ends.
+test.skipIf(process.platform === 'win32')(
+  'an engine that takes the order to stop and never ends is ended, so that the next one can start',
+  async () => {
+    await stopEngine()
+    const never = new URL('fakes/never-ends.mjs', import.meta.url).href
+    ;(await openEngine({ node: nodeAfter(`export NODE_OPTIONS='--import=${never}'`) })).close()
+    const pid = readInfo()?.pid ?? 0
+    const file = join(home, 'never-ends')
+    writeFileSync(file, '')
+    onTestFinished(() => rmSync(file, { force: true }))
+    expect(await stopEngine(undefined, 1_500)).toBe(true)
+    expect(isAlive(pid)).toBe(false)
+    rmSync(file)
+    const client = await openEngine()
+    expect(readInfo()?.pid).not.toBe(pid)
+    expect(await client.request('engine.status', {})).toEqual({ running: 0 })
+    client.close()
   },
 )
