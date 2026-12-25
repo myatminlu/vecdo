@@ -391,6 +391,81 @@ test('another account, another model and another task are chosen from lists', as
   await sees('There is no /nonsense')
 })
 
+test('a new task starts with the login that is set for it now, and with what the user chose here for it', async () => {
+  const { open, connect } = await setup()
+  const { sees, send } = await open()
+  const client = await connect()
+  const magpie = (await client.request('account.list', {})).find(({ label }) => label === 'Magpie')?.id ?? ''
+  await sees('Echo Parrot · Echo')
+  await send('first')
+  await sees('Done in')
+  // Set in the app while this screen is open. The open task keeps its login.
+  await client.request('settings.set', { startsOn: magpie })
+  await send('more')
+  await sees(/❯ more\s+more\s+Done in/)
+  await send('/new second')
+  await sees(/── second ─.*Echo Magpie, echo\s+second\s+Done in/s)
+  await send('/account parrot')
+  await sees(/Echo Parrot · Echo +second/)
+  await send('/new third')
+  await sees(/── third ─.*Echo Parrot, echo\s+third\s+Done in/s)
+  // That was for this one task.
+  await send('/new')
+  await sees(/Echo Magpie · Echo +new task/)
+  // One that the user paused meanwhile is not taken by itself.
+  await client.request('account.pause', { id: magpie, pause: { from: Date.now(), until: null } })
+  await send('/new fourth')
+  await sees(/── fourth ─.*Echo Parrot, echo\s+fourth\s+Done in/s)
+  // One that was removed keeps its name where it worked.
+  await client.request('account.remove', { id: magpie })
+  await send('/new')
+  await sees(/Echo Parrot · Echo +new task/)
+  await send('/tasks second')
+  await sees(/── second ─.*Echo Magpie, echo\s+second\s+Done in/s)
+})
+
+test('/new takes no login that has nothing left, nor that of a task which is opened while it waits', async () => {
+  const echo = echoAdapter({ delayMs: 0 })
+  const cli = { ms: 0, used: 0 }
+  const claude: AgentAdapter = {
+    ...echo,
+    check: async (account) => {
+      await new Promise((resolve) => setTimeout(resolve, cli.ms))
+      const limit = { period: 'week' as const, model: null, usedPercent: cli.used, resetsAt: null, minutes: 10_080 }
+      return { ...(await echo.check(account, null)), limits: [limit] }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude })
+  for (const [family, label] of [
+    ['claude', 'Magpie'],
+    ['echo', 'Cody'],
+  ] as const)
+    await add(family, label)
+  const client = await connect()
+  const magpie = (await client.request('account.list', {})).find(({ label }) => label === 'Magpie')?.id ?? ''
+  const uses = async (percent: number) => {
+    cli.used = percent
+    await client.request('account.check', { id: magpie })
+  }
+  await client.request('settings.set', { startsOn: magpie })
+  const one = await open()
+  await one.sees('Claude Magpie · Echo')
+  await one.send('/account cody')
+  await one.sees('Echo Cody · Echo')
+  await one.send('first')
+  await one.sees('Done in')
+  await uses(100)
+  await one.send('/new second')
+  await one.sees(/── second ─.*Echo Cody, echo\s+second\s+Done in/s)
+  await uses(0)
+  // The other task opens while the CLIs still say what they have.
+  cli.ms = 1500
+  const other = await open()
+  await other.send('/new third')
+  await other.send('/tasks first')
+  await other.sees(/── third ─.*Claude Magpie, echo\s+third\s+Done in/s)
+})
+
 test('in a folder that cannot be a project, the user chooses one', async () => {
   const { folder, open } = await setup()
   const lost = await open({ in: folder }) // it holds the data of Vecdo

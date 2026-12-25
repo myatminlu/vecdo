@@ -297,7 +297,7 @@ async function open() {
   onTestFinished(() => errors.mockRestore())
   const choice = { workspaceIds: all.map(({ workspace }) => workspace.id) }
   const press = async () => {
-    await cards.press({ id, words, choice }, (work) => work())
+    await cards.press({ id, words, choice }, (_, work) => Promise.resolve(work()))
     const said = [expect.stringContaining('ended could not'), expect.anything()]
     await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(...said), { timeout: 30_000 })
   }

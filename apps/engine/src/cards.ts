@@ -10,6 +10,8 @@ import {
   methods,
   type Params,
   RequestError,
+  type Settings,
+  type Subject,
   settingSubjects,
   type Turn,
 } from '@vecdo/protocol'
@@ -19,8 +21,8 @@ import { withoutSecrets } from './masking.ts'
 import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
-import { inLine, withoutUnseen } from './vecdo-bot-lines.ts'
-import { afterOwner, ownersWords } from './vecdo-bot-owner.ts'
+import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
+import { afterOwner, isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { cardTool } from './vecdo-bot-words.ts'
 
 // The cards that Vecdo Bot prepares and the user presses, as the owner decided on 2026-12-23 (D1), for what the bot may
@@ -30,7 +32,7 @@ import { cardTool } from './vecdo-bot-words.ts'
 //
 // - Text of a page or an issue makes the bot propose something. A card comes only after words that the user wrote in that
 //   turn, a few for each message, of a kind on a fixed list, with values that its kind checks. None of its words is from
-//   the bot but where the card says so, and it says when the bot had words of the outside before it.
+//   the bot but where the card says so, and it says when the bot had words of the outside before it in that turn.
 // - A card says something else than it does. The press sends back all that the card said, which has to be what is kept;
 //   the kind writes it anew and has to say the same; `apply` gets the kept change, which nothing can alter; settings are
 //   changed here, from the signed words; and no letter that nobody sees is on a card.
@@ -52,8 +54,11 @@ const LISTED = 200
 const TOLD = 6
 const TOLD_MS = 2 * OPEN_MS
 
-/** Does the work of a press with the signature of the user's app kept beside it, see `Devices.keeping`. */
-export type Keeps = <T>(work: () => Promise<T>) => Promise<T>
+/**
+ * Does the work with the signature of a press kept beside some of what that press grants, see `Devices.keeping`. While it
+ * works, a setting that it grants reads as it is at first, because the old value has no signature any more.
+ */
+export type Keeps = <T>(subjects: readonly Subject[], work: () => T | Promise<T>) => Promise<T>
 
 type Outside = CardAt['outside']
 
@@ -98,10 +103,20 @@ export class Cards {
   begin(): void {
     for (const row of this.#store.openCards()) {
       if (row.state !== 'doing') continue
-      if (row.begunAt === null) this.#store.changeCard(row.id, { state: 'open', choice: null })
+      if (row.begunAt === null) this.#waitAgain(row)
       else this.#works.set(row.id, this.#settle(row))
     }
     this.tick()
+  }
+
+  /** A press that had not begun when the engine ended: the card waits again, unless it would have ended meanwhile. */
+  #waitAgain({ id, kind, about, at }: StoredCard): void {
+    const newer = this.#store
+      .listCards(LISTED)
+      .some((other) => other.id !== id && other.kind === kind && other.about === about && other.at >= at)
+    if (newer) this.#end(id, 'over', { said: REPLACED })
+    else if (!this.#store.botIsOn()) this.#end(id, 'over', { said: 'Vecdo Bot was turned off. Nothing was changed.' })
+    else this.#store.changeCard(id, { state: 'open', choice: null })
   }
 
   /**
@@ -117,8 +132,8 @@ export class Cards {
   // ---- What the bot does ----
 
   /**
-   * Shows the user a card for what the bot proposes. The bot reads only that it is there, or why not: what the card says is
-   * between Vecdo and the user, so that nothing can be found out by trying.
+   * Shows the user a card for what the bot proposes. The bot reads only that it is there, or in a sentence why not: what the
+   * card says is between Vecdo and the user, so that a kind tells little to a bot that only tries.
    */
   async prepare(turn: Turn, name: string, values: unknown): Promise<string> {
     const kind = this.#kinds.get(name)
@@ -141,7 +156,7 @@ export class Cards {
     }
     for (const old of this.#store.openCards()) {
       if (old.kind === name && old.about === about && old.state === 'open')
-        this.#end(old.id, 'over', { said: 'A newer card took its place. Nothing was changed.' })
+        this.#end(old.id, 'over', { said: REPLACED })
     }
     this.#store.addCard(card)
     this.#bot.noteAction('card', `Prepared a card for you: “${inLine(words.title, 200)}”`)
@@ -195,13 +210,24 @@ export class Cards {
       throw new BotRefused('This has letters that nobody sees, so the owner would not see all of it. Leave them out.')
   }
 
-  /** The task whose words from outside the bot has before it in this turn. */
+  /**
+   * The task whose words from outside the bot has before it in this turn. Only one that the user began, whoever leads it
+   * now, has a name that is surely not from an agent, which may have read them too, and not one that goes on with a chat of
+   * a CLI, which names it itself. Any other is told by its id and its project, so that what warns of words from outside
+   * has none in it.
+   */
   #outside(turnId: string): Outside {
     const chatId = this.#carried(turnId)
     if (chatId === null) return null
     const chat = this.#store.findChat(chatId)
-    const name = chat ? this.#store.getWorkspace(chat.workspaceId).name : 'a task that is gone'
-    return { chatId, name: inLine(withoutUnseen(name), 80) }
+    if (!chat) return { chatId, name: 'a task that is gone' }
+    const { id, name, leadChatId, projectId } = this.#store.getWorkspace(chat.workspaceId)
+    const [first] = this.#store.listTurns(id)
+    const begun = first && this.#store.startOf(first.id)
+    const named = begun && isOwners(begun) && !this.#store.findChat(first.chatId)?.continues
+    const own = leadChatId === null && named
+    const told = own ? name : `${shortId(chatId)} of ${this.#store.getProject(projectId).name}`
+    return { chatId, name: inLine(withoutUnseen(told).replace(QUOTES, ''), 80) }
   }
 
   // ---- What the user does ----
@@ -251,22 +277,30 @@ export class Cards {
     let began = false
     let ended: { state: CardState; done: CardDone }
     try {
+      const was = this.#settingsOf(words)
       await kind.check(change, { ...this.#at(row), choice })
       const other = otherwise(words, worded(kind, await kind.describe(change, this.#at(row)), row.outside))
       if (other) throw new CardRefused(other)
       signal.throwIfAborted()
-      const done = await keeps(async () => {
+      const done = await keeps([cardSubject(id)], async () => {
         signal.throwIfAborted()
         // By the signature that is kept now, and only of a device that still is the user's.
-        if (!this.#grants(row)) throw new CardRefused('Vecdo does not know the app that pressed it.')
+        this.#mustGrant([cardSubject(id)])
         this.#store.changeCard(id, { begunAt: this.#now() })
         began = true
         const wrote = (result: unknown) => void this.#store.changeCard(id, { result: shown(result) })
         const all = await kind.apply(change, { ...this.#at(row), choice, wrote, signal, stopped: stop.signal })
-        // Last, so that a kind that fails has changed none, and all at once.
-        if (!words.settings) return all
-        if (!this.#grants(row)) throw new CardRefused('The setting was changed meanwhile.')
-        this.#store.changeSettings(words.settings as Params<'settings.set'>)
+        const { settings } = words
+        if (!settings) return all
+        // Last, so that a kind that fails has changed none, and all in one step: what they grant is kept only for that, so
+        // that nobody reads a setting between its old value and its new one, however long the kind works.
+        const subjects = Object.entries(settings).flatMap(([key, value]) => settingSubjects(key, value))
+        if (canonical(this.#settingsOf(words)) !== canonical(was))
+          throw new CardRefused('The setting was changed meanwhile.')
+        await keeps(subjects, () => {
+          this.#mustGrant(subjects)
+          this.#store.changeSettings(settings as Params<'settings.set'>)
+        })
         return all
       })
       ended = { state: 'done', done }
@@ -290,10 +324,16 @@ export class Cards {
     }
   }
 
-  /** Whether a signature is kept for all that a press grants: the card itself, and each setting with its new value. */
-  #grants({ id, words }: StoredCard): boolean {
-    const settings = Object.entries(words.settings ?? {}).flatMap(([key, value]) => settingSubjects(key, value))
-    return [cardSubject(id), ...settings].every((subject) => this.#store.isGranted(subject))
+  /** Throws unless a signature of an app that is still the user's is kept for all of this. */
+  #mustGrant(subjects: readonly Subject[]): void {
+    if (!subjects.every((subject) => this.#store.isGranted(subject)))
+      throw new CardRefused('Vecdo does not know the app that pressed it.')
+  }
+
+  /** The settings that a card changes, as they are now. */
+  #settingsOf({ settings }: CardWords): Partial<Settings> {
+    const now = Object.entries(this.#store.getSettings())
+    return Object.fromEntries(now.filter(([key]) => settings && Object.hasOwn(settings, key)))
   }
 
   /**
@@ -399,6 +439,10 @@ export class Cards {
   }
 }
 
+const REPLACED = 'A newer card took its place. Nothing was changed.'
+/** What could end the name of a task early where the engine quotes it. */
+const QUOTES = /["“”„‟«»]/g
+
 /** What the kind wrote, with what the engine itself has to say on every card. */
 function worded(kind: AnyCardKind, said: CardWords, outside: Outside): CardWords {
   const warning =
@@ -454,11 +498,15 @@ const inText = ({ title, warning, rows, notes, back, button }: CardWords): strin
   [
     title,
     ...(warning ? [warning] : []),
-    ...rows.map(({ label, now, will }) => {
-      const said = [now, will === now ? undefined : will].flatMap((text) =>
-        text === undefined ? [] : inLine(text, 200),
-      )
-      return `${label}: ${said.join(' → ')}${now !== undefined && will === undefined ? ' (goes away)' : ''}`
+    ...rows.flatMap(({ label, now, will, long, byBot }) => {
+      const name = `${label}${byBot ? ' (written by Vecdo Bot)' : ''}`
+      const goes = now !== undefined && will === undefined ? ' (goes away)' : ''
+      const texts = [now, will === now ? undefined : will].filter((text) => text !== undefined)
+      if (!long) return `${name}: ${texts.map((text) => inLine(text, 200)).join(' → ')}${goes}`
+      // Whole, as the app shows it, and each of its lines set in, so that none looks like a line of the card. The screen
+      // of the terminal keeps that where a line is wider than it is (`cardRows` in apps/cli/src/print.ts).
+      const whole = texts.map((text) => text.replace(/^/gm, '  | '))
+      return whole.length > 1 ? [`${name}, now:`, whole[0], `${name}, after:`, whole[1]] : [`${name}${goes}:`, ...whole]
     }),
     ...notes,
     `To go back: ${back}`,

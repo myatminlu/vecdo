@@ -6,7 +6,7 @@ import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { MIDDLES } from './middles.ts'
 import own from './PreparedCard.module.css'
-import { ENDED, PreparedCards, rowDoes, saysNew } from './prepared.ts'
+import { ENDED, GONE, PreparedCards, rowDoes, saysNew } from './prepared.ts'
 
 /**
  * In the chat of Vecdo Bot: what it prepared for the user, as the owner chose it on 2026-12-23 (D1). Every word is from
@@ -34,14 +34,16 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
   )
   const ended = state && ENDED[state]
   if (ended) {
-    const said = card?.said ?? 'It is over.'
+    const said = card === null ? GONE : (card?.said ?? 'It is over.')
     return (
       <>
         <div className={styles.line}>
           <span className={own[ended.look]}>{ended.word}</span>
           <span className={styles.words}>
             {words.title} {said}
-            {ended.again && <span className={styles.state}> Ask Vecdo Bot for a new card if you still want it.</span>}
+            {card && ended.again && (
+              <span className={styles.state}> Ask Vecdo Bot for a new card if you still want it.</span>
+            )}
           </span>
           <span className={styles.back} data-copy="skip">
             <Button look="ghost" aria-expanded={opened} onClick={() => setOpened(!opened)}>
@@ -51,6 +53,7 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
         </div>
         {opened ? (
           <section className={own.over} aria-label={words.title}>
+            {words.warning && <p className={own.warning}>{words.warning}</p>}
             {!middle?.hasRows && <Said words={words} />}
             {drawn}
             <Rest words={words} />

@@ -9,6 +9,7 @@ import {
   type Effort,
   type Family,
   newTaskModel,
+  newTaskStart,
   type Project,
   mostLeft as protocolMostLeft,
   startWith as protocolStartWith,
@@ -186,10 +187,13 @@ export function mostLeft(accounts: Account[]): Account {
   return best
 }
 
-/** The login and model that a new task starts with, by the rule of `startWith` in the protocol, or why there is none. */
+/**
+ * The login, model and effort that a new task starts with, or why there is none: what the app shows too, by
+ * `newTaskStart` of the protocol. Without a model only while no login has said which ones it has.
+ */
 export function startWith(accounts: Account[], settings: StartSettings): Start {
   if (usualAccounts(accounts).length === 0 && accounts.length > 0) throw new Error(ONLY_KEYS)
-  const start = protocolStartWith(accounts, settings)
+  const start = newTaskStart(accounts, settings) ?? protocolStartWith(accounts, settings)
   if (!start) throw new Error(NOBODY)
   return start
 }

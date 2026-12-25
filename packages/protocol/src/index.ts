@@ -1617,6 +1617,18 @@ export function tightestLimit(limits: LimitWindow[], model: string | null, now =
   return first ?? null
 }
 
+/**
+ * When an account that has nothing left for a model has something again: once the last of its full limits has reset.
+ * `null` while something is left, and when one of them does not say when.
+ */
+export function leftAgainAt(limits: LimitWindow[], model: string | null, now = Date.now()): number | null {
+  const resets = limitsFor(limits, model)
+    .filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || w.resetsAt > now))
+    .map((w) => w.resetsAt)
+  const known = resets.filter((at) => at !== null)
+  return known.length > 0 && known.length === resets.length ? Math.max(...known) : null
+}
+
 /** Older than this, what an account has left may be something else by now, because agents and other apps use it. */
 export const LIMITS_FRESH_MS = 30 * 60_000
 
@@ -1813,8 +1825,8 @@ export type StartSettings = Pick<Settings, 'startsOn' | 'lastUsed' | 'defaults'>
 /**
  * The login that the user set for new tasks, else that of the last message, while it is signed in and has something left,
  * else the login of the same agent with the most left, and else the usual one. Its model and effort are the "Model for
- * new tasks" of its agent, else those of the last message. Reads only what the accounts say already. `null` when no login
- * is signed in, also when there are only API keys, which are never chosen without asking.
+ * new tasks" of its agent, else those that the user last used with that agent. Reads only what the accounts say already.
+ * `null` when no login is signed in, also when there are only API keys, which are never chosen without asking.
  */
 export function startWith(accounts: Account[], settings: StartSettings): Start | null {
   const start = startingLogin(accounts, settings)
@@ -1829,22 +1841,24 @@ function startingLogin(accounts: Account[], { startsOn, lastUsed, defaults }: St
   const uses = Object.values(lastUsed)
     .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
-  // The one that the user set counts as that of the last message, with the model and effort that they last used there.
+  // The one that the user set counts as that of the last message. What they last used with its agent comes along, also from
+  // another login: the model that they work with changes only when they change it.
   const set = accounts.find((a) => a.kind === 'login' && a.id === startsOn)
-  const unused = set && { accountId: set.id, model: null, effort: null }
-  const last = set ? (uses.find(({ accountId }) => accountId === set.id) ?? unused) : uses[0]
-  const before = last && accounts.find((a) => a.id === last.accountId)
-  if (last && before) {
+  const loginOf = ({ accountId }: { accountId: string }) => accounts.find(({ id }) => id === accountId)
+  const last = set ? uses.find((use) => loginOf(use)?.family === set.family) : uses[0]
+  const before = set ?? (last && loginOf(last))
+  if (before) {
+    const lists = ({ info }: Account, model?: string) => info?.models.some(({ id }) => id === model) ?? false
+    const had = (account: Account) =>
+      last && (account.id === last.accountId || lists(account, last.model))
+        ? { model: last.model, effort: last.effort }
+        : { model: null, effort: null }
     // For the model that it would start with, which can have a limit of its own.
     const own = defaults[before.family]?.model
-    const left = (account: Account) =>
-      leftOf(account, (account.info?.models.some((m) => m.id === own) ? own : last.model) ?? undefined)
-    if (usableLogin(before) && left(before) > 0) return { account: before, model: last.model, effort: last.effort }
+    const left = (account: Account) => leftOf(account, (lists(account, own) ? own : had(account).model) ?? undefined)
+    if (usableLogin(before) && left(before) > 0) return { account: before, ...had(before) }
     const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
-    if (best && left(best) > 0) {
-      const has = best.info?.models.some((m) => m.id === last.model) ?? false
-      return { account: best, model: has ? last.model : null, effort: has ? last.effort : null }
-    }
+    if (best && left(best) > 0) return { account: best, ...had(best) }
   }
   const account = mostLeft(logins)
   return account ? { account, model: null, effort: null } : null

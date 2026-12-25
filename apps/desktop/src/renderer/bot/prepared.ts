@@ -21,6 +21,15 @@ export const preparedCards = (cards: BotCard[] | null, client: Pick<EngineClient
   leave: (id: string) => client.request('bot.leaveCard', { id }),
 })
 
+/**
+ * What the user has chosen on each card that waits, for as long as the window is open: the chat takes a card away and
+ * draws it anew, like when they look at another task and come back.
+ */
+export const CHOSEN = new Map<string, unknown>()
+
+/** Of a card so old that the engine no longer lists it, the app does not know how it ended, and claims nothing. */
+export const GONE = 'It is over. How it ended is too long ago to be shown here.'
+
 /** What a line of a card does: it stays, changes, comes or goes. */
 export type RowDoes = 'stays' | 'changes' | 'comes' | 'goes'
 export const rowDoes = ({ now, will }: CardRow): RowDoes =>

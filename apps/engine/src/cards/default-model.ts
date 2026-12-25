@@ -5,11 +5,11 @@ import {
   EFFORT_NAMES,
   Effort,
   FAMILY_NAMES,
+  leftAgainAt,
   type Model,
   newTaskStart,
   type Settings,
   type Start,
-  tightestLimit,
 } from '@vecdo/protocol'
 import { z } from 'zod'
 import { loginName } from '../references.ts'
@@ -97,8 +97,11 @@ export const defaultModel = cardKind({
     if (!before || !after) throw new CardRefused('No login is signed in.')
     const changesModel = !same(was.defaults, will.defaults)
     const old = was.defaults[account.family]
-    // What the user has not set moves with their messages. What the card promises is in its title.
-    const moves = !isSet(was, before) || !isSet(will, after)
+    // What the user has not set moves with their messages, and so does the model where a login does not have the one that
+    // is set. What the card promises is in its title. No message changes which lines move, nor which notes there are:
+    // else a press would be refused for nothing.
+    const moves = !was.startsOn || !will.startsOn || !isSet(was, before) || !isSet(will, after)
+    const wasOn = was.startsOn ? store.getAccount(was.startsOn).family : null
     return {
       title: `Start new tasks ${inWords(store, change)}?`,
       rows: [
@@ -117,8 +120,8 @@ export const defaultModel = cardKind({
               `The model and effort count for new tasks on every login of ${family}, and for what Vecdo Bot and the Decider start there, unless something else is set for that.`,
             ]
           : []),
-        // The lines say what new tasks have now, which is of another agent then.
-        ...(changesModel && old && before.account.family !== account.family
+        // The lines say what new tasks have now, which can be of another agent.
+        ...(changesModel && old && wasOn !== account.family
           ? [`Until now ${withEffort(account, old)} was set for ${family}.`]
           : []),
       ],
@@ -133,10 +136,14 @@ export const defaultModel = cardKind({
 
   // The settings of the card are all that it changes, and those the base stores itself, right after this.
   apply: () => ({ said: SO }),
-  settle: ({ will }, { parts: { store } }) =>
-    same(setNow(store), will)
-      ? { state: 'done', said: SO }
-      : { state: 'failed', said: 'Vecdo ended before it was changed, so nothing was.' },
+  settle: ({ was, will }, { parts: { store } }) => {
+    const now = setNow(store)
+    if (same(now, will)) return { state: 'done', said: SO }
+    if (same(now, was)) return { state: 'failed', said: 'Vecdo ended before it was changed, so nothing was.' }
+    return {
+      ...{ state: 'failed', said: 'Vecdo ended while it did this. Look in Settings › Accounts what is set there now.' },
+    }
+  },
 })
 
 const SO = 'New tasks start like that now.'
@@ -148,13 +155,17 @@ function setNow(store: Store): Starts {
   return { startsOn, defaults }
 }
 
-/** With what a new task starts by these settings, as long as the login that they name has something left. */
+/**
+ * With what a new task starts by these settings, as long as the login that they name can be used and has something left.
+ * So a card says the same of the login that was set until now, also when that is paused or signed out before the press.
+ */
 function startOf(store: Store, set: Starts) {
-  const accounts = store.listAccounts()
-  const settings = { ...store.getSettings(), ...set }
-  const own = accounts.filter(({ id }) => id === set.startsOn)
-  const unused = own.map((account) => ({ ...account, info: account.info && { ...account.info, limits: [] } }))
-  return newTaskStart(unused, settings) ?? newTaskStart(accounts, settings)
+  const accounts = store.listAccounts().map((account) => {
+    const { id, info } = account
+    if (id !== set.startsOn || !info) return account
+    return { ...account, email: null, pause: null, info: { ...info, signedIn: true, limits: [] } }
+  })
+  return newTaskStart(accounts, { ...store.getSettings(), ...set })
 }
 
 /** The login, when new tasks can start on it by themselves. */
@@ -175,7 +186,10 @@ function defaultOf(store: Store, account: Account, was: Starts, model?: string, 
     return undefined
   }
   const now = startOf(store, { ...was, startsOn: account.id })
+  // The bot did not say which model is set now, so what is wrong with the effort is not told with its name either.
   const { id, name, efforts } = modelNamed(account, model ?? now?.model ?? '')
+  if (!model && effort && effort !== AUTO && !efforts.some((each) => each === effort))
+    throw new CardRefused(`The model that new tasks start with now has no effort “${effort}”. Name a model with it.`)
   if (!effort)
     return { model: id, effort: efforts.find((each) => each === now?.effort && each !== 'ultracode') ?? null }
   const wanted = efforts.find((each) => each === effort) ?? null
@@ -211,18 +225,23 @@ function inWords(store: Store, { was, will, accountId }: Change): string {
 /** Whether the user set the model that new tasks start with. */
 const isSet = ({ defaults }: Starts, { account, model }: Start): boolean => defaults[account.family]?.model === model
 
-const loginOf = (store: Store, { startsOn }: Starts, { account }: Start): string =>
-  startsOn ? nameOf(store, store.getAccount(startsOn)) : `That of your last message, now ${nameOf(store, account)}`
+function loginOf(store: Store, { startsOn }: Starts, { account }: Start): string {
+  if (startsOn) return nameOf(store, store.getAccount(startsOn))
+  const [last] = Object.values(store.getSettings().lastUsed).sort((a, b) => b.at - a.at)
+  // Another one before the first message, and while that login has nothing left, is paused or is signed out.
+  return `That of your last message, ${last?.accountId === account.id ? 'now' : 'for now'} ${nameOf(store, account)}`
+}
 
 function modelOf(store: Store, set: Starts, start: Start & { model: string }): string {
   const { account, model } = start
-  if (isSet(set, start)) return modelName(account, model)
-  const last = store.getSettings().lastUsed[account.family]
-  const why =
-    last?.accountId === account.id && last.model === model
-      ? 'as in your last message there'
-      : `the default of ${FAMILY_NAMES[account.family]}`
-  return `${modelName(account, model)}, ${why}`
+  const name = modelName(account, model)
+  if (isSet(set, start)) return name
+  const agent = FAMILY_NAMES[account.family]
+  if (store.getSettings().lastUsed[account.family]?.model === model)
+    return `${name}, as in your last message to ${agent}`
+  return account.info?.models.some(({ id, isDefault }) => id === model && isDefault)
+    ? `${name}, the default of ${agent}`
+    : name
 }
 
 const effortOf = ({ effort }: Start): string => (effort ? EFFORT_NAMES[effort] : 'Model default')
@@ -233,8 +252,11 @@ const withEffort = (account: Account, { model, effort }: { model: string; effort
 /** A login as the user knows it, told apart from another of the same name. */
 function nameOf(store: Store, account: Account): string {
   const name = loginName(account)
-  const twin = store.listAccounts().some((other) => other.id !== account.id && loginName(other) === name)
-  return twin ? `${name}, ${account.info?.email ?? shortId(account.id)}` : name
+  const twins = store.listAccounts().filter((other) => other.id !== account.id && loginName(other) === name)
+  if (twins.length === 0) return name
+  const email = account.info?.email
+  const tells = email && twins.every(({ info }) => info?.email !== email) ? email : shortId(account.id)
+  return `${name}, ${tells}`
 }
 
 /** A model as the user knows it, told apart from another of the same name. */
@@ -244,11 +266,20 @@ function modelName({ info }: Account, model: string): string {
   return inLine(twin ? `${name} (${model})` : name, 80)
 }
 
-/** Where new tasks start while the login that is set has nothing left. */
-function meanwhile(store: Store, will: Starts, { account, model }: Start, now: number): CardRow[] {
+/** With what new tasks start while the login that is set has nothing left. */
+function meanwhile(store: Store, will: Starts, { account, model, effort }: Start, now: number): CardRow[] {
   const start = newTaskStart(store.listAccounts(), { ...store.getSettings(), ...will })
-  if (!will.startsOn || !start || start.account.id === account.id) return []
-  const until = tightestLimit(store.getAccount(account.id).info?.limits ?? [], model, now)?.resetsAt
-  const left = `${nameOf(store, account)} has nothing left${until ? ` until ${clock(until)}` : ''}`
-  return [{ label: 'For now', will: `${left}, so new tasks start on ${nameOf(store, start.account)}`, moves: true }]
+  if (!will.startsOn || !start) return []
+  const other = start.account.id !== account.id
+  const otherwise = start.model !== model || start.effort !== effort
+  if (!other && !otherwise) return []
+  const until = leftAgainAt(store.getAccount(account.id).info?.limits ?? [], model, now)
+  const left = `${nameOf(store, account)} has nothing left${model ? ` for ${modelName(account, model)}` : ''}${until ? ` until ${clock(until)}` : ''}`
+  const how = [
+    ...(otherwise ? [`with ${withEffort(start.account, start)}`] : []),
+    ...(other ? [`on ${nameOf(store, start.account)}`] : []),
+  ].join(' ')
+  // What the press brings until the limit resets. Twice the same, so that it stands there as a plain line.
+  const said = `With this, new tasks start ${how} at first, because ${left}`
+  return [{ label: 'For now', now: said, will: said, moves: true }]
 }
