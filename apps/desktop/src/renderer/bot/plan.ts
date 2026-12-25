@@ -178,6 +178,8 @@ export interface BotSide {
   unread: boolean
   /** The workspaces of the tasks that it leads, for the mark on their rows. */
   led: string[]
+  /** Everything as it is handed over at once, for the mark on the projects that came with it. */
+  everything: VecdoBot['everything']
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
@@ -216,7 +218,8 @@ export function sideOf(
   const computer = data.projects.find((project) => project.computer)?.id ?? null
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), hides }
+  const all = bot.on ? (bot.everything ?? null) : null
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -250,11 +253,20 @@ export function stoppedWords(
   }
 }
 
-/** The banner over its chat after a trip wire was touched: it answers nothing any more, and leads its tasks on. */
-export function haltedWords({ at, why }: NonNullable<VecdoBot['halted']>): { strong: string; rest: string } {
+/**
+ * The banner over its chat after a trip wire was touched: it answers nothing any more, and leads its tasks on. `unasked`:
+ * everything is handed over, so what they ask does not come to the user either.
+ */
+export function haltedWords(
+  { at, why }: NonNullable<VecdoBot['halted']>,
+  unasked = false,
+): { strong: string; rest: string } {
+  const asks = unasked
+    ? 'Vecdo itself answers what its tasks ask, or sets it aside for you'
+    : 'what its tasks ask comes to you'
   return {
     strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
-    rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so what its tasks ask comes to you.`,
+    rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
   }
 }
 

@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useContext } from 'react'
+import { BUT, Everything, FULL_STILL, mergesNow, neverList } from './everything.ts'
 import styles from './HandOver.module.css'
 
 /**
@@ -23,6 +24,7 @@ export function HandRows({
   /** Whether it has Full access, or which of several projects have it, in words like "Web has it". */
   full: boolean | string
 }) {
+  const merges = mergesNow(useContext(Everything))
   const words = one
     ? {
         does: 'It watches the task, writes to it and answers what can be undone.',
@@ -43,11 +45,13 @@ export function HandRows({
         {picked}
       </HandRow>
       <HandRow name="From now on">{answering ? words.does : words.doesLess}</HandRow>
-      <HandRow name="Stays yours">Money, passwords, sign-ins, production, releases and the main branch.</HandRow>
+      <HandRow name="Stays yours">
+        {neverList(merges)}, {BUT}.
+      </HandRow>
       {full && (
         <HandRow name="Full access">
           {typeof full === 'string' ? `${full}. ` : ''}
-          {words.guard}
+          {words.guard} {FULL_STILL}
         </HandRow>
       )}
     </dl>

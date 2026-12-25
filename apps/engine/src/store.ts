@@ -54,6 +54,7 @@ import {
   type LimitCheck,
   type LimitWindow,
   lastStatusJson,
+  leadsProject,
   ledTasks,
   lentSubject,
   type NetworkHost,
@@ -834,10 +835,8 @@ export class Store {
   }
 
   /** Whether Vecdo Bot leads a whole project: the user handed it over by itself, or with everything. */
-  leadsProject({ id, computer, handedAt }: Pick<Project, 'id' | 'computer' | 'handedAt'>): boolean {
-    if (handedAt) return true
-    const everything = computer ? null : this.handedEverything()
-    return everything !== null && !everything.kept.includes(id)
+  leadsProject(project: Pick<Project, 'id' | 'computer' | 'handedAt'>): boolean {
+    return leadsProject(project, this.handedEverything())
   }
 
   /**

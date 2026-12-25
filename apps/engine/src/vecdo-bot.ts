@@ -584,9 +584,16 @@ export class VecdoBot implements BotWakes {
   /**
    * "Hand over everything, and stop asking me", as the owner chose on 2026-12-24: every project but This computer, with
    * what begins there later, until a time or until they take it back. What they had handed over one by one stays so, and
-   * goes on when this is over. "Take everything back" ends all of it, but what the bot started itself.
+   * goes on when this is over. "Take everything back" ends all of it, but what the bot started itself. The apps hear of it
+   * before the answer, so that none of them says for a moment that it is not so.
    */
-  handEverything({ to, until = null }: Params<'bot.handEverything'>): VecdoBotState {
+  handEverything(asked: Params<'bot.handEverything'>): VecdoBotState {
+    this.#handEverything(asked)
+    this.#tell()
+    return this.get()
+  }
+
+  #handEverything({ to, until = null }: Params<'bot.handEverything'>): void {
     const botId = this.#known()
     const now = this.#now()
     // For a request that hands over the server does it, before the new signature takes the place of the old one.
@@ -596,7 +603,7 @@ export class VecdoBot implements BotWakes {
     if (!to) {
       const projects = this.#store.handedProjects(now)
       const tasks = this.#store.listWorkspaces().filter(({ handedAt }) => handedAt)
-      if (!before && projects.length + tasks.length === 0) return this.get()
+      if (!before && projects.length + tasks.length === 0) return
       this.#log('taken', 'You took everything back.')
       this.#endForUser(now)
       for (const { id } of projects) this.#store.setProjectHanded(id, null)
@@ -604,23 +611,22 @@ export class VecdoBot implements BotWakes {
       this.#settle()
       // What it looked at there is the user's again, now.
       this.#gate?.tick()
-      return this.get()
+      return
     }
     this.#mayBeHanded(until)
-    if (before && before.until === until) return this.get()
+    if (before && before.until === until) return
     // Its card begins anew with a new time. What the one before still told, and they never put away, stays in the chat.
     const { time } = this.#store.getAway()
     if (!before && time?.unsaid) this.#saySummary(time.unsaid)
     this.#log('handed', `You handed over everything${untilWords(until)}, and are not asked meanwhile.`)
     this.#store.setEverything({ at: before?.at ?? now, until, kept: before?.kept ?? [] })
-    if (before) return this.get()
+    if (before) return
     this.#settle()
     // They want all of it to go on, also when it had stopped itself before.
     if (this.#store.getBot().halted) this.#gate?.switched(true)
     this.#wake('bot.everything', `everything:${now}`, botId, {}, now + this.#delays.soonMs)
     // What waits in those tasks waits for them no more.
     this.#gate?.tick()
-    return this.get()
   }
 
   /** The chat of the bot, once the user has turned it on. */
@@ -1676,14 +1682,19 @@ export class VecdoBot implements BotWakes {
     if (this.#closed || this.#telling || !this.#store.getBot().chatId) return
     this.#telling = setTimeout(() => {
       this.#telling = null
-      if (this.#closed) return
-      const bot = this.get()
-      const now = JSON.stringify({ ...bot, board: { ...bot.board, at: 0 } })
-      if (now === this.#told) return
-      this.#told = now
-      this.#store.botChanged(bot)
+      this.#tell()
     }, this.#delays.boardMs)
     this.#telling.unref()
+  }
+
+  /** Clients hear it now. */
+  #tell(): void {
+    if (this.#closed) return
+    const bot = this.get()
+    const now = JSON.stringify({ ...bot, board: { ...bot.board, at: 0 } })
+    if (now === this.#told) return
+    this.#told = now
+    this.#store.botChanged(bot)
   }
 }
 

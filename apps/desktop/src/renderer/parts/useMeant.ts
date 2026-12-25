@@ -27,7 +27,10 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
       // A click with the keys has no pointer that went down before it.
       const before = held && event.detail > 0
       held = false
-      if (!before && !early(event)) return
+      // The second of a double click is of the first, also when that was on something over it, which folded then: that
+      // moves this part, and nothing of its own changes.
+      const second = event.detail > 1
+      if (!before && !second && !early(event)) return
       event.preventDefault()
       event.stopPropagation()
     }

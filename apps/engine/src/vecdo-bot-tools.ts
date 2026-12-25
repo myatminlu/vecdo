@@ -162,7 +162,9 @@ export class BotTools {
       case 'manage_tasks':
         return this.#manage(this.#own(text('task')), text('by'), text('why'))
       case 'ask_to_lead':
-        return this.#askToLead(caller.turn, args, text('until'))
+        return args.everything === true
+          ? this.#askForEverything(caller.turn, text('until'))
+          : this.#askToLead(caller.turn, args, text('until'))
       case 'ask_to_borrow':
         return this.#askToBorrow(caller.turn, text('login'))
       case 'message_task':
@@ -356,6 +358,36 @@ export class BotTools {
       ...led,
       'Say in a sentence that the card is there, and until when it says.',
     ].join(' ')
+  }
+
+  /**
+   * The card with which the user hands over everything at once and is not asked meanwhile, as they chose on 2026-12-24.
+   * Like `#askToLead` it hands nothing over, and of the bot only the time is on it. It is the most that the user can hand
+   * over, so the bot can neither make it longer than they said nor choose the one without an end for them: without a time
+   * the card says 24 hours, and only they choose another one there, also later (`bot.handEverything`).
+   */
+  #askForEverything(turn: Turn, when: string): string {
+    this.#bot.mayAct()
+    this.#afterOwner(turn, 'lead.asked')
+    const everything = this.#store.handedEverything(this.#now())
+    if (everything) {
+      const ends = everything.until === null ? 'they take it back' : clock(everything.until)
+      return `You lead everything already, until ${ends}, and the owner is not asked. Only they change how long, or take it back: with the buttons above this chat. Tell them that.`
+    }
+    const until = when ? this.#untilOf(when) : null
+    const long = until !== null && until > this.#now() + MOST_HANDED_MS
+    const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${clock(until)}`
+    this.#store.append(turn, {
+      type: 'lead.asked',
+      ...{ workspaceIds: [], projectIds: [], until, everything: true },
+      text: `Hand over everything to Vecdo Bot${ends}, and stop asking you? Every task of every project, and those that begin later. Nothing is handed over until you press the button in the app.`,
+    })
+    const says = long
+      ? 'It asks them how long, because seven days are the most, or until they take it back.'
+      : until === null
+        ? 'It says 24 hours, because you gave no time, and only they can choose another one there, like until they take it back.'
+        : `It says until ${clock(until)}, and they can choose another time there.`
+    return `The owner sees a card to hand you everything and not to be asked meanwhile. ${says} Nothing has changed yet: they are asked as before, and you are woken when they hand it over. Say in a sentence that the card is there, and until when it says.`
   }
 
   /** What the bot names for the card: what it does not lead yet, and the names of what it leads `already`. */
