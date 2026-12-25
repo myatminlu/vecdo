@@ -26,11 +26,12 @@
   translate: calc(var(--place) * -100%);
   clip-path: inset(-70px -40px -40px);
   transition: clip-path 0s 0.7s;
-  pointer-events: auto;
   touch-action: none;
 }
 
+/* Only the character itself takes a press: while it hides, the buttons of the chat show where its seat is. */
 .seat > * {
+  pointer-events: auto;
   cursor: grab;
   transform: rotate(var(--leans, 0deg));
   transform-origin: 50% 100%;

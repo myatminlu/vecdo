@@ -90,6 +90,8 @@ export class TalkControl {
   readonly #places: Place[] = []
   /** Where the user pressed the button. */
   #chosen: Place | null = null
+  /** The task that Talk opened, until another one than before is on the screen. */
+  #opening: string | null = null
   readonly #listeners = new Set<() => void>()
 
   constructor(parts: TalkParts) {
@@ -147,6 +149,11 @@ export class TalkControl {
 
   /** Where the user is in the app: "this task" is the one on the screen. */
   at(here: VoiceHere): void {
+    if (here.workspaceId !== this.#here.workspaceId) {
+      // A long chat takes a while to come, and only now the user sees something else.
+      if (this.#opening !== null && here.workspaceId === this.#opening) ignorePresses()
+      this.#opening = null
+    }
     this.#here = here
     const session = this.#session
     if (session && this.#runs()) session.client.request('voice.here', { id: session.id, here }).catch(() => {})
@@ -239,7 +246,10 @@ export class TalkControl {
   }
 
   #opens(workspaceId: string): void {
-    if (workspaceId !== this.#here.workspaceId) ignorePresses()
+    if (workspaceId !== this.#here.workspaceId) {
+      this.#opening = workspaceId
+      ignorePresses()
+    }
     this.#parts.openTask(workspaceId)
   }
 
