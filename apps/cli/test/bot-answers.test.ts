@@ -1,4 +1,4 @@
-import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
+import { type ChatEvent, type DeciderMerge, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { answeredWords, botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
@@ -102,4 +102,26 @@ test('what Vecdo Bot learned stands in its chat, and a rule is handed over only 
   const screen = new Screen(() => 'Saya')
   screen.show({ event, at: 0 })
   expect(screen.render(80).join('\n')).toContain('It may now push by itself.')
+})
+
+test('a merge that a task asked for while the user is not asked never names the Decider', () => {
+  const merge = {
+    ...{ number: 12, title: 'Shop', url: 'https://github.com/me/shop/pull/12', head: 'vecdo/shop', base: 'main' },
+    ...{ sha: 'a1b2c3d4e5f6', state: 'checking' as const, why: null, method: null, at: null, unasked: true as const },
+    steps: [{ kind: 'checks' as const, state: 'ok' as const, text: 'test passes' }],
+  }
+  const shownOf = (...changes: Partial<DeciderMerge>[]) => {
+    const screen = new Screen(() => 'Saya')
+    for (const change of changes)
+      screen.show({ event: { type: 'merge', runId: 'r1', merge: { ...merge, ...change } }, at: 0 })
+    return screen.render(120).join('\n')
+  }
+  const merged = shownOf({}, { state: 'merged' }, { state: 'merged', commit: 'c0ffee1234567890' })
+  expect(merged).toContain('Vecdo merges #12 Shop into main when everything is green')
+  expect(merged).toContain('Merged by Vecdo')
+  expect(merged).toContain('It is commit c0ffee1234. Press Revert on GitHub to take it back.')
+  const left = shownOf({}, { state: 'left', why: 'It conflicts with main.' })
+  expect(left).toContain('Not merged:')
+  expect(left).toContain('It conflicts with main.')
+  expect(`${merged}${left}`).not.toContain('Decider')
 })

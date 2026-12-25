@@ -39,7 +39,7 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import { AgentProcess, cleanEnv, detectCli, envOf, findCli, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -226,6 +226,7 @@ export class ClaudeAdapter implements AgentAdapter {
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
           env: {
             ...env(input.account),
+            ...envOf(input),
             CLAUDE_CODE_TMPDIR: scratch,
             CLAUDE_CODE_SUBAGENT_MODEL: input.model,
             // It says when it is idle, so when nothing comes any more after an answer (`Background`).

@@ -161,6 +161,10 @@ export function cleanEnv(extra: Record<string, string>): Record<string, string |
   return { ...Object.fromEntries(inherited), ...extra }
 }
 
+/** What a reviewer gets beside: git shows it every commit as it is, never what `git replace` puts in its place. */
+export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> =>
+  readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}
+
 /** Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. */
 export async function detectCli(
   name: string,

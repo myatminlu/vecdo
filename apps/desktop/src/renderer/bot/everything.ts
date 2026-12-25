@@ -51,6 +51,10 @@ export const Everything = createContext<EverythingNow | null>(null)
 export const stillHanded = (handed: Handed | null | undefined, now: number): Handed | null =>
   handed && (handed.until === null || handed.until > now) ? handed : null
 
+/** Whether a task gets its own green pull request merged now: only while everything is handed over. */
+export const mergesNow = (everything: Pick<EverythingNow, 'merges' | 'handed'> | null, now = Date.now()): boolean =>
+  everything?.merges === true && stillHanded(everything.handed, now) !== null
+
 /** What the engine says of it. While the bot is off nothing is handed over. */
 export const everythingNow = (bot: VecdoBot | null, now = Date.now()): Handed | null =>
   bot?.on ? stillHanded(bot.everything, now) : null

@@ -493,6 +493,36 @@ test('a merge or a close that also deletes the branch of the pull request is ask
   }
 })
 
+test('a call of the API that merges a pull request is asked as the merge that it is', () => {
+  for (const command of [
+    'gh api -X PUT repos/a/b/pulls/3/merge',
+    'gh api --method PUT /repos/a/b/pulls/$PR/merge -f merge_method=squash',
+    "gh api -X PUT 'repos/a/b/pulls/3/merge?merge_method=squash'",
+    'gh api -X PUT repos/a/b/pulls/3/merge/',
+    'gh api repos/a/b/merges -f base=main -f head=login-api',
+    "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Merge the pull request?' })
+  }
+  // Whether it is merged only reads, and what else changes something is asked as before.
+  expect(concernsOf('gh api repos/a/b/pulls/3/merge', '/')).toEqual([])
+  expect(concernsOf('gh api repos/graphql/graphql', '/')).toEqual([])
+  for (const command of [
+    'gh api -X PUT repos/a/b/pulls/3/update-branch',
+    'gh api -X PATCH repos/a/b/pulls/merge',
+    // Words about a merge merge nothing.
+    "gh api repos/a/b/issues/12/comments -f body='The code calls mergePullRequest twice'",
+    'gh api repos/a/b/issues/12/comments -f body=repos/a/b/merges',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Change something on GitHub?' })
+  }
+})
+
 test('the repository that -R names before the verb of gh hides neither the verb nor what it deletes', () => {
   // The review of #248: with the repository as the second plain word, a merge that deletes the branch was asked like
   // any change on GitHub, which a setting can turn off.
