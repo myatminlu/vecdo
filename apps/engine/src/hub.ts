@@ -11,6 +11,8 @@ import { isElsewhere, readFileItself } from './as-agent.ts'
 import { type Authority, BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
+import { toolFate } from './full-permission.ts'
+import { byVecdo } from './full-permission-own.ts'
 import {
   ADD_SKILL,
   aboutSignIns,
@@ -377,16 +379,14 @@ export class Hub {
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
       const { detail, cut } = toolDetail(args)
-      const permission = await this.#decisions.allowTool(
-        caller.turn,
-        `Use ${found.tool.name} of ${found.server}`,
-        detail,
-        trust,
-        {
-          reach: toolOf(found.tool.name, { trusted: found.trusted, deletes: found.tool.annotations?.destructiveHint }),
-          cut,
-        },
-      )
+      const { name: tool, annotations } = found.tool
+      const deletes = annotations?.destructiveHint
+      const permission = await this.#decisions.allowTool(caller.turn, `Use ${tool} of ${found.server}`, detail, trust, {
+        reach: toolOf(tool, { trusted: found.trusted, deletes }),
+        fate: toolFate(tool, { deletes, args }),
+        whole: `${found.server}: ${tool}\n${JSON.stringify(args, null, 2)}`,
+        cut,
+      })
       if (!permission.allowed) return failure(permission.message)
     }
     return this.#servers.call(found.server, found.tool.name, args)
@@ -476,9 +476,13 @@ export class Hub {
         `Add the skill ${name} for every project`,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
-        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
-        // Its words say what it is for, and not what is in it.
-        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND, exact: installer.digestOf(id) },
+        {
+          // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
+          ...{ alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
+          fate: byVecdo(this.#store.outsideOf(turn.chatId)?.what ?? null),
+          // Its words say what it is for, and not what is in it.
+          exact: installer.digestOf(id),
+        },
       )
       if (!permission.allowed) return failure(permission.message)
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.

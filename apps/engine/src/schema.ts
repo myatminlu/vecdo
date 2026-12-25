@@ -58,6 +58,17 @@ const CATEGORIES = [
   'guard',
   'signIn',
 ] as const
+const PASSED_BY = [
+  'fullPermission',
+  'fullAccess',
+  'always',
+  'task',
+  'bypass',
+  'guard',
+  'settings',
+  'kept',
+  'here',
+] as const
 
 /** One row per setting that was changed. */
 export const settings = sqliteTable('setting', {
@@ -113,6 +124,8 @@ export const projects = sqliteTable('project', {
   access: text({ enum: ['guarded', 'full'] })
     .notNull()
     .default('guarded'),
+  /** Full permission in this project alone, which counts only with the signature of an app. `null`: as in the settings. */
+  fullPermission: integer('full_permission', { mode: 'boolean' }),
   /** This computer, the place for chats about no folder, in a folder of Vecdo's own. At most one. */
   computer: integer({ mode: 'boolean' }).notNull().default(false),
   /**
@@ -397,8 +410,44 @@ export const decisions = sqliteTable(
     teaches: text({ mode: 'json' }).$type<Teaches>(),
     /** Set aside for the user while they are not asked, and how that stands (aside.ts). */
     aside: text({ mode: 'json' }).$type<Decision['aside']>(),
+    /** With full permission: how Vecdo told the task to do it so that nobody has to be asked (full-permission.ts). */
+    way: text({ enum: ['plain', 'alone', 'own'] }),
   },
   (t) => [index('decision_status').on(t.status), index('decision_chat').on(t.chatId)],
+)
+
+/**
+ * What went on without a question (`Passed`), whatever let it. A table of its own, beside the decisions, whose answers
+ * count for what Vecdo learns: this is nobody's answer. Each row is written in the same moment as its event in the chat,
+ * and goes with its task.
+ */
+export const passed = sqliteTable(
+  'passed',
+  {
+    id: text().primaryKey(),
+    at: integer().notNull(),
+    projectId: text('project_id').notNull(),
+    workspaceId: text('workspace_id').notNull(),
+    chatId: text('chat_id')
+      .notNull()
+      .references(() => chats.id),
+    turnId: text('turn_id').notNull(),
+    accountId: text('account_id').notNull(),
+    category: text({ enum: CATEGORIES }).notNull(),
+    title: text().notNull(),
+    detail: text(),
+    folder: text(),
+    by: text({ enum: PASSED_BY }).notNull(),
+    /** Vecdo could not read all of it first. */
+    unread: integer({ mode: 'boolean' }).notNull().default(false),
+    /** What Vecdo kept first, for Undo. */
+    backupId: text('backup_id'),
+  },
+  (t) => [
+    index('passed_at').on(t.at),
+    index('passed_chat').on(t.chatId, t.at),
+    index('passed_project').on(t.projectId, t.at),
+  ],
 )
 
 /**

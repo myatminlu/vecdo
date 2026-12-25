@@ -32,8 +32,12 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'settings.get': 'read',
   'service.get': 'read',
   'service.set': 'authority',
-  // How the app looks, like the order of the model menu, says nothing about what agents may do.
-  'settings.set': (params) => (Object.keys(params).some(isGoverning) ? 'authority' : 'work'),
+  // How the app looks, like the order of the model menu, says nothing about what agents may do. Turning full permission
+  // off grants nothing either, so that a terminal can always do it, also while no app is open.
+  'settings.set': (params) =>
+    Object.entries(params).some(([key, value]) => isGoverning(key) && !(key === 'fullPermission' && value === false))
+      ? 'authority'
+      : 'work',
   'account.add': 'authority',
   'account.change': 'authority',
   'account.list': 'read',
@@ -61,6 +65,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'branch.switch': 'work',
   'project.connectGit': 'work',
   'project.access': 'authority',
+  // Off grants nothing. As in the settings may be on.
+  'project.fullPermission': ({ on }) => (on === false ? 'work' : 'authority'),
   'project.hide': 'work',
   'project.remove': 'authority',
   'workspace.create': 'work',
@@ -185,6 +191,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'mcp.trust': 'authority',
   'mcp.folders': 'authority',
   'decision.list': 'read',
+  'passed.list': 'read',
   'decider.list': 'read',
   'decider.lessons': 'read',
   'decider.forget': 'authority',

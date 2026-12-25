@@ -4,6 +4,7 @@ import { BrowserCommand, type BrowserReply, isLocalPage, isWebPage, type Turn } 
 import type { Attachments } from './attachments.ts'
 import { type Authority, SITE_ACTS, SITE_LOOKS } from './authority.ts'
 import type { Decisions } from './decisions.ts'
+import { actsItself } from './full-permission.ts'
 import { BROWSER_TOOLS } from './instructions.ts'
 import type { Store } from './store.ts'
 
@@ -260,6 +261,29 @@ function doing(command: BrowserCommand, url: string): string {
   return `${what[command.action]} ${url}`
 }
 
+/** A line of `browser_look` for something that can be pressed: what it is, what it says, its name and where it leads. */
+const SHOWN = /^- (\S+) ("(?:[^"\\]|\\.)*") \[(e\d+)\](?:.*? to (\S+))?/
+
+/**
+ * What an element says of itself, by the text of its page. Every line that names it counts, because the text of a page,
+ * like a comment there, can look like such a line. Not a link, which only leads to another page.
+ */
+export function saidOn(page: string, ref: string): string[] {
+  return page.split('\n').flatMap((line) => {
+    const [, role, words = '""', name, to] = SHOWN.exec(line) ?? []
+    if (name !== ref || (role === 'link' && to !== undefined && !to.startsWith('#'))) return []
+    try {
+      return [String(JSON.parse(words))]
+    } catch {
+      return [words]
+    }
+  })
+}
+
+/** For a script that presses or sends something on a site that the user did not allow themselves. */
+const PRESS_BY_TOOL =
+  'Nothing of this has run. On a site that is not on this computer, browser_run is there to read the page. What presses or sends something do with browser_click and browser_type, one at a time, so that Vecdo sees what it is.'
+
 interface Caller {
   turn: Turn
   projectId: string
@@ -280,9 +304,10 @@ export class BrowserTools {
   readonly #browser: Browser
   /**
    * The sites that each turn may use, once the user has said so, so that one answer covers what follows in the turn.
-   * `looks`: only to look at, because Vecdo Bot said so: a click or a text there is asked by itself.
+   * `looks`: only to look at, because Vecdo Bot said so: a click or a text there is asked by itself. `watched`: nobody
+   * said so, only full permission lets the agent use it, so what it presses there is looked at by itself (`#presses`).
    */
-  readonly #allowed = new Map<string, Map<string, 'all' | 'looks'>>()
+  readonly #allowed = new Map<string, Map<string, 'all' | 'looks' | 'watched'>>()
   #gate: Pick<Authority, 'readOutside'> | null = null
 
   constructor(parts: { store: Store; decisions: Decisions; attachments: Attachments; browser: Browser }) {
@@ -332,6 +357,8 @@ export class BrowserTools {
     const refused = await this.#allowSite(caller.turn, url, doing(command, url), !ONLY_LOOKS.has(command.action))
     if (refused) return failure(refused)
     this.#sees(caller.turn, url)
+    const theirs = await this.#presses(caller.turn, tab, url, command)
+    if (theirs) return failure(theirs)
     const reply = await this.#browser.run(tab, command, timeoutOf(command))
     if (!reply.ok) return failure(reply.error)
     // A page of this computer may lead to one elsewhere.
@@ -358,6 +385,24 @@ export class BrowserTools {
     if (isWebPage(url) && url !== 'about:blank' && !isLocalPage(url)) this.#gate?.readOutside(chatId, 'the web')
   }
 
+  /**
+   * On a site that only full permission lets the agent use: why it may not press this, like "Merge pull request", which
+   * is the user's as the same is as a command. `null` when it may. It goes by what the page shows of it now.
+   */
+  async #presses(turn: Turn, tab: string, url: string, command: BrowserCommand): Promise<string | null> {
+    const site = isLocalPage(url) ? null : new URL(url).host
+    if (site === null || this.#allowed.get(turn.id)?.get(site) !== 'watched') return null
+    if (command.action === 'run') return actsItself(command.script) ? PRESS_BY_TOOL : null
+    if (command.action !== 'click') return null
+    const page = await this.#browser.run(tab, { action: 'look' }, 30_000)
+    if (!page.ok) return page.error
+    for (const words of new Set(saidOn(page.text, command.ref))) {
+      const permission = await this.#decisions.allowPress(turn, site, url, words)
+      if (!permission.allowed) return permission.message
+    }
+    return null
+  }
+
   /** Why the agent may not use this site, or `null` when it may. `acts`: it would do more there than look. */
   async #allowSite(turn: Turn, url: string, detail: string, acts: boolean): Promise<string | null> {
     if (isLocalPage(url)) return null
@@ -369,10 +414,12 @@ export class BrowserTools {
     }
     const before = this.#allowed.get(turn.id)?.get(site)
     if (before === 'all' || (before === 'looks' && !acts)) return null
+    // Turned off meanwhile, it is asked as always.
+    if (before === 'watched' && this.#store.fullPermissionIn(turn.chatId)) return null
     const permission = await this.#decisions.allowSite(turn, site, detail, acts ? SITE_ACTS : SITE_LOOKS)
     if (!permission.allowed) return permission.message
-    const sites = this.#allowed.get(turn.id) ?? new Map<string, 'all' | 'looks'>()
-    this.#allowed.set(turn.id, sites.set(site, permission.byBot ? 'looks' : 'all'))
+    const sites = this.#allowed.get(turn.id) ?? new Map<string, 'all' | 'looks' | 'watched'>()
+    this.#allowed.set(turn.id, sites.set(site, permission.byBot ? 'looks' : permission.watched ? 'watched' : 'all'))
     // Only the latest turns are remembered.
     for (const old of this.#allowed.keys()) {
       if (this.#allowed.size <= 200) break

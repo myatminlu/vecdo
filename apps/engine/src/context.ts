@@ -124,7 +124,8 @@ export class Context {
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
    * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
-   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task, and
+   * whether nothing waits for a permission. `readOnly`: it only reads and reports.
    */
   async prepare(
     workspaceId: string,
@@ -133,6 +134,7 @@ export class Context {
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
     chatId: string | null = null,
+    readOnly = false,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -154,10 +156,10 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
-    const { access, led, unasked } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
     const place = [folder, repositories, access, computer, main] as const
     return {
-      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }

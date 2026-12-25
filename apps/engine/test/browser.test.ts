@@ -296,6 +296,63 @@ test('what Vecdo Bot allowed for a site is looking alone, and a page of the web 
   expect(readOutside).toHaveBeenCalledTimes(1)
 })
 
+test('with full permission a site needs nobody, but a button there that nobody takes back is the user’s', async () => {
+  const { client, chat, commands, say, answerWith } = await setup()
+  await client.request('settings.set', { fullPermission: true })
+  const page = [
+    '- button "Merge pull request" [e1]',
+    '- button "Comment" [e2]',
+    '- link "Merge pull request" [e3] to /shop/pull/12',
+  ].join('\n')
+  const url = 'https://github.example.com/shop/pull/12'
+  answerWith((command) => ({ ...shop(command), url, text: command.action === 'look' ? page : '' }))
+  const clicked = () => commands.flatMap(({ command }) => (command.action === 'click' ? [command.ref] : []))
+
+  expect(await say(tool('browser_open', { url }))).toContain('Shop at')
+  await say(tool('browser_click', { element: 'e2' }))
+  await say(tool('browser_click', { element: 'e3' }))
+  expect(clicked()).toEqual(['e2', 'e3'])
+  expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(/^Failed: This is not possible now/)
+  expect(clicked()).toEqual(['e2', 'e3'])
+  // Nor by a script, which Vecdo does not see as it sees a button. One that only reads runs.
+  expect(await say(tool('browser_run', { script: 'document.querySelector("button").click()' }))).toContain(
+    'do with browser_click and browser_type',
+  )
+  expect(await say(tool('browser_run', { script: 'document.title' }))).toContain('Shop at')
+  expect(commands.filter(({ command }) => command.action === 'run')).toHaveLength(1)
+
+  // It stands on the list of the user, nobody was asked, and what went on without a question is in the log.
+  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
+  const { board } = await client.request('bot.get', {})
+  expect(board?.aside).toMatchObject([
+    { category: 'tool', title: 'Press "Merge pull request" on github.example.com', detail: url, chatId: chat.id },
+  ])
+  const { passed } = await client.request('passed.list', {})
+  expect(new Set(passed.map(({ title, by }) => `${title}: ${by}`))).toEqual(
+    new Set(['Use github.example.com in the browser: fullPermission']),
+  )
+  // On this computer, like in the app of the task, a button is only a button.
+  answerWith((command) => ({ ...shop(command), text: command.action === 'look' ? page : '' }))
+  await say(tool('browser_click', { element: 'e1' }))
+  expect(clicked()).toEqual(['e2', 'e3', 'e1'])
+})
+
+test('a site that the user allowed themselves is theirs to use, also with full permission', async () => {
+  const { client, commands, say, answerWith } = await setup()
+  const url = 'https://github.example.com/shop/pull/12'
+  const text = '- button "Merge pull request" [e1]'
+  answerWith((command) => ({ ...shop(command), url, text: command.action === 'look' ? text : '' }))
+  await say(tool('browser_open', { url }), PERMISSION.forTask)
+  await client.request('settings.set', { fullPermission: true })
+  await say(tool('browser_click', { element: 'e1' }))
+  expect(commands.at(-1)?.command).toEqual({ action: 'click', ref: 'e1' })
+  // Without full permission it is as it was: one answer for the site covers what follows.
+  await client.request('settings.set', { fullPermission: false })
+  await say(tool('browser_click', { element: 'e1' }))
+  expect(commands.filter(({ command }) => command.action === 'click')).toHaveLength(2)
+  expect(commands.some(({ command }) => command.action === 'look')).toBe(false)
+})
+
 test('the tools turn what agents write into commands, with whole addresses', () => {
   expect(webAddress('localhost:3000/settings')).toBe('http://localhost:3000/settings')
   expect(webAddress('127.0.0.1:8080')).toBe('http://127.0.0.1:8080')

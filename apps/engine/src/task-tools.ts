@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
@@ -25,9 +26,12 @@ import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
+import { type Fate, OF_VECDO } from './full-permission.ts'
+import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { fullAccessGuard } from './guard.ts'
 import {
   answeredFor,
+  HELD_THERE,
   handedArtifacts,
   repositoryComing,
   repositoryOpened,
@@ -381,6 +385,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         why: words(
           'Why it has to run outside the data guard, in a sentence for the user in the language and the way they want to be talked to',
         ),
+        no_guard: {
+          type: 'boolean',
+          description:
+            'Only when the minimum guard stopped this command as well, or for what it always keeps closed, like Docker, the Simulator or Shortcuts',
+        },
       },
       required: ['command', 'why'],
     },
@@ -616,7 +625,7 @@ export class TaskTools {
       case 'change_repository':
         return this.#changeRepository(caller, text('repository'))
       case 'run_outside_guard':
-        return this.#outsideGuard(caller, text('command'), text('why'))
+        return this.#outsideGuard(caller, text('command'), text('why'), args.no_guard === true)
       case 'forward':
         return this.#forward(caller, text('host'), args.port)
       case 'move_to_trash':
@@ -750,7 +759,7 @@ export class TaskTools {
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
       `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, [plan]) },
     )
     return `${await this.#begin(caller, plan, text)} ${this.#tells(caller)}`
   }
@@ -789,7 +798,7 @@ export class TaskTools {
       caller,
       `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
       `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, plans) },
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
@@ -936,7 +945,11 @@ export class TaskTools {
     }
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = led && reach === BEYOND
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
+    const { unguarded } = accessOf(this.#store, workspace.projectId, chat.id)
+    // The key, if any, is the one that the user chose for that task.
+    const fate = this.#handsOn(caller, { key: false, unguarded })
+    const about = { alsoFull, reach, fate }
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, about)
     this.#gate?.spreads(caller.turn.chatId, chat.id)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
     const free = led && again ? this.#bot.reserve(1, 0) : null
@@ -952,7 +965,10 @@ export class TaskTools {
       : `Sent. "${workspace.name}" works on it now.`
   }
 
-  /** Plans a look at something later, in this chat. Only one that may change something asks the user. */
+  /**
+   * Plans a look at something later, in this chat. Only one that may change something asks the user, but not with full
+   * permission.
+   */
   async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
     const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
     const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
@@ -1007,8 +1023,13 @@ export class TaskTools {
   async #addProject(caller: Caller, path: string, url: string, into: string): Promise<string> {
     if (url) {
       const name = basename(url.replace(/\/+$/, '')).replace(/\.git$/, '') || 'repository'
-      const target = join(into || dirname(this.#store.getProject(caller.projectId).path), name)
-      await this.#allow(caller, `Clone a repository into ${target}`, url, { alsoFull: this.#isLed(caller) })
+      const beside = dirname(this.#store.getProject(caller.projectId).path)
+      const target = join(into || beside, name)
+      const isBeside = dirname(target) === beside && beside !== homedir()
+      await this.#allow(caller, `Clone a repository into ${target}`, url, {
+        alsoFull: this.#isLed(caller),
+        fate: cloneFate({ beside: isBeside, name, outside: this.#readOutside(caller) }),
+      })
       const project = await this.#workspaces.cloneProject({ id: randomUUID(), url, path: target })
       return `Cloned ${url} into ${project.path}. It is the project ${project.name} now.`
     }
@@ -1065,11 +1086,6 @@ export class TaskTools {
   }
 
   /**
-   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
-   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
-   * after Full access this runs without asking for the rest of the turn.
-   */
-  /**
    * A port on 127.0.0.1 that leads to a host, for a program of the task in the guard of Windows that takes no proxy,
    * like the client of a database: it reaches the same hosts as through the proxy, so nobody is asked.
    */
@@ -1089,7 +1105,13 @@ export class TaskTools {
     return `127.0.0.1:${local} leads to ${host} port ${port} while this task lasts. Connect the program there, and keep checking the certificate of ${host} where it can, like psql with "host=${host} hostaddr=127.0.0.1 port=${local} sslmode=verify-full".`
   }
 
-  async #outsideGuard(caller: Caller, command: string, why: string): Promise<string> {
+  /**
+   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
+   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
+   * after Full access this runs without asking for the rest of the turn. With full permission nobody is asked: it runs in
+   * the minimum guard, or is set aside for the user. `noGuard`: its agent says that it needs what that one keeps closed.
+   */
+  async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
@@ -1105,17 +1127,17 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
-    // What Vecdo Bot allowed in the user's place runs in the minimum guard, never without any.
+    // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
     if (!unguarded || led) {
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
-      if (answer.byBot) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
@@ -1134,14 +1156,20 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
-    if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+    if (code === 0 && !stopped) {
+      for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+      // Done now, so it waits for the user no more, should it stand on their list.
+      this.#store.settleRun(caller.turn.chatId, command, null, true)
+    }
+    // It was not asked, so nobody could tell its agent that this guard is what stopped it.
+    const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
         : stopped === 'turn'
           ? 'It was stopped, because this turn ended.'
           : `It ended with exit code ${code}.`
-    return `${given}${end}\n${output || '(It printed nothing.)'}`
+    return `${given}${end}${isHeld ? HELD_THERE : ''}\n${output || '(It printed nothing.)'}`
   }
 
   /**
@@ -1353,8 +1381,8 @@ export class TaskTools {
     const where = found ? `the task "${found.workspace.name}"` : `the folder of ${project.name}`
     const preview = await this.#workspaces.switchPreview(target)
     if (!preview.canSwitch) throw new Refused(preview.consequences.join(' '))
-    const alsoFull = this.#isLed(caller)
-    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), { alsoFull })
+    const about = { alsoFull: this.#isLed(caller), fate: switchFate(!found) }
+    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), about)
     await this.#workspaces.switchBranch(target)
     return `Switched ${where} to ${branch}.`
   }
@@ -1363,16 +1391,41 @@ export class TaskTools {
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
    * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself. `reach`: whether Vecdo Bot may allow
-   * it, because it stays within the tasks that it leads; without it, it reaches beyond them.
+   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `fate`: what becomes of it
+   * with full permission (full-permission-own.ts), where it runs unless it says else.
    */
   async #allow(
     caller: Caller,
     title: string,
     detail: string,
-    { alsoFull = false, reach = BEYOND }: { alsoFull?: boolean; reach?: Judged } = {},
+    { alsoFull = false, reach = BEYOND, fate = OF_VECDO }: { alsoFull?: boolean; reach?: Judged; fate?: Fate } = {},
   ): Promise<void> {
-    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach })
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
     if (!permission.allowed) throw new Refused(permission.message)
+  }
+
+  /** What the task that asks read from outside, like a page of the web. */
+  #readOutside({ turn }: Caller): string | null {
+    return this.#store.outsideOf(turn.chatId)?.what ?? null
+  }
+
+  /** What becomes of giving work to another task with full permission: `unguarded` says how that one works. */
+  #handsOn(caller: Caller, to: { key: boolean; unguarded: boolean }): Fate {
+    const own = accessOf(this.#store, caller.projectId, caller.turn.chatId)
+    return handsOnFate({
+      ...{ key: to.key, freer: to.unguarded && !own.unguarded, outside: this.#readOutside(caller) },
+    })
+  }
+
+  /** The same of new tasks, by the worst of them. The key that the user chose for this task is not a choice of its agent. */
+  #startFate(caller: Caller, plans: readonly Plan[]): Fate {
+    const { accountId } = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    const fates = plans.map(({ account, project }) =>
+      this.#handsOn(caller, {
+        ...{ key: account.kind === 'key' && account.id !== accountId, unguarded: project.access === 'full' },
+      }),
+    )
+    return fates.find(({ does }) => does === 'critical') ?? OF_VECDO
   }
 
   #tasks(projectId?: string): Task[] {

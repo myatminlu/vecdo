@@ -205,6 +205,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
           ...(isCut ? { cut: true } : {}),
           backup: backup ? { kept: backup.kept, text: backup.text } : null,
           asks: asksThen(decision, store.teachesOf(decisionId)),
+          ...(led.has(chatId) ? {} : { own: true }),
           ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
           ...(aside.folder ? { folder: aside.folder } : {}),
         },
@@ -312,8 +313,12 @@ export function todoText(todo: string, tasks: BotTask[]): string {
 /** How many of what is set aside for the owner the bot reads. The others stand on their list. */
 const ASIDE_READ = 10
 
-/** What is set aside for the owner, as the bot reads it: whose it is and of which kind, without a word of its agent. */
-function asideLines(aside: readonly BotAside[]): string[] {
+/**
+ * What is set aside for the owner in the tasks that the bot leads, as it reads it: whose it is and of which kind, without
+ * a word of its agent. What stands on their list from tasks of their own says nothing to it.
+ */
+function asideLines(board: BotBoard): string[] {
+  const aside = (board.aside ?? []).filter(({ own }) => !own)
   if (aside.length === 0) return []
   const more = aside.length > ASIDE_READ ? [`… and ${aside.length - ASIDE_READ} more.`] : []
   const lines = aside.slice(0, ASIDE_READ).map(({ chatId, name, project, category, times }) => {
@@ -388,7 +393,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     '## Yours, which you lead',
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
-    ...asideLines(board.aside ?? []),
+    ...asideLines(board),
     "## The owner's own, which you only see",
     ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
   ]

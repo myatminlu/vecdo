@@ -57,9 +57,10 @@ import {
 } from './checks.ts'
 import type { Context } from './context.ts'
 import type { Decider } from './decider.ts'
-import { type Decisions, IN_SHELL, onlyLooking } from './decisions.ts'
+import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
+import { toolFate } from './full-permission.ts'
 import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
@@ -862,7 +863,9 @@ export class Runner {
       useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> => {
         if (readOnly) return { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
         const { detail, cut } = toolDetail(args)
-        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, { cut })
+        const whole = `${server}: ${tool}\n${JSON.stringify(args, null, 2)}`
+        const reaching = { fate: toolFate(tool, { args }), whole, cut }
+        return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, reaching)
       },
       signedIn: (server: string, signedIn: boolean) => this.#hub.heard(account.id, server, signedIn),
       log: (line: string) => void log.write(`${line}\n`),
@@ -1119,7 +1122,7 @@ export class Runner {
       return (
         (place ?? '') +
         (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
-        (undone ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events)) +
+        (undone ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events, this.#store.fullPermissionIn(chatId))) +
         (unread.length > 0 ? notRead(unread) : '') +
         (rules ? rulesChanged(rules) : '')
       )
@@ -1667,7 +1670,8 @@ export class Runner {
     const answered = answers.filter((answer) => answer !== null)
     // A question that could not wait again is asked again by the agent.
     const lost = questions.filter((_, index) => answers[index] === null).map(({ title }) => title)
-    return { ...input, text: keptThen(answered, [...again, ...lost]) + input.text }
+    const full = this.#store.fullPermissionIn(turn.chatId)
+    return { ...input, text: keptThen(answered, [...again, ...lost], full) + input.text }
   }
 
   /** Moves what the agent wrote down for later tasks to the memory of the project. */
@@ -1743,14 +1747,17 @@ export class Runner {
         (head) => this.#store.setHead(turn.id, head),
         () => {}, // the copy of the files has the same problem and reports it
       ),
-      this.#context.prepare(workspaceId, checks, more, linked, skills, turn.chatId).catch(failed),
+      this.#context.prepare(workspaceId, checks, more, linked, skills, turn.chatId, input.readOnly).catch(failed),
       this.#workspaces.save(workspaceId, turn.id).catch(failed),
     ])
     // In the same order as when one came after the other.
     if (prepared instanceof Error)
       this.#notice(turn, `The notes for the agent could not be written: ${prepared.message}`)
     if (saved instanceof Error) this.#notice(turn, `This turn cannot be undone: ${saved.message}`)
-    const context = prepared instanceof Error ? this.#withoutNotes(workspaceId, checks, skills, turn.chatId) : prepared
+    const context =
+      prepared instanceof Error
+        ? this.#withoutNotes(workspaceId, checks, skills, turn.chatId, input.readOnly)
+        : prepared
     const trees = saved instanceof Error ? null : saved
     const earlier = this.#store
       .listTurns(workspaceId)
@@ -1792,15 +1799,16 @@ export class Runner {
     checks: Check[],
     skills: ReadonlySet<string>,
     chatId: string,
+    readOnly: boolean,
   ): { instructions: string; notes: null; writable: string[] } {
     const none = { all: '', project: '', style: '' }
     const workspace = this.#store.getWorkspace(workspaceId)
     const project = this.#store.getProject(workspace.projectId)
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
-    const { access, led, unasked } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
     return {
-      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked),
+      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked, free),
       notes: null,
       writable: [],
     }
@@ -3106,6 +3114,8 @@ export class Runner {
       (text) => this.#store.append(turn, { type: 'thinking', text }),
       (text) => known().hide(text),
     )
+    /** The commands that nobody was asked about and that did not run, by the id of their step. */
+    const notRun = new Map<string, 'aside' | 'way'>()
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -3144,6 +3154,7 @@ export class Runner {
           }
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
+          if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)
           if (!permission.allowed || !permission.told) return permission
           told.after(command, permission.told, tool)
           return { allowed: true }
@@ -3198,11 +3209,14 @@ export class Runner {
           continue
         }
         shownAll()
+        const instead = event.type === 'tool.finished' && !event.ok ? notRun.get(event.id) : undefined
         this.#store.append(
           turn,
           event.type === 'tool.started'
             ? { ...event, title: hideInChat(event.title, IN_SHELL, keep, 0, known()) }
-            : event,
+            : event.type === 'tool.finished' && instead
+              ? { ...event, instead }
+              : event,
         )
         if (event.type === 'tool.finished') {
           told.finished(event.id, event.ok)
@@ -3267,8 +3281,11 @@ export class Runner {
     const running = this.#running.get(turn.id)
     running?.own.add(id)
     // A stop of the turn ends the waiting.
-    const usd = await this.#decisions.spend(turn, asked).catch(() => null)
+    const usd = await this.#decisions
+      .spend(turn, asked)
+      .catch((error) => (error instanceof JudgedAgain ? ('again' as const) : null))
     running?.own.delete(id)
+    if (usd === 'again') return this.#allowSpending(turn, accountId)
     // Set aside for the user, who is not asked now: nothing of this task can go on without it, so the task waits for
     // them, and only it. They did not say that it may not spend more.
     if (usd === null && this.#store.isOnList(id)) void this.pause(turn.id, 'user', spendAside(label))

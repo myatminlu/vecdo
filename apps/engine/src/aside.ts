@@ -1,4 +1,4 @@
-import { amountIn, type Decision, DONT_SPEND, PERMISSION, trashChosen } from '@vecdo/protocol'
+import { amountIn, type Decision, DONT_SPEND, PERMISSION, trashChosen, type Way } from '@vecdo/protocol'
 import { CHECKS_STOP, DECIDE_YOURSELF, isOwnQuestion } from './instructions.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 
@@ -6,6 +6,10 @@ import { inLine } from './vecdo-bot-lines.ts'
 // owner decided on 2026-12-24. What Vecdo Bot may answer, it answers as always (authority.ts). Nothing else waits: Vecdo
 // answers a question of an agent itself, and a permission is set aside for the user, on their list, while its task does
 // all the rest that needs nobody. Nothing here allows anything.
+//
+// With full permission, as the owner decided on 2026-12-25, the same becomes of a permission that stays theirs
+// (full-permission.ts): in a task of Vecdo Bot as here, and in one that they lead by Vecdo itself (set-aside.ts).
+// Questions of agents wait for them there as always.
 
 /** The answer to a permission that allows nothing. */
 export function noOf({ category, options }: Pick<Decision, 'category' | 'options'>): string {
@@ -35,6 +39,25 @@ export function refusedByBot(why: string | null): string {
   return `Vecdo Bot did not allow it${said && `: ${said}`}${/\p{P}$/u.test(said) ? '' : '.'}`
 }
 
+/** How tasks were told to do something in another way first, for which nobody has to be asked: once in a turn for each. */
+export class WaysTold {
+  readonly #told = new Map<string, Set<Way>>()
+
+  /** Whether a task was not told so yet in this turn. It is from now on. */
+  isNew(turnId: string, way: Way | null): boolean {
+    if (!way) return false
+    const told = this.#told.get(turnId) ?? new Set()
+    if (told.has(way)) return false
+    this.#told.set(turnId, told.add(way))
+    // Only the latest turns are remembered.
+    for (const old of this.#told.keys()) {
+      if (this.#told.size <= 200) break
+      this.#told.delete(old)
+    }
+    return true
+  }
+}
+
 /** What the agent recommends as the answer to its question, `null` where it does not say it clearly. */
 export function recommendedIn({ options, multiple }: Pick<Decision, 'options' | 'multiple'>): string | null {
   const labels = options.filter(({ recommended }) => recommended).map(({ label }) => label)
@@ -42,8 +65,11 @@ export function recommendedIn({ options, multiple }: Pick<Decision, 'options' | 
 }
 
 /**
- * What Vecdo answers to a question that nobody else answers: what the agent recommends, or that it decides itself. To its
- * own question about checks that still fail it says stop, because every other answer would begin the same tries again.
+ * What Vecdo answers to a question that nobody else answers: what the agent recommends, or that it decides itself, in
+ * the words of `itself`. To its own question about checks that still fail it says stop, because every other answer would
+ * begin the same tries again.
  */
-export const ownAnswer = (decision: Pick<Decision, 'title' | 'options' | 'multiple'>): string =>
-  isOwnQuestion(decision.title) ? CHECKS_STOP : (recommendedIn(decision) ?? DECIDE_YOURSELF)
+export const ownAnswer = (
+  decision: Pick<Decision, 'title' | 'options' | 'multiple'>,
+  itself = DECIDE_YOURSELF,
+): string => (isOwnQuestion(decision.title) ? CHECKS_STOP : (recommendedIn(decision) ?? itself))

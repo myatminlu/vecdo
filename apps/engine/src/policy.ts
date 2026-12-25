@@ -68,6 +68,15 @@ export interface Concern {
    */
   unread?: true
   /**
+   * Why what Vecdo cannot read is asked every time all the same, instead of `unread`: with full permission it counts what
+   * that may do, and not only that Vecdo cannot read it (`full-permission.ts`).
+   */
+  still?: Still
+  /** It runs later, outside every guard, like a job of cron or what a terminal of the user starts with. */
+  later?: true
+  /** It agrees with something as the user, like a review that approves a pull request. */
+  approves?: true
+  /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
    */
@@ -86,6 +95,18 @@ export interface Concern {
    * (`worktree-removal.ts`): one that loses nothing is only told.
    */
   worktree?: { folder: string; target: string; force: boolean }
+}
+
+/**
+ * What a line shows of what Vecdo cannot read in it. `comes`: something comes in from elsewhere, or is decoded from what
+ * nobody can read, and may be what runs. `live`: it names a database elsewhere or an environment that people use. `says`:
+ * what its own words say that is asked, which it may run. `null`: they say that something of it is asked, but not what,
+ * like git $(echo push). It is left out where they are too many to read.
+ */
+export interface Still {
+  comes?: true
+  live?: true
+  says?: readonly Concern[] | null
 }
 
 /**
@@ -505,8 +526,10 @@ export function concernsOf(
 const MAX_LINE = 64 * 1024
 const BUDGET_MS = 3000
 const WAIT_MS = 10_000
-const TOO_LONG = 'Run this? It is longer than Vecdo reads first.'
-const NOT_READ = 'Run this? Vecdo could not read it first.'
+export const TOO_LONG = 'Run this? It is longer than Vecdo reads first.'
+export const NOT_READ = 'Run this? Vecdo could not read it first.'
+/** Its scripts call scripts deeper than `MAX_DEPTH`. */
+export const TOO_DEEP = 'Run this? Its scripts call more scripts than Vecdo reads.'
 
 /** How long the engine's own thread has worked, in ms; of the process where Node has no time of a thread. */
 function worked(): number {
@@ -532,8 +555,7 @@ function lineConcerns(
   doubt: Doubt,
 ): Concern[] {
   // Deeper than Vecdo reads is asked, never let through, as the re-review of cc88d93 found.
-  if (depth > MAX_DEPTH)
-    return [{ ...data('Run this? Its scripts call more scripts than Vecdo reads.'), rule: command }]
+  if (depth > MAX_DEPTH) return [{ ...data(TOO_DEEP), rule: command }]
   const calls = callsOf(command, dialect)
   const found: Concern[] = []
   const folders = typeof workspace === 'string' ? [workspace] : workspace
@@ -569,22 +591,50 @@ function lineConcerns(
       if (typeof named === 'string')
         found.push(...concernsOf(named, folders, at.folder, depth + 1, computer, dialect, doubtful))
       else if (named === null && depth === 0) {
-        const concern = unreadable(wordsShown(call.words))
-        found.push(hidesAsked(call, command, at, dialect) ? alwaysAsked(concern) : concern)
+        const says = hidesAsked(call, command, at, dialect)
+        found.push(alwaysAsked(unreadable(wordsShown(call.words)), says?.length === 0 ? null : { says }))
       }
     }
     found.push(...databaseConcerns(command, placed, depth))
     // Of the whole line of the agent, once all that it runs is read: what comes in from elsewhere may be what it runs.
-    if (depth > 0 || !found.some(({ unread }) => unread)) return found
-    return comesIn([...(judging?.lineList ?? []), command]) || saysAsked(command, placed, dialect)
-      ? found.map(alwaysAsked)
-      : found
+    const [unread, asked] = [found.some((each) => each.unread), found.some(({ still, later }) => still && !later)]
+    if (depth > 0 || !(unread || asked)) return found
+    const still = stillAsked(command, placed, dialect, asked)
+    return found.map((concern) => alwaysAsked(concern, still))
   })
 }
 
-/** A concern that is asked every time, whatever `Concern.unread` would let pass. */
-function alwaysAsked({ unread: _, ...concern }: Concern): Concern {
-  return concern
+/** What Vecdo cannot read as one that is asked every time, whatever `Concern.unread` would let pass, and why (`Still`). */
+function alwaysAsked(concern: Concern, still: Still | null): Concern {
+  // What runs later has its reason already.
+  if (!still || concern.later || !(concern.unread || concern.still)) return concern
+  const { unread: _, still: own, ...rest } = concern
+  if (!own) return { ...rest, still }
+  const says = own.says === null || still.says === null ? null : [...(own.says ?? []), ...(still.says ?? [])]
+  return { ...rest, still: { ...own, ...still, says } }
+}
+
+/** A concern of what runs later, where no guard holds it: asked every time, also what Vecdo cannot read. */
+const runsThen = (concern: Concern): Concern => ({ ...alwaysAsked(concern, {}), later: true })
+
+/**
+ * Why a line in which Vecdo cannot read something is asked every time, `null` where nothing in it says so: all that it
+ * shows, as with full permission each of it counts. `asked`: it is asked every time anyway.
+ */
+function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect, asked: boolean): Still | null {
+  const lines = [...(judging?.lineList ?? []), command]
+  const [comes, live] = [comesIn(lines), namesLive(lines)]
+  const anyway = asked || comes || live || dialect !== 'sh'
+  // Left out where its texts are too many to read, or take longer than there is time for: then it is like a script that
+  // nobody can read.
+  let says: Concern[] | null = null
+  try {
+    says = saysAsked(command, placed, dialect)
+  } catch (error) {
+    if (!anyway) throw error
+  }
+  if (!anyway && says?.length === 0) return null
+  return { ...(comes ? { comes } : {}), ...(live ? { live } : {}), ...(says ? { says } : {}) }
 }
 
 /** What gets something from elsewhere: a program that downloads or talks to another computer, or a socket of bash. */
@@ -601,14 +651,13 @@ const DECODES =
   /\bbase(?:64|32)\b[^\n;|&]*(?:\s-\w*[dD]|--decode)|\bopenssl\b[^\n;|&]*\s-(?:d|a)\b|\bxxd\b[^\n;|&]*\s-\w*r|frombase64string|-enc(?:odedcommand)?\b|\\x[0-9a-f]{2}|\\[0-3][0-7]{2}/i
 
 /**
- * Whether lines get something from elsewhere, decode what nobody can read, or name a database elsewhere: what runs unread
- * may be that, or change it, like curl … | sh or DATABASE_URL=postgres://db.example.com/shop "$X", asked as before.
+ * Whether lines get something from elsewhere, or decode what nobody can read: what runs unread may be that, like
+ * curl … | sh, asked as before.
  */
 function comesIn(lines: readonly string[]): boolean {
   return lines.some((line) =>
     once('comes in', line, () => {
-      if (DECODES.test(line) || LIVE_FILE.test(line)) return true
-      if ((line.match(DATABASE_ADDRESS) ?? []).some((address) => !FROM_HERE.test(address))) return true
+      if (DECODES.test(line)) return true
       if (!COMES_IN.test(line)) return false
       // Each address of the line is on this computer, and nothing but a program for web pages gets something.
       const addresses = line.match(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'`;|&)]*/gi) ?? []
@@ -618,17 +667,30 @@ function comesIn(lines: readonly string[]): boolean {
   )
 }
 
+/**
+ * Whether lines name a database elsewhere or an environment that people use, which what runs unread may change, like
+ * DATABASE_URL=postgres://db.example.com/shop "$X", asked as before.
+ */
+function namesLive(lines: readonly string[]): boolean {
+  return lines.some((line) =>
+    once(
+      'names live',
+      line,
+      () => LIVE_FILE.test(line) || (line.match(DATABASE_ADDRESS) ?? []).some((address) => !FROM_HERE.test(address)),
+    ),
+  )
+}
+
 /** How many texts of a line Vecdo reads as commands to see whether one is asked, see `saysAsked`. */
 const MOST_TEXTS = 40
 
 /**
- * Whether a text in a line, which something that Vecdo cannot read may run, is a command that is asked, like
+ * What the texts in a line ask, which something that Vecdo cannot read may run as a command, like
  * CMD="git push origin main"; eval "$CMD", run git push origin main with a run that Vecdo does not know, or a
- * statement that deletes data, like $PSQL -c 'drop table users'. The texts of PowerShell and cmd it does not read, so
- * that their lines are asked as before.
+ * statement that deletes data, like $PSQL -c 'drop table users'; `null` where they are too many to read. The texts of
+ * PowerShell and cmd it reads only for full permission, so that their lines are asked as before (`stillAsked`).
  */
-function saysAsked(command: string, placed: readonly Placed[], dialect: Dialect): boolean {
-  if (dialect !== 'sh') return true
+function saysAsked(command: string, placed: readonly Placed[], dialect: Dialect): Concern[] | null {
   const texts = new Set<string>()
   for (const { call } of placed) {
     for (const [n, word] of call.words.entries()) {
@@ -642,14 +704,20 @@ function saysAsked(command: string, placed: readonly Placed[], dialect: Dialect)
     const text = one ?? other ?? ''
     if (/\s/.test(text.trim())) texts.add(text)
   }
-  if (texts.size > MOST_TEXTS) return true
+  if (texts.size > MOST_TEXTS) return null
   const at = placed[0]?.at
-  return at !== undefined && [...texts].some((text) => DESTROYS_DATA.test(text) || isAsked(text, at))
+  if (at === undefined) return []
+  // A text of PowerShell or cmd may be a line of its own shell or of another one.
+  const dialects: Dialect[] = dialect === 'sh' ? ['sh'] : [dialect, 'sh']
+  return [...texts].flatMap((text) => [
+    ...(DESTROYS_DATA.test(text) ? [data('Delete database data?')] : []),
+    ...dialects.flatMap((each) => askedIn(text, at, each)),
+  ])
 }
 
-/** Whether a line is asked for more than what Vecdo cannot read in it. */
-function isAsked(line: string, at: Place): boolean {
-  return concernsOf(line, at.workspace, at.folder, 1, at.computer, 'sh', doubtOf(at)).some(
+/** What a line is asked for besides what Vecdo cannot read in it. */
+function askedIn(line: string, at: Place, dialect: Dialect = 'sh'): Concern[] {
+  return concernsOf(line, at.workspace, at.folder, 1, at.computer, dialect, doubtOf(at)).filter(
     ({ unread, told }) => !unread && !told,
   )
 }
@@ -659,17 +727,18 @@ const ASKING =
   /^(?:push|publish|unpublish|deploy|deployments?|merge|release|promote|rollback|rollout|apply|destroy|delete|del|remove|rm|rmi|drop|truncate|purge|prune|reset|restore|down|uninstall|revoke|db|sql|psql)$|:(?:deploy|prod(?:uction)?|publish|release|push|reset|drop)\b|^(?:db|prod(?:uction)?):|^-(?=\w*r)(?=\w*f)[a-z]+$/i
 
 /**
- * Whether a call whose program, or whose command, Vecdo cannot tell may be one that is asked, by what the line shows:
+ * What a call whose program, or whose command, Vecdo cannot tell may do that is asked, by what the line shows:
  * git $(echo push) … hides the command of a program that has some to ask about, and $X push origin main says what it
- * does. Where the line shows the name of the program, like $ADB of ADB="$SDK/adb", only what that one does counts.
+ * does, `null` for both, as Vecdo cannot tell what they do. Where the line shows the name of the program, like $ADB of
+ * ADB="$SDK/adb", only what that one does counts.
  */
-function hidesAsked(call: Call, line: string, at: Place, dialect: Dialect): boolean {
-  if (dialect !== 'sh') return true
+function hidesAsked(call: Call, line: string, at: Place, dialect: Dialect): Concern[] | null {
+  if (dialect !== 'sh') return null
   const ran = runs(call.words)
-  if (!/[$`*?[]/.test(ran.path)) return true
+  if (!/[$`*?[]/.test(ran.path)) return null
   const programs = shownPrograms(ran.path, line)
-  if (programs === null) return ran.args.some((arg) => ASKING.test(arg))
-  return programs.some((program) => isAsked(`${program} ${wordsShown(ran.args)}`, at))
+  if (programs === null) return ran.args.some((arg) => ASKING.test(arg)) ? null : []
+  return programs.flatMap((program) => askedIn(`${program} ${wordsShown(ran.args)}`, at))
 }
 
 /** What $(which node) and the like print: the program of that name, as a shell finds it by the name alone. */
@@ -1519,11 +1588,11 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   passed = {}
   try {
     for (const { line, folder } of later.lines)
-      found.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)).map(alwaysAsked))
+      found.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)).map(runsThen))
   } finally {
     passed = around
   }
-  if (later.unread) found.push({ ...data(UNREADABLE), rule: wordsShown(call.words) })
+  if (later.unread) found.push(runsThen(unreadable(wordsShown(call.words))))
   return [...own, ...found]
 }
 
@@ -1700,7 +1769,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     ...codeOf(program, args, fedByInput(call), at),
     ...(isGit ? gitCommands(args, at, withoutWrappers(words).env) : []),
   ].flatMap((line) => script(line, 'sh'))
-  if (isGit && changesWhatGitRuns(call, at)) ofCommands.push({ ...data(CHANGED_GIT), rule: wordsShown(words) })
+  if (isGit && changesWhatGitRuns(call, at))
+    ofCommands.push({ ...data(CHANGED_GIT), still: {}, rule: wordsShown(words) })
   // The hooks that it runs, like a script of its own (S6).
   if (isGit)
     for (const text of hooksFor(call, () => gitHookScripts(args, at))) ofCommands.push(...script(text, 'sh', true))
@@ -1714,12 +1784,12 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     try {
       for (const { line, dialect: language, folder } of jobs.lines)
         ofCommands.push(
-          ...concernsOf(line, at.workspace, folder, depth + 1, later, language, doubtOf(at)).map(alwaysAsked),
+          ...concernsOf(line, at.workspace, folder, depth + 1, later, language, doubtOf(at)).map(runsThen),
         )
     } finally {
       passed = around
     }
-    if (jobs.unread) ofCommands.push({ ...data(UNREADABLE), rule: wordsShown(words) })
+    if (jobs.unread) ofCommands.push(runsThen(unreadable(wordsShown(words))))
     if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
   }
 
@@ -2041,7 +2111,7 @@ function sameConcern(one: Concern, other: Concern): boolean {
 
 /** A command of a package manager whose scripts call scripts deeper than Vecdo reads: asked, never let through. */
 function tooDeep(program: string, args: string[]): Concern {
-  return { ...data('Run this? Its scripts call more scripts than Vecdo reads.'), rule: [program, ...args].join(' ') }
+  return { ...data(TOO_DEEP), rule: [program, ...args].join(' ') }
 }
 
 /** What exec, x and dlx of npm, pnpm, yarn and bun run, as `npx` and `bunx` do. */
@@ -3935,7 +4005,7 @@ function printedSetup(text: string, line: string): boolean {
 }
 
 /** The question about git after the line changed its hooks or settings, see `changesWhatGitRuns`. */
-const CHANGED_GIT = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
+export const CHANGED_GIT = 'Run git with hooks or settings that the line changes? Vecdo cannot read them first.'
 
 /** The question about a script that Vecdo cannot read before it runs, like curl … | sh or bash <(curl …). */
 export const UNREADABLE = 'Run a script that Vecdo cannot read first?'
@@ -8759,7 +8829,9 @@ const gh: Rule = (given, at) => {
     'completion',
   )(args, at)
   // Like a comment on any issue or pull request. A call of the API stays this one call.
-  return concern && group && verb ? { ...concern, rule: `gh ${group} ${verb}` } : concern
+  if (!concern || !group || !verb) return concern
+  const approves = group === 'pr' && verb === 'review' && given.some((arg) => /^(?:-[cr]*a|--approve(?:=|$))/.test(arg))
+  return { ...concern, rule: `gh ${group} ${verb}`, ...(approves ? { approves } : {}) }
 }
 
 /**
@@ -10222,6 +10294,7 @@ const RULES: Record<string, Rule> = {
     'Answer or decide as you, through vecdo?',
     /^(answer|edit)\b/,
     /^(ask|decider|review|checks|ci|nonstop|automations|auto-switch)\s+(?!log\b)\S/,
+    /^aside\s+(do|drop)\b/,
     /^allowed\s+remove\b/,
     /^accounts\s+(add|budget|key|login|pause|resume|separate|remove)\b/,
     /^agents\s+use\b/,
