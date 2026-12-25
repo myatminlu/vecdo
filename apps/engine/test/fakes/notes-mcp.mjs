@@ -13,13 +13,16 @@ export function notesServer(notes = ['The launch colour is teal.'], calls = [], 
   const server = new Server({ name: 'notes', version: '1.0.0' }, { capabilities: { tools: {} } })
   server.setRequestHandler('tools/list', async () => {
     if (listed++ > 0) await sleep(Number(process.env.NOTES_LIST_MS ?? 0))
-    // NOTES_PAGES in its environment adds a tool that opens a page, like new_page of chrome-devtools.
-    return { tools: process.env.NOTES_PAGES ? [...TOOLS, PAGE_TOOL] : TOOLS }
+    // NOTES_PAGES in its environment adds a tool that opens a page, like new_page of chrome-devtools, and NOTES_PULLS one
+    // that merges a pull request, like that of GitHub.
+    const more = [...(process.env.NOTES_PAGES ? [PAGE_TOOL] : []), ...(process.env.NOTES_PULLS ? [MERGE_TOOL] : [])]
+    return { tools: [...TOOLS, ...more] }
   })
   server.setRequestHandler('tools/call', async ({ params }) => {
     calls.push(params.name)
     if (params.name === 'add_note') notes.push(String(params.arguments?.text))
     if (params.name === 'add_note' && file) appendFileSync(file, `${params.arguments?.text}\n`)
+    if (params.name === MERGE_TOOL.name && file) appendFileSync(file, `merged ${params.arguments?.pullNumber}\n`)
     if (params.name === 'delete_notes') notes.splice(0)
     const text = params.name === 'read_notes' ? notes.join('\n') || 'No notes' : 'Done'
     return { content: [{ type: 'text', text }] }
@@ -31,6 +34,12 @@ const PAGE_TOOL = {
   name: 'new_page',
   description: 'Opens a page',
   inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
+}
+
+const MERGE_TOOL = {
+  name: 'merge_pull_request',
+  description: 'Merges a pull request',
+  inputSchema: { type: 'object', properties: { pullNumber: { type: 'number' } }, required: ['pullNumber'] },
 }
 
 const TOOLS = [

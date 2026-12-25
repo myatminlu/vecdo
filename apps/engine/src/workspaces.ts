@@ -43,6 +43,7 @@ import {
   type Kept,
   type KeptRepository,
   keepPlain,
+  treeAfresh,
   US,
 } from './backups.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
@@ -1026,13 +1027,22 @@ export class Workspaces {
 
   /**
    * The commit of the task's own folder, and whether its files are exactly those of that commit: nothing changed, added or
-   * deleted that is not committed, besides what git ignores.
+   * deleted that is not committed, besides what git ignores. By the files themselves, whatever the index says of them.
    */
   async committed(workspaceId: string): Promise<{ head: string; clean: boolean }> {
     const part = this.#part(workspaceId)
     const head = await git(part.path, 'rev-parse', 'HEAD')
-    const [files, committed] = await Promise.all([this.#treeOf(part), git(part.path, 'rev-parse', 'HEAD^{tree}')])
+    const [files, committed] = await Promise.all([this.#afresh(part), git(part.path, 'rev-parse', 'HEAD^{tree}')])
     return { head, clean: files === committed }
+  }
+
+  /** `tree` of the task's own folder with every file read again, for where it has to be that of a commit. */
+  async treeAfresh(workspaceId: string): Promise<string> {
+    return this.#afresh(this.#part(workspaceId))
+  }
+
+  #afresh(part: Part): Promise<string> {
+    return this.#alone(part.queue, () => treeAfresh(part.path, this.#indexOf(part)))
   }
 
   /** Where origin of the task's own folder is, like https://github.com/me/shop.git. `null` without one. */
@@ -1846,11 +1856,15 @@ export class Workspaces {
     return git(path, 'show', `${tree}:${file}`).catch(() => null)
   }
 
-  /** The patch between two trees of a folder of the task. A very long one is cut. */
+  /**
+   * The patch between two trees of a folder of the task. A very long one is cut. What git shows as text is said by the
+   * attributes of `from`, never by those in the folder, with which an agent could hide a file from its reviewer. An
+   * older git does not know that yet, and then says of such a file only that it changed.
+   */
   async patchBetween(workspaceId: string, from: string, to: string, length: number, repository?: string | null) {
     const { path } = this.#part(workspaceId, repository)
     // Only as much as is shown is read, also of the patch of a merge of a large branch.
-    const { text, isCut } = await gitStart(path, ['diff', '-M', from, to], length)
+    const { text, isCut } = await gitStart(path, ['diff', '-M', from, to], length, { GIT_ATTR_SOURCE: from })
     return { patch: text, isCut }
   }
 
@@ -2783,9 +2797,14 @@ async function listing(cwd: string, tree: string, folder: string) {
  * The start of what a git command prints, as text of at most `max` letters: git stops when that much is there, so a
  * patch of a whole merge is never read into memory. `isCut` when there was more.
  */
-async function gitStart(cwd: string, args: string[], max: number): Promise<{ text: string; isCut: boolean }> {
+async function gitStart(
+  cwd: string,
+  args: string[],
+  max: number,
+  env: Record<string, string> = {},
+): Promise<{ text: string; isCut: boolean }> {
   // A letter may take up to four bytes.
-  const { bytes, isCut } = await outputStart(cwd, args, max * 4)
+  const { bytes, isCut } = await outputStart(cwd, args, max * 4, undefined, env)
   const text = bytes.toString('utf8')
   if (!isCut && text.length <= max) return { text: text.trimEnd(), isCut: false }
   return { text: text.slice(0, max), isCut: true }
@@ -2801,10 +2820,11 @@ function outputStart(
   args: string[],
   max: number,
   problem = `git ${args[0]} failed`,
+  env: Record<string, string> = {},
 ): Promise<{ bytes: Buffer; isCut: boolean }> {
   return new Promise((done, failed) => {
     const child = spawn(gitProgram(), [...unguardedGit(cwd), ...args], {
-      env: gitEnv(),
+      env: { ...gitEnv(), ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     const said: Buffer[] = []

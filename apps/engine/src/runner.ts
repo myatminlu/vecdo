@@ -235,7 +235,8 @@ type Session = NonNullable<TurnInput['session']> & { turnId: string }
  * decided to merge. Not green: `fix` when the agent can fix it, with `work`, what it is told; else it is the user's.
  */
 export type GreenForMerge =
-  | { ok: true }
+  /** `tree`: the files that both of them saw. */
+  | { ok: true; tree: string }
   | { ok: false; fix: true; why: string; work: string }
   | { ok: false; fix: false; why: string }
 
@@ -2241,10 +2242,20 @@ export class Runner {
     return this.#workspaces.ownBase(workspaceId, start, head, repository).catch(() => ({ tree: start, merged: false }))
   }
 
-  #greenOf(workspaceId: string): Green {
-    const known = this.#green.get(workspaceId) ?? {}
-    this.#green.set(workspaceId, known)
+  /** `afresh`: only what was found green on files that were all read again, for a merge that nobody is asked about. */
+  #greenOf(workspaceId: string, afresh = false): Green {
+    const key = afresh ? `${workspaceId} afresh` : workspaceId
+    const known = this.#green.get(key) ?? {}
+    this.#green.set(key, known)
     return known
+  }
+
+  /** Whether an agent runs in a turn of a task now, in any of its chats, besides the review of a merge. */
+  #isWorkedOn(workspaceId: string): boolean {
+    return [...this.#running].some(([turnId, { run }]) => {
+      const chatId = run && this.#store.findTurn(turnId)?.chatId
+      return chatId ? this.#store.findChat(chatId)?.workspaceId === workspaceId : false
+    })
   }
 
   /** Keeps whether the checks of the task's own folder passed on the files it has now, for a merge of the Decider. */
@@ -2261,12 +2272,19 @@ export class Runner {
    * Whether Vecdo's checks and a review are green on exactly what the task's own folder has now, before the engine merges
    * what the Decider decided to merge into `base`, the main branch, as the owner decided on 2026-12-10. What is not known
    * yet runs now, in the chat of `turn`: the checks of the task, in the data guard unless the project has Full access,
-   * and a review of all that the pull request brings into `base`, in a clean session that may only look. `step` hears
-   * how each goes. `signal` stops them.
+   * and a review of all that the pull request brings into `base`, in a clean session that may only look. `from`: the
+   * files where the branch parted from `base`, as GitHub knows them, else as the git of the task does. With it nobody is
+   * asked about the merge: then every file is read again, and nothing counts that was green before. `step` hears how
+   * each goes. `signal` stops them.
    */
   async greenForMerge(
     turn: Turn,
-    { base, signal, step }: { base: string; signal: AbortSignal; step: (step: MergeStep) => void },
+    {
+      base,
+      from: parted,
+      signal,
+      step,
+    }: { base: string; from?: string; signal: AbortSignal; step: (step: MergeStep) => void },
   ): Promise<GreenForMerge> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const stopped = { ok: false, fix: false, why: 'Vecdo stopped before it had checked everything.' } as const
@@ -2280,10 +2298,12 @@ export class Runner {
       }
     }
     const running = this.#runningFor(signal)
-    const green = this.#greenOf(workspaceId)
+    const green = this.#greenOf(workspaceId, parted !== undefined)
     const names = andList(own.checks.map(({ name }) => name))
     const pass = `${names} ${own.checks.length === 1 ? 'passes' : 'pass'}`
-    const tree = await this.#workspaces.tree(workspaceId)
+    const treeNow = () =>
+      parted === undefined ? this.#workspaces.tree(workspaceId) : this.#workspaces.treeAfresh(workspaceId)
+    const tree = await treeNow()
     if (green.checked === tree) step({ kind: 'checks', state: 'ok', text: pass })
     else {
       step({ kind: 'checks', state: 'waiting', text: '' })
@@ -2292,7 +2312,7 @@ export class Runner {
       let failed: (Check & CheckResult)[] | null
       try {
         // What is proven has to be what is merged: files that changed while the checks waited are not those of `tree`.
-        if ((await this.#workspaces.tree(workspaceId)) !== tree) {
+        if ((await treeNow()) !== tree) {
           step({ kind: 'checks', state: 'failed', text: 'the files changed' })
           return { ok: false, fix: false, why: 'The files of the task changed while its checks waited for their turn.' }
         }
@@ -2312,7 +2332,7 @@ export class Runner {
         return { ok: false, fix: true, why: `${fail}.`, work: checksFailed(failed, '') }
       }
       // A check that writes, like a formatter, has changed what is merged.
-      if ((await this.#workspaces.tree(workspaceId)) !== tree) {
+      if ((await treeNow()) !== tree) {
         step({ kind: 'checks', state: 'failed', text: 'changed files' })
         return { ok: false, fix: true, why: 'The checks changed files.', work: CHECKS_CHANGED }
       }
@@ -2325,10 +2345,10 @@ export class Runner {
       step({ kind: 'review', state: 'failed', text: 'reviews are off' })
       return { ok: false, fix: false, why: 'Reviews are off in Settings, so nobody looked at the change.' }
     }
-    const { tree: from } = await this.#workspaces.mergeBase(workspaceId, base)
+    const from = parted ?? (await this.#workspaces.mergeBase(workspaceId, base)).tree
     if (green.reviewed?.from === from && green.reviewed.to === tree) {
       step({ kind: 'review', state: 'ok', text: 'found nothing' })
-      return { ok: true }
+      return { ok: true, tree }
     }
     // Who reviews every change, never with a key, like the Decider itself.
     const now = this.#store.findTurn(turn.id) ?? turn
@@ -2371,7 +2391,8 @@ export class Runner {
       permit: onlyLooking(cwd, REVIEWER_LOOKS.message, this.#store.getChat(turn.chatId).createdAt),
       log: () => {},
     })
-    if (folder) await this.#removeNew(turn, workspaceId, [folder], before)
+    // While an agent works there too, like one that waits for this merge, a new file is its own.
+    if (folder && !this.#isWorkedOn(workspaceId)) await this.#removeNew(turn, workspaceId, [folder], before)
     if (signal.aborted) return stopped
     if (result.failed !== null) {
       step({ kind: 'review', state: 'failed', text: 'could not run' })
@@ -2391,7 +2412,7 @@ export class Runner {
     }
     green.reviewed = { from, to: tree }
     step({ kind: 'review', state: 'ok', text: 'found nothing' })
-    return { ok: true }
+    return { ok: true, tree }
   }
 
   /**

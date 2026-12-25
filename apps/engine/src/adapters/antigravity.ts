@@ -21,7 +21,7 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
+import { cleanEnv, detectCli, envOf, findCli } from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
 import { withoutSecrets } from '../masking.ts'
@@ -270,11 +270,10 @@ export class AntigravityAdapter implements AgentAdapter {
       // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
-      server = connect(
-        guardFor(this.#options.guard, input)(command, writable, [], logins),
-        input.cwd,
-        fileStore(appData),
-      )
+      server = connect(guardFor(this.#options.guard, input)(command, writable, [], logins), input.cwd, {
+        ...envOf(input),
+        ...fileStore(appData),
+      })
       return server
     }
     const seal = () => this.#seal(input.account)

@@ -32,11 +32,13 @@ import { asideWords, DROPPED_WORDS, onlyReports, WAY_WORDS } from './instruction
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
 import type { LocalSetup } from './local-setup.ts'
+import type { Answer as Merged, OwnMerges } from './own-merges.ts'
 import {
   type Concern,
   concernsOf,
   forReadOnlyTurns,
   type Goes,
+  MERGES,
   PUSH_ELSEWHERE,
   sinceChat,
   takingDatabases,
@@ -97,6 +99,18 @@ export const trustLabel = (server: string) => `Trust ${server}`
 
 /** How an agent marks the option it recommends, like Claude Code does. Agents are told to do the same. */
 const RECOMMENDED = /\(recommended\)/i
+const MERGING_TOOL =
+  /^(merge|\S*(merge|enqueue)\S*(pull|request|branch|mr|pr)\S*|\S*(pull|request|branch|auto|mr|pr)\S*(merge|enqueue)\S*)$/i
+
+/**
+ * Whether a question is about a tool of an MCP server that merges a pull request or a branch, by its name. A "merge
+ * request" of GitLab is only what others call a pull request: opening or reading one merges nothing, accepting it does.
+ */
+export function mergesByTool(title: string): boolean {
+  const name = /^Use (\S+) of /.exec(title)?.[1] ?? ''
+  const rest = name.replace(/merge[_-]?requests?/gi, '')
+  return rest === name ? MERGING_TOOL.test(name) : /accept|merge|enqueue/i.test(rest)
+}
 
 interface Options {
   /** How long a minute of the settings lasts. Shorter in tests. */
@@ -126,9 +140,10 @@ export class Decisions {
   >()
   #decider: Decider | null = null
   #gate: Gate | null = null
-  #letDo: Pick<LetDo, 'take'> | null = null
+  #letDo: Pick<LetDo, 'take' | 'hasLet'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
+  #merges: Pick<OwnMerges, 'instead' | 'cancel'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -154,6 +169,11 @@ export class Decisions {
   /** The local setup of projects hears of the databases that a command reaches, before it runs. */
   useLocalSetup(local: Pick<LocalSetup, 'before'>): void {
     this.#local = local
+  }
+
+  /** While the user handed over everything, the engine merges the pull request of a task itself, or nobody does. */
+  useMerges(merges: Pick<OwnMerges, 'instead' | 'cancel'>): void {
+    this.#merges = merges
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -301,7 +321,7 @@ export class Decisions {
   }
 
   /** What the user let a task do from their list goes on when the task comes to it (let-do.ts). */
-  useLetDo(letDo: Pick<LetDo, 'take'>): void {
+  useLetDo(letDo: Pick<LetDo, 'take' | 'hasLet'>): void {
     this.#letDo = letDo
   }
 
@@ -315,6 +335,7 @@ export class Decisions {
   /** Ends the waiting of a turn that is being stopped. */
   cancel(turnId: string): void {
     this.#decider?.cancel(turnId)
+    this.#merges?.cancel(turnId)
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
       clearTimeout(waiting.timer)
@@ -466,9 +487,12 @@ export class Decisions {
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const unread = this.#unreadOf(turn, guarded)
     const concerns = unread === 'asked' ? found.map(asBefore) : found
-    const line = this.#judge(turn, command, concerns, run, unread === 'runs')
-    const { worst, open, detail } = line
     const at = placeIn(workspace, folder)
+    const merged = run === 'report' ? null : await this.#mergeOf(turn, command, concerns, at, shell)
+    if (merged && 'told' in merged) return { allowed: false, message: merged.told }
+    const theirs = merged?.aside ?? null
+    const line = this.#judge(turn, command, concerns, run, { unreadRuns: unread === 'runs', theirs })
+    const { worst, open, detail } = line
     const letRun = async (goes?: Goes) => {
       // Done now, however it was allowed, it waits for the user no more.
       this.#store.settleRun(turn.chatId, detail, at)
@@ -542,7 +566,10 @@ export class Decisions {
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
     // that, or where what it is stays theirs. A database elsewhere, or where Vecdo cannot tell, has no `goes`.
     const kept = !ofGit && unasked && PASSES_HERE
-    const parts: Part[] = open.map(({ category, own, apart }, n) => ({ category, own, apart, kept, way: ways[n] }))
+    const parts: Part[] = open.map(({ category, title, own, apart }, n) => ({
+      ...{ category, own, apart, kept, way: ways[n] },
+      ...(theirs !== null && MERGES.has(title) && { why: theirs }),
+    }))
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
@@ -581,6 +608,24 @@ export class Decisions {
   }
 
   /**
+   * What becomes of a line that merges a pull request while the user is not asked (own-merges.ts): the engine merges the
+   * task's own itself once all of it is green, and no line does. `null` where the line merges nothing, or they are asked.
+   */
+  async #mergeOf(
+    turn: Turn,
+    command: string,
+    concerns: readonly Concern[],
+    folder: string | null,
+    shell: Dialect,
+  ): Promise<Merged | null> {
+    if (!this.#merges || !concerns.some(({ title }) => MERGES.has(title))) return null
+    const line = withoutShell(command)
+    // What they let the task do from their list is their own answer, once (let-do.ts), and of nothing else.
+    if (this.#letDo?.hasLet(turn.chatId, line, folder)) return { aside: 'It is no merge that Vecdo does itself.' }
+    return this.#merges.instead(turn, line, { folder, dialect: dialectOf(command, shell) })
+  }
+
+  /**
    * What a command line does, the most severe first, so that what was allowed before never lets another part pass: what
    * the user allowed already goes without a question (`ran` writes in the chat what went so, once the line may run), and
    * the rest is `open`, for one question about the first, which names the others in `also`. Never two for one line.
@@ -590,8 +635,15 @@ export class Decisions {
     command: string,
     concerns: readonly Concern[],
     run: 'report' | 'code' | null,
-    /** What Vecdo cannot read first runs without a question, see `#unreadOf`. */
-    unreadRuns = false,
+    {
+      unreadRuns = false,
+      theirs = null,
+    }: {
+      /** What Vecdo cannot read first runs without a question, see `#unreadOf`. */
+      unreadRuns?: boolean
+      /** Why the merge in it is the user's, whatever they allowed before, see `#mergeOf`. */
+      theirs?: string | null
+    } = {},
   ): {
     worst: Concern | undefined
     open: Concern[]
@@ -606,6 +658,10 @@ export class Decisions {
     const open: Concern[] = []
     let passed = false
     for (const concern of concerns) {
+      if (theirs !== null && MERGES.has(concern.title)) {
+        open.push(concern)
+        continue
+      }
       if (concern.told || !this.#asks(concern) || (run === 'code' && concern.own)) continue
       if (unreadRuns && concern.unread) {
         passed = true
@@ -743,7 +799,11 @@ export class Decisions {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
     const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
-    const line = this.#judge(turn, command, concerns.map(asBefore), null)
+    // The engine merges outside every guard itself, so nothing has to run there for it.
+    const merged = await this.#mergeOf(turn, command, concerns, null, 'sh')
+    if (merged && 'told' in merged) return { refused: merged.told }
+    const theirs = merged?.aside ?? null
+    const line = this.#judge(turn, command, concerns.map(asBefore), null, { theirs })
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const full = {
       label: FULL_ACCESS,
@@ -769,6 +829,7 @@ export class Decisions {
       { category: 'guard', unguarded },
       ...line.open.map((concern) => ({
         ...{ category: concern.category, own: concern.own, way: wayOf(concern, line.open.length) },
+        ...(theirs !== null && MERGES.has(concern.title) && { why: theirs }),
       })),
     ]
     // A database of this computer whose data goes is not asked, and the user sees it in the line. Vecdo Bot lets the line
@@ -912,7 +973,9 @@ export class Decisions {
     { alsoFull = false, reach, ...asking }: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
   ): Promise<Permission> {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
-    const given = this.#given(turn, decision, null, before, alsoFull)
+    // While they are not asked, only the engine merges (own-merges.ts), whatever they let this tool do before.
+    const isTheirs = this.#store.withoutAsking(turn.chatId) && mergesByTool(decision.title)
+    const given = isTheirs ? null : this.#given(turn, decision, null, before, alsoFull)
     if (given) {
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
       const text = noticeOf(given, this.#hidden(turn, decision.title, IN_SHELL))
