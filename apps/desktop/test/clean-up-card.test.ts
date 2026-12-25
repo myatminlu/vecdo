@@ -2,13 +2,22 @@
 import type { BotCard, CardWords, CleanUpOutcome, CleanUpTask } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, test } from 'vitest'
+import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { cleanUpButton, firstTicked, freedBy, hintOf, tickedText } from '../src/renderer/bot/clean-up-card.ts'
 import { PreparedCard } from '../src/renderer/bot/PreparedCard.tsx'
 import { PreparedCards, preparedCards } from '../src/renderer/bot/prepared.ts'
+import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
 // The card of Vecdo Bot that cleans up finished tasks: what is ticked on it, what the button says for that, and how it
 // went. What every card has is in prepared-card.test.ts, and what may go only the engine says (cards-clean-up.test.ts).
+
+/** So much later it is than the clock says, so that the tests need not wait for the user to read. */
+let later = 0
+beforeAll(() => {
+  const now = performance.now.bind(performance)
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + later)
+})
+afterAll(() => void vi.restoreAllMocks())
 
 const id = (n: number) => `00000000-0000-4000-8000-00000000000${n}`
 const HOUR = 3_600_000
@@ -51,16 +60,23 @@ function shown(first: Partial<BotCard> = {}, words = WORDS, card = `card-${made+
   const boxes = () => [...holder.querySelectorAll('input')]
   const tick = (n: number) => act(async () => boxes()[n]?.click())
   const button = () => [...holder.querySelectorAll('button')].at(-1)
+  /** Presses the button at once, and after the user had the time to read what it says now. */
+  const pressNow = () => act(async () => button()?.click())
+  const press = () => {
+    later += MEANT_MS + 1
+    return pressNow()
+  }
   /** Its first line: how many are ticked, and what gets free. */
   const sum = () => boxes()[0]?.closest('div')
   const leave = () => act(() => root.unmount())
-  return { holder, asked, draw, leave, boxes, tick, button, sum, ticks: () => boxes().map(({ checked }) => checked) }
+  const ticks = () => boxes().map(({ checked }) => checked)
+  return { holder, asked, draw, leave, boxes, tick, button, press, pressNow, sum, ticks }
 }
 const went = (...tasks: CleanUpOutcome[]) => ({ tasks, free: null })
 const lines = (holder: HTMLElement) => [...holder.querySelectorAll('li')].map(({ textContent }) => textContent)
 
 test('all are ticked but what left the user something to decide, and the press takes what is ticked', async () => {
-  const { holder, asked, boxes, tick, button, sum, ticks } = shown()
+  const { holder, asked, boxes, tick, button, press, pressNow, sum, ticks } = shown()
   // The first box is that of all.
   expect(ticks()).toEqual([false, true, false, true])
   expect(boxes()[0]?.indeterminate).toBe(true)
@@ -88,7 +104,10 @@ test('all are ticked but what left the user something to decide, and the press t
   expect(ticks()).toEqual([true, true, true, true])
   expect(button()?.textContent).toBe('Clean up 3 tasks · frees at least 76 MB')
   await tick(3)
-  await act(async () => button()?.click())
+  // At once, what they press was meant for what the button said before they took one out.
+  await pressNow()
+  expect(asked).toEqual([])
+  await press()
   // In the order of the card, however they were ticked, and with the very words that stand there.
   const choice = { workspaceIds: [id(1), id(2)] }
   expect(asked).toEqual([['bot.pressCard', { id: expect.any(String), words: WORDS, choice }]])
@@ -102,7 +121,7 @@ test('what the user took out stays out when they go to look at it and come back,
   first.leave()
   const again = shown({}, words, 'looked-at')
   expect(again.ticks()).toEqual([false, false, true])
-  await act(async () => again.button()?.click())
+  await again.press()
   expect(again.asked).toMatchObject([['bot.pressCard', { choice: { workspaceIds: [id(3)] } }]])
   // Also when the window was made again, which only has what is kept on this computer.
   expect(JSON.parse(localStorage.getItem('vecdo.card-choices') ?? '{}')).toMatchObject({
@@ -114,7 +133,7 @@ test('what the user took out stays out when they go to look at it and come back,
 
 test('the box above takes all of them out, and never ticks what the user took out or what speaks against one', async () => {
   const KEPT = task(4, { name: 'Kept', doubt: 'You kept it when you last cleaned up' })
-  const { asked, boxes, sum, tick, button, ticks } = shown({}, wordsOf(LOGIN, COLOURS, PRICES, KEPT))
+  const { asked, boxes, sum, tick, press, ticks } = shown({}, wordsOf(LOGIN, COLOURS, PRICES, KEPT))
   expect(ticks()).toEqual([false, true, false, true, false])
   // They take one out, and then click the words that say how many are ticked, which are no box.
   await tick(1)
@@ -131,7 +150,7 @@ test('the box above takes all of them out, and never ticks what the user took ou
   await tick(4)
   await tick(2)
   expect(ticks()).toEqual([true, true, true, true, true])
-  await act(async () => button()?.click())
+  await press()
   expect(asked).toMatchObject([['bot.pressCard', { choice: { workspaceIds: [id(1), id(2), id(3), id(4)] } }]])
 
   // Where something speaks against each of them there is nothing to tick at once.
@@ -168,14 +187,14 @@ test('Stop is there while it goes, and says once that it stops after what goes n
 })
 
 test('with none ticked there is nothing to press', async () => {
-  const { asked, tick, button, ticks } = shown({}, wordsOf(LOGIN, PRICES))
+  const { asked, tick, button, press, ticks } = shown({}, wordsOf(LOGIN, PRICES))
   expect(ticks()).toEqual([true, true, true])
   await tick(0)
   expect(ticks()).toEqual([false, false, false])
   expect(button()?.disabled).toBe(true)
   expect(button()?.textContent).toBe('Clean up')
   expect(button()?.title).toBe('Tick a task first')
-  await act(async () => button()?.click())
+  await press()
   expect(asked).toEqual([])
   await tick(0)
   expect(ticks()).toEqual([true, true, true])
