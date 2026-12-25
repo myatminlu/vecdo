@@ -1,8 +1,8 @@
-import { type Allowed, type LocalCi, leadsProject, type Project, type ProjectChecks } from '@vecdo/protocol'
+import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
-import { Everything, neverList } from '../bot/everything.ts'
+import { BUT, Everything, neverList } from '../bot/everything.ts'
 import { ledUntil } from '../bot/hand-overs.ts'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
@@ -93,7 +93,8 @@ export function ProjectPage({
   /** Everything at once, with which the project can have come under the bot too. */
   const everything = useContext(Everything)
   const ledTo = ledUntil(project, everything?.handed ?? null)
-  const merges = leadsProject(project, everything?.handed ?? null) && everything?.merges === true
+  /** Said for each project that the bot leads: the Decider merges in all of them, however the user handed them over. */
+  const merges = everything?.merges === true
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
   const rename = (name: string | null) => {
@@ -324,7 +325,7 @@ export function ProjectPage({
               wrap
               detail={
                 ledTo !== undefined
-                  ? `It leads the tasks of the project, and those that begin later, until ${ledTo ? untilWord(ledTo) : 'you take it back'}. ${neverList(merges)} stay yours.`
+                  ? `It leads the tasks of the project, and those that begin later, until ${ledTo ? untilWord(ledTo) : 'you take it back'}. ${neverList(merges)} stay yours, ${BUT}.`
                   : 'The tasks here are your own. Handed over, it leads all of them, and those that begin later, until a time or until you take it back.'
               }
               control={

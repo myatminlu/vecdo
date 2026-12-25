@@ -539,8 +539,10 @@ function BotChat({
   )
   const stopped = bot.on ? bot.stopped : null
   const words = stopped ? stoppedWords(stopped) : null
-  const { handed } = useHanded(useContext(Everything))
-  const halted = bot.on && !stopped && bot.halted ? haltedWords(bot.halted, handed !== null) : null
+  const everything = useContext(Everything)
+  const { handed } = useHanded(everything)
+  const unasked = handed !== null && !everything?.asks
+  const halted = bot.on && !stopped && bot.halted ? haltedWords(bot.halted, unasked) : null
   const letAnswer = () => {
     setProblem(null)
     client

@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import styles from './Confirm.module.css'
 import { Button } from './parts.tsx'
+import { useMeant } from './useMeant.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -19,6 +20,7 @@ export function Confirm({
   enter = true,
   cancel = 'Cancel',
   ready = true,
+  says,
   other,
 }: {
   title: string
@@ -40,11 +42,17 @@ export function Confirm({
   cancel?: string
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
   ready?: boolean
+  /**
+   * For what is too much to begin with a press that was meant for something else: all that the user reads before it. The
+   * button takes none that began in the moment after that came or changed, nor the second of a double click (`useMeant`).
+   */
+  says?: string
   /** Another answer next to it, like "When they are done", which closes the dialog. */
   other?: { label: string; onClick: () => void }
 }) {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const meant = useMeant(says ?? '')
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !busy) onClose()
@@ -85,9 +93,11 @@ export function Confirm({
             </Button>
           )}
           {/* The dialog asks one thing, and Enter answers it. */}
-          <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter === true}>
-            {busy ? `${action}…` : action}
-          </Button>
+          <span ref={says === undefined ? undefined : meant}>
+            <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter === true}>
+              {busy ? `${action}…` : action}
+            </Button>
+          </span>
         </div>
       </div>
     </div>,

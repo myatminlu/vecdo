@@ -23,6 +23,7 @@ import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
 import { BotPage } from '../bot/BotPage.tsx'
 import { AllHandOvers } from '../bot/Everything.tsx'
+import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
 import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
@@ -584,8 +585,10 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
+  const paused = data.pause.all !== null
+  const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
   const bots = useBotActions({
-    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused: data.pause.all !== null },
+    ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.
@@ -1124,10 +1127,11 @@ export function Shell({ client }: { client: EngineClient }) {
     ...handables({
       ...{ projects: allProjects, workspaces: allWorkspaces, led, botId: bot?.chatId ?? null },
       everything: bots.everything?.handed ?? null,
+      placeOf: (chatId) => data.chats.find(({ id }) => id === chatId)?.workspaceId,
       titleOf: (workspaceId) => realTasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title,
     }),
     on: bot?.on === true,
-    answering: bot?.answering === true,
+    answering,
     hand: (workspaceId: string, to: boolean, until?: number | null) =>
       client.request('bot.hand', { workspaceId, to, ...(until === undefined ? {} : { until }) }),
     handProject: (projectId: string, to: boolean, until?: number | null) =>
@@ -1472,6 +1476,14 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenSkill={(skill) => go({ kind: 'settings', page: 'skills', skill })}
                     onResume={pausing.resumeTask}
                     onOpenBot={led.has(task.workspace.id) ? () => go({ kind: 'bot' }) : undefined}
+                    botAnswers={
+                      bot && led.has(task.workspace.id)
+                        ? questionWords(bot, {
+                            unasked: unaskedOf(everything, bot, paused).has(task.workspace.id),
+                            answers: answering,
+                          })
+                        : ''
+                    }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
                   />

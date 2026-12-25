@@ -1,4 +1,4 @@
-import { ago, type Chat, FAMILY_NAMES, type Project } from '@vecdo/protocol'
+import { ago, type Chat, FAMILY_NAMES, type Project, type Workspace } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
 import { Logo } from '../appearance/Brand.tsx'
 import iconArchive from '../assets/icon-archive.svg'
@@ -24,7 +24,7 @@ import iconUsers from '../assets/icon-users.svg'
 import { BotMark } from '../bot/BotMark.tsx'
 import { BotRow } from '../bot/BotRow.tsx'
 import { stillHanded } from '../bot/everything.ts'
-import { ledUntil } from '../bot/hand-overs.ts'
+import { endOfTask, ledUntil } from '../bot/hand-overs.ts'
 import { canDrop, ideasOf } from '../ideas/plan.ts'
 import { Menu, type MenuRow, type MenuSection } from '../parts/Menu.tsx'
 import { accountColour, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
@@ -168,11 +168,24 @@ export const Sidebar = memo(function Sidebar({
   }
   /** The tasks that Vecdo Bot leads, which have its mark. */
   const led = new Set(data.bot?.led)
+  const handedAll = data.bot ? stillHanded(data.bot.everything, Date.now()) : null
   /** Until when it leads a whole project, by itself or with everything. */
   const leadsUntil = (project: Project) =>
-    data.bot === null || data.bot.look === 'off'
-      ? undefined
-      : ledUntil(project, stillHanded(data.bot.everything, Date.now()))
+    data.bot === null || data.bot.look === 'off' ? undefined : ledUntil(project, handedAll)
+  const mainOf = ({ leadChatId }: Workspace) => {
+    const place = data.chats.find(({ id }) => id === leadChatId)?.workspaceId
+    return tasks.find(({ workspace }) => workspace.id === place)?.workspace
+  }
+  /** The same of a task that the user handed over by itself. */
+  const taskUntil = (workspace: Workspace) =>
+    workspace.handedAt
+      ? endOfTask(
+          workspace,
+          data.projects.find(({ id }) => id === workspace.projectId),
+          handedAll,
+          mainOf,
+        )
+      : null
   // What questions wait for comes from every task, also of a hidden project.
   const answers = useAllKept()
   const waiting = decisionBoxOf(
@@ -547,6 +560,7 @@ export const Sidebar = memo(function Sidebar({
                   selected={selected === task.workspace.id}
                   unread
                   led={led.has(task.workspace.id)}
+                  until={taskUntil(task.workspace)}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
                   menuOpen={rowMenu?.key === task.workspace.id}
@@ -576,6 +590,7 @@ export const Sidebar = memo(function Sidebar({
                     drag={sortable.handle(id)}
                     questionsIn={(lead, members) => familyQuestions(lead, members, data.waiting, data.chats).length}
                     led={led}
+                    taskUntil={taskUntil}
                     handed={leadsUntil(item.project)}
                     colourOf={colourOf}
                     onFold={() => fold(id)}
@@ -610,6 +625,7 @@ export const Sidebar = memo(function Sidebar({
                     selected={selected === task.workspace.id}
                     unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
                     led={led.has(task.workspace.id)}
+                    until={taskUntil(task.workspace)}
                     colour={colourOf(task.chat)}
                     onRoute={onRoute}
                     menuOpen={rowMenu?.key === task.workspace.id}
@@ -696,6 +712,7 @@ function ProjectRows({
   drag,
   questionsIn,
   led,
+  taskUntil,
   handed,
   colourOf,
   onFold,
@@ -716,6 +733,8 @@ function ProjectRows({
   questionsIn: (lead: string, members: Member[]) => number
   /** The tasks that Vecdo Bot leads, by their workspaces. */
   led: ReadonlySet<string>
+  /** Until when it leads one that the user handed over by itself. */
+  taskUntil: (workspace: Workspace) => number | null
   /** Until when it leads the whole project, `undefined` when it does not: its mark is after the name. */
   handed: number | null | undefined
   /** The colour of the agent of a chat, for Pixel V while it works. */
@@ -809,6 +828,7 @@ function ProjectRows({
                   unread={isUnreadChat(task.chat, task.chat.id === seeingChatId)}
                   waiting={own.length > 0 ? questionsIn(task.workspace.id, own) : 0}
                   led={led.has(task.workspace.id)}
+                  until={taskUntil(task.workspace)}
                   colour={colourOf(task.chat)}
                   onRoute={onRoute}
                   menuOpen={menuOpen === task.workspace.id}
@@ -876,6 +896,7 @@ function TaskRow({
   unread = false,
   waiting = 0,
   led = false,
+  until = null,
   colour,
   onRoute,
   menuOpen,
@@ -889,6 +910,8 @@ function TaskRow({
   waiting?: number
   /** Vecdo Bot leads it: its mark is at the right of its title. */
   led?: boolean
+  /** Until when, where the user handed it over by itself. */
+  until?: number | null
   /** The colour of its agent, for Pixel V while it works. */
   colour: string
   onRoute: (route: Route) => void
@@ -918,7 +941,7 @@ function TaskRow({
           <span className={styles.taskTitle}>{chat.title}</span>
           {project && <span className={styles.taskProject}>{project}</span>}
         </span>
-        {led && <BotMark led until={workspace.handedAt ? workspace.handedUntil : null} />}
+        {led && <BotMark led until={until} />}
         {waiting > 0 && <span className={styles.waitingCount}>{waiting}</span>}
         <span className={isRunning(chat) ? styles.running : styles.time}>
           {unread && <span className={styles.unreadDot} role="img" aria-label="Unread" />}

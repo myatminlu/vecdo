@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import type { BotActions } from '../src/renderer/bot/actions.tsx'
 import {
   allOfIt,
+  answersAsked,
   bannerWords,
   Everything,
   everythingNow,
@@ -16,13 +17,15 @@ import {
   type Handed,
   isAboutAll,
   neverWords,
+  questionWords,
   sinceWords,
   TITLE,
   takenWords,
   timeLeft,
+  unaskedOf,
   whatWords,
 } from '../src/renderer/bot/everything.ts'
-import { backNote, handables, ledUntil } from '../src/renderer/bot/hand-overs.ts'
+import { backNote, endOfTask, HandOvers, handables, ledUntil } from '../src/renderer/bot/hand-overs.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
 import { type EngineData, EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import type { Block } from '../src/renderer/task/transcript.ts'
@@ -63,18 +66,18 @@ beforeAll(async () => {
   HTMLElement.prototype.scrollTo ??= () => {}
   app = await load()
 }, 60_000)
-beforeEach(
-  () =>
-    void vi.useFakeTimers({
-      now: EVENING,
-      toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'],
-    }),
-)
+/** The clock of the user, by which the timers go and by which a press comes too early. */
+function clockAt(now: number) {
+  vi.useFakeTimers({ now, toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] })
+  vi.spyOn(performance, 'now').mockImplementation(() => Date.now() - EVENING + DAY)
+}
+beforeEach(() => clockAt(EVENING))
 const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
   localStorage.clear()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -190,6 +193,12 @@ const choose = (words: string) =>
     label?.querySelector('input')?.click()
   })
 const chosen = () => document.querySelector('input:checked')?.parentElement?.textContent ?? null
+/** The pointer goes down on a button and is let go after `ms`: one press, of a click or a double click (`detail`). */
+const hold = async (words: string, ms = 0, detail = 1) => {
+  await act(async () => void named(words).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })))
+  if (ms > 0) await pass(ms)
+  await act(async () => void named(words).dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
+}
 const pass = (ms: number) => act(async () => void vi.advanceTimersByTime(ms))
 const dialog = () => document.querySelector<HTMLElement>('[role="alertdialog"]')
 
@@ -202,13 +211,15 @@ test('the card says what comes, how long, what it allows and never does, and one
   const { said, asked } = await open(card())
   expect(said()).toContain(TITLE)
   expect(said()).toContain(
-    'What3 tasks in 2 projects, and those that begin later, also in new projects. The one that you keep for yourself comes along. Chats of This computer stay yours.',
+    'What3 tasks in 2 projects, and those that begin later, also in new projects. The one that you keep for yourself comes along. Chats of This computer stay yours. One that these tasks started comes along, but asks you as before.',
   )
   // They named no time: it is a day, as the owner decided, and says until when that is.
   expect(chosen()).toBe('24 hours')
   expect(said()).toContain('Until Dec 24, 10:50 pm. Then it is yours again by itself.')
   expect(said()).toContain('It allowsWhat can be undone, what Vecdo keeps first, and commands that a second check')
   expect(said()).toContain('Never doesMoney, passwords, sign-ins, production, releases and the main branch.')
+  // What nobody asked about before goes on so, and the card does not hide it.
+  expect(said()).toContain('What you let go without a question before, like with “Always allow”, still goes.')
   // It promises nothing that the engine cannot do, and names Full access only where a project has it.
   for (const no of ['pull request', 'Full access']) expect(said()).not.toContain(no)
   expect(asked).toEqual([])
@@ -298,13 +309,13 @@ test('a press that was meant for the words before, or for something under the ca
   await pass(SETTLED - 1)
   await press(HAND)
   expect(asked).toEqual([])
-  await pass(1)
-  // A double click on something under the card, which folded with the first, so that the button came to the pointer.
-  const click = (detail: number) =>
-    act(async () => void named(HAND).dispatchEvent(new MouseEvent('click', { bubbles: true, detail })))
-  await click(2)
+  // Pressed down in that moment and let go after it: of the same press.
+  await hold(HAND, SETTLED)
   expect(asked).toEqual([])
-  await click(1)
+  // A double click on something under the card, which folded with the first, so that the button came to the pointer.
+  await hold(HAND, 0, 2)
+  expect(asked).toEqual([])
+  await hold(HAND)
   expect(asked).toHaveLength(1)
   await act(async () => unmounts.pop()?.())
 
@@ -314,10 +325,88 @@ test('a press that was meant for the words before, or for something under the ca
   await pass(SETTLED)
   await other.says({ merges: true })
   await press(HAND)
+  await pass(SETTLED - 1)
+  await hold(HAND, SETTLED)
+  // A slow double click on what opened it ends on the button after the first moment.
+  await hold(HAND, 0, 2)
   expect(other.asked).toEqual([])
-  await pass(SETTLED)
-  await press(HAND)
+  await hold(HAND)
   expect(other.asked).toHaveLength(1)
+  // "How long" takes none of them either.
+  await act(async () => other.now().everything?.ask())
+  await choose('7 days')
+  await hold('Change', SETTLED)
+  await hold('Change', 0, 2)
+  expect(other.asked).toHaveLength(1)
+  await hold('Change')
+  expect(other.asked).toHaveLength(2)
+})
+
+test('the morning that the user chose stays that morning, and is never made the next one for them', async () => {
+  const early = new Date(2026, 11, 24, 6, 58).getTime()
+  const ways = [
+    { button: HAND, bot: {}, what: card() },
+    { button: HAND, bot: {}, what: () => null },
+    { button: 'Change', bot: { everything: handed(null) }, what: () => null },
+  ]
+  for (const [at, { button, bot, what }] of ways.entries()) {
+    clockAt(early)
+    const { asked, now } = await open(what, { bot })
+    if (at > 0) await act(async () => now().everything?.ask())
+    await choose('Until 8:00 am')
+    // From seven on the next morning is another one, which stands there beside it with its day.
+    await pass(3 * 60_000)
+    expect(chosen()).toBe('Until 8:00 am')
+    expect(document.body.textContent).toContain('Until 8:00 am. Then it is yours again by itself.')
+    expect(document.body.textContent).toContain('Until Dec 25, 8:00 am')
+    await press(button)
+    expect(asked).toEqual([{ to: true, until: MORNING }])
+    await act(async () => unmounts.pop()?.())
+  }
+  // Left until it is over, nothing is chosen any more, and then only what they choose.
+  clockAt(early)
+  const { asked } = await open(card())
+  await choose('Until 8:00 am')
+  await pass(MORNING - early + 60_000)
+  expect([chosen(), named(HAND).disabled]).toEqual([null, true])
+  expect(document.body.textContent).toContain('The time that you chose, 8:00 am, is over. Choose another one.')
+  await choose('Until 8:00 am')
+  await press(HAND)
+  expect(asked).toEqual([{ to: true, until: MORNING + DAY }])
+  await act(async () => unmounts.pop()?.())
+
+  // They named another time to the bot, which is a choice again then and never called over instead of the one they chose.
+  clockAt(early)
+  const friday = await open(card({ until: MORNING + 10 * HOUR }))
+  await choose('Until 8:00 am')
+  await pass(MORNING - early + 60_000)
+  expect(friday.said()).toContain('The time that you chose, 8:00 am, is over.')
+  await choose('Until 6:00 pm')
+  await press(HAND)
+  expect(friday.asked).toEqual([{ to: true, until: MORNING + 10 * HOUR }])
+})
+
+test('what the user chose on a card is there when they come back to it, and a dialog that went away stays away', async () => {
+  const left = await open(card({ id: 'left' }))
+  await choose('Until 8:00 am')
+  await act(async () => unmounts.pop()?.())
+  // They looked at a task meanwhile: the longer time of before does not stand there again without a word.
+  await open(card({ id: 'left' }))
+  expect(chosen()).toBe('Until 8:00 am')
+  await act(async () => unmounts.pop()?.())
+  await open(card({ id: 'other' }))
+  expect([chosen(), left.asked]).toEqual(['24 hours', []])
+  await act(async () => unmounts.pop()?.())
+
+  // The window connects to the engine anew, and knows nothing of the bot for a moment.
+  const { now, says, asked } = await open(() => null)
+  await act(async () => now().everything?.ask())
+  await choose('Until 8:00 am')
+  await says({ everything: undefined })
+  expect(dialog()).toBeNull()
+  await says({ everything: null })
+  await pass(SETTLED)
+  expect([dialog(), asked]).toEqual([null, []])
 })
 
 test('the time that the user named is the one asked for, and one that is over or too long is theirs to choose', async () => {
@@ -426,6 +515,10 @@ test('without the chat it begins from the menu of a task or a project, in a dial
   expect(dialog()?.getAttribute('aria-label')).toBe(TITLE)
   expect(dialog()?.textContent).toContain('3 tasks in 2 projects')
   expect(dialog()?.textContent).toContain('Shop has it. While the bot leads them, their agents keep a guard.')
+  expect(dialog()?.textContent).toContain('What Full access lets go without a question still goes, like a push to the')
+  expect(dialog()?.textContent).toContain(
+    'An agent that works there now goes on without a guard until its answer ends.',
+  )
   expect(chosen()).toBe('24 hours')
   // An Enter or a second click that was meant for the menu answers nothing.
   expect(document.activeElement).toBe(named('Not now'))
@@ -474,6 +567,82 @@ test('how long is changed only to what was chosen, and becomes the whole questio
   expect(asked).toHaveLength(1)
 })
 
+test('what stands chosen under "How long" is how it is now, also when another window changed that', async () => {
+  const { now, asked, says } = await open(() => null, { bot: { everything: handed(null) } })
+  await act(async () => now().everything?.ask())
+  await pass(SETTLED)
+  expect(chosen()).toBe('Until I take it back')
+  await says({ everything: handed(EVENING + DAY) })
+  await pass(SETTLED)
+  // They chose nothing here, so the press on the button alone takes that end away from nobody.
+  expect([chosen(), named('Change').disabled]).toEqual([null, true])
+  await choose('7 days')
+  await says({ everything: handed(EVENING + HOUR) })
+  await pass(SETTLED)
+  expect(chosen()).toBe('7 days')
+  expect(asked).toEqual([])
+})
+
+test('nowhere it says that the user is not asked while the bot is stopped or all is paused', async () => {
+  const everything = handed(EVENING + 2 * HOUR)
+  const stopped = { at: EVENING, by: 'user' as const, tasks: 2, kept: 0, events: 0 }
+  const asks = 'While the bot is stopped, its tasks ask you as always.'
+  const { said, says, now } = await open(card(), { bot: { everything } })
+  expect(said()).toContain('and does not ask you.')
+  await says({ stopped })
+  expect(said()).toBe(`handed overVecdo Bot leads everything until Dec 24, 12:50 am. ${asks}`)
+  await act(async () => now().everything?.ask())
+  expect(dialog()?.textContent).toContain(`Now until Dec 24, 12:50 am. ${asks}`)
+  await act(async () => unmounts.pop()?.())
+
+  const row = await open(() => createElement(app.BotEverything), { bot: { everything } })
+  expect(row.said()).toContain('It leads every task of every project, and you are not asked.')
+  await row.says({ stopped })
+  expect(row.said()).toContain(`It leads every task of every project. ${asks}`)
+  await row.says({ stopped: null, everything: { ...everything, kept: ['Web'] } })
+  expect(row.said()).toContain(
+    '1 project that you took back asks you as before. It leads all the rest, and you are not asked.',
+  )
+  await act(async () => unmounts.pop()?.())
+  const paused = await open(card(), { bot: { everything }, paused: true })
+  expect(paused.said()).toContain('12:50 am. While all is paused, what its tasks ask is kept for you.')
+})
+
+test('the page of a task says who answers its questions, by how the engine treats that one now', () => {
+  const chats = PLACES.map(({ id }) => ({ id: `chat-${id}`, workspaceId: id })) as unknown as EngineData['chats']
+  const data = { projects: PROJECTS, workspaces: PLACES, chats }
+  const all = { ...BOT, everything: handed(null, { kept: ['c'] }) }
+  const unasked = (more: Partial<VecdoBot> = {}, paused = false) => [
+    ...unaskedOf(data, { ...all, ...more }, paused, EVENING),
+  ]
+  const stopped = { at: 1, by: 'user' as const, tasks: 0, kept: 0, events: 0 }
+  // Not what they took back, nor a chat of This computer, and nothing while it is stopped, paused, over or off.
+  expect(unasked()).toEqual(['a', 'b', 'old'])
+  expect([unasked({ stopped }), unasked({}, true), unasked({ on: false })]).toEqual([[], [], []])
+  expect([unasked({ everything: handed(EVENING) }), unasked({ everything: null })]).toEqual([[], []])
+  const halted = { at: 1, why: 'It allowed 15 things.' }
+  expect(unasked({ halted })).toEqual(['a', 'b', 'old'])
+
+  // One that they took back and handed over again by itself goes by the setting, whatever is so for the others.
+  const answers = (more: Partial<VecdoBot>, setting: boolean, paused = false) =>
+    answersAsked({ ...all, ...more }, setting, paused, EVENING)
+  expect([answers({}, false), answers({}, true), answers({}, true, true)]).toEqual([false, true, false])
+  expect([answers({ halted }, true), answers({ stopped }, true)]).toEqual([false, false])
+  expect([answers({ everything: null, answering: true }, false), answersAsked(null, true, false)]).toEqual([
+    true,
+    false,
+  ])
+
+  const words = (of: { unasked: boolean; answers: boolean }, more: Partial<VecdoBot> = {}) =>
+    questionWords({ ...BOT, ...more }, of)
+  const itself = 'You are not asked: Vecdo itself answers what it asks, or sets it aside for you.'
+  expect(words({ unasked: true, answers: true })).toContain('You are not asked: it answers what it may')
+  expect(words({ unasked: true, answers: false }, { halted })).toBe(itself)
+  expect(words({ unasked: true, answers: true }, { problem: 'No login.' })).toBe(itself)
+  expect(words({ unasked: false, answers: true })).toContain('The rest comes to you.')
+  expect(words({ unasked: false, answers: false })).toBe('You answer its questions, here or there.')
+})
+
 const DATA: EngineData = { ...NO_DATA, loaded: true, projects: PROJECTS, workspaces: PLACES }
 const banner =
   (more: Partial<EngineData> = {}, led: string[] = ['a', 'b', 'c']) =>
@@ -512,6 +681,23 @@ test('after everything was taken back it says what the bot still leads, and noth
   expect(said()).toContain('until Dec 24, 8:00 am')
   // Over by itself: the chat says so, and what was taken back before is long past.
   await pass(MORNING - EVENING + 60)
+  expect(said()).toBe('')
+})
+
+test('once something is handed over again, the banner of what was taken back is gone, and paused tasks stay paused', async () => {
+  const bot = { everything: handed(null) }
+  const stopped = { at: EVENING, by: 'user' as const, tasks: 2, kept: 0, events: 0 }
+  const halted = await open(banner(), { bot: { ...bot, stopped } })
+  await press('Take everything back')
+  expect(halted.said()).toContain('Tasks are yours again, and stay paused until you resume them. It still leads the 3')
+  await act(async () => unmounts.pop()?.())
+
+  let projects = PROJECTS
+  const { said, says } = await open((now) => banner({ projects }, [])(now), { bot })
+  await press('Take everything back')
+  expect(said()).toContain('You took everything back. Tasks work on as your own')
+  projects = [project('Shop', { handedAt: 5 }), ...PROJECTS.slice(1)]
+  await says({})
   expect(said()).toBe('')
 })
 
@@ -610,15 +796,31 @@ test('the settings begin it and take it back, and say that the bot answers while
   const answers = () => holder.querySelector('[role="switch"][aria-label="Vecdo Bot answers for you"]')
   expect(answers()?.getAttribute('aria-checked')).toBe('false')
   expect(said()).toContain('It leads every task of every project, and you are not asked: for 24 hours, or as long as')
-  expect(said()).toContain('production, releases and the main branch are never its own.')
+  expect(said()).toContain(
+    'production, releases and the main branch stay yours, but for what you let go without a question before.',
+  )
   await press('Hand over everything…')
   expect(dialog()?.getAttribute('aria-label')).toBe(TITLE)
   await press('Not now')
   await says({ everything: handed(EVENING + 2 * HOUR) })
   // They signed that they are not asked, so it answers, whatever the switch said before.
   expect(answers()?.getAttribute('aria-checked')).toBe('true')
-  expect(said()).toContain('Turned off, it answers nothing any more, and everything is yours again, at once.')
+  expect(said()).toContain(
+    'Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.',
+  )
   expect(said()).toContain('Everything is handed over2 h left, until Dec 24, 12:50 am.')
+  expect(said()).toContain(
+    'It answers while everything is handed over, and what it may not answer is set aside for you.',
+  )
+  // Not while it cannot: then Vecdo itself does, as the lines under it say.
+  for (const more of [{ halted: { at: 1, why: 'It allowed 15 things.' } }, { problem: 'No login.' }]) {
+    await says(more)
+    expect(said()).toContain(
+      'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you.',
+    )
+    expect(said()).not.toContain('It answers while everything')
+    await says({ halted: null, problem: null })
+  }
   await press('Take everything back')
   expect(asked).toEqual([{ to: false }])
   expect(answers()?.getAttribute('aria-checked')).toBe('false')
@@ -672,6 +874,39 @@ test('in the chat only the newest card asks, and none that the user wrote past o
   expect((await open(chat([single]))).said()).toContain('Hand Shop to Vecdo Bot?')
 })
 
+test('what Vecdo says of everything later folds no card for one project, which nobody answered with it', async () => {
+  const shop = { ...asks('one'), everything: undefined, projectIds: ['Shop'], text: 'Hand Shop to Vecdo Bot?' } as Block
+  const chatWith = (blocks: Block[]) => () =>
+    createElement(
+      HandOvers,
+      {
+        value: {
+          ...{ task: () => null, on: true, answering: true, hand: async () => {}, handProject: async () => {} },
+          project: (id: string) => ({ id, name: id, full: false, led: false, tasks: 1, kept: 0 }),
+        },
+      },
+      chat(blocks)(),
+    )
+  // Where the user let the Decider merge, it does so in this project too, however they hand it over.
+  const yours = 'Stays yoursMoney, passwords, sign-ins, production'
+  const but = 'but for what you let go without a question before.'
+  expect((await open(chatWith([shop]))).said()).toContain(`${yours}, releases and the main branch, ${but}`)
+  const merging = await open(chatWith([shop]), { bot: { merges: true } })
+  expect(merging.said()).toContain(`${yours} and releases, ${but}`)
+  const isAsked = async (...blocks: Block[]) => {
+    const { holder } = await open(chatWith([shop, ...blocks]))
+    return holder.querySelector('section[aria-label="Hand Shop to Vecdo Bot?"]') !== null
+  }
+  const woke = wrote('v', { byVecdo: true, woke: { tasks: [], everything: true } })
+  expect([
+    await isAsked(),
+    await isAsked(says('s', 'soon', 'Soon.')),
+    await isAsked(says('e', 'ended', 'Over.')),
+  ]).toEqual([...[true, true, true]])
+  // Nor that everything was handed over: a chat of This computer did not come with it. What the user wrote instead does.
+  expect([await isAsked(woke), await isAsked(wrote('w'))]).toEqual([true, false])
+})
+
 test('what Vecdo says of it has the button for what the user may want then, and says when it is not so any more', async () => {
   const soon = says('s', 'soon', 'Everything is yours again at 11:20 pm.')
   const near = await open(chat([soon]), { bot: { everything: handed(EVENING + HOUR / 2) } })
@@ -713,17 +948,23 @@ test('a project that came with everything has the mark and the time of it, until
         },
       }) as unknown as Task,
   )
-  const marks = async (more: Partial<VecdoBot>, projects = PROJECTS) => {
-    const data = { ...DATA, projects, chats: shown.map(({ chat }) => chat), bot: { ...BOT, ...more } }
+  const sidebar = async (more: Partial<VecdoBot>, projects = PROJECTS, workspaces = PLACES) => {
+    const chats = shown.map(({ chat }) => chat)
+    const data = { ...DATA, projects, workspaces, chats, bot: { ...BOT, ...more } }
+    const tasks = shown.map((task, at) => ({ ...task, workspace: workspaces[at] as Workspace }))
     const { holder } = await open(() =>
       createElement(app.Sidebar, {
-        data: listsOf(undefined, data, shown, sideOf(data, false)).sidebar,
-        ...{ tasks: shown, route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
+        data: listsOf(undefined, data, tasks, sideOf(data, false)).sidebar,
+        ...{ tasks, route: { kind: 'new', projectId: null }, macOS: true, seeingChatId: null },
         ...{ onRoute: () => {}, onMarkAllRead: () => {}, onAddProject: () => {}, onSearch: () => {} },
         ...{ onKeepIdea: () => {}, onHide: () => {}, taskActions: () => [], projectActions: () => [] },
         onShowProject: () => {},
       } as unknown as ComponentProps<typeof app.Sidebar>),
     )
+    return holder
+  }
+  const marks = async (...given: Parameters<typeof sidebar>) => {
+    const holder = await sidebar(...given)
     return ['Shop', 'Web'].map(
       (name) =>
         holder
@@ -732,9 +973,18 @@ test('a project that came with everything has the mark and the time of it, until
           ?.replace('Vecdo Bot leads this project', 'led') ?? null,
     )
   }
+  const taskMarks = async (more: Partial<VecdoBot>, workspaces: Workspace[]) =>
+    [...(await sidebar(more, PROJECTS, workspaces)).querySelectorAll('[title^="Vecdo Bot leads this task"]')].map(
+      (one) => one.getAttribute('title')?.replace('Vecdo Bot leads this task', 'led'),
+    )
   expect(await marks({})).toEqual([null, null])
   expect(await marks({ everything: handed(null) })).toEqual(['led', 'led'])
   expect(await marks({ everything: handed(MORNING, { kept: ['Web'] }) })).toEqual(['led until Dec 24, 8:00 am', null])
+  // The mark of a task that they handed over by itself has the later end too: with everything the bot leads it on.
+  const alone = PLACES.map((one) => (one.id === 'a' ? { ...one, handedAt: 1, handedUntil: EVENING + HOUR } : one))
+  expect(await taskMarks({}, alone)).toEqual(['led until 11:50 pm'])
+  expect(await taskMarks({ everything: handed(MORNING) }, alone)).toContain('led until Dec 24, 8:00 am')
+  expect(await taskMarks({ everything: handed(MORNING) }, alone)).not.toContain('led until 11:50 pm')
   // Its time is over, or the bot is off: nothing of it is the bot's.
   expect(await marks({ everything: handed(EVENING) })).toEqual([null, null])
   expect(await marks({ on: false, everything: handed(null) })).toEqual([null, null])
@@ -764,6 +1014,15 @@ test('until when a project and a task are led follows what came last over, by it
   expect([task('a')?.until, task('b')?.until]).toEqual([all.until, all.until])
   // Taken back meanwhile and handed over alone, it has its own time, and what the bot started has no end.
   expect([task('c')?.until, task('its')?.until]).toEqual([MORNING, null])
+  // So has one whose main chat they took back: after its own time it is of that chat again, and so theirs.
+  const alone = place('below', 'Shop', { leadChatId: 'of-c', handedAt: 4, handedUntil: MORNING })
+  const mainOf = (kept: string) => endOfTask(alone, shop, handed(null, { kept: [kept] }), () => place('c', 'Shop'))
+  expect([mainOf('c'), mainOf('other')]).toEqual([MORNING, null])
+  const below = handables({
+    ...{ projects: [shop], botId: 'bot', everything: all, titleOf: () => undefined, led: new Set(['below']) },
+    ...{ workspaces: [place('c', 'Shop'), alone], placeOf: (chatId: string) => (chatId === 'of-c' ? 'c' : undefined) },
+  })
+  expect(below.task('below')?.until).toBe(MORNING)
   expect(task('mine')).toMatchObject({ led: false })
   expect(backNote(place('a', 'Shop'), shop, 'bot', EVENING, true)).toBe('Only this one. All the rest stays with it')
 })
@@ -771,7 +1030,7 @@ test('until when a project and a task are led follows what came last over, by it
 test('its words count what comes, and say a time as people do', () => {
   expect(allOfIt(PROJECTS, PLACES)).toEqual({ tasks: 3, projects: 2, kept: 1, full: [] })
   expect(whatWords({ tasks: 0, projects: 0, kept: 0 })).toBe(
-    'No task yet, and those that begin later, also in new projects. Chats of This computer stay yours.',
+    'No task yet, and those that begin later, also in new projects. Chats of This computer stay yours. One that these tasks started comes along, but asks you as before.',
   )
   expect(whatWords({ tasks: 1, projects: 1, kept: 0 })).toMatch(/^1 task in 1 project, and/)
   expect(whatWords({ tasks: 9, projects: 2, kept: 3 })).toContain(' The 3 that you keep for yourself come along.')

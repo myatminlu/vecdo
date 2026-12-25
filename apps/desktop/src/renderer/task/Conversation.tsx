@@ -308,13 +308,16 @@ export function Conversation({
     ),
   )
 
-  // The user wrote on without handing over what these cards ask for, or handed over everything since, so they ask no more
-  // by themselves.
-  const passed = new Set(
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves. That everything
+  // was handed over since answers only a card for that: what came with it says so on its own card.
+  const passedBy = (answers: (block: Block) => boolean, all: boolean) =>
     blocks
-      .slice(0, blocks.findLastIndex((block) => isOwnWords(block) || isAboutAll(block)) + 1)
-      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
-  )
+      .slice(0, blocks.findLastIndex(answers) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' && !!block.everything === all ? [block.key] : []))
+  const passed = new Set([
+    ...passedBy((block) => isOwnWords(block) || isAboutAll(block), true),
+    ...passedBy(isOwnWords, false),
+  ])
 
   // Everything at once is asked for, and said of it what the user can do then, only where that stands last.
   const lastOfAll = new Set([
@@ -537,6 +540,7 @@ export function Conversation({
               return block.everything ? (
                 <EverythingCard
                   key={block.key}
+                  id={block.key}
                   until={block.until}
                   text={block.text}
                   passed={passed.has(block.key)}
@@ -545,6 +549,7 @@ export function Conversation({
               ) : (
                 <LeadCard
                   key={block.key}
+                  id={block.key}
                   workspaceIds={block.workspaceIds}
                   projectIds={block.projectIds}
                   until={block.until}

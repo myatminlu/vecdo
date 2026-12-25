@@ -53,8 +53,10 @@ export function VecdoBotPage({
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
-  /** Everything is handed over, so nothing asks the user now. */
-  const unasked = useHanded(useContext(Everything)).handed !== null
+  const here = useContext(Everything)
+  /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
+  const unasked = useHanded(here).handed !== null
+  const asks = here?.asks ?? null
 
   if (!bot)
     return (
@@ -87,7 +89,7 @@ export function VecdoBotPage({
   const { brakes } = bot.board
   /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
   const answers = unasked || (own.answers ?? !bot.on)
-  const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked) : null
+  const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked && !asks) : null
 
   return (
     <div className={page.page}>
@@ -123,7 +125,7 @@ export function VecdoBotPage({
             wrap
             detail={
               unasked
-                ? 'It answers while everything is handed over, and what it may not answer is set aside for you. Turned off, it answers nothing any more, and everything is yours again, at once.'
+                ? `${asks ?? (bot.halted || bot.problem ? 'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you' : 'It answers while everything is handed over, and what it may not answer is set aside for you')}. Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.`
                 : answers
                   ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
                   : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'

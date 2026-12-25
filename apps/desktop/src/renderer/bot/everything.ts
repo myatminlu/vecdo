@@ -1,5 +1,6 @@
-import type { Project, VecdoBot, Workspace } from '@vecdo/protocol'
+import { type Project, unaskedTasks, type VecdoBot, type Workspace } from '@vecdo/protocol'
 import { createContext } from 'react'
+import type { EngineData } from '../state/engine-state.ts'
 import type { Block } from '../task/transcript.ts'
 import { firstChoice, type HowLong, howMany, keptIn } from './hand-overs.ts'
 import { lasted, untilWord } from './plan.ts'
@@ -32,6 +33,10 @@ export interface EverythingNow extends AllOfIt {
   merges: boolean
   /** What is in the way of it now (`inTheWay`), for before it is handed over. `null`: nothing. */
   way: string | null
+  /** Why the tasks ask the user although everything is handed over (`asksAnyway`). `null`: they do not. */
+  asks: string | null
+  /** What they took back since it was handed over (`takenWords`), which asks them. `null`: nothing. */
+  taken: string | null
   /** Begins it, or changes until when: a time, or `null` until the user takes it back. */
   hand: (until: number | null) => Promise<unknown>
   takeBack: () => Promise<unknown>
@@ -74,7 +79,7 @@ export function whatWords({ tasks, projects, kept }: Pick<AllOfIt, 'tasks' | 'pr
     kept === 0
       ? ''
       : ` ${kept === 1 ? 'The one that you keep for yourself comes' : `The ${kept} that you keep for yourself come`} along.`
-  return `${now}, and those that begin later, also in new projects.${own} Chats of This computer stay yours.`
+  return `${now}, and those that begin later, also in new projects.${own} Chats of This computer stay yours. One that these tasks started comes along, but asks you as before.`
 }
 
 export const ALLOWS =
@@ -84,8 +89,10 @@ export const MERGES = 'Merge a task’s own pull request into the main branch, w
 /** What nobody does for the user. The main branch is among it while the engine merges nothing there by itself. */
 export const neverList = (merges: boolean): string =>
   `Money, passwords, sign-ins, production${merges ? ' and releases' : ', releases and the main branch'}`
+/** Nobody takes back for them what they let go before without a question: with Full access, "Always" or in When to ask. */
+export const BUT = 'but for what you let go without a question before'
 export const neverWords = (merges: boolean): string =>
-  `${neverList(merges)}. Vecdo sets them aside for you, and the task goes on with the rest.`
+  `${neverList(merges)}. Vecdo sets them aside for you, and the task goes on with the rest. What you let go without a question before, like with “Always allow”, still goes.`
 
 /**
  * What is in the way of it when the user hands it over now: a bot that does not work, for which the card would promise too
@@ -108,12 +115,30 @@ export function inTheWay(
   return [again, still].filter(Boolean).join(' ') || null
 }
 
+/**
+ * Why the tasks ask the user although everything is handed over, as the engine has it (`Store.withoutAsking`). `null`: they
+ * do not.
+ */
+export const asksAnyway = ({ stopped }: Pick<VecdoBot, 'stopped'>, paused: boolean): string | null =>
+  stopped
+    ? 'While the bot is stopped, its tasks ask you as always'
+    : paused
+      ? 'While all is paused, what its tasks ask is kept for you'
+      : null
+
+/**
+ * What the user reads of Full access wherever they hand something over, besides the guard that its agents keep then: that
+ * comes only with the next turn of an agent, and what Full access lets go without a question goes on.
+ */
+export const FULL_STILL =
+  'An agent that works there now goes on without a guard until its answer ends. What Full access lets go without a question still goes, like a push to the main branch, a release or a deploy.'
+
 /** What becomes of Full access meanwhile. `null`: no project has it. */
 export function fullWords(names: readonly string[]): string | null {
   if (names.length === 0) return null
   const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
   const who = names.length > 3 ? count(names.length, 'project') : listed
-  return `${who} ${names.length === 1 ? 'has' : 'have'} it. While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and what needs those is set aside.`
+  return `${who} ${names.length === 1 ? 'has' : 'have'} it. While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and what needs those is set aside. ${FULL_STILL}`
 }
 
 /**
@@ -167,8 +192,8 @@ export function bannerWords(
   const still = 'Everything is still handed over'
   const left = leftWords(handed, now)
   const said = (strong: string, ...rest: (string | null)[]) => ({ strong, rest: rest.filter(Boolean).join(' · ') })
-  if (stopped) return said(still, 'While the bot is stopped, its tasks ask you as always', left)
-  if (paused) return said(still, 'While all is paused, what its tasks ask is kept for you', left)
+  const asks = asksAnyway({ stopped }, paused)
+  if (asks) return said(still, asks, left)
   // Why, and who answers then, stands in the banner about that.
   if (halted) return said(still, left, taken)
   if (problem) {
@@ -194,10 +219,54 @@ export function sinceWords(did: string, handed: Handed | null, now: number): str
  * of it later. A card before that was answered, also in a window that did not see its button pressed.
  */
 export const isAboutAll = (block: Block): boolean =>
-  block.type === 'user' ? block.woke?.everything === true : block.type === 'handed' && block.everything === true
+  (block.type === 'user' && block.woke?.everything === true) || (block.type === 'handed' && block.everything === true)
 
-/** What stands there after "Take everything back". `left`: the tasks that the bot still leads, because it started them. */
-export function backWords(left: number): { strong: string; rest: string } {
+/**
+ * What stands there after "Take everything back". `left`: the tasks that the bot still leads, because it started them.
+ * `paused`: they were paused before, with the bot or all at once, and nothing goes on by itself.
+ */
+export function backWords(left: number, paused = false): { strong: string; rest: string } {
   const its = left === 0 ? '' : ` It still leads the ${left === 1 ? 'one' : left} that it started itself.`
-  return { strong: 'You took everything back', rest: `Tasks work on as your own, and ask you again.${its}` }
+  const tasks = paused
+    ? 'Tasks are yours again, and stay paused until you resume them.'
+    : 'Tasks work on as your own, and ask you again.'
+  return { strong: 'You took everything back', rest: `${tasks}${its}` }
+}
+
+/** The workspaces of the tasks in which nobody asks the user now, as the engine has it (`Store.withoutAsking`). */
+export function unaskedOf(
+  { projects, workspaces, chats }: Pick<EngineData, 'projects' | 'workspaces' | 'chats'>,
+  bot: VecdoBot | null,
+  paused: boolean,
+  now = Date.now(),
+): ReadonlySet<string> {
+  const everything = everythingNow(bot, now)
+  if (!bot?.chatId || !everything || asksAnyway(bot, paused)) return new Set()
+  const placeOf = new Map(chats.map(({ id, workspaceId }) => [id, workspaceId]))
+  return unaskedTasks(workspaces, {
+    ...{ botId: bot.chatId, projects, everything },
+    placeOf: (chatId) => placeOf.get(chatId),
+  })
+}
+
+/**
+ * Whether the bot answers the questions of a task that the user is asked about (`Authority.isAnswering`). While everything
+ * is handed over, `answering` is about what came with that: then it goes by the setting. `setting`: "Answers for you".
+ */
+export function answersAsked(bot: VecdoBot | null, setting: boolean, paused: boolean, now = Date.now()): boolean {
+  if (!bot || !everythingNow(bot, now)) return bot?.answering === true
+  return setting && !bot.stopped && !bot.halted && !paused
+}
+
+/** What the bot does with the questions of a task that it leads, on the page of that task. */
+export function questionWords(
+  { halted, problem }: Pick<VecdoBot, 'halted' | 'problem'>,
+  { unasked, answers }: { unasked: boolean; answers: boolean },
+): string {
+  if (unasked && (halted || problem))
+    return 'You are not asked: Vecdo itself answers what it asks, or sets it aside for you.'
+  if (unasked) return 'You are not asked: it answers what it may, and the rest is set aside for you.'
+  return answers
+    ? 'It answers what can be undone and what you handed over. The rest comes to you.'
+    : 'You answer its questions, here or there.'
 }

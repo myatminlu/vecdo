@@ -9,7 +9,7 @@ import { projectIcon } from '../parts/parts.tsx'
 import type { Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { HandEverything } from './Everything.tsx'
-import { allOfIt, type EverythingNow, everythingNow, inTheWay } from './everything.ts'
+import { allOfIt, asksAnyway, type EverythingNow, everythingNow, inTheWay, takenWords } from './everything.ts'
 import { HandProject } from './HandProject.tsx'
 import { backNote, keptIn, ledUntil, morningWord, nextMorning, tasksIn, withLater } from './hand-overs.ts'
 import { familyOf, MANAGERS, untilWord } from './plan.ts'
@@ -51,6 +51,7 @@ export function useBotActions({
   projects,
   workspaces,
   paused = false,
+  answering = bot?.answering === true,
   onProblem,
 }: {
   client: EngineClient
@@ -61,6 +62,8 @@ export function useBotActions({
   workspaces: readonly Workspace[]
   /** The user paused all tasks. */
   paused?: boolean
+  /** Whether the bot answers the questions of what they hand over one by one (`answersAsked`). */
+  answering?: boolean
   onProblem: (problem: string | null) => void
 }): BotActions {
   const [busy, setBusy] = useState(false)
@@ -100,20 +103,27 @@ export function useBotActions({
 
   const all = useMemo(() => allOfIt(projects, workspaces), [projects, workspaces])
   const askAll = () => setAsking({ kind: 'everything' })
+  const handed = everythingNow(bot)
   const everything: EverythingNow | null =
     bot === null || bot.everything === undefined
       ? null
       : {
           ...all,
-          ...{ on: bot.on && bot.chatId !== null, handed: everythingNow(bot), merges: bot.merges === true },
-          way: inTheWay(bot, paused),
+          ...{ on: bot.on && bot.chatId !== null, handed, merges: bot.merges === true },
+          ...{ way: inTheWay(bot, paused), asks: asksAnyway(bot, paused) },
+          taken: handed && takenWords(handed, projects, workspaces),
           hand: (until) => client.request('bot.handEverything', { to: true, until }),
           takeBack: () => client.request('bot.handEverything', { to: false }),
           ask: askAll,
         }
-  const handed = everything?.handed ?? null
 
   const close = () => setAsking((now) => (now === asking ? null : now))
+  // What is asked about is not there any more, like while the window connects to the engine anew. It does not come back
+  // by itself later, when nobody remembers it and what was chosen in it is gone.
+  const gone =
+    (asking?.kind === 'everything' && everything === null) ||
+    (asking?.kind === 'project' && !projects.some(({ id }) => id === asking.projectId))
+  if (gone) setAsking(null)
   let dialog: ReactNode = null
   if (asking?.kind === 'offline') {
     const { id, keys } = asking
@@ -161,7 +171,7 @@ export function useBotActions({
           project={project}
           tasks={tasks.length}
           kept={keptIn(tasks)}
-          answering={bot?.answering === true}
+          answering={answering}
           onHand={(until) => client.request('bot.handProject', { projectId, to: true, until })}
           onClose={close}
         />
@@ -171,7 +181,7 @@ export function useBotActions({
     dialog = <HandEverything key="everything" here={everything} onClose={close} />
   }
 
-  const does = bot?.answering
+  const does = answering
     ? 'It answers what can be undone and what you handed over. The rest comes to you.'
     : 'Its questions stay yours.'
 

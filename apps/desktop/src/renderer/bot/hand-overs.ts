@@ -28,6 +28,27 @@ export function ledUntil(
   return own === undefined ? everything.until : later(own, everything.until)
 }
 
+/**
+ * Until when the bot leads a task that the user handed over by itself: the later one, where it comes with its project or
+ * with everything too. Not with everything where they took it back since, or a main chat above it (`ledTasks`).
+ * `mainOf`: the task of the main chat that split one off.
+ */
+export function endOfTask(
+  workspace: Workspace,
+  project: Project | undefined,
+  everything: All,
+  mainOf: (task: Workspace) => Workspace | undefined,
+): number | null {
+  const own = ownEnd(workspace, project)
+  if (!project || !comesWith(everything, project)) return own
+  const seen = new Set<string>()
+  for (let at: Workspace | undefined = workspace; at && !seen.has(at.id); at = mainOf(at)) {
+    if (everything.kept.includes(at.id)) return own
+    seen.add(at.id)
+  }
+  return later(own, everything.until)
+}
+
 /** What the user can hand to Vecdo Bot, as it is now. */
 interface Handable {
   id: string
@@ -77,6 +98,7 @@ export function handables({
   led,
   botId,
   everything = null,
+  placeOf = () => undefined,
   titleOf,
 }: {
   projects: readonly Project[]
@@ -85,16 +107,18 @@ export function handables({
   led: ReadonlySet<string>
   botId: string | null
   everything?: All
+  /** The workspace of a chat. */
+  placeOf?: (chatId: string) => string | undefined
   titleOf: (workspaceId: string) => string | undefined
 }): Handables {
   const projectOf = (id: string) => projects.find((one) => one.id === id)
+  const mainOf = ({ leadChatId }: Workspace) => {
+    const place = leadChatId === null ? undefined : placeOf(leadChatId)
+    return place === undefined ? undefined : workspaces.find(({ id }) => id === place)
+  }
   const untilOfTask = (workspace: Workspace) => {
     const project = projectOf(workspace.projectId)
-    if (workspace.handedAt) {
-      const own = ownEnd(workspace, project)
-      if (!project || !comesWith(everything, project) || everything.kept.includes(workspace.id)) return own
-      return later(own, everything.until)
-    }
+    if (workspace.handedAt) return endOfTask(workspace, project, everything, mainOf)
     if (workspace.leadChatId !== null) return workspace.leadChatId === botId ? null : undefined
     return project && ledUntil(project, everything)
   }

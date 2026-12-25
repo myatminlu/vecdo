@@ -295,6 +295,30 @@ test('at most seven days and never a time that is over, and what was refused cha
   expect(await led()).toEqual(['Mine'])
 })
 
+test('the apps hear that it began, that it has another end and that it is over before the press is answered', async () => {
+  const world = await setup()
+  const { client } = world
+  const { handEverything } = hands(world)
+  const heard: unknown[] = []
+  await client().watchEngine((change) => {
+    if (change.kind === 'bot') heard.push(change.bot.everything?.until)
+  })
+  const until = Date.now() + HOUR
+  await handEverything(true, until)
+  expect(heard.at(-1)).toBe(until)
+  await handEverything(true)
+  expect(heard.at(-1)).toBeNull()
+  await handEverything(false)
+  // Nothing is handed over any more, which is not the same as without an end.
+  expect(heard.at(-1)).toBeUndefined()
+})
+
+test('it says that a green pull request goes into main once the user turned that on for the Decider', async () => {
+  const { client, get } = await setup()
+  await client().request('settings.set', { decider: { mode: 'on', merge: true } })
+  expect((await get()).merges).toBe(true)
+})
+
 /** All that an agent said in a chat. */
 const saidIn = (events: ChatEvent[]) => textOf(events)
 const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))

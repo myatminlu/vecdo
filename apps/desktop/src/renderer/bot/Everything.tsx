@@ -2,6 +2,7 @@ import type { ChatEvent, VecdoBot } from '@vecdo/protocol'
 import { type ContextType, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { Confirm } from '../parts/Confirm.tsx'
 import { Button } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import type { EngineData } from '../state/engine-state.ts'
 import { useEveryMinute } from '../state/same.ts'
 import { MEANT_MS } from '../voice/presses.ts'
@@ -24,13 +25,12 @@ import {
   sinceWords,
   stillHanded,
   TITLE,
-  takenWords,
   whatWords,
 } from './everything.ts'
 import rows from './HandOver.module.css'
 import { HandRow } from './HandRows.tsx'
-import { HowLongPick } from './HowLongPick.tsx'
-import { HandOvers, type HowLong, untilOf } from './hand-overs.ts'
+import { useHowLong } from './HowLongPick.tsx'
+import { HandOvers } from './hand-overs.ts'
 import card from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 
@@ -55,13 +55,15 @@ export function AllHandOvers({
   )
 }
 
+/** What the press does by the words there, besides until when, like that a bot which Vecdo stopped answers again. */
+const saysOf = ({ way, merges, full }: EverythingNow) => [way, merges, ...full].join()
+
 /**
  * Whether it stands there for long enough that a press is meant for it, and not for what was there before, like a row of
- * a menu that was clicked twice. The same once it says anew what the press does, like that a bot which Vecdo stopped
- * answers again with it: a press in that moment was meant for the words before.
+ * a menu that was clicked twice. The same once it `says` anew what the press does: a press in that moment was meant for
+ * the words before. The button shows it, and `useMeant` over it also holds back a press that only ends later.
  */
-function useSettled({ way, merges, full }: EverythingNow): boolean {
-  const says = [way, merges, ...full].join()
+function useSettled(says: string): boolean {
   const [settled, setSettled] = useState<string | null>(null)
   useEffect(() => {
     const timer = setTimeout(() => setSettled(says), MEANT_MS)
@@ -109,11 +111,14 @@ function Rows({ here, picked }: { here: EverythingNow; picked: ReactNode }) {
  * over, which their app signs. Only the newest of these cards asks, and none that the user passed over.
  */
 export function EverythingCard({
+  id,
   until = null,
   text,
   passed = false,
   last = true,
 }: {
+  /** Which card it is, so that what the user chose on it stays while they look at something else. */
+  id?: string
   /** The time that the user named, `null` when they named none. */
   until?: number | null | undefined
   /** All of it in words, for where nothing can be handed over. */
@@ -133,13 +138,17 @@ export function EverythingCard({
     return (
       <div className={card.line}>
         <span className={card.chip}>handed over</span>
-        <span className={card.words}>Vecdo Bot leads everything {endWord(handed, now)}, and does not ask you.</span>
+        <span className={card.words}>
+          Vecdo Bot leads everything {endWord(handed, now)}
+          {here.asks ? `. ${here.asks}.` : ', and does not ask you.'}
+        </span>
       </div>
     )
   }
   if (last && (asks ?? !passed)) {
     return (
       <Asking
+        id={id}
         here={here}
         asked={until}
         now={now}
@@ -175,6 +184,7 @@ export function EverythingCard({
 
 /** The card as long as it asks. */
 function Asking({
+  id,
   here,
   asked,
   now,
@@ -183,6 +193,7 @@ function Asking({
   onHand,
   onLeave,
 }: {
+  id: string | undefined
   here: EverythingNow
   asked: number | null
   /** What is signed is the time that stands there, so it is of the same moment. */
@@ -192,27 +203,28 @@ function Asking({
   onHand: (until: number | null) => void
   onLeave: () => void
 }) {
-  const settled = useSettled(here)
-  const [picked, setPicked] = useState<HowLong | null>(null)
-  const how = picked === null || picked === 'asked' ? firstOfAll(asked, now) : picked
+  const settled = useSettled(saysOf(here))
+  const meant = useMeant(saysOf(here))
+  const { until, picker } = useHowLong(firstOfAll(asked, now), now, { named: asked, card: id })
   return (
     <section className={card.card} aria-label={TITLE}>
       <span className={card.asks}>Hand over?</span>
       <p className={card.title}>{TITLE}</p>
-      <Rows here={here} picked={<HowLongPick value={how} now={now} asked={asked} onChange={setPicked} />} />
+      <Rows here={here} picked={picker} />
       {problem && <p className={card.problem}>{problem}</p>}
       <div className={card.foot} data-copy="skip">
         <Button look="ghost" disabled={busy} onClick={onLeave}>
           Not now
         </Button>
-        <Button
-          disabled={busy || !settled || !here.on || how === null}
-          title={here.on ? undefined : 'Vecdo Bot is off'}
-          // The second of a double click is of the first: that was on something under it, which folded then and moved it.
-          onClick={({ detail }) => how && detail < 2 && onHand(untilOf(how, now, asked))}
-        >
-          {HAND}
-        </Button>
+        <span ref={meant}>
+          <Button
+            disabled={busy || !settled || !here.on || until === undefined}
+            title={here.on ? undefined : 'Vecdo Bot is off'}
+            onClick={() => until !== undefined && onHand(until)}
+          >
+            {HAND}
+          </Button>
+        </span>
       </div>
     </section>
   )
@@ -235,8 +247,8 @@ export function HandEverything({ here, onClose }: { here: EverythingNow; onClose
 }
 
 function Begin({ here, now, onClose }: { here: EverythingNow; now: number; onClose: () => void }) {
-  const settled = useSettled(here)
-  const [how, setHow] = useState<HowLong | null>(firstOfAll(null, now))
+  const settled = useSettled(saysOf(here))
+  const { until, picker } = useHowLong(firstOfAll(null, now), now)
   return (
     <Confirm
       title={TITLE}
@@ -244,11 +256,12 @@ function Begin({ here, now, onClose }: { here: EverythingNow; now: number; onClo
       cancel="Not now"
       look="primary"
       enter="cancel"
-      ready={settled && here.on && how !== null}
-      onConfirm={async () => how && (await here.hand(untilOf(how, now)))}
+      ready={settled && here.on && until !== undefined}
+      says={saysOf(here)}
+      onConfirm={async () => until !== undefined && (await here.hand(until))}
       onClose={onClose}
     >
-      <Rows here={here} picked={<HowLongPick value={how} now={now} onChange={setHow} />} />
+      <Rows here={here} picked={picker} />
       <p>You can take it back at any time, all of it at once or one task alone.</p>
     </Confirm>
   )
@@ -265,32 +278,39 @@ function Change({
   now: number
   onClose: () => void
 }) {
-  const settled = useSettled(here)
+  // What the press changes is how long it is now, which another window can change too.
+  const says = String(handed.until)
+  const settled = useSettled(says)
   // Where a time counts already, the user chooses another one: none stands there chosen as if it were that one.
-  const [how, setHow] = useState<HowLong | null>(handed.until === null ? 'open' : null)
+  const { until, picker } = useHowLong(handed.until === null ? 'open' : null, now)
   return (
     <Confirm
       title="How long does Vecdo Bot lead everything?"
       action="Change"
       look="primary"
       enter="cancel"
-      ready={settled && how !== null}
-      onConfirm={async () => how && (await here.hand(untilOf(how, now)))}
+      ready={settled && until !== undefined}
+      says={says}
+      onConfirm={async () => until !== undefined && (await here.hand(until))}
       onClose={onClose}
     >
-      <p>Now {endWord(handed, now)}, and you are not asked meanwhile.</p>
-      <HowLongPick value={how} now={now} onChange={setHow} />
+      <p>
+        Now {endWord(handed, now)}
+        {here.asks ? `. ${here.asks}.` : ', and you are not asked meanwhile.'}
+      </p>
+      {picker}
     </Confirm>
   )
 }
 
 /** What "Take everything back" does. It asks nothing first, and says where it stands what went wrong. */
-export const BACK = 'All of it is yours again at once, also what you handed over one by one. Tasks work on as your own.'
+export const BACK = 'All of it is yours again at once, also what you handed over one by one. What works now works on.'
 const notBack = (problem: string) => `It is not taken back: ${problem}`
 
 /**
  * Over the chat of Vecdo Bot while everything is handed over: how it stands, how long, and "Take everything back". It is
- * gone right when the time is over. After it was taken back here it says what is so now, until the user closes that.
+ * gone right when the time is over. After it was taken back here it says what is so now, until the user closes that or
+ * hands something over again.
  */
 export function EverythingBanner({
   bot,
@@ -312,8 +332,9 @@ export function EverythingBanner({
   if (!here) return null
   if (!handed) {
     if (back === null || back !== newest.current) return null
+    if ([...projects, ...workspaces].some(({ handedAt }) => handedAt)) return null
     const left = workspaces.filter(({ id, archivedAt }) => archivedAt === null && led.has(id)).length
-    const { strong, rest } = backWords(left)
+    const { strong, rest } = backWords(left, pause.all !== null || (bot.stopped?.tasks ?? 0) > 0)
     return (
       <div className={styles.banner} role="status" data-bot="taken-back">
         <span className={styles.words}>
@@ -325,8 +346,7 @@ export function EverythingBanner({
       </div>
     )
   }
-  const taken = takenWords(handed, projects, workspaces)
-  const { strong, rest } = bannerWords(bot, handed, { paused: pause.all !== null, taken, now })
+  const { strong, rest } = bannerWords(bot, handed, { paused: pause.all !== null, taken: here.taken, now })
   const takeBack = async () => {
     await here.takeBack()
     setBack(handed.at)

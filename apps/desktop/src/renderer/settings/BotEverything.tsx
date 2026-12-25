@@ -1,6 +1,6 @@
 import { useContext } from 'react'
 import { BACK, useHanded } from '../bot/Everything.tsx'
-import { Everything, leftWords, neverList } from '../bot/everything.ts'
+import { BUT, Everything, leftWords, neverList } from '../bot/everything.ts'
 import { useSaying } from '../bot/LearnedLine.tsx'
 import { Button } from '../parts/parts.tsx'
 import page from './page.module.css'
@@ -16,7 +16,8 @@ export function BotEverything() {
   const { busy, problem, say } = useSaying()
   if (!here) return null
   if (handed) {
-    const words = `${leftWords(handed, now)}. It leads every task of every project, and you are not asked.`
+    const leads = here.taken ? `${here.taken}. It leads all the rest` : 'It leads every task of every project'
+    const words = `${leftWords(handed, now)}. ${leads}${here.asks ? `. ${here.asks}.` : ', and you are not asked.'}`
     return (
       <SettingsRow
         name="Everything is handed over"
@@ -39,7 +40,7 @@ export function BotEverything() {
     <SettingsRow
       name="Hand over everything"
       wrap
-      detail={`It leads every task of every project, and you are not asked: for 24 hours, or as long as you choose. ${neverList(here.merges)} are never its own.`}
+      detail={`It leads every task of every project, and you are not asked: for 24 hours, or as long as you choose. ${neverList(here.merges)} stay yours, ${BUT}.`}
       control={
         <Button
           look="secondary"
