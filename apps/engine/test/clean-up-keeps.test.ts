@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, realpathSync, renameSync } from 'node:fs'
+import { chmodSync, mkdirSync, realpathSync, renameSync, symlinkSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
 import { CleanUp } from '../src/clean-up.ts'
 import type { Running } from '../src/computer-look.ts'
 import { container, git, setup, write } from './clean-up-setup.ts'
@@ -135,6 +135,10 @@ test('who works in a folder keeps it: programs, containers, another task, and ne
   expect(
     await runs(program(50, 1, '/usr/bin/vim', { folder: path }), program(51, 1, '/bin/zsh', { folder: path })),
   ).toBe('Vim, zsh use its folder')
+  // One that was built there, like an app, and that works elsewhere.
+  expect(await runs(program(50, 1, join(path, 'dist', 'Shop.app', 'Shop'), { folder: '/' }))).toBe(
+    'Shop uses its folder',
+  )
   // Next to it, with a name that begins the same.
   expect(await runs(program(50, 1, '/usr/local/bin/node', { folder: `${path}-2` }))).toBeNull()
   // The git that the engine itself runs there now, and the git of somebody else.
@@ -207,8 +211,15 @@ test('what Vecdo cannot know keeps every task', async () => {
   await says(unseen)
   here.placed = true
   here.containers = null
-  await says(unseen)
+  await says('Docker did not say which containers use its folder')
   here.containers = []
+  // Podman, which nobody can ask: also when no container of Docker is there.
+  const [system, ...others] = here.programs
+  here.programs = [...(system ? [system] : []), program(901, 1, '/usr/bin/conmon')]
+  await says(
+    'Something that is not Docker may run containers now, like Podman or a virtual machine, and Vecdo cannot see whether one uses its folder',
+  )
+  here.programs = [...(system ? [system] : []), ...others]
   here.mounts = null
   await says('Vecdo could not see whether another disk is mounted in its folder')
   here.mounts = []
@@ -217,7 +228,7 @@ test('what Vecdo cannot know keeps every task', async () => {
 })
 
 test('what only git has of a folder keeps it: stashes of its own, a rebase, commits of no branch, another worktree', async () => {
-  const { store, cleanUp, addProject, finished, why, gone } = setup()
+  const { store, cleanUp, addProject, finished, merged, why, gone } = setup()
   const { id: projectId, path: repository } = await addProject()
   const login = await finished('Login page', projectId)
   const colours = await finished('Colours', projectId)
@@ -255,6 +266,56 @@ test('what only git has of a folder keeps it: stashes of its own, a rebase, comm
   mkdirSync(join(own, 'modules', 'library'), { recursive: true })
   expect(await why(rebase.workspace)).toBe('It has submodules')
 
+  // A repository that was cloned into it, of which the main branch only names a commit: git says nothing of its files.
+  const nested = await finished('Nested', projectId)
+  const library = join(nested.workspace.path, 'vendor', 'library')
+  git(repository, 'clone', '--quiet', repository, library)
+  merged(nested.workspace, 'uses.txt')
+  write(join(library, 'fix.txt'), 'Nobody has this\n')
+  expect(git(nested.workspace.path, '-c', 'diff.ignoreSubmodules=dirty', 'status', '--porcelain')).toBe('')
+  expect(await why(nested.workspace)).toBe('It has submodules')
+
+  // What git keeps for each worktree by itself: a lock, a ref, and the log of what was done in it.
+  const marked = await finished('Marked', projectId)
+  git(repository, 'worktree', 'lock', marked.workspace.path)
+  expect(await why(marked.workspace)).toBe('Somebody locked it in git')
+  git(repository, 'worktree', 'unlock', marked.workspace.path)
+  git(marked.workspace.path, 'update-ref', 'refs/worktree/tried', 'HEAD')
+  expect(await why(marked.workspace)).toBe('Git has refs that go with its folder')
+  git(marked.workspace.path, 'update-ref', '-d', 'refs/worktree/tried')
+  expect(await why(marked.workspace)).toBeNull()
+  // After some months git leaves out the lines of a log, and it is told in some repositories to have none at all.
+  git(marked.workspace.path, 'reflog', 'expire', '--expire=all', 'HEAD')
+  expect(await why(marked.workspace)).toBeNull()
+  const silent = await addProject('silent')
+  git(silent.path, 'config', 'core.logAllRefUpdates', 'false')
+  expect(await why((await finished('Silent', silent.id)).workspace)).toBe('Git has no log of what was done in it')
+
+  // The way in which git keeps branches since 2.45 where it is told so, in which Restore could not put one back.
+  const tables = await addProject('tables')
+  git(tables.path, 'refs', 'migrate', '--ref-format=reftable')
+  expect(await why((await finished('Tables', tables.id)).workspace)).toBe(
+    'Git keeps its branches in a way in which Vecdo cannot restore it yet',
+  )
+
+  // Another branch that it made, like for a second pull request. The bot does not hear its name, which an agent chose.
+  const second = await finished('Second', projectId)
+  git(second.workspace.path, 'checkout', '--quiet', '-b', 'fix-the-rest')
+  write(join(second.workspace.path, 'rest.txt'), 'The rest\n')
+  git(second.workspace.path, 'add', '-A')
+  git(second.workspace.path, 'commit', '--quiet', '-m', 'The rest')
+  git(second.workspace.path, 'checkout', '--quiet', second.workspace.branch)
+  store.keepMadeBranches(second.workspace.id, second.workspace.path, [second.workspace.branch, 'fix-the-rest', 'gone'])
+  expect((await cleanUp.find([second.workspace.id])).stays).toMatchObject([
+    {
+      why: 'Its branch fix-the-rest is not in the main branch',
+      brief: 'Another branch of it is not in the main branch',
+    },
+  ])
+  git(repository, 'merge', '--quiet', '--squash', 'fix-the-rest')
+  git(repository, 'commit', '--quiet', '-m', 'The rest')
+  expect(await why(second.workspace)).toBeNull()
+
   // A commit of no branch, which only the log of this folder still names. What its branch had before stays with the branch.
   const lost = await finished('Lost', projectId)
   const { path } = lost.workspace
@@ -278,7 +339,7 @@ test('what only git has of a folder keeps it: stashes of its own, a rebase, comm
 })
 
 test('what nobody else has keeps a folder: what it handed over, and what an agent wrote beside the notes', async () => {
-  const { store, addProject, turn, finished, why } = setup()
+  const { store, addProject, turn, finished, merged, why } = setup()
   const { id: projectId } = await addProject()
   const { workspace, chat } = await finished('Release', projectId)
   const { path } = workspace
@@ -298,11 +359,39 @@ test('what nobody else has keeps a folder: what it handed over, and what an agen
   store.append(started, { type: 'turn.finished' })
   expect(await why(workspace)).toBe(`Only its folder has ${join('dist', 'Shop.dmg')}`)
 
+  // The main chat hands over what this task built: a folder of which git ignores only what is in it, and a link.
+  const main = await finished('Main', projectId)
+  const built = await finished('Built', projectId)
+  store.setLead(built.workspace.id, main.chat.id)
+  const out = join(built.workspace.path, 'release')
+  write(join(out, '.gitignore'), '*\n!.gitignore\n')
+  merged(built.workspace, 'release/README.md')
+  write(join(out, 'Shop.dmg'), 'the installer\n')
+  write(join(temporaryFolder(), 'photos', 'one.jpg'), 'A photo\n')
+  symlinkSync(temporaryFolder(), join(out, 'photos'), 'junction')
+  const says = turn(main.chat.id, null)
+  store.append(says, {
+    ...{ type: 'delivered', title: null },
+    items: [
+      { kind: 'folder', from: join(out, 'photos'), title: null },
+      { kind: 'folder', from: out, title: null },
+    ],
+  })
+  store.append(says, { type: 'turn.finished' })
+  expect(await why(built.workspace)).toMatch(/^Only its folder has release/)
+
   const notes = await finished('Notes', projectId)
   mkdirSync(join(notes.workspace.path, '.context', 'acceptance'), { recursive: true })
   expect(await why(notes.workspace)).toBeNull()
   write(join(notes.workspace.path, '.context', 'acceptance', 'one.png'), 'a picture\n')
   expect(await why(notes.workspace)).toBe('Only its folder has .context/acceptance')
+
+  // Only the notes in its first folder are Vecdo's own.
+  const deeper = await finished('Deeper', projectId)
+  write(join(deeper.workspace.path, 'apps', 'web', 'index.ts'), 'web\n')
+  merged(deeper.workspace, 'apps/web/a.ts')
+  write(join(deeper.workspace.path, 'apps', 'web', '.context', 'notes.md'), 'What I found\n')
+  expect(await why(deeper.workspace)).toBe('Only its folder has apps/web/.context/')
 
   const secret = await finished('Secret', projectId)
   write(join(secret.workspace.path, '.env'), 'NAME=value\n')
@@ -310,3 +399,49 @@ test('what nobody else has keeps a folder: what it handed over, and what an agen
   write(join(secret.workspace.path, 'new.txt'), 'new\n')
   expect(await why(secret.workspace)).toBe('1 file not committed · only its folder has .env')
 })
+
+test('a change that git was told not to look at keeps a task, and is kept when it is archived', async () => {
+  const { dataDir, workspaces, addProject, make, turn, merged, why, gone } = setup()
+  const { id: projectId, path: repository } = await addProject()
+  const { workspace, chat } = await make(projectId, 'Settings')
+  turn(chat.id)
+  const { path, id } = workspace
+  for (const name of ['here.json', 'there.json', 'away.json']) write(join(path, name), '{}\n')
+  merged(workspace, 'more.txt')
+  git(path, 'update-index', '--skip-worktree', 'here.json', 'away.json')
+  git(path, 'update-index', '--assume-unchanged', 'there.json')
+  // As a sparse checkout leaves files out: nothing changed, and nothing is missed.
+  unlinkSync(join(path, 'away.json'))
+  expect(await why(workspace)).toBeNull()
+
+  write(join(path, 'here.json'), '{"mine": 1}\n')
+  expect(git(path, 'status', '--porcelain')).toBe('')
+  expect(await why(workspace)).toBe('1 file not committed')
+  write(join(path, 'there.json'), '{"mine": 2}\n')
+  expect(await why(workspace)).toBe('2 files not committed')
+  // The user archives it themselves, and the backup has both.
+  await workspaces.archive(id)
+  expect(gone(workspace)).toBe(true)
+  const kept = `refs/vecdo/${id}/archived`
+  const backup = join(dataDir, 'backups', `${projectId}.git`)
+  expect(git(backup, 'show', `${kept}:here.json`)).toBe('{"mine": 1}')
+  expect(git(backup, 'show', `${kept}:there.json`)).toBe('{"mine": 2}')
+  expect(git(backup, 'show', `${kept}:away.json`)).toBe('{}')
+  expect(git(repository, 'status', '--porcelain')).toBe('')
+})
+
+// As root nothing is closed.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'a folder that git may not read keeps a task: git only warns, and says that nothing is new',
+  async () => {
+    const { addProject, finished, why } = setup()
+    const { id: projectId } = await addProject()
+    const { workspace } = await finished('Database', projectId)
+    const data = join(workspace.path, 'pgdata')
+    write(join(data, 'one'), 'rows\n')
+    chmodSync(data, 0o000)
+    onTestFinished(() => chmodSync(data, 0o755))
+    expect(git(workspace.path, 'status', '--porcelain')).toBe('')
+    expect(await why(workspace)).toBe('Vecdo could not read its folder')
+  },
+)

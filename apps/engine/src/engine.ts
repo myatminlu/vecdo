@@ -956,8 +956,9 @@ export async function startEngine(
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+    removed: (workspaceId) => cleaner.goes(workspaceId),
   })
-  const cleaner = new CleanUp({
+  const cleaner: CleanUp = new CleanUp({
     ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
     ...{ eyes: options.computer ?? null, docker: options.local?.containers ?? null },
     shells: (workspaceId) => terminals.shellsOf(workspaceId),

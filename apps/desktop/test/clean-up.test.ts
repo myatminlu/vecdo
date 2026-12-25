@@ -221,7 +221,7 @@ test('a server that cannot be asked leaves a task as it is known here, never as 
 test('files that go for good are named, also next to the button once the task is ticked', async () => {
   const data = task('Data', { finished: false, onlyHere: ['.env', 'data/'] })
   const sheet = await show([data])
-  expect(sheet.text()).toContain('All in the main branch')
+  expect(sheet.text()).toContain('Merged into the main branch')
   expect(sheet.text()).toContain('Only here, goes for good: .env, data/')
   expect(sheet.text()).not.toContain('1 task has files that go for good')
   expect(sheet.button('Clean up').disabled).toBe(true)
@@ -241,7 +241,7 @@ test('a task that cannot go stays and is named, and the others go', async () => 
 
 test('the words for what is left in a task', () => {
   const { finished } = task('Any')
-  expect(finishedText(finished, false)).toBe('All in the main branch')
+  expect(finishedText(finished, false)).toBe('Merged into the main branch')
   expect(finishedText({ ...finished, changed: false }, false)).toBe('It changed nothing')
   expect(reasonOf({ ...finished, files: 1 }, true)).toBe('1 file not in your folder')
   expect(reasonOf({ ...finished, terminal: true, leads: 2 }, false)).toBe(

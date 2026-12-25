@@ -925,7 +925,9 @@ withLinks(
 onMac(
   'the git of the engine never runs a filter from the settings of the system, which an agent could make for Homebrew',
   async () => {
-    expect(gitEnv({ A: '1' })).toEqual({ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' })
+    expect(gitEnv({ A: '1' })).toEqual({
+      ...{ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
+    })
     const { task } = await setup()
     const here = await task('Attributes')
     // What an agent could make where Homebrew's git keeps the settings of the system, /opt/homebrew/etc/gitconfig, were

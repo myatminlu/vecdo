@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -9,13 +8,16 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   symlinkSync,
+  unlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import type { CleanUpResult } from '@vecdo/protocol'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { Backups } from '../src/backups.ts'
 import { CleanUp } from '../src/clean-up.ts'
 import { git, setup, write } from './clean-up-setup.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
@@ -53,8 +55,14 @@ test('the finished tasks are found with what they are, and those that the user l
     more: 0,
     tasks: [
       {
-        ...{ workspaceId: post.workspace.id, name: 'First post', project: 'blog', because: 'All in the main branch' },
+        ...{
+          workspaceId: post.workspace.id,
+          name: 'First post',
+          project: 'blog',
+          because: 'Merged into the main branch',
+        },
         ...{ takes: expect.any(Number), frees: 30_000, usedAt: expect.any(Number), unread: true, asks: 2 },
+        doubt: null,
       },
       expect.objectContaining({ workspaceId: colours.workspace.id, frees: 1_000, unread: false, asks: 0 }),
       expect.objectContaining({ workspaceId: login.workspace.id, project: 'shop', frees: 0 }),
@@ -92,8 +100,8 @@ test('the finished tasks are found with what they are, and those that the user l
   // Pressed again, as by another window: nothing more happens.
   const again = await cleanUp.clean(items, chosen)
   expect(again.tasks.map(({ state, why }) => [state, why])).toEqual([
-    ['stays', 'It was cleaned up already'],
-    ['stays', 'It was cleaned up already'],
+    ['gone', 'It was cleaned up already'],
+    ['gone', 'It was cleaned up already'],
   ])
   merged(login.workspace, 'more.txt')
 })
@@ -205,6 +213,137 @@ test('a task that cannot be written down as archived, like on a full disk, gets 
     { workspaceId: workspace.id, state: 'gone', why: null },
   ])
   expect(gone(workspace)).toBe(true)
+})
+
+test('what is written in a folder in the last moment is never lost', async () => {
+  const { store, dataDir, workspaces, cleanUp, addProject, finished, there, gone } = setup()
+  const { id: projectId, path: repository } = await addProject()
+  const { workspace } = await finished('Login page', projectId)
+  const other = await finished('Colours', projectId)
+  const manager = { who: 'main' as const, by: 'user' as const, at: 1 }
+  store.setManager(workspace.id, manager)
+  /** An editor saves a file right after the files of the task were kept, before its folder moves. */
+  const saving = (path: string, file: string) => {
+    const save = Backups.prototype.save
+    vi.spyOn(Backups.prototype, 'save').mockImplementationOnce(async function (this: Backups, ...args) {
+      const tree = await save.apply(this, args)
+      write(join(path, file), 'The last words\n')
+      return tree
+    })
+  }
+  onTestFinished(() => void vi.restoreAllMocks())
+  const { items } = await cleanUp.find([workspace.id])
+  // One that git sees, and one that it ignores, which no backup has.
+  for (const file of ['notes.txt', '.env']) {
+    saving(workspace.path, file)
+    expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+      {
+        ...{ workspaceId: workspace.id, state: 'stays' },
+        why: 'Something was written in the folder of "Login page" meanwhile',
+      },
+    ])
+    expect(there(workspace)).toBe(true)
+    expect(readFileSync(join(workspace.path, file), 'utf8')).toBe('The last words\n')
+    expect(store.getWorkspace(workspace.id).manager).toEqual(manager)
+    expect(git(repository, 'worktree', 'list')).toContain(realpathSync(workspace.path))
+    unlinkSync(join(workspace.path, file))
+  }
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toMatchObject([{ state: 'gone' }])
+
+  // What the user archives in the app goes, as they said, and what was written last is in the backup too.
+  saving(other.workspace.path, 'notes.txt')
+  await workspaces.archive(other.workspace.id)
+  expect(gone(other.workspace)).toBe(true)
+  const kept = `refs/vecdo/${other.workspace.id}/archived:notes.txt`
+  expect(git(join(dataDir, 'backups', `${projectId}.git`), 'show', kept)).toBe('The last words')
+})
+
+test('git forgets only the folder that went, and not a worktree of the user on a disk that is not plugged in', async () => {
+  const { cleanUp, addProject, finished, gone } = setup()
+  const { id: projectId, path: repository } = await addProject()
+  const { workspace } = await finished('Login page', projectId)
+  // With something staged in it, and a commit of no branch.
+  const disk = join(temporaryFolder(), 'disk')
+  const theirs = join(disk, 'shop')
+  git(repository, 'worktree', 'add', '--quiet', '--detach', theirs)
+  write(join(theirs, 'mine.txt'), 'Mine\n')
+  git(theirs, 'add', '-A')
+  git(theirs, 'commit', '--quiet', '-m', 'Mine')
+  write(join(theirs, 'staged.txt'), 'Staged\n')
+  git(theirs, 'add', '-A')
+  renameSync(disk, `${disk}-away`)
+
+  // An agent locked its own once. It is gone from git all the same, with its branch free for another folder.
+  const { items } = await cleanUp.find([workspace.id])
+  await cleanUp.clean(items, [workspace.id])
+  expect(gone(workspace)).toBe(true)
+  expect(git(repository, 'worktree', 'list')).not.toContain(workspace.branch)
+  git(repository, 'worktree', 'add', '--quiet', join(temporaryFolder(), 'again'), workspace.branch)
+
+  renameSync(`${disk}-away`, disk)
+  expect(git(theirs, 'status', '--porcelain')).toBe('A  staged.txt')
+  expect(git(theirs, 'log', '-1', '--format=%s')).toBe('Mine')
+})
+
+test('a folder that moved when the engine ended comes back at the next start, while its task is still there', async () => {
+  const { dataDir, workspaces, cleanUp, addProject, finished, there, gone } = setup()
+  const { id: projectId } = await addProject()
+  const cut = await finished('Cut off', projectId)
+  const again = await finished('Again', projectId)
+  const taken = await finished('Taken', projectId)
+  const over = await finished('Over', projectId)
+  const aside = (path: string) => join(path, '..', `.leaving-${randomUUID()}-${path.split(/[\\/]/).at(-1)}`)
+
+  // It ended before it wrote down that the task is archived: only its folder had moved.
+  renameSync(cut.workspace.path, aside(cut.workspace.path))
+  // What is left of an earlier time, while the folder was made again since, like by Restore.
+  const old = aside(again.workspace.path)
+  write(join(old, 'node_modules', 'react.js'), 'react\n')
+  // Something else is in its place: nothing of the task goes, nor of that.
+  const away = aside(taken.workspace.path)
+  renameSync(taken.workspace.path, away)
+  write(join(taken.workspace.path, 'else.txt'), 'Something else\n')
+  // One of a task that is archived goes on going.
+  const { items } = await cleanUp.find([over.workspace.id])
+  await cleanUp.clean(items, [over.workspace.id])
+  const rest = aside(over.workspace.path)
+  write(join(rest, 'node_modules', 'react.js'), 'react\n')
+
+  const removing = workspaces.removeLeftovers()
+  // At once, before the engine takes any request.
+  expect(there(cut.workspace)).toBe(true)
+  await removing
+  expect(readFileSync(join(cut.workspace.path, 'cut-off.txt'), 'utf8')).toBe(`cut-off.txt of ${cut.workspace.branch}\n`)
+  expect(git(cut.workspace.path, 'status', '--porcelain')).toBe('')
+  expect([existsSync(old), there(again.workspace)]).toEqual([false, true])
+  expect(existsSync(join(again.workspace.path, 'again.txt'))).toBe(true)
+  expect(existsSync(join(away, 'taken.txt'))).toBe(true)
+  expect(existsSync(join(taken.workspace.path, 'else.txt'))).toBe(true)
+  expect([existsSync(rest), gone(over.workspace)]).toEqual([false, true])
+  expect(existsSync(join(dataDir, 'workspaces'))).toBe(true)
+})
+
+test('the database surely says that a task is archived before anything of its folder is removed', async () => {
+  const { store, cleanUp, addProject, finished } = setup()
+  const { id: projectId } = await addProject()
+  const { workspace } = await finished('Login page', projectId)
+  const { items } = await cleanUp.find([workspace.id])
+  const parent = join(workspace.path, '..')
+  const seen: unknown[] = []
+  const flush = store.flush.bind(store)
+  store.flush = () => {
+    const [left = ''] = readdirSync(parent).filter((name) => name.startsWith('.leaving-'))
+    const isThere = existsSync(join(parent, left, 'login-page.txt'))
+    seen.push([store.getWorkspace(workspace.id).archivedAt !== null, isThere])
+    flush()
+    // Like on a disk that is full, which is why the user cleans up.
+    throw new Error('database or disk is full')
+  }
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
+    { workspaceId: workspace.id, state: 'gone', why: null },
+  ])
+  expect(seen).toEqual([[true, true]])
+  expect(readdirSync(parent)).toEqual([])
 })
 
 test('what happened in a task after the card was made keeps it, and the others go', async () => {
@@ -365,6 +504,18 @@ test('a size that is not known is never said as nothing, and a card has room for
   expect((await cleanUp.find(null)).card?.tasks[0]).toMatchObject({ name: 'Task 7', frees: null, takes: 9e6 })
 })
 
+test('a task that was deleted since is not told as cleaned up, because nothing brings it back', async () => {
+  const { workspaces, cleanUp, addProject, finished } = setup()
+  const { id: projectId } = await addProject()
+  const { workspace } = await finished('Login page', projectId)
+  const { items } = await cleanUp.find([workspace.id])
+  await workspaces.delete(workspace.id)
+  const deleted = { workspaceId: workspace.id, state: 'gone', why: 'It was deleted' }
+  expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([deleted])
+  const cut = { tasks: [{ workspaceId: workspace.id, state: 'goes' as const, why: null }], free: null }
+  expect(cleanUp.settled(cut).tasks).toEqual([deleted])
+})
+
 test('the name of a task cannot turn the words of the card around, nor make a line of its own', async () => {
   const { cleanUp, addProject, make, merged, turn } = setup()
   const { id: projectId } = await addProject()
@@ -376,6 +527,11 @@ test('the name of a task cannot turn the words of the card around, nor make a li
   merged(workspace, 'a.txt')
   const { card } = await cleanUp.find([workspace.id])
   expect(card?.tasks[0]?.name).toBe('Safe Frees 500 GB ko x')
+  // Cut where an emoji is: half of it would be a letter that nobody sees, for which the whole card is refused.
+  const long = await make(projectId, `${'a'.repeat(118)}🎉 and more`)
+  turn(long.chat.id)
+  merged(long.workspace, 'b.txt')
+  expect((await cleanUp.find([long.workspace.id])).card?.tasks[0]?.name).toBe(`${'a'.repeat(118)}…`)
 })
 
 test('a task with two repositories goes with both of its folders, or with none', async () => {
@@ -469,25 +625,43 @@ asUser('when it stops half way it says what went and what did not, and nothing g
   )
   expect(result.tasks.map(({ state }) => state)).toEqual(['gone', 'stays', 'gone', 'stays'])
   expect(result.tasks[1]?.why).toContain('"Two" cannot be archived now: Vecdo may not move its folder')
-  expect(result.tasks[3]?.why).toBe('Vecdo ended before it was removed')
+  expect(result.tasks[3]?.why).toBe('Vecdo was cut off before it was removed')
   expect([gone(one.workspace), there(two.workspace), gone(three.workspace), there(four.workspace)]).toEqual(
     Array(4).fill(true),
   )
 
   // It ended in the middle of the third, as it was last written down: the database knows what went.
   const middle = told.find(({ tasks }) => tasks[2]?.state === 'goes') ?? expect.fail()
-  expect(cleanUp.settled(middle)).toEqual({ ...middle, tasks: result.tasks })
+  // What the disk has free since the third went nobody measured.
+  expect(cleanUp.settled(middle)).toEqual({ tasks: result.tasks, free: null })
+  const last = told.at(-1) ?? expect.fail()
+  expect(cleanUp.settled(last)).toEqual({ ...last, tasks: result.tasks })
   expect(store.getWorkspace(four.workspace.id).archivedAt).toBeNull()
 })
 
-asUser('files that cannot be removed yet are told, although the task has gone', async () => {
+asUser('folders that are closed to writing go, and files that cannot be removed yet are told', async () => {
   const { cleanUp, addProject, finished, gone } = setup()
   const { id: projectId } = await addProject()
   const { workspace } = await finished('One', projectId)
-  const { items } = await cleanUp.find([workspace.id])
+  const { workspace: go } = await finished('Go', projectId)
+  const { items } = await cleanUp.find([workspace.id, go.id])
+  // As Go keeps its packages. A link in there leads to a closed folder of the user, which stays closed.
+  const theirs = temporaryFolder()
+  write(join(theirs, 'mine.txt'), 'Mine\n')
+  const pack = join(go.path, 'node_modules', 'packages')
+  write(join(pack, 'yaml', 'yaml.go'), 'yaml\n')
+  symlinkSync(theirs, join(pack, 'theirs'))
+  for (const folder of [join(pack, 'yaml'), pack, theirs]) chmodSync(folder, 0o555)
+  onTestFinished(() => chmodSync(theirs, 0o755))
+  expect((await cleanUp.clean(items, [go.id])).tasks).toEqual([{ workspaceId: go.id, state: 'gone', why: null }])
+  expect(gone(go)).toBe(true)
+  expect(readdirSync(join(go.path, '..')).filter((name) => name.startsWith('.leaving-'))).toEqual([])
+  expect([statSync(theirs).mode & 0o777, readdirSync(theirs)]).toEqual([0o555, ['mine.txt']])
+
+  // Not even to be read, so nobody knows what is in it.
   const closed = join(workspace.path, 'node_modules', 'closed')
   write(join(closed, 'a.js'), 'a\n')
-  chmodSync(closed, 0o555)
+  chmodSync(closed, 0o000)
   const { tasks } = await cleanUp.clean(items, [workspace.id])
   expect(tasks).toEqual([
     {
@@ -496,9 +670,9 @@ asUser('files that cannot be removed yet are told, although the task has gone', 
     },
   ])
   expect(gone(workspace)).toBe(true)
-  const left = execFileSync('ls', ['-A', join(workspace.path, '..')]).toString()
-  expect(left).toContain('.leaving-')
-  execFileSync('chmod', ['-R', 'u+w', join(workspace.path, '..')])
+  const parent = join(workspace.path, '..')
+  const [left = ''] = readdirSync(parent).filter((name) => name.startsWith('.leaving-'))
+  chmodSync(join(parent, left, 'node_modules', 'closed'), 0o755)
 })
 
 notOnWindowsYet('a task of a folder without git goes when the folder has all of it', async () => {

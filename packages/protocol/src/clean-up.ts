@@ -15,7 +15,7 @@ export const CleanUpTask = z.object({
   workspaceId: Id,
   name: z.string(),
   project: z.string(),
-  /** Why nothing is missed when it goes, like "All in the main branch". */
+  /** Why nothing is missed when it goes, like "Merged into the main branch". */
   because: z.string(),
   /**
    * What its folders take on the disk, `null` when that could not be measured in time, which is never 0. What they share
@@ -30,6 +30,11 @@ export const CleanUpTask = z.object({
   unread: z.boolean(),
   /** How many points its last answer left to the user (`decide` of its status). */
   asks: z.int().min(0),
+  /**
+   * What else speaks against it, like "Its main chat works and may go on with it" or that the user kept it the last time.
+   * One with this or with `asks` is not ticked by itself.
+   */
+  doubt: z.string().nullable(),
 })
 export type CleanUpTask = z.infer<typeof CleanUpTask>
 
@@ -50,7 +55,7 @@ export const CleanUpOutcome = z.object({
   workspaceId: Id,
   /**
    * `waits`: its turn has not come. `goes`: it is looked at again and removed now. `gone`: its folders are removed.
-   * `stays`: nothing of it was removed, see `why`.
+   * `stays`: nothing of it was removed, see `why`, also when the user stopped before its turn.
    */
   state: z.enum(['waits', 'goes', 'gone', 'stays']),
   /** Why it stays, or what is not as it should be although it went. */
@@ -90,7 +95,15 @@ export function reasonOf(task: FinishedTask, copy: boolean): string {
 /** Why nothing is missed when a finished task goes. */
 export function finishedText(task: Pick<FinishedTask, 'changed'>, copy: boolean): string {
   if (!task.changed) return 'It changed nothing'
-  return copy ? 'Your folder has all of it' : 'All in the main branch'
+  return copy ? 'Your folder has all of it' : 'Merged into the main branch'
+}
+
+/** What stayed when finished tasks were cleaned up by themselves, with the first of them and why. `null`: nothing did. */
+export function stayedText(stayed: readonly { name: string; why: string }[]): string | null {
+  const [first] = stayed
+  if (!first) return null
+  const one = `“${first.name}” stays for now: ${first.why}.`
+  return stayed.length === 1 ? one : `${one} So do ${stayed.length - 1} more.`
 }
 
 /** What a finished task has that no git and no backup has, by names: ".env, data/ and 2 more". */

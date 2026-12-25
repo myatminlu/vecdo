@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Workspace } from '@vecdo/protocol'
-import { onTestFinished } from 'vitest'
+import { expect, onTestFinished, type TestContext } from 'vitest'
 import { Backups } from '../src/backups.ts'
 import { CleanUp } from '../src/clean-up.ts'
 import { type ComputerEyes, computerEyes, type Running } from '../src/computer-look.ts'
 import { keepData } from '../src/guard.ts'
-import type { SeenContainer } from '../src/local-look.ts'
+import { type SeenContainer, said } from '../src/local-look.ts'
+import { systemProgram } from '../src/platform.ts'
 import { StorageOfData } from '../src/storage.ts'
 import { Store } from '../src/store.ts'
 import { Terminals } from '../src/terminals.ts'
@@ -29,9 +30,14 @@ export const write = (path: string, text: string | Buffer) => {
 
 /**
  * Cleaning up with the real store, git and folders, and with what the computer says made up. `real`: it says itself which
- * programs run where, and the terminals of Vecdo are real shells.
+ * programs run where, and the terminals of Vecdo are real shells. `lookMs`: how long a look at one task may take, and `finishedMs`: after how long one that nobody used goes by itself.
  */
-export function setup({ running: first = [] as Running[], real = false } = {}) {
+export function setup({
+  running: first = [] as Running[],
+  real = false,
+  lookMs = 60_000,
+  finishedMs = 86_400_000,
+} = {}) {
   const dataDir = join(temporaryFolder(), 'data')
   mkdirSync(dataDir)
   keepData(dataDir)
@@ -58,6 +64,8 @@ export function setup({ running: first = [] as Running[], real = false } = {}) {
   )
   const storage = new StorageOfData(dataDir, store, workspaces, {
     terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),
+    removed: (id): ReturnType<CleanUp['goes']> => cleanUp.goes(id),
+    ...{ finishedMs, lookMs },
   })
   const pretended: ComputerEyes = pretendEyes({
     system: 'linux',
@@ -66,8 +74,8 @@ export function setup({ running: first = [] as Running[], real = false } = {}) {
       return seen && { ...seen, placed: here.placed }
     },
   })
-  const cleanUp = new CleanUp({
-    ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
+  const cleanUp: CleanUp = new CleanUp({
+    ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces'), lookMs },
     eyes: real ? computerEyes() : pretended,
     docker: async () => here.containers,
     shells: (id) => (real ? terminals.shellsOf(id) : here.shells),
@@ -137,3 +145,14 @@ export const container = (more: Partial<SeenContainer>): SeenContainer => ({
   ...{ project: null, folder: null, compose: null, mounts: [] },
   ...more,
 })
+
+/** Whether macOS refuses this in a sandbox, like the data guard of a task. The CI, where all tests run, has none. */
+export const needs = async ({ skip }: TestContext, what: string, program: string, args: string[]) => {
+  if (process.platform !== 'darwin') return
+  const refused = await said(systemProgram(program), args).then(
+    () => false,
+    () => true,
+  )
+  if (process.env.CI) expect(refused, `the CI starts ${program}`).toBe(false)
+  skip(refused, `A sandbox around this test refuses ${what}: it says something only outside of one, like in the CI`)
+}

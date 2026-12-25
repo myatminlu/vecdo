@@ -4,7 +4,7 @@ import { CheckBox } from '../parts/parts.tsx'
 import { formatBytes } from '../settings/storage.ts'
 import { agoText } from '../shell/update-plan.ts'
 import styles from './CleanUpMiddle.module.css'
-import { hintOf, resultOf, tickedOf, tickedText, viewOf } from './clean-up-card.ts'
+import { hintOf, resultOf, tickAll, tickedOf, tickedText, viewOf } from './clean-up-card.ts'
 import type { MiddleProps } from './middles.ts'
 
 /**
@@ -43,28 +43,25 @@ export function CleanUpMiddle({ words, card, choice, onChoose }: MiddleProps) {
     onChoose?.({ workspaceIds: tasks.map(({ workspaceId }) => workspaceId).filter((one) => next.has(one)) })
   }
   const { many, frees } = tickedText(tasks, ticked)
+  const all = tickAll(tasks, ticked)
   const now = Date.now()
   return (
     <section className={styles.list} aria-label="Tasks to clean up">
       {!ends && (
-        <label htmlFor={`${id}-all`} className={styles.all}>
+        // The words beside the box say how many are ticked, so they are no label of it: only the box itself changes all.
+        <div className={styles.all}>
           <CheckBox
-            id={`${id}-all`}
+            label={ticked.length > 0 ? 'Take out all tasks' : 'Tick all tasks'}
             checked={ticked.length === tasks.length}
             mixed={ticked.length > 0 && ticked.length < tasks.length}
-            disabled={!onChoose}
-            onChange={(on) =>
-              choose(
-                tasks.map(({ workspaceId }) => workspaceId),
-                on,
-              )
-            }
+            disabled={!onChoose || (ticked.length === 0 && all.length === 0)}
+            onChange={() => onChoose?.({ workspaceIds: all })}
           />
           <span className={styles.many}>{many}</span>
           <span className={styles.frees} role="status">
             {frees}
           </span>
-        </label>
+        </div>
       )}
       {tasks.map((task) => (
         <label key={task.workspaceId} htmlFor={`${id}-${task.workspaceId}`} className={styles.task}>

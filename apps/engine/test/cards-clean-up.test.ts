@@ -96,11 +96,11 @@ test('the owner asks for room, takes one out of the list, presses once, and only
   for (const row of words.rows) {
     expect(row).toEqual({
       label: row.label,
-      now: expect.stringContaining(`${project.name} · All in the main branch · `),
+      now: expect.stringContaining(`${project.name} · Merged into the main branch · `),
     })
   }
   expect(words.notes.join('\n')).toContain('These stay: “Busy”: Node uses its folder.')
-  expect(words.back).toMatch(/Restore.*its branch with all commits.*does not come back: packages/)
+  expect(words.back).toMatch(/^Restore.*its branch with all commits.*What git ignores does not come back: .*packages/)
   expect(JSON.stringify(words)).not.toContain(login.path)
   expect(asked.text).toContain('Login page: ')
   expect(
@@ -130,6 +130,13 @@ test('the owner asks for room, takes one out of the list, presses once, and only
   expect(await isThere(colours)).toBe(true)
   expect((await log('card')).map(({ text }) => text).join('\n')).toContain('was pressed by you. Cleaned up 1 task.')
   expect(own.wakesOf()).toEqual([])
+  // The next card says of the one that they kept that they did, and leaves the tick to them.
+  await tell('Once more, clean up.', card())
+  const next = cardsIn(chat.events).at(-1) ?? expect.fail('No card')
+  expect(viewOf(next).tasks).toMatchObject([
+    { workspaceId: colours.workspaceId, doubt: 'You kept it on the card before this one' },
+  ])
+  expect(next.words.rows[0]?.now).toMatch(/^You kept it on the card before this one · /)
   await tell('Thanks', 'You are welcome.')
   expect(botInputs().at(-1)?.text).toMatch(/clean-up of .* was pressed and is done/)
 })
@@ -150,7 +157,9 @@ test('one that went on since the card stays, and when none goes the card says th
   await press(client(), first, one.workspaceId, two.workspaceId)
   await vi.waitFor(async () => expect(await stands(client(), first)).toMatchObject({ state: 'done' }), PATIENTLY)
   const done = await stands(client(), first)
-  expect(done?.said).toMatch(/^Cleaned up 1 of 2 tasks\. 1 stays, and why is below\. The disk has /)
+  expect(done?.said).toMatch(
+    /^Cleaned up 1 of 2 tasks\. “One” stays: Something happened in it since the card was made\. The disk has /,
+  )
   expect(resultOf(done).tasks.find(({ workspaceId }) => workspaceId === one.workspaceId)).toEqual({
     ...{ workspaceId: one.workspaceId, state: 'stays', why: 'Something happened in it since the card was made' },
   })
@@ -193,9 +202,9 @@ test('the bot names tasks by their ids alone, hears why one cannot go, and no na
 
   const refused = await tell('Clean up these two.', card({ tasks: [shortId(secret.id), shortId(half.id)] }))
   expect(refused).toContain('None of these can be cleaned up now.')
-  expect(refused).toContain('“Secret”: Only its folder has some files.')
-  expect(refused).toContain('“Half”: 1 commit not in the main branch.')
-  expect(refused).not.toMatch(/ignore.the.owner/)
+  expect(refused).toContain(`${shortId(secret.id)}: Only its folder has some files.`)
+  expect(refused).toContain(`${shortId(half.id)}: 1 commit not in the main branch.`)
+  expect(refused).not.toMatch(/ignore.the.owner|Secret|Half/)
   expect(cardsIn(chat.events)).toEqual([])
 
   // Of three that are named only the one that may go is on the card, which says why the others stay, with the names.
@@ -204,6 +213,50 @@ test('the bot names tasks by their ids alone, hears why one cannot go, and no na
   expect(asked?.words.rows.map(({ label }) => label)).toEqual(['Login page'])
   expect(asked?.words.notes.at(-1)).toContain(`“Secret”: Only its folder has .gitignore, ${evil}`)
   expect(asked?.words.notes.at(-1)).toContain('“Half”: 1 commit not in the main branch')
+})
+
+test('Stop leaves all that have not begun, and says so', async () => {
+  const { eyes, here } = computer()
+  const own = await setup({ computer: eyes })
+  const { tell, chat, client } = own
+  const { finished, isThere } = tasks(own)
+  const all = [await finished('One'), await finished('Two'), await finished('Three')]
+  await tell('Clean up.', card())
+  const asked = cardsIn(chat.events).at(-1) ?? expect.fail('No card')
+  const order = viewOf(asked).tasks.map(({ workspaceId }) => workspaceId)
+  const nameOf = (id?: string) => viewOf(asked).tasks.find(({ workspaceId }) => workspaceId === id)?.name
+  const wait = gate()
+  await client().watchEngine((change) => {
+    if (change.kind === 'card' && resultOf(change.card)?.tasks[0]?.state === 'gone') here.waits ??= wait.opened
+  })
+  await press(client(), asked, ...order)
+  await vi.waitFor(async () => {
+    const { tasks } = resultOf(await stands(client(), asked))
+    expect(tasks.map(({ state }) => state)).toEqual(['gone', 'goes', 'waits'])
+  }, PATIENTLY)
+  expect(await client().request('bot.leaveCard', { id: asked.cardId })).toMatchObject({ state: 'doing' })
+  wait.open()
+  await vi.waitFor(async () => expect(await stands(client(), asked)).toMatchObject({ state: 'done' }), PATIENTLY)
+  const done = await stands(client(), asked)
+  expect(done?.said).toContain(
+    `Cleaned up 2 of 3 tasks. “${nameOf(order[2])}” stays: You stopped it before its turn. The disk has`,
+  )
+  expect(resultOf(done).tasks.map(({ state }) => state)).toEqual(['gone', 'gone', 'stays'])
+  for (const one of all) expect(await isThere(one)).toBe(one.workspaceId === order[2])
+})
+
+test('a name that looks like a password with what stands beside it keeps no card away', async () => {
+  const { eyes, here } = computer()
+  const own = await setup({ computer: eyes })
+  const { tell, chat } = own
+  const { finished } = tasks(own)
+  await finished('Login page')
+  const reset = await finished('Reset password: iOS')
+  here.programs.push(program(79, 1, '/usr/bin/node', { folder: reset.path }))
+  expect(await tell('Clean up what is done.', card())).toContain('The owner sees the card now')
+  const asked = cardsIn(chat.events).at(-1)
+  expect(asked?.words.rows.map(({ label }) => label)).toEqual(['Login page'])
+  expect(asked?.words.notes.at(-1)).toMatch(/^These stay: /)
 })
 
 test('when Vecdo ends in the middle, the card says what went, and nothing more goes by itself', async () => {
@@ -236,12 +289,12 @@ test('when Vecdo ends in the middle, the card says what went, and nothing more g
   const settled = await stands(client(), asked)
   expect(settled).toMatchObject({ state: 'done' })
   expect(settled?.said).toMatch(
-    /^Vecdo ended in the middle of it\. Cleaned up 1 of 3 tasks\. 2 stay, and why is below\./,
+    /^Vecdo was cut off in the middle of it\. Cleaned up 1 of 3 tasks\. “.*” stays: Vecdo was cut off before it was removed\./,
   )
   expect(resultOf(settled).tasks.map(({ state, why }) => [state, why])).toEqual([
     ['gone', null],
-    ['stays', 'Vecdo ended before it was removed'],
-    ['stays', 'Vecdo ended before it was removed'],
+    ['stays', 'Vecdo was cut off before it was removed'],
+    ['stays', 'Vecdo was cut off before it was removed'],
   ])
   expect(await Promise.all(all.map(isThere))).toEqual(all.map((one) => one !== first))
   // A press that comes again does nothing.

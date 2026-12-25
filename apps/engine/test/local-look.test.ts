@@ -76,6 +76,9 @@ test('containers are read from what Docker says, and lines that are none are lef
   const mounts = [
     { Type: 'bind', Source: '/Users/me/shop/data' },
     { Type: 'bind', Source: '/host_mnt/Users/me/shop/init.sql' },
+    // As Docker Desktop says one of Windows.
+    { Type: 'bind', Source: '/run/desktop/mnt/host/c/Users/me/shop/logs' },
+    { Type: 'bind', Source: '/run/desktop/mnt/host/d' },
     { Type: 'volume', Name: 'shop_db', Source: '/var/lib/docker/volumes/shop_db/_data' },
   ]
   const line = JSON.stringify([
@@ -86,7 +89,7 @@ test('containers are read from what Docker says, and lines that are none are lef
     {
       ...{ id, name: 'shop-db-1', image: 'postgres:18', running: true, madeAt: Date.parse(made), ports: [5432] },
       ...{ task: 'task', project: 'project', folder: '/Users/me/shop', compose: { project: 'shop', service: 'db' } },
-      mounts: ['/Users/me/shop/data', '/Users/me/shop/init.sql'],
+      mounts: ['/Users/me/shop/data', '/Users/me/shop/init.sql', 'C:\\Users\\me\\shop\\logs', 'D:\\'],
     },
     {
       ...{ id, name: 'x', image: 'redis', running: false, madeAt: null, ports: [] },

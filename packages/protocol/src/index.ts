@@ -2725,6 +2725,8 @@ export const Storage = z.object({
   kept: z.int().optional(),
   /** The rest, like the folders of accounts, the conversations of the CLIs, skills and MCP servers. */
   other: z.int(),
+  /** The finished tasks that stayed when Vecdo last cleaned up by itself, with why. Older engines do not say it. */
+  stayed: z.array(z.object({ workspaceId: Id, why: z.string() })).optional(),
   measuredAt: z.int(),
 })
 export type Storage = z.infer<typeof Storage>

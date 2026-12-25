@@ -57,6 +57,8 @@ export interface CardDoing<Choice = unknown, Result = unknown> extends CardAt<Ch
   wrote(result: Result): void
   /** Aborted when the engine ends: begin nothing new then. `settle` says the rest. */
   signal: AbortSignal
+  /** Aborted when the user pressed Stop, only for a kind with `stops`: begin nothing new, and say how far it came. */
+  stopped: AbortSignal
 }
 
 /** How it went. */
@@ -95,6 +97,11 @@ export interface CardKind<
    */
   choice?: z.ZodType<Choice>
   /**
+   * It does one thing after the other, and the user can stop it between two of them (`stopped` of `apply`). The middle of
+   * the app says so too (`middles.ts`), which shows Stop then.
+   */
+  stops?: true
+  /**
    * Finds what the bot means, once, when the card is prepared: ids for names, and a login where it named none. Nothing is
    * found or chosen anew at the press. What is only a part and cannot be done is left out here, the rest stands.
    */
@@ -122,8 +129,9 @@ export interface CardKind<
    */
   apply(change: Change, at: CardDoing<Choice, Result>): CardDone<Result> | Promise<CardDone<Result>>
   /**
-   * The engine ended while `apply` worked. Looks how far it came, and changes nothing. `result`: what it wrote down last.
-   * Without it the card says that nobody knows. It is never done again by itself.
+   * `apply` was cut off, like when the engine ended while it worked or could not write down how it went. Looks how far it
+   * came, and changes nothing. `result`: what it wrote down last. Without it the card says that nobody knows. It is never
+   * done again by itself.
    */
   settle?(
     change: Change,

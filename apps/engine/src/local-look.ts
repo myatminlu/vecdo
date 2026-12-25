@@ -47,7 +47,8 @@ export interface SeenProgram {
 
 /** How the engine looks, which the tests replace. `null`: it cannot tell, which is never the same as nothing. */
 export interface LocalEyes {
-  containers(): Promise<SeenContainer[] | null>
+  /** `running`: only those that run, and `null` when they are more than can be looked at. */
+  containers(running?: boolean): Promise<SeenContainer[] | null>
   programs(): Promise<SeenProgram[] | null>
 }
 
@@ -103,22 +104,30 @@ export function containersIn(out: string): SeenContainer[] {
         ports: [...new Set(published.filter((port) => port > 0))],
         ...{ task: task || null, project: project || null, folder: folder || null },
         compose: composed && service ? { project: composed, service } : null,
-        // Docker Desktop can say a folder of the Mac by where its machine has it.
-        mounts: (mounts ?? []).flatMap(({ Type, Source }) =>
-          Type === 'bind' && Source ? [Source.replace(/^\/host_mnt(?=\/)/, '')] : [],
-        ),
+        mounts: (mounts ?? []).flatMap(({ Type, Source }) => (Type === 'bind' && Source ? [outside(Source)] : [])),
       },
     ]
   })
 }
 
-async function containers(): Promise<SeenContainer[] | null> {
+/**
+ * A folder of this computer that Docker Desktop says by where its machine has it: on a Mac /host_mnt/Users/…, and on
+ * Windows /run/desktop/mnt/host/c/Users/… for C:\Users\….
+ */
+function outside(folder: string): string {
+  const own = folder.replace(/^(\/host_mnt|\/run\/desktop\/mnt\/host)(?=\/)/, '')
+  const [, disk, rest = ''] = (own !== folder && /^\/([a-z])(\/.*)?$/i.exec(own)) || []
+  return disk ? `${disk.toUpperCase()}:${rest.replaceAll('/', '\\') || '\\'}` : own
+}
+
+async function containers(running = false): Promise<SeenContainer[] | null> {
   // Only the Docker of this computer: another one has nothing of the local setup.
   if (engineWhere('docker', [], {}) !== 'here') return null
   try {
-    const listed = await said(program('docker'), ['container', 'ls', '-aq', '--no-trunc'])
+    const listed = await said(program('docker'), ['container', 'ls', running ? '-q' : '-aq', '--no-trunc'])
     const ids = listed.split('\n').filter((id) => /^[0-9a-f]{64}$/.test(id))
     if (ids.length === 0) return []
+    if (running && ids.length > MOST_CONTAINERS) return null
     const format = `[${FIELDS.map((field) => `{{json ${field}}}`).join(',')}]`
     return containersIn(
       await said(program('docker'), ['inspect', '--format', format, ...ids.slice(0, MOST_CONTAINERS)]),

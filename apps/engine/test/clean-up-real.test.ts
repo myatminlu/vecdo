@@ -2,10 +2,8 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, onTestFinished, type TestContext, test, vi } from 'vitest'
-import { said } from '../src/local-look.ts'
-import { systemProgram } from '../src/platform.ts'
-import { setup, write } from './clean-up-setup.ts'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { git, needs, setup, write } from './clean-up-setup.ts'
 import { isAlive, notOnWindowsYet } from './helpers.ts'
 
 // Cleaning up with what the other tests of it pretend: the programs that this computer itself says run, the shells of
@@ -13,17 +11,6 @@ import { isAlive, notOnWindowsYet } from './helpers.ts'
 
 /** A computer with many other tests on it may answer late, and what it does not answer keeps every task. */
 const LATE = { timeout: 60_000, interval: 1_000 }
-
-/** Whether macOS refuses this in a sandbox, like the data guard of a task. The CI, where all tests run, has none. */
-const needs = async ({ skip }: TestContext, what: string, program: string, args: string[]) => {
-  if (process.platform !== 'darwin') return
-  const refused = await said(systemProgram(program), args).then(
-    () => false,
-    () => true,
-  )
-  if (process.env.CI) expect(refused, `the CI starts ${program}`).toBe(false)
-  skip(refused, `A sandbox around this test refuses ${what}: it says something only outside of one, like in the CI`)
-}
 
 notOnWindowsYet(
   'this computer itself says which program is in a folder, and a shell that only waits does not keep it',
@@ -112,4 +99,16 @@ test('Restore brings back what went with its branch, its commits and its files, 
   expect(there(workspace)).toBe(true)
   const again = await cleanUp.find([id])
   expect((await cleanUp.clean(again.items, [id])).tasks).toMatchObject([{ state: 'gone' }])
+
+  // Its branch was deleted since, as merged ones are, and git cleaned up its commits: the backup still has them.
+  const { path: repository } = store.getProject(projectId)
+  const head = git(repository, 'rev-parse', workspace.branch)
+  git(repository, 'branch', '--quiet', '-D', workspace.branch)
+  git(repository, 'reflog', 'expire', '--expire=all', '--expire-unreachable=all', '--all')
+  git(repository, 'gc', '--quiet', '--prune=now')
+  expect(() => git(repository, 'cat-file', '-e', `${head}^{commit}`)).toThrow()
+  await workspaces.restore(id)
+  expect(git(path, 'rev-parse', 'HEAD')).toBe(head)
+  expect(readFileSync(join(path, 'login-page.txt'), 'utf8')).toBe(`login-page.txt of ${workspace.branch}\n`)
+  expect(git(path, 'status', '--porcelain')).toBe('')
 })

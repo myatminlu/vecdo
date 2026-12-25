@@ -389,6 +389,14 @@ export class Store {
     this.#sqlite.close()
   }
 
+  /**
+   * What was written so far is on the disk after this, also when the computer loses its power then. Without it, that can
+   * still take back what was written last (`synchronous = NORMAL`), which is enough where nothing outside depends on it.
+   */
+  flush(): void {
+    this.#sqlite.pragma('wal_checkpoint(PASSIVE)')
+  }
+
   onEvent(listener: (event: ChatEvent) => void): void {
     this.#listeners.add(listener)
   }
@@ -1779,14 +1787,24 @@ export class Store {
 
   /**
    * The whole paths of what the chats of a task handed over without a copy in the chat: folders, and files too large for
-   * one. They are only where they are.
+   * one. They are only where they are. With what its main chat handed over, and that one's, which may be in the folder of
+   * the task that built it.
    */
   handedOnDiskOf(workspaceId: string): string[] {
-    const ofTask = this.#db.select({ id: chats.id }).from(chats).where(eq(chats.workspaceId, workspaceId))
+    const tasks = new Set<string>()
+    for (let id: string | undefined = workspaceId; id && !tasks.has(id); ) {
+      tasks.add(id)
+      const lead: string | null | undefined = this.findWorkspace(id)?.leadChatId
+      id = lead ? this.findChat(lead)?.workspaceId : undefined
+    }
+    const ofTasks = this.#db
+      .select({ id: chats.id })
+      .from(chats)
+      .where(inArray(chats.workspaceId, [...tasks]))
     const rows = this.#db
       .select({ event: events.event })
       .from(events)
-      .where(and(inArray(events.chatId, ofTask), sql`json_extract(${events.event}, '$.type') = 'delivered'`))
+      .where(and(inArray(events.chatId, ofTasks), sql`json_extract(${events.event}, '$.type') = 'delivered'`))
       .all()
     const paths = rows.flatMap(({ event }) =>
       event.type === 'delivered'
@@ -2078,6 +2096,27 @@ export class Store {
       .orderBy(asc(chats.createdAt))
       .all()
       .map((chat) => this.#withActivity(chat))
+  }
+
+  /** The tasks with a chat whose id begins so: one, when it is enough of an id. Without reading how each chat is. */
+  tasksWithChat(start: string): Set<string> {
+    const rows = this.#db
+      .select({ id: chats.workspaceId })
+      .from(chats)
+      .where(and(sql`substr(${chats.id}, 1, ${start.length}) = ${start}`, notInArray(chats.id, this.#deletedChats())))
+      .all()
+    return new Set(rows.map(({ id }) => id))
+  }
+
+  /** The tasks in which a chat works now or waits for an answer. */
+  workingTasks(): Set<string> {
+    const rows = this.#db
+      .select({ id: chats.workspaceId })
+      .from(turns)
+      .innerJoin(chats, eq(turns.chatId, chats.id))
+      .where(eq(turns.status, 'running'))
+      .all()
+    return new Set(rows.map(({ id }) => id))
   }
 
   /** Whether the files were put back after the last thing the agent knows about. */

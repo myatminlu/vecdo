@@ -3,7 +3,7 @@ import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { expect, test, vi } from 'vitest'
-import { execFile, execFileSync, hidden, spawn, spawnSync } from '../src/processes.ts'
+import { endingIn, execFile, execFileSync, hidden, spawn, spawnSync } from '../src/processes.ts'
 
 // What node:child_process is given by processes.ts: the options of every start, which then really runs.
 const given = vi.hoisted(() => [] as { how: string; options: unknown }[])
@@ -104,6 +104,29 @@ test('every call of a program has windowsHide in its options, also where it has 
   const options = { cwd: '/x' }
   hidden([[], options])
   expect(options).toEqual({ cwd: '/x' })
+})
+
+test('what a work starts ends with its time, also what it starts after it, and nothing else does', async () => {
+  const run = promisify(execFile)
+  const waits = ['-e', 'setInterval(() => {}, 1000)']
+  const others = run(process.execPath, ['-e', 'setTimeout(() => process.stdout.write("done"), 1500)'])
+  const started = Date.now()
+  const work = endingIn(500, async () => {
+    const first = await run(process.execPath, waits).catch((error: Error) => error.name)
+    const then = await new Promise((resolve) =>
+      execFile(process.execPath, waits, { encoding: 'utf8' }, (error) => resolve(error?.name)),
+    )
+    return [first, then]
+  })
+  expect(await work).toEqual(['AbortError', 'AbortError'])
+  expect(Date.now() - started).toBeGreaterThanOrEqual(490)
+  expect((await others).stdout).toBe('done')
+  // One that is done in time gives what it says, and its options stay its own.
+  const options = { encoding: 'utf8' as const }
+  expect(await endingIn(60_000, () => run(process.execPath, ['-e', 'console.log(1)'], options))).toMatchObject({
+    stdout: '1\n',
+  })
+  expect(options).toEqual({ encoding: 'utf8' })
 })
 
 test('programs start as before, each without a window of its own', async () => {

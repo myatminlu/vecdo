@@ -66,6 +66,10 @@ export class Cards {
   #parts: CardParts | null = null
   /** Those that work now, each until its end is written down. */
   readonly #works = new Map<string, Promise<void>>()
+  /** How those ended whose end could not be written down, like on a disk that is full, until it can. */
+  readonly #ended = new Map<string, { state: CardState; done: CardDone }>()
+  /** What Stop aborts of those that can be stopped. */
+  readonly #stops = new Map<string, AbortController>()
   readonly #ends = new AbortController()
   readonly tool: Tool | null
 
@@ -230,9 +234,10 @@ export class Cards {
     return cardOf(this.#found(id))
   }
 
-  /** "Not now". */
+  /** "Not now", and Stop on a card that works and can be stopped. */
   leave({ id }: Params<'bot.leaveCard'>): BotCard {
     if (this.#found(id).state === 'open') this.#end(id, 'left', { said: 'You left it as it is.' })
+    this.#stops.get(id)?.abort()
     return cardOf(this.#found(id))
   }
 
@@ -241,7 +246,10 @@ export class Cards {
     const { id, words, choice } = row
     const change = frozen(row.change as object)
     const { signal } = this.#ends
+    const stop = new AbortController()
+    if (kind.stops) this.#stops.set(id, stop)
     let began = false
+    let ended: { state: CardState; done: CardDone }
     try {
       await kind.check(change, { ...this.#at(row), choice })
       const other = otherwise(words, worded(kind, await kind.describe(change, this.#at(row)), row.outside))
@@ -251,25 +259,34 @@ export class Cards {
         signal.throwIfAborted()
         // By the signature that is kept now, and only of a device that still is the user's.
         if (!this.#grants(row)) throw new CardRefused('Vecdo does not know the app that pressed it.')
-        began = true
         this.#store.changeCard(id, { begunAt: this.#now() })
+        began = true
         const wrote = (result: unknown) => void this.#store.changeCard(id, { result: shown(result) })
-        const all = await kind.apply(change, { ...this.#at(row), choice, wrote, signal })
+        const all = await kind.apply(change, { ...this.#at(row), choice, wrote, signal, stopped: stop.signal })
         // Last, so that a kind that fails has changed none, and all at once.
         if (!words.settings) return all
         if (!this.#grants(row)) throw new CardRefused('The setting was changed meanwhile.')
         this.#store.changeSettings(words.settings as Params<'settings.set'>)
         return all
       })
-      this.#end(id, 'done', done)
+      ended = { state: 'done', done }
     } catch (error) {
       // What the end of the engine cut off is looked at when it starts again.
       if (signal.aborted) return
       const why = whyOf(error)
-      if (began) this.#end(id, 'failed', { said: `It did not work: ${why}` })
-      else this.#end(id, 'changed', { said: `Nothing was changed: ${why}` })
+      ended = began
+        ? { state: 'failed', done: { said: `It did not work: ${why}` } }
+        : { state: 'changed', done: { said: `Nothing was changed: ${why}` } }
     } finally {
+      this.#stops.delete(id)
       this.#works.delete(id)
+    }
+    try {
+      this.#end(id, ended.state, ended.done)
+    } catch (error) {
+      // The next tick writes it, as it was: what a card did is not told otherwise because the disk was full then.
+      this.#ended.set(id, ended)
+      console.error(`How a card of the kind ${kind.name} ended could not be written down`, error)
     }
   }
 
@@ -279,10 +296,14 @@ export class Cards {
     return [cardSubject(id), ...settings].every((subject) => this.#store.isGranted(subject))
   }
 
-  /** The engine ended while it worked. Its kind says how far it came, and nothing is done again. Never throws. */
+  /**
+   * The engine ended while it worked, or could not write down how it ended. Its kind says how far it came, and nothing is
+   * done again. Never throws.
+   */
   async #settle(row: StoredCard): Promise<void> {
     const kind = this.#kinds.get(row.kind)
-    const unknown = 'Vecdo ended while it did this, so it is not known how far it came. It is not done again by itself.'
+    const unknown =
+      'It was cut off while Vecdo did it, and how far it came is not known. It is not done again by itself.'
     try {
       const at = { ...this.#at(row), choice: row.choice, result: row.result }
       const found = await kind?.settle?.(frozen(row.change as object), at)
@@ -290,7 +311,11 @@ export class Cards {
     } catch (error) {
       if (this.#ends.signal.aborted) return
       console.error(`What a card of the kind ${row.kind} did is not known`, error)
-      this.#end(row.id, 'failed', { said: unknown })
+      try {
+        this.#end(row.id, 'failed', { said: unknown })
+      } catch {
+        // The next tick tries again.
+      }
     } finally {
       this.#works.delete(row.id)
     }
@@ -298,16 +323,33 @@ export class Cards {
 
   // ---- The end of a card ----
 
-  /** Ends those whose time is over. */
+  /** Ends those whose time is over, and looks at those that began and whose end nobody wrote down. */
   tick(): void {
     const now = this.#now()
-    for (const { id, state, until } of this.#store.openCards()) if (state === 'open' && until <= now) this.#tooLate(id)
+    for (const row of this.#store.openCards()) {
+      if (row.state === 'open' && row.until <= now) this.#tooLate(row.id)
+      if (row.state !== 'doing' || this.#works.has(row.id)) continue
+      const ended = this.#ended.get(row.id)
+      if (ended) this.#endLate(row.id, ended)
+      else if (row.begunAt !== null) this.#works.set(row.id, this.#settle(row))
+    }
   }
 
-  /** Ends all that wait, like when Vecdo Bot is turned off. What works goes on to its end. */
+  /** Writes down how a card ended, which could not be written down then. */
+  #endLate(id: string, { state, done }: { state: CardState; done: CardDone }): void {
+    try {
+      this.#end(id, state, done)
+      this.#ended.delete(id)
+    } catch {
+      // Not yet: the next tick tries again.
+    }
+  }
+
+  /** Ends all that wait, like when Vecdo Bot is turned off. What works goes on to its end, or to where it can stop. */
   endAll(why: string): void {
     for (const { id, state } of this.#store.openCards()) {
       if (state === 'open') this.#end(id, 'over', { said: `${why} Nothing was changed.` })
+      this.#stops.get(id)?.abort()
     }
   }
 
@@ -361,7 +403,10 @@ export class Cards {
 function worded(kind: AnyCardKind, said: CardWords, outside: Outside): CardWords {
   const warning =
     outside &&
-    `Vecdo Bot had text from outside before it when it prepared this, through the task “${outside.name}”. Look at all of it closely: it may be what that text wants.`
+    // The name and what stands after it can look like a password together, which no card shows.
+    withoutSecrets(
+      `Vecdo Bot had text from outside before it when it prepared this, through the task “${outside.name}”. Look at all of it closely: it may be what that text wants.`,
+    )
   const { warning: _, ...own } = said
   const read = CardWords.safeParse(warning ? { ...own, warning } : own)
   if (!read.success) throw new Error(`The kind ${kind.name} wrote no card: ${z.prettifyError(read.error)}`)
@@ -405,7 +450,7 @@ function choiceOf(kind: AnyCardKind, choice: unknown): unknown {
 }
 
 /** The card for a client without buttons, like a terminal. */
-const inText = ({ title, warning, rows, notes, button }: CardWords): string =>
+const inText = ({ title, warning, rows, notes, back, button }: CardWords): string =>
   [
     title,
     ...(warning ? [warning] : []),
@@ -416,6 +461,7 @@ const inText = ({ title, warning, rows, notes, button }: CardWords): string =>
       return `${label}: ${said.join(' → ')}${now !== undefined && will === undefined ? ' (goes away)' : ''}`
     }),
     ...notes,
+    `To go back: ${back}`,
     `Nothing is changed until you press “${button}” in the app.`,
   ].join('\n')
 

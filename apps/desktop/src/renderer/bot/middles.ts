@@ -25,9 +25,11 @@ export interface CardMiddle {
   button?: (words: CardWords, choice: unknown) => { label?: string; blocked?: string }
   /** It shows what the lines of the card say itself, so they do not stand above it once more. */
   hasRows?: true
+  /** Its kind does one thing after the other, and Stop ends it between two of them (`stops` of the engine). */
+  stops?: true
 }
 
 /** A line for each kind that draws its middle itself, by its name in `apps/engine/src/cards/kinds.ts`. */
 export const MIDDLES: ReadonlyMap<string, CardMiddle> = new Map<string, CardMiddle>([
-  ['clean-up', { Middle: CleanUpMiddle, first: firstTicked, button: cleanUpButton, hasRows: true }],
+  ['clean-up', { Middle: CleanUpMiddle, first: firstTicked, button: cleanUpButton, hasRows: true, stops: true }],
 ])

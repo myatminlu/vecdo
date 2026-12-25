@@ -8,6 +8,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { builtIn } from '../src/storage.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { pretendEyes } from './pretend-computer.ts'
 
 // The page of the storage: what Vecdo's own folder takes, by project and task, and freeing it without losing work.
 
@@ -27,7 +28,12 @@ async function setup(
 ) {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo }, options)
+  // What runs on this computer is made up: without knowing it, no finished task goes by itself.
+  const engine = await startEngine(
+    dataDir,
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { computer: pretendEyes(), ...options },
+  )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   await client.request('settings.set', { review: false })

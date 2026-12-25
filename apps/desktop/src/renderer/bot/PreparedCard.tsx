@@ -1,6 +1,7 @@
 import type { CardRow, CardWords } from '@vecdo/protocol'
 import { useContext, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
+import { useChoice } from './kept-choice.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { MIDDLES } from './middles.ts'
@@ -16,8 +17,9 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
   const here = useContext(PreparedCards)
   const { busy, problem, say } = useSaying()
   const [opened, setOpened] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const middle = MIDDLES.get(kind)
-  const [choice, setChoice] = useState(() => middle?.first?.(words))
+  const [choice, choose] = useChoice(id, () => middle?.first?.(words))
   if (!here) return <p className={`${styles.line} ${own.plain}`}>{text}</p>
   const card = here.find(id)
   // One that the engine no longer lists is long over.
@@ -27,7 +29,7 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
       words={words}
       card={card ?? null}
       choice={choice}
-      onChoose={state === 'open' && !busy ? setChoice : null}
+      onChoose={state === 'open' && !busy ? choose : null}
     />
   )
   const ended = state && ENDED[state]
@@ -71,8 +73,24 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
       {problem && <p className={styles.problem}>{problem}</p>}
       {state === 'doing' && (
         <p className={styles.text} role="status">
-          Vecdo looks at it once more and does it now…
+          {stopping ? 'It stops after what Vecdo does now…' : 'Vecdo looks at it once more and does it now…'}
         </p>
+      )}
+      {state === 'doing' && middle?.stops && (
+        <div className={styles.foot} data-copy="skip">
+          <Button
+            look="ghost"
+            disabled={busy || stopping}
+            onClick={() =>
+              say(async () => {
+                await here.leave(id)
+                setStopping(true)
+              })
+            }
+          >
+            Stop
+          </Button>
+        </div>
       )}
       {state === 'open' && (
         <div className={styles.foot} data-copy="skip">

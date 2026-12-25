@@ -1,9 +1,18 @@
 import { execFileSync } from 'node:child_process'
-import { linkSync, mkdirSync, statfsSync, statSync, symlinkSync } from 'node:fs'
+import { linkSync, mkdirSync, realpathSync, statfsSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { freesOf, linuxMountsIn, macMountsIn, mounted, runsNow, usersOf } from '../src/clean-up-look.ts'
+import {
+  freesOf,
+  hasDisk,
+  hasForeign,
+  linuxMountsIn,
+  macMountsIn,
+  mounted,
+  runsNow,
+  usersOf,
+} from '../src/clean-up-look.ts'
 import type { Programs } from '../src/computer-look.ts'
 import type { SeenContainer } from '../src/local-look.ts'
 import { container, write } from './clean-up-setup.ts'
@@ -85,6 +94,8 @@ test('the folders of other disks are read as the system says them', async () => 
   ).toEqual([
     '/',
     '/System/Volumes/Data/home',
+    // By the name that the folders of the user have.
+    '/home',
     '/Volumes/My (old) Disk',
     // Nobody can tell which of the two it is, so both count.
     '/old on /Users/me/work/shop/data',
@@ -111,6 +122,7 @@ test('what runs is asked twice, and Docker only where that wakes nothing', async
     return { ...pretendEyes({ system: 'linux', programs }), asked: () => asked }
   }
   const seen = (all: Programs['all'], placed = true) => ({ at: 1, all, placed })
+  const none = { dockerOutside: () => 'none' as const }
   let looked = 0
   const containers = (...answers: (SeenContainer[] | null)[]) => {
     looked = 0
@@ -118,23 +130,94 @@ test('what runs is asked twice, and Docker only where that wakes nothing', async
   }
 
   const two = [container({ name: 'runs' }), container({ name: 'ended', running: false })]
-  expect(await runsNow(eyes(seen([docker, node])), containers(two))).toEqual({
+  expect(await runsNow(eyes(seen([docker, node])), containers(two), none)).toMatchObject({
     programs: [docker, node],
     containers: [two[0]],
   })
   // Without the server of Docker nothing is asked: it would start.
-  expect(await runsNow(eyes(seen([node])), containers(two))).toEqual({ programs: [node], containers: [] })
+  expect(await runsNow(eyes(seen([node])), containers(two), none)).toMatchObject({ programs: [node], containers: [] })
   expect(looked).toBe(0)
+  // Podman has no server that anybody could ask, and is not taken for no containers.
+  const podman = seen([program(901, 1, '/usr/bin/conmon'), node])
+  expect(await runsNow(eyes(podman), containers(two), none)).toMatchObject({
+    containers: null,
+    unseen: expect.stringContaining('something that is not Docker'),
+  })
+  expect(looked).toBe(0)
+  // A virtual machine on a computer without Docker says nothing of containers. With Docker, only Docker can.
+  const machine = {
+    ...eyes(seen([program(902, 1, '/usr/local/bin/qemu-system-x86_64'), node])),
+    system: 'macos' as const,
+  }
+  expect(await runsNow(machine, containers(null), { hasDocker: () => false })).toMatchObject({ containers: [] })
+  expect(looked).toBe(0)
+  expect(await runsNow(machine, containers(null), { hasDocker: () => true })).toMatchObject({
+    containers: null,
+    unseen: 'Docker did not say which containers use its folder',
+  })
   // The first time the computer was too busy to say it, or did not say in which folders.
   const late = eyes(null, seen([node]))
-  expect(await runsNow(late, containers(two))).toMatchObject({ programs: [node] })
+  expect(await runsNow(late, containers(two), none)).toMatchObject({ programs: [node] })
   expect(late.asked()).toBe(2)
-  expect(await runsNow(eyes(seen([node], false), seen([node])), containers(two))).toMatchObject({ programs: [node] })
-  expect(await runsNow(eyes(seen([docker])), containers(null, []))).toEqual({ programs: [docker], containers: [] })
+  expect(await runsNow(eyes(seen([node], false), seen([node])), containers(two), none)).toMatchObject({
+    programs: [node],
+  })
+  expect(await runsNow(eyes(seen([docker])), containers(null, []), none)).toMatchObject({ containers: [] })
   // Nobody knows.
-  expect(await runsNow(eyes(null), containers(two))).toBeNull()
-  expect(await runsNow(eyes(seen([node], false)), containers(two))).toBeNull()
-  expect(await runsNow(eyes(seen([docker])), containers(null))).toEqual({ programs: [docker], containers: null })
+  expect(await runsNow(eyes(null), containers(two), none)).toBeNull()
+  expect(await runsNow(eyes(seen([node], false)), containers(two), none)).toBeNull()
+  expect(await runsNow(eyes(seen([docker])), containers(null), none)).toMatchObject({
+    programs: [docker],
+    containers: null,
+  })
+})
+
+test('Docker is asked where it can run unseen, and where nobody can say whether it runs that is said', async () => {
+  const node = program(50, 1, '/usr/local/bin/node', { folder: '/work/shop' })
+  const eyes = (system: 'windows' | 'linux', ...all: Programs['all']) =>
+    pretendEyes({ system, programs: async () => ({ at: 1, all, placed: true }) })
+  let asked = 0
+  const docker = async () => {
+    asked++
+    return [container({ name: 'runs' })]
+  }
+  const found = { containers: [{ name: 'runs' }] }
+  // On Windows its server runs in a machine that says nothing of itself, as a program of Windows sees it.
+  const desktop = [program(60, 1, 'com.docker.backend.exe'), program(61, 1, 'vmmemWSL')]
+  expect(await runsNow(eyes('windows', node, ...desktop), docker)).toMatchObject(found)
+  expect(await runsNow(eyes('windows', node, ...desktop), async () => null)).toMatchObject({
+    ...{ containers: null, unseen: 'Docker did not say which containers use its folder' },
+  })
+  // On Linux beside Windows, or in a container that was given the socket, it runs outside of what can be seen.
+  expect(await runsNow(eyes('linux', node), docker, { dockerOutside: () => 'asks' })).toMatchObject(found)
+  expect(asked).toBe(2)
+  // And where a program sees only its own, nobody knows.
+  expect(await runsNow(eyes('linux', node), docker, { dockerOutside: () => 'unseen' })).toMatchObject({
+    ...{ containers: null, unseen: expect.stringContaining('Vecdo cannot see whether one uses its folder') },
+  })
+  expect(asked).toBe(2)
+})
+
+test.skipIf(process.platform === 'win32')(
+  'folders of somebody else in a folder are found, and not its own',
+  async () => {
+    const folder = temporaryFolder()
+    write(join(folder, 'node_modules', 'a.js'), 'a\n')
+    const own = statSync(folder).uid
+    expect(await hasForeign(folder, own)).toBe(false)
+    // As if somebody else asked: all of them are of another user then.
+    expect(await hasForeign(folder, own + 1)).toBe(true)
+    expect(await hasForeign(join(folder, 'nothing'), own + 1)).toBeNull()
+  },
+)
+
+test('whether another disk is in a folder is told by the names alone, also of one that is not there', () => {
+  const folder = temporaryFolder()
+  expect(hasDisk(folder, ['/', join(folder, '..')])).toBe(false)
+  expect(hasDisk(folder, ['/', `${folder}-disk`])).toBe(false)
+  expect(hasDisk(folder, ['/', join(folder, 'data', 'never there')])).toBe(true)
+  // By the name that the system has for it, like /private/var for /var.
+  expect(hasDisk(folder, [join(realpathSync(folder), 'data')])).toBe(true)
 })
 
 test('only git of the engine itself counts for nothing, with what it starts, and also in a ring of programs', () => {
