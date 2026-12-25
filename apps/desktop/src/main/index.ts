@@ -19,6 +19,7 @@ import {
   Menu,
   Notification,
   nativeTheme,
+  powerMonitor,
   protocol,
   shell,
 } from 'electron'
@@ -571,11 +572,16 @@ ipcMain.on('vecdo:notify', (event, note: Note) => {
   }
 })
 
+/** Nobody has used the computer for so many seconds: what the window shows in front is seen by nobody. */
+const IDLE_S = 5 * 60
+const isIdle = () => ['idle', 'locked'].includes(powerMonitor.getSystemIdleState(IDLE_S))
+
 /** Shows a notification for a window that is not in front, by the ids that this system takes (`systemNoteId`). */
 function notify(sender: Electron.WebContents, note: Note): void {
   const window = BrowserWindow.fromWebContents(sender)
+  if (!window || !Notification.isSupported()) return
   // In front, the window shows it itself.
-  if (!window || !Notification.isSupported() || (window.isVisible() && window.isFocused())) return
+  if (window.isVisible() && window.isFocused() && !(note.whenIdle && isIdle())) return
   notes.get(note.id)?.close()
   const ids = { id: systemNoteId(note.id), groupId: systemNoteId(note.group) }
   const shown = new Notification({

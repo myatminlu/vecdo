@@ -270,7 +270,7 @@ export type Block =
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
         | { kind: 'notice'; text: string; retry?: { at: number | null } }
         | { kind: 'failed'; reason: FailureReason; message: string; ms?: number }
-        | { kind: 'stopped'; by: 'user' | 'engine'; ms?: number }
+        | { kind: 'stopped'; by: 'user' | 'engine'; byTask?: boolean; byBot?: boolean; ms?: number }
         /** The user, Vecdo or an account that was paused has paused the task: it goes on when they resume. */
         | { kind: 'paused'; by: 'user' | 'account'; why?: string | undefined; at: number; detail: string; ms?: number }
         | { kind: 'undone' }
@@ -632,10 +632,12 @@ export function transcript(events: ChatEvent[]): Block[] {
         ended(turnId, key)
         note(key, { kind: 'failed', reason: event.reason, message: event.message, ...worked() })
         break
-      case 'turn.stopped':
+      case 'turn.stopped': {
+        const { by, byTask, byBot } = event
         ended(turnId, key)
-        note(key, { kind: 'stopped', by: event.by, ...worked() })
+        note(key, { kind: 'stopped', by, ...(byTask && { byTask }), ...(byBot && { byBot }), ...worked() })
         break
+      }
       case 'turn.paused':
         ended(turnId, key)
         note(key, { kind: 'paused', by: event.by, why: event.why, at, detail: pausedDetail(event), ...worked() })

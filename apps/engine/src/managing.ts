@@ -1,5 +1,5 @@
 import type { Account, Chat, Manages, Turn, Workspace } from '@vecdo/protocol'
-import type { Store } from './store.ts'
+import type { StoppedByAgent, Store } from './store.ts'
 import { count, inLine, shortId } from './vecdo-bot-lines.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads, as the owner chose on 2026-12-23: both ways, one at a time.
@@ -88,12 +88,22 @@ const ENDED: Partial<Record<Chat['status'], string>> = {
   new: 'never worked',
 }
 
-/** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". */
-export function standing(members: readonly { chat: Pick<Chat, 'status'> }[]): string {
-  const of = (status: string) => members.filter(({ chat }) => chat.status === status).length
-  return Object.entries(ENDED)
-    .filter(([status]) => of(status) > 0)
-    .map(([status, word]) => `${of(status)} ${word}`)
+/** Who stopped a task, where it was not the user, as Vecdo Bot reads it. */
+export const STOPPED_BY: Record<StoppedByAgent, string> = {
+  bot: 'stopped by you',
+  task: 'stopped by the agent of another task',
+}
+
+/** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
+function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
+  const wordOf = ({ id, status }: Chat) => {
+    const by = stops.get(id)
+    return by ? STOPPED_BY[by] : ENDED[status]
+  }
+  const words = members.map(({ chat }) => wordOf(chat))
+  return [...Object.values(ENDED), ...Object.values(STOPPED_BY)]
+    .map((word) => ({ word, n: words.filter((one) => one === word).length }))
+    .flatMap(({ word, n }) => (n > 0 ? [`${n} ${word}`] : []))
     .join(', ')
 }
 
@@ -123,7 +133,9 @@ export function familyNote(
   }
   if (!ofBot || kind !== 'task.finished') return null
   const members = membersOf(store, chat.id)
-  return members.length === 0 ? null : `With its ${count(members.length, 'task')}: ${standing(members)}.`
+  if (members.length === 0) return null
+  const stops = store.stoppedByAgent(members.map((member) => member.chat))
+  return `With its ${count(members.length, 'task')}: ${standing(members, stops)}.`
 }
 
 /**

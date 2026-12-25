@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { DEFAULT_PREFS, type NoteKind, type NotePrefs } from './plan.ts'
+import { type BotToldLast, DEFAULT_PREFS, type NoteKind, type NotePrefs } from './plan.ts'
 
 // The notifications are a matter of this app on this computer, so the choices stay here, like the folded projects.
 
@@ -30,6 +30,32 @@ export function setNotePrefs(prefs: NotePrefs): void {
   current = prefs
   localStorage.setItem(KEY, JSON.stringify(prefs))
   for (const listener of listeners) listener()
+}
+
+const TOLD = 'vecdo.botTold'
+let toldLast = readTold()
+
+function readTold(): BotToldLast {
+  const at = (value: unknown) => (typeof value === 'number' ? value : null)
+  try {
+    const kept = JSON.parse(localStorage.getItem(TOLD) ?? '{}') as Record<string, unknown>
+    return { day: at(kept.day), halted: at(kept.halted) }
+  } catch {
+    return { day: null, halted: null }
+  }
+}
+
+/** What Vecdo Bot told last on this computer. */
+export const botToldLast = (): BotToldLast => toldLast
+
+export function keepBotTold(told: BotToldLast): void {
+  if (told.day === toldLast.day && told.halted === toldLast.halted) return
+  toldLast = told
+  try {
+    localStorage.setItem(TOLD, JSON.stringify(told))
+  } catch {
+    // Told once in this window all the same.
+  }
 }
 
 export function useNotePrefs(): NotePrefs {

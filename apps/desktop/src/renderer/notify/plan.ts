@@ -7,14 +7,15 @@ import {
   type FollowUp,
   PERMISSION,
   todoOf,
+  type VecdoBot,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
-import { botLooks } from '../bot/plan.ts'
+import { BOT_NAME, botLooks, type Unasked } from '../bot/plan.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
 
 /** The kinds of notification. The user can turn each off in Settings. */
-export type NoteKind = 'needs' | 'done' | 'failed' | 'decided' | 'budget' | 'switched'
+export type NoteKind = 'needs' | 'done' | 'failed' | 'decided' | 'budget' | 'switched' | 'bot'
 
 export interface NotePrefs {
   kinds: Record<NoteKind, boolean>
@@ -27,7 +28,7 @@ export interface NotePrefs {
 
 /** As the owner decided: all on, except another account, which only says that the work goes on. */
 export const DEFAULT_PREFS: NotePrefs = {
-  kinds: { needs: true, done: true, failed: true, decided: true, budget: true, switched: false },
+  kinds: { needs: true, done: true, failed: true, decided: true, budget: true, switched: false, bot: true },
   answers: true,
   sound: true,
   badge: true,
@@ -45,6 +46,11 @@ export interface Seen {
    * with what needs them. What they ask and why they failed is.
    */
   looked?: ReadonlySet<string>
+  /**
+   * What the user handed over with everything and is not asked about: nothing of it calls them, nor do the keys that it
+   * spends. They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
+   */
+  unasked?: Unasked | null
 }
 
 /** Permissions that can be answered in a notification. Deleting, passwords and money are only answered in the window. */
@@ -140,11 +146,13 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
       if (!known.has(decision.id)) show.push(decisionNote(decision, after.chats, prefs))
   }
 
+  const quiet = after.unasked ?? null
   const earlier = new Map(before.chats.map((chat) => [chat.id, chat]))
   for (const chat of after.chats) {
     const was = earlier.get(chat.id)
     const [todo, asked] = [todoOf(chat), was ? todoOf(was) : null]
     if (asked && asked.at !== todo?.at) close.push(todoId(chat.id, asked.at))
+    if (quiet?.chats.has(chat.id)) continue
     // Only when it asks this for the first time: an agent that went on in between and still waits for the same is no news.
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
       show.push(todoNote(chat, todo, prefs))
@@ -180,8 +188,9 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   // An automation that Vecdo turned off, because a run could not start: it would start nothing until the user acts.
   if (prefs.kinds.failed) {
     const stoppedBefore = new Map(before.automations.map(({ id, stopped }) => [id, stopped]))
-    for (const { id, name, stopped } of after.automations) {
+    for (const { id, projectId, name, stopped } of after.automations) {
       if (!stopped || !stoppedBefore.has(id) || stoppedBefore.get(id) !== null) continue
+      if (quiet?.projects.has(projectId)) continue
       show.push({
         id: `automation:${id}`,
         title: `${name} is turned off`,
@@ -195,7 +204,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   if (prefs.kinds.failed) {
     const statusBefore = new Map(before.followUps.map(({ id, status }) => [id, status]))
     for (const { id, chatId, title, status, reason } of after.followUps) {
-      if (status !== 'failed' || statusBefore.get(id) !== 'waiting') continue
+      if (status !== 'failed' || statusBefore.get(id) !== 'waiting' || quiet?.chats.has(chatId)) continue
       show.push({
         id: `followup:${chatId}:${id}`,
         title: `${title} could not start`,
@@ -205,7 +214,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     }
   }
 
-  if (prefs.kinds.budget) {
+  if (prefs.kinds.budget && !quiet) {
     const spentBefore = new Map(before.accounts.map(({ id, spent }) => [id, spent]))
     for (const account of after.accounts) {
       const { budget, spent, kind } = account
@@ -224,17 +233,61 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   return { show, close }
 }
 
+/** What Vecdo Bot told last on this computer, each by its time, so that it is told once, also after a restart. */
+export interface BotToldLast {
+  day: number | null
+  halted: number | null
+}
+
+/** What is older than this is no news any more, like in an app that was closed for days. */
+const OLD_MS = 24 * 60 * 60_000
+
+/**
+ * What Vecdo Bot itself tells: once a day what happened while everything was handed over and the user was not asked, in
+ * the numbers of the engine (`VecdoBot.told`), and at once when it stopped itself. Never with a word of a task: why it
+ * stopped can name one, so that stands in its chat. Who left the window in front and went away gets it too.
+ */
+export function botNotes(
+  bot: VecdoBot | null,
+  last: BotToldLast,
+  prefs: NotePrefs,
+  now = Date.now(),
+): { show: Note[]; last: BotToldLast } {
+  const [told, halted] = [bot?.told ?? null, bot?.halted ?? null]
+  const show: Note[] = []
+  const isNews = (at: number, before: number | null) => at !== before && now - at < OLD_MS
+  const more = { actions: [], reply: false, group: 'bot', whenIdle: true }
+  if (halted && prefs.kinds.bot && isNews(halted.at, last.halted)) {
+    const asks = bot?.everything
+      ? 'Its tasks go on, and you are still not asked: Vecdo itself answers what they ask, or sets it aside for you.'
+      : 'It leads its tasks on, and what they ask comes to you.'
+    show.push({
+      ...{ id: `bot:halted:${halted.at}`, title: `${BOT_NAME} answers nothing for you any more` },
+      ...{ body: `Vecdo stopped it, because something may be wrong. ${asks}`, sound: prefs.sound, ...more },
+    })
+  }
+  if (told && prefs.kinds.bot && isNews(told.at, last.day))
+    show.push({ id: `bot:day:${told.at}`, title: told.title, body: short(told.text), sound: false, ...more })
+  return { show, last: { day: told?.at ?? last.day, halted: halted?.at ?? last.halted } }
+}
+
 /** What waits for the user: not what the Decider still thinks about, or Vecdo Bot looks at first, and may answer. */
 export const waitingFor = (decisions: Decision[]) =>
   decisions.filter((decision) => !decision.deciding && !botLooks(decision))
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
- * recommended, because nobody answered in time.
+ * recommended, because nobody answered in time. None for a task that is `unasked`.
  */
-export function decidedNote(decision: Decision, chats: Chat[], prefs: NotePrefs): Note | null {
+export function decidedNote(
+  decision: Decision,
+  chats: Chat[],
+  prefs: NotePrefs,
+  unasked: Unasked | null = null,
+): Note | null {
   const forUser = decision.byVecdo || decision.byDecider
   if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
+  if (unasked?.chats.has(decision.chatId)) return null
   return {
     id: `decided:${decision.chatId}:${decision.id}`,
     title: decision.byDecider ? 'The Decider answered for you' : 'Vecdo answered for you',
@@ -278,7 +331,7 @@ export function answerOf(
   return { decisionId: decision.id, answer }
 }
 
-/** Where a click on a notification goes: the task, what waits, the accounts, or an automation. */
+/** Where a click on a notification goes: the task, what waits, the accounts, an automation, or Vecdo Bot. */
 export function placeOf(
   id: string,
   chats: Chat[],
@@ -287,10 +340,12 @@ export function placeOf(
   | { kind: 'decisions' }
   | { kind: 'accounts' }
   | { kind: 'automation'; id: string }
+  | { kind: 'bot' }
   | null {
   const [kind, chatId] = id.split(':')
   if (kind === 'waiting') return { kind: 'decisions' }
   if (kind === 'budget') return { kind: 'accounts' }
+  if (kind === 'bot') return { kind: 'bot' }
   if (kind === 'automation' && chatId) return { kind: 'automation', id: chatId }
   const chat = chats.find(({ id: each }) => each === chatId)
   return chat ? { kind: 'task', workspaceId: chat.workspaceId } : null
