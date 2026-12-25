@@ -1,0 +1,171 @@
+import type { CardRow, CardWords } from '@vecdo/protocol'
+import { useContext, useState } from 'react'
+import { Button } from '../parts/parts.tsx'
+import styles from './LearnedLine.module.css'
+import { useSaying } from './LearnedLine.tsx'
+import { MIDDLES } from './middles.ts'
+import own from './PreparedCard.module.css'
+import { ENDED, PreparedCards, rowDoes, saysNew } from './prepared.ts'
+
+/**
+ * In the chat of Vecdo Bot: what it prepared for the user, as the owner chose it on 2026-12-23 (D1). Every word is from
+ * the engine, and the card marks those that the bot wrote. Nothing is done before the press of its button, which the app
+ * signs with exactly the words that stand here. Afterwards it is a line that says what was done, or why not.
+ */
+export function PreparedCard({ id, kind, words, text }: { id: string; kind: string; words: CardWords; text: string }) {
+  const here = useContext(PreparedCards)
+  const { busy, problem, say } = useSaying()
+  const [opened, setOpened] = useState(false)
+  const middle = MIDDLES.get(kind)
+  const [choice, setChoice] = useState(() => middle?.first?.(words))
+  if (!here) return <p className={`${styles.line} ${own.plain}`}>{text}</p>
+  const card = here.find(id)
+  // One that the engine no longer lists is long over.
+  const state = card === null ? 'over' : card?.state
+  const drawn = middle && (
+    <middle.Middle
+      words={words}
+      card={card ?? null}
+      choice={choice}
+      onChoose={state === 'open' && !busy ? setChoice : null}
+    />
+  )
+  const ended = state && ENDED[state]
+  if (ended) {
+    const said = card?.said ?? 'It is over.'
+    return (
+      <>
+        <div className={styles.line}>
+          <span className={own[ended.look]}>{ended.word}</span>
+          <span className={styles.words}>
+            {words.title} {said}
+            {ended.again && <span className={styles.state}> Ask Vecdo Bot for a new card if you still want it.</span>}
+          </span>
+          <span className={styles.back} data-copy="skip">
+            <Button look="ghost" aria-expanded={opened} onClick={() => setOpened(!opened)}>
+              {opened ? 'Hide the card' : 'Show the card'}
+            </Button>
+          </span>
+        </div>
+        {opened ? (
+          <section className={own.over} aria-label={words.title}>
+            <Said words={words} />
+            {drawn}
+            <Rest words={words} />
+          </section>
+        ) : (
+          card?.result !== undefined && drawn
+        )}
+      </>
+    )
+  }
+  const { label = words.button, blocked } = middle?.button?.(words, choice) ?? {}
+  return (
+    <section className={styles.card} aria-label={words.title}>
+      <span className={styles.asks}>Prepared by Vecdo Bot</span>
+      <p className={styles.title}>{words.title}</p>
+      {words.warning && <p className={own.warning}>{words.warning}</p>}
+      <Said words={words} />
+      {drawn}
+      <Rest words={words} />
+      {problem && <p className={styles.problem}>{problem}</p>}
+      {state === 'doing' && (
+        <p className={styles.text} role="status">
+          Vecdo looks at it once more and does it now…
+        </p>
+      )}
+      {state === 'open' && (
+        <div className={styles.foot} data-copy="skip">
+          <Button look="ghost" disabled={busy} onClick={() => say(() => here.leave(id))}>
+            Not now
+          </Button>
+          <Button
+            disabled={busy || blocked !== undefined}
+            title={blocked}
+            onClick={() => say(() => here.press(id, words, choice))}
+          >
+            {label}
+          </Button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** The lines of a card. A long text stands whole and as it is written, so that nothing in it is hidden or drawn. */
+function Said({ words: { rows } }: { words: CardWords }) {
+  if (rows.length === 0) return null
+  const isNew = saysNew(rows)
+  return (
+    <dl className={own.rows}>
+      {rows.map((row, at) => (
+        // The lines of a card never change, and two may have one name.
+        // biome-ignore lint/suspicious/noArrayIndexKey: see above
+        <div key={at} className={row.long ? own.long : own.row}>
+          <dt className={styles.name}>
+            {row.label}
+            {row.byBot && <span className={own.byBot}> · written by Vecdo Bot</span>}
+          </dt>
+          <dd className={styles.text}>
+            <Value row={row} saysNew={isNew} />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function Value({ row, saysNew }: { row: CardRow; saysNew: boolean }) {
+  const { now = '', will = '', long } = row
+  const does = rowDoes(row)
+  const plain = (text: string) => <span className={long ? own.whole : own.words}>{text}</span>
+  if (does === 'stays') return plain(now)
+  if (does === 'comes')
+    return (
+      <>
+        {plain(will)}
+        {saysNew && <span className={own.tag}> new</span>}
+      </>
+    )
+  if (does === 'goes')
+    return (
+      <>
+        {plain(now)}
+        <span className={own.tag}> goes away</span>
+      </>
+    )
+  if (long)
+    return (
+      <>
+        <span className={own.tag}>Now</span>
+        {plain(now)}
+        <span className={own.tag}>After</span>
+        {plain(will)}
+      </>
+    )
+  return (
+    <>
+      <span className={own.was}>{now}</span>
+      <span role="img" aria-label="becomes">
+        {' → '}
+      </span>
+      <span className={own.will}>{will}</span>
+    </>
+  )
+}
+
+/** What else the user should know, and the way back. */
+function Rest({ words: { notes, back } }: { words: CardWords }) {
+  return (
+    <>
+      {notes.map((note) => (
+        <p key={note} className={styles.text}>
+          {note}
+        </p>
+      ))}
+      <p className={styles.text}>
+        <span className={own.tag}>To go back:</span> {back}
+      </p>
+    </>
+  )
+}

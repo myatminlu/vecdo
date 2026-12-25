@@ -17,6 +17,7 @@ import {
   BOT_DEFAULTS,
   type BotAction,
   type BotAnswer,
+  type BotCard,
   botSubject,
   type Change,
   type Chat,
@@ -114,6 +115,7 @@ import {
   allowedCommands,
   automationRuns,
   automations,
+  botCards,
   botLog,
   chats,
   costs,
@@ -451,6 +453,7 @@ export class Store {
       lastUsed: {},
       modelOrder: [],
       menuModels: [],
+      startsOn: null,
       defaults: {},
       splitDefaults: {},
       decider: DECIDER_DEFAULTS,
@@ -965,12 +968,11 @@ export class Store {
   }
 
   changeSettings(changes: Params<'settings.set'>): Settings {
-    const { reviewer, decider, vecdoBot, voice, cliPaths = {} } = changes
-    // A key would be charged for every review and every decision, which the user did not choose to pay for, and for
-    // everything that Vecdo Bot does.
-    const ticked = (vecdoBot?.logins ?? []).map((accountId) => ({ accountId }))
-    if (vecdoBot?.worksOn) ticked.push(vecdoBot.worksOn)
-    for (const agent of [reviewer, decider?.thinker, decider?.second, ...ticked]) {
+    const { reviewer, decider, vecdoBot, voice, startsOn, cliPaths = {} } = changes
+    // A key would be charged for every review, every decision and every new task, which the user did not choose to pay
+    // for, and for everything that Vecdo Bot does.
+    const chosen = [startsOn, ...(vecdoBot?.logins ?? [])].flatMap((accountId) => (accountId ? [{ accountId }] : []))
+    for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
       if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
@@ -1382,7 +1384,7 @@ export class Store {
   /**
    * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
    * without its tasks and as a new one: nothing that the user had set for it counts any more, like Full access, commands
-   * that are always allowed, checks or linked repositories. One that was hidden shows again, since the user asked for it.
+   * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. One that was hidden shows again, since the user asked for it.
    */
   addProject(
     project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
@@ -1408,6 +1410,12 @@ export class Store {
         .run()
       this.removeGranted(accessSubject(forgotten.id).what)
       for (const { id } of this.listAllowed(forgotten.id, true)) this.removeAllowed(id)
+      this.#db.delete(learned).where(eq(learned.projectId, forgotten.id)).run()
+      this.#db
+        .update(deciderLessons)
+        .set({ removedAt: Date.now() })
+        .where(and(eq(deciderLessons.projectId, forgotten.id), isNull(deciderLessons.removedAt)))
+        .run()
     }
     this.#db
       .update(projects)
@@ -1492,14 +1500,15 @@ export class Store {
   removeProject(id: string): void {
     this.getProject(id)
     this.removeGranted(handedProjectSubject(id).what)
-    const row = { removedAt: Date.now(), handedAt: null, handedUntil: null }
-    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
-    this.#changed({ kind: 'removed', what: 'project', id })
     // What Vecdo Bot learned there goes too: a project that is added again begins anew.
     this.#db.delete(learned).where(eq(learned.projectId, id)).run()
     // Its automations would only fail from now on. The tasks of their runs went with the project.
     for (const automation of this.listAutomations().filter(({ projectId }) => projectId === id))
       this.removeAutomation(automation.id)
+    // Last, so that the project is still there to be removed again when the engine ends in between.
+    const row = { removedAt: Date.now(), handedAt: null, handedUntil: null }
+    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'project', id })
   }
 
   /** The other repositories of the same product. Clients hear about the change. */
@@ -3411,6 +3420,34 @@ export class Store {
     if (changes > 0 && known) this.#changed({ kind: 'removed', what: 'backup', id })
   }
 
+  /** The cards that Vecdo Bot prepared for the user, the newest first (`cards.ts`). */
+  listCards(limit: number): StoredCard[] {
+    return this.#db.select().from(botCards).orderBy(desc(botCards.at), desc(sql`rowid`)).limit(limit).all()
+  }
+
+  /** Those that wait for the user, and those that Vecdo does now, the oldest first. */
+  openCards(): StoredCard[] {
+    const open = inArray(botCards.state, ['open', 'doing'])
+    return this.#db.select().from(botCards).where(open).orderBy(asc(botCards.at)).all()
+  }
+
+  findCard(id: string): StoredCard | undefined {
+    return this.#db.select().from(botCards).where(eq(botCards.id, id)).get()
+  }
+
+  addCard(card: StoredCard): void {
+    this.#db.insert(botCards).values(card).run()
+    this.#changed({ kind: 'card', card: cardOf(card) })
+  }
+
+  /** What a card says and stands for never changes, only what became of it. */
+  changeCard(id: string, changes: Partial<Omit<StoredCard, 'id' | 'kind' | 'change' | 'words'>>): StoredCard {
+    this.#db.update(botCards).set(changes).where(eq(botCards.id, id)).run()
+    const card = found('card', id, this.findCard(id))
+    this.#changed({ kind: 'card', card: cardOf(card) })
+    return card
+  }
+
   /** What a project has on this computer for its work, the first seen first (`local-setup.ts`). */
   localThings(projectId?: string): LocalRow[] {
     return this.#db
@@ -3795,6 +3832,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'unread.ran':
     case 'lead.asked':
     case 'lend.asked':
+    case 'card.asked':
     case 'handed':
     case 'review.finished':
     case 'secret.saved':
@@ -3852,6 +3890,16 @@ export function withKnownLimits(
   const at = before.limitsAt === undefined && before.limits.length > 0 ? checkedAt : before.limitsAt
   return { ...info, limits: before.limits, limitsAt: at ?? null }
 }
+
+/** A card of Vecdo Bot as the engine keeps it, with the change that it stands for. */
+export type StoredCard = typeof botCards.$inferSelect
+
+/** A card as clients see it, without the change, which only its kind reads. */
+export const cardOf = ({ id, kind, words, state, said, result, at, until, endedAt }: StoredCard): BotCard => ({
+  ...{ id, kind, title: words.title, state, said },
+  ...(result === null ? {} : { result }),
+  ...{ at, until, endedAt },
+})
 
 /** A thing of the local setup as the engine keeps it, with how it finds it again (`items`). */
 export type LocalRow = typeof localThings.$inferSelect

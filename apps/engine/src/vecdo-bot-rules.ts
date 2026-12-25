@@ -42,6 +42,15 @@ export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRul
 const keptOf = ({ id }: Account, { keep, lent }: LoginRules, now: number): number =>
   (lent?.get(id) ?? 0) > now ? 0 : keep
 
+/** Why Vecdo starts nothing new on a login by itself now, whoever wants it, after its name. `null`: it may. */
+export function brokenLogin(account: Account, now = Date.now()): string | null {
+  if (account.removedAt !== null) return 'was removed'
+  if (!account.info?.signedIn) return 'is not signed in'
+  if (loginChanged(account)) return 'is signed in as someone else now'
+  if (isPaused(account, now)) return 'is paused'
+  return null
+}
+
 /**
  * Why nothing new of Vecdo Bot starts on an account now, in a line for the user and the bot. `null`: it may. `keep`:
  * the percent that stay for the user; 0 when the user writes to the bot themselves, because that is what they keep it
@@ -52,9 +61,8 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   if (account.removedAt !== null) return 'was removed'
   if (account.kind === 'key') return 'is an API key, which Vecdo Bot never uses'
   if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
-  if (!account.info?.signedIn) return 'is not signed in'
-  if (loginChanged(account)) return 'is signed in as someone else now'
-  if (isPaused(account, now)) return 'is paused'
+  const broken = brokenLogin(account, now)
+  if (broken) return broken
   const { left } = leftNow(account, model, now)
   if (left === null) return keep > 0 ? 'has not said yet how much is left' : null
   if (left <= 0) return 'has nothing left now'

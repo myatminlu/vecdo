@@ -18,6 +18,9 @@ import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
+import type { AnyCardKind } from './cards/kind.ts'
+import { CARD_KINDS } from './cards/kinds.ts'
+import { Cards } from './cards.ts'
 import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
 import { codeOf } from './code.ts'
@@ -219,6 +222,8 @@ interface Options {
     checkMs?: number
     sampled?: () => boolean
     minimum?: () => boolean
+    /** The kinds of cards that it can prepare (cards/kinds.ts). */
+    cards?: readonly AnyCardKind[]
   }
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
@@ -555,6 +560,12 @@ export async function startEngine(
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
+  // What the bot prepares for one press of the user, for what only they change.
+  const cards = new Cards({
+    ...{ store, bot: vecdoBot, kinds: options.vecdoBot?.cards ?? CARD_KINDS },
+    ...{ carried: (turnId) => authority.carries(turnId), now: options.vecdoBot?.now },
+  })
+  vecdoBot.useCards(cards)
   hub.useTasks(taskTools)
   hub.useGate(authority)
   taskTools.useGate(authority)
@@ -563,7 +574,7 @@ export async function startEngine(
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
-      ...{ computer, attachments, skills },
+      ...{ computer, attachments, skills, cards },
       now: options.vecdoBot?.now,
     }),
   })
@@ -676,8 +687,9 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    const { reviewer, vecdoBot: bot } = store.getSettings()
+    const { reviewer, startsOn, vecdoBot: bot } = store.getSettings()
     if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (startsOn === id) store.changeSettings({ startsOn: null })
     if (bot?.logins.includes(id))
       store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
@@ -944,6 +956,7 @@ export async function startEngine(
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
   })
+  cards.use({ store, workspaces, runner, automations, storage, github, dataDir })
   let engine: Engine | null = null
   const parts = {
     adapters,
@@ -965,6 +978,7 @@ export async function startEngine(
       automations,
       followUps,
       vecdoBot,
+      cards,
       computer,
       pauses,
       ideas,
@@ -1016,6 +1030,7 @@ export async function startEngine(
   // After "Resume all".
   pauses.onReleased(released)
   vecdoBot.begin()
+  cards.begin()
   wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
@@ -1128,6 +1143,7 @@ export async function startEngine(
       wakes.close()
       moves.close()
       authority.close()
+      await cards.close()
       await checker.close()
       await decider.close()
       await runner.close()

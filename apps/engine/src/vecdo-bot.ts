@@ -27,6 +27,7 @@ import {
   wokeLine,
 } from '@vecdo/protocol'
 import { type Authority, triedBefore } from './authority.ts'
+import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
@@ -157,6 +158,7 @@ export class VecdoBot implements BotWakes {
   readonly #now: () => number
   #wakes: Wakes | null = null
   #gate: GateHere | null = null
+  #cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'> | null = null
   #timer: NodeJS.Timeout | null = null
   #telling: NodeJS.Timeout | null = null
   /** The last state that clients were told, without its time, so that they are told only what changed. */
@@ -208,6 +210,11 @@ export class VecdoBot implements BotWakes {
   /** The gate that its answers go through (authority.ts), which hears when they end. */
   useGate(gate: GateHere): void {
     this.#gate = gate
+  }
+
+  /** The cards that it prepares for the user (cards.ts), which end when it is turned off. */
+  useCards(cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'>): void {
+    this.#cards = cards
   }
 
   /** When the engine has started, before the wake queue does. */
@@ -351,6 +358,7 @@ export class VecdoBot implements BotWakes {
     this.#store.setEverything(null)
     this.#log('off', everything ? 'You turned it off, and took everything back with that.' : 'You turned it off.')
     this.#gate?.release()
+    this.#cards?.endAll('Vecdo Bot was turned off.')
     const { chatId } = this.#store.getBot()
     if (chatId) {
       // The main chats hear again of their tasks: of what still waits for the bot, before that is dropped, and of what
@@ -801,7 +809,8 @@ export class VecdoBot implements BotWakes {
   /** What the agent of the bot is told before its turn. The same each time, but for the rules of the user. */
   instructions(): string {
     const unasked = this.#store.handedEverything(this.#now()) !== null && this.isAwake() && !this.#store.held()
-    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked })
+    const cards = Boolean(this.#cards?.tool)
+    return botInstructions({ ...this.#rules(), answers: this.#gate?.isAnswering() ?? false, unasked, cards })
   }
 
   isAnswering(chatId: string): boolean {
@@ -864,6 +873,11 @@ export class VecdoBot implements BotWakes {
       const everything = this.#store.handedEverything(now)
       if (!everything) return { gone: 'It was taken back, or its time is over.' }
       const detail = `${this.#ledNow()} now, ${endWords(everything.until)}`
+      return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
+    }
+    if (wake.kind === 'bot.card') {
+      const detail = wake.about.cardId ? this.#store.findCard(wake.about.cardId)?.tells : null
+      if (!detail) return { gone: 'There is nothing to tell of this card.' }
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
     }
     if (wake.kind.startsWith('bot.')) {
@@ -1075,6 +1089,12 @@ export class VecdoBot implements BotWakes {
     this.#log(kind, text, chatId, randomUUID(), decisionId)
   }
 
+  /** The user pressed a card of it, after which it goes on with something, as the kind of the card says (`tells`). */
+  cardTells(cardId: string): void {
+    const { chatId } = this.#store.getBot()
+    if (chatId) this.#wake('bot.card', `card:${cardId}`, chatId, { cardId }, this.#now() + this.#delays.soonMs)
+  }
+
   // ---- The clock ----
 
   /** Looks at the clock: whether the computer slept, what stands still, and whether it is time to look by itself. */
@@ -1084,6 +1104,7 @@ export class VecdoBot implements BotWakes {
     const before = this.#last
     this.#last = now
     this.#endHandOvers(now)
+    this.#cards?.tick()
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
     this.#remind(now)
@@ -1269,6 +1290,7 @@ export class VecdoBot implements BotWakes {
         authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
         answeringText(bot),
         handedText(this.#handed()),
+        this.#cards?.told(),
         computer && computerLine(computer),
       ]
         .filter(Boolean)
@@ -1520,6 +1542,7 @@ const SOON_OVER_MS = HOUR_MS
 const OWN_REASONS: Record<string, string> = {
   'bot.resumed': 'you resumed it',
   'bot.lent': 'you lent it a login',
+  'bot.card': 'you pressed a card that it had prepared',
   'bot.cut': 'its last turn was cut off',
 }
 
@@ -1585,6 +1608,7 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
       return `- The owner had stopped you and your tasks (${detail}), and pressed Resume now. Go on where things stand.`
     if (kind === 'bot.lent')
       return `- The owner lent you what is kept for them: ${detail}. Until then you and your tasks may use all that is left there, and only there. Go on with what waited for it.`
+    if (kind === 'bot.card') return `- The owner pressed a card that you had prepared. ${detail}`
     if (kind === 'bot.everything')
       return `- The owner handed you everything at once, ${detail}. You lead every task in every project from now on, also those that begin later, but none that they take back, and nobody asks them anything there meanwhile. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished and left nothing to decide needs nothing from you.`
     if (kind === 'bot.project')

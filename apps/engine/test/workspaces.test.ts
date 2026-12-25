@@ -601,6 +601,18 @@ test('a task brings in the newest of main when the user asks, and leaves to the 
   expect(after.behind).toEqual({ branch: 'main', commits: 0 })
   expect(after.files.map(({ path }) => path)).toEqual(['checkout.ts'])
 
+  // With work of its own the task gets a merge, with the words of git itself.
+  writeFileSync(join(task.path, 'own.ts'), 'export const own = 1\n')
+  git(task.path, 'add', 'own.ts')
+  commitAt(task.path, '2026-12-09T08:30:00Z', 'Own work')
+  merge('prices.ts', 'export const prices = 1\n', 'Prices (#4)')
+  expect(await update()).toEqual({ state: 'updated', branch: 'main', commits: 1, files: [] })
+  expect(git(task.path, 'log', '-1', '--format=%s')).toBe(
+    `Merge remote-tracking branch 'origin/main' into ${task.branch}`,
+  )
+  expect(git(task.path, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
+  expect(git(task.path, 'status', '--porcelain')).toBe('?? checkout.ts')
+
   // Main changes a file that the task has not committed: nothing is touched, and the agent should do it.
   merge('checkout.ts', 'export const checkout = 2\n', 'Checkout on main (#3)')
   const head = git(task.path, 'rev-parse', 'HEAD')

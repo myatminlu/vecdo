@@ -14,6 +14,7 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
@@ -158,6 +159,8 @@ export async function setup({
   local = undefined as LocalEyes | undefined,
   /** How the engine sees how this computer is and what uses it. Without them it does not look. */
   computer = undefined as ComputerEyes | undefined,
+  /** The kinds of cards that the bot can prepare. Those of Vecdo, unless a test pretends some. */
+  cards = undefined as readonly AnyCardKind[] | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
 } = {}) {
@@ -255,6 +258,7 @@ export async function setup({
           ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
           ...delays,
           ...gate,
+          ...(cards ? { cards } : {}),
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),

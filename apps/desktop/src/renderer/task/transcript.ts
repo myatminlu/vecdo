@@ -204,6 +204,8 @@ export type Block =
   | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
+  /** In the chat of Vecdo Bot: a card that it prepared for something that only the user does. */
+  | ({ type: 'card.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'card.asked' }>, 'type'>)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -562,6 +564,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'handed':
       case 'lead.asked':
       case 'lend.asked':
+      case 'card.asked':
         blocks.push({ ...event, key })
         break
       case 'unread.ran':

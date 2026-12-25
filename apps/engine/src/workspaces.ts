@@ -45,7 +45,7 @@ import {
   keepPlain,
   US,
 } from './backups.ts'
-import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, isWhereItShouldBe, NO_SUBMODULES, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
   createOwn,
@@ -291,7 +291,7 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
  * engine that is killed while it looks would leave the lock there.
  */
 function statusOf(folder: string, ...args: string[]): Promise<string> {
-  return git(folder, '--no-optional-locks', 'status', '--porcelain', ...args)
+  return git(folder, '--no-optional-locks', 'status', '--porcelain', NO_SUBMODULES, ...args)
 }
 
 /** What `addProject` is about to store: the real path, and whether its tasks work in worktrees of its git. */
@@ -360,7 +360,7 @@ export class Workspaces {
 
   /**
    * `sure`: looks at what was found right before it is stored, with nothing in between, and throws when it is not what
-   * the user agreed to (project-card.ts).
+   * the user agreed to (cards/add-project.ts).
    */
   async addProject(
     { id, path, create = false }: Params<'project.add'>,
@@ -826,7 +826,8 @@ export class Workspaces {
     return this.#alone(project.id, async () => {
       const preview = await this.switchPreview(params)
       if (!preview.canSwitch) throw new RequestError('invalid', preview.consequences.join(' '))
-      await git(workspace?.path ?? project.path, 'switch', params.branch)
+      // Quiet: else git looks into the submodules for what it says (`UNGUARDED_GIT`).
+      await git(workspace?.path ?? project.path, 'switch', '--quiet', params.branch)
       if (workspace) this.#store.switchWorkspace(workspace.id, params.branch)
       else this.#store.setProjectBranch(project.id, params.branch)
       return preview
@@ -860,7 +861,8 @@ export class Workspaces {
   /** A folder without git. Nothing is written into it, it never gets git by itself. */
   #addFolder(id: string, folder: string, sure: (found: FoundFolder) => void): Project {
     const known = this.#store.listProjects().find((project) => project.path === folder)
-    if (known) return known
+    // Hidden, it shows again, like a repository that is added again.
+    if (known) return this.#store.hideProject(known.id, false)
     const isInside = (parent: string, child: string) => `${child}${sep}`.startsWith(`${parent}${sep}`)
     if (folder === real(homedir()) || dirname(folder) === folder)
       throw new RequestError('invalid', `Choose the folder of the work, not ${folder} as a whole`)
@@ -1923,24 +1925,30 @@ export class Workspaces {
       const branch = into.name
       if (commits === 0) return { state: 'nothing', branch, commits, files: [] }
       // Git works the merge out first without touching the folder: lines that both changed are for the agent.
+      const head = await git(part.path, 'rev-parse', 'HEAD')
       const tried = await exec(
         gitProgram(),
         [
           ...[...unguardedGit(part.path), 'merge-tree', '--write-tree', '--name-only', '--no-messages'],
-          ...['HEAD', into.ref],
+          ...[head, into.ref],
         ],
         { env: gitEnv() },
       ).then(
-        () => [],
-        (error: { stdout?: string }) => (error.stdout ?? '').split('\n').slice(1).filter(Boolean),
+        ({ stdout }) => ({ tree: stdout.trim(), files: [], said: '' }),
+        ({ stdout = '', stderr = '' }: { stdout?: string; stderr?: string }) => ({
+          ...{ tree: null, files: stdout.split('\n').slice(1).filter(Boolean), said: stderr.trim() },
+        }),
       )
-      if (tried.length > 0) return { state: 'agent', branch, commits, files: tried }
+      if (tried.files.length > 0) return { state: 'agent', branch, commits, files: tried.files }
+      if (!tried.tree) throw new RequestError('invalid', `Git could not work out the merge of ${branch}: ${tried.said}`)
       // Files that main changes and that the task has not committed: git would refuse, and only the agent knows them.
       const incoming = new Set((await git(part.path, 'diff', '--name-only', '-z', `HEAD...${into.ref}`)).split('\0'))
       const open = notCommitted(await statusOf(part.path, '-z', '--untracked-files=all'))
       const touched = [...new Set(open.filter((file) => incoming.has(file)))]
       if (touched.length > 0) return { state: 'agent', branch, commits, files: touched }
-      await git(part.path, 'merge', '--quiet', '--no-edit', into.ref)
+      const isForward = await isAncestor(part.path, head, into.ref)
+      const merged = isForward ? into.ref : await mergeCommit(part.path, tried.tree, head, into.ref)
+      await git(part.path, 'merge', '--ff-only', '--quiet', merged)
       return { state: 'updated', branch, commits, files: [] }
     })
   }
@@ -2885,6 +2893,20 @@ async function remotesOf(path: string): Promise<Set<string>> {
  */
 const cleanable = (branch: Pick<Local, 'merged' | 'current' | 'checkedOutIn' | 'workspaceId'>) =>
   branch.merged && !branch.current && branch.checkedOutIn === null && branch.workspaceId === null
+
+/**
+ * The commit of a merge whose files git has worked out already, like that of `git merge`, which then is a fast-forward:
+ * for any other, git first puts aside what is not committed, and looks into the submodules for it (`UNGUARDED_GIT`).
+ */
+async function mergeCommit(path: string, tree: string, head: string, into: string): Promise<string> {
+  const name = into.replace(/^refs\/(remotes|heads)\//, '')
+  const what = into.startsWith('refs/remotes/') ? 'remote-tracking branch' : 'branch'
+  const branch = await currentBranch(path)
+  const message = `Merge ${what} '${name}'${branch ? ` into ${branch}` : ''}`
+  const signs = await git(path, 'config', '--type=bool', '--get', 'commit.gpgSign').catch(() => '')
+  const sign = signs === 'true' ? ['-S'] : []
+  return git(path, 'commit-tree', ...sign, tree, '-p', head, '-p', into, '-m', message)
+}
 
 /** Whether commit `older` is in the history of `newer`. */
 async function isAncestor(cwd: string, older: string, newer: string): Promise<boolean> {

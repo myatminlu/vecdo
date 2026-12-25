@@ -47,6 +47,7 @@ import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
+import { PreparedCard } from '../bot/PreparedCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
@@ -530,6 +531,16 @@ export function Conversation({
               )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
+            case 'card.asked':
+              return (
+                <PreparedCard
+                  key={block.key}
+                  id={block.cardId}
+                  kind={block.kind}
+                  words={block.words}
+                  text={block.text}
+                />
+              )
             case 'learned':
               return (
                 <LearnedLine

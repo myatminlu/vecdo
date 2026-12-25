@@ -19,7 +19,7 @@ import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -441,18 +441,11 @@ function wordsIn(args: Record<string, unknown>, key: string): string {
 }
 
 /**
- * What nobody sees on the screen, but an agent reads: letters without a shape, and those that turn the others around. Some
- * scripts and emoji need the joiners between their letters, one or two at a time: more of them only hide something.
- */
-const UNSEEN =
-  /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu
-
-/**
  * What the user sees is what the agent gets. Never what looks like a password or a key: it would stand in the chat, and it
  * was heard, so it is hardly right.
  */
 function clean(said: string): string {
-  const text = said.replace(UNSEEN, '')
+  const text = withoutUnseen(said)
   if (withoutSecrets(text) === text) return text
   throw new VoiceRefused(
     'This has what looks like a password, a key or a token. Tell the user to give it to the task in its own chat, and say it without.',

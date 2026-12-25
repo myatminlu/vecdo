@@ -1,0 +1,95 @@
+/* A card that Vecdo Bot prepared. Its frame, title and buttons are those of its other cards (LearnedLine.module.css). */
+.rows {
+  display: grid;
+  grid-template-columns: fit-content(38%) minmax(0, 1fr);
+  gap: 5px 14px;
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+}
+
+/* The name over a text of several lines, which gets the whole width. */
+.long {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.words,
+.was,
+.will {
+  overflow-wrap: anywhere;
+}
+
+.was {
+  color: var(--text-quiet);
+}
+
+.will {
+  color: var(--text-main);
+}
+
+/* All of a long text, as it is written: never folded, and never drawn as something else. */
+.whole {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-code);
+  color: var(--text-main);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.tag,
+.byBot {
+  color: var(--text-quiet);
+}
+
+.warning {
+  composes: ui main from "../type.module.css";
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.plain {
+  white-space: pre-line;
+}
+
+.over {
+  composes: card from "./LearnedLine.module.css";
+  border-color: var(--line-card);
+}
+
+.good {
+  composes: chip from "./LearnedLine.module.css";
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+}
+
+.bad {
+  composes: chip from "./LearnedLine.module.css";
+  background: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  color: var(--status-danger);
+}
+
+.quiet {
+  composes: chip from "./LearnedLine.module.css";
+  background: var(--bg-control);
+  color: var(--text-quiet);
+}
+
+/* Narrow, like beside the board: the name stands over its words. */
+@container (width < 360px) {
+  .rows,
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+}

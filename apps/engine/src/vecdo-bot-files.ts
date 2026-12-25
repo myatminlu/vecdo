@@ -6,7 +6,6 @@ import {
   MESSAGE_FILES,
   MESSAGE_FOLDERS,
   type SharedFolder,
-  type TurnEvent,
 } from '@vecdo/protocol'
 import { type Attachments, type Kept, PICTURES } from './attachments.ts'
 import { withoutSecrets } from './masking.ts'
@@ -65,40 +64,21 @@ ${[...lines, ...places].join('\n')}
 `
 }
 
-/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
-export function isOwners(event: TurnEvent): boolean {
-  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
-  if (event.type !== 'turn.started') return false
-  const { byVecdo, byDecider, byTask, byBot, byCorrection, automationId, followUp, woke } = event
-  return !(byVecdo || byDecider || byTask || byBot || byCorrection || automationId || followUp || woke)
-}
-
-/** What came into the chat of the bot in its last turns, by whomever, the newest turn first. */
-function messages(store: Store) {
+/** Everything that the user added in the chat of the bot, the newest first. */
+function added(store: Store): { files: Attachment[]; folders: SharedFolder[] } {
   const { workspaceId, chatId } = store.getBot()
-  if (!workspaceId) return []
-  return store
+  if (!workspaceId) return { files: [], folders: [] }
+  const events = store
     .listTurns(workspaceId)
     .filter((turn) => turn.chatId === chatId)
     .slice(-TURNS)
     .toReversed()
     .flatMap(({ id }) => store.readTurn(id))
     .filter((event) => event.type === 'turn.started' || event.type === 'message.added')
-}
-
-/** Everything that the user added in the chat of the bot, the newest first. */
-function added(store: Store): { files: Attachment[]; folders: SharedFolder[] } {
-  const events = messages(store)
   return {
     files: events.flatMap(({ attachments = [] }) => attachments),
     folders: events.flatMap(({ folders = [] }) => folders),
   }
-}
-
-/** What the user wrote and added there themselves: not what they replied to, nor what Vecdo or a task said. */
-export function saidByOwner(store: Store): { texts: string[]; folders: SharedFolder[] } {
-  const own = messages(store).filter(isOwners)
-  return { texts: own.map(({ text }) => text), folders: own.flatMap(({ folders = [] }) => folders) }
 }
 
 /**

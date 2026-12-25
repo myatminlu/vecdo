@@ -28,7 +28,7 @@ import {
   utf8Bytes,
   type Workspace,
 } from '@vecdo/protocol'
-import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { gitEnv, gitProgram, NO_SUBMODULES, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
@@ -240,7 +240,7 @@ export class Context {
     replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken, quotes), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
-      (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
+      (await git(path, 'status', '--porcelain', NO_SUBMODULES).catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
     const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
     const there = workspace.repositories.filter(({ path }) => existsSync(path))
     const others = await Promise.all(

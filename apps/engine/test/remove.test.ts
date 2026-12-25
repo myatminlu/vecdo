@@ -5,7 +5,10 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileS
 import { dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
+import { Store } from '../src/store.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { addAccount, collect, connect, ended, temporaryFolder } from './helpers.ts'
 
 // A project or a task goes as a whole or not at all. On Windows a folder cannot go while a program works in it, like a
@@ -63,6 +66,30 @@ test('a project of a folder without git goes with its tasks and the history Vecd
   expect(existsSync(workspace.path)).toBe(false)
   expect(existsSync(history)).toBe(false)
   expect(readdirSync(folder)).toEqual(['a.txt'])
+})
+
+test('a hidden folder without git shows again when it is added, and what was learned in a removed one is over', async () => {
+  const store = new Store(join(temporaryFolder(), 'data.db'))
+  onTestFinished(() => store.close())
+  const folder = temporaryFolder()
+  const data = temporaryFolder()
+  const backups = new Backups(join(data, 'backups'))
+  const workspaces = new Workspaces(store, backups, join(data, 'workspaces'), join(data, 'folders'), data)
+  const add = () => workspaces.addProject({ id: randomUUID(), path: folder })
+  const { id } = await add()
+  store.hideProject(id, true)
+  expect(await add()).toMatchObject({ id, hiddenAt: null })
+
+  const lesson = (projectId: string | null) =>
+    store.addLesson({ id: randomUUID(), projectId, text: `Of ${projectId ? 'it' : 'all'}`, runId: null })
+  lesson(id)
+  lesson(null)
+  const removed: string[] = []
+  store.onChange((change) => change.kind === 'removed' && removed.push(change.what))
+  store.removeProject(id)
+  expect(removed.at(-1)).toBe('project')
+  expect(await add()).toMatchObject({ id, access: 'guarded' })
+  expect(store.listLessons(id).map(({ text }) => text)).toEqual(['Of all'])
 })
 
 test.runIf(process.platform === 'win32')(
