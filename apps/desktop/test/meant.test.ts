@@ -296,8 +296,24 @@ test('a press is one from where it began', async () => {
   seen()
   await act(async () => tell('click', nth(1), place, { detail: 1 }))
   expect(asked).toEqual([])
+  // Of one that the window did not see begin it does not know what it was meant for.
+  tell('pointerdown', document.body, { x: 0, y: 0 })
+  await act(async () => tell('click', nth(1), place, { detail: 1 }))
+  expect(asked).toEqual([])
   await press(place)
   expect(asked).toEqual(['let d2'])
+})
+
+test('a window that was hidden comes back all at once, and what is in it is seen only then', async () => {
+  const { asked } = await list(row(1))
+  seen()
+  document.dispatchEvent(new Event('visibilitychange'))
+  await press(middle(nth(0)))
+  await act(async () => nth(0).click())
+  expect(asked).toEqual([])
+  seen()
+  await press(middle(nth(0)))
+  expect(asked).toEqual(['let d1'])
 })
 
 test('the second half of a double click that began somewhere else lets nothing happen', async () => {
@@ -358,4 +374,11 @@ test('a button that stays in its place and is about something else now is anothe
   seen()
   await press(middle(nth(0)))
   expect(pressed).toEqual(['one task', 'everything'])
+  // It changes while the user holds the button down.
+  tell('pointerdown', nth(0), middle(nth(0)))
+  what = 'another task'
+  await again()
+  seen()
+  await act(async () => tell('click', nth(0), middle(nth(0)), { detail: 1 }))
+  expect(pressed).toHaveLength(2)
 })

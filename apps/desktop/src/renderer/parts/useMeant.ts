@@ -44,7 +44,11 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
   }, [key])
   return useCallback<RefCallback<HTMLElement>>((box) => {
     if (!box) return
-    changed.current = performance.now()
+    /** Nobody has seen any of it yet. */
+    const comes = () => {
+      changed.current = performance.now()
+    }
+    comes()
 
     const places = new WeakMap<Element, Place>()
     const look = () => {
@@ -60,35 +64,42 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
     look()
     const looks = setInterval(look, LOOK_MS)
 
-    // A press from before a change can come late, when the window was busy.
-    const early = (event: Event, since: number) => Math.min(performance.now(), event.timeStamp) < since + MEANT_MS
+    // One from before a change can come late, when the window was busy.
+    const timeOf = (event: Event) => Math.min(performance.now(), event.timeStamp)
     /** The button that the pointer went down on, wherever in the window, and the one of the press before that. */
     let pressed: Element | null = null
     let before: Element | null = null
-    /** It went down too early: its click is of the same press, however late it comes. */
-    let held = false
+    /** When it went down, and since when that button stood there: the click is of that moment, however late it comes. */
+    let at = 0
+    let stood = 0
     const down = (event: PointerEvent) => {
       before = pressed
       pressed = buttonOf(event.target)
+      at = timeOf(event)
       look()
-      held = pressed !== null && early(event, places.get(pressed)?.since ?? 0)
+      stood = (pressed && places.get(pressed)?.since) ?? 0
     }
     const click = (event: MouseEvent) => {
+      const button = buttonOf(event.target)
       // The keys press the button that has the focus, wherever it stands.
-      const pointed = event.detail > 0
+      const keys = event.detail === 0
+      const [began, since] = keys ? [timeOf(event), changed.current] : [at, Math.max(changed.current, stood)]
       // The second half of a double click is of the first one, also when that closed a menu that only the system knows.
-      const half = event.detail > 1 && before !== buttonOf(event.target)
-      if (!early(event, changed.current) && !(pointed && (held || half))) return
+      const elsewhere = !keys && (pressed !== button || (event.detail > 1 && before !== button))
+      if (began >= since + MEANT_MS && !elsewhere) return
       event.preventDefault()
       event.stopPropagation()
     }
     // On the window, before any part of the page takes a press for itself.
     window.addEventListener('pointerdown', down, true)
     box.addEventListener('click', click, true)
+    // A window that was hidden comes back all at once, like from under something that covered all of it.
+    document.addEventListener('visibilitychange', comes)
     return () => {
       clearInterval(looks)
       window.removeEventListener('pointerdown', down, true)
       box.removeEventListener('click', click, true)
+      document.removeEventListener('visibilitychange', comes)
     }
   }, [])
 }
