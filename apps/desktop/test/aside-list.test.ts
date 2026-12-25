@@ -36,6 +36,7 @@ beforeAll(() => {
 })
 afterEach(async () => {
   for (const close of closes.splice(0)) await close()
+  vi.unstubAllGlobals()
   document.elementFromPoint = () => null
 })
 afterAll(() => void vi.restoreAllMocks())
@@ -182,13 +183,15 @@ test('a second press at once, or one while the list changes, never lets another 
   // Pressed down in that moment and let go after it: of the same press.
   await change({}, 1)
   const [button] = buttons('Do it')
-  const mouse = (type: string) => new MouseEvent(type, { bubbles: true, cancelable: true, detail: 1 })
-  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
+  if (!button) throw new Error('Three of them wait')
+  const { stand, move, tell, press: presses } = pointer()
+  stand.set(400, button)
+  move(button, 400)
+  await act(async () => tell('pointerdown', button, 400))
   settle()
-  await act(async () => void button?.dispatchEvent(mouse('click')))
+  await act(async () => tell('click', button, 400))
   expect(asked).toHaveLength(1)
-  await act(async () => void button?.dispatchEvent(mouse('pointerdown')))
-  await act(async () => void button?.dispatchEvent(mouse('click')))
+  await presses(button, 400)
   expect(asked.slice(1)).toEqual([['letDo', 'd0']])
 })
 
@@ -299,7 +302,7 @@ test('what moves the list never brings another step under a pointer that stands 
 })
 
 test('the hand that presses shakes the pointer onto a button beside it, and nothing happens', async () => {
-  const { first, asked, settle, stand, move, shake, press, frames } = await two()
+  const { first, asked, settle, stand, move, tell, shake, press, frames } = await two()
   // It rests on words, and the list moves until the button begins 1 px under it.
   move(document.body, 394)
   settle()
@@ -318,8 +321,60 @@ test('the hand that presses shakes the pointer onto a button beside it, and noth
   shake(first, 396)
   await press(first, 396)
   expect(asked).toEqual([])
-  settle()
+  // Chrome tells of a pointer that stands still too, when the page moves, and that is no movement.
+  stand.clear()
+  move(document.body, 394)
+  for (let told = 0; told < 10; told++) {
+    clock += 50
+    tell('pointermove', document.body, 394)
+  }
+  stand.set(400, first)
+  shake(first, 396)
   await press(first, 396)
+  expect(asked).toEqual([])
+
+  // Who stopped just beside it, and then goes well into it, goes there by hand.
+  stand.clear()
+  move(document.body, 394)
+  settle()
+  stand.set(400, first)
+  shake(first, 396)
+  shake(first, 404)
+  await press(first, 404)
+  expect(asked).toEqual([LET_1])
+})
+
+test('a list that moves while the user is on the way brings no other step to where they press', async () => {
+  const { first, second, card, asked, settle, stand, tell, shake, press } = await two()
+  let top = 200
+  card.getBoundingClientRect = () => new DOMRect(0, top, 600, 400)
+  /** The user sets out for a button, and meanwhile the list goes so far down. */
+  const setOut = (down: number) => {
+    settle()
+    for (const y of [100, 200, 350]) {
+      clock += 16
+      tell('pointermove', document.body, y)
+    }
+    top += down
+    stand.clear()
+  }
+  // They want the second one at 400, and the first one comes there.
+  stand.set(300, first)
+  stand.set(400, second)
+  setOut(100)
+  stand.set(400, first)
+  stand.set(500, second)
+  shake(first, 400)
+  await press(first, 400)
+  expect(asked).toEqual([])
+
+  // They follow the one that they want, where no other one stood.
+  stand.clear()
+  stand.set(420, first)
+  setOut(-20)
+  stand.set(400, first)
+  shake(first, 400)
+  await press(first, 400)
   expect(asked).toEqual([LET_1])
 })
 
@@ -406,6 +461,17 @@ test('where the pointer rests stops no press with the keys and none with a finge
   expect(asked.slice(2)).toEqual([['letDo', 'd3']])
 })
 
+test('a finger that touches something says nothing of where the pointer rests', async () => {
+  const { first, asked, stand, move, tell, press } = await two()
+  stand.set(400, first)
+  move(first, 400)
+  clock += 1_000
+  tell('pointerdown', document.body, 900, { pointerType: 'touch' })
+  clock += 1_000
+  await press(first, 400)
+  expect(asked).toEqual([LET_1])
+})
+
 test('a press from before the list changed is late when the window was busy, and reaches nothing', async () => {
   const { first, asked, settle, stand, move, press, change } = await two()
   stand.set(400, first)
@@ -425,10 +491,13 @@ test('a list that grows by itself is another one for a moment', async () => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
+      change: () => void
       constructor(change: () => void) {
-        grows = change
+        this.change = change
       }
-      observe() {}
+      observe() {
+        grows = this.change
+      }
       disconnect() {}
     },
   )
@@ -439,7 +508,6 @@ test('a list that grows by itself is another one for a moment', async () => {
   expect(asked).toEqual([])
   await press('Do it')
   expect(asked).toEqual([LET_1])
-  vi.unstubAllGlobals()
 })
 
 test('a pointer that rested before the list came is known, wherever it stands', async () => {

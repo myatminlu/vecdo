@@ -1,6 +1,6 @@
 import { type RefCallback, useCallback, useLayoutEffect, useRef } from 'react'
 import { MEANT_MS } from '../voice/presses.ts'
-import { buttonOf, cameUnderPointer, lookUnderPointer, watchPointer } from './pointer.ts'
+import { cameUnderPointer, lookUnderPointer, watchPointer } from './pointer.ts'
 
 /**
  * For a part of the screen that changes under the pointer, and in which one press lets something happen that nobody can
@@ -23,9 +23,9 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
     }
     change()
 
-    // While the pointer is over this part in every frame, so that it is known since when another button is there, and
-    // once more when it goes down, because a window that is busy or was covered draws no frames.
-    const ends = watchPointer()
+    // While the pointer is over this part in every frame, so that it is known since when another button is there. When
+    // it goes down the window looks once more by itself, because one that is busy or was covered draws no frames.
+    const ends = watchPointer(box)
     let frame = 0
     const look = () => {
       lookUnderPointer()
@@ -47,16 +47,14 @@ export function useMeant(key: string): RefCallback<HTMLElement> {
     /** The pointer went down in that moment: its click is of the same press, however late it comes. */
     let held = false
     const early = (event: MouseEvent) => {
-      const button = event.target instanceof Element ? buttonOf(event.target) : null
       // Where the pointer rests says nothing of a press with the keys, whose click has no count, or with a finger.
       const elsewhere =
         (event.type === 'click' && event.detail === 0) || ('pointerType' in event && event.pointerType === 'touch')
-      const last = Math.max(changed.current, elsewhere ? 0 : cameUnderPointer(button))
+      const last = Math.max(changed.current, elsewhere ? 0 : cameUnderPointer())
       // One from before the change can come late, when the window was busy.
       return Math.min(performance.now(), event.timeStamp) < last + MEANT_MS
     }
     const down = (event: PointerEvent) => {
-      lookUnderPointer()
       held = early(event)
     }
     const click = (event: MouseEvent) => {

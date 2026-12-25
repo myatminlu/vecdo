@@ -17,32 +17,46 @@ let at: { x: number; y: number } | null = null
 let on: Element | null = null
 /** When that one came under it by itself. `0`: the user moved the pointer to it. */
 let since = 0
+/** The pointer came to it by less than a hand shakes, so it may still be on its way there. */
+let near = false
 /** Where the movement began that it is in, and when it last moved. */
 let from = { x: 0, y: 0 }
 let told = Number.NEGATIVE_INFINITY
-/** How many parts of the screen want to know it now. */
-let wanted = 0
+/** The parts of the screen that want to know it now, and how far down each was when that movement began. */
+const parts = new Map<Element, number>()
 let follows = false
 
-export const buttonOf = (element: Element | null): Element | null => element?.closest('button') ?? null
+const topOf = (part: Element): number => part.getBoundingClientRect().top
+const buttonOf = (element: Element | null): Element | null => element?.closest('button') ?? null
+
+// Not there without a window that draws, like in tests.
+const buttonAt = (x: number, y: number): Element | null => buttonOf(document.elementFromPoint?.(x, y) ?? null)
 
 /** Looks what stands under the pointer now. Another button than before came there by itself. */
 export function lookUnderPointer(): void {
   if (!at) return
-  // Not there without a window that draws, like in tests.
-  const now = buttonOf(document.elementFromPoint?.(at.x, at.y) ?? null)
+  const now = buttonAt(at.x, at.y)
   if (now === on) return
   on = now
   since = performance.now()
+  near = false
 }
 
-/** When this button came under the pointer by itself. `0`: the user moved the pointer to it, or it is not on it. */
-export const cameUnderPointer = (button: Element | null): number => (button && button === on ? since : 0)
+/** When the button under the pointer came there by itself. `0`: the user moved the pointer to it. */
+export const cameUnderPointer = (): number => since
+
+/** Another button stood here when the user set out for it, because its part of the screen moved meanwhile. */
+function stoodHere(button: Element | null, { x, y }: { x: number; y: number }): boolean {
+  const [part, top] = [...parts].find(([one]) => one.contains(button)) ?? []
+  if (!part || top === undefined) return false
+  const before = buttonAt(x, y + topOf(part) - top)
+  return before !== null && before !== button
+}
 
 function moved(event: PointerEvent): void {
   if (event.pointerType === 'touch') return
   // What came under it since the last frame came before the user moved it.
-  if (wanted > 0) lookUnderPointer()
+  if (parts.size > 0) lookUnderPointer()
   const { clientX: x, clientY: y, target } = event
   // One can come also when only the page moved.
   if (at?.x === x && at.y === y) return
@@ -50,15 +64,24 @@ function moved(event: PointerEvent): void {
   // A window that was busy is told of a whole movement at once, with its steps.
   const steps = event.getCoalescedEvents?.() ?? []
   for (const step of steps.length > 0 ? steps : [event]) {
-    if (step.timeStamp - told > REST_MS) from = { x: step.clientX, y: step.clientY }
+    if (step.timeStamp - told > REST_MS) {
+      from = { x: step.clientX, y: step.clientY }
+      for (const part of parts.keys()) parts.set(part, topOf(part))
+    }
     told = step.timeStamp
   }
   const button = target instanceof Element ? buttonOf(target) : null
-  if (button === on) return
-  on = button
   // Only a movement brings the user to a button: neither the shake of the hand that presses, when a button came to stand
   // beside the pointer, nor a press where nobody saw the pointer go.
-  since = Math.hypot(x - from.x, y - from.y) > SHAKE ? 0 : performance.now()
+  const far = Math.hypot(x - from.x, y - from.y) > SHAKE
+  if (button !== on) {
+    on = button
+    since = far && !stoodHere(button, at) ? 0 : performance.now()
+    near = !far
+  } else if (near && far) {
+    since = 0
+    near = false
+  }
 }
 
 /** Knows the pointer from now on. The app begins with it, and whoever needs it makes sure of it. */
@@ -70,11 +93,9 @@ export function followPointer(): void {
   window.addEventListener('pointerdown', moved, true)
 }
 
-/** While a part of the screen needs it: also what came under the pointer just before it moves. Gives what ends it. */
-export function watchPointer(): () => void {
+/** While this part of the screen needs it: also what came under the pointer just before it moves. Gives what ends it. */
+export function watchPointer(part: Element): () => void {
   followPointer()
-  wanted++
-  return () => {
-    wanted--
-  }
+  parts.set(part, topOf(part))
+  return () => void parts.delete(part)
 }
