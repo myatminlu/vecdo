@@ -545,7 +545,8 @@ export class Decisions {
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
     // that, or where what it is stays theirs. A database elsewhere, or where Vecdo cannot tell, has no `goes`.
     const kept = !ofGit && unasked && PASSES_HERE
-    const look = guarded ? this.#lookAt(turn, found, { command, line: detail, workspace, folder, shell }) : null
+    const asks = { command, line: detail, workspace, folder, dialect: shell }
+    const look = guarded ? this.#lookAt(turn, found, asks) : null
     if (look) this.#scripts.set(id, look)
     const script = look?.shown
     const parts: Part[] = open.map(({ category, own, apart }, n) => {
@@ -596,23 +597,25 @@ export class Decisions {
 
   /**
    * All that a line runs of which Vecdo only cannot read that first, for Vecdo Bot (bot-scripts.ts), and nothing else in
-   * it is asked. `null` where the bot has no say: in a task that it does not lead, in a chat of This computer, outside
-   * the data guard, and where the user wants to be asked every time.
+   * it is asked. `null` where the bot has no say: in a task that it does not lead, in a chat of This computer, in a
+   * project with Full access, and where the user wants to be asked every time.
    */
   #lookAt(
     { chatId }: Turn,
     found: readonly Concern[],
-    asked: { command: string; line: string; workspace: string | readonly string[]; folder?: string; shell: Dialect },
+    asked: { command: string; line: string; workspace: string | readonly string[]; folder?: string; dialect: Dialect },
   ): Look | null {
-    const { command, line, workspace, folder, shell } = asked
+    const { command, line, workspace, folder, dialect } = asked
     const projectId = this.#store.projectOf(chatId)
-    // Both when it is asked and in the moment of the answer: the user may have said otherwise while it was checked.
+    // Both when it is asked and in the moment of the answer: the user may have said otherwise while it was checked. With
+    // Full access also on Linux, where such a task stays in the data guard (`accessOf`), so that one rule holds on each
+    // computer.
     const isBots = () => {
-      const { unguarded, led } = accessOf(this.#store, projectId, chatId)
-      const { computer } = this.#store.getProject(projectId)
-      return led && !unguarded && !computer && !this.#store.getSettings().askBefore.unread
+      const { access, computer } = this.#store.getProject(projectId)
+      const isTheirs = access === 'full' || computer || this.#store.getSettings().askBefore.unread
+      return this.#store.ledByBot(chatId) && !isTheirs
     }
-    if (!isBots() || shell !== 'sh') return null
+    if (!isBots() || dialect !== 'sh') return null
     if (!found.every((concern) => concern.unread || (!concern.told && !this.#asks(concern)))) return null
     const secrets = this.#secretsOf(chatId)
     const now = () => {
@@ -620,7 +623,7 @@ export class Decisions {
       return scriptOf(line, {
         folders: typeof workspace === 'string' ? [workspace] : workspace,
         read: () => {
-          const { judged, taken } = this.#read(chatId, command, workspace, folder, shell).found
+          const { judged, taken } = this.#read(chatId, command, workspace, folder, dialect).found
           return { concerns: judged, takes: taken.length > 0 }
         },
         asks: (concern) => this.#asks(concern),

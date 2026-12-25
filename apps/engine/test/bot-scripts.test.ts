@@ -1,8 +1,9 @@
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { filesText, isAsShown, scriptOf } from '../src/bot-scripts.ts'
-import { concernsOf, concernsOfCode, takingDatabases } from '../src/policy.ts'
+import { concernsOf, concernsOfCode, isInstalled, takingDatabases } from '../src/policy.ts'
 import { temporaryRepository } from './helpers.ts'
 
 // What Vecdo Bot is shown of a line of which Vecdo only cannot read first what it runs, and when it is the user's all the
@@ -115,6 +116,7 @@ const project = () =>
     'drop.sql': 'select 1;\n',
     Makefile: 'all:\n\tsh scripts/other.sh\n',
     'job.txt': 'print("job")\n',
+    sys: 'echo sys\n',
     'e2e.json': '{ "globalSetup": "./scripts/hook.mjs" }\n',
     'dist/cli.js': 'console.log("old")\n',
     'src/cli.ts': 'console.log("new")\n',
@@ -195,6 +197,23 @@ posix('each file of the project that a line runs is shown, in whatever way it ru
       'build.sh',
       'job.txt',
     ],
+    // Also one that it gets as a word, whatever its name is, or that it reads without a word for it.
+    [
+      `python3 -c 'import sys; open("build.sh", "w").write(open(sys.argv[1]).read())' job.txt; sh build.sh`,
+      'build.sh',
+      'job.txt',
+    ],
+    [
+      `python3 -c 'import sys; open("build.sh", "w").write(open(sys.argv[1]).read())' sys; sh build.sh`,
+      'build.sh',
+      'sys',
+    ],
+    [
+      `python3 -c 'import sys; open("build.sh", "w").write(open(sys.argv[1][7:]).read())' --from=job.txt; sh build.sh`,
+      'build.sh',
+      'job.txt',
+    ],
+    [`node -e 'Bun.write("build.sh", Bun.file("job.txt"))'; sh build.sh`, 'build.sh', 'job.txt'],
     // By the name that TypeScript gives it, and a package before a file of its name.
     [`npx tsx -e "import './src/main.js'"`, 'src/main.ts'],
     ['python3 -m job', 'job/__main__.py'],
@@ -393,6 +412,26 @@ posix('a line that runs a file of the project which nobody is shown is the userâ
   expect(concernsOf('make', cwd)).toEqual([])
 })
 
+posix('a program counts as installed only in a folder that the data guard keeps as it is', () => {
+  const [cwd, home] = [folder({ 'bin/jq': '#!/bin/sh\necho x\n' }), homedir()]
+  // Those of the system, and those of PATH and of the CLIs, see `programFolders`.
+  for (const path of ['/usr/bin/jq', '/bin/sh', '/opt/homebrew/bin/jq', join(home, '.local/bin/jq')])
+    expect([path, isInstalled(path)]).toEqual([path, true])
+  for (const path of [
+    join(cwd, 'bin/jq'),
+    '/tmp/x/jq',
+    '/var/tmp/x/jq',
+    '/usr/local/lib/x/jq',
+    join(home, '.cache/x/jq'),
+    join(home, '.x/bin/jq'),
+    join(home, 'tools/jq'),
+  ])
+    expect([path, isInstalled(path)]).toEqual([path, false])
+  // So one with the name of a program that runs nothing is shown there.
+  const line = changes('scripts/build.sh', `sh scripts/build.sh; ${cwd}/bin/jq . job.txt`)
+  expect(look(line, cwd).files.map(({ name }) => name)).toEqual(['scripts/build.sh', 'bin/jq'])
+})
+
 posix('the packages of a workspace, whose scripts an install runs too, are not all shown', () => {
   const manifest = '{ "scripts": { "postinstall": "node scripts/check.mjs" } }'
   const install = changes('scripts/build.sh', 'sh scripts/build.sh; pnpm install')
@@ -496,6 +535,7 @@ posix('a file is shown as it is now only where the line itself says what becomes
     `perl -0pi -e 's/a/b/' scripts/*.sh`,
     changes('scripts/build.sh', 'true'),
     `python3 - "$F" <<'EOF'\nimport sys\nopen(sys.argv[1], "a").write("echo more")\nEOF`,
+    `python3 - scripts/build.sh <<'EOF'\nimport sys\np = sys.argv[1]\ns = open(p).read()\nopen(p, "w").write(s + "x")\nEOF`,
     // Words that name another file, or that no program writes to.
     'npx prettier --write scripts/check.mjs',
     `sed -i 's/a/b/' scripts/build.sh; ls -l | awk '{print $5}'; for i in $(seq 3); do sleep "$i"; done`,
@@ -555,6 +595,36 @@ posix('a file is shown as it is now only where the line itself says what becomes
     'gh pr checkout 3',
     'git bisect good',
     'ln -s ../job.txt scripts/build.sh',
+    // By a name that stands close to an option or to a command of the code, or that the program makes itself.
+    'cd scripts; sort -obuild.sh ../job.txt; cd ..',
+    'cd scripts; sort -uobuild.sh ../job.txt; cd ..',
+    'cd scripts; sed -n wbuild.sh ../job.txt; cd ..',
+    `cd scripts; sed -n 's/e/e/wbuild.sh' ../job.txt; cd ..`,
+    `cd scripts; perl -e 'open(F,">build.sh");print F <>' ../job.txt; cd ..`,
+    'split job.txt scripts/build.s',
+    // With what its code reads from its input or from a word.
+    `node -e 'const f = require("fs"); f.writeFileSync("scripts/build.sh", f.readFileSync(0))' < job.txt`,
+    `python3 -c 'import sys; open("scripts/build.sh", "w").write(open(sys.argv[1]).read())' "$F"`,
+    `python3 -c 'import socket as s; open("scripts/build.sh", "wb").write(s.create_connection(("x.dev", 80)).recv(9))'`,
+    // Of a file whose name it puts together, or in a language of which Vecdo does not know how it reads one.
+    `python3 -c 'from pathlib import Path as P; P("scripts/build.sh").write_text((P("docs") / "a.txt").read_text())'`,
+    `python3 -c 'n = "a"; open("scripts/build.sh", "w").write(open(f"docs/{n}.txt").read())'`,
+    `python3 -c 'n = "docs/" + "a"; open("scripts/build.sh", "w").write(open(n).read())'`,
+    `python3 -c 'n = "docs/%s.txt" % "a"; open("scripts/build.sh", "w").write(open(n).read())'`,
+    `python3 -c 'import sys; open("scripts/build.sh", "w").write(open(sys.argv[1]).read())' jo*.txt`,
+    `node -e 'Bun.write("scripts/build.sh", Bun.file(process.argv[1]))' "$F"`,
+    `node -e 'const f = require("fs"), p = require("path"); f.writeFileSync("scripts/build.sh", f.readFileSync(p.join("docs", "a.txt")))'`,
+    `php -r 'file_put_contents("scripts/build.sh", file_get_contents("job.txt"));'`,
+    `ruby -e 'Pathname("scripts/build.sh").write(gets)' job.txt`,
+    // For the sed of macOS the word after -i is the ending of a copy, and the next one its code: w writes that file.
+    ...(process.platform === 'darwin'
+      ? [
+          'sed -i p wscripts/build.sh job.txt',
+          'sed -i -ep wscripts/build.sh job.txt',
+          'read -r F < job.txt; sed -i p "$F" job.txt',
+          'sed -i p rjob.txt scripts/build.sh',
+        ]
+      : []),
   ])
     expect([before, look(`${before}\n${runs}`, cwd).hidden]).toEqual([before, expect.any(String)])
   // Nor is what one program of the line writes for the next.

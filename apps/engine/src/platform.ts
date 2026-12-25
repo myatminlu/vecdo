@@ -140,7 +140,7 @@ export function sshCommand(): string {
  * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
  * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
  */
-const SYSTEM_FOLDERS = isWindows
+export const SYSTEM_FOLDERS = isWindows
   ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
   : ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/run/current-system/sw/bin']
 

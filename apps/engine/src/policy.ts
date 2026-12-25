@@ -33,8 +33,9 @@ import {
   takenByTool,
 } from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
+import { programFolders } from './guard.ts'
 import { readItself } from './own-files.ts'
-import { isInside as isWithin, realPath } from './platform.ts'
+import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { ASSIGNMENT, type Call, callsIn, type Dialect, HOME_WORD, powerShellScript, programOf } from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA } from './sql.ts'
@@ -7448,11 +7449,14 @@ function writeOf(
 ): { text: string | null; append: boolean; built?: boolean; told?: boolean } | undefined {
   judgingWork.writes++
   const { own, ran } = ownWords(call)
-  const named = once('named', path, () => {
+  const named = once(standing ? 'named shown' : 'named', path, () => {
     const name = basename(path).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     // Without capitals where the system does not tell them apart, like C.SH for c.sh on a Mac.
     const flags = process.platform === 'darwin' || process.platform === 'win32' ? 'i' : ''
-    return new RegExp(`(^|[\\\\/\\s'"=:,(@])${name}($|[^\\w.-])`, flags)
+    // For whoever is shown the file as it is now, also after an option without a space, like sort -ox.sh, and in code,
+    // like open(F,">x.sh").
+    const before = standing ? '^|[^\\w.-]|^-\\w+' : `^|[\\\\/\\s'"=:,(@]`
+    return new RegExp(`(${before})${name}($|[^\\w.-])`, flags)
   })
   // Also ~- of sh, the folder before the last cd, and ~+ where Vecdo does not know the folder.
   const unknown = at.dialect === 'cmd' ? /[%!]/ : /[$`]|^~[+-](?=\/|$)/
@@ -7521,6 +7525,8 @@ function writeOf(
   // What $(…) in it runs is a call of its own, by which whoever is shown the file as it is now tells it.
   if (standing && ran.path === '' && ran.inner === null) return undefined
   if (changesFiles(program, args)) return { text: null, append: false }
+  // The names of these start with one that they get, like x.saa of split notes.txt x.s.
+  if (standing && /^g?c?split$/.test(program)) return { text: null, append: false }
   // npm pkg set scripts.test=… and npm set-script write a package.json without naming it, as the review of c8796fd
   // found npm pkg set … && npm test free (B6): any, as -w and --workspaces choose others.
   if (basename(path) === 'package.json' && writesManifest(program, args)) return { text: null, append: false }
@@ -7687,16 +7693,23 @@ function codeStandsInLine(call: Call, program: string, args: string[], at: Place
       args.every((arg) => isText(arg) && !arg.includes('>'))
     )
   const code = runsCode(call, at)
-  // Of perl, ruby and php also what `…`, open and <…> give; in JavaScript `…` is only text.
-  const takes = /^(perl|ruby|php)/.test(program) ? /`|<\$?\w*>|%x\b|\b(qx|open|IO|File)\b/ : /(?!)/
-  if (code?.whole !== true || TAKES_TEXT.test(code.text) || takes.test(code.text)) return false
+  if (code?.whole !== true || TAKES_TEXT.test(code.text)) return false
+  // How a program of another language reads a file Vecdo does not know. Of perl also what `…`, open and <…> give, which
+  // in JavaScript is only text.
+  if (!/^(python|perl|node|deno|bun|tsx|ts-node|vite-node|jiti)/.test(program)) return false
+  if (program === 'perl' && /`|<\$?\w*>|\b(qx|open|IO|File|read\w*|getc)\b/.test(code.text)) return false
   // Of another file that it reads the text may go there, like Path("x.sh").write_text(Path("a.txt").read_text()), so that
-  // one is shown too.
-  if (standing && /read|open\(/i.test(code.text))
-    for (const word of stringsOf(code.text)) {
-      const file = placeOf(word.replace(/^["'`]+|["'`]+$/g, ''), at)
-      if (!word.includes('\n') && lstatOf(realOf(file))?.isFile()) standing.add(file)
-    }
+  // one is shown too, also one that it gets as a word. Not one that it only writes, like "$F" of open(sys.argv[1], "a").
+  const reads = /read|\bload|(?<!write|append)file\w*\s*\(|\bgetlines?\b|fromtxt|\bopen\s*\([^,]*\)/i.test(code.text)
+  if (reads && MAKES_NAMES.test(code.text)) return false
+  const given = reads ? args.filter((arg) => !code.words.includes(arg)) : []
+  if (given.some((arg) => /[$`*?[{]/.test(arg) && call.literal?.get(arg) !== true)) return false
+  // Of --from=a.txt what stands after the sign too.
+  const words = [...stringsOf(code.text).map((text) => text.slice(1, -1)), ...given]
+  for (const word of words.flatMap((one) => [one, one.slice(one.indexOf('=') + 1)])) {
+    const file = placeOf(word, at)
+    if (word !== '' && !word.includes('\n') && lstatOf(realOf(file))?.isFile()) standing?.add(file)
+  }
   return true
 }
 
@@ -7718,9 +7731,22 @@ function onlyEdits(code: string): boolean {
   return true
 }
 
+/**
+ * Code that puts the name of a file together, so that no text in it says which one it is: by a function, by the / of
+ * Path("docs") / "a.txt", or from a text that is a part of a name, like "docs/", ".txt" and "docs/%s.txt".
+ */
+const MAKES_NAMES = new RegExp(
+  [
+    String.raw`\b(join|resolve)\s*\(\s*(["'\x60][^"'\x60\n]*["'\x60]|[\w.$]+)\s*,|\bpath\.(join|resolve)\b|\bjoinpath\b`,
+    String.raw`\bwith_(name|stem|suffix)\b|\.parents?\b|__(file|dirname|filename)|import\.meta|[\w)\]]\s*\/\s*[rf]{0,2}["']`,
+    String.raw`\b(open|Path|\w*File\w*)\s*\([^),]*[+%]`,
+    String.raw`(?<quote>["'\x60])(\.\w{1,5}|[\w./-]*\/|[\w./-]*(%[sd]|\$?\{[^}"'\x60\n]*\})[\w./{}$%-]*)\k<quote>`,
+  ].join('|'),
+  'i',
+)
 /** Code that takes text from elsewhere than the files that it names, like a download, a command, its input or a copy. */
 const TAKES_TEXT =
-  /\b(urlopen|urlretrieve|urllib|requests|httpx|https?|fetch|subprocess|popen|check_output|exec\w*|spawn\w*|system|stdin|input\(|shutil|copy\w*|rename\w*|environ|getenv|process\.env|createReadStream|os\.replace|zipfile|tarfile|r?glob|iterdir|listdir|scandir|readdir\w*)\b|\b(cp|cpSync|move\w*|\w*link\w*)\(|\.replace\(\s*["'][^"']*["']\s*\)|\bENV[[{]/i
+  /\b(web_?socket\w*|socket\w*|aiohttp|axios|undici|ftplib|paramiko|sqlite\w*|connect\w*|prompt|environ\w*|urlopen|urlretrieve|urllib|requests|httpx|https?|fetch|subprocess|popen|check_output|exec\w*|spawn\w*|system|stdin|input\(|shutil|copy\w*|rename\w*|getenv|(process|deno|bun|meta)\.env|createReadStream|fileinput|os\.replace|zipfile|tarfile|r?glob|iterdir|listdir|scandir|readdir\w*)\b|\b(cp|cpSync|move\w*|\w*link\w*)\(|\.replace\(\s*["'][^"']*["']\s*\)|\b(open|read\w*)\s*\(\s*0|\bENV[[{]/i
 /** Code that writes files that it does not name, like all those of a folder or an archive. */
 const WRITES_MANY = /\b(copytree|copy_tree|extractall|extract|unpack_archive|cpSync|cp)\s*\(/
 
@@ -7736,6 +7762,42 @@ function sedCode(args: string[]): string[] | null {
   // The first word, after the ending of a copy that -i of macOS takes, like '' or .bak.
   const first = args.find((arg) => arg !== '' && !/^-|^\.\w+$/.test(arg))
   return first === undefined ? null : [first]
+}
+
+/**
+ * The code as the sed of macOS reads its words: the one after -i is the ending of a copy, whatever it says, and from the
+ * first one that is no option on, none is one. So in sed -i p wx.sh notes.txt the code is wx.sh, which writes x.sh, as
+ * the last look at this found.
+ */
+function sedCodeOfMac(args: string[]): string[] {
+  const codes: string[] = []
+  let n = 0
+  for (; n < args.length; n++) {
+    const word = args[n] ?? ''
+    if (word === '--' || !/^-./.test(word)) break
+    // The first of its letters that takes a value has the rest of the word, or else the next one.
+    const [, letter, rest] = /^-[^efiI-]*([efiI])(.*)$/s.exec(word) ?? []
+    const value = letter && (rest || (args[++n] ?? ''))
+    if (letter === 'e' && value !== undefined) codes.push(value)
+  }
+  if (args[n] === '--') n++
+  return codes.length > 0 ? codes : args.slice(n, n + 1)
+}
+
+/**
+ * Whether whoever is shown the line can tell all that sed does with files: its w and r write and read one that no word
+ * of the line is, like wx.sh. What its e runs is a line of its own.
+ */
+function sedIsShown(call: Call, program: string, args: string[], at: Place): boolean {
+  const codes = sedCode(args)
+  if (!codes?.every((code) => onlyEdits(code) || /^\s*(\d+|\$)?\s*e\s[^\n]+$/.test(code))) return false
+  if (!showNamed(codes.join('\n'), args, at, 'sed')) return false
+  if (process.platform !== 'darwin' || program !== 'sed') return true
+  // The name of a file that its own sed takes for code is a mistake that changes nothing, but for what may name another.
+  const touches = (code: string) => /^[^a-z._]|^[wr]|^s(.).*\1.*\1|[^\w@.+~/*?[\]-]/is.test(code)
+  return !sedCodeOfMac(args)
+    .filter((word) => !codes.includes(word))
+    .some((word) => (call.literal?.get(word) === true ? [word] : templatesOf(word, at)).some(touches))
 }
 
 /**
@@ -7843,11 +7905,19 @@ const CODE_OPTIONS: { of: RegExp; load?: RegExp; value?: RegExp; flag: RegExp }[
 function runsCode(
   call: Call,
   at: Place,
-): { files: string[]; unknown: boolean; inline: boolean; whole: boolean; text: string; module?: string[] } | null {
+): {
+  files: string[]
+  unknown: boolean
+  inline: boolean
+  whole: boolean
+  text: string
+  words: string[]
+  module?: string[]
+} | null {
   const { ran } = ownWords(call)
   const program = nameOfProgram(ran.path, at.dialect)
   if (ran.inner !== null || !RUNS_CODE.test(program)) return null
-  const found = { files: [] as string[], unknown: false, inline: false, whole: false, text: '' }
+  const found = { files: [] as string[], unknown: false, inline: false, whole: false, text: '', words: [] as string[] }
   const add = (word: string) => {
     // By each value that the line gives a variable, like $F of F=x.mjs.
     const name = /^\$(?:\{(\w+)\}|(\w+))$/.exec(word)
@@ -7860,6 +7930,7 @@ function runsCode(
   // Code in a word, in which a variable may only be one whose values stand in the line too, like $F of F=x.json.
   const code = (word: string) => {
     found.inline = true
+    found.words.push(word)
     found.text += `${word}\n`
     found.whole = !/[$`]/.test(word) || call.literal?.get(word) === true
     if (found.whole) return
@@ -8086,9 +8157,8 @@ function showRuns({ call, at }: Placed): Concern[] {
     if (defined) return true
     const code = runsCode(call, at)
     if (code && (code.unknown || !code.files.every((file) => showFile(file, at)))) return false
-    const ofSed = /^g?sed$/.test(program) ? (sedCode(args) ?? []).join('\n') : ''
     if (code?.text && !showNamed(code.text, args, at, program)) return false
-    if (ofSed && !showNamed(ofSed, args, at, 'sed')) return false
+    if (/^g?sed$/.test(program) && !sedIsShown(call, program, args, at)) return false
     if (program === 'git') {
       const { command, rest, at: there } = gitIn(args, at)
       // The hooks of a repository that Vecdo cannot tell.
@@ -8358,22 +8428,26 @@ function isKnownPlace(path: string, at: Place): boolean {
 }
 
 /**
- * Whether a program that a call names with its folder is installed, and counts like one without it: of a package or an
- * environment of the project, like node_modules/.bin/tsc or .venv/bin/python, or outside the folders of the task and
- * what the user has in their home folder. Any other is shown, like ./build.sh or bin/run, in whatever language.
+ * Whether a program that a call names with its folder counts like one without it: one of a package or an environment of
+ * the project, like node_modules/.bin/tsc or .venv/bin/python, or one that is installed, see `isInstalled`. Any other is
+ * shown, like ./build.sh or bin/run, in whatever language.
  */
 function isOfTool(path: string, at: Place): boolean {
   if (!isKnownPlace(path, at) || /\.(ba|z|k|da)?sh$/.test(path)) return false
   const whole = placeOf(path, at)
   if (!exists(whole) || writtenText(whole) !== undefined) return false
   if (/\/node_modules\/\.bin\/[^/]+$/.test(whole) || exists(join(dirname(dirname(whole)), 'pyvenv.cfg'))) return true
-  const home = homedir()
-  return [whole, realOf(whole)].every(
-    (one) =>
-      !isTemporary(one) &&
-      !at.workspace.some((folder) => isInside(one, folder)) &&
-      (!isInside(one, home) || /^[/\\](\.|Library[/\\])/.test(one.slice(home.length))),
-  )
+  return isInstalled(whole)
+}
+
+/**
+ * Whether a program is in a folder of the system or in one that the guard keeps as it is, like those of PATH. In any
+ * other an agent may have put it, also outside the folders of the task: on a Mac new files can be made nearly
+ * everywhere in the data guard, as the last look at this found ~/.cache/x/jq passed over.
+ */
+export function isInstalled(path: string): boolean {
+  const folder = dirname(path)
+  return SYSTEM_PLACES.includes(folder) || once('program folders', '', programFolders).has(folder)
 }
 
 /**

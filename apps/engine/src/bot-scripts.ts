@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
 import { isSecretFile } from './attachments.ts'
@@ -11,7 +11,7 @@ import {
   type Concern,
   concernsOfCode,
   forgetProjects,
-  isTemporary,
+  isInstalled,
   languagesOf,
   startsMore,
   UNREADABLE,
@@ -142,7 +142,7 @@ function lookAt(line: string, { folders, read, asks, keeps }: Looking): Script {
       if (languages.some((language) => startsMore(text, language)) || LOADS.test(text)) starting.push(name)
       // Also one that says neither its language nor that it is of sh, which may be run as either.
       if (!isPackage && !CODE_FILE.test(path) && !CODE.test(text)) shell.push(text)
-    } else if (isInstalled(path, folders)) others.push(`${name}, a program that is installed`)
+    } else if (isInstalled(path)) others.push(`${name}, a program that is installed`)
     else reasons.push(`It runs ${plain(name)}, which Vecdo cannot show.`)
   }
   if (shell.some(losesItsWay)) reasons.push(UNREAD)
@@ -249,16 +249,3 @@ function withoutPackages(name: string, text: string): Script['files'][number] {
 /** Whether a line names a file, by itself or at the end of a path. */
 const namesFile = (line: string, name: string): boolean =>
   new RegExp(`(^|[^\\w.-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w.-])`, 'i').test(line)
-
-/** Whether a program is really outside the folders of the task and the temporary ones, where the data guard keeps it. */
-function isInstalled(path: string, folders: readonly string[]): boolean {
-  const real = (one: string) => {
-    try {
-      return realpathSync(one)
-    } catch {
-      return one
-    }
-  }
-  const place = real(path)
-  return !isTemporary(place) && !folders.some((folder) => isInside(real(folder), place))
-}

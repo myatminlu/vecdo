@@ -1573,12 +1573,7 @@ function isBuilt(folder: string, gits: string[]): boolean {
  * after PATH, also when they are not on PATH (`cliFolders`). The temporary folders stay open, also on PATH.
  */
 function closedPrograms(): string {
-  const temporary = new Set([tmpdir(), '/tmp', '/var/tmp'].flatMap((path) => [path, real(path)]))
-  const folders = new Set<string>()
-  for (const folder of [...(process.env.PATH ?? '').split(delimiter), ...cliFolders()]) {
-    if (!isAbsolute(folder) || temporary.has(folder)) continue
-    for (const form of [resolve(folder), real(resolve(folder))]) if (!temporary.has(form)) folders.add(form)
-  }
+  const folders = programFolders()
   if (folders.size === 0) return ''
   const above = new Set<string>()
   for (const folder of folders) for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) above.add(up)
@@ -1590,6 +1585,17 @@ function closedPrograms(): string {
     `(deny file-write-unlink file-write-create ${[...above].map((up) => `(literal ${JSON.stringify(up)})`).join(' ')})`,
     `(deny ${WRITES} ${programs.join(' ')})`,
   ].join('\n')
+}
+
+/** The folders that `closedPrograms` keeps as they are: any other may have a program that an agent put there. */
+export function programFolders(): Set<string> {
+  const temporary = new Set([tmpdir(), '/tmp', '/var/tmp'].flatMap((path) => [path, real(path)]))
+  const folders = new Set<string>()
+  for (const folder of [...(process.env.PATH ?? '').split(delimiter), ...cliFolders()]) {
+    if (!isAbsolute(folder) || temporary.has(folder)) continue
+    for (const form of [resolve(folder), real(resolve(folder))]) if (!temporary.has(form)) folders.add(form)
+  }
+  return folders
 }
 
 /**
