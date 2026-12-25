@@ -58,6 +58,8 @@ import {
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import { shortId } from './vecdo-bot-lines.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
 import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
@@ -676,20 +678,21 @@ export class TaskTools {
     const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
     const tasks = this.#tasks(project.id).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
-    // Vecdo Bot and what it leads look at such a list often: of a task that read text from outside it has no words, so
-    // that looking alone does not mark who looks (`Authority.spreads`).
+    // Of a task that read text from outside such a list has only what the user wrote there.
     const { chatId: asks } = caller.turn
-    const careful = (this.#bot.is(asks) || this.#bot.leads(asks)) && this.#store.outsideOf(asks) === null
+    const careful = this.#careful(caller)
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
       const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
-      const woke = turn && this.#store.wokeOf(turn.id)
+      const start = turn && this.#store.startOf(turn.id)
+      const woke = start?.woke
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
         `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to wake a chat is not what was asked there.
-        turn && (woke ? `  ${wokeLine(woke)}` : `  Asked: ${short(turn.text)}`),
+        turn &&
+          (woke ? `  ${wokeLine(woke)}` : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
@@ -697,6 +700,14 @@ export class TaskTools {
       return parts.filter(Boolean).join('\n')
     })
     return `Tasks of ${project.name}, the newest first:\n${lines.join('\n')}`
+  }
+
+  /**
+   * Whether who looks at a list gets no words of a task that read text from outside: Vecdo Bot and what it leads look often,
+   * and looking alone should not mark them (`Authority.spreads`).
+   */
+  #careful({ turn: { chatId } }: Caller): boolean {
+    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId) === null
   }
 
   #readTask(caller: Caller, { workspace, chat }: Task): string {
@@ -1208,11 +1219,20 @@ export class TaskTools {
     const pages = this.#context.listArtifacts(project.id)
     if (pages.length === 0) return `${project.name} has no artifacts yet.`
     const chats = this.#store.listChats()
+    const careful = this.#careful(caller)
     return pages
       .map(({ name, title, kind, chatId, at }) => {
         const by = chats.find(({ id }) => id === chatId)?.title ?? 'a task that is gone'
         const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
-        return `- ${name}: "${title}", ${kind === 'html' ? 'a page' : 'Markdown'}, shown by "${by}" at ${when} UTC`
+        const what = kind === 'html' ? 'a page' : 'Markdown'
+        const isBot = this.#bot.is(caller.turn.chatId)
+        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId) !== null
+        // The bot needs the titles to know which page is meant. It has these words before it then, but only in this turn,
+        // while a task that it leads would carry them from now on.
+        if (marked && isBot) this.#gate?.spreads(chatId, caller.turn.chatId)
+        if (marked && !isBot)
+          return `- ${name}: ${what} of the task ${shortId(chatId)} at ${when} UTC, which read text from outside, so its title is not here: read_artifact shows the page`
+        return `- ${name}: "${title}", ${what}, shown by "${by}" at ${when} UTC`
       })
       .join('\n')
   }

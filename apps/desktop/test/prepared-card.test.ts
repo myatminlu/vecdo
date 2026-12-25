@@ -2,9 +2,10 @@
 import type { BotCard, CardWords, Change } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test } from 'vitest'
+import { type CardMiddle, MIDDLES, type MiddleProps } from '../src/renderer/bot/middles.ts'
 import { PreparedCard } from '../src/renderer/bot/PreparedCard.tsx'
-import { PreparedCards, preparedCards, rowDoes, saysNew } from '../src/renderer/bot/prepared.ts'
+import { CHOSEN, PreparedCards, preparedCards, rowDoes, saysNew } from '../src/renderer/bot/prepared.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
 
 // The card in the chat of Vecdo Bot for what it prepared and only the user presses.
@@ -109,10 +110,40 @@ test('it can be pressed only while it waits, and says how it ended with all that
   expect(holder.textContent).not.toContain('Ask Vecdo Bot')
   draw({ state: 'failed', said: 'It did not work: it is gone.' })
   expect(holder.textContent).toContain('did not work')
-  // One that the engine lists no longer is over.
+  // One that the engine lists no longer is over, and whether it was done the app does not know.
   draw(null)
   expect(names()).toEqual(['Hide the card'])
-  expect(holder.textContent).toContain('It is over.')
+  expect(holder.textContent).toContain('It is over. How it ended is too long ago to be shown here.')
+  expect(holder.textContent).not.toContain('Ask Vecdo Bot')
+})
+
+test('a card that warned of text from outside says so afterwards too', async () => {
+  const warning = 'Vecdo Bot had text from outside before it.'
+  const { holder, press } = shown({ state: 'done', said: 'It is so.' }, { words: { ...WORDS, warning } })
+  await press('Show the card')
+  const all = holder.querySelector('section')?.textContent ?? ''
+  expect(all.startsWith(warning)).toBe(true)
+})
+
+const Middle = ({ choice, onChoose }: MiddleProps) =>
+  createElement('button', { type: 'button', onClick: () => onChoose?.('two') }, `Chosen: ${choice}`)
+
+test('what the user chose stays when the chat draws the card anew', async () => {
+  const middles = MIDDLES as Map<string, CardMiddle>
+  middles.set('model', { Middle, first: () => 'one' })
+  onTestFinished(() => {
+    middles.delete('model')
+    CHOSEN.clear()
+  })
+  const before = shown({})
+  expect(before.names()).toContain('Chosen: one')
+  await before.press('Chosen: one')
+  expect(before.names()).toContain('Chosen: two')
+  act(() => before.root.unmount())
+  const after = shown({})
+  expect(after.names()).toContain('Chosen: two')
+  await after.press('Use Opus')
+  expect(after.asked).toEqual([['bot.pressCard', { id: 'c', words: WORDS, choice: 'two' }]])
 })
 
 test('without the engine of the chat it is only words', () => {
