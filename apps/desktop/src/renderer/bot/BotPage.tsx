@@ -37,6 +37,7 @@ import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
 import { transcript } from '../task/transcript.ts'
+import { AsideList } from './AsideList.tsx'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -49,7 +50,16 @@ import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
 import { type BotPages, type BotTab, COMPUTER, tabOfPage } from './panel.ts'
-import { askerName, botQuestions, fromWholeTurn, haltedWords, ledByBot, RECENT_EVENTS, stoppedWords } from './plan.ts'
+import {
+  askerName,
+  botQuestions,
+  fromWholeTurn,
+  haltedWords,
+  ledByBot,
+  listedAside,
+  RECENT_EVENTS,
+  stoppedWords,
+} from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
 
@@ -395,6 +405,7 @@ function BotChat({
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
+  const asides = listedAside(bot)?.length ?? 0
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
@@ -403,7 +414,7 @@ function BotChat({
       box.scrollTop = box.scrollHeight - heldFrom.current
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
-  }, [blocks, decision?.id, showedFor, folded])
+  }, [blocks, decision?.id, showedFor, folded, asides])
   const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
 
   const toLatest = () => {
@@ -621,6 +632,7 @@ function BotChat({
               following.current = false
             }}
           />
+          <AsideList moves={blocks.length} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

@@ -14,7 +14,7 @@ export function quoteOfBlock(block: Block, chatId: string): Quote | null {
     const text = wordsOfAnswer(block.text)
     return text ? { chatId, seq: Number(block.key), who: 'agent', at: block.at ?? 0, text: text.slice(0, SHOWN) } : null
   }
-  if (block.type === 'user' && !block.woke) {
+  if (block.type === 'user' && !block.woke && !block.letDo) {
     const text = shownOf(block.text, block.chips ?? []).trim()
     return { chatId, seq: Number(block.key), who: block.by ?? 'user', at: block.at, text: text.slice(0, SHOWN) }
   }
@@ -56,7 +56,9 @@ function wordsOfAnswer(text: string): string {
  */
 export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], chatId: string): string | null {
   if (quote.chatId === chatId) {
-    const said = blocks.filter((block) => (block.type === 'user' && !block.woke) || block.type === 'text')
+    const said = blocks.filter(
+      (block) => (block.type === 'user' && !block.woke && !block.letDo) || block.type === 'text',
+    )
     const exact = said.find(({ key }) => Number(key) === quote.seq)
     return (exact ?? said.findLast(({ key }) => Number(key) < quote.seq))?.key ?? null
   }

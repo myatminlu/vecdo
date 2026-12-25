@@ -589,6 +589,19 @@ export type LetDo = z.infer<typeof LetDo>
 export const letDoLine = ({ what, asks }: LetDo): string =>
   asks ? `You let this task ask you about this now: ${what}` : `You let this task do this, once: ${what}`
 
+/**
+ * What clients say of a question that nobody answered, because the user is not asked now or let the task do it before
+ * (`instead` of `decision.answered`), the same in every client. `null` for an answer of the user or of Vecdo Bot.
+ */
+export function insteadLine({ instead, answer }: { instead?: string | undefined; answer: string }): string | null {
+  if (!instead) return null
+  if (instead === 'let') return 'It goes on, as you let it do this from your list.'
+  if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
+  if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
+  if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
+  return `Vecdo answered for you: ${answer}`
+}
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
