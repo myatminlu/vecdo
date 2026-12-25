@@ -660,7 +660,9 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await start(breaks as Chat, 'It breaks')
   await vi.waitFor(() => expect(plan.inputs.some(({ text }) => text.endsWith('breaks'))).toBe(true), PATIENTLY)
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
-  const finishedAt = Date.now()
+  // By the clock of the engine, like what it is compared with: the test hears of the end only a while after it.
+  const finishedAt = (asks as Chat).events.findLast(({ event }) => event.type === 'turn.finished')?.at ?? 0
+  expect(finishedAt).toBeGreaterThan(0)
   const thinks = () => plan.inputs.some(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
   await vi.waitFor(() => expect(thinks()).toBe(true), PATIENTLY)
   fail()

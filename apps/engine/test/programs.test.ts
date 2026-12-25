@@ -117,10 +117,13 @@ const PROGRAM_NAMES = new Set([
 ])
 
 /**
- * The files that read the commands of agents, to ask about them or to show in Vecdo what one would open in another app
- * (`open-here.ts`), with the names of programs in them: they start none.
+ * The files that read the commands of agents, to ask about them, to say what becomes of them with full permission
+ * (`full-permission.ts`) or to show in Vecdo what one would open in another app (`open-here.ts`), with the names of
+ * programs in them: they start none.
  */
-const READS_COMMANDS = new Set(['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts'])
+const READS_COMMANDS = new Set([
+  ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []

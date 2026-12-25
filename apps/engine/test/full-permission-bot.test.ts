@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
+import { hasMinimumGuard } from '../src/guard.ts'
 import {
   askedOf,
   DEPLOY,
@@ -261,8 +262,9 @@ test('taken back while the bot looks at something, it does not wait for the user
   expect(await world.decisions()).toEqual([])
 })
 
-test('in a project with Full access it works in the minimum guard, and gets nothing outside that', async () => {
-  const world = await withBot()
+test('in a project with Full access it gets nothing outside the guard that it works in', async () => {
+  // By what this computer can make, as the engine itself goes by it for where the agent works (`accessOf`).
+  const world = await withBot({ gate: { minimum: hasMinimumGuard } })
   const { client, project, led, has } = world
   await client().request('project.access', { id: project.id, access: 'full' })
   const command = 'echo made > report.txt'
@@ -272,6 +274,10 @@ test('in a project with Full access it works in the minimum guard, and gets noth
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'fullAccess' }])
   const list = await listOf(world)
   expect(list.map(({ detail }) => detail).toSorted()).toEqual([command, TOKEN].toSorted())
+  // On a Mac that is the minimum guard. Elsewhere the data guard, and no guard is there for what that one blocks.
+  expect(list.find(({ detail }) => detail === command)?.why).toContain(
+    hasMinimumGuard() ? 'works in the minimum guard already' : 'has no minimum guard',
+  )
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
 })

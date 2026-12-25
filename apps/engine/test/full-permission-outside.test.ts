@@ -107,7 +107,7 @@ test('what every guard keeps closed is set aside at once, and "Do it" runs it wi
   const after = await afterTurns(world, shop.id, 2)
   expect(times(after, 'It ended with exit code 0.')).toBe(1)
   expect(times(after, SET_ASIDE)).toBe(3)
-  expect(readFileSync(made, 'utf8')).toBe('made\n')
+  expect(readFileSync(made, 'utf8').trim()).toBe('made')
   // Done, it is off the list, and the second one stands there anew.
   expect((await listOf(world)).map(({ detail, times }) => [detail, times])).toEqual([
     [command, 1],
@@ -146,7 +146,7 @@ test('where this computer has no minimum guard, like Linux and Windows, nothing 
   world.plan.tasks.set(LET, uses(outside(command)))
   await decide(world, row)
   expect(await afterTurns(world, shop.id, 2)).toContain('It ended with exit code 0.')
-  expect(readFileSync(made, 'utf8')).toBe('made\n')
+  expect(readFileSync(made, 'utf8').trim()).toBe('made')
 })
 
 test('a task that read text from outside gets nothing outside the data guard, and goes on in it', async () => {
