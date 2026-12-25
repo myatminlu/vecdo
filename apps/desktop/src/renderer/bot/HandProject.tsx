@@ -3,8 +3,8 @@ import { useState } from 'react'
 import { Confirm } from '../parts/Confirm.tsx'
 import { useEveryMinute } from '../state/same.ts'
 import { HandRow, HandRows } from './HandRows.tsx'
-import { HowLongPick } from './HowLongPick.tsx'
-import { type HowLong, untilOf, withLater } from './hand-overs.ts'
+import { useHowLong } from './HowLongPick.tsx'
+import { type HowLong, withLater } from './hand-overs.ts'
 import { untilWord } from './plan.ts'
 
 /**
@@ -35,21 +35,21 @@ export function HandProject({
   // As it was when it opened: the word that it is handed over comes before the answer that closes the dialog.
   const [again] = useState(() => !!project.handedAt)
   // Where a time counts already, the user chooses another one: none stands there chosen as if it were that one.
-  const [how, setHow] = useState<HowLong | null>(again && project.handedUntil ? null : 'open')
-  const picked = <HowLongPick value={how} now={now} onChange={setHow} />
-  const hand = async () => how && (await onHand(untilOf(how, now)))
+  const [first] = useState<HowLong | null>(() => (again && project.handedUntil ? null : 'open'))
+  const { until, picker } = useHowLong(first, now)
+  const hand = async () => until !== undefined && (await onHand(until))
   if (again) {
     return (
       <Confirm
         title={`How long does Vecdo Bot lead ${project.name}?`}
         action="Change"
         look="primary"
-        ready={how !== null}
+        ready={until !== undefined}
         onConfirm={hand}
         onClose={onClose}
       >
         <p>Now until {project.handedUntil ? untilWord(project.handedUntil, now) : 'you take it back'}.</p>
-        {picked}
+        {picker}
       </Confirm>
     )
   }
@@ -59,10 +59,11 @@ export function HandProject({
       action="Hand over"
       cancel="Not now"
       look="primary"
+      ready={until !== undefined}
       onConfirm={hand}
       onClose={onClose}
     >
-      <HandRows picked={picked} answering={answering} full={project.access === 'full'}>
+      <HandRows picked={picker} answering={answering} full={project.access === 'full'}>
         <HandRow name="Tasks">{withLater(tasks, kept)}.</HandRow>
       </HandRows>
       <p>You can take it back at any time, all of it or one task alone.</p>

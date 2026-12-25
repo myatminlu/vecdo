@@ -1,6 +1,7 @@
 import type { CardRow, CardWords } from '@vecdo/protocol'
 import { useContext, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
+import { useMeant } from '../parts/useMeant.ts'
 import { useChoice } from './kept-choice.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
@@ -96,20 +97,35 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
         </div>
       )}
       {state === 'open' && (
-        <div className={styles.foot} data-copy="skip">
-          <Button look="ghost" disabled={busy} onClick={() => say(() => here.leave(id))}>
-            Not now
-          </Button>
-          <Button
-            disabled={busy || blocked !== undefined}
-            title={blocked}
-            onClick={() => say(() => here.press(id, words, choice))}
-          >
-            {label}
-          </Button>
-        </div>
+        <Foot
+          {...{ label, blocked, busy }}
+          onLeave={() => say(() => here.leave(id))}
+          onPress={() => say(() => here.press(id, words, choice))}
+        />
       )}
     </section>
+  )
+}
+
+/** The two buttons. A press that was meant for what stood there before, like for a card below that folded, reaches neither. */
+function Foot(props: {
+  label: string
+  blocked: string | undefined
+  busy: boolean
+  onLeave: () => void
+  onPress: () => void
+}) {
+  const { label, blocked, busy, onLeave, onPress } = props
+  const meant = useMeant(label)
+  return (
+    <div ref={meant} className={styles.foot} data-copy="skip">
+      <Button look="ghost" disabled={busy} onClick={onLeave}>
+        Not now
+      </Button>
+      <Button disabled={busy || blocked !== undefined} title={blocked} onClick={onPress}>
+        {label}
+      </Button>
+    </div>
   )
 }
 

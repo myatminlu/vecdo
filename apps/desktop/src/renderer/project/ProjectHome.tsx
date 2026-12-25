@@ -41,8 +41,8 @@ export function ProjectHome({
   tasks: Task[]
   /** Also the removed ones, which old tasks name. */
   accounts: Account[]
-  /** The user handed the whole project to Vecdo Bot, which is on. */
-  led: boolean
+  /** Until when Vecdo Bot leads the whole project, `null` until the user takes it back. `undefined`: it does not. */
+  led: number | null | undefined
   /** What can be done with a task, like Restore and Delete. */
   taskActions: (task: Task) => MenuRow[]
   /** What can be done with the project, like Hide from the sidebar. */
@@ -71,7 +71,7 @@ export function ProjectHome({
         <div className={styles.top}>
           <Icon src={projectIcon(project)} size={20} />
           <h1 className={styles.title}>{project.name}</h1>
-          {led && <BotMark led="project" until={project.handedUntil} />}
+          {led !== undefined && <BotMark led="project" until={led} />}
           <span className={styles.space} />
           <button
             type="button"
@@ -95,10 +95,8 @@ export function ProjectHome({
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>
-        {led && (
-          <p className={styles.path}>
-            Vecdo Bot leads it until {project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}
-          </p>
+        {led !== undefined && (
+          <p className={styles.path}>Vecdo Bot leads it until {led ? untilWord(led) : 'you take it back'}</p>
         )}
         <ConnectGit
           client={client}

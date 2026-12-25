@@ -3,17 +3,8 @@ import { Button } from '../parts/parts.tsx'
 import { useEveryMinute } from '../state/same.ts'
 import { list } from '../task/transcript.ts'
 import { HandRow, HandRows } from './HandRows.tsx'
-import { HowLongPick } from './HowLongPick.tsx'
-import {
-  firstChoice,
-  type HandedProject,
-  type HandedTask,
-  HandOvers,
-  type HowLong,
-  howMany,
-  untilOf,
-  withLater,
-} from './hand-overs.ts'
+import { useHowLong } from './HowLongPick.tsx'
+import { firstChoice, type HandedProject, type HandedTask, HandOvers, howMany, withLater } from './hand-overs.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { untilWord } from './plan.ts'
@@ -31,12 +22,15 @@ interface Things {
  * line that takes them back, and one that the user passed over asks no more by itself.
  */
 export function LeadCard({
+  id,
   workspaceIds,
   projectIds = [],
   until = null,
   text,
   passed = false,
 }: {
+  /** Which card it is, so that what the user chose on it stays while they look at something else. */
+  id?: string
   workspaceIds: readonly string[]
   projectIds?: readonly string[] | undefined
   /** The time that the user named, `null` when they named none. */
@@ -90,6 +84,7 @@ export function LeadCard({
       )}
       {asking && (
         <Asking
+          id={id}
           open={open}
           asked={until}
           busy={busy}
@@ -118,6 +113,7 @@ const BACK = 'Yours again at once, and it works on as your own.'
 
 /** The card as long as it asks. */
 function Asking({
+  id,
   open,
   asked,
   busy,
@@ -125,6 +121,7 @@ function Asking({
   onHand,
   onLeave,
 }: {
+  id: string | undefined
   open: Things
   asked: number | null
   busy: boolean
@@ -136,8 +133,7 @@ function Asking({
   useEveryMinute()
   const now = Date.now()
   const here = useContext(HandOvers)
-  const [picked, setPicked] = useState<HowLong | null>(null)
-  const how = picked === null || picked === 'asked' ? firstChoice(asked, now).how : picked
+  const { until, picker } = useHowLong(firstChoice(asked, now).how, now, { named: asked, card: id })
   const { projects, tasks } = open
   const one = countOf(open) === 1
   const title = `Hand ${one ? namesOf(open) : `over ${howMany(projects.length, tasks.length)}`} to Vecdo Bot?`
@@ -153,7 +149,7 @@ function Asking({
       <p className={styles.title}>{title}</p>
       <HandRows
         one={projects.length === 0 && one}
-        picked={<HowLongPick value={how} now={now} asked={asked} onChange={setPicked} />}
+        picked={picker}
         answering={here?.answering === true}
         full={one || full.length === 0 ? full.length > 0 : `${list(full)} ${full.length === 1 ? 'has' : 'have'} it`}
       >
@@ -182,9 +178,9 @@ function Asking({
           Not now
         </Button>
         <Button
-          disabled={busy || !here?.on || how === null}
+          disabled={busy || !here?.on || until === undefined}
           title={here?.on ? undefined : 'Vecdo Bot is off'}
-          onClick={() => how && onHand(untilOf(how, now, asked))}
+          onClick={() => until !== undefined && onHand(until)}
         >
           Hand over
         </Button>

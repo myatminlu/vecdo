@@ -685,14 +685,18 @@ export class TaskTools {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
       const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
       const start = turn && this.#store.startOf(turn.id)
-      const woke = start?.woke
+      const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
         `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
-        // What Vecdo wrote to wake a chat is not what was asked there.
+        // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
-          (woke ? `  ${wokeLine(woke)}` : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
+          (woke
+            ? `  ${wokeLine(woke)}`
+            : letDo
+              ? `  The user let it do a step of their list${quiet ? '' : `: ${short(letDo.what)}`}`
+              : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
@@ -1005,7 +1009,7 @@ export class TaskTools {
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user')
+    await this.#runner.stop(turn.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 

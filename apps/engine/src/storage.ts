@@ -303,8 +303,10 @@ export class StorageOfData {
         if (!workspace || !isUnused(workspace, this.#store.listChats(workspaceId), this.#finishedMs)) continue
         // One that stays, like one whose folder a program uses, is as it was until the next time.
         const { went, why } = await this.#removed(workspaceId)
-        if (went) cleaned.push(workspaceId)
-        else if (why) stayed.push({ workspaceId, why })
+        if (went) {
+          this.#store.markTidied(this.#store.getWorkspace(workspaceId))
+          cleaned.push(workspaceId)
+        } else if (why) stayed.push({ workspaceId, why })
       }
       this.#stayed = stayed
     } finally {

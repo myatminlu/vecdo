@@ -34,7 +34,7 @@ import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
-import { addedIn, brief, conversation, decisionLog, progress, taskList, wokeIn } from './reports.ts'
+import { addedIn, begunIn, brief, conversation, decisionLog, progress, taskList } from './reports.ts'
 import type { Store } from './store.ts'
 import { toldAccess } from './vecdo-bot-rules.ts'
 
@@ -231,13 +231,13 @@ export class Context {
     })
     const done = await Promise.all(reading)
     const added = new Map(done.map(({ turn, events }) => [turn.id, addedIn(events)]))
-    const woken = new Set(done.filter(({ events }) => wokeIn(events)).map(({ turn }) => turn.id))
+    const byVecdo = new Set(done.filter(({ events }) => begunIn(events)).map(({ turn }) => turn.id))
     const quotes = new Map(
       done.flatMap(({ turn, events: [started] }) =>
         started?.type === 'turn.started' && started.quote ? [[turn.id, started.quote] as const] : [],
       ),
     )
-    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, woken, quotes), this.#root)
+    replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, byVecdo, quotes), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
     const changedIn = async (path: string) =>
       (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)

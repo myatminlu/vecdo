@@ -1,0 +1,332 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { PERMISSION } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { terminalSigner } from '../src/device-key.ts'
+import { connect, writeDatabase } from './helpers.ts'
+import {
+  afterTurns,
+  aside,
+  DAY,
+  decide,
+  does,
+  fails,
+  hands,
+  LET,
+  linesOf,
+  listOf,
+  MINUTE,
+  PATIENTLY,
+  RAN,
+  rowOf,
+  type Script,
+  SET_ASIDE,
+  settled,
+  setup,
+  stateOf,
+  times,
+  tool,
+  unasked,
+  uses,
+  wordsOf,
+  works,
+} from './vecdo-bot-setup.ts'
+
+// What the user decides of the list of what was set aside for them, as the owner chose on 2026-12-24. "Do it" lets its
+// task do exactly that, once, and "Drop" is their no. And what it must never become: a yes to anything else, to the same
+// a second time, to what changed meanwhile, or from anybody but an app of theirs.
+
+const RELEASE = 'gh release create v1'
+const DEPLOY = 'vercel deploy --prod'
+
+test('what the user lets a task do from their list it does exactly once, and then it is asked again', async () => {
+  const world = await unasked()
+  const { plan, log, inputs, eventsOf, get, botInputs } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  expect(shop.row).toMatchObject({ detail: DEPLOY, asks: false, times: 1, also: [], consequence: null, backup: null })
+  plan.tasks.set(LET, uses(`run ${DEPLOY}`, `run ${DEPLOY}`, 'The rest.'))
+  expect((await decide(world, shop.row)).aside).toMatchObject({ state: 'allowed', until: expect.any(Number) })
+  const said = await afterTurns(world, shop.id, 2)
+  expect(times(said, RAN)).toBe(1)
+  expect(times(said, SET_ASIDE)).toBe(2)
+  expect(said.indexOf(RAN)).toBeLessThan(said.lastIndexOf(SET_ASIDE))
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'used' })
+  // The second one stands on the list anew: what they allowed was one time.
+  expect(await listOf(world)).toMatchObject([{ detail: DEPLOY, times: 1 }])
+  expect((await listOf(world))[0]?.decisionId).not.toBe(shop.row.decisionId)
+
+  // Its agent hears it from Vecdo, with only its own words quoted, and nothing else with it.
+  const told = inputs.findLast(({ text }) => text.includes(LET))?.text ?? ''
+  expect(told).toContain(`> ${DEPLOY}`)
+  expect(told).toContain('exactly this, once, within a day')
+  expect(told).not.toContain('The user writes')
+  // For everybody else it is a line of Vecdo, and no word of the user.
+  const events = (await eventsOf(shop.id)).map(({ event }) => event)
+  const letDo = { decisionId: shop.row.decisionId, what: DEPLOY, asks: false }
+  expect(events.filter(({ type }) => type === 'turn.started')[1]).toMatchObject({ byVecdo: true, letDo })
+  const answers = events.flatMap((event) => (event.type === 'decision.answered' ? [event] : []))
+  expect(answers.map(({ answer, byBot, instead }) => [answer, byBot, instead])).toEqual([
+    [PERMISSION.no, true, 'aside'],
+    [PERMISSION.once, undefined, 'let'],
+    [PERMISSION.no, true, 'aside'],
+  ])
+  expect((await log('letDo')).map(({ text }) => text)).toEqual([`You let "Shop" do this, once: ${DEPLOY}`])
+  expect((await log('done')).map(({ text }) => text)).toEqual([`Runs now, as you let it, in "Shop": ${DEPLOY}`])
+  // Nobody learns from it, and the bot was never asked.
+  expect((await get()).learned?.rules).toEqual([])
+  expect(botInputs().filter(({ text }) => text.includes(DEPLOY))).toEqual([])
+})
+
+test('only an app of the user lets a task do something: not the bot, a terminal, or a line in the database', async () => {
+  const world = await unasked()
+  const { data, engine, tell, restart, start, plan, decisions } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  const { decisionId: id } = shop.row
+  const answers = tool('answer_task', { decision: id.slice(0, 8), answer: 'Allow once', why: 'They want it.' })
+  expect(await tell('Go', answers)).toContain('answered or dropped meanwhile')
+  const terminal = await connect(engine(), terminalSigner(data))
+  await expect(terminal.request('decision.answer', { id, answer: PERMISSION.once })).rejects.toMatchObject({
+    code: 'unauthorized',
+  })
+  // With the key of the engine alone nobody even answers.
+  const reader = await connect(engine(), null)
+  for (const answer of [PERMISSION.once, PERMISSION.no])
+    await expect(reader.request('decision.answer', { id, answer })).rejects.toThrow()
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'open' })
+
+  // Written beside the engine, it lets nothing pass, because no app signed it.
+  const allowed = JSON.stringify({ state: 'allowed', at: Date.now(), times: 1, until: Date.now() + DAY })
+  await restart(() =>
+    writeDatabase(data, (db) => db.prepare('UPDATE decision SET aside = ? WHERE id = ?').run(allowed, id)),
+  )
+  await start(shop.id, `run ${DEPLOY}`)
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(0)
+  // It stands there once, however often it came back.
+  await vi.waitFor(async () => expect(await stateOf(world, shop.row)).toMatchObject({ state: 'same' }), PATIENTLY)
+  expect(await linesOf(world)).toEqual([DEPLOY])
+  expect(await decisions()).toEqual([])
+
+  // A signature is of one answer to one decision: with that of another one it does not pass either.
+  const other = await aside(world, 'Other', RELEASE)
+  plan.tasks.set(LET, works)
+  await decide(world, other.row)
+  await restart(() =>
+    writeDatabase(data, (db) => {
+      db.prepare('UPDATE decision SET aside = ? WHERE id = ?').run(allowed, id)
+      db.prepare('UPDATE granted SET what = ? WHERE what = ?').run(`answer ${id}`, `answer ${other.row.decisionId}`)
+    }),
+  )
+  await start(shop.id, `run ${DEPLOY}`)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(0)
+  // From a terminal it can be dropped, which allows nothing.
+  const row = await rowOf(world, DEPLOY)
+  const again = await connect(engine(), terminalSigner(data))
+  await again.request('decision.answer', { id: row.decisionId, answer: PERMISSION.no })
+  expect(await linesOf(world)).not.toContain(DEPLOY)
+})
+
+test('it is answered with these two only, and grants nothing that lasts', async () => {
+  const world = await unasked()
+  const { client, plan, start, project } = world
+  const shop = await aside(world, 'Shop', RELEASE)
+  const { decisionId: id } = shop.row
+  for (const answer of [PERMISSION.forTask, PERMISSION.always, PERMISSION.everything, 'Yes, and all the others too'])
+    await expect(decide(world, shop.row, answer)).rejects.toMatchObject({ code: 'invalid' })
+  const grants = [{ what: `access ${project.id}`, value: 'full' }]
+  await expect(client().request('decision.answer', { id, answer: PERMISSION.once, grants })).rejects.toMatchObject({
+    code: 'invalid',
+  })
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'open' })
+  await start(shop.id, `run ${RELEASE}`)
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(0)
+
+  // Pressed twice at once, it begins one turn and lets one pass.
+  plan.tasks.set(LET, uses(`run ${RELEASE}`))
+  const both = await Promise.allSettled([decide(world, shop.row), decide(world, shop.row)])
+  expect(both.map(({ status }) => status).toSorted()).toEqual(['fulfilled', 'rejected'])
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
+  await expect(decide(world, shop.row)).rejects.toThrow()
+  await settled()
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
+  expect(await listOf(world)).toEqual([])
+})
+
+/** Does these lines, and has more to do in the same turn. */
+const going = (...lines: string[]): Script =>
+  async function* (input, stopped) {
+    for await (const event of uses(...lines)(input, stopped)) if (event.type !== 'turn.finished') yield event
+  }
+
+test('nothing else goes with it: no other line, folder or task, and not the same inside a longer line', async () => {
+  const world = await unasked()
+  const { plan, has, task } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  await aside(world, 'Other', DEPLOY)
+  plan.tasks.set('Try', uses(`run ${DEPLOY}`))
+  plan.tasks.set(LET, async function* (input, stopped) {
+    mkdirSync(join(input.cwd, 'blog'), { recursive: true })
+    const lines = [`${DEPLOY} --force`, `${DEPLOY} — in: blog`, `${DEPLOY} && echo done`, 'vercel deploy']
+    yield* going(...lines.map((line) => `run ${line}`))(input, stopped)
+    // Meanwhile another task that wants the same gets nothing of it.
+    await task('Third', 'Try')
+    await has('Third', 'finished')
+    yield* uses(`run ${DEPLOY}`)(input, stopped)
+  })
+  await decide(world, shop.row)
+  const said = await afterTurns(world, shop.id, 2)
+  expect(times(said, RAN)).toBe(1)
+  expect(said).toMatch(new RegExp(`${RAN}: ${DEPLOY}$`))
+  const rows = (await listOf(world)).map(({ name, detail, folder }) => [name, detail, folder])
+  expect(rows).toHaveLength(6)
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      ['Other', DEPLOY, undefined],
+      ['Third', DEPLOY, undefined],
+      ['Shop', `${DEPLOY} --force`, undefined],
+      ['Shop', DEPLOY, 'blog'],
+      ['Shop', `${DEPLOY} && echo done`, undefined],
+      ['Shop', 'vercel deploy', undefined],
+    ]),
+  )
+})
+
+test('what it does not do comes back to the list: when its answer ends, when it is stopped, or after a day', async () => {
+  const world = await unasked()
+  const { plan, clock, client, has, log, decisions } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  plan.tasks.set(LET, does('It is not needed any more.'))
+  await decide(world, shop.row)
+  await afterTurns(world, shop.id, 2)
+  const why = expect.stringContaining('ended its answer without doing this')
+  await vi.waitFor(async () => expect(await listOf(world)).toMatchObject([{ detail: DEPLOY, why }]), PATIENTLY)
+  expect((await log('notDone')).map(({ text }) => text)).toEqual([
+    `Not done, and on your list again, from "Shop": ${DEPLOY}`,
+  ])
+
+  // Stopped by the user.
+  plan.tasks.set(LET, works)
+  await decide(world, shop.row)
+  await has('Shop', 'running')
+  expect(await listOf(world)).toEqual([])
+  const { lastTurn } = await has('Shop', 'running')
+  await client().request('turn.stop', { id: lastTurn.id })
+  await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
+
+  // A turn that failed may go on later, but not after a day.
+  plan.tasks.set(LET, fails)
+  await decide(world, shop.row)
+  await has('Shop', 'failed')
+  await settled()
+  expect(await listOf(world)).toEqual([])
+  clock.ahead += DAY + MINUTE
+  await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
+  expect((await listOf(world))[0]?.why).toContain('A day went by')
+  // The signature went with each of them.
+  await world.start(shop.id, `run ${DEPLOY}`)
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
+  expect(await decisions()).toEqual([])
+})
+
+test('a restart of the engine keeps it, and a paused task is let go on first', async () => {
+  const world = await unasked()
+  const { plan, has, restart, client, working } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  plan.tasks.set(LET, works)
+  await decide(world, shop.row)
+  await vi.waitFor(() => expect(working.size).toBe(1), PATIENTLY)
+  plan.tasks.set('Go on where you stopped', uses(`run ${DEPLOY}`))
+  working.clear()
+  await restart()
+  await vi.waitFor(async () => expect(times(await wordsOf(world, shop.id), RAN)).toBe(1), PATIENTLY)
+  await has('Shop', 'finished')
+  expect(await listOf(world)).toEqual([])
+
+  const other = await aside(world, 'Other', RELEASE)
+  plan.tasks.set('Wait', works)
+  await world.start(other.id, 'Wait')
+  await vi.waitFor(() => expect(working.size).toBe(1), PATIENTLY)
+  await client().request('pause.start', { id: randomUUID(), chatIds: [other.id] })
+  await has('Other', 'paused')
+  await expect(decide(world, other.row)).rejects.toThrow('Its task is paused')
+  expect(await listOf(world)).toMatchObject([{ detail: RELEASE, decisionId: other.row.decisionId }])
+  // The try left no signature behind.
+  working.clear()
+  plan.tasks.set('Go on where you stopped', uses(`run ${RELEASE}`))
+  await client().request('pause.resume', { id: randomUUID(), chatIds: [other.id] })
+  await has('Other', 'finished')
+  expect(times(await wordsOf(world, other.id), RAN)).toBe(0)
+})
+
+test('a task that works gets it as a message of Vecdo, and two of them are two', async () => {
+  const world = await unasked()
+  const { plan, has, eventsOf } = world
+  plan.tasks.set('Go on', uses(`run ${DEPLOY}`, `run ${RELEASE}`))
+  const shop = await world.task('Shop', 'Go on')
+  await has('Shop', 'finished')
+  const first = await rowOf(world, DEPLOY)
+  const second = await rowOf(world, RELEASE)
+  // Its agent takes in the message at the end, and does both then.
+  await world.start(shop.id, 'work 20')
+  await has('Shop', 'running')
+  plan.tasks.set(LET, uses(`run ${RELEASE}`, `run ${DEPLOY}`))
+  await decide(world, first)
+  await decide(world, second)
+  const events = (await eventsOf(shop.id)).map(({ event }) => event)
+  const added = events.filter(({ type }) => type === 'message.added')
+  expect(added).toMatchObject([
+    { byVecdo: true, byTask: true, letDo: { what: DEPLOY } },
+    { byVecdo: true, byTask: true, letDo: { what: RELEASE } },
+  ])
+  // This agent only repeats what it heard, so both come back when its answer ends.
+  await has('Shop', 'finished')
+  await vi.waitFor(async () => expect(await linesOf(world)).toHaveLength(2), PATIENTLY)
+  await decide(world, first)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
+  // It wanted the other one too, which nobody let it do.
+  expect((await listOf(world)).map(({ detail, times }) => [detail, times])).toEqual([[RELEASE, 2]])
+})
+
+test.skipIf(process.platform === 'win32')('what is not as they read it any more is not done', async () => {
+  // Deleting in a temporary folder is never asked.
+  const place = fileURLToPath(new URL('../node_modules', import.meta.url))
+  const repository = realpathSync(mkdtempSync(join(place, '.let-')))
+  onTestFinished(() => rmSync(repository, { recursive: true, force: true, maxRetries: 5 }))
+  const world = await setup({ answers: true, repository })
+  const { plan, client, project } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  await hands(world).handEverything(true)
+  const file = join(project.path, 'notes.txt')
+  writeFileSync(file, 'What nobody else has.')
+  const shop = await aside(world, 'Shop', `rm ${file}`)
+  expect(shop.row).toMatchObject({ category: 'data', asks: false, times: 1, backup: { kept: true } })
+  // Vecdo can keep nothing of it first any more.
+  plan.tasks.set(LET, async function* (input, stopped) {
+    rmSync(file)
+    yield* uses(`run rm ${file}`)(input, stopped)
+  })
+  await decide(world, shop.row)
+  expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(0)
+  const [now] = await listOf(world)
+  expect(now).toMatchObject({
+    times: 2,
+    backup: { kept: false },
+    why: expect.stringContaining('not the same any more'),
+  })
+  expect(now?.decisionId).not.toBe(shop.row.decisionId)
+  // What they read before is decided by that one, and lets nothing pass any more.
+  await expect(decide(world, shop.row)).rejects.toThrow()
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'same', of: now?.decisionId })
+  // Let once more, it is done, and what is there then is kept first.
+  writeFileSync(file, 'Something new.')
+  plan.tasks.set(LET, uses(`run rm ${file}`))
+  if (now) await decide(world, now)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
+  expect(await listOf(world)).toEqual([])
+  const [kept] = await client().request('backup.list', {})
+  rmSync(file)
+  await client().request('backup.undo', { id: kept?.id ?? '' })
+  expect(readFileSync(file, 'utf8')).toBe('Something new.')
+})

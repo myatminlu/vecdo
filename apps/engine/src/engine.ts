@@ -60,6 +60,7 @@ import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
@@ -555,6 +556,13 @@ export async function startEngine(
   })
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
+  // What the user lets a task do from the list of what was set aside for them.
+  const letDo = new LetDo({
+    ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
+    dropped: (decision) => authority.learned.dropped(decision),
+  })
+  decisions.useLetDo(letDo)
+  vecdoBot.useLetDo(letDo)
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
@@ -986,6 +994,7 @@ export async function startEngine(
       followUps,
       vecdoBot,
       cards,
+      letDo,
       computer,
       pauses,
       ideas,
@@ -1027,6 +1036,7 @@ export async function startEngine(
   // The bot before the queue, which may wake it again at once when its turn ends.
   store.onEvent((event) => vecdoBot.heard(event))
   store.onEvent((event) => authority.heard(event))
+  store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
   store.onChange((change) => {

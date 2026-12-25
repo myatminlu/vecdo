@@ -31,6 +31,7 @@ import { isOfUser, onlyLooking } from './decisions.ts'
 import { cliMaintenance } from './install.ts'
 import {
   askedAbout,
+  BEGUN_ASKED,
   DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_COMPARE_INSTRUCTIONS,
   DECIDER_INSTRUCTIONS,
@@ -64,7 +65,6 @@ import {
   readDeciderCompare,
   readDeciderNext,
   readDeciderSkeptic,
-  WOKE_ASKED,
 } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Merged, Merging } from './merging.ts'
@@ -461,12 +461,12 @@ export class Decider {
   #asked(turn: Turn): string {
     const started = this.#store.findTurn(turn.id) ?? turn
     // The words of a wake-up are Vecdo's, with tasks quoted in them: what the user wrote before it is what counts.
-    const { turn: own, woke } = askedIn(this.#store, started)
+    const { turn: own, begun } = askedIn(this.#store, started)
     const added = addedIn(this.#store.readTurn(turn.id))
     const asked = [...(own ? [inReplyTo(this.#store.quoteOf(own.id), 1_000) + askedAbout(own)] : []), ...added].join(
       '\n\nThen the user wrote:\n',
     )
-    const all = woke ? [asked, WOKE_ASKED].filter(Boolean).join('\n\n') : asked
+    const all = begun ? [asked, BEGUN_ASKED[begun]].filter(Boolean).join('\n\n') : asked
     return withoutSecrets(this.#store.quoted(turn.chatId, all))
   }
 
