@@ -24,6 +24,7 @@ import {
   type Result,
   type Turn,
   type TurnEvent,
+  troubleCount,
   troubleWords,
   type VecdoBot as VecdoBotState,
   type Woke,
@@ -307,12 +308,17 @@ export class VecdoBot implements BotWakes {
   }
 
   #whileAway(now: number, since?: number): ReturnType<typeof whileAway> {
-    const worker = botWorker(this.#store, { now })
     const known = {
       ...{ pulls: this.#pulls.known(), stands: (turnId: string) => this.#stands(turnId, now) },
-      ...{ stuckMs: this.#delays.stuckMs, problem: 'problem' in worker ? worker.problem : null },
+      ...{ stuckMs: this.#delays.stuckMs, problem: this.#noLogin(now) },
     }
     return whileAway(this.#store, known, now, since)
+  }
+
+  /** Why it has no login to work on by itself, `null` while it has one. */
+  #noLogin(now: number): string | null {
+    const worker = botWorker(this.#store, { now })
+    return 'problem' in worker ? worker.problem : null
   }
 
   /** "Got it": the user has seen what happened until then. Asked again it does nothing, nor for a time that is seen. */
@@ -393,7 +399,7 @@ export class VecdoBot implements BotWakes {
     // at once: the most that it can have never comes back with a switch that does not say it.
     for (const id of this.#store.lentLogins().keys()) this.#store.setLent(id, null)
     const everything = this.#store.handedEverything(this.#now())
-    this.#store.setEverything(null)
+    this.#endForUser(this.#now())
     this.#log('off', everything ? 'You turned it off, and took everything back with that.' : 'You turned it off.')
     this.#gate?.release()
     const { chatId } = this.#store.getBot()
@@ -418,9 +424,10 @@ export class VecdoBot implements BotWakes {
 
   /** The user let it answer the questions of its tasks, or took that away, which counts at once. */
   answersSwitched(answers: boolean): void {
+    this.catchUp()
     // With everything handed over they are not asked, because it answers. Who takes that away wants to be asked again.
     if (!answers && this.#store.handedEverything(this.#now())) {
-      this.#store.setEverything(null)
+      this.#endForUser(this.#now())
       const text = 'You took the answering away, so everything that you handed over is yours again, and asks you again.'
       this.#log('ended', text)
       this.#sayOfAll('ended', text)
@@ -580,15 +587,16 @@ export class VecdoBot implements BotWakes {
   handEverything({ to, until = null }: Params<'bot.handEverything'>): VecdoBotState {
     const botId = this.#known()
     const now = this.#now()
+    // For a request that hands over the server does it, before the new signature takes the place of the old one.
+    if (!to) this.catchUp()
     // By its row, whose signature is that of this request already, see `Store.handedSince`.
-    const { everything: row } = this.#store.getBot()
-    const before = row && (row.until === null || row.until > now) ? row : null
+    const { everything: before } = this.#store.getBot()
     if (!to) {
       const projects = this.#store.handedProjects(now)
       const tasks = this.#store.listWorkspaces().filter(({ handedAt }) => handedAt)
-      if (!row && projects.length + tasks.length === 0) return this.get()
+      if (!before && projects.length + tasks.length === 0) return this.get()
       this.#log('taken', 'You took everything back.')
-      this.#store.setEverything(null)
+      this.#endForUser(now)
       for (const { id } of projects) this.#store.setProjectHanded(id, null)
       for (const { id } of tasks) this.#store.setHanded(id, null)
       this.#settle()
@@ -598,6 +606,9 @@ export class VecdoBot implements BotWakes {
     }
     this.#mayBeHanded(until)
     if (before && before.until === until) return this.get()
+    // Its card begins anew with a new time. What the one before still told, and they never put away, stays in the chat.
+    const { time } = this.#store.getAway()
+    if (!before && time?.unsaid) this.#saySummary(time.unsaid)
     this.#log('handed', `You handed over everything${untilWords(until)}, and are not asked meanwhile.`)
     this.#store.setEverything({ at: before?.at ?? now, until, kept: before?.kept ?? [] })
     if (before) return this.get()
@@ -1122,26 +1133,35 @@ export class VecdoBot implements BotWakes {
 
   // ---- The clock ----
 
+  /**
+   * What the clock has not seen yet: that the computer slept, and which time is over. Also before the user changes for what
+   * they are not asked, so that neither is lost with that. It answers nothing and tells nobody of the day.
+   */
+  catchUp(now = this.#now()): void {
+    if (this.#closed) return
+    const before = this.#last
+    this.#last = now
+    const slept = now - before > this.#delays.sleptMs
+    // Before anything is over by now, so that it counts to the time in which everything was handed over, and so that what
+    // could not move while the computer slept does not stand still in its summary.
+    if (slept) this.#awakeSince = now
+    const isNews = slept && now - before >= this.#delays.awayMs
+    if (isNews) this.#nothingRan(before, now, 'slept')
+    this.#endHandOvers(now)
+    if (isNews && this.#store.getBot().chatId && this.#isOn()) this.#away(before, now, 'slept')
+  }
+
   /** Looks at the clock: whether the computer slept, what stands still, and whether it is time to look by itself. */
   tick(): void {
     if (this.#closed) return
     const now = this.#now()
-    const before = this.#last
-    this.#last = now
-    // Before anything is over by now, so that it counts to the time in which everything was handed over.
-    if (now - before > this.#delays.sleptMs && now - before >= this.#delays.awayMs)
-      this.#nothingRan(before, now, 'slept')
-    this.#endHandOvers(now)
+    this.catchUp(now)
     this.#letDo?.tick()
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
     this.#remind(now)
     this.#gate?.tick()
     if (seenAt === null || Math.abs(now - seenAt) >= SEEN_MS) this.#store.changeBot({ seenAt: now })
-    if (now - before > this.#delays.sleptMs) {
-      this.#awakeSince = now
-      if (now - before >= this.#delays.awayMs) this.#away(before, now, 'slept')
-    }
     if (stopped || this.#store.held()) return
     this.#sumUp(now)
     if (now - this.#lookedAtPulls >= this.#delays.pullsMs) {
@@ -1172,20 +1192,25 @@ export class VecdoBot implements BotWakes {
    */
   #endEverything(now: number): boolean {
     const { everything } = this.#store.getBot()
-    if (!everything?.until) return false
+    if (!everything) return false
     const { at, until } = everything
-    // By its signature for that time, which goes with the row.
-    const counted = this.#store.isGranted(handedEverythingSubject(until))
+    // By its signature for that time, which goes with the row. One that no longer counts, like that of an app that was
+    // removed, ends it too: they are asked since, so that is not a time of which they are told when they come back.
+    if (!this.#store.isGranted(handedEverythingSubject(until))) {
+      this.#endForUser(now)
+      this.#settle()
+      return false
+    }
+    if (until === null) return false
     if (until > now) {
       const soon = until - SOON_OVER_MS
-      if (!counted || now < soon || until - at < 2 * SOON_OVER_MS) return false
+      if (now < soon || until - at < 2 * SOON_OVER_MS) return false
       if ((this.#store.lastBotLog(['soon']) ?? 0) >= soon) return false
       const text = `Everything that you handed over is yours again at ${clock(until)}, and asks you again then.`
       if (this.#sayOfAll('soon', text)) this.#log('soon', text)
       return false
     }
-    this.#store.setEverything(null)
-    if (!counted) return false
+    this.#store.setEverything(null, now, { problem: this.#noLogin(now) })
     const left = this.#led().length
     const rest = left > 0 ? ` It still leads ${count(left, 'task')} that it started or that came one by one.` : ''
     const text = `The time is over for which you handed everything to Vecdo Bot. All of it is yours again, and asks you again.${rest}`
@@ -1229,30 +1254,52 @@ export class VecdoBot implements BotWakes {
    * the apps, which show it as a notification, only in numbers and words of Vecdo.
    */
   #sum(now: number): void {
+    const sum = this.#summary(now)
+    if (!sum || (!sum.news && sum.working === 0)) return
+    this.#store.changeAway({ told: { at: now, title: sum.title, text: sum.text } })
+    this.#saySummary(sum.line('the last '))
+  }
+
+  #saySummary(text: string): void {
+    this.#say({ type: 'handed', did: 'day', text, projectIds: [], workspaceIds: [] })
+    this.#log('day', text)
+  }
+
+  /** What happened since the user was told last, in words. `null`: there is nothing to say of it. */
+  #summary(now: number) {
     let sum: ReturnType<typeof whileAway>
     try {
       sum = this.#whileAway(now, this.#toldSince())
     } catch (error) {
       // What it says never holds up what it does.
       console.error('Vecdo could not sum up what happened while the user was not asked', error)
-      return
+      return null
     }
-    if (!sum?.news) return
-    const { from, to, trouble, troubles } = sum.away
+    const words = sum ? awayWords(sum.away) : []
+    if (!sum || words.length === 0) return null
+    const { from, to, trouble, troubles, working } = sum.away
     const hours = Math.round((to - from) / HOUR_MS)
-    const last = `the last ${hours > 0 ? `${hours} h` : lasted(to - from)}`
+    const lasts = hours > 0 ? `${hours} h` : lasted(to - from)
     const wrong = troubleWords(troubles)
-    const words = awayWords(sum.away)
-    const title = `Vecdo Bot: ${wrong || last}`
-    const others = upperFirst(words.filter((one) => one !== wrong).join(', '))
-    this.#store.changeAway({ told: { at: now, title, text: others } })
     const names = trouble.slice(0, NAMED).map(({ name, what }) => `“${name}”: ${what}`)
-    const all = troubles.failed + troubles.stands + troubles.look
+    const all = troubleCount(troubles)
     const more = all > names.length ? [`and ${all - names.length} more`] : []
     const which = names.length > 0 ? ` ${[...names, ...more].join('; ')}.` : ''
-    const text = `What happened in ${last} while you were not asked, from ${clock(from)} to ${clock(to)}: ${words.join(', ')}.${which}`
-    this.#say({ type: 'handed', did: 'day', text, projectIds: [], workspaceIds: [] })
-    this.#log('day', text)
+    return {
+      ...{ news: sum.news, working, title: `Vecdo Bot: ${wrong || `the last ${lasts}`}` },
+      text: upperFirst(words.filter((one) => one !== wrong).join(', ')),
+      line: (last = '') =>
+        `What happened in ${last}${lasts} while you were not asked, from ${clock(from)} to ${clock(to)}: ${words.join(', ')}.${which}`,
+    }
+  }
+
+  /**
+   * Everything is the user's again before its time, as they want it now. They see its card, so nothing more is said. What
+   * no summary has told yet is kept as it stands now, for when they hand everything over again and never put it away.
+   */
+  #endForUser(now: number): void {
+    const sum = this.#store.getBot().everything ? this.#summary(now) : null
+    this.#store.setEverything(null, now, { unsaid: sum?.news ? sum.line() : null, problem: this.#noLogin(now) })
   }
 
   /** What was handed over until a time that has come is the user's again, also while the bot is off, and its chat says so. */

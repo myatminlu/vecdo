@@ -20,6 +20,11 @@ const FINISHED: TurnEvent = { type: 'turn.finished' }
 const failed = (reason: 'limit' | 'checks' | 'invalid', message: string): TurnEvent =>
   ({ type: 'turn.failed', reason, message }) as TurnEvent
 const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
+/** Words that end with what only the user can decide. */
+const leaves = (...items: string[]): TurnEvent => {
+  const status = JSON.stringify({ done: { items: ['It is built'] }, decide: { title: 'Yours', items } })
+  return { type: 'text.delta', text: `Done.\n\n\`\`\`vecdo-status\n${status}\n\`\`\`\n` }
+}
 const reviewed = (ok: boolean, more: object = {}): TurnEvent[] => [
   { type: 'review.started', accountId: randomUUID(), model: 'opus', ...more },
   { type: 'review.finished', ok, findings: ok ? '' : '- It is wrong' },
@@ -76,6 +81,12 @@ function setup() {
     now = at
     store.setEverything({ at, until, kept: [] })
   }
+  /** "Got it", for all until then. */
+  const putAway = (seen: number) => {
+    now = seen
+    const { time } = store.getAway()
+    if (time) store.changeAway({ time: { ...time, from: seen, since: seen } })
+  }
   const pull = (workspaceId: string, state: BotPull['state'], since: number, at = since): KnownPull => {
     const it = { number: 7, title: 'It', url: 'https://github.com/o/shop/pull/7', sha: 'a' }
     const made = { workspaceId, project: 'shop', ...it, state, since, at }
@@ -94,7 +105,7 @@ function setup() {
   /** What is told one by one, short. */
   const trouble = (at: number) => report(at).trouble.map(({ tone, name, what }) => `${tone} ${name}: ${what}`)
   return {
-    ...{ store, known, account, shop, project, task, turn, turnOf, did, bot, computer, handOver, pull },
+    ...{ store, known, account, shop, project, task, turn, turnOf, did, bot, computer, handOver, putAway, pull },
     ...{ look, report, trouble },
     at: (time: number) => {
       now = time
@@ -161,9 +172,12 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     ...{ id: randomUUID(), kind: 'stop', text: 'Stopped "Stopped": It goes in circles', chatId: stopped.chatId },
     at: BEGAN + 28 * MINUTE + 1,
   })
-  store.append(stopped.turn, { type: 'turn.stopped', by: 'user' })
+  store.append(stopped.turn, { type: 'turn.stopped', by: 'user', byTask: true, byBot: true })
   const own = did('Stopped by the user', BEGAN + 29 * MINUTE)
   store.append(own.turn, { type: 'turn.stopped', by: 'user' })
+  // Its main chat stopped this one, which stands still like the others, although the row of the bot is of another turn.
+  const other = did('Stopped by a task', BEGAN + 29 * MINUTE)
+  store.append(other.turn, { type: 'turn.stopped', by: 'user', byTask: true })
   const hangs = did('Hangs', BEGAN + 30 * MINUTE)
   known.stands = (turnId) => (turnId === hangs.turn.id ? BEGAN + 31 * MINUTE : null)
   const asks = did('Asks', BEGAN + 32 * MINUTE)
@@ -176,8 +190,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   const looked = did('Asks the bot', BEGAN + 33 * MINUTE)
   question(looked.turn, 'Which size?', 'looks')
   const waits = did('Watches', BEGAN + 34 * MINUTE)
-  const status = JSON.stringify({ decide: { title: 'Yours', items: ['Sign in to the bank'] } })
-  store.append(waits.turn, { type: 'text.delta', text: `Done.\n\n\`\`\`vecdo-status\n${status}\n\`\`\`\n` })
+  store.append(waits.turn, leaves('Sign in to the bank'))
   store.append(waits.turn, { type: 'jobs', jobs: [{ id: 'a', title: 'Watch', since: 1 }], waiting: true })
 
   const at = BEGAN + 2 * HOUR
@@ -187,6 +200,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Watches: Waits for something that only you can do',
     'stands Asks: Waits for your answer',
     'stands Hangs: Works, but nothing moves in it',
+    'stands Stopped by a task: Stopped by the agent of another task',
     'stands Stopped: Stopped by Vecdo Bot',
     'stands Mine: Paused by you, until you resume it',
     'stands Login: Paused with its login',
@@ -196,12 +210,12 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Limit: Waits until its limit resets',
   ])
   const found = report(at)
-  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 10, look: 0 } })
+  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 11, look: 0, yours: 0 } })
   const of = (name: string) => found.trouble.find((one) => one.name === name)
   // In one line, as content, and without what looks like a key.
   expect(of('Broke')?.detail).toContain('<b>No</b> Authorization: Bearer')
   expect(JSON.stringify(found)).not.toContain(key)
-  expect(of('Stopped')?.detail).toBe('It goes in circles')
+  expect([of('Stopped')?.detail, of('Stopped by a task')?.detail]).toEqual(['It goes in circles', null])
   expect([of('Asks')?.detail, of('Watches')?.detail]).toEqual(['Which colour?', 'Sign in to the bank'])
   expect([of('Limit')?.until, of('Late')?.until]).toEqual([BEGAN + 10 * HOUR, null])
 
@@ -248,8 +262,96 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   expect(report(at + 10 * MINUTE).bot).toBeNull()
 })
 
+test('one that finished and leaves something to the user says so, and still counts as finished', () => {
+  const { store, bot, task, turn, did, handOver, putAway, pull, report, trouble } = setup()
+  store.changeSettings({ wakeLeads: true })
+  handOver()
+  const key = `sk-ant-api03-${'A1b2C3d4'.repeat(6)}`
+  const one = did('One', BEGAN + HOUR, leaves(`Which <b>plan</b>?\nThe key is ${key}`), FINISHED)
+  did('Two', BEGAN + HOUR + 1, leaves('Merge it?', 'Which name?'), FINISHED)
+  did('None', BEGAN + HOUR + 2, leaves(), FINISHED)
+  // What speaks against it counts more, and what it leaves is told with it.
+  did('Unchecked', BEGAN + HOUR + 3, check('test', false), leaves('Which size?'), FINISHED)
+  const red = did('Red', BEGAN + HOUR + 4, leaves('Merge it?', 'Which name?'), FINISHED)
+  pull(red.workspaceId, 'red', BEGAN + 2 * HOUR)
+  // The main chat of this one reads what it leaves, and passes on what is the user's. One of the bot it does not.
+  const main = task('Main')
+  turn(main.chatId, BEGAN + HOUR, FINISHED)
+  const part = task('Part', { leadChatId: main.chatId })
+  const { id: turnId } = turn(part.chatId, BEGAN + HOUR + 5, leaves('Which colour?'), FINISHED)
+  // Its end was told there, and so was a question of it, which the bot had answered before the main chat was woken.
+  const about = { chatId: part.chatId, turnId }
+  const [wake, asked] = [randomUUID(), randomUUID()]
+  const told = { chatId: main.chatId, about, dueAt: BEGAN }
+  store.addWake({ id: wake, kind: 'task.finished', ...told })
+  store.addWake({ id: asked, kind: 'task.asks', ...told })
+  store.changeWakes([wake], { status: 'sent' })
+  store.changeWakes([asked], { status: 'dropped' })
+  turn(task('Of the bot', { leadChatId: bot.chatId }).chatId, BEGAN + HOUR + 6, leaves('Which colour?'), FINISHED)
+  expect(trouble(BEGAN + 3 * HOUR)).toEqual([
+    'failed Red: Finished, but the checks of its pull request #7 failed, and it leaves 2 things for you to decide',
+    'look Unchecked: Finished, but its last checks did not pass, and it leaves something for you to decide',
+    'yours Of the bot: Finished, and leaves something for you to decide',
+    'yours Two: Finished, and leaves 2 things for you to decide',
+    'yours One: Finished, and leaves something for you to decide',
+  ])
+  const found = report(BEGAN + 3 * HOUR)
+  // One, Two, None, Main, Part and the one of the bot.
+  expect(found).toMatchObject({ finished: 6, troubles: { failed: 1, stands: 0, look: 1, yours: 3 } })
+  const of = (name: string) => found.trouble.find((it) => it.name === name)?.detail
+  expect(of('One')).toContain('Which <b>plan</b>? The key is')
+  expect(JSON.stringify(found)).not.toContain(key)
+  expect([of('Two'), of('Unchecked'), of('Red')]).toEqual(['Merge it?', 'Which size?', 'Merge it?'])
+
+  // The main chat broke before it heard of it: as long as it does not work again, nobody passes it on.
+  store.changeWakes([wake], { status: 'waiting' })
+  const passedOn = 'yours Part: Finished, and leaves something for you to decide'
+  expect(trouble(BEGAN + 3 * HOUR)).toContain(passedOn)
+  const again = turn(main.chatId, BEGAN + 3 * HOUR)
+  expect(trouble(BEGAN + 3 * HOUR + MINUTE)).not.toContain(passedOn)
+  store.append(again, FINISHED)
+  expect(trouble(BEGAN + 3 * HOUR + MINUTE)).toContain(passedOn)
+  // Told in a turn that broke or was stopped, it was not passed on either, until that chat ends a turn well.
+  const broken: TurnEvent[] = [failed('invalid', 'No'), { type: 'turn.stopped', by: 'user', byTask: true, byBot: true }]
+  for (const [n, event] of broken.entries()) {
+    const heard = turn(main.chatId, BEGAN + 3 * HOUR + (n + 2) * MINUTE, event)
+    store.changeWakes([wake], { status: 'sent', turnId: heard.id })
+    expect(trouble(BEGAN + 3 * HOUR + 10 * MINUTE)).toContain(passedOn)
+  }
+  const well = turn(main.chatId, BEGAN + 3 * HOUR + 10 * MINUTE, FINISHED)
+  expect(trouble(BEGAN + 3 * HOUR + 20 * MINUTE)).not.toContain(passedOn)
+  // It stays passed on when a later turn breaks.
+  store.changeWakes([wake], { turnId: well.id })
+  turn(main.chatId, BEGAN + 3 * HOUR + 20 * MINUTE, failed('invalid', 'No'))
+  expect(trouble(BEGAN + 3 * HOUR + 30 * MINUTE)).not.toContain(passedOn)
+  // Without a login that could tell it, it never heard of it.
+  store.changeWakes([wake], { status: 'dropped', turnId: null })
+  expect(trouble(BEGAN + 3 * HOUR + 30 * MINUTE)).toContain(passedOn)
+
+  // One that manages it only since then never heard of its end, also once it works well.
+  const later = task('Later', { leadChatId: main.chatId })
+  turn(later.chatId, BEGAN + 3 * HOUR + 30 * MINUTE, leaves('Which font?'), FINISHED)
+  turn(main.chatId, BEGAN + 3 * HOUR + 40 * MINUTE, FINISHED)
+  expect(trouble(BEGAN + 3 * HOUR + 50 * MINUTE).filter((line) => /Part|Later/.test(line))).toEqual([
+    'yours Later: Finished, and leaves something for you to decide',
+    passedOn,
+  ])
+
+  // Nobody would wake that main chat any more, so nobody passes it on.
+  store.archiveWorkspace(main.workspaceId, BEGAN + 3 * HOUR)
+  expect(trouble(BEGAN + 4 * HOUR)).toContain(passedOn)
+
+  // They answered it there, and what they have seen is put away, without a word of what had gone wrong before.
+  turn(one.chatId, BEGAN + 4 * HOUR, FINISHED)
+  expect(trouble(BEGAN + 5 * HOUR).filter((line) => line.includes('One'))).toEqual([])
+  const seen = BEGAN + 5 * HOUR
+  putAway(seen)
+  // Only the one whose pull request is still red.
+  expect(report(seen + HOUR)).toMatchObject({ finished: 0, trouble: [], before: 1 })
+})
+
 test('what was wrong before is only a number, and stays told over another day and another time', () => {
-  const { store, turn, did, handOver, look, report, trouble } = setup()
+  const { store, turn, did, handOver, putAway, look, report, trouble } = setup()
   did('Old', BEGAN - HOUR, failed('invalid', 'No'))
   handOver()
   const broke = did('Broke', BEGAN + HOUR, failed('invalid', 'No'))
@@ -265,12 +367,105 @@ test('what was wrong before is only a number, and stays told over another day an
   expect(report(BEGAN + 2 * DAY + HOUR)).toMatchObject({ finished: 0, before: 1, open: true })
   expect(trouble(BEGAN + 2 * DAY + HOUR)).toEqual(['failed Broke: Failed'])
 
-  // Put away, it is a number too, until somebody goes on with it.
+  // Put away, it is a number too, until somebody goes on with it. So is what an agent stopped, and not what they did.
+  const [byAgent, byUser] = [did('Stopped', BEGAN + 2 * DAY), did('Stopped by the user', BEGAN + 2 * DAY)]
+  store.append(byAgent.turn, { type: 'turn.stopped', by: 'user', byTask: true })
+  store.append(byUser.turn, { type: 'turn.stopped', by: 'user' })
   const seen = BEGAN + 2 * DAY + HOUR
-  store.changeAway({ time: { from: seen, since: seen, to: null, kept: [], off: [] } })
-  expect(report(seen + HOUR)).toMatchObject({ before: 2, trouble: [], troubles: { failed: 0 } })
+  putAway(seen)
+  expect(report(seen + HOUR)).toMatchObject({ before: 3, trouble: [], troubles: { failed: 0 } })
   turn(broke.chatId, seen + HOUR, FINISHED)
-  expect(report(seen + 2 * HOUR)).toMatchObject({ before: 1, finished: 1 })
+  expect(report(seen + 2 * HOUR)).toMatchObject({ before: 2, finished: 1 })
+})
+
+test('what ended while they were there and asked, between two times, is not told as if they had been away', () => {
+  const { store, account, did, handOver, putAway, look, report, trouble } = setup()
+  handOver()
+  did('Broke', BEGAN + HOUR, failed('invalid', 'No'))
+  did('Asks', BEGAN + HOUR, leaves('Which plan?'), FINISHED)
+  const long = did('Long', BEGAN + HOUR)
+  store.setEverything(null, BEGAN + 9 * HOUR)
+  // Theirs again, for a day: they are told of all of this as always.
+  did('Of the day', BEGAN + 10 * HOUR, leaves('Which name?'), FINISHED)
+  const own = did('Broke by day', BEGAN + 11 * HOUR, failed('invalid', 'No'))
+  store.append(long.turn, failed('invalid', 'No'))
+  handOver(BEGAN + DAY)
+  did('Of the night', BEGAN + 26 * HOUR, leaves('Which size?'), FINISHED)
+  // What they never put away of the first is told, and of the day only how much is still wrong.
+  expect(trouble(BEGAN + 30 * HOUR)).toEqual([
+    'failed Broke: Failed',
+    'yours Of the night: Finished, and leaves something for you to decide',
+    'yours Asks: Finished, and leaves something for you to decide',
+  ])
+  expect(report(BEGAN + 30 * HOUR)).toMatchObject({ finished: 1, before: 2, troubles: { failed: 1, yours: 2 } })
+  // Also with a third time after it. What still works in one is told once it ends in another.
+  store.setEverything(null, BEGAN + 31 * HOUR)
+  did('Of the next day', BEGAN + 32 * HOUR, failed('invalid', 'No'))
+  handOver(BEGAN + 2 * DAY)
+  store.append(store.startTurn({ ...own.turn, id: randomUUID(), text: 'Again', accountId: account } as never), FINISHED)
+  expect(report(BEGAN + 3 * DAY)).toMatchObject({ finished: 1, before: 2, troubles: { failed: 1, yours: 2 } })
+  putAway(BEGAN + 3 * DAY)
+  expect(report(BEGAN + 4 * DAY)).toMatchObject({ trouble: [], before: 3 })
+  expect(look(BEGAN + 4 * DAY)?.news).toBe(false)
+})
+
+test('what gets worse while they are there again stays on the list, when they never put it away', () => {
+  const { store, did, handOver, pull, look } = setup()
+  handOver()
+  const asks = did('Asks', BEGAN + HOUR, ...reviewed(false), leaves('Which plan?'), FINISHED)
+  store.setEverything(null, BEGAN + 9 * HOUR)
+  pull(asks.workspaceId, 'red', BEGAN + 10 * HOUR)
+  handOver(BEGAN + 11 * HOUR)
+  const found = look(BEGAN + 12 * HOUR)
+  expect(found).toMatchObject({ news: false, away: { before: 0, troubles: { failed: 1, yours: 0 } } })
+  expect(found?.away.trouble[0]?.what).toBe(
+    'Finished, but the checks of its pull request #7 failed, and nobody looked again at what its review found, and it leaves something for you to decide',
+  )
+})
+
+test('many that went wrong never push what waits for a decision out of the list', () => {
+  const { did, handOver, report } = setup()
+  handOver()
+  for (let n = 0; n < 52; n++) did(`Broke ${n}`, BEGAN + n * MINUTE, failed('invalid', 'No'))
+  did('Asks', BEGAN + HOUR, leaves('Which plan?'), FINISHED)
+  const { trouble, troubles } = report(BEGAN + 3 * HOUR)
+  expect([trouble.length, trouble.at(-1)?.name]).toEqual([51, 'Asks'])
+  expect(troubles).toMatchObject({ failed: 52, yours: 1 })
+})
+
+test('a run that Vecdo put away by itself is told when it went wrong, and one that the user put away is not', () => {
+  const { store, account, shop, task, turn, handOver, putAway, report, trouble } = setup()
+  const schedule = { days: [1], times: ['09:00'] }
+  const { id: nightly } = store.saveAutomation({
+    ...{ id: randomUUID(), projectId: shop, name: 'Nightly', prompt: 'Look', schedule, accountId: account },
+    ...{ model: 'opus', branch: null },
+  } as never)
+  const run = (name: string, at: number, ...events: TurnEvent[]) => {
+    const made = task(name, { automationId: nightly })
+    turn(made.chatId, at, ...events)
+    return made
+  }
+  handOver()
+  const [broke, asks, seen] = [
+    run('Broke', BEGAN + HOUR, failed('invalid', 'No')),
+    run('Asks', BEGAN + 2 * HOUR, leaves('Which plan?'), FINISHED),
+    run('Seen', BEGAN + 3 * HOUR, failed('invalid', 'No')),
+  ]
+  run('Good', BEGAN + 4 * HOUR, FINISHED)
+  for (const { workspaceId } of [broke, asks]) store.markTidied(store.archiveWorkspace(workspaceId, BEGAN + 4 * HOUR))
+  store.archiveWorkspace(seen.workspaceId, BEGAN + 4 * HOUR)
+  expect(trouble(BEGAN + 5 * HOUR)).toEqual([
+    'failed Broke: Failed',
+    'yours Asks: Finished, and leaves something for you to decide',
+  ])
+  // They opened it again and put it away themselves.
+  store.archiveWorkspace(broke.workspaceId, null)
+  store.archiveWorkspace(broke.workspaceId, BEGAN + 5 * HOUR)
+  expect(trouble(BEGAN + 6 * HOUR)).toEqual(['yours Asks: Finished, and leaves something for you to decide'])
+  // Seen, it is over: nobody goes on with a run that is put away, so it is no number either.
+  store.markTidied(store.archiveWorkspace(run('Late', BEGAN + 6 * HOUR, failed('invalid', 'No')).workspaceId, 1))
+  putAway(BEGAN + 7 * HOUR)
+  expect(report(BEGAN + 8 * HOUR)).toMatchObject({ trouble: [], before: 0 })
 })
 
 test('a task that hangs is news once it hangs, also where the last summary still counted it as working', () => {
@@ -288,7 +483,7 @@ test('a task that hangs is news once it hangs, also where the last summary still
 })
 
 test('only what was handed over with everything counts, also after it is over', () => {
-  const { store, project, computer, task, turn, did, handOver, report, trouble, look } = setup()
+  const { store, known, bot, project, computer, task, turn, did, handOver, report, trouble, look } = setup()
   const [other, kept] = [project('other'), project('kept')]
   handOver(BEGAN, BEGAN + 8 * HOUR)
   const places = { Shop: did('Shop', BEGAN + HOUR, failed('invalid', 'No')) }
@@ -320,12 +515,41 @@ test('only what was handed over with everything counts, also after it is over', 
   expect(report(BEGAN + 11 * HOUR)).toMatchObject({ finished: 0, working: 1 })
   store.append(long.turn, FINISHED)
   expect(report(BEGAN + 12 * HOUR)).toMatchObject({ finished: 1, working: 0 })
+  // What became of the bot after that time is over is not told as part of it.
+  store.changeBot({ stopped: { at: BEGAN + 12 * HOUR, by: 'user', chatIds: [] } })
+  expect(report(BEGAN + 13 * HOUR).bot).toBeNull()
+  store.changeBot({ stopped: { at: BEGAN + 7 * HOUR, by: 'user', chatIds: [] } })
+  expect(report(BEGAN + 13 * HOUR).bot).toMatchObject({ at: BEGAN + 7 * HOUR })
+  store.changeBot({ stopped: null })
+  // Nor does it hide what was so in it: that it broke, and that a trip wire had stopped it.
+  turn(bot.chatId, BEGAN + 6 * HOUR, failed('invalid', 'By night'))
+  expect(report(BEGAN + 13 * HOUR).bot).toMatchObject({ detail: 'By night' })
+  turn(bot.chatId, BEGAN + 12 * HOUR, failed('invalid', 'By day'))
+  expect(report(BEGAN + 13 * HOUR).bot).toMatchObject({ detail: 'By night', at: BEGAN + 6 * HOUR + MINUTE })
+  store.changeBot({
+    ...{ halted: { at: BEGAN + 5 * HOUR, why: 'it allowed 15 things.' } },
+    stopped: { at: BEGAN + 12 * HOUR, by: 'user', chatIds: [] },
+  })
+  expect(report(BEGAN + 13 * HOUR).bot).toMatchObject({ detail: 'It allowed 15 things.', at: BEGAN + 5 * HOUR })
+  store.changeBot({ halted: null, stopped: null })
+  turn(bot.chatId, BEGAN + 13 * HOUR, FINISHED)
+  expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
+  // That it has no login now is nothing of the night. That it had none then is still told once it has one.
+  known.problem = 'It has no login to work on now: Saya has 0% left.'
+  expect(report(BEGAN + 14 * HOUR).bot).toBeNull()
+  const { time } = store.getAway()
+  store.changeAway({ time: time && { ...time, problem: known.problem } })
+  known.problem = null
+  expect(report(BEGAN + 14 * HOUR).bot).toEqual({
+    ...{ what: 'Vecdo Bot had no login to work on', at: BEGAN + 6 * HOUR + MINUTE },
+    detail: 'It has no login to work on now: Saya has 0% left.',
+  })
   store.changeAway({ time: null })
   expect(look(BEGAN + 12 * HOUR)).toBeNull()
 })
 
 test('what the bot allowed and answered is counted from its answers, and Undo only while there is one', () => {
-  const { store, shop, did, handOver, report, at } = setup()
+  const { store, shop, did, handOver, putAway, report, at } = setup()
   handOver()
   const { chatId, workspaceId, turn } = did('Asks', BEGAN + HOUR)
   /** Something that was asked and answered at a time. */
@@ -334,7 +558,7 @@ test('what the bot allowed and answered is counted from its answers, and Undo on
     answer: string,
     {
       category = 'question' as DecisionCategory,
-      by = 'bot' as 'bot' | 'user' | 'vecdo',
+      by = 'bot' as 'bot' | 'user' | 'vecdo' | 'decider',
       more = {},
       aside = false,
     } = {},
@@ -371,15 +595,17 @@ test('what the bot allowed and answered is counted from its answers, and Undo on
   decided('A?', 'Blue')
   decided('B?', DECIDE_YOURSELF, { more: { why: null } })
   decided('C?', 'Red', { by: 'vecdo' })
-  // The user answered this one themselves.
+  // The user answered this one themselves, and the Decider this one, like while they had stopped the bot.
   decided('D?', 'Green', { by: 'user' })
+  for (const title of ['E?', 'F?']) decided(title, 'Small', { by: 'decider' })
   expect(report(BEGAN + 9 * HOUR)).toMatchObject({
-    ...{ allowed: { all: 5, kept: 3, undo: 1 }, answered: { bot: 1, itself: 1, late: 1 }, aside: 2 },
+    ...{ allowed: { all: 5, kept: 3, undo: 1 }, answered: { bot: 1, itself: 1, late: 1, decider: 2 }, aside: 2 },
   })
   // What was decided before they looked last is not told again, but what is set aside waits for them all the same.
   const seen = BEGAN + 9 * HOUR
-  store.changeAway({ time: { from: seen, since: seen, to: null, kept: [], off: [] } })
-  expect(report(seen + HOUR)).toMatchObject({ allowed: { all: 0 }, answered: { bot: 0, itself: 0, late: 0 }, aside: 2 })
+  putAway(seen)
+  const answered = { bot: 0, itself: 0, late: 0, decider: 0 }
+  expect(report(seen + HOUR)).toMatchObject({ allowed: { all: 0 }, answered, aside: 2 })
 })
 
 test('what makes no news of its own is looked for: automations, follow-ups and money', () => {
@@ -417,7 +643,30 @@ test('what makes no news of its own is looked for: automations, follow-ups and m
     'failed Off: Vecdo turned this automation off, so it does not run any more',
   ])
   expect(report(BEGAN + 5 * HOUR).troubles.failed).toBe(2)
-  for (const { workspaceId } of runs) store.archiveWorkspace(workspaceId, BEGAN + 5 * HOUR)
+  // A newer one that only waits, or needs a look, hides none of them, and what waits for a decision is told apart.
+  const newer = [
+    [failed('limit', 'You have hit your limit')],
+    [check('test', false), FINISHED],
+    [leaves('Which plan?'), FINISHED],
+    [leaves('Which plan?'), FINISHED],
+    [leaves('Which name?'), FINISHED],
+    [leaves('Which name?', 'Drop the old table?'), FINISHED],
+    [check('test', false), leaves('Which size?'), FINISHED],
+  ].map((events, n) => {
+    const run = task(`Nightly ${n + 4}`, { automationId: on })
+    turn(run.chatId, BEGAN + 3 * HOUR + (n + 2) * MINUTE, ...events)
+    return run
+  })
+  expect(trouble(BEGAN + 5 * HOUR)).toEqual([
+    'failed Nightly 3: Failed. 4 other runs of the same automation went wrong or stand still too',
+    'failed Off: Vecdo turned this automation off, so it does not run any more',
+    'look Nightly 10: Finished, but its last checks did not pass, and it leaves something for you to decide',
+    'yours Nightly 9: Finished, and leaves 2 things for you to decide',
+    'yours Nightly 8: Finished, and leaves something for you to decide',
+    'yours Nightly 7: Finished, and leaves something for you to decide. 1 other run of the same automation leaves the same',
+  ])
+  expect(report(BEGAN + 5 * HOUR)).toMatchObject({ runs: 4, troubles: { failed: 2, stands: 0, look: 1, yours: 3 } })
+  for (const { workspaceId } of [...runs, ...newer]) store.archiveWorkspace(workspaceId, BEGAN + 5 * HOUR)
   const quiet = task('Quiet', { automationId: on })
   const run = { id: randomUUID(), automationId: on, dueAt: BEGAN, status: 'started' as const, reason: null }
   store.addAutomationRun({ ...run, workspaceId: quiet.workspaceId, chatId: quiet.chatId, turnId: randomUUID() })

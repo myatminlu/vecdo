@@ -401,7 +401,7 @@ export class Automations {
   async #branchFor(automation: Automation, project: Project, branch: string): Promise<'fresh' | 'open'> {
     for (const task of this.#store.listWorkspaces(project.id)) {
       if (task.automationId === automation.id && task.archivedAt === null && task.branch === branch) {
-        await this.#workspaces.archive(task.id)
+        this.#store.markTidied(await this.#workspaces.archive(task.id))
       }
     }
     const github = this.#github
@@ -442,7 +442,7 @@ export class Automations {
       if (this.#store.userWrote(task.id)) continue
       try {
         if (!old && (await this.#workspaces.hasWork(task.id))) continue
-        await this.#workspaces.archive(task.id)
+        this.#store.markTidied(await this.#workspaces.archive(task.id))
         await this.#workspaces.forgetEmptyBranches(task.id)
       } catch (error) {
         console.error(`The task "${task.name}" of the automation "${automation.name}" could not be put away`, error)

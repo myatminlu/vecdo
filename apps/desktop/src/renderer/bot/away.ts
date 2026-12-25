@@ -31,6 +31,19 @@ export function showsAway(away: BotAway | null): away is BotAway {
   return wrong || !away.open || away.to - away.from >= LEAST_MS
 }
 
+/**
+ * Without what waited for the user and that they answered or skipped in this app since (`isAnswered`, by the task and when
+ * it was left to them): a skip stays in the app, so the engine still counts it.
+ */
+export function withoutAnswered(away: BotAway, isAnswered: (workspaceId: string, at: number) => boolean): BotAway {
+  const trouble = away.trouble.filter(
+    ({ tone, workspaceId, at }) => tone !== 'yours' || workspaceId === null || !isAnswered(workspaceId, at),
+  )
+  const less = away.trouble.length - trouble.length
+  if (less === 0) return away
+  return { ...away, trouble, troubles: { ...away.troubles, yours: Math.max(0, away.troubles.yours - less) } }
+}
+
 export const awayTitle = ({ from, to }: Pick<BotAway, 'from' | 'to'>): string =>
   `While you were away · ${lasted(to - from)}`
 
@@ -84,7 +97,7 @@ export function awayRows(away: BotAway, now: number): AwayRow[] {
     ...row('Finished', done.join(' · ')),
     ...row('Still works', working > 0 ? count(working, 'task') : ''),
     ...row('Allowed', allowedWords(allowed), 'allowed'),
-    // What Vecdo answers after the time that the user set is not in the log of the bot.
+    // What Vecdo answers after the time that the user set, and what the Decider answers, is not in the log of the bot.
     ...row('Decided', questionWords(answered), answered.bot + answered.itself > 0 ? 'answered' : null),
     ...row('Nothing ran', offWords(off, now)),
     ...row('Spent', spent > 0 ? `$${spent.toFixed(2)} with API keys` : ''),
@@ -111,13 +124,14 @@ function allowedWords({ all, kept, undo }: BotAway['allowed']): string {
 }
 
 /** Who answered, because an answer of Vecdo itself is what the agent recommended, and nobody thought about it. */
-function questionWords({ bot, itself, late }: BotAway['answered']): string {
-  const all = bot + itself + late
+function questionWords({ bot, itself, late, decider }: BotAway['answered']): string {
+  const all = bot + itself + late + decider
   if (all === 0) return ''
   const who = [
     bot > 0 ? `${bot} by Vecdo Bot` : '',
     itself > 0 ? `${itself} by Vecdo itself, because the bot did not` : '',
     late > 0 ? `${late} by Vecdo, after the time that you set` : '',
+    decider > 0 ? `${decider} by the Decider` : '',
   ].filter(Boolean)
   return `${count(all, 'question')} answered for you${bot === all ? '' : `: ${who.join(', ')}`}`
 }
@@ -139,9 +153,10 @@ export const beforeWords = (before: number): string | null =>
     ? null
     : `${count(before, 'other task')} had failed or stood still before that, and nobody went on with ${before === 1 ? 'it' : 'them'}.`
 
-/** All of it in one line while the card is folded, with what went wrong apart, for its colour. */
-export function foldedAway(away: BotAway): { wrong: string; rest: string } {
+/** All of it in one line while the card is folded, with what went wrong apart, and red only where something failed. */
+export function foldedAway(away: BotAway): { wrong: string; rest: string; tone: TroubleRow['tone'] } {
   const [bot, wrong] = [away.bot?.what ?? '', troubleWords(away.troubles)]
   const rest = awayWords(away).filter((words) => words !== bot && words !== wrong)
-  return { wrong: [bot, wrong].filter(Boolean).join(', '), rest: rest.join(', ') }
+  const tone = away.bot || away.troubles.failed > 0 ? 'failed' : 'waiting'
+  return { wrong: [bot, wrong].filter(Boolean).join(', '), rest: rest.join(', '), tone }
 }

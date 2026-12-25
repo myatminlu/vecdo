@@ -96,6 +96,11 @@ test('the todo list shows the true state of each task, whatever is ticked', () =
   expect(text).toContain('- [ ] The screens\n')
   expect(todoText(todo, [{ ...done, status: 'waiting' }])).toContain('ENGINE: waits for the owner')
   expect(todoText(todo, [{ ...done, status: 'waiting', asksBot: true }])).toContain('ENGINE: waits for your answer')
+  // Who stopped it: the bot must not take its own stop, or that of a main chat, for one of the owner.
+  const stopped = { ...done, status: 'stopped' as const }
+  expect(todoText(todo, [stopped])).toContain('ENGINE: stopped by the owner')
+  expect(todoText(todo, [{ ...stopped, stoppedBy: 'bot' }])).toContain('ENGINE: stopped by you')
+  expect(todoText(todo, [{ ...stopped, stoppedBy: 'task' }])).toContain('ENGINE: stopped by the agent of another task')
   expect(hasOpenSteps(todo)).toBe(true)
   expect(hasOpenSteps('# Done\n- [x] All')).toBe(false)
   expect(hasOpenSteps('Just words')).toBe(false)

@@ -1,7 +1,16 @@
 import type { EngineClient } from '@vecdo/client'
 import type { BotAway, VecdoBot } from '@vecdo/protocol'
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { showsAway } from './away.ts'
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import { showsAway, withoutAnswered } from './away.ts'
 
 /** Asked for again at most so often while much changes, because each answer counts through the database of the engine. */
 const AT_MOST_MS = 5_000
@@ -62,8 +71,13 @@ export interface WhileAway {
 /**
  * What happened while everything was handed over and the user was not asked, asked for only while their chat with Vecdo
  * Bot shows. An answer that does not come leaves the last one: the time on the card says until when it counts.
+ * `isAnswered`: see `withoutAnswered`.
  */
-export function useWhileAway(client: EngineClient, bot: VecdoBot): WhileAway {
+export function useWhileAway(
+  client: EngineClient,
+  bot: VecdoBot,
+  isAnswered: Parameters<typeof withoutAnswered>[1],
+): WhileAway {
   const [since, until] = [bot.away?.from ?? null, bot.away?.to]
   const [said, setSaid] = useState<BotAway | null>(null)
   const { folded, opened } = useSyncExternalStore(subscribe, now)
@@ -105,7 +119,11 @@ export function useWhileAway(client: EngineClient, bot: VecdoBot): WhileAway {
   // biome-ignore lint/correctness/useExhaustiveDependencies: the bot as it is now, and that the user is back, make it ask again
   useEffect(() => again.current(), [bot, opened])
   // One that was put away, here or in another window, is gone at once.
-  const away = said && said.from === since && showsAway(said) ? said : null
+  const left = said && said.from === since ? withoutAnswered(said, isAnswered) : null
+  // The same as long as the same is left, so that a chat which follows its end is not pulled there at every drawing.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what was answered never waits again, so the number says which
+  const counted = useMemo(() => left, [said, since, left?.trouble.length])
+  const away = showsAway(counted) ? counted : null
   const to = away?.to
   const gotIt = useCallback(async () => {
     if (to === undefined) return

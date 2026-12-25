@@ -1,10 +1,15 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import {
   BROKE,
   DAY,
   HOUR,
   hands,
+  isLeft,
+  looks,
   MINUTE,
   PATIENTLY,
   saidOf,
@@ -213,6 +218,168 @@ test('a time in which nothing ran is told, and why Vecdo Bot itself does nothing
   await vi.waitFor(() => expect(saidOf(chat.events).at(-1)?.did).toBe('ended'), PATIENTLY)
   const { off, to } = (await awayOf(world)) ?? { off: [], to: 0 }
   expect([off.length, off.at(-1)?.to]).toEqual([before + 1, to])
+})
+
+test('a task that its main chat stopped is told, because nobody goes on with it and the user did not stop it', async () => {
+  const world = await unasked({ delays: AT_ONCE })
+  const { plan, task, start, has, eventsOf, botInputs } = world
+  plan.tasks.set('Work', works)
+  const main = await task('Main', 'Hello')
+  await has('Main', 'finished')
+  const part = await task('Part', 'Work', { leadChatId: main.id })
+  await has('Part', 'running')
+  plan.answers.push([{ answer: PERMISSION.once }])
+  await start(main.id, tool('stop_task', { task: 'Part' }))
+  await has('Part', 'stopped')
+  expect((await eventsOf(part.id)).at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
+  expect((await awayOf(world))?.trouble).toMatchObject([
+    { tone: 'stands', name: 'Part', what: 'Stopped by the agent of another task', workspaceId: part.workspaceId },
+  ])
+  // The bot, which leads both, does not hear that the user stopped it either.
+  const stands = 'With its 1 task: 1 stopped by the agent of another task.'
+  await vi.waitFor(() => expect(botInputs().some(({ text }) => text.includes(stands))).toBe(true), PATIENTLY)
+})
+
+test('what they never put away stays in the chat when they hand everything over again, and disturbs nobody', async () => {
+  const world = await unasked({ delays: AT_ONCE })
+  const { plan, task, has, get, chat, clock: time } = world
+  const { handEverything } = hands(world)
+  let end = () => {}
+  const ended = new Promise<void>((resolve) => (end = resolve))
+  plan.tasks.set('Forever', works)
+  plan.tasks.set('Long', async function* () {
+    await ended
+    yield { type: 'turn.finished' }
+  })
+  await task('Done', 'Hello')
+  await task('Broke', BROKE)
+  await task('Works on', 'Long')
+  await has('Done', 'finished')
+  await has('Broke', 'failed')
+  await has('Works on', 'running')
+  time.ahead += 3 * HOUR
+  // Taken back before the morning, so no summary told it, and never looked at.
+  await handEverything(false)
+  time.ahead += 2 * HOUR
+  // It ends while they are there again, so what is told of the night does not have it as finished.
+  end()
+  await has('Works on', 'finished')
+  expect([summedOf(chat.events), (await get()).told]).toEqual([[], null])
+  await handEverything(true)
+  await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(1), PATIENTLY)
+  expect(summedOf(chat.events)[0]).toMatch(
+    /^What happened in 3 h while you were not asked, from .+ 12:\d\d to .+ 15:\d\d: 1 failed, nothing ran for 3 h, 1 task finished, 1 task still works\. “Broke”: Failed\.$/,
+  )
+  // They are here, so nothing calls them. The new card counts anew, and does not forget what is still wrong.
+  expect((await get()).told).toBeNull()
+  expect(await awayOf(world)).toMatchObject({ finished: 0, troubles: { failed: 1 } })
+  // Another end for the same time is no new time, and one in which nothing happened leaves no line.
+  await handEverything(true, Date.now() + HOUR)
+  await handEverything(false)
+  time.ahead += MINUTE
+  await handEverything(true)
+  await settled()
+  expect(summedOf(chat.events)).toHaveLength(1)
+  // Nor does one in which a task only worked on, or whose summary they were told already.
+  await task('Works too', 'Forever')
+  await has('Works too', 'running')
+  await handEverything(false)
+  await handEverything(true)
+  await task('Told', 'Hello')
+  await has('Told', 'finished')
+  time.ahead += DAY
+  await vi.waitFor(() => expect(summedOf(chat.events)).toHaveLength(2), PATIENTLY)
+  await handEverything(false)
+  time.ahead += MINUTE
+  await handEverything(true)
+  await settled()
+  expect(summedOf(chat.events)).toHaveLength(2)
+})
+
+test('a time that ran out before the clock saw it ends as always, and the new one that they hand over then counts', async () => {
+  // The clock looks only when it is asked to, like in the half minute after the computer woke.
+  const world = await setup({ answers: true, delays: { ...AT_ONCE, tickMs: HOUR } })
+  const { plan, task, has, tell, clock: time, get, chat } = world
+  const { handEverything } = hands(world)
+  await tell('Hello', 'Hi')
+  await handEverything(true, Date.now() + 8 * HOUR)
+  await task('Broke', BROKE)
+  await has('Broke', 'failed')
+  plan.tasks.set('Work', works)
+  await task('Works', 'Work')
+  await has('Works', 'running')
+  time.ahead += 7 * HOUR
+  // Another end for the same time. It looks at the clock with the signature that still counts: the night is not lost.
+  const until = Date.now() + 3 * HOUR
+  expect((await handEverything(true, until)).everything?.until).toBe(until)
+  expect((await awayOf(world))?.off).toHaveLength(1)
+  time.ahead += 4 * HOUR
+  expect((await get()).everything).toBeNull()
+
+  await handEverything(true)
+  expect((await get()).everything).toMatchObject({ until: null })
+  expect(saidOf(chat.events).filter(({ did }) => did === 'ended')).toHaveLength(1)
+  expect(summedOf(chat.events)).toHaveLength(1)
+  expect(summedOf(chat.events)[0]).toContain('“Broke”: Failed')
+  // They have been told, so the line of the time before does not come again.
+  expect((await get()).told?.title).toBe('Vecdo Bot: 1 failed')
+})
+
+test('a night in which the computer slept is told also when they turn the bot off before the clock saw it', async () => {
+  const world = await unasked({ delays: { ...AT_ONCE, tickMs: HOUR } })
+  const { plan, task, has, clock: time, chat, client, turnOn } = world
+  const { handEverything } = hands(world)
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  const turnOff = () => client().request('bot.switch', { on: false, ...places })
+  plan.tasks.set('Work', works)
+  await task('Works', 'Work')
+  await has('Works', 'running')
+  time.ahead += 9 * HOUR
+  await turnOff()
+  expect(await awayOf(world)).toMatchObject({ open: false, trouble: [], working: 1, off: [{ why: 'slept' }] })
+
+  // One that ran out is told as always, before the bot goes off.
+  await turnOn(true)
+  await handEverything(true, Date.now() + 2 * HOUR)
+  await task('Broke', BROKE)
+  await has('Broke', 'failed')
+  time.ahead += 3 * HOUR
+  await turnOff()
+  expect(saidOf(chat.events).at(-1)?.did).toBe('ended')
+  expect(summedOf(chat.events).at(-1)).toContain('“Broke”: Failed')
+})
+
+test('what they take back is asked, also when the bot had looked at it since before the computer slept', async () => {
+  const world = await unasked({ delays: { ...AT_ONCE, tickMs: HOUR } })
+  const { task, clock: time, busy, decided } = world
+  const release = await busy()
+  await task('Asks', 'ask Which? | A | B (Recommended)')
+  await decided('Which?', looks)
+  time.ahead += 8 * HOUR
+  await hands(world).handEverything(false)
+  // It is theirs, and Vecdo did not answer it in the moment in which they took it back.
+  expect(await decided('Which?', isLeft)).toMatchObject({ answer: null })
+  await release()
+})
+
+test('a hand-over whose signature counts no more ends, so that the days in which they were asked are not told', async () => {
+  const world = await unasked({ delays: AT_ONCE })
+  const { task, has, get, clock: time, data, restart } = world
+  await task('Of the night', BROKE)
+  await has('Of the night', 'failed')
+  // Like after the app that signed it was removed.
+  await restart(() => {
+    const database = new Database(join(data, 'data.db'))
+    database.prepare("delete from granted where what = 'handed everything, without asking'").run()
+    database.close()
+  })
+  await vi.waitFor(async () => expect((await get()).away?.to).toEqual(expect.any(Number)), PATIENTLY)
+  time.ahead += 2 * DAY
+  await task('Of the day', BROKE)
+  await has('Of the day', 'failed')
+  await hands(world).handEverything(true)
+  expect((await get()).everything).not.toBeNull()
+  expect(await awayOf(world)).toMatchObject({ trouble: [{ name: 'Of the night' }], before: 1, open: true })
 })
 
 test('what Vecdo Bot allowed is counted, and nothing that a task says of itself is', async () => {

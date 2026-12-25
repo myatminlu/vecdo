@@ -7,12 +7,13 @@ import { z } from 'zod'
 const Count = z.int().min(0)
 
 /**
- * Something that went wrong or stands still, and is still so. `failed`: it ended without what it was to do. `stands`:
- * nothing goes on there, or only later. `look`: it goes on or says that it is done, but the engine knows something that
- * speaks against that, like a review that still finds problems.
+ * Something that went wrong, stands still or needs the user, and is still so. `failed`: it ended without what it was to
+ * do. `stands`: nothing goes on there, or only later. `look`: it goes on or says that it is done, but the engine knows
+ * something that speaks against that, like a review that still finds problems. `yours`: it finished, and its answer
+ * leaves something that only the user can decide or do.
  */
 export const AwayTrouble = z.object({
-  tone: z.enum(['failed', 'stands', 'look']),
+  tone: z.enum(['failed', 'stands', 'look', 'yours']),
   /** What it is about, like the name of a task, with its project. Names are the words of others, never of the engine. */
   name: z.string(),
   project: z.string().nullable(),
@@ -37,14 +38,20 @@ export const BotAway = z.object({
   open: z.boolean(),
   /** Why Vecdo Bot itself does not lead or answer now, like after it stopped itself. `null`: it does. */
   bot: AwayTrouble.pick({ what: true, detail: true, at: true }).nullable(),
-  /** The worst first, at most fifty, and how many there are of each in all. */
+  /** The worst first, at most fifty and fifty of `yours`, and how many there are of each in all. */
   trouble: z.array(AwayTrouble),
-  troubles: z.object({ failed: Count, stands: Count, look: Count }),
-  /** Tasks that had failed, were cut off or stood at a limit before, and that nobody went on with. */
+  troubles: z.object({ failed: Count, stands: Count, look: Count, yours: Count }),
+  /**
+   * Tasks that had failed, were cut off, stood at a limit or were stopped by an agent before, or while the user was there
+   * and asked, and that nobody went on with.
+   */
   before: Count,
   /** When nothing ran although work was open, because the computer slept or Vecdo did not run. */
   off: z.array(z.object({ from: z.int(), to: z.int(), why: z.enum(['slept', 'off']) })),
-  /** Tasks that finished, without those that are among the `trouble`, and the same of the runs of automations. */
+  /**
+   * Tasks that finished, and the same of the runs of automations: without those that are among the `trouble`, but with
+   * those that only leave something to the user (`yours`).
+   */
   finished: Count,
   runs: Count,
   /** Tasks whose agents work now. */
@@ -63,9 +70,10 @@ export const BotAway = z.object({
   allowed: z.object({ all: Count, kept: Count, undo: Count }),
   /**
    * The questions of tasks that were answered in the user's place: by Vecdo Bot; by Vecdo itself, because the bot did not;
-   * and with what the agent recommends after the time that the user set (`Settings.answerAfter`).
+   * with what the agent recommends after the time that the user set (`Settings.answerAfter`); and by the Decider, like
+   * while the user had stopped the bot.
    */
-  answered: z.object({ bot: Count, itself: Count, late: Count }),
+  answered: z.object({ bot: Count, itself: Count, late: Count, decider: Count }),
   /** How much is set aside for the user now, all of `BotBoard.aside`. */
   aside: Count,
   /** What was spent with API keys, in US dollars. */
@@ -93,12 +101,17 @@ export function lasted(ms: number): string {
     .join(' ')
 }
 
+/** How much there is of all of it. */
+export const troubleCount = ({ failed, stands, look, yours }: BotAway['troubles']): number =>
+  failed + stands + look + yours
+
 /** What went wrong or stands still, in numbers, like "2 failed, 1 stands still". Empty: nothing that the engine knows. */
-export const troubleWords = ({ failed, stands, look }: BotAway['troubles']): string =>
+export const troubleWords = ({ failed, stands, look, yours }: BotAway['troubles']): string =>
   [
     many(failed, 'failed', 'failed'),
     many(stands, 'stands still', 'stand still'),
     many(look, 'needs a look', 'need a look'),
+    many(yours, 'waits for your decision', 'wait for your decision'),
   ]
     .filter(Boolean)
     .join(', ')
@@ -124,6 +137,7 @@ export const stillFor = (off: BotAway['off']): number => off.reduce((ms, { from,
 export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): string[] {
   const { finished, runs, working, allowed, answered, aside, spent } = away
   const still = stillFor(off)
+  const questions = answered.bot + answered.itself + answered.late + answered.decider
   return [
     bot?.what ?? '',
     troubleWords(troubles),
@@ -133,7 +147,7 @@ export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): stri
     pullWords(pulls),
     many(working, 'task still works', 'tasks still work'),
     many(allowed.all, 'thing allowed by Vecdo Bot', 'things allowed by Vecdo Bot'),
-    many(answered.bot + answered.itself + answered.late, 'question answered for you', 'questions answered for you'),
+    many(questions, 'question answered for you', 'questions answered for you'),
     many(aside, 'set aside for you', 'set aside for you'),
     spent > 0 ? `$${spent.toFixed(2)} spent with API keys` : '',
   ].filter(Boolean)

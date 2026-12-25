@@ -1,9 +1,11 @@
 import {
   type AwayTrouble,
   answeredItself,
+  type BotAction,
   type BotAway,
   type Chat,
   type Decision,
+  stoppedBy,
   type Turn,
   type TurnEvent,
   TurnReviews,
@@ -12,7 +14,16 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { allows } from './aside.ts'
-import type { KnownPull, KnownPulls, Store } from './store.ts'
+import { isOpen, managesOf } from './managing.ts'
+import {
+  type AwayTime,
+  type KnownPull,
+  type KnownPulls,
+  pointsLeft,
+  type StoppedByAgent,
+  type Store,
+  todoIn,
+} from './store.ts'
 import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
 
 // What the user is told when they come back after they handed over everything and were not asked, as the owner decided on
@@ -23,9 +34,16 @@ import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
 // - An agent that ended its turn says "finished", whatever became of the work. When the engine knows better, by its
 //   checks, a review or GitHub, the task is told among the trouble and not counted as finished.
 // - What went wrong is told as long as it is so, also after another day or another hand-over, until they put it away
-//   themselves, and even then its number stays. What somebody went on with since is not told any more.
+//   themselves, and even then its number stays. What somebody went on with since is not told any more. What ended while
+//   they were there and asked, between two hand-overs, they were told of then, and it is only that number.
 // - What does nothing makes no news of its own: a task that waits, pauses or hangs, an automation that Vecdo turned off, a
 //   time in which the computer slept, and Vecdo Bot itself when it stopped. Each is looked for.
+// - A task that an agent stopped looks like one that the user stopped, and a run that failed hides behind a newer one that
+//   only waits, or is put away by Vecdo itself: who stopped it and what Vecdo put away is written down, and the worst of
+//   the runs is what is told.
+// - A task that finished may leave something that only the user decides. The app does not list that while Vecdo Bot leads
+//   the task, and the bot leaves it to them without a word, so it is told here, unless a main chat hears of it, which passes
+//   it on. It is the one thing that is read from the answer of an agent, because it only adds to what needs the user.
 // - What they are not told meanwhile, like money that was spent, is told here.
 // - An old word of GitHub is told with its time, and a list that is cut says how much there is.
 
@@ -39,12 +57,12 @@ export interface KnownNow {
   problem: string | null
 }
 
-/** So much of the trouble is told one by one. The numbers beside it count all. */
+/** So much of the trouble is told one by one, and so much of what waits for a decision. The numbers beside it count all. */
 const LISTED = 50
 /** From here on a key that spent something is told, in percent of its budget for the month. */
 const NEARLY_USED = 80
 /** The worst first. */
-const TONES: AwayTrouble['tone'][] = ['failed', 'stands', 'look']
+const TONES: AwayTrouble['tone'][] = ['failed', 'stands', 'look', 'yours']
 
 /** How a task or a part of Vecdo stands, before it is said whose it is. */
 type Stands = Pick<AwayTrouble, 'tone' | 'what' | 'at'> & { detail?: string | null; until?: number | null }
@@ -61,7 +79,7 @@ interface Task {
 /**
  * What happened while everything was handed over, `null` when there was no such time or the user has put it away. `since`:
  * what is counted, like finished tasks, only since then, as for the summary of a day. What went wrong and is still so is
- * always told whole. `news`: whether there is anything to tell since then.
+ * always told whole. `news`: whether anything happened since then. That tasks work on is none by itself.
  */
 export function whileAway(
   store: Store,
@@ -69,7 +87,7 @@ export function whileAway(
   now: number,
   since?: number,
 ): { away: BotAway; news: boolean } | null {
-  const { time, turnedOff } = store.getAway()
+  const { time, turnedOff, tidied } = store.getAway()
   const { chatId: botId, everything } = store.getBot()
   if (!time || !botId) return null
   const open = time.to === null && store.handedEverything(now) !== null
@@ -80,16 +98,21 @@ export function whileAway(
   const kept = time.to === null ? (everything?.kept ?? []) : time.kept
   const { tasks, covers, isCovered } = coveredBy(store, botId, kept, to)
   const pullOf = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
-  const told = troubleOf(store, known, tasks, { since: time.since, pullOf, now })
-  const others = [
+  const told = troubleOf(store, known, tasks, { botId, time, tidied, pullOf, now })
+  const besides = [
     ...automationsOff(store, turnedOff, { since: time.since, covers }),
     ...followUpsLost(store, tasks, time.since),
     ...keysNearlyUsed(store, from, to),
   ]
-  const trouble = [...told.trouble, ...others].toSorted(
+  const trouble = [...told.trouble, ...besides].toSorted(
     (a, b) => TONES.indexOf(a.tone) - TONES.indexOf(b.tone) || b.at - a.at,
   )
   const of = (tone: AwayTrouble['tone']) => trouble.filter((one) => one.tone === tone).length
+  // What went wrong never pushes what they have to decide out of the list.
+  const [wrong, yours] = [
+    trouble.filter(({ tone }) => tone !== 'yours').slice(0, LISTED),
+    trouble.filter(({ tone }) => tone === 'yours').slice(0, LISTED),
+  ]
 
   // Each task once, whatever happened in it: what is wrong counts first, then what goes on.
   const done = tasks.filter(({ workspace, turn }) => {
@@ -113,16 +136,17 @@ export function whileAway(
   }
   const questions = decided.filter(({ category }) => category === 'question')
   const byBot = questions.filter((decision) => decision.byBot)
-  const late = questions.filter(({ byBot, chatId }) => !byBot && tasks.some(({ chat }) => chat.id === chatId))
+  const chatIds = new Set(tasks.map(({ chat }) => chat.id))
+  const others = questions.filter((decision) => !decision.byBot && chatIds.has(decision.chatId))
 
   const aside = store.listAside(Number.MAX_SAFE_INTEGER)
   const spent = store.spentBetween(from, to).reduce((sum, { usd }) => sum + usd, 0)
-  const bot = botStands(store, known, time.from)
+  const bot = botStands(store, known, time)
   const away: BotAway = {
     ...{ from, to, open, bot },
     ...{
-      trouble: trouble.slice(0, LISTED),
-      troubles: { failed: of('failed'), stands: of('stands'), look: of('look') },
+      trouble: [...wrong, ...yours],
+      troubles: { failed: of('failed'), stands: of('stands'), look: of('look'), yours: of('yours') },
     },
     before: told.before,
     off: time.off.flatMap((one) => {
@@ -140,17 +164,18 @@ export function whileAway(
     answered: {
       bot: byBot.filter((decision) => !answeredItself(decision)).length,
       itself: byBot.filter(answeredItself).length,
-      late: late.length,
+      late: others.filter(({ byVecdo }) => byVecdo).length,
+      decider: others.filter(({ byDecider }) => byDecider).length,
     },
     ...{ aside: aside.length, spent },
   }
   // A time in which nothing ran is no news by itself, nor a run that found nothing, so that a quiet day stays quiet.
   const quiet = store.quietRuns()
   const news =
-    finished.size + pulls.length + allowed.length + questions.length + told.working.size > 0 ||
+    finished.size + pulls.length + allowed.length + byBot.length + others.length > 0 ||
     [...runs].some((id) => !quiet.has(id)) ||
     aside.some((decision) => (decision.aside?.at ?? 0) >= from) ||
-    [...others, ...(bot ? [bot] : [])].some(({ at }) => at >= from) ||
+    [...besides, ...(bot ? [bot] : [])].some(({ at }) => at >= from) ||
     told.known.some((at) => at >= from) ||
     spent > 0
   return { away, news }
@@ -213,13 +238,29 @@ function troubleOf(
   store: Store,
   known: KnownNow,
   tasks: Told[],
-  { since, pullOf, now }: { since: number; pullOf: ReadonlyMap<string, KnownPull>; now: number },
+  of: {
+    botId: string
+    time: AwayTime
+    tidied: Record<string, number>
+    pullOf: ReadonlyMap<string, KnownPull>
+    now: number
+  },
 ) {
-  // What was put away is done with, and what somebody went on with is not as it was.
-  const open = tasks.filter(({ workspace, isLast }) => isLast && workspace.archivedAt === null)
+  const { botId, time, tidied, pullOf, now } = of
+  const { since, between } = time
+  /** Not what the user has seen, nor what ended while they were there and asked. */
+  const isNew = (at: number) => at >= since && !between.some(({ from, to }) => at >= from && at < to)
+  // What they put away is done with, and what somebody went on with is not as it was. What Vecdo put away by itself, like
+  // the older runs of an automation, they have not seen.
+  const isTidied = ({ id, archivedAt }: Workspace) => archivedAt !== null && tidied[id] === archivedAt
+  const open = tasks.filter(
+    ({ workspace, turn, isLast }) =>
+      isLast && (workspace.archivedAt === null || (isTidied(workspace) && isNew(turn.endedAt ?? 0))),
+  )
   const ended = open.filter(({ turn: { status, endedAt } }) => status === 'paused' || (endedAt ?? 0) >= since)
   const ends = store.endsOf(ended.filter(({ turn }) => turn.status !== 'running').map(({ turn }) => turn.id))
   const asking = store.askingBot()
+  const byAgent = store.stoppedByAgent(open.map(({ chat }) => chat))
   const stopped = store.listBotLog(500, { kinds: ['stop'], from: since }).toReversed()
   const stops = new Map(stopped.map((row) => [row.chatId, row]))
   // One line says it for all that the stop of Vecdo Bot or "Pause all" paused (`botStands`).
@@ -244,20 +285,22 @@ function troubleOf(
     }
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
-    if (status === 'stopped') {
-      // The user stopped it themselves, unless the log of the bot says that it did.
-      const stop = stops.get(chat.id)
-      if (stop && stop.at >= turn.createdAt) found.push({ task, is: { ...stoppedByBot(stop.text), at }, known: at })
-      continue
-    }
     if (status === 'paused' && isTogether(task)) continue
     const pull = pullOf.get(workspace.id)
-    const is = status === 'finished' ? notFine(events, at, pull) : endedAs(turn, events, at, now)
+    const leaves = isNew(at) ? todoIn(turn.result) : null
+    const left = leaves && !isPassedOn(store, botId, task) ? leaves : null
+    const is =
+      status === 'finished'
+        ? notFine(events, at, pull, left)
+        : status === 'stopped'
+          ? stopOf(byAgent.get(chat.id), stops.get(chat.id), at)
+          : endedAs(turn, events, at, now)
     if (!is) continue
-    if (is.at >= since) found.push({ task, is, known: is.at })
+    // Also where it only got worse while they were there, like a pull request that is red since: they never put it away.
+    if (isNew(is.at) || isNew(at)) found.push({ task, is, known: is.at })
     else if (status !== 'paused') before++
   }
-  const troubled = placesOf(found.map(({ task }) => task))
+  const troubled = placesOf(found.filter(({ is }) => is.tone !== 'yours').map(({ task }) => task))
   const trouble = togetherByRun(found).map(({ task: { chat, workspace, project }, is }) => ({
     ...{ tone: is.tone, name: said(store, chat.id, workspace.name, 80), project, what: is.what },
     ...{ detail: is.detail ? said(store, chat.id, is.detail, 200) : null, at: is.at, until: is.until ?? null },
@@ -309,8 +352,36 @@ function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now
   return { tone: 'stands', what, at, until: isOver ? null : waits.until }
 }
 
-/** What the engine knows that speaks against a turn which ended well, `null` for nothing. */
-function notFine(events: TurnEvent[], at: number, pull: KnownPull | undefined): Stands | null {
+/**
+ * Whether the main chat of a task reads what the task leaves to the user, so that it passes it on: it manages the task, and
+ * was told of its end or is when it ends its own turn. One that never heard of it, like without a login that has anything
+ * left, does not, nor one that failed, was stopped or was cut off in the turn in which it was told, until it ends one well.
+ */
+function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId } }: Task): boolean {
+  if (!leadChatId || leadChatId === botId) return false
+  const chat = store.findChat(leadChatId)
+  const workspace = chat && store.findWorkspace(chat.workspaceId)
+  if (!chat || !workspace || managesOf(store, { chat, workspace }) !== 'main') return false
+  // Every end that a main chat is to hear of has its row. Without one it managed the task only later.
+  const row = store
+    .listWakes({ chatId: chat.id })
+    .find(({ kind, about }) => kind === 'task.finished' && about.turnId === turn.id)
+  if (!row || row.status === 'dropped') return false
+  if (isOpen(chat)) return true
+  const endedWell = chat.status === 'finished' || (row.turnId && store.findTurn(row.turnId)?.status === 'finished')
+  return row.status === 'sent' && Boolean(endedWell)
+}
+
+/**
+ * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
+ * `null` for nothing.
+ */
+function notFine(
+  events: TurnEvent[],
+  at: number,
+  pull: KnownPull | undefined,
+  left: ReturnType<typeof todoIn>,
+): Stands | null {
   const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])))
   const reviews = new TurnReviews()
   for (const event of events) reviews.add(event)
@@ -320,9 +391,11 @@ function notFine(events: TurnEvent[], at: number, pull: KnownPull | undefined): 
     [...checks.values()].includes(false) ? 'its last checks did not pass' : '',
     REVIEWED[reviews.outcome?.review ?? 'fixed'],
   ].filter(Boolean)
-  if (why.length === 0) return null
-  const what = `Finished, but ${why.join(', and ')}`
-  return { tone: isRed ? 'failed' : 'look', what, at: isRed ? Math.max(at, pull.since) : at }
+  const leaves = left && `leaves ${left.count === 1 ? 'something' : `${left.count} things`} for you to decide`
+  const detail = left?.text ?? null
+  if (why.length === 0) return leaves ? { tone: 'yours', what: `Finished, and ${leaves}`, detail, at } : null
+  const what = `Finished, but ${[...why, ...(leaves ? [`it ${leaves}`] : [])].join(', and ')}`
+  return { tone: isRed ? 'failed' : 'look', what, detail, at: isRed ? Math.max(at, pull.since) : at }
 }
 
 const REVIEWED = {
@@ -332,28 +405,41 @@ const REVIEWED = {
   skipped: 'its review gave no answer',
 }
 
-/** The row of the log is `Stopped "name": why`, with the words of the bot after the name. */
-function stoppedByBot(row: string): Omit<Stands, 'at'> {
-  const why = row.slice(row.indexOf('": ') + 3)
-  return { tone: 'stands', what: 'Stopped by Vecdo Bot', detail: why }
+/**
+ * A task that an agent stopped. What the user stopped themselves (no `by`) is as they want it. The row of the log of the
+ * bot is `Stopped "name": why`, with its words after the name.
+ */
+function stopOf(by: StoppedByAgent | undefined, row: BotAction | undefined, at: number): Stands | null {
+  if (!by) return null
+  const detail = by === 'bot' && row ? row.text.slice(row.text.indexOf('": ') + 3) : null
+  return { tone: 'stands', what: stoppedBy({ byTask: true, byBot: by === 'bot' }), detail, at }
 }
 
-/** The runs of an automation that went wrong in one line, the newest, so that one of them never fills the list. */
+/**
+ * The runs of an automation in one line, so that one of them never fills the list: the worst, and of these the newest, so
+ * that a newer one which only waits never hides one that failed. What a run leaves to the user hides behind no other: only
+ * runs that leave the same are one line.
+ */
 function togetherByRun(found: Found[]): Found[] {
   const runs = new Map<string, Found[]>()
-  for (const one of found) {
-    const { automationId } = one.task.workspace
-    if (automationId) runs.set(automationId, [...(runs.get(automationId) ?? []), one])
-  }
+  const keyOf = ({ task: { workspace, turn }, is }: Found) =>
+    JSON.stringify([workspace.automationId, is.tone === 'yours', ...pointsOf(turn)])
+  for (const one of found)
+    if (one.task.workspace.automationId) runs.set(keyOf(one), [...(runs.get(keyOf(one)) ?? []), one])
   return found.flatMap((one) => {
-    const all = runs.get(one.task.workspace.automationId ?? '') ?? [one]
-    const newest = all.reduce((a, b) => (b.is.at > a.is.at ? b : a))
-    if (newest !== one) return []
+    const all = runs.get(keyOf(one)) ?? [one]
+    const [worst] = all.toSorted((a, b) => TONES.indexOf(a.is.tone) - TONES.indexOf(b.is.tone) || b.is.at - a.is.at)
+    if (worst !== one) return []
     if (all.length === 1) return [one]
-    const what = `${one.is.what}. ${count(all.length - 1, 'other run')} of the same automation went wrong or stand still too`
+    const s = all.length === 2 ? 's' : ''
+    const too = one.is.tone === 'yours' ? `leave${s} the same` : `went wrong or stand${s} still too`
+    const what = `${one.is.what}. ${count(all.length - 1, 'other run')} of the same automation ${too}`
     return [{ ...one, is: { ...one.is, what } }]
   })
 }
+
+/** What a run that finished leaves to the user. */
+const pointsOf = ({ status, result }: Turn) => (status === 'finished' ? pointsLeft(result) : [])
 
 /** The automations that Vecdo turned off by itself in that time, and that are off now. */
 function automationsOff(
@@ -410,23 +496,37 @@ function keysNearlyUsed(store: Store, from: number, to: number): AwayTrouble[] {
   })
 }
 
-/** Why Vecdo Bot itself does not lead or answer now, the first that counts. `from`: when nobody knows since when. */
-function botStands(store: Store, { problem }: KnownNow, from: number): BotAway['bot'] {
+/**
+ * Why Vecdo Bot itself does not lead or answer now, the first that counts. What became of it after that time is over is
+ * nothing of that time, and never hides what was so in it. `from`: when nobody knows since when.
+ */
+function botStands(store: Store, known: KnownNow, time: AwayTime): BotAway['bot'] {
+  const { from, to } = time
   const { chatId, stopped, halted } = store.getBot()
+  const isThen = (at: number) => to === null || at <= to
   if (!store.botIsOn()) return null
   const { all } = store.getPause()
-  if (stopped) return { what: 'You stopped Vecdo Bot, with the tasks that it led', detail: null, at: stopped.at }
-  if (all !== null) return { what: 'You paused everything, until you resume it', detail: null, at: all }
-  if (halted) {
+  if (stopped && isThen(stopped.at))
+    return { what: 'You stopped Vecdo Bot, with the tasks that it led', detail: null, at: stopped.at }
+  if (all !== null && isThen(all)) return { what: 'You paused everything, until you resume it', detail: null, at: all }
+  if (halted && isThen(halted.at)) {
     const what = 'Vecdo Bot answers nothing any more, because something may be wrong'
     return { what, detail: upperFirst(inLine(halted.why, 300)), at: halted.at }
   }
-  const last = chatId ? store.findChat(chatId)?.lastTurn : null
-  // By its last turn, so that it is news once and not at every look.
-  const at = last?.endedAt ?? from
-  if (problem) return { what: 'Vecdo Bot has no login to work on', detail: inLine(problem, 300), at }
-  if (last?.status === 'failed') {
-    return { what: 'The last turn of Vecdo Bot failed', detail: inLine(last.failure?.message ?? '', 200) || null, at }
+  const chat = chatId ? store.findChat(chatId) : undefined
+  const last = chat?.lastTurn
+  // By its last turn in that time, so that it is news once and not at every look.
+  const then = chat && last && !isThen(last.createdAt) ? turnBefore(store, chat, to ?? 0) : last
+  const at = then?.endedAt ?? from
+  const problem = to === null ? known.problem : time.problem
+  if (problem) {
+    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no login to work on`
+    return { what, detail: inLine(problem, 300), at }
   }
-  return last?.status === 'interrupted' ? { what: 'The last turn of Vecdo Bot was cut off', detail: null, at } : null
+  // It works again.
+  if (last?.status === 'finished') return null
+  if (then?.status === 'failed') {
+    return { what: 'The last turn of Vecdo Bot failed', detail: inLine(then.failure?.message ?? '', 200) || null, at }
+  }
+  return then?.status === 'interrupted' ? { what: 'The last turn of Vecdo Bot was cut off', detail: null, at } : null
 }

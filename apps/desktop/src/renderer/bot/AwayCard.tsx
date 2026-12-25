@@ -1,4 +1,4 @@
-import { type BotAway, troubleWords } from '@vecdo/protocol'
+import { type BotAway, troubleCount, troubleWords } from '@vecdo/protocol'
 import { type Ref, useState } from 'react'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconChevronUp from '../assets/icon-chevron-up-14.svg'
@@ -21,7 +21,8 @@ import { untilWord } from './plan.ts'
 /**
  * "While you were away" at the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what happened while
  * everything was handed over and they were not asked. What went wrong or stands still comes first, each with its task to
- * open, then what finished, was allowed and was answered, in numbers of the engine. It stays until "Got it".
+ * open, then what finished, was allowed and was answered, in numbers of the engine. It stays until "Got it", or until
+ * they hand everything over anew: then the chat keeps its numbers.
  */
 export function AwayCard({
   away,
@@ -45,13 +46,13 @@ export function AwayCard({
   const { busy, problem, say } = useSaying()
   const now = Date.now()
   if (folded) {
-    const { wrong, rest } = foldedAway(away)
+    const { wrong, rest, tone } = foldedAway(away)
     return (
       <div className={styles.end}>
         <button type="button" className={styles.line} aria-expanded={false} onClick={() => onFold(false)}>
           <span className={styles.lineTitle}>{awayTitle(away)}</span>
           <span className={styles.lineWords}>
-            {wrong && <span className={styles.wrong}>{wrong}</span>}
+            {wrong && <span className={tone === 'failed' ? styles.wrong : styles.stands}>{wrong}</span>}
             {wrong && rest && ' · '}
             {rest}
           </span>
@@ -144,12 +145,11 @@ function Trouble({
 }) {
   const [all, setAll] = useState(false)
   if (rows.length === 0) return null
-  const { failed, stands, look } = troubles
   const shown = all ? rows : rows.slice(0, FIRST_TROUBLE)
-  const others = failed + stands + look - rows.length
+  const others = troubleCount(troubles) - rows.length
   return (
     <div className={styles.trouble}>
-      <p className={failed > 0 ? styles.wrong : styles.stands}>{troubleWords(troubles)}</p>
+      <p className={troubles.failed > 0 ? styles.wrong : styles.stands}>{troubleWords(troubles)}</p>
       {shown.map(({ key, tone, name, project, what, detail, since, workspaceId }) => {
         const words = (
           <>

@@ -35,6 +35,7 @@ import { DecisionCard } from '../task/DecisionCard.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { LatestTab } from '../task/LatestTab.tsx'
+import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
@@ -422,7 +423,10 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, showedFor, folded, asides])
-  const happened = useWhileAway(client, bot)
+  const answers = useAllKept()
+  const happened = useWhileAway(client, bot, (workspaceId, at) =>
+    chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
+  )
   const card = useRef<HTMLElement>(null)
   /** A press in the moment after the card grew, folded or went away was meant for what stood there before. */
   const meant = useMeant('')

@@ -284,6 +284,12 @@ export function pausedBy({ by, why }: { by: 'user' | 'account'; why?: string | u
   return by === 'user' ? 'Paused by you' : 'Paused, because its account is paused'
 }
 
+/** Who stopped a task, in the words of its chat: what an agent did is never told as something that the user did. */
+export function stoppedBy({ byTask, byBot }: { byTask?: boolean | undefined; byBot?: boolean | undefined }): string {
+  if (byBot) return 'Stopped by Vecdo Bot'
+  return byTask ? 'Stopped by the agent of another task' : 'Stopped by you'
+}
+
 /** What it says of that after `pausedBy` and the time. */
 export function pausedDetail(paused: { kept: number; cut?: boolean | undefined; why?: string | undefined }): string {
   const { kept, cut, why } = paused
@@ -791,8 +797,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     title: z.string().nullable(),
     items: z.array(Delivered).min(1).max(MOST_DELIVERED),
   }),
-  // "engine" means the engine was shut down or crashed while the turn was running.
-  z.object({ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) }),
+  // "engine" means the engine was shut down or crashed while the turn was running. `byTask`: not the user pressed Stop, but
+  // the agent of another task did, like of its main chat, and with `byBot` Vecdo Bot. Older engines do not say it.
+  z.object({
+    ...{ type: z.literal('turn.stopped'), by: z.enum(['user', 'engine']) },
+    ...{ byTask: z.boolean().optional(), byBot: z.boolean().optional() },
+  }),
   // The task was paused (`pause.start`): its agent ended the step that ran, and stopped. Nothing wakes it until it is
   // resumed. `by`: the user, or an account that was paused at its time, whose task then goes on with another login when
   // one can, and else says why not and waits for the user. `kept`: how many questions and permissions waited, which are
@@ -3523,6 +3533,8 @@ export const BotTask = z.object({
   detail: z.string().nullable(),
   /** What it asks waits for Vecdo Bot, which looks at it first, and for nobody else yet. Older engines do not say it. */
   asksBot: z.literal(true).optional(),
+  /** Whose agent stopped it, where it was not the user: one of another task, or Vecdo Bot. */
+  stoppedBy: z.enum(['task', 'bot']).optional(),
   /** When something of it last changed. */
   at: z.int(),
 })

@@ -647,7 +647,7 @@ export class BotTools {
     if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
-    await this.#runner.stop(turn.id, 'user')
+    await this.#runner.stop(turn.id, 'user', 'bot')
     this.#tells(chat.id)
     this.#runner.notice(turn.id, `Vecdo Bot stopped this task: ${reason}`)
     if (!main) return `Stopped "${workspace.name}". What it has done stays.`

@@ -20,6 +20,7 @@ import {
   type BotAnswer,
   type BotAway,
   type BotPull,
+  type BotTask,
   type BotTold,
   botSubject,
   type Change,
@@ -282,6 +283,15 @@ export interface AwayTime {
   kept: string[]
   /** When nothing ran although work was open. */
   off: BotAway['off']
+  /**
+   * The user's own time between two of these, when they never put the first away: what ended then they were told of as
+   * always, so it is not told as something that happened while they were away.
+   */
+  between: { from: number; to: number }[]
+  /** Its summary, as things stood when it ended, for the chat when they never put it away and hand over anew. */
+  unsaid: string | null
+  /** Why Vecdo Bot had no login to work on when it ended, `null` when it had one: later nobody could tell. */
+  problem: string | null
 }
 
 /** What the engine keeps for when the user comes back, beside `BotState`, which is read all the time. */
@@ -293,10 +303,14 @@ export interface AwayState {
   told: BotTold | null
   /** The automations that Vecdo turned off by itself in that time, by their ids, and when. */
   turnedOff: Record<string, number>
+  /** The tasks that Vecdo put away by itself since then, like older runs of automations, by their ids, and when. */
+  tidied: Record<string, number>
 }
 
-const NO_AWAY: AwayState = { time: null, day: null, told: null, turnedOff: {} }
-const awaySince = (from: number, since = from): AwayTime => ({ from, since, to: null, kept: [], off: [] })
+const NO_AWAY: AwayState = { time: null, day: null, told: null, turnedOff: {}, tidied: {} }
+const awaySince = (from: number, since = from, between: AwayTime['between'] = []): AwayTime => ({
+  ...{ from, since, to: null, kept: [], off: [], between, unsaid: null, problem: null },
+})
 
 /** A pull request as GitHub said it at the last look, and since when it is so. */
 export type KnownPull = BotPull & { since: number }
@@ -325,17 +339,21 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 ])
 
 /**
- * What the status of an answer leaves to the user (`decide`): its first point in one line, and how many there are. `null`
- * when it leaves nothing, or has no status. The last status counts: an agent that goes on without a tool, like after a
- * message of the user, writes its next answer behind the one before.
+ * What the status of an answer leaves to the user (`decide`), point by point. The last status counts: an agent that goes on
+ * without a tool, like after a message of the user, writes its next answer behind the one before.
  */
-export function todoIn(answer: string | null): { text: string; count: number } | null {
+export function pointsLeft(answer: string | null): string[] {
   const json = lastStatusJson(answer ?? '')
-  const points = json === null ? undefined : readStatus(json)?.find(({ kind }) => kind === 'decide')
-  const [first] = points?.items ?? []
-  if (!points || first === undefined) return null
+  return (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
+}
+
+/** The first of these points in one line, and how many there are. `null` when an answer leaves nothing. */
+export function todoIn(answer: string | null): { text: string; count: number } | null {
+  const points = pointsLeft(answer)
+  const [first] = points
+  if (first === undefined) return null
   const line = first.replace(/\s+/g, ' ').trim()
-  return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: points.items.length }
+  return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: points.length }
 }
 
 /** How long the point of `todoIn` is at most: it is for one line of a list, and goes with every change of its chat. */
@@ -352,6 +370,9 @@ function endStatus(event: TurnEvent): Turn['status'] | undefined {
 
 /** A row of the wake queue: something that happened, which a chat is told about (`wakes.ts`). */
 export type Wake = typeof wakes.$inferSelect
+
+/** Whose agent stopped a task, where it was not the user: one of another task, or Vecdo Bot. */
+export type StoppedByAgent = NonNullable<BotTask['stoppedBy']>
 
 /**
  * Who answers a question. `vecdo`: with the option that the agent recommended, because nobody answered in time.
@@ -386,6 +407,8 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
   readonly #resting = new Map<string, { turnId: string; rests: Rests | null; asked: Rests['todo'] }>()
+  /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
+  readonly #stops = new Map<string, StoppedByAgent | null>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
   /**
@@ -819,9 +842,13 @@ export class Store {
 
   /**
    * Everything is handed over since then, until a time or until the user takes it back, or with `null` no longer. With it
-   * begins or ends the time of which they are told when they come back.
+   * begins or ends the time of which they are told when they come back. `end`: see `AwayTime`.
    */
-  setEverything(everything: BotState['everything'], now = Date.now()): void {
+  setEverything(
+    everything: BotState['everything'],
+    now = Date.now(),
+    end: Partial<Pick<AwayTime, 'unsaid' | 'problem'>> = {},
+  ): void {
     const { everything: before } = this.getBot()
     const { time, turnedOff } = this.getAway()
     this.#db.transaction(() => {
@@ -830,9 +857,11 @@ export class Store {
         // What went wrong in a time before it, and what they never looked at, is still told.
         const since = time?.since ?? everything.at
         const still = Object.entries(turnedOff).filter(([, at]) => at >= since)
-        this.changeAway({ time: awaySince(everything.at, since), turnedOff: Object.fromEntries(still) })
+        const own = time && time.to !== null ? [{ from: time.to, to: everything.at }] : []
+        const between = [...(time?.between ?? []), ...own]
+        this.changeAway({ time: awaySince(everything.at, since, between), turnedOff: Object.fromEntries(still) })
       } else if (!everything && before && time) {
-        this.changeAway({ time: { ...time, to: Math.min(now, before.until ?? now), kept: before.kept } })
+        this.changeAway({ time: { ...time, to: Math.min(now, before.until ?? now), kept: before.kept, ...end } })
       }
     })
     if (!everything) this.removeGranted(handedEverythingSubject().what)
@@ -1905,6 +1934,14 @@ export class Store {
         : [],
     )
     return [...new Set(paths)]
+  }
+
+  /** Vecdo put a task away by itself: what went wrong in it, or what it leaves, the user is told as if it were there. */
+  markTidied({ id, archivedAt }: Pick<Workspace, 'id' | 'archivedAt'>): void {
+    const { time, tidied } = this.getAway()
+    if (!time || archivedAt === null) return
+    const still = Object.entries(tidied).filter(([, at]) => at >= time.since)
+    this.changeAway({ tidied: { ...Object.fromEntries(still), [id]: archivedAt } })
   }
 
   /** Archives a task, or brings it back with `null`. One that is put away is no longer handed to Vecdo Bot. */
@@ -3908,6 +3945,31 @@ export class Store {
       .orderBy(asc(events.seq))
       .all()
       .map(({ event }) => event)
+  }
+
+  /** Which of these chats an agent stopped, and not the user: the agent of another task, or Vecdo Bot. By their ids. */
+  stoppedByAgent(chats: readonly Pick<Chat, 'id' | 'status' | 'lastTurn'>[]): Map<string, StoppedByAgent> {
+    const turnOf = ({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>) =>
+      status === 'stopped' && lastTurn ? lastTurn.id : null
+    const asked = chats.flatMap((chat) => turnOf(chat) ?? []).filter((id) => !this.#stops.has(id))
+    for (let first = 0; first < asked.length; first += 500) {
+      const some = asked.slice(first, first + 500)
+      const isStop = sql`${events.event} like ${'{"type":"turn.stopped"%'}`
+      const rows = this.#db
+        .select()
+        .from(events)
+        .where(and(inArray(events.turnId, some), isStop))
+        .all()
+      for (const id of some) this.#stops.set(id, null)
+      for (const { turnId, event } of rows)
+        if (event.type === 'turn.stopped' && event.byTask) this.#stops.set(turnId, event.byBot ? 'bot' : 'task')
+    }
+    return new Map(
+      chats.flatMap((chat) => {
+        const by = this.#stops.get(turnOf(chat) ?? '')
+        return by ? [[chat.id, by] as const] : []
+      }),
+    )
   }
 
   /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */

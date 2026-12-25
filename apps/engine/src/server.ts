@@ -190,6 +190,7 @@ class Connection implements Viewer, Speaker {
   readonly #devices: Devices
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
+  readonly #vecdoBot: VecdoBot
   /** What the device of this connection signs to prove itself, which no other connection gets. */
   readonly #challenge: string
   /**
@@ -256,6 +257,7 @@ class Connection implements Viewer, Speaker {
     this.#devices = devices
     this.#confirmations = confirmations
     this.#letDo = letDo
+    this.#vecdoBot = vecdoBot
     this.#challenge = devices.challenge()
     /** The device of this connection, for what only a device asks. */
     const own = (): string => {
@@ -759,6 +761,8 @@ class Connection implements Viewer, Speaker {
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
     }
+    // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
+    if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
 
