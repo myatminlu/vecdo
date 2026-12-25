@@ -112,18 +112,48 @@ export async function listedIn(cwd: string, env: Record<string, string> = {}): P
     })
 }
 
+/** How a system says that a file is where a folder of a path was. Windows only says that nothing is there. */
+const isNoFolder = (error: unknown) => ['ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')
+
 /** What is at a path that an index names: `null` when nothing is, and `blocked` when a file is where its folder was. */
 function lookAt(cwd: string, path: string): Stats | 'blocked' | null {
   try {
     return lstatSync(join(cwd, path), { throwIfNoEntry: false }) ?? null
   } catch (error) {
-    if (['ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')) return 'blocked'
+    if (isNoFolder(error)) return 'blocked'
     throw error
   }
 }
 function foundAt(cwd: string, path: string): Stats | null {
   const found = lookAt(cwd, path)
   return found === 'blocked' ? null : found
+}
+
+/**
+ * Whether something stands in the way of what git writes at a path that an index names: what is there, or a file where
+ * its folder was. Of such a file Windows says only that nothing is there, so the folders above are looked at too, each
+ * of them once (`above`).
+ */
+function isInTheWay(cwd: string, path: string, above: Map<string, boolean>): boolean {
+  return lookAt(cwd, path) !== null || isBehindFile(cwd, path, above)
+}
+
+/** Whether the nearest thing that is there above a path is no folder. */
+function isBehindFile(cwd: string, path: string, known: Map<string, boolean>): boolean {
+  const above = dirname(path)
+  if (above === '.' || above === path) return false
+  const before = known.get(above)
+  if (before !== undefined) return before
+  let behind: boolean
+  try {
+    const found = statSync(join(cwd, above), { throwIfNoEntry: false })
+    behind = found ? !found.isDirectory() : isBehindFile(cwd, above, known)
+  } catch (error) {
+    if (!isNoFolder(error)) throw error
+    behind = true
+  }
+  known.set(above, behind)
+  return behind
 }
 
 const isThere = (cwd: string, { path }: Listed): boolean => foundAt(cwd, path) !== null
@@ -582,7 +612,10 @@ export class Backups {
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
     // What git was told not to look at was kept too, and stands in the way of what comes in its place, as does a file
     // where its folder was.
-    const unlooked = (await listedIn(path)).filter((file) => file.unlooked.length > 0 && lookAt(path, file.path))
+    const above = new Map<string, boolean>()
+    const unlooked = (await listedIn(path)).filter(
+      (file) => file.unlooked.length > 0 && isInTheWay(path, file.path, above),
+    )
     try {
       await tellToLook(path, unlooked, true)
       await putBack(path, kept.branch, commit)
