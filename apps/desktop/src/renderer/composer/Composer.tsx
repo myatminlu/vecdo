@@ -27,6 +27,7 @@ import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import iconLogin from '../assets/icon-you.svg'
 import { bridge } from '../engine.ts'
+import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
 import { QuoteLine } from '../parts/QuoteLine.tsx'
@@ -707,7 +708,7 @@ export function Composer({
     if (!canAdd) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       const what = shortcutOf(event, MAC)
-      if ((what !== 'files' && what !== 'folder') || event.defaultPrevented) return
+      if ((what !== 'files' && what !== 'folder') || event.defaultPrevented || isOfShell(event, MAC)) return
       if (takesFiles() !== section.current) return
       // Also where nothing opens: ⌘U is no underline in a message.
       event.preventDefault()

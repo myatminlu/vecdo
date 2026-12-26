@@ -118,6 +118,14 @@ export function AutomationsPage({
             </p>
           </>
         )}
+        {automations.length > 0 && service && !service.supported && (
+          <div className={styles.note}>
+            <Icon src={iconClock} />
+            <p className={styles.noteText}>
+              Automations run while Vecdo runs. After your computer restarts, open Vecdo once, so that they go on.
+            </p>
+          </div>
+        )}
         {service?.supported && !service.on && (
           <div className={styles.note}>
             <Icon src={iconClock} />
