@@ -90,12 +90,15 @@ test('in the chat, a switch that was taken back says so, and a task says that th
     at(2, { type: 'tasks.switched', ...event, id: 's2' }),
     at(3, { type: 'tasks.switched', ...event, id: 's3', back: 's2' }),
     at(4, { type: 'account.switched', from: 'saya', to: 'yec', by: 'bot', model: 'opus', effort: 'xhigh' }),
+    // One that could take nothing back leaves the switch as it is, which can be tried again.
+    at(5, { type: 'tasks.switched', ...event, id: 's4', back: 's1', moved: [] }),
   ])
   const lines = blocks.flatMap((block) => (block.type === 'tasks.switched' ? [[block.id, block.undone]] : []))
   expect(lines).toEqual([
     ['s1', false],
     ['s2', true],
     ['s3', false],
+    ['s4', false],
   ])
   expect(blocks.find(({ type }) => type === 'note')).toMatchObject({
     note: { kind: 'switched', byUser: { model: 'opus', effort: 'xhigh', byBot: true } },

@@ -214,8 +214,8 @@ const VOICE_DAY = 'voiceDay'
  */
 export type Paused = { all: number | null; pausing: Record<string, { by: 'user' | 'account'; at: number }> }
 
-/** With what a chat goes on, as the user chose it for later (`Store.choose`). `by`: who did it for them. */
-export type Chosen = WorksWith & { by: 'user' | 'bot' }
+/** With what a chat goes on, as the user chose it for later (`Store.choose`). `by`: who did it for them, and when. */
+export type Chosen = WorksWith & { by: 'user' | 'bot'; at: number }
 
 /** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
 export interface BotState {
@@ -1035,8 +1035,8 @@ export class Store {
    * Keeps with what a chat goes on, so that neither the end of the turn that runs nor that of the engine loses it. The
    * next turn there takes it (`goesOnAs`), whoever starts it, and it starts none.
    */
-  choose(chatId: string, chosen: Chosen | null): void {
-    this.#keepChosen(chatId, chosen)
+  choose(chatId: string, chosen: Omit<Chosen, 'at'> | null): void {
+    this.#keepChosen(chatId, chosen && { ...chosen, at: Date.now() })
     this.#chatChanged(chatId)
   }
 
@@ -1054,8 +1054,20 @@ export class Store {
 
   /** A turn with who goes on after it: who worked there last, unless the user chose someone else since. */
   goesOnAs<T extends WorksWith & { chatId: string }>(turn: T): T {
-    const { accountId, model, effort } = this.chosenFor(turn.chatId) ?? turn
+    const { accountId, model, effort } = this.#chosenStill(turn) ?? turn
     return { ...turn, accountId, model, effort }
+  }
+
+  /**
+   * What was chosen after a turn, while it may still be used there: not a login that was removed, and in a task that
+   * Vecdo Bot leads none that the bot chose for the user and that they do not tick for it any more.
+   */
+  #chosenStill({ chatId, accountId }: WorksWith & { chatId: string }): Chosen | null {
+    const chosen = this.chosenFor(chatId)
+    if (!chosen || this.getAccount(chosen.accountId).removedAt !== null) return null
+    if (chosen.by === 'user' || chosen.accountId === accountId) return chosen
+    const isTicked = this.getSettings().vecdoBot?.logins.includes(chosen.accountId) === true
+    return isTicked || !this.ledByBot(chatId) ? chosen : null
   }
 
   setPause(value: Paused): PauseState {
@@ -2232,7 +2244,7 @@ export class Store {
     // Only for the one chat that needs it, because it reads the events of the turn.
     const isBot = lastTurn !== null && chat.id === this.getBot().chatId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
-    const chosen = this.chosenFor(chat.id)
+    const chosen = lastTurn && this.#chosenStill(lastTurn)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...{
@@ -4053,14 +4065,26 @@ export class Store {
   }
 
   /** The switches of tasks in the chat of Vecdo Bot (vecdo-bot-switch.ts), the newest first. */
-  switchesOf(chatId: string): Extract<TurnEvent, { type: 'tasks.switched' }>[] {
+  switchesOf(chatId: string): { at: number; event: Extract<TurnEvent, { type: 'tasks.switched' }> }[] {
     return this.#db
-      .select({ event: events.event })
+      .select({ at: events.at, event: events.event })
       .from(events)
       .where(and(eq(events.chatId, chatId), sql`${events.event} like '{"type":"tasks.switched"%'`))
       .orderBy(desc(events.seq))
       .all()
-      .flatMap(({ event }) => (event.type === 'tasks.switched' ? [event] : []))
+      .flatMap(({ at, event }) => (event.type === 'tasks.switched' ? [{ at, event }] : []))
+  }
+
+  /** Whether the user themselves switched a turn to something else after this time, in the task. */
+  userSwitched(turnId: string, since: number): boolean {
+    return this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(
+        and(eq(events.turnId, turnId), gt(events.at, since), sql`${events.event} like '{"type":"account.switched"%'`),
+      )
+      .all()
+      .some(({ event }) => event.type === 'account.switched' && event.by === 'user')
   }
 
   /** The same with when each happened and its number in the chat. */

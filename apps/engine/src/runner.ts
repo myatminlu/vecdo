@@ -139,7 +139,7 @@ import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { filesText } from './vecdo-bot-files.ts'
-import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
+import { accessOf, botRules, closedFor, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
@@ -1196,9 +1196,12 @@ export class Runner {
       )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
-    const account = this.#mayWork({ accountId, model, effort }, by === 'user')
-    if (by === 'user') this.#store.noteUse(account, model, effort)
     const same = turn.accountId === accountId && turn.model === model && (turn.effort ?? null) === effort
+    // Who works there already goes on, also when nothing may begin on that account now: a switch is only taken back.
+    const account = same
+      ? this.#store.getAccount(accountId)
+      : this.#mayWork({ accountId, model, effort }, by === 'user')
+    if (by === 'user') this.#store.noteUse(account, model, effort)
     running.next = same ? null : { account, model, effort, by }
     this.#store.choose(turn.chatId, same ? null : { accountId, model, effort, by })
     const makeWay = () => {
@@ -2832,15 +2835,23 @@ export class Runner {
       // A stop can come while nothing runs, like between the review and the fix: then nothing starts any more.
       if (running.stoppedBy) return running.stoppedBy
       if (running.next && takesMessages) {
-        input = this.#handOver(turn, running, plain, running.next, worked)
-        plain = input
+        const { next } = running
         running.next = null
-        // Who the user chose begins anew, also with what it may try at its own limit.
-        tried.clear()
-        limit = undefined
-        worked = false
-        began = false
-        running.tries = noTries()
+        const why = this.#closedSince(turn, input.account, next)
+        if (why) {
+          this.#store.choose(turn.chatId, null)
+          this.#notice(turn, `The task stays with ${input.account.label}, because ${next.account.label} ${why}.`)
+          again('the switch to another account was not done')
+        } else {
+          input = this.#handOver(turn, running, plain, next, worked)
+          plain = input
+          // Who the user chose begins anew, also with what it may try at its own limit.
+          tried.clear()
+          limit = undefined
+          worked = false
+          began = false
+          running.tries = noTries()
+        }
       }
       const { account } = input
       tried.add(account.id)
@@ -2999,6 +3010,18 @@ export class Runner {
       const timer = setTimeout(done, ms)
       running.wake = done
     })
+  }
+
+  /**
+   * Why a switch that waited for the end of a step is not done any more, like when the user paused that account since.
+   * What they chose in the task themselves counts, also a paused one, but not one that they removed.
+   */
+  #closedSince({ chatId }: Turn, now: Account, { account: { id }, model, by }: NonNullable<Running['next']>) {
+    const account = this.#store.getAccount(id)
+    if (by === 'user') return account.removedAt === null ? null : 'was removed'
+    // With the same login only the model or the effort changes.
+    if (id === now.id) return null
+    return closedFor(account, model, this.#store.ledByBot(chatId) ? botRules(this.#store) : { logins: [id], keep: 0 })
   }
 
   /**

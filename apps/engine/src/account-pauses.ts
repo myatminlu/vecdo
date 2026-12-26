@@ -160,6 +160,10 @@ export class AccountPauses {
     if (last?.id !== turn.id || last.status === 'running') return null
     // The user paused the task themselves meanwhile: it stays paused.
     if (last.status === 'paused' && !stoppedWithAccount(this.#store, last)) return null
+    // The user chose another login for it meanwhile, which goes on in its place.
+    const chosen = this.#store.goesOnAs(last)
+    const account = this.#store.getAccount(chosen.accountId)
+    if (account.id !== paused.id) return isPaused(account) ? this.instead(last) : this.#again(chosen, account)
     const { chatId, model, effort } = turn
     const which = ofBot(this.#store, chatId) ? ' that you ticked for Vecdo Bot' : ''
     let why = `${paused.label} is paused, and no other account of ${FAMILY_NAMES[paused.family]}${which} can go on with this model now.`

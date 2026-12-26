@@ -171,7 +171,7 @@ export class BotTools {
         return args.back === true
           ? this.#switches.back(caller.turn)
           : this.#switches.switch(caller.turn, {
-              tasks: listed(args.tasks).map((which) => this.#task(which).chat.id),
+              tasks: this.#chatsOf(listed(args.tasks)),
               projects: listed(args.projects).map((which) => this.#project(which)),
               ...{ everything: args.everything === true, working: args.working === true, from: text('from') },
               ...{ login: text('login'), model: text('model'), effort: text('effort') },
@@ -726,13 +726,9 @@ export class BotTools {
   }
 
   /** By the start of its id, as on the board, or its name. Never the chat of the bot itself. */
-  #task(which: string): Task {
+  #task(which: string, all = this.#everyTask()): Task {
     const wanted = alike(which)
     if (!wanted) throw new BotRefused('Say which task: its id as on the board, or its name.')
-    const all = this.#store.listChats().flatMap((chat): Task[] => {
-      const workspace = this.#store.findWorkspace(chat.workspaceId)
-      return workspace && !this.#bot.is(chat.id) ? [{ workspace, chat }] : []
-    })
     const byId = /^[0-9a-f-]{8,}$/.test(wanted) ? all.filter(({ chat }) => chat.id.startsWith(wanted)) : []
     const named = all.filter(({ workspace }) => alike(workspace.name) === wanted)
     const found = byId.length > 0 ? byId : named
@@ -741,6 +737,19 @@ export class BotTools {
     throw new BotRefused(
       `Several tasks are called "${which}": ${found.map(({ chat }) => shortId(chat.id)).join(', ')}. Use the id.`,
     )
+  }
+
+  /** All of them, read once for several names. */
+  #everyTask(): Task[] {
+    return this.#store.listChats().flatMap((chat): Task[] => {
+      const workspace = this.#store.findWorkspace(chat.workspaceId)
+      return workspace && !this.#bot.is(chat.id) ? [{ workspace, chat }] : []
+    })
+  }
+
+  #chatsOf(names: string[]): string[] {
+    const all = names.length > 0 ? this.#everyTask() : []
+    return names.map((which) => this.#task(which, all).chat.id)
   }
 
   /** A task that it leads. The others are the owner's own. */

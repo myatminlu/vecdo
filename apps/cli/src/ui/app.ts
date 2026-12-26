@@ -588,8 +588,9 @@ class App {
     const { lastTurn } = task.chat
     this.#worker = this.#accounts.find((a) => a.id === lastTurn?.accountId)
     // An account that was chosen here and not used was meant for something else, like a new task.
-    const account = this.#accounts.find((a) => a.id === lastTurn?.accountId)
-    if (account && lastTurn) this.#use(account, lastTurn.model, lastTurn.effort)
+    const next = task.chat.next ?? lastTurn
+    const account = this.#accounts.find((a) => a.id === next?.accountId)
+    if (account && next) this.#use(account, next.model, next.effort)
     else this.#use(this.#account, this.#model)
     this.#last = null
 
@@ -1243,7 +1244,7 @@ class App {
     const [first] = cutOff
     for (const { chat } of cutOff) {
       if (!chat.lastTurn) continue
-      const { accountId, model, effort } = chat.lastTurn
+      const { accountId, model, effort } = chat.next ?? chat.lastTurn
       const turn = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: CONTINUE }
       await this.#client.request('turn.start', turn)
     }

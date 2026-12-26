@@ -592,8 +592,9 @@ export function transcript(events: ChatEvent[]): Block[] {
         blocks.push({ ...event, key })
         break
       case 'tasks.switched': {
+        // One of which nothing could be given back is not taken back.
         const before = blocks.find((block) => block.type === 'tasks.switched' && block.id === event.back)
-        if (before?.type === 'tasks.switched') before.undone = true
+        if (before?.type === 'tasks.switched' && event.moved.length > 0) before.undone = true
         blocks.push({ ...event, key, undone: false })
         break
       }

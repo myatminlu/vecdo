@@ -8,6 +8,7 @@ import {
   type Params,
   percentLeft,
   type Turn,
+  type WorksWith,
 } from '@vecdo/protocol'
 import { systemProgram, windowsPowerShell } from './platform.ts'
 import { type ChildProcess, spawn } from './processes.ts'
@@ -26,6 +27,9 @@ const RETRY_MS = 30 * 60_000
 const AFTER_RESET_MS = 60_000
 /** How far apart tasks go on that got another login together, because each start keeps the computer busy for a while. */
 export const APART_MS = 5_000
+/** Whether two of these work with the same login, model and effort. */
+export const isSameWork = (one: WorksWith, other: WorksWith): boolean =>
+  one.accountId === other.accountId && one.model === other.model && (one.effort ?? null) === (other.effort ?? null)
 /** A turn that a shutdown cut off longer ago than this is the user's to go on with. */
 const RECENT_MS = 12 * 60 * 60_000
 /** How often in a row a task goes on after a shutdown before it waits for the user, in case it brings the engine down. */
@@ -173,12 +177,10 @@ export class GoingOn {
     for (const [index, chatId] of waiting.entries()) {
       const { lastTurn } = this.#store.getChat(chatId)
       if (!lastTurn) continue
-      const until = Date.now() + index * APART_MS
-      this.#store.append(lastTurn, {
-        type: 'turn.waits',
-        accountId: this.#store.goesOnAs(lastTurn).accountId,
-        until,
-      })
+      const { accountId, model } = this.#store.goesOnAs(lastTurn)
+      // Taken back to one that is still at its limit, it waits for that again.
+      const until = resetOf(this.#store.getAccount(accountId), model) ?? Date.now() + index * APART_MS
+      this.#store.append(lastTurn, { type: 'turn.waits', accountId, until })
       this.#plan(lastTurn, until)
     }
   }
@@ -215,6 +217,8 @@ export class GoingOn {
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
+    // Another login, model or effort was chosen for it meanwhile.
+    if (!isSameWork(this.#store.goesOnAs(stopped), turn)) return this.#due(turnId)
     // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
     if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
     const limits = checked?.info?.limits ?? []

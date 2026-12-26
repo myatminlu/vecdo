@@ -3,7 +3,19 @@ import type { Chat, TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { APART_MS } from '../src/going-on.ts'
 import { textOf } from './helpers.ts'
-import { atLimit, gate, MODELS, PATIENTLY, type Script, settled, setup, tool, uses, works } from './vecdo-bot-setup.ts'
+import {
+  atLimit,
+  does,
+  gate,
+  MODELS,
+  PATIENTLY,
+  type Script,
+  settled,
+  setup,
+  tool,
+  uses,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // The user writes to Vecdo Bot that tasks go on with another login, model or effort (vecdo-bot-switch.ts). It is done
 // only for words of theirs in that turn, which the engine reads itself, and it starts, ends and loses nothing.
@@ -448,4 +460,102 @@ test('"ပြန်ပြောင်း" and Undo give each its own back, but n
   await expect(client().request('bot.switchBack', { id: randomUUID(), switchId: randomUUID() })).rejects.toMatchObject({
     code: 'not_found',
   })
+})
+
+/** A turn of the bot that uses these tools, with something that the user does before or between them. */
+const between = (...steps: (string | (() => Promise<unknown>))[]): Script =>
+  async function* (input, stopped) {
+    for (const step of steps) {
+      if (typeof step !== 'string') await step()
+      else for await (const event of does(step)(input, stopped)) if (event.type !== 'turn.finished') yield event
+    }
+    yield { type: 'turn.finished' }
+  }
+
+test('Undo gives a login back also when it is at its limit or paused, as long as nothing began on the other one', async () => {
+  const world = await switchWorld()
+  const { plan, client, idOf, tell, task, runs, goesOn, now, done, typesOf, eventsOf } = world
+  plan.tasks.set('Limited', atLimit)
+  plan.used.set('YEC', 100)
+  await client().request('account.check', { id: idOf('YEC') })
+  const limited = await task('Limited', 'Limited now', { account: 'YEC' })
+  await vi.waitFor(async () => expect(await typesOf(limited.id)).toContain('turn.waits'), PATIENTLY)
+  const running = await runs('Runs')
+  await tell(ALL, switches(EVERYTHING))
+  expect(await goesOn('Limited')).toEqual(NEW)
+  await client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now(), until: null, stop: false } })
+
+  const { id: switchId } = last(done())
+  await client().request('bot.switchBack', { id: randomUUID(), switchId })
+  expect(last(done())).toMatchObject({ back: switchId, not: [] })
+  expect(await goesOn('Limited')).toEqual({ ...OLD, login: 'YEC' })
+  // It waits for that limit again, and not for the one of the other login.
+  const waits = (await eventsOf(limited.id)).flatMap(({ event }) => (event.type === 'turn.waits' ? [event] : []))
+  expect(waits.at(-1)).toMatchObject({ accountId: idOf('YEC'), until: plan.resetsAt })
+  running.end()
+  await settled()
+  expect((await now('Runs')).lastTurn).toMatchObject({ accountId: idOf('Saya'), status: 'running' })
+  expect((await now('Runs')).next).toBeUndefined()
+  // What took it back is no switch that can be taken back itself.
+  await expect(
+    client().request('bot.switchBack', { id: randomUUID(), switchId: last(done()).id }),
+  ).rejects.toMatchObject({ code: 'not_found' })
+})
+
+test('a login that the user pauses, unticks or removes after the switch is not begun on', async () => {
+  const world = await switchWorld()
+  const { client, tech, tell, runs, rests, led, start, has, now, goesOn, idOf, eventsOf } = world
+  const running = await runs('Runs')
+  await rests('Resting')
+  const given = await led('Led')
+  await start(given.id, 'Hello')
+  await has('Led', 'finished')
+  await tell('Switch "Led" to YEC', switches({ tasks: ['Led'], login: 'YEC' }))
+  expect((await goesOn('Led')).login).toBe('YEC')
+  await client().request('settings.set', { vecdoBot: { logins: [idOf('Saya')] } })
+  expect(await goesOn('Led')).toEqual(OLD)
+
+  await tell(ALL, switches(EVERYTHING))
+  await client().request('account.pause', { id: tech, pause: { from: Date.now(), until: null } })
+  running.end()
+  const why = 'The task stays with Saya, because YEC Technology is paused.'
+  await vi.waitFor(async () => {
+    const said = (await eventsOf(running.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+    expect(said).toContain(why)
+  }, PATIENTLY)
+  expect((await now('Runs')).lastTurn).toMatchObject({ accountId: idOf('Saya'), status: 'running' })
+  expect((await now('Runs')).next).toBeUndefined()
+
+  expect(await goesOn('Resting')).toEqual(NEW)
+  await client().request('account.pause', { id: tech, pause: null })
+  await client().request('account.remove', { id: tech })
+  expect(await goesOn('Resting')).toEqual(OLD)
+})
+
+test('what the user does after they wrote counts more than their words, also while the bot still works on them', async () => {
+  const world = await switchWorld()
+  const { client, tell, runs, rests, now, goesOn, done, idOf } = world
+  const chosen = await runs('Chosen')
+  await rests('Resting')
+  const choose = async () => {
+    const id = (await now('Chosen')).lastTurn?.id ?? ''
+    await client().request('turn.switch', { id, accountId: idOf('YEC'), model: 'sonnet', effort: 'low' })
+  }
+  await tell(ALL, between(choose, switches(EVERYTHING)))
+  expect(last(done()).not).toEqual([{ chatId: chosen.id, why: 'was changed by the owner since' }])
+  expect(await goesOn('Chosen')).toEqual({ login: 'YEC', model: 'sonnet', effort: 'low' })
+  expect(await goesOn('Resting')).toEqual(NEW)
+
+  // They press Undo while the bot still works: the same words do not do it once more, and "back" is once too.
+  await rests('Later')
+  const undo = () => client().request('bot.switchBack', { id: randomUUID(), switchId: last(done()).id })
+  const said = await tell(
+    'Switch "Later" to effort high',
+    between(switches({ tasks: ['Later'], effort: 'high' }), undo, switches({ tasks: ['Later'], effort: 'high' })),
+  )
+  expect(said).toContain('did the opposite after they wrote this')
+  expect(await goesOn('Later')).toEqual(OLD)
+  await tell('Undo the switch', between(switches({ back: true }), switches({ back: true })))
+  expect(await goesOn('Resting')).toEqual(OLD)
+  expect(done().filter(({ back }) => back)).toHaveLength(2)
 })

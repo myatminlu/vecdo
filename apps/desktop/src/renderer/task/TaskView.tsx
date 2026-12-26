@@ -390,7 +390,7 @@ export function TaskView({
 
   /** A message to a task of this main chat, with the account and model it works with. */
   const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
-    const last = member.task.chat.lastTurn
+    const last = member.task.chat.next ?? member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) throw new Error('Choose an available account and model first.')

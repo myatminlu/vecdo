@@ -938,12 +938,14 @@ export class TaskTools {
     const alsoFull = led && reach === BEYOND
     await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
     this.#gate?.spreads(caller.turn.chatId, chat.id)
-    const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
+    // The user may have chosen another login for that task while they were asked.
+    const { accountId, model, effort } = chat.lastTurn && !instead ? this.#store.goesOnAs(chat.lastTurn) : by
+    const params = { id: randomUUID(), chatId: chat.id, accountId, model, text: message }
     const free = led && again ? this.#bot.reserve(1, 0) : null
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
-      started = this.#runner.start({ ...params, effort: by.effort }, 'task')
+      started = this.#runner.start({ ...params, effort }, 'task')
     } finally {
       free?.()
     }
