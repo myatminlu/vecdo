@@ -35,6 +35,7 @@ import {
   RequestError,
   retriesOf,
   type SharedFolder,
+  type SignInState,
   type TextChip,
   type ToolKind,
   type Turn,
@@ -671,6 +672,27 @@ export class Runner {
       // A check of its own, like that of the page of accounts, may have seen the login before it was taken away.
       signedOut: () => this.check(id),
     })
+  }
+
+  /** How the sign-in of an account that waits gets its answer, where a code can be one. */
+  signInState(id: string): SignInState | null {
+    const account = this.#store.usableAccount(id)
+    return this.#adapters[account.family].signInState?.(account) ?? null
+  }
+
+  signInByCode(id: string): Record<string, never> {
+    const account = this.#store.usableAccount(id)
+    this.#adapters[account.family].signInByCode?.(account)
+    return {}
+  }
+
+  /** The code of the user, which goes to the CLI alone. */
+  signInCode(id: string, code: string): Record<string, never> {
+    const account = this.#store.usableAccount(id)
+    const adapter = this.#adapters[account.family]
+    if (!adapter.giveSignInCode) throw new RequestError('invalid', 'This agent takes no code')
+    adapter.giveSignInCode(account, code)
+    return {}
   }
 
   /** "Use it here": the account is the login its CLI has now, after the terminal signed in with another one. */

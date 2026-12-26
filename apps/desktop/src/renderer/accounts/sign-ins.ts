@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Family } from '@vecdo/protocol'
+import type { Account, Family, SignInState } from '@vecdo/protocol'
 import { useWindowList, WindowList } from '../state/window-list.ts'
 
 // The sign-ins that this window waits for, the same on every screen: one that began in the setup goes on after it, and
@@ -20,6 +20,8 @@ export interface SignIn {
    * user in with another login.
    */
   readonly method: SignInMethod
+  /** How it gets its answer, by the account of the engine, where the user can paste a code instead of the browser. */
+  readonly answer?: SignInState & { accountId: string }
 }
 
 interface Running extends SignIn {
@@ -53,7 +55,7 @@ export async function runSignIn<T>(
     if (signal.aborted) return null
     throw error
   } finally {
-    signIns.remove(client, (each) => each === one)
+    signIns.remove(client, ({ abort }) => abort === one.abort)
   }
 }
 
@@ -82,11 +84,25 @@ export async function requestSignIn(
   signal?.throwIfAborted()
   const stop = () => void client.request('account.stopLogin', { id }).catch(() => {}) // an engine that is gone ended it
   signal?.addEventListener('abort', stop, { once: true })
+  const looking = signal && setInterval(() => void lookHow(client, id, signal), LOOK_MS)
   try {
     return await client.request(method, { id })
   } finally {
+    clearInterval(looking)
     signal?.removeEventListener('abort', stop)
   }
+}
+
+/** So often a window asks how the sign-in that it waits for gets its answer, which the engine may change by itself. */
+const LOOK_MS = 1_000
+
+async function lookHow(client: EngineClient, id: string, signal: AbortSignal): Promise<void> {
+  const how = await client.request('account.signInState', { id }).catch(() => null)
+  signIns.change(
+    client,
+    ({ abort, answer }) => abort.signal === signal && (answer?.by !== how?.by || answer?.why !== how?.why),
+    ({ answer: _, ...one }) => (how ? { ...one, answer: { ...how, accountId: id } } : one),
+  )
 }
 
 /**
@@ -102,3 +118,7 @@ export const NEEDS: Partial<Record<Family, string>> = {
 /** What to do while a sign-in waits. Vecdo never knows why nothing comes back, so it does not say that it does. */
 export const WAITING_HELP =
   'Finish the sign-in in your browser. Vecdo cannot see what the browser shows: if it says no, or its page is gone, cancel or try again. Vecdo stops waiting by itself after a few minutes.'
+
+/** The same for a sign-in with a code, and why it is one when the user did not ask for it. */
+export const codeHelp = ({ why }: SignInState): string =>
+  `${why === 'unreachable' ? 'This computer does not let the browser come back to the agent by itself. ' : ''}Sign in on the page in your browser. It then shows a code: copy it and paste it here.`

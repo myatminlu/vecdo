@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Agent, Settings } from '@vecdo/protocol'
+import type { Account, Agent, Settings, SignInState } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
@@ -75,6 +75,8 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
   const calls: { method: string; id?: string; params: Record<string, unknown> }[] = []
   const waiting: { id: string; answer: (info: Account['info']) => void; fail: (message: string) => void }[] = []
   const never = new Set<string>()
+  /** How the sign-in of Antigravity gets its answer. */
+  const how: { state: SignInState | null } = { state: null }
   const byId = (id: unknown) => accounts.find((account) => account.id === id)
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
     'agent.list': () =>
@@ -102,6 +104,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
       ),
     // The engine has to end a program for it: the screen never waits for that.
     'account.stopLogin': () => new Promise(() => {}),
+    'account.signInState': ({ id }) => (byId(id)?.family === 'antigravity' ? how.state : null),
   }
   const client = {
     request: async (method: string, params: Record<string, unknown>) => {
@@ -113,7 +116,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
   /** The sign-ins that wait for the browser, by agent, the newest last. */
   const signInsOf = (family: Family) => waiting.filter(({ id }) => byId(id)?.family === family)
   const asked = (method: string) => calls.filter((call) => call.method === method)
-  return { client, accounts, asked, signInsOf, never }
+  return { client, accounts, asked, signInsOf, never, how }
 }
 
 async function firstLaunch(client: EngineClient) {
@@ -250,6 +253,23 @@ test('the screen says before the click what each agent needs, that one is enough
   expect(holder.textContent).not.toMatch(/refused|was closed/)
   await row('claude').press('Cancel')
   expect(holder.textContent).not.toContain('cannot see what the browser shows')
+})
+
+test('where the browser does not come back to Antigravity, the setup asks for the code below the rows', async () => {
+  const { client, asked, how } = engine()
+  const { holder, row, press } = await firstLaunch(client)
+  how.state = { by: 'browser', why: null }
+  await row('antigravity').press('Sign in')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)))
+  how.state = { by: 'code', why: 'asked' }
+  await press('Use a code instead')
+  expect(asked('account.signInByCode')).toHaveLength(1)
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)))
+  expect(row('antigravity').text).toContain('Waiting for the code')
+  expect(holder.textContent).toContain('copy it and paste it here')
+  // Only what helps the one that waits.
+  expect(holder.textContent).not.toContain('cannot see what the browser shows')
+  expect(holder.querySelector('input[aria-label="Code of the sign-in page"]')).not.toBeNull()
 })
 
 test('an install that failed is tried again or left out, and nothing waits for one that runs', async () => {

@@ -185,8 +185,10 @@ export function finishedLogin(name: string, { code, said, waited }: LoginEnd): v
 }
 
 /** What the browser said is not known: only that nothing came back from it. */
-export const waitedInVain = (name: string, ms: number): string =>
-  `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
+export const waitedInVain = (name: string, ms: number, byCode = false): string =>
+  byCode
+    ? `The sign-in of ${name} waited ${minutes(ms)} for the code, so Vecdo ended it. Try again, and paste the code that the browser shows.`
+    : `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
 
 /**
  * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
