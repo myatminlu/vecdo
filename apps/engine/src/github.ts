@@ -352,7 +352,9 @@ export class GitHub {
     try {
       data = JSON.parse(await this.#gh(['pr', 'view', String(which), '--repo', repo, '--json', PULL_FIELDS]))
     } catch (error) {
-      if (error instanceof RequestError && /no pull requests? found/i.test(error.message)) return null
+      // The first is what it says of a branch, the other of a number.
+      const isNone = /no pull requests? found|could not resolve to a pullrequest/i
+      if (error instanceof RequestError && isNone.test(error.message)) return null
       throw error
     }
     return pullOf(data)

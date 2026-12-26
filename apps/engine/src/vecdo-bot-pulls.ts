@@ -152,22 +152,23 @@ export class BotPulls {
       if (this.#closed) return
       this.#lookedAt.set(workspace.id, now)
       try {
-        const pull = await this.#one(workspace, now)
+        const pulls = await this.#pullsOf(workspace, now)
         worked++
         this.#asked.set(workspace.id, now)
-        if (!pull) continue
-        const before = this.#known.get(workspace.id)
-        const isSame = before?.sha === pull.sha && before.state === pull.state
-        const same = isSame && (before.conflicts ?? false) === (pull.conflicts ?? false)
-        const wasGreen = before?.sha === pull.sha && (before.state === 'green' || before.passed === true)
-        // One that was not known yet may be so for long: not later than its task last did something.
-        const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
-        const passed = pull.state === 'merged' ? wasGreen || pull.passed : pull.state === 'green'
-        const covers = passed ? await this.#covers(chat.id, pull, before) : undefined
-        if (this.#closed) return
-        const is = { ...pull, since, passed, ...(covers ? { covers } : {}) }
-        this.#known.set(workspace.id, is)
-        if (!isSame && pull.state !== 'running' && pull.state !== 'none') this.#ended(is, chat.id)
+        for (const pull of pulls) {
+          const before = this.#known.get(workspace.id)
+          const isSame = before?.sha === pull.sha && before.state === pull.state
+          const same = isSame && (before.conflicts ?? false) === (pull.conflicts ?? false)
+          const wasGreen = before?.sha === pull.sha && (before.state === 'green' || before.passed === true)
+          // One that was not known yet may be so for long: not later than its task last did something.
+          const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
+          const passed = pull.state === 'merged' ? wasGreen || pull.passed : pull.state === 'green'
+          const covers = passed ? await this.#covers(chat.id, pull, before) : undefined
+          if (this.#closed) return
+          const is = { ...pull, since, passed, ...(covers ? { covers } : {}) }
+          this.#known.set(workspace.id, is)
+          if (!isSame && pull.state !== 'running' && pull.state !== 'none') this.#ended(is, chat.id)
+        }
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
         failed++
@@ -208,35 +209,50 @@ export class BotPulls {
   }
 
   /**
-   * The pull request of a task: that of the branch that Vecdo made for it, and once nothing changes in that one any more,
-   * that of the newest branch that the engine saw the task make itself (own-branches.ts). One of these that is known stays
-   * the one that is meant, also when its branch is gone here, so that none that was merged is told once more. It is only
-   * shown and told by this: whether it is the task's own, a merge looks at itself (merging.ts).
+   * The pull requests of a task, which are followed one after the other: the known one until nothing changes in it any
+   * more, also when its branch is gone here, then that of the branch that Vecdo made for the task, and then the oldest
+   * open one of the branches that the engine saw the task make itself (own-branches.ts). When none is open, it is the
+   * newest, so that an older one that was merged is never told once more. The last of these is the one that is meant now.
+   * Before it comes the known one when it has just ended, or nobody would hear of its merge. They are only shown and told
+   * by this: whether one is the task's own, a merge looks at itself (merging.ts).
    */
-  async #pullOf(repository: string, { id, path, branch }: Workspace): Promise<PullRequest | null> {
-    const first = await this.#github.pullRequestOf(repository, branch)
-    if (first?.state === 'OPEN') return first
-    const made = this.#store
-      .ownBranches(id)
-      .filter((one) => one.path === path)
-      .toSorted((a, b) => b.since - a.since)
-      .map((one) => one.branch)
-    const known = first ? this.#known.get(id)?.branch : undefined
-    for (const name of new Set([...made, ...(known ? [known] : [])])) {
-      const next = name === branch ? null : await this.#github.pullRequestOf(repository, name)
+  async #find(repository: string, { id, path, branch }: Workspace): Promise<PullRequest[]> {
+    const ask = async (which: string | number) => {
+      const pull = await this.#github.pullRequestOf(repository, which)
       // One from a fork only has a branch with the same name.
-      if (next && !next.isCrossRepository) return next
+      return pull?.isCrossRepository ? null : pull
     }
-    return first
+    const first = await ask(branch)
+    const known = this.#known.get(id)
+    // Its number is another one in another repository, like when the project got a new server.
+    const isHere = known !== undefined && (known.repo ?? repository) === repository
+    const last = !isHere ? null : known.number === first?.number ? first : await ask(known.number)
+    if (last?.state === 'OPEN') return [last]
+    const all = [first, last]
+    if (first?.state !== 'OPEN')
+      for (const one of this.#store.ownBranches(id))
+        if (one.path === path && one.branch !== branch) all.push(await ask(one.branch))
+    const found = all.filter((pull) => pull !== null).toSorted((a, b) => a.number - b.number)
+    const meant = found.find(({ state }) => state === 'OPEN') ?? found.at(-1)
+    if (!meant) return []
+    const hasEnded = known && last && !isOver(known) && last.number !== meant.number
+    return hasEnded ? [last, meant] : [meant]
   }
 
-  async #one(workspace: Workspace, now: number): Promise<Omit<KnownPull, 'since'> | null> {
-    const { id: workspaceId, projectId } = workspace
-    const origin = await this.#origin(workspaceId)
+  async #pullsOf(workspace: Workspace, now: number): Promise<Omit<KnownPull, 'since'>[]> {
+    const origin = await this.#origin(workspace.id)
     const repository = origin && repositoryOf(origin)
-    if (!repository) return null
-    const found = await this.#pullOf(repository, workspace)
-    if (!found) return null
+    if (!repository) return []
+    const found = await this.#find(repository, workspace)
+    return Promise.all(found.map((pull) => this.#one(repository, workspace, pull, now)))
+  }
+
+  async #one(
+    repository: string,
+    { id: workspaceId, projectId }: Workspace,
+    found: PullRequest,
+    now: number,
+  ): Promise<Omit<KnownPull, 'since'>> {
     const state =
       found.state === 'MERGED'
         ? 'merged'
