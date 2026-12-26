@@ -206,6 +206,8 @@ export class VecdoBot implements BotWakes {
   #lookedAtPulls = 0
   /** Since when the computer is awake, so that a task is not taken for stuck because all of it slept. */
   #awakeSince = 0
+  /** When it was last stopped, or everything paused: its goals do not stand still because of that. */
+  #heldAt = 0
   /** Agents that are being started, whose chats the database does not have yet. */
   #starting = 0
   /** The wake-up that is due waited for the look at the computer already. */
@@ -377,7 +379,7 @@ export class VecdoBot implements BotWakes {
       problem: problem === null ? null : { what: 'Vecdo Bot has no login to work on', until: this.#nextReset(now) },
       // Without a login it stays woken and does nothing.
       busy: status === 'running' || status === 'waiting' || (problem === null && isWoken()),
-      awakeSince: this.#awakeSince,
+      awakeSince: Math.max(this.#awakeSince, this.#heldAt),
       ...{ stuckMs: this.#delays.stuckMs, tellStuckMs: this.#delays.stuckMs + this.#delays.heartbeatMs },
     }
   }
@@ -1361,7 +1363,10 @@ export class VecdoBot implements BotWakes {
     this.#remind(now)
     this.#gate?.tick()
     if (seenAt === null || Math.abs(now - seenAt) >= SEEN_MS) this.#store.changeBot({ seenAt: now })
-    if (stopped || this.#store.held()) return
+    if (stopped || this.#store.held()) {
+      this.#heldAt = now
+      return
+    }
     this.#sumUp(now)
     this.#followGoals(now)
     // How long something stands still is told by the clock, and by nothing that changes.

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatEvent } from '@vecdo/protocol'
@@ -95,6 +96,16 @@ test('what the bot ticks although its task failed is not done, and the user is c
   expect(card.steps).not.toContain('done')
   expect(card.steps).not.toContain('untested')
   expect([card.reported, card.news, goalsIn(chat.events)]).toEqual([false, null, []])
+
+  // Nothing goes on because the user wants it so, and the hour begins when they let it.
+  await world.client().request('pause.start', { id: randomUUID(), chatIds: null })
+  // The apps heard of the pause. From here on only the clock moves.
+  await settled()
+  clock.ahead += 5 * HOUR
+  await settled()
+  await world.client().request('pause.resume', { id: randomUUID(), chatIds: null, offline: true })
+  await settled()
+  expect(goalsIn(chat.events)).toEqual([])
 
   clock.ahead += 55 * MINUTE
   await vi.waitFor(() => expect(goalsIn(chat.events)).toHaveLength(1), PATIENTLY)

@@ -525,6 +525,138 @@ test('a main chat whose own checks passed is not done while one of its tasks is 
   expect(steps()).toEqual(['done: Checks passed'])
 })
 
+/** A main chat whose tasks Vecdo Bot manages, which is woken for none of them, as the only step of a goal. */
+function managed(...names: string[]) {
+  const all = setup()
+  const main = all.did('Main', BEGAN - 30 * MINUTE, ...PASSED)
+  all.store.setManager(main.workspaceId, { who: 'bot', by: 'user', at: BEGAN } as never)
+  all.write(`# Shop\n- [ ] All of it (${main.id})`)
+  return { ...all, main, parts: names.map((name) => all.task(name, main.chatId)) }
+}
+const BROKE = failed('invalid', 'It broke')
+
+test('a goal is not stuck while one of its tasks works or waits for the user, whatever became of the others', () => {
+  const { parts, turn, said, steps, board, store, news } = managed('A', 'B')
+  const [a, b] = parts as [(typeof parts)[number], (typeof parts)[number]]
+  turn(a.chatId, BEGAN, BROKE)
+  const works = turn(b.chatId, BEGAN + 2 * MINUTE)
+  // What failed is said too, as why it takes long.
+  expect(steps(BEGAN + 2 * HOUR)).toEqual(['works: One of its tasks: Works on it'])
+  expect(board()[0]?.now).toMatchObject({ stuck: null, why: { what: 'One of its tasks: Failed' } })
+  expect([said(), news()]).toEqual([[], null])
+  // It waits for the user, who can do something about that.
+  store.pauseTurn(works, 'user', false)
+  expect(steps(BEGAN + 9 * HOUR)).toEqual(['waits: One of its tasks: Paused by you, until you resume it'])
+  expect(board()[0]?.now).toMatchObject({ stuck: null, why: { what: expect.stringContaining('Paused by you') } })
+  expect([said(), news()]).toEqual([[], null])
+  // The main chat itself failed, and a task of it goes on.
+  const { main, parts: others, ...all } = managed('C')
+  all.turn(main.chatId, BEGAN, BROKE)
+  all.turn(others[0]?.chatId ?? '', BEGAN + 2 * MINUTE)
+  expect(all.steps(BEGAN + 2 * HOUR)).toEqual(['works: One of its tasks: Works on it'])
+  expect(all.board()[0]?.now).toMatchObject({ stuck: null, why: { what: 'Failed' } })
+  expect(all.said()).toEqual([])
+  // Taken off the list, it is waited for as long as it goes on.
+  all.write('')
+  expect(all.said(BEGAN + 3 * HOUR)).toEqual([])
+})
+
+test('a goal stands still only since the last of all its tasks did something', () => {
+  const { main, parts, turn, store, said, board } = managed('A', 'B')
+  const [a, b] = parts as [(typeof parts)[number], (typeof parts)[number]]
+  turn(a.chatId, BEGAN, BROKE)
+  const works = turn(main.chatId, BEGAN + 4 * MINUTE)
+  expect(said(BEGAN + 2 * HOUR)).toEqual([])
+  store.append(works, FINISHED)
+  expect(said(BEGAN + 2 * HOUR + MINUTE)).toEqual([])
+  expect(board(BEGAN + 2 * HOUR + 30 * MINUTE)[0]?.now?.stuck?.at).toBe(BEGAN + 2 * HOUR)
+  expect(said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual([
+    'stuck: Nothing has gone on here for 50 min. One of its tasks: Failed.',
+  ])
+  // Another one of them goes on and fails too: it stands still anew, which is told once more.
+  const again = turn(b.chatId, BEGAN + 4 * HOUR)
+  expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  store.append(again, BROKE)
+  expect(said(BEGAN + 5 * HOUR + 49 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 5 * HOUR + 50 * MINUTE)).toHaveLength(1)
+  expect(said(BEGAN + 9 * HOUR)).toEqual([])
+  // What went on stays so when its task is put away or deleted after it.
+  const last = turn(b.chatId, BEGAN + 10 * HOUR)
+  expect(said(BEGAN + 12 * HOUR)).toEqual([])
+  store.append(last, FINISHED)
+  expect(said(BEGAN + 12 * HOUR + MINUTE)).toEqual([])
+  store.archiveWorkspace(b.workspaceId, BEGAN + 12 * HOUR + MINUTE)
+  expect(said(BEGAN + 12 * HOUR + 40 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 12 * HOUR + 51 * MINUTE)).toHaveLength(1)
+})
+
+test('a main chat that manages its tasks itself works only while one of them does', () => {
+  const { did, task, turn, write, steps, board, said, store, known } = setup()
+  const main = did('Main', BEGAN - 30 * MINUTE, ...PASSED)
+  write(`# Shop\n- [x] All of it (${main.id})`)
+  const [a, b] = [task('A', main.chatId), task('B', main.chatId)]
+  turn(a.chatId, BEGAN, BROKE)
+  const works = turn(b.chatId, BEGAN + 2 * MINUTE)
+  expect(steps(BEGAN + 2 * HOUR)).toEqual(['works: Its tasks go on'])
+  expect(board()[0]?.now).toMatchObject({ stuck: null, why: { what: 'One of its tasks: Failed' } })
+  // Nothing moves in it any more, which is as good as nothing that goes on.
+  known.stands = () => BEGAN + 3 * HOUR
+  expect(steps(BEGAN + 3 * HOUR + 30 * MINUTE)).toEqual(['stuck: One of its tasks: Failed'])
+  expect(said(BEGAN + 3 * HOUR + 30 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 4 * HOUR)).toEqual(['stuck: Nothing has gone on here for 1 h. One of its tasks: Failed.'])
+  known.stands = () => null
+  store.append(works, FINISHED)
+  turn(a.chatId, BEGAN + 6 * HOUR, ...PASSED)
+  turn(b.chatId, BEGAN + 7 * HOUR, ...PASSED)
+  // It is done since the last of them is.
+  expect(board()[0]?.steps[0]?.now).toMatchObject({ is: 'done', at: BEGAN + 7 * HOUR + MINUTE })
+})
+
+test('GitHub is asked about a task also when another one of the same main chat failed', () => {
+  const { parts, turn, known, asks, board, steps, pull } = managed('A', 'B')
+  const [a, b] = parts as [(typeof parts)[number], (typeof parts)[number]]
+  known.askedAt = () => BEGAN - 10 * MINUTE
+  turn(a.chatId, BEGAN, BROKE)
+  turn(b.chatId, BEGAN + 5 * MINUTE, ...PASSED)
+  expect(steps()).toEqual(['checks: One of its tasks: Vecdo asks GitHub about it'])
+  expect(asks()).toEqual([b.chatId])
+  pull(b.workspaceId, 'running', BEGAN + 7 * MINUTE)
+  // Checks that have just begun are not why it takes long, and the failed one is.
+  const why = (at: number) => board(at)[0]?.now?.why?.what
+  expect(why(BEGAN + 8 * MINUTE)).toBe('One of its tasks: Failed')
+  expect(why(BEGAN + 20 * MINUTE)).toBe('One of its tasks: GitHub still checks its pull request #7')
+  expect(board()[0]?.steps[0]?.now).toMatchObject({ is: 'checks', pull: { number: 7, state: 'running' } })
+})
+
+test('the hour in which nothing goes on begins when a limit, a brake or GitHub does not hold it up any more', () => {
+  const { did, write, said, known, store, account, pull } = setup()
+  const limited = did('One', BEGAN, failed('limit', 'You have hit your limit'))
+  store.append(store.findChat(limited.chatId)?.lastTurn as never, {
+    ...{ type: 'turn.waits', accountId: account, until: BEGAN + 5 * HOUR },
+  })
+  write(`# Shop\n- [ ] First (${limited.id})`)
+  expect(said(BEGAN + 5 * HOUR - 1_000)).toEqual([])
+  // It is about to go on, and does not.
+  expect(said(BEGAN + 5 * HOUR + 1_000)).toEqual([])
+  expect(said(BEGAN + 5 * HOUR + 51 * MINUTE)).toHaveLength(1)
+
+  const open = did('Two', BEGAN + 8 * HOUR, FINISHED)
+  write(`# Mail\n- [ ] First (${open.id})\n- [ ] Second`)
+  known.brakes.tasks.used = 20
+  expect(said(BEGAN + 15 * HOUR - 1_000)).toEqual([])
+  known.brakes.tasks.used = 0
+  expect(said(BEGAN + 15 * HOUR)).toEqual([])
+  known.problem = { what: 'No login', until: BEGAN + 20 * HOUR }
+  expect(said(BEGAN + 20 * HOUR - 1_000)).toEqual([])
+  known.problem = null
+  expect(said(BEGAN + 20 * HOUR)).toEqual([])
+  pull(open.workspaceId, 'running', BEGAN + 20 * HOUR + 2 * MINUTE)
+  expect(said(BEGAN + 23 * HOUR)).toEqual([])
+  pull(open.workspaceId, 'green', BEGAN + 23 * HOUR + MINUTE)
+  expect(said(BEGAN + 23 * HOUR + 2 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 24 * HOUR)).toEqual([expect.stringContaining('stuck: Nothing has gone on here for 59 min')])
+})
+
 test('what GitHub said proves only the turn whose work it has, also of a pull request that was merged', () => {
   const { did, turn, write, steps, pull, known } = setup()
   const { id, chatId, workspaceId } = did('API', BEGAN, FINISHED)
