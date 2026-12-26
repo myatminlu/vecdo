@@ -338,14 +338,23 @@ class Connection implements Viewer, Speaker {
       'diagnostics.collect': (ask) => engine.diagnostics(ask),
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => {
+        const { answerAfter } = store.getSettings()
         const settings = store.changeSettings(params)
-        if (params.fullPermission || params.answerAfter !== undefined) decisions.judgeAgain()
+        // The time of a question changes also with full permission, when it had come with that.
+        const isOther = params.answerAfter !== undefined || settings.answerAfter !== answerAfter
+        if (params.fullPermission || isOther) decisions.judgeAgain()
         const answers = params.vecdoBot?.answers
         // At once, also what it looks at or checks now.
         if (answers !== undefined) vecdoBot.answersSwitched(answers)
         if (params.voice) voice.changed()
         return settings
       },
+      'permission.begin': ({ answerAfter }) => {
+        const settings = store.beginPermission(answerAfter)
+        decisions.began()
+        return settings
+      },
+      'permission.told': () => store.toldOfPermission(),
       'account.add': async (params) => {
         const added = await addAccount(params)
         mcp.accountsChanged()
@@ -828,6 +837,11 @@ class Connection implements Viewer, Speaker {
       const named = (waits && decision.lasting?.[answer]) || []
       const strange = grants.find((each) => !named.some((one) => one.what === each.what && one.value === each.value))
       if (strange) throw new RequestError('invalid', 'This answer does not grant that')
+    }
+    // Nobody pressed anything for this one, so it counts only where nobody has said anything about it, whatever became
+    // of what they said. Looked at before its signature takes the place of theirs.
+    if (method === 'permission.begin' && this.#store.saidOfPermission()) {
+      throw new RequestError('invalid', 'The user has said already whether agents work with full permission')
     }
     // Only what waits to be taken over is taken over, whatever else the request names.
     if (method === 'grant.adopt') {

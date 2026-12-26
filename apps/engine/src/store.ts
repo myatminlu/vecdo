@@ -239,6 +239,9 @@ const PULLS = 'vecdoBotPulls'
 const GOALS = 'vecdoBotGoals'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
+/** The setting that says how full permission began after an update (`beginPermission`), which only the engine changes. */
+const BEGAN = 'fullPermissionBegan'
+type Began = NonNullable<Settings['fullPermissionBegan']>
 
 /**
  * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
@@ -623,7 +626,7 @@ export class Store {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
     const defaults = {
-      // Until the user was told the risk, agents ask as before.
+      // Nobody has said anything about it: agents ask until an app turns it on and tells the user (`beginPermission`).
       fullPermission: null,
       autoSwitch: false,
       review: true,
@@ -1336,8 +1339,12 @@ export class Store {
       }
     }
     const set = this.getSettings()
+    const began = set.fullPermissionBegan
+    // What came with full permission after an update goes with it: a question waits as long as it did before.
+    const takesTime = !!began?.time && changes.fullPermission === false && changes.answerAfter === undefined
     const merged = {
       ...changes,
+      ...(takesTime ? { answerAfter: null } : {}),
       ...(decider ? { decider: { ...set.decider, ...decider } } : {}),
       // Whether it is on is never changed here, whatever the request holds (`switchBot`).
       ...(vecdoBot
@@ -1358,6 +1365,11 @@ export class Store {
           .onConflictDoUpdate({ target: settings.key, set: { value } })
           .run()
     }
+    // The user says themselves how it is now, so nothing of how it began counts or is told any more.
+    if (changes.fullPermission !== undefined) this.#db.delete(settings).where(eq(settings.key, BEGAN)).run()
+    // Nor does a time that they set themselves go with it any more.
+    else if (began?.time && changes.answerAfter !== undefined) this.#keepBegan({ ...began, time: false })
+    if (takesTime) for (const { what } of settingSubjects('answerAfter', null)) this.removeGranted(what)
     // What turned full permission on before grants nothing once it was turned off without a signature (levels.ts).
     if (changes.fullPermission === false) {
       const [off] = settingSubjects('fullPermission', false)
@@ -1366,6 +1378,81 @@ export class Store {
     const now = this.getSettings()
     this.#changed({ kind: 'settings', settings: now })
     return now
+  }
+
+  /**
+   * Whether anybody has said something about full permission for every project: that it is on or off, also where no
+   * device granted it, or that a device of the user signed something about it, whatever became of the row.
+   */
+  saidOfPermission(): boolean {
+    const row = this.#db.select({ key: settings.key }).from(settings).where(eq(settings.key, 'fullPermission')).get()
+    return row !== undefined || settingSubjects('fullPermission', true).some(({ what }) => this.findGranted(what))
+  }
+
+  /**
+   * Full permission turned on by an app itself after an update (`permission.begin`), in one step with what the user is
+   * told of it and with the chats that still ask, because something waited there for them.
+   */
+  beginPermission(answerAfter?: number): Settings {
+    const time = answerAfter !== undefined
+    const began: Began = { at: Date.now(), told: false, asks: this.#waitedForUser(), time }
+    this.#db.transaction(() => {
+      this.changeSettings({ fullPermission: true, ...(time ? { answerAfter } : {}) })
+      this.#keepBegan(began)
+    })
+    return this.getSettings()
+  }
+
+  /** The user closed the notice of it. Without one there is nothing to remember. */
+  toldOfPermission(): Settings {
+    const began = this.getSettings().fullPermissionBegan
+    if (began && !began.told) this.#keepBegan({ ...began, told: true })
+    return this.getSettings()
+  }
+
+  /**
+   * In this chat full permission counts from now on, also where it began while something waited there for the user: they
+   * answered it or wrote there, or its turn ended without it.
+   */
+  asksNoMore(chatId: string): void {
+    const began = this.getSettings().fullPermissionBegan
+    if (!began?.asks.includes(chatId)) return
+    this.#keepBegan({ ...began, asks: began.asks.filter((id) => id !== chatId) })
+  }
+
+  #keepBegan(value: Began): void {
+    this.#db
+      .insert(settings)
+      .values({ key: BEGAN, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    this.#changed({ kind: 'settings', settings: this.getSettings() })
+  }
+
+  /**
+   * The chats in which a permission waits for the user now, is kept for them by a pause, or waited when the engine ended
+   * and is asked again when the turn goes on: no turn has ended there since.
+   */
+  #waitedForUser(): string[] {
+    const cutOff = or(
+      inArray(decisions.status, ['waiting', 'held']),
+      and(eq(decisions.status, 'dropped'), eq(turns.status, 'interrupted')),
+    )
+    const rows = this.#db
+      .select({ chatId: decisions.chatId, at: turns.createdAt })
+      .from(decisions)
+      .innerJoin(turns, eq(turns.id, decisions.turnId))
+      .where(and(cutOff, ne(decisions.category, 'question'), isNull(decisions.aside), isNull(decisions.answer)))
+      .all()
+    const ended = (chatId: string, after: number) =>
+      this.#db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(eq(turns.chatId, chatId), gt(turns.createdAt, after), inArray(turns.status, ['finished', 'stopped'])),
+        )
+        .get() !== undefined
+    return [...new Set(rows.filter(({ chatId, at }) => !ended(chatId, at)).map(({ chatId }) => chatId))]
   }
 
   addAccount({ id, family, label, home, budget, keyHint }: NewAccount): Account {
@@ -1914,7 +2001,10 @@ export class Store {
   fullPermissionIn(chatId: string): boolean {
     const task = this.#taskOf(chatId)
     if (!task || chatId === this.getBot().chatId || this.#asksFirst(task)) return false
-    return hasFullPermission(this.getSettings(), this.getProject(task.projectId))
+    const [settings, project] = [this.getSettings(), this.getProject(task.projectId)]
+    // What waited there for a yes when an app turned it on by itself is asked as before, until they said something.
+    if (project.fullPermission !== true && settings.fullPermissionBegan?.asks.includes(chatId)) return false
+    return hasFullPermission(settings, project)
   }
 
   /**
@@ -3039,6 +3129,8 @@ export class Store {
       if (row) tx.insert(passed).values(row).run()
       return this.#insertEvent(tx, turn, event)
     })
+    // Its agent ended its answer without what waited for the user: what it wants later is new.
+    if (event.type === 'turn.finished') this.asksNoMore(turn.chatId)
     const rests = !afterEnd && this.#restsAfter(turn, event, record.seq)
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)

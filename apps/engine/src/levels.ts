@@ -38,6 +38,9 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
     Object.entries(params).some(([key, value]) => isGoverning(key) && !(key === 'fullPermission' && value === false))
       ? 'authority'
       : 'work',
+  // Only the window that tells the user of it in the same moment, or a terminal where there is no app: it asks nobody.
+  'permission.begin': 'app',
+  'permission.told': 'app',
   'account.add': 'authority',
   'account.change': 'authority',
   'account.list': 'read',

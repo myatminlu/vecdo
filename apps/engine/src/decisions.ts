@@ -445,6 +445,14 @@ export class Decisions {
     }
   }
 
+  /**
+   * An app turned full permission on by itself after an update (`permission.begin`). What stands on their list is left
+   * out, as always. But the user has read nothing of it yet, so what waits for them now is not judged by it: it waits on.
+   */
+  began(): void {
+    this.#setAside?.leaveOut()
+  }
+
   /** Vecdo Bot leaves a question to the user, so the Decider thinks about it as without the bot. */
   withoutBot(id: string): void {
     const waiting = this.#waiting.get(id)
@@ -1634,6 +1642,7 @@ export class Decisions {
     waiting?.resolve(answer)
     this.#waiting.delete(id)
     const decision = this.#store.getDecision(id)
+    if (by === 'user' && decision.category !== 'question') this.#store.asksNoMore(decision.chatId)
     // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
     // there, with why the bot said it.
     if (decision.aside?.state === 'allowed') {

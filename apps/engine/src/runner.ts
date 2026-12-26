@@ -906,6 +906,8 @@ export class Runner {
         this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
       leaves()
+      // They are there, and say how it goes on.
+      if (by === 'user') this.#store.asksNoMore(params.chatId)
     }
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))

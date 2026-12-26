@@ -86,7 +86,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { accountColour, Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { Slide } from '../parts/Slide.tsx'
 import { FullPermissionNotice, PermissionHere } from '../permission/FullPermission.tsx'
-import { isOnIn, isToldNext } from '../permission/plan.ts'
+import { isOnIn } from '../permission/plan.ts'
 import { ProjectHome } from '../project/ProjectHome.tsx'
 import { SearchBox } from '../search/SearchBox.tsx'
 import { AboutPage } from '../settings/AboutPage.tsx'
@@ -1306,7 +1306,7 @@ export function Shell({ client }: { client: EngineClient }) {
               <main className={styles.panel}>
                 <DeviceNotes state={state} data={data} device={bridge?.device ?? null} />
                 {/* Only where the user can say it: another window, like a browser, only reads. */}
-                {state.level === 'app' && data.loaded && data.settings && isToldNext(data.settings) && (
+                {state.level === 'app' && data.loaded && data.settings && (
                   <FullPermissionNotice client={client} settings={data.settings} projects={data.projects} />
                 )}
                 {pausing.banner}

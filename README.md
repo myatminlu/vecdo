@@ -389,7 +389,9 @@ The settings of a repository count for the agents, as in the CLIs themselves, so
 
 ## Full permission
 
-With full permission agents never stop for a permission. They work until they are done, and all that nobody was asked about is written down. A new Vecdo starts with it, with the risk on the same screen; on Windows it starts with **Ask me first** for now, and you can choose it there. Who had Vecdo before reads the risk first and turns it on with one press; until then agents ask as before. An update never turns it on, changes no setting of yours, and lets nothing run that waited for you.
+With full permission agents never stop for a permission. They work until they are done, and all that nobody was asked about is written down. A new Vecdo starts with it, with the risk on the same screen, where you can choose **Ask me first** instead. Who had Vecdo before has it on after the update: when the app opens, a notice says once what changed, what is not asked any more and what still is, with **Turn it off**. Closing it leaves full permission on. Once you turned it off, no update turns it on again. Projects and automations that you set to ask first keep asking, and so does This computer.
+
+Nothing that waited for you at the update runs by it. What was set aside is left out. A task that waited for your yes still asks for it, and goes on like the others once you answer or write there. Where there is no app, like on a server, `vecdo` says the same at your next command in a terminal, and until then agents ask as before.
 
 **The risk.** Nobody looks at a step before it runs. An agent can make a mistake, or a page, an issue or a file that it reads can talk it into something. It could spoil the work of its task, send out your code or another file that it can read, or use the tools and the sites where you are signed in. In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is left out. But Vecdo does not see what a script hides: it could also push, merge or publish with the logins of your tools. A project with Full access has no data guard at all.
 

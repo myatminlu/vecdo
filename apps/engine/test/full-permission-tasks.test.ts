@@ -386,7 +386,7 @@ function asBefore(data: string): void {
   })
 }
 
-test('an update turns nothing on, changes no setting of the user, and lets nothing go that stood on the list', async () => {
+test('the engine turns nothing on after an update, keeps every setting, and lets nothing go that stood on the list', async () => {
   const world = await unasked()
   const { client, data, restart, start, project, asked, answer } = world
   // Stricter than Vecdo starts with.
@@ -406,10 +406,10 @@ test('an update turns nothing on, changes no setting of the user, and lets nothi
   const passed = async () => (await client().request('passed.list', {})).passed
   expect(await passed()).toEqual([])
 
-  // Turned on, they are left out: not one of them runs, and no agent is told to go on with it.
+  // Turned on by the app itself, they are left out: not one of them runs, and no agent is told to go on with it.
   const turnsOf = async (id: string) => ofType(await world.eventsOf(id), 'turn.started').length
   const turns = await Promise.all([shop, other].map(({ id }) => turnsOf(id)))
-  await client().request('settings.set', { fullPermission: true })
+  await client().request('permission.begin', { answerAfter: 15 })
   await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
   await settled()
   for (const { row } of [shop, other]) expect(await stateOf(world, row)).toMatchObject({ state: 'left', times: 1 })
@@ -679,6 +679,8 @@ test('only an app of the user turns it on: not a terminal beside an app, and not
   expect(await asked()).toMatchObject([{ detail: RELEASE }])
   await answer(PERMISSION.no)
   expect(await isOn()).toEqual({ settings: null, project: null })
+  // Nor does an app take it for a Vecdo in which nobody has said anything yet.
+  await expect(client().request('permission.begin', {})).rejects.toThrow('The user has said already')
 })
 
 test('turning it off needs no yes in an app: it grants nothing', async () => {

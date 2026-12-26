@@ -5,9 +5,9 @@ import {
   type Decision,
   doneAnyway,
   FULL_PERMISSION,
-  isOnAtFirst,
   LEAVE_IT,
   namesOf,
+  ON_NOW,
   type Project,
   FULL_PERMISSION_RISK as RISK,
   type Settings,
@@ -99,7 +99,7 @@ const settingsOf = (more: Partial<Settings> = {}): Settings =>
   }) as unknown as Settings
 
 /** An engine that writes down what it is asked. */
-function engine(answers: Record<string, unknown> = {}) {
+function engine(answers: Record<string, unknown> = {}, refuses: readonly string[] = []) {
   const asked: [string, unknown][] = []
   const client = {
     onTerminal: () => {},
@@ -107,6 +107,7 @@ function engine(answers: Record<string, unknown> = {}) {
     unwatch: async () => {},
     request: async (method: string, params: unknown) => {
       asked.push([method, params])
+      if (refuses.includes(method)) throw new Error(`No ${method}`)
       return answers[method] ?? null
     },
   } as unknown as EngineClient
@@ -124,7 +125,7 @@ function here(settings: Settings, what: ReactNode, isOn = (_chatId: string) => f
   }
 }
 
-test('who has Vecdo from before it is told the risk first, and who is new says it at the first launch', () => {
+test('an app turns it on for who has Vecdo from before it, and who is new says it at the first launch', () => {
   expect(isToldNext(settingsOf())).toBe(true)
   // Also who came from the terminal, without the first launch.
   expect(isToldNext(settingsOf({ cliSetupDone: false }))).toBe(true)
@@ -141,12 +142,104 @@ test('turning it on lets questions go on too, but keeps what the user chose abou
   expect(turningOn({ answerAfter: 60 })).toEqual({ fullPermission: true })
 })
 
-test('the notice tells the risk, and nothing turns it on but its own button', async () => {
+/** How it began with an update. */
+const began = (more: Partial<NonNullable<Settings['fullPermissionBegan']>> = {}) =>
+  settingsOf({ fullPermission: true, answerAfter: 15, fullPermissionBegan: { at: 0, told: false, asks: [], ...more } })
+
+test('after an update the window turns it on, and tells what changed in the same moment', async () => {
   const { client, asked } = engine()
+  const open = project('api', { access: 'full' })
+  const notice = (settings: Settings) =>
+    createElement(app.FullPermissionNotice, { client, settings, projects: [project('shop'), open] })
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => root.render(notice(settingsOf())))
+  expect(asked.splice(0)).toEqual([['permission.begin', { answerAfter: 15 }]])
+  // Nothing says that it is on before the engine does.
+  expect(said()).toBe('')
+  await act(async () => root.render(notice(began({ asks: ['a', 'b'] }))))
+  for (const { lead, text } of [ON_NOW.notAsked, ON_NOW.words, ON_NOW.yours])
+    expect(said()).toContain(`${lead} ${text}`)
+  for (const words of [ON_NOW.title, ON_NOW.lead, ON_NOW.nothingRan, RISK.lead, RISK.text, 'within 15 minutes'])
+    expect(said()).toContain(words)
+  expect(said()).toContain('you let agents merge, deploy and publish there: api.')
+  expect(said()).toContain('2 tasks still ask you first')
+  // A press or a key that was meant for something else, just as it came: it is still there, and says nothing.
+  await press('Got it')
+  await press('Turn it off')
+  for (const key of ['Enter', 'Escape'])
+    await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })))
+  expect(asked).toEqual([])
+  expect(said()).toContain(ON_NOW.title)
+  await read()
+  await press('Turn it off')
+  expect(asked[0]).toEqual(['settings.set', { fullPermission: false }])
+  expect(said()).not.toContain(ON_NOW.title)
+})
+
+test('closed without a word it stays on, and no window tells it again', async () => {
+  const close = async (how: () => Promise<unknown>) => {
+    const { client, asked } = engine()
+    await draw(createElement(app.FullPermissionNotice, { client, settings: began(), projects: [] }))
+    expect(said()).not.toContain('because something waited there')
+    await read()
+    await how()
+    expect(said()).not.toContain(ON_NOW.title)
+    expect(asked).toEqual([['permission.told', {}]])
+  }
+  await close(() => press('Got it'))
+  await close(() =>
+    act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))),
+  )
+  for (const settings of [
+    began({ told: true }),
+    settingsOf({ fullPermission: true }),
+    settingsOf({ fullPermission: false }),
+  ]) {
+    const { client, asked } = engine()
+    await draw(createElement(app.FullPermissionNotice, { client, settings, projects: [] }))
+    expect([said(), asked]).toEqual(['', []])
+  }
+  // How it came stands in the settings from then on.
+  const { state } = engine()
+  const settings = began({ told: true, at: new Date(2026, 11, 28, 9, 5).getTime() })
+  const page = await draw(here(settings, createElement(app.WhenToAskPage, { state, settings, projects: [] })).node)
+  expect(page.textContent).toMatch(/Vecdo turned it on with an update, on Dec 28, 9:05\sAM\./)
+})
+
+test('where turning it off fails, the notice stays and says so', async () => {
+  const { client, asked } = engine({}, ['settings.set'])
+  await draw(createElement(app.FullPermissionNotice, { client, settings: began(), projects: [] }))
+  await read()
+  await press('Turn it off')
+  expect(said()).toContain('No settings.set')
+  expect(said()).toContain(ON_NOW.title)
+  expect(asked).toEqual([['settings.set', { fullPermission: false }]])
+})
+
+test('a chat in which something waited at the update does not say that it is on', () => {
+  const shop = project('shop')
+  const data = (settings: Settings, own: Project = shop) =>
+    ({
+      ...{ settings, projects: [own], automations: [] },
+      workspaces: [{ id: 'w', projectId: shop.id, automationId: null, leadChatId: null }],
+      chats: ['c', 'd'].map((id) => ({ id, workspaceId: 'w' })),
+    }) as unknown as EngineData
+  const asks = began({ asks: ['c'] })
+  expect(['c', 'd'].map((id) => isOnIn(id, data(asks)))).toEqual([false, true])
+  // What the user says of the project themselves counts more.
+  expect(isOnIn('c', data(asks, { ...shop, fullPermission: true }))).toBe(true)
+})
+
+test('where the engine does not turn it on by itself, the notice tells the risk, and only its button does', async () => {
+  const { client, asked } = engine({}, ['permission.begin'])
   const open = project('api', { access: 'full' })
   const notice = () =>
     draw(createElement(app.FullPermissionNotice, { client, settings: settingsOf(), projects: [project('shop'), open] }))
   await notice()
+  expect(asked.splice(0)).toEqual([['permission.begin', { answerAfter: 15 }]])
   expect(said()).toContain(RISK.lead)
   expect(said()).toContain(RISK.text)
   expect(said()).toContain(
@@ -162,19 +255,19 @@ test('the notice tells the risk, and nothing turns it on but its own button', as
   await notice()
   await read()
   await press('Use full permission')
-  expect(asked).toEqual([['settings.set', { fullPermission: true, answerAfter: 15 }]])
+  expect(asked.slice(1)).toEqual([['settings.set', { fullPermission: true, answerAfter: 15 }]])
 })
 
 test('"Keep asking me" is an answer, and Esc is none: it comes again with the next start', async () => {
-  const { client, asked } = engine()
+  const { client, asked } = engine({}, ['permission.begin'])
   const notice = () => draw(createElement(app.FullPermissionNotice, { client, settings: settingsOf(), projects: [] }))
   await notice()
   await read()
   await act(async () => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
   expect(said()).not.toContain(RISK.lead)
-  expect(asked).toEqual([])
   await notice()
   await read()
+  asked.length = 0
   await press('Keep asking me')
   expect(asked).toEqual([['settings.set', { fullPermission: false }]])
   expect(said()).not.toContain(RISK.lead)
@@ -222,7 +315,8 @@ test('what the user does not want to be asked about is done then too, and every 
     'You turned off being asked before pushing to main, merging and deploying and before publishing, so agents do that too.',
   )
   expect(doneAnyway({ push: true, publish: true })).toBe('')
-  await draw(createElement(app.FullPermissionNotice, { client, settings, projects: [] }))
+  const isNew = { ...settings, fullPermissionBegan: { at: 0, told: false, asks: [] } }
+  await draw(createElement(app.FullPermissionNotice, { client, settings: isNew, projects: [] }))
   expect(document.body.textContent).toContain(words)
   const page = await draw(here(settings, createElement(app.WhenToAskPage, { state, settings, projects: [] })).node)
   // Not on the list of what is set aside, but with the switch that puts it there again.
@@ -386,9 +480,9 @@ test('a question says what becomes of it without an answer, and never that nothi
 })
 
 test('the first launch has it chosen with the risk under it, and starts only with what the user sees', async () => {
-  const start = async (choose: boolean, settings: Partial<Settings>, platform = 'darwin') => {
+  const start = async (choose: boolean, settings: Partial<Settings>) => {
     const { client, asked } = engine({ 'agent.list': [], 'import.scan': [], 'settings.get': settings })
-    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {}, platform }))
+    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {} }))
     const words = holder.textContent ?? ''
     if (choose) await act(async () => holder.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]?.click())
     const after = holder.textContent ?? ''
@@ -406,14 +500,6 @@ test('the first launch has it chosen with the risk under it, and starts only wit
   expect(ask.after).toContain('Deletes files or data')
   expect(ask.after).not.toContain(RISK.lead)
   expect(ask.sent).toEqual({ askBefore, fullPermission: false, cliSetupDone: true })
-
-  // On Windows not yet: there it asks first until the user chooses otherwise, which they can on the same screen.
-  const windows = await start(false, settingsOf({ cliSetupDone: false, askBefore }), 'win32')
-  expect(windows.words).toContain(FULL_PERMISSION)
-  expect(windows.words).not.toContain(RISK.lead)
-  expect(windows.words).not.toContain('Recommended')
-  expect(windows.sent).toEqual({ askBefore, fullPermission: false, cliSetupDone: true })
-  expect(['darwin', 'linux', undefined, 'win32'].map(isOnAtFirst)).toEqual([true, true, true, false])
 
   const older = await start(false, { askBefore })
   expect(older.words).toContain('Ask me before an agent')

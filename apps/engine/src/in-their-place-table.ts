@@ -97,6 +97,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     does: 'Change settings',
     back: 'the values from before, which the log has',
   },
+  'permission.begin': inside('Turn full permission on once after an update, and tell the user'),
+  'permission.told': inside('Remember that the user closed the notice of it'),
   'service.get': looks('Say whether Vecdo starts with the computer'),
   'service.set': askedNow('Let Vecdo start with the computer, or not', 'the same switch'),
 

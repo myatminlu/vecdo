@@ -160,6 +160,16 @@ test('a question goes on after its time, also where its agent recommends nothing
   expect(await shop.said(2)).toBe('You said: Large')
 }, 60_000)
 
+test('a question waits for the user again when the time went that came with full permission', async () => {
+  const { client, task, waiting } = await setup({ minuteMs: 100 })
+  const shop = await task()
+  await client.request('permission.begin', { answerAfter: 12 })
+  await shop.asks('ask Which colour? | Teal (Recommended) | Red')
+  await client.request('settings.set', { fullPermission: false })
+  await new Promise((resolve) => setTimeout(resolve, 1_600))
+  expect(await waiting()).toHaveLength(1)
+}, 60_000)
+
 test('a question that waits already takes the time that the user sets now', async () => {
   const { client, task } = await setup({ minuteMs: 100 })
   const shop = await task()
