@@ -1,5 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
@@ -455,6 +464,45 @@ test('claude: an agent with only the tools of the hub, like Vecdo Bot, has nothi
     ...{ '--tools': null, '--setting-sources': 'project', '--system-prompt': null, '--append-system-prompt': 'Rules.' },
     '--add-dir': expect.any(String),
   })
+})
+
+test('claude: starts with rules of any length, also where Windows takes no longer command line', async () => {
+  const folder = temporaryFolder()
+  const linkDir = join(folder, 'links')
+  mkdirSync(join(folder, 'claude-one'))
+  const heard = async (instructions: string, more: object, longestCommand?: number) => {
+    const claude = new ClaudeAdapter({
+      ...{ guard: (command: string[]) => command, historyDir: join(folder, 'history'), linkDir, longestCommand },
+      ...{ checkDir: join(folder, 'cli'), tmpDir: join(folder, 'claude-tmp'), command: fake('claude') },
+    })
+    const input = {
+      account: {
+        id: 'one',
+        family: 'claude',
+        label: 'one',
+        home: join(folder, 'claude-one'),
+        kind: 'login',
+      } as Account,
+      ...{ model: 'opus', effort: null, key: null, instructions, attachments: [], withoutConversation: '' },
+      ...{ cwd: folder, writable: [], readOnly: true, unguarded: false, onlyHub: false, hub: null, direct: [] },
+      ...{ session: null, skills: { user: join(folder, 'skills'), project: null, builtin: null, off: [] } },
+      ...{ useTool: async () => ({ allowed: false, message: 'no' }), ask: async () => '', log: () => {} },
+      ...{ permit: async () => ({ allowed: false, message: 'no' }), ...more },
+    } as unknown as TurnInput
+    let said = ''
+    for await (const event of claude.run(input).events) if (event.type === 'text.delta') said += event.text
+    return said
+  }
+  const rules = `${'Say "yes" in Burmese, like ဟုတ်ကဲ့ \\ and no more.\n'.repeat(1000)}The end.`
+  // What Windows takes is 32,767 characters: "spawn ENAMETOOLONG", in every task of who wrote long rules.
+  expect(await heard(rules, { text: 'instructions' })).toBe(rules)
+  // The same everywhere with a command line that is shorter still, and nothing of it stays.
+  expect(await heard(rules, { text: 'instructions' }, 5000)).toBe(rules)
+  expect(readdirSync(join(linkDir, 'told'))).toEqual([])
+  const own = JSON.parse(await heard(rules, { text: 'own', onlyHub: true }, 5000))
+  expect(own).toMatchObject({ '--tools': '', '--system-prompt': null, '--append-system-prompt': null })
+  // Short ones stay in the command line.
+  expect(await heard('Rules.', { text: 'own' }, 5000)).toContain('"--append-system-prompt":"Rules."')
 })
 
 test('codex: the agents that it starts work like its chat, also when the login names another model for them', async () => {

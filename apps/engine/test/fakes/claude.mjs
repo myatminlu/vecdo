@@ -85,6 +85,11 @@ const answers = {
 }
 
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+/** What it is told, which is in a file where the command line has no room for it. */
+const told = (name) => {
+  const file = option(`${name}-file`)
+  return file === undefined ? option(name) : readFileSync(file, 'utf8')
+}
 function mcpServers() {
   const { mcpServers: servers = {} } = JSON.parse(option('--mcp-config') ?? '{}')
   return Object.keys(servers).map((name) => ({
@@ -454,7 +459,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     steps(Number(request.slice(6)))
   } else if (request === 'jobs told') {
     // Whether the agent was told that Vecdo waits for its jobs in the background.
-    text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
+    text(told('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
     end('ok')
   } else if (request.startsWith('signin ') || /figma\.com\/design\//.test(request)) {
     // "signin <server>", or a link to a Figma file: asks for the sign-in of its login with sign_in of the hub, and goes
@@ -489,7 +494,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     text(JSON.stringify(Object.fromEntries(own.map((name) => [name, option(name) ?? null]))))
     end('ok')
   } else if (request === 'instructions') {
-    text(option('--append-system-prompt') ?? 'none')
+    text(told('--append-system-prompt') ?? 'none')
     end('ok')
   } else if (request === 'effort') {
     text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)
