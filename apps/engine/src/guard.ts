@@ -14,7 +14,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { hooksInSettings } from './git-settings.ts'
+import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
@@ -109,7 +109,7 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
  * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
  * run in the new repository (C8, the review of 2026-12-11).
  *
- * Never alone: the hooks that settings define by a name have to be turned off besides (`engineGit`, `unguardedGit`).
+ * Never alone: the hooks that settings define have to be turned off besides (`engineGit`, `unguardedGit`).
  */
 export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
@@ -118,17 +118,17 @@ export const UNGUARDED_GIT = [
 ]
 
 /**
- * What turns off the hooks that the settings of git define by a name, like [hook "lint"], for a git that works in
- * `folder`, or that has no repository yet: git runs them besides those of `core.hooksPath`, and each is turned off only
- * by its own name. Read anew for every git, right before it starts.
+ * What turns off the hooks that the settings of git define, like [hook "lint"], for a git that works in `folder`, or
+ * that has no repository yet: git runs them besides those of `core.hooksPath`, and each is turned off only by itself.
+ * Read anew for every git, right before it starts.
  */
 export function hooksOff(folder: string | null): string[] {
-  const names = hooksInSettings(folder)
+  const hooks = hooksInSettings(folder)
   // Such a setting ends at the first "=", so git would turn off another one.
-  const unclear = names.find((name) => name.includes('='))
+  const unclear = hooks.find((hook) => hook.includes('='))
   if (unclear !== undefined)
-    throw new Error(`Vecdo cannot turn off the hook "${unclear}" of the settings of git, because of the = in its name`)
-  return names.flatMap((name) => ['-c', `hook.${name}.enabled=false`])
+    throw new Error(`Vecdo cannot turn off ${unclear} of the settings of git, because of the = in its name`)
+  return hooks.flatMap((hook) => ['-c', `${hook}.enabled=false`])
 }
 
 /** The start of a git command of the engine that works in `folder`, or that makes a repository: nothing of others runs. */
@@ -142,7 +142,7 @@ export const engineGit = (folder: string | null): string[] => [...UNGUARDED_GIT,
 export function withoutHooks(folder: string, env: NodeJS.ProcessEnv = gitEnv()): NodeJS.ProcessEnv {
   const settings = [
     ...UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s)),
-    ...hooksInSettings(folder).map((name) => [`hook.${name}.enabled`, 'false']),
+    ...hooksInSettings(folder).map((hook) => [`${hook}.enabled`, 'false']),
   ]
   const first = Number(env.GIT_CONFIG_COUNT) || 0
   const added = settings.flatMap(([key = '', value = ''], n) => [
@@ -1096,7 +1096,7 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
     visit(file, 0, READ.most)
   }
   for (const file of fishes) visit(file, 0, READ.most)
-  for (const path of gitIncludes(home, env)) named.add(path)
+  for (const path of gitIncludes(home, secret)) named.add(path)
   // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
   // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
   const caches = CACHES.map((name) => join(home, name))
@@ -1167,36 +1167,19 @@ function pathsIn(line: string, home: string): string[] {
 }
 
 /**
- * The files that the user's settings of git include, `include.path` and `includeIf.<condition>.path`, as git itself says
- * them, with the home folder of `env` like git: a missing one would be read by every git of the user, outside the guard.
+ * The files that the user's settings of git include, also under a condition, and those that these include: a missing one
+ * would be read by every git of the user, outside the guard.
  */
-function gitIncludes(home: string, env: NodeJS.ProcessEnv): string[] {
-  let listed: string
-  try {
-    // By its whole path, never one that an agent put first on PATH (platform.ts).
-    listed = execFileSync(
-      gitProgram(),
-      ['config', '--global', '--show-origin', '--get-regexp', '^include(if\\..*)?\\.path$'],
-      {
-        encoding: 'utf8',
-        timeout: 3_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...gitEnv(env), HOME: home, XDG_CONFIG_HOME: join(home, '.config') },
-        windowsHide: true,
-      },
-    )
-  } catch {
-    return [] // none, or no git
+function gitIncludes(home: string, isSecret: (file: string) => boolean): string[] {
+  const own = [join(home, '.config', 'git', 'config'), join(home, '.gitconfig')]
+  const named: string[] = []
+  const read = (file: string) => {
+    named.push(file)
+    const text = isSecret(file) ? null : readItself(file, { limit: READ.most, follow: true })
+    return text?.toString('utf8') ?? null
   }
-  return listed.split('\n').flatMap((line) => {
-    // `file:<settings>\t<key> <path>`
-    const tab = line.indexOf('\t')
-    const settings = line.startsWith('file:') && tab !== -1 ? line.slice('file:'.length, tab) : home
-    const value = line.slice(tab + 1).replace(/^\S+\s+/, '')
-    if (!value) return []
-    const path = value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(settings), value)
-    return [path]
-  })
+  settingsFrom(own, read, home)
+  return named.filter((file) => !own.includes(file)).map((file) => resolve(file))
 }
 
 /** The rule of a profile that keeps the paths of `namedByStartup` from being made, but in the turn's own folders. */

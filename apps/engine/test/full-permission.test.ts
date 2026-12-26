@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
@@ -372,8 +372,15 @@ test.skipIf(process.platform === 'win32')(
     expect(only(line)).toBe(false)
     writeFileSync(join(task, '.git', 'config'), `${settings}[core]\n\tfsmonitor = ./watch\n`)
     expect(only(line)).toBe(false)
-    // A hook that the settings define by a name, for whatever it is.
+    // A hook that the settings define, for whatever it is, by a name or without one, also in a file by that of a user.
+    const included = join(temporaryFolder(), 'more.gitconfig')
+    writeFileSync(included, '[hook "x"]\n\tevent = reference-transaction\n\tcommand = ./scripts/x.sh\n')
     for (const more of [
+      '[hook]\n\tevent = reference-transaction\n\tcommand = ./scripts/x.sh\n',
+      '[hook ""]\n\tevent = reference-transaction\n\tcommand = ./scripts/x.sh\n',
+      `[include]\n\tpath = ~${userInfo().username}${'/..'.repeat(20)}${included}\n`,
+      // Nor where Vecdo cannot tell which file it is.
+      '[include]\n\tpath = ~vecdo-no-such-user/more\n',
       '[hook "x"]\n\tevent = reference-transaction\n\tcommand = ./scripts/x.sh\n',
       '[hook "x"]\n\tevent = pre-commit\n\tcommand = ./scripts/x.sh\n',
       '[alias] [hook "x"] command = ./scripts/x.sh\n\tevent = reference-transaction\n',

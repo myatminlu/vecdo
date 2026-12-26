@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { Decisions } from '../src/decisions.ts'
@@ -14,7 +15,7 @@ const posix = test.skipIf(process.platform === 'win32')
 const git = (folder: string, ...args: string[]) =>
   execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
 
-/** Which hooks ran since it was asked last, of the two that `add` gives a repository. */
+/** Which hooks ran since it was asked last, of those that `add` gives a repository. */
 function marked() {
   const [marks, scripts] = [temporaryFolder(), temporaryFolder()]
   const script = (name: string) => {
@@ -23,8 +24,14 @@ function marked() {
     return path
   }
   const add = (repository: string) => {
-    const named = `[hook "mark"]\n\tevent = reference-transaction\n\tcommand = ${script('by-name')}\n`
-    appendFileSync(join(repository, '.git', 'config'), named)
+    const hook = (header: string, name: string) =>
+      `[${header}]\n\tevent = reference-transaction\n\tcommand = ${script(name)}\n`
+    // One by a name, one without, and one in a file that is named by the home folder of this user.
+    const more = join(scripts, 'more')
+    writeFileSync(more, hook('hook "more"', 'included'))
+    const include = `[include]\n\tpath = ~${userInfo().username}${'/..'.repeat(20)}${more}\n`
+    const settings = [hook('hook "mark"', 'by-name'), hook('hook', 'without-name'), include]
+    appendFileSync(join(repository, '.git', 'config'), settings.join(''))
     const hooks = join(repository, '.git', 'hooks')
     mkdirSync(hooks, { recursive: true })
     writeFileSync(join(hooks, 'reference-transaction'), `#!/bin/sh\nexec ${script('in-folder')}\n`, { mode: 0o755 })
@@ -34,7 +41,7 @@ function marked() {
     for (const name of found) rmSync(join(marks, name))
     return found
   }
-  return { add, ran, all: knowsNamedHooks ? ['by-name', 'in-folder'] : ['in-folder'] }
+  return { add, ran, all: knowsNamedHooks ? ['by-name', 'in-folder', 'included', 'without-name'] : ['in-folder'] }
 }
 
 posix('no hook runs with the environment of a line that runs outside the data guard by itself', () => {

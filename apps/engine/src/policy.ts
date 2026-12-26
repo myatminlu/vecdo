@@ -33,7 +33,7 @@ import {
   takenByTool,
 } from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
-import { gitSettings, hooksInSettings, includedBy } from './git-settings.ts'
+import { hooksInSettings, pathInSettings, settingsFrom } from './git-settings.ts'
 import { programFolders } from './guard.ts'
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
@@ -229,8 +229,9 @@ function onlyTakesHere({ call, at }: Placed): string | null {
   const repository = gitFolders(there.folder)
   if (!repository || hooksInSettings(there.folder).length > 0) return null
   const closed = [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')]
-  const open = gitConfigFiles(there.folder).filter((file) => !closed.includes(file))
-  return open.some((file) => isTheirs(file) || isTheirs(real(file))) ? null : there.folder
+  const open = gitConfigFiles(there.folder).filter(({ file }) => !closed.includes(file))
+  const isOpen = open.some(({ file, place }) => [file, place, real(place)].some(isTheirs))
+  return isOpen ? null : there.folder
 }
 
 /**
@@ -414,20 +415,7 @@ const RUNS_PROGRAM =
 
 /** Whether git runs an alias of its settings that is a shell command, like alias.x = !ssh prod. */
 function shellAlias(folder: string, name: string): boolean {
-  return once(`shell alias ${name}`, folder, () => shellAliasIn(folder, name))
-}
-
-function shellAliasIn(folder: string, name: string): boolean {
-  const configs = [
-    gitFolders(folder)?.common && join(gitFolders(folder)?.common ?? '', 'config'),
-    join(homedir(), '.gitconfig'),
-    join(homedir(), '.config', 'git', 'config'),
-  ].filter((file): file is string => typeof file === 'string')
-  const line = new RegExp(`^\\s*${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=\\s*!`, 'im')
-  return configs.some((file) => {
-    const text = readSmall(file) ?? ''
-    return [...text.matchAll(/^[ \t]*\[alias\]([^[]*)/gim)].some(([, section = '']) => line.test(section))
-  })
+  return aliasesIn(folder, name).some((value) => value.startsWith('!'))
 }
 
 /** Programs that end without leaving something behind that listens on a port. */
@@ -9962,22 +9950,14 @@ function repositoryCommands(folder: string): (string | null)[] {
   const repository = gitFolders(folder)
   if (!repository) return []
   return once('repository commands', repository.gitDir, () => {
-    const lines: (string | null)[] = []
-    const seen = new Set<string>()
-    const visit = (file: string, depth: number) => {
-      if (depth > 10 || seen.has(file)) return
-      seen.add(file)
-      const text = readSmall(file)
-      if (text === null) return
-      const settings = gitSettings(text)
-      // The hooks are read by `gitHookScripts`, and what includes name is read here.
-      for (const [key, value] of settings)
-        if (!/^(core\.hookspath$|hook\.|include(if)?\.)/.test(key)) lines.push(...settingCommands(key, value))
-      for (const included of includedBy(file, settings)) visit(included, depth + 1)
-    }
-    visit(join(repository.common, 'config'), 0)
-    visit(join(repository.gitDir, 'config.worktree'), 0)
-    return [...new Set(lines)]
+    const files = [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')]
+    const { found, isWhole } = settingsFrom(files, readSmall)
+    // The hooks are read by `gitHookScripts`, and what includes name is among the files.
+    const settings = found.flatMap((one) => one.settings)
+    const lines = settings
+      .filter(([key]) => !/^(core\.hookspath$|hook\.|include(if)?\.)/.test(key))
+      .flatMap(([key, value]) => settingCommands(key, value))
+    return [...new Set(isWhole ? lines : [...lines, null])]
   })
 }
 
@@ -10026,7 +10006,7 @@ const HOOKS_OF: Record<string, string[]> = (() => {
  * The hooks that a command of git runs where they are, also those that a turn before wrote, as the review of c8796fd
  * found (S6): their text, like a script; for husky, lefthook and pre-commit, what they run of the project, like
  * .husky/pre-commit, the run of lefthook.yml or the entry of .pre-commit-config.yaml. `null` for one that Vecdo cannot
- * read. Also the hooks that the settings of git define by a name, those of the user too. Not those that --no-verify skips.
+ * read. Also the hooks that the settings of git define, those of the user too. Not those that --no-verify skips.
  */
 function gitHookScripts(args: string[], at: Place): (string | null)[] {
   const { at: place, command, rest } = gitIn(args, at)
@@ -10042,7 +10022,6 @@ function gitHookScripts(args: string[], at: Place): (string | null)[] {
   if (names.length === 0) return []
   const repository = gitFolders(place.folder)
   if (!repository) return []
-  const home = homedir()
   // The folder of the hooks: core.hooksPath of -c or of the settings, else hooks of the repository.
   const given = gitParts(args, at)
     .options.flatMap((option, n, all) => {
@@ -10050,22 +10029,15 @@ function gitHookScripts(args: string[], at: Place): (string | null)[] {
       return /^core\.hookspath=/i.test(value) ? [value.slice('core.hooksPath='.length)] : []
     })
     .at(-1)
-  const hooksPath =
-    given ??
-    once('hooks path', place.folder, () =>
-      gitConfigFiles(place.folder).reduce<string | undefined>(
-        (found, file) => gitSetting(readSmall(file) ?? '', 'core', 'hooksPath') ?? found,
-        undefined,
-      ),
-    )
+  const hooksPath = given ?? gitSettingsOf(place.folder).get('core.hookspath')?.at(-1)
   // git runs them in the folder of its files.
   const scripts: (string | null)[] = commandsOfHooks(place.folder, names).map((line) =>
     at.folder === repository.top ? line : `cd ${wordsShown([repository.top])} && ${line}`,
   )
   if (hooksPath === '/dev/null') return [...new Set(scripts)]
-  const folder = hooksPath
-    ? resolve(repository.top, hooksPath.replace(/^~(?=\/|$)/, home))
-    : join(repository.common, 'hooks')
+  const own = hooksPath ? pathInSettings(hooksPath) : join(repository.common, 'hooks')
+  if (own === null) return [...new Set([...scripts, null])]
+  const folder = resolve(repository.top, own)
   for (const name of names) {
     const path = join(folder, name)
     if (!present(path)) continue
@@ -10076,13 +10048,13 @@ function gitHookScripts(args: string[], at: Place): (string | null)[] {
 }
 
 /**
- * The commands of the hooks that the settings of git define by a name, like [hook "lint"], for these hooks of git: also
- * one that is turned off, which another setting may turn on.
+ * The commands of the hooks that the settings of git define, like [hook "lint"] or [hook] without a name, for these hooks
+ * of git: also one that is turned off, which another setting may turn on.
  */
 function commandsOfHooks(folder: string, names: readonly string[]): string[] {
   const settings = gitSettingsOf(folder)
   return [...settings].flatMap(([key, values]) => {
-    const own = /^(hook\..*)\.command$/s.exec(key)?.[1]
+    const own = /^(hook(?:\..*)?)\.command$/s.exec(key)?.[1]
     const isRun = own !== undefined && (settings.get(`${own}.event`) ?? []).some((event) => names.includes(event))
     return isRun ? (values.at(-1) ?? []) : []
   })
@@ -10278,17 +10250,10 @@ function changesWhatGitRuns(call: Call, at: Place): boolean {
   const repository = gitFolders(at.folder)
   const home = homedir()
   const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
-  const hooksPath = repository
-    ? gitConfigFiles(at.folder).reduce<string | undefined>(
-        (found, file) => gitSetting(readSmall(file) ?? '', 'core', 'hooksPath') ?? found,
-        undefined,
-      )
-    : undefined
+  const given = repository ? gitSettingsOf(at.folder).get('core.hookspath')?.at(-1) : undefined
+  const hooksPath = given ? pathInSettings(given) : null
   const hooks = repository
-    ? [
-        join(repository.common, 'hooks'),
-        ...(hooksPath ? [resolve(repository.top, hooksPath.replace(/^~(?=\/|$)/, home))] : []),
-      ]
+    ? [join(repository.common, 'hooks'), ...(hooksPath ? [resolve(repository.top, hooksPath)] : [])]
     : []
   const paths = [
     join(home, '.gitconfig'),
@@ -10390,13 +10355,12 @@ function gitAliased(args: string[], at: Place): string[] {
  * git config alias.p "$X" in the line or settings from variables like GIT_CONFIG_PARAMETERS.
  */
 function gitAlias(name: string, options: string[], at: Place): string | null | undefined {
-  const key = `alias.${name}`.toLowerCase()
   // -c alias.p=… of the call itself, the last one.
   let own: string | undefined
   options.forEach((option, n) => {
     const setting = option === '-c' ? (options[n + 1] ?? '') : /^-c./.test(option) ? option.slice(2) : ''
-    const [name = '', ...value] = setting.split('=')
-    if (name.toLowerCase() === key) own = value.join('=')
+    const [key = '', ...value] = setting.split('=')
+    if (isAliasOf(key, name)) own = value.join('=')
   })
   if (own !== undefined) return own
   const lines = [at.line ?? '', ...(judgedNow()?.lines ?? [])]
@@ -10410,21 +10374,30 @@ function gitAlias(name: string, options: string[], at: Place): string | null | u
     if (command !== 'config') continue
     const words = gitConfigWords(rest)
     if (words === null) {
-      if (rest.some((arg) => arg.toLowerCase().includes(key))) inLine = null
+      if (rest.some((arg) => arg.toLowerCase().includes(`alias.${name}`.toLowerCase()))) inLine = null
       continue
     }
     const [first = '', second, third] = words
     const [named, value] = /^(set|add)$/.test(first) ? [second, third] : [first, second]
-    if (named?.toLowerCase() !== key || value === undefined) continue
+    if (named === undefined || !isAliasOf(named, name) || value === undefined) continue
     inLine = /[$`]/.test(value) ? null : value
   }
-  if (inLine !== undefined) return inLine
-  const cache = `alias ${at.folder} ${key}`
-  if (judging?.git.has(cache)) return judging.git.get(cache) as string | undefined
-  let found: string | undefined
-  for (const file of gitConfigFiles(at.folder)) found = gitSetting(readSmall(file) ?? '', 'alias', name) ?? found
-  judging?.git.set(cache, found)
-  return found
+  return inLine === undefined ? aliasesIn(at.folder, name).at(-1) : inLine
+}
+
+/** Whether a setting is this alias of git: alias.p, or alias.p.command, as [alias "p"] with a command has it. */
+function isAliasOf(key: string, name: string): boolean {
+  const alias = `alias.${name}`.toLowerCase()
+  return [alias, `${alias}.command`].includes(key.toLowerCase())
+}
+
+/** The values of an alias in the settings files of git for a folder: the last one counts. */
+function aliasesIn(folder: string, name: string): string[] {
+  return once(`alias ${name}`, folder, () =>
+    gitConfigFiles(folder).flatMap(({ settings }) =>
+      settings.flatMap(([key, value]) => (isAliasOf(key, name) ? [value] : [])),
+    ),
+  )
 }
 
 /**
@@ -10468,18 +10441,14 @@ function brewPrefixes(): string[] {
  * The settings files of git for a folder, in the order that git reads them, with every file that they include, also
  * one of a condition, like [includeIf "gitdir:~/work/"]: the system's, the user's, and those of the repository.
  */
-function gitConfigFiles(folder: string): string[] {
+function gitConfigFiles(folder: string): ReturnType<typeof settingsFrom>['found'] {
+  return once('settings files of git', folder, () => findGitConfigFiles(folder))
+}
+
+function findGitConfigFiles(folder: string): ReturnType<typeof settingsFrom>['found'] {
   const home = homedir()
   const config = process.env.XDG_CONFIG_HOME || join(home, '.config')
   const repository = gitFolders(folder)
-  const files: string[] = []
-  const visit = (file: string, depth: number) => {
-    if (depth > 10 || files.includes(file)) return
-    const text = readSmall(file)
-    if (text === null) return
-    files.push(file)
-    for (const included of includedBy(file, gitSettings(text))) visit(included, depth + 1)
-  }
   const start = [
     '/etc/gitconfig',
     ...brewPrefixes().map((prefix) => join(prefix, 'etc', 'gitconfig')),
@@ -10487,14 +10456,7 @@ function gitConfigFiles(folder: string): string[] {
     join(home, '.gitconfig'),
     ...(repository ? [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')] : []),
   ]
-  for (const file of start) visit(file, 0)
-  return files
-}
-
-/** The last value of a setting in the text of a settings file of git, like push --force of p in [alias]. */
-function gitSetting(text: string, section: string, name: string): string | undefined {
-  const asked = `${section}.${name}`.toLowerCase()
-  return gitSettings(text).findLast(([key]) => key === asked)?.[1]
+  return settingsFrom(start, readSmall).found
 }
 
 const git: Rule = (all, start) => {
@@ -11147,8 +11109,8 @@ function reachesItsRepository(rest: string[], at: Place): boolean {
 function gitSettingsOf(folder: string): Map<string, string[]> {
   return once('settings of git', folder, () => {
     const found = new Map<string, string[]>()
-    for (const file of gitConfigFiles(folder))
-      for (const [key, value] of gitSettings(readSmall(file) ?? '')) found.set(key, [...(found.get(key) ?? []), value])
+    for (const [key, value] of gitConfigFiles(folder).flatMap(({ settings }) => settings))
+      found.set(key, [...(found.get(key) ?? []), value])
     return found
   })
 }
