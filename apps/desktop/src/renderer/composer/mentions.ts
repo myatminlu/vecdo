@@ -114,7 +114,7 @@ export function fitting(rows: Suggestion[], typed: string): Suggestion[] {
     const own = plain(chip ?? name)
     if (own.startsWith(wanted)) return 0
     if (own.includes(wanted)) return 1
-    const all = plain(`${name} ${detail}`).split(/[\s()/·]+/)
+    const all = plain(`${name} ${detail}`).split(/[\s()/\\·]+/)
     return words.every((word) => all.some((one) => one.startsWith(word))) ? 2 : null
   }
   return rows

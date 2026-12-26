@@ -38,6 +38,9 @@ export function wayFrom(folder: string, path: string): string | null {
   return to.slice(from.length).join('/')
 }
 
+/** Whether two paths are of the same place, also in other letters where Windows tells no capitals from small ones. */
+export const isSamePath = (one: string, other: string): boolean => wayFrom(one, other) === ''
+
 /** The home folder of the user, as the system names it. A `HOME` on Windows is one of Git Bash, which others do not know. */
 export const homeOf = (platform: string, env: Record<string, string | undefined>): string | null =>
   (platform === 'win32' ? env.USERPROFILE : env.HOME) ?? null

@@ -30,6 +30,7 @@ import {
   WorkClock,
   writerOf,
 } from '@vecdo/protocol'
+import { isOfWindows, namesIn } from '../../shared/paths.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
@@ -1023,11 +1024,35 @@ export function workedFor(ms: number): string {
  */
 export function withoutFolder(command: string, folder: string | null): string {
   if (!folder) return command
-  const quoted = `(?:"${escaped(folder)}"|'${escaped(folder)}'|${escaped(folder)})`
-  return command
-    .replace(new RegExp(`^cd ${quoted}\\s*(?:;|&&)\\s*`), '')
-    .replace(new RegExp(`${quoted}/`, 'g'), '')
-    .replace(new RegExp(`(^|[\\s"'=])${quoted}(?=[\\s"';]|$)`, 'g'), '$1.')
+  const { itself, goes, any } = folderIn(folder)
+  return fromFolder(command.replace(new RegExp(`^${goes} ${itself}\\s*(?:;|&&)\\s*`, any), ''), folder).replace(
+    new RegExp(`(^|[\\s"'=])${itself}(?=[\\s"';]|$)`, `g${any}`),
+    '$1.',
+  )
+}
+
+/** A command with the paths in a folder as they are named from there: "<folder>/apps/web" is "apps/web". */
+export function fromFolder(command: string, folder: string): string {
+  const { itself, divider, any } = folderIn(folder)
+  return command.replace(new RegExp(`${itself}${divider}`, `g${any}`), '')
+}
+
+/**
+ * How a folder is written in a command, as patterns: `itself`, also in quotes, what divides it from what lies in it, and
+ * what goes there. On Windows agents write it with `\` or `/`, in capitals or not, and like /c/Code in Git Bash.
+ */
+function folderIn(folder: string) {
+  const windows = isOfWindows(folder)
+  const [first = '', ...names] = namesIn(folder)
+  const drive = /^([a-z]):$/i.exec(first)?.[1]
+  const top = drive ? `(?<![\\w:.])(?:${drive}:|/${drive})` : `[\\\\/]{2}${escaped(first)}`
+  const path = windows ? [top, ...names.map(escaped)].join('[\\\\/]+') : escaped(folder.replace(/\/+$/, ''))
+  return {
+    itself: `(?:"${path}"|'${path}'|${path})`,
+    divider: windows ? '[\\\\/]+' : '/',
+    goes: windows ? '(?:cd(?: /d)?|Set-Location)' : 'cd',
+    any: windows ? 'i' : '',
+  }
 }
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

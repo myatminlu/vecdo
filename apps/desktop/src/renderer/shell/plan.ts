@@ -521,7 +521,7 @@ export const repositoryName = (url: string) =>
   url
     .trim()
     .replace(/\/+$/, '')
-    .split(/[/:]/)
+    .split(/[/\\:]/)
     .at(-1)
     ?.replace(/\.git$/, '') ?? ''
 

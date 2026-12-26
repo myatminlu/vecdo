@@ -1,6 +1,6 @@
 import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { lastName } from '../../shared/paths.ts'
+import { isSamePath, lastName } from '../../shared/paths.ts'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { BUT, Everything, mergesNow, neverList } from '../bot/everything.ts'
@@ -59,7 +59,7 @@ export function ProjectPage({
   }
   const candidates: MenuRow[] = [
     ...projects
-      .filter((other) => other.id !== project.id && !project.repositories.includes(other.path))
+      .filter((other) => other.id !== project.id && !project.repositories.some((path) => isSamePath(path, other.path)))
       .map((other) => ({
         key: other.id,
         icon: iconRepository,
@@ -195,7 +195,7 @@ export function ProjectPage({
               {project.repositories.map((path) => (
                 <SettingsRow
                   key={path}
-                  name={projects.find((other) => other.path === path)?.name ?? lastName(path)}
+                  name={projects.find((other) => isSamePath(other.path, path))?.name ?? lastName(path)}
                   detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
                   control={
                     <Button

@@ -9,6 +9,7 @@ import {
   type Settings,
 } from '@vecdo/protocol'
 
+import { isSamePath } from '../../shared/paths.ts'
 import { connectLogin } from '../accounts/connect.ts'
 
 // What the first launch shows and what "Start using Vecdo" does, without the screen, so that it can be tested.
@@ -105,7 +106,7 @@ export function projectChoices(found: FoundProject[], now = Date.now()): Project
  * the ones that were found. Picking one again changes nothing.
  */
 export function withPicked(projects: ProjectChoice[], { id, name, path, git }: Project): ProjectChoice[] {
-  const known = projects.find((project) => project.path === path)
+  const known = projects.find((project) => isSamePath(project.path, path))
   if (known) return projects.map((project) => (project === known ? { ...project, use: true, added: true } : project))
   const picked = { name, path, git, worktrees: 0, families: [], chats: 0, lastUsedAt: null, use: true, added: true }
   return [{ ...picked, id }, ...projects]

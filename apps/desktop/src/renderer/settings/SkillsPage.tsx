@@ -1,5 +1,6 @@
 import type { Account, FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import { isSamePath } from '../../shared/paths.ts'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
@@ -326,7 +327,7 @@ function ServerRow({
                   disabled={busy !== null}
                   onClick={async () => {
                     const folder = await bridge?.pickFolder()
-                    if (folder && !server.folders.includes(folder))
+                    if (folder && !server.folders.some((path) => isSamePath(path, folder)))
                       void act('folders', () =>
                         client.request('mcp.folders', { id: server.id, folders: [...server.folders, folder] }),
                       )

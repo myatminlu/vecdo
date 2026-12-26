@@ -1,7 +1,7 @@
 import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
-import { below, folderOf, lastName } from '../../shared/paths.ts'
+import { isSamePath, lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
@@ -25,7 +25,7 @@ import { Icon, projectIcon } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
-import { recentProjects, repositoryName } from '../shell/plan.ts'
+import { recentProjects } from '../shell/plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import type { StartData } from '../state/same.ts'
 import type { PendingTask } from '../task/StartingTaskView.tsx'
@@ -35,9 +35,11 @@ import styles from './NewConversation.module.css'
 import {
   alsoChosen,
   branchSections,
+  cloneFolder,
   defaultProject,
   FROM_CURRENT,
   isPicked,
+  isProject,
   mergedLabel,
   modelName,
   type Place,
@@ -271,7 +273,7 @@ export const NewConversation = memo(function NewConversation({
   /** A repository of the GitHub account, cloned next to the folder of the project as another repository of it. */
   const cloneRepository = async (repo: GithubRepo) => {
     if (!project || cloningNow.includes(repo.url)) return
-    const path = below(folderOf(project.path), repositoryName(repo.url))
+    const path = cloneFolder(project, repo.url)
     setProblem(null)
     setCloningNow((now) => [...now, repo.url])
     try {
@@ -494,11 +496,11 @@ export const NewConversation = memo(function NewConversation({
     },
   ]
 
-  // Where the folders of this product are, so that a repository of GitHub that is one of them is not offered twice.
-  const parent = project ? folderOf(project.path) : ''
-  const ofProduct = new Set([project?.path ?? '', ...(project?.repositories ?? [])])
-  const onMac = recentProjects(data.projects).filter((other) => other.git && !ofProduct.has(other.path))
-  const known = new Set(data.projects.map(({ path }) => path))
+  // The folders of this product, which are not offered twice.
+  const ofProduct = [project?.path ?? '', ...(project?.repositories ?? [])]
+  const onMac = recentProjects(data.projects).filter(
+    (other) => other.git && !ofProduct.some((path) => isSamePath(path, other.path)),
+  )
   const alsoMenu: MenuSection[] = [
     {
       key: 'also',
@@ -550,7 +552,8 @@ export const NewConversation = memo(function NewConversation({
       searched: true,
       note: github === null ? 'Looking at your repositories…' : (githubProblem ?? undefined),
       rows: (github ?? [])
-        .filter((repo) => !known.has(`${parent}/${repositoryName(repo.url)}`))
+        // Not one that is a project here already.
+        .filter((repo) => !project || !isProject(cloneFolder(project, repo.url), data.projects))
         .map((repo) => ({
           key: `github:${repo.url}`,
           icon: iconPlus,

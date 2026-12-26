@@ -1,12 +1,25 @@
 import type { Account } from '@vecdo/protocol'
 import { afterEach, expect, test, vi } from 'vitest'
 import { plainOf } from '../src/renderer/composer/chips.ts'
+import { fitting } from '../src/renderer/composer/mentions.ts'
+import { withPicked } from '../src/renderer/first-launch/plan.ts'
+import { cloneFolder, isProject } from '../src/renderer/new-conversation/plan.ts'
 import { shortCommand } from '../src/renderer/settings/kept.ts'
 import { pathOfCode, pathOfHref, pathsIn, whereOf } from '../src/renderer/task/paths.ts'
 import { diskPathOf } from '../src/renderer/task/places.tsx'
 import { fileOfStep, folderOfStep, placeOf, resolvePath, type TaskPlace } from '../src/renderer/task/steps.ts'
-import type { ToolStep } from '../src/renderer/task/transcript.ts'
-import { below, folderOf, homeOf, isOfWindows, lastName, namesIn, shortPath, wayFrom } from '../src/shared/paths.ts'
+import { fromFolder, type ToolStep, withoutFolder } from '../src/renderer/task/transcript.ts'
+import {
+  below,
+  folderOf,
+  homeOf,
+  isOfWindows,
+  isSamePath,
+  lastName,
+  namesIn,
+  shortPath,
+  wayFrom,
+} from '../src/shared/paths.ts'
 
 // The paths of Windows in the window, which were read as if `/` alone divided folders: a repository was cloned into the
 // newest project instead of beside it, folders were named by their whole path, and no file of a chat could be clicked.
@@ -37,6 +50,56 @@ test('a repository is cloned beside the newest project, never into it', () => {
   expect(below(folderOf('D:\\shop'), 'api')).toBe('D:\\api')
   expect(below(folderOf('/Users/me/Code/shop'), 'api')).toBe('/Users/me/Code/api')
   expect(below(folderOf('/shop'), 'api')).toBe('/api')
+})
+
+test('a repository of GitHub that is a project already is not offered again', () => {
+  const projects = [{ path: 'C:\\Code\\shop' }, { path: 'C:\\Code\\Api' }, { path: '/Users/me/web' }, { path: '/tool' }]
+  const beside = (path: string, name: string) =>
+    isProject(cloneFolder({ path }, `https://github.com/me/${name}.git`), projects)
+  expect(cloneFolder({ path: 'C:\\Code\\shop' }, 'git@github.com:me/api.git')).toBe('C:\\Code\\api')
+  expect(cloneFolder({ path: 'C:\\Code\\shop' }, 'D:\\repos\\api')).toBe('C:\\Code\\api')
+  expect(beside('C:\\Code\\shop', 'api')).toBe(true)
+  expect(beside('c:/code/shop', 'shop')).toBe(true)
+  expect(beside('C:\\Code\\shop', 'web')).toBe(false)
+  expect(beside('/Users/me/shop', 'web')).toBe(true)
+  expect(beside('/Users/me/shop', 'Web')).toBe(false)
+  expect(beside('/shop', 'tool')).toBe(true)
+  expect(isSamePath('C:\\Code\\Api', 'c:/code/api/')).toBe(true)
+  expect(isSamePath('/Users/me/Api', '/Users/me/api')).toBe(false)
+})
+
+test('a project is found by a folder that it is in, and is the same one in other letters', () => {
+  const web = { kind: 'project' as const, name: 'Web shop', detail: '~\\Work\\client\\web' }
+  expect(fitting([web], 'client')).toEqual([web])
+  const found = { name: 'web', path: 'c:\\Work\\web', git: true, worktrees: 2, families: [], chats: 1, lastUsedAt: 1 }
+  const picked = { id: crypto.randomUUID(), name: 'web', path: 'C:\\Work\\Web', git: true, branch: null }
+  const rest = { usedAt: null, createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded' as const }
+  const projects = withPicked([{ ...found, id: crypto.randomUUID(), use: false, added: false }], {
+    ...picked,
+    ...rest,
+    computer: false,
+  })
+  expect(projects).toHaveLength(1)
+  expect(projects[0]).toMatchObject({ use: true, added: true, worktrees: 2 })
+})
+
+test('a command is shown without the folder of its task, however an agent writes that on Windows', () => {
+  const folder = 'C:\\Users\\Myat Min\\vecdo\\fix (1)'
+  const short = (command: string) => withoutFolder(command, folder)
+  expect(short(`cd "${folder}"; git push`)).toBe('git push')
+  expect(short(`cd /d "${folder}" && npm test`)).toBe('npm test')
+  expect(short(`Set-Location '${folder}'; npm test`)).toBe('npm test')
+  expect(short(`Get-Content "${folder}\\src\\a.ts"`)).toBe('Get-Content "src\\a.ts"')
+  expect(short('cat "c:/users/myat min/vecdo/fix (1)/src/a.ts"')).toBe('cat "src/a.ts"')
+  expect(short('cat "/c/Users/Myat Min/vecdo/fix (1)/src/a.ts"')).toBe('cat "src/a.ts"')
+  expect(short(`ls "${folder}"`)).toBe('ls .')
+  // Another folder stays as it is, also one whose name only begins the same or has it at its end.
+  for (const other of [`ls "${folder}-2\\src"`, 'ls "D:/c/Users/Myat Min/vecdo/fix (1)/src"', 'ls C:\\Users']) {
+    expect(short(other)).toBe(other)
+  }
+  expect(fromFolder(`node ${folder}\\a.js`, `${folder}\\`)).toBe('node a.js')
+  expect(fromFolder('sh /task/a.sh /Task/b.sh', '/task/')).toBe('sh a.sh /Task/b.sh')
+  expect(fromFolder('type \\\\server\\share\\task\\a.ts', '\\\\server\\share\\task')).toBe('type a.ts')
 })
 
 test('the way from a folder is written as git writes it, and Windows tells no capitals from small letters', () => {

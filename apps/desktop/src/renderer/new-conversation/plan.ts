@@ -1,6 +1,6 @@
 import { type Account, EFFORT_NAMES, type Effort, leftNow, type Project, type ProjectBranch } from '@vecdo/protocol'
-import { lastName } from '../../shared/paths.ts'
-import { recentProjects } from '../shell/plan.ts'
+import { below, folderOf, isSamePath, lastName } from '../../shared/paths.ts'
+import { recentProjects, repositoryName } from '../shell/plan.ts'
 
 // What the screen "New conversation" shows and starts, without React, so that tests can check it.
 
@@ -73,6 +73,14 @@ export function isPicked(place: Place, section: 'from' | 'on', branch: ProjectBr
 /** The place of a picked branch. Starting from the branch the project is on stays that, also when it changes. */
 export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
   section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
+
+/** Where a repository of GitHub is cloned for a project: next to its folder. */
+export const cloneFolder = (project: Pick<Project, 'path'>, url: string): string =>
+  below(folderOf(project.path), repositoryName(url))
+
+/** Whether a folder is that of a project. */
+export const isProject = (folder: string, projects: readonly Pick<Project, 'path'>[]): boolean =>
+  projects.some(({ path }) => isSamePath(path, folder))
 
 /**
  * The label of the button of the repositories a new task changes: the main one, the folder of the project, and those of
