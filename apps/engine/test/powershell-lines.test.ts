@@ -750,6 +750,9 @@ const FROM_PLACES = [
   `if ($x) { cd ${KEY} }; sp . x 'git push'`,
   `foreach ($n in 1..2) { sp . x 'git push'; cd ${KEY} }`,
   `cd ${KEY}; 1..2 | ForEach-Object { sp . x 'git push' }`,
+  `cd ${ABOVE}; sp R?n x 'git push'`,
+  `sp ${ABOVE}\\X\\..\\Run x 'git push'`,
+  `$s = New-Object -ComObject WScript.Shell; $s.RegWrite('HKCU\\${RUN}\\x', 'git push')`,
   // By a key that comes from elsewhere, or that nobody can tell.
   `Get-Item ${KEY} | Set-ItemProperty -Name x -Value 'git push'`,
   `Get-ChildItem ${ABOVE} | New-ItemProperty -Name x -Value 'git push'`,
