@@ -22,11 +22,12 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
 use windows::Win32::UI::Shell::{
-    COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND, COPYENGINE_E_RECYCLE_FORCE_NUKE,
-    COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG, COPYENGINE_E_RECYCLE_UNKNOWN_ERROR,
-    COPYENGINE_E_SHARING_VIOLATION_SRC, FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation,
-    IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName,
-    SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+    COPYENGINE_E_ACCESS_DENIED_DEST, COPYENGINE_E_ACCESS_DENIED_SRC, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND,
+    COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_PATH_TOO_LONG, COPYENGINE_E_RECYCLE_SIZE_TOO_BIG,
+    COPYENGINE_E_RECYCLE_UNKNOWN_ERROR, COPYENGINE_E_SHARING_VIOLATION_DEST, COPYENGINE_E_SHARING_VIOLATION_SRC,
+    FOF_NO_UI, FOFX_ADDUNDORECORD, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation, IFileOperationProgressSink,
+    IFileOperationProgressSink_Impl, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::core::{Error, HRESULT, PCWSTR, Ref, Result as Outcome, implement};
 use windows_sys::Win32::Foundation::{CloseHandle, FALSE, INVALID_HANDLE_VALUE};
@@ -172,10 +173,13 @@ fn perform(path: &OsStr, asked: &Identity, seen: &Rc<Seen>) -> Result<(), String
 
 fn in_words(error: &Error) -> String {
     match error.code() {
-        COPYENGINE_E_SHARING_VIOLATION_SRC | SHARING_VIOLATION => {
+        // Of a folder with an open file in it, Windows says that the other end of the move is in use.
+        COPYENGINE_E_SHARING_VIOLATION_SRC | COPYENGINE_E_SHARING_VIOLATION_DEST | SHARING_VIOLATION => {
             "a program still uses it, or something in it".into()
         }
-        COPYENGINE_E_ACCESS_DENIED_SRC | E_ACCESSDENIED => "Windows does not let this user move it".into(),
+        COPYENGINE_E_ACCESS_DENIED_SRC | COPYENGINE_E_ACCESS_DENIED_DEST | E_ACCESSDENIED => {
+            "Windows does not let this user move it".into()
+        }
         COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
         | COPYENGINE_E_RECYCLE_FORCE_NUKE
         | COPYENGINE_E_RECYCLE_PATH_TOO_LONG
