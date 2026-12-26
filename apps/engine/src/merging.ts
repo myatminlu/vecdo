@@ -38,6 +38,8 @@ export interface Found {
   pr: PullRequest
   /** Whose sign-in of GitHub the engine has: the user's. */
   login: string
+  /** The branch of the task that it is of: the one that Vecdo made for it, or one that the engine saw it make. */
+  branch: string
   /** The main branch of the repository. */
   base: string
   /** The commit that is verified, and the only one that is merged. */
@@ -229,7 +231,7 @@ export class Merging {
         return fix('The newest commits are not pushed.', PUSH_FIRST)
       return left(`Pull request #${pr.number} has commits that the task does not have.`)
     }
-    return { kind: 'found', repo, pr, login, base, head, methods }
+    return { kind: 'found', repo, pr, login, branch, base, head, methods }
   }
 
   /**
@@ -259,7 +261,7 @@ export class Merging {
     const found = await this.find(turn)
     if (found.kind === 'fix') return { ...found, work: found.work + THEN_END }
     if (found.kind !== 'found') return found
-    const { repo, pr, login, base, head } = found
+    const { repo, pr, login, branch, base, head } = found
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const card = new MergeCard(found, (merge) => {
       this.#store.changeDeciderRun(runId, { merge })
@@ -289,7 +291,6 @@ export class Merging {
       // Only what GitHub could not run, never what failed there, as the owner decided on 2026-12-10, and only the work
       // of the user's own task: a branch of this repository, which has exactly the commits of the task. Never code of
       // someone else, which would run on this computer, maybe without the guard.
-      const { branch } = this.#store.getWorkspace(workspaceId)
       const own = !pr.isCrossRepository && pr.author === login && pr.headRefName === branch
       if (!own || pr.headRefOid !== head) {
         return left(
