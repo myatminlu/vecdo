@@ -1,0 +1,39 @@
+/* An account that waits for the browser: what to do, and the way out, in the same row. */
+.signingIn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.text {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.since {
+  font-variant-numeric: tabular-nums;
+}
+
+.buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@container (max-width: 460px) {
+  .signingIn {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .signingIn .buttons {
+    justify-content: flex-end;
+  }
+}

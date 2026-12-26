@@ -6,12 +6,15 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
 const args = process.argv.slice(2)
 const say = (message) => console.log(JSON.stringify(message))
 const limited = home.endsWith('-limited')
-const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
+// FAKE_SIGNED_OUT: also the folders that Vecdo made itself, whose names say nothing.
+const signedOut = home.endsWith('-signed-out') || Boolean(process.env.FAKE_SIGNED_OUT)
+const signedIn = !signedOut || existsSync(join(home, 'signed-in'))
 
 // The servers of the settings of the login, and its own sign-ins to them, in files of its folder.
 const listed = (file) => (existsSync(join(home, file)) ? readFileSync(join(home, file), 'utf8').split('\n') : [])
@@ -36,9 +39,10 @@ if (args[0] === 'mcp' && args[1] === 'login') {
 
 if (args[0] === 'auth' && args[1] === 'login') {
   console.log('Opening browser to sign in…')
-  if (!home.includes('changed-their-mind')) writeFileSync(join(home, 'signed-in'), '')
-  process.exit(0)
+  signIn(home, () => home.includes('changed-their-mind') || writeFileSync(join(home, 'signed-in'), ''))
+  await new Promise(() => {})
 }
+if (args[0] === 'auth' && args[1] === 'logout') signOut(home)
 
 // An API key comes from a command in the settings. The cost belongs to the conversation, also in the next process.
 const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--settings') + 1] : '{}')
