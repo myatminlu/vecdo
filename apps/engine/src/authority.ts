@@ -21,11 +21,12 @@ import { HUB } from './instructions.ts'
 import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
 import { readsOutside } from './outside-text.ts'
-import type { Teaches } from './schema.ts'
+import { CARRIED_SURE, type Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { isShownWhole, saysSomething } from './vecdo-bot-board.ts'
+import { isShownWhole } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
 import { botWorker } from './vecdo-bot-rules.ts'
 import { botHalted } from './vecdo-bot-words.ts'
 
@@ -282,10 +283,13 @@ const blank = (did: BotAnswer['did'], at: number): BotAnswer => ({
 type By = Turn | LearnedRow
 
 /**
- * Whose words from outside a turn of the bot had before it: the marked task. `earlier`: only maybe, because it says so
- * after a wake-up further back, about which the user said nothing.
+ * Whose words from outside a turn of the bot had before it: the marked task. `earlier`: only maybe, because a wake-up
+ * further back brought them, and what the user and the bot said since then may be about something else.
  */
 export type Carried = { chatId: string; earlier?: true } | null
+
+/** The same as it is kept of each turn. `here`: sure in that turn itself, and for those after it only maybe. */
+type Kept = ReturnType<Store['carriedBy']>
 
 /** What the gate needs of Vecdo Bot (vecdo-bot.ts). */
 export interface GateOfBot {
@@ -983,36 +987,40 @@ export class Authority {
    * soon be on all of them and say nothing. It carries the words only in the turn that has them before it, to what it
    * writes to, starts or answers after that, because each of its turns is a session of its own. What it takes along
    * itself, in its notes and its own last words, carries no mark, but for a card that brings its words to agents
-   * (`stands`). `turnId`: in which turn it was said, when these are words of an older one, like those that the user replies
-   * to or that a search finds.
+   * (`stands`). `turnId`: in which turn it was said, when these are words of an older one, like those that a search finds
+   * or that the user replies to (`answered`). They may be from outside only maybe, which its turn says then; a task has no
+   * maybe, so it is marked.
    */
-  spreads(from: string, to: string, turnId: string | null = null): void {
+  spreads(from: string, to: string, turnId: string | null = null, answered = false): void {
     const byBot = this.#bot.is(from)
     if (from === to && !(byBot && turnId)) return
-    const carried = byBot ? (turnId ? sure(this.said(turnId)) : this.#carriedIn(from)) : null
-    const source = byBot ? carried : this.#store.outsideOf(from) ? from : null
-    if (source === null) return
+    const outside = this.#store.outsideOf(from) ? { chatId: from, sure: 'always' as const } : null
+    const isAsked = () => answered && turnId !== null && this.#store.readTurn(turnId).some(isOwners)
+    const carried = !byBot ? outside : turnId ? this.said(turnId, isAsked()) : this.#carriedIn(from)
+    if (!carried) return
     if (this.#bot.is(to)) {
       const turn = this.#store.findChat(to)?.lastTurn
-      if (turn) this.reads(turn.id, [source])
-    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(source)}`)
+      if (turn) this.#store.addCarried(turn.id, carried)
+    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(carried.chatId)}`)
   }
 
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
     const from = chatIds.find((chatId) => this.#store.outsideOf(chatId) !== null)
-    if (from) this.#store.addCarried(turnId, from)
+    if (from) this.#store.addCarried(turnId, { chatId: from, sure: 'always' })
   }
 
-  /** The marked task whose words the bot has before it in the turn that it works on. */
-  #carriedIn(botId: string): string | null {
+  /** The marked task whose words the bot surely has before it in the turn that it works on. */
+  #carriedIn(botId: string): Kept {
     const turn = this.#store.findChat(botId)?.lastTurn
-    return turn ? this.carries(turn.id) : null
+    const carried = turn ? this.#store.carriedBy(turn.id) : null
+    return carried?.sure === 'maybe' ? null : carried
   }
 
   /** The same in one turn of the bot, also after a restart, for what it does there because of words of the user (`OwnerGate`). */
   carries(turnId: string): string | null {
-    return this.#store.carriedBy(turnId)
+    const carried = this.#store.carriedBy(turnId)
+    return carried && carried.sure !== 'maybe' ? carried.chatId : null
   }
 
   /**
@@ -1021,31 +1029,35 @@ export class Authority {
    * after a word of the user, is what it said there. After a wake-up further back it only may be.
    */
   stands(turnId: string): Carried {
-    const chatId = this.carries(turnId)
-    if (chatId !== null) return { chatId }
-    return surest(
-      this.#bot.recalls({ id: turnId }).map(({ turnId: before, byOwner }, back) => {
-        const said = this.said(before)
-        return said && back > 0 && !byOwner ? { ...said, earlier: true } : said
+    const recalled = this.#bot.recalls({ id: turnId })
+    const last = recalled.findIndex(({ byOwner }) => byOwner)
+    const carried = surest([
+      this.#store.carriedBy(turnId),
+      ...recalled.map(({ turnId: before, byOwner }, back) => {
+        const said = this.said(before, back === last)
+        return back === 0 || byOwner ? said : atMost('maybe', said)
       }),
-    )
+    ])
+    return carried && { chatId: carried.chatId, ...(carried.sure === 'maybe' ? { earlier: true } : {}) }
   }
 
   /**
-   * The same for what it said in a turn, which may be what it said before in other words, and surely only what the user
-   * asked it for there. This looks back once from there and no further, so that a mark ends by itself, about two times as
-   * far back as the bot reads its last words, however many cards say so meanwhile.
+   * The same for what it said in a turn, which may be what it said before in other words: surely what the user asked it
+   * for before. What woke it right before the user wrote in that turn is what they may have asked it to write out, or they
+   * asked for something else, which nobody can tell apart. So that counts as sure only for the turn in which they answer
+   * just this (`answered`), and else as a maybe, like all that woke it before. This looks back once from there and no
+   * further, so that a mark ends by itself, about two times as far back as the bot reads its last words, however many
+   * cards say so meanwhile.
    */
-  said(turnId: string): Carried {
-    const chatId = this.carries(turnId)
-    if (chatId !== null) return { chatId }
-    if (!saysSomething(this.#store.findTurn(turnId)?.result ?? null)) return null
-    return surest(
-      this.#bot.recalls({ id: turnId }).map(({ turnId: before, byOwner }) => {
-        const from = this.carries(before)
-        return from === null ? null : { chatId: from, ...(byOwner ? {} : { earlier: true }) }
+  said(turnId: string, answered = false): Kept {
+    const after = (carried: Kept): Kept => (carried?.sure === 'here' ? { ...carried, sure: 'maybe' } : carried)
+    return surest([
+      after(this.#store.carriedBy(turnId)),
+      ...this.#bot.recalls({ id: turnId }).map(({ turnId: before, byOwner }, back) => {
+        const carried = after(this.#store.carriedBy(before))
+        return byOwner ? carried : atMost(answered && back === 0 ? 'here' : 'maybe', carried)
       }),
-    )
+    ])
   }
 
   close(): void {
@@ -1054,10 +1066,13 @@ export class Authority {
   }
 }
 
-/** The newest of which it is sure, else the newest of which it is not. */
-const surest = (all: Carried[]): Carried => all.find((one) => one && !one.earlier) ?? all.find(Boolean) ?? null
+/** The newest of the surest. */
+const surest = (all: Kept[]): Kept =>
+  CARRIED_SURE.flatMap((sure) => all.find((one) => one?.sure === sure) ?? []).at(0) ?? null
 
-const sure = (carried: Carried) => (carried && !carried.earlier ? carried.chatId : null)
+/** The same mark, no surer than this. */
+const atMost = (most: (typeof CARRIED_SURE)[number], carried: Kept): Kept =>
+  carried && CARRIED_SURE.indexOf(carried.sure) < CARRIED_SURE.indexOf(most) ? { ...carried, sure: most } : carried
 
 /** Whether the bot answered this already, and it is the user's all the same. */
 export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>

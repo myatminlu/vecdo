@@ -503,7 +503,7 @@ function worded(kind: AnyCardKind, said: CardWords, outside: Outside): CardWords
             ...own.notes,
             // The name and what stands beside it can look like a password together, which no card shows.
             withoutSecrets(
-              `One of the last answers of Vecdo Bot, which stand before it whenever it works, came after text from outside, through the task “${outside.name}”. Look closely at what this does.`,
+              `Something that Vecdo Bot said before, and had before it when it prepared this, came after text from outside, through the task “${outside.name}”. Look closely at what this does.`,
             ),
           ],
         }

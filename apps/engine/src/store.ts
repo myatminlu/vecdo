@@ -139,6 +139,7 @@ import {
   botCards,
   botCarried,
   botLog,
+  CARRIED_SURE,
   chats,
   costs,
   deciderLessons,
@@ -2591,14 +2592,21 @@ export class Store {
       .run()
   }
 
-  /** Of which marked task a turn of Vecdo Bot had words before it. The first one counts. */
-  carriedBy(turnId: string): string | null {
-    const row = this.#db.select({ chatId: botCarried.chatId }).from(botCarried).where(eq(botCarried.turnId, turnId))
-    return row.get()?.chatId ?? null
+  /** Of which marked task a turn of Vecdo Bot had words before it: the first of the surest. */
+  carriedBy(turnId: string): Pick<typeof botCarried.$inferSelect, 'chatId' | 'sure'> | null {
+    const { chatId, sure } = botCarried
+    return this.#db.select({ chatId, sure }).from(botCarried).where(eq(botCarried.turnId, turnId)).get() ?? null
   }
 
-  addCarried(turnId: string, chatId: string): void {
-    this.#db.insert(botCarried).values({ turnId, chatId }).onConflictDoNothing().run()
+  addCarried(turnId: string, { chatId, sure }: Pick<typeof botCarried.$inferSelect, 'chatId' | 'sure'>): void {
+    const before = this.carriedBy(turnId)
+    if (before && CARRIED_SURE.indexOf(before.sure) <= CARRIED_SURE.indexOf(sure)) return
+    const set = { chatId, sure }
+    this.#db
+      .insert(botCarried)
+      .values({ turnId, ...set })
+      .onConflictDoUpdate({ target: botCarried.turnId, set })
+      .run()
   }
 
   #withActivity(

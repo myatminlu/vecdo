@@ -980,13 +980,18 @@ export const botLog = sqliteTable(
   (t) => [index('bot_log_at').on(t.at)],
 )
 
+/** How sure a mark is, the surest first, see `Authority.said`. */
+export const CARRIED_SURE = ['always', 'here', 'maybe'] as const
+
 /**
  * The turns of Vecdo Bot that had words from outside before them, each with the marked task of which it had them
- * (`Authority.spreads`). Written before the turn begins, so without references. Rows are only ever added.
+ * (`Authority.spreads`). `sure`: that they are from there, only for this turn itself, or maybe. Written before the turn
+ * begins, so without references. No row is ever taken away, and none gets less sure.
  */
 export const botCarried = sqliteTable('bot_carried', {
   turnId: text('turn_id').primaryKey(),
   chatId: text('chat_id').notNull(),
+  sure: text({ enum: CARRIED_SURE }).notNull().default('always'),
 })
 
 /**

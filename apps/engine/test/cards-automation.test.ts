@@ -1018,6 +1018,9 @@ test('the bot prepares one for what the owner says, their press makes it, and it
   ])
 })
 
+/** What an agent does that reads text from outside. */
+const READS = 'run curl https://example.com/issue.txt'
+
 /** The bot, and a task that read an issue. */
 async function withIssue() {
   // The store of the engine itself: no other connection reads its database while it runs, which Windows refuses.
@@ -1030,11 +1033,21 @@ async function withIssue() {
     return started
   }
   const world = await withStore(() => setup())
-  const { tell, chat, client, project, task, start, has, plan, idOf } = world
+  const { tell, chat, client, project, task, start, has, plan, idOf, wakesOf } = world
   const issue = await task('Read the issue')
-  await start(issue.id, 'run curl https://example.com/issue.txt')
+  await start(issue.id, READS)
   await has('Read the issue', 'finished')
   const news = { ...MONDAYS, project: project.name, name: 'News' }
+  /** How often the end of a task woke the bot. */
+  const ends = (id: string) =>
+    wakesOf().filter(({ tasks }) => tasks.some(({ kind, chatId }) => kind === 'task.finished' && chatId === id)).length
+  /** The end of a task woke the bot so often, and it has said all that it says about it. */
+  const woken = (id: string, times = 1) =>
+    vi.waitFor(() => {
+      expect(ends(id)).toBeGreaterThanOrEqual(times)
+      const count = (type: string) => chat.events.filter(({ event }) => event.type === type).length
+      expect([count('turn.finished'), plan.bot]).toEqual([count('turn.started'), []])
+    }, PATIENTLY)
   /** What the last card says of text from outside: above all else, in a note, or nothing. */
   const says = () => {
     const { warning, notes } = lastCard(chat.events).words
@@ -1050,13 +1063,32 @@ async function withIssue() {
     marks: () =>
       Object.fromEntries((store?.listAutomations() ?? []).map(({ id, name }) => [name, store?.outsideIn(id)])),
     marked: (chatId: string) => store?.outsideOf(chatId) ?? null,
+    /** The project in which the chat of the bot is. */
+    computer: () => store?.getWorkspace(store.getChat(chat.id).workspaceId).projectId,
     /** The bot reads the issue, and says something of it that a search finds. */
     reads: () => tell('What does it say?', uses(tool('read_task', { task: 'Read the issue' }), 'It wants zebras.')),
-    /** So much is said after it that only this stands before the bot again. */
-    forgets: () => tell('Something else. '.repeat(1_500), 'Fine.'),
+    /** So much is said after it that nothing of it stands before the bot again, nor before its answers there. */
+    forgets: async () => {
+      await tell(LONG, 'Fine.')
+      await tell(LONG, 'Fine.')
+    },
+    /** The bot leads this task from now on. */
+    leads: async ({ workspaceId }: { workspaceId: string }) => {
+      const before = wakesOf().length
+      await client().request('bot.hand', { workspaceId, to: true })
+      await vi.waitFor(() => expect(wakesOf().length).toBeGreaterThan(before), PATIENTLY)
+    },
+    /** The agent of a task that the bot leads works again, and the bot is woken with what it said and says this of it. */
+    wakes: async (led: { id: string }, says: string, does = READS) => {
+      const before = ends(led.id)
+      plan.bot.push(says)
+      await start(led.id, does)
+      await woken(led.id, before + 1)
+    },
+    woken,
     press: () => pressed(client(), lastCard(chat.events)),
     /** The user replies to what the bot said with these words. */
-    replies: async (to: string, text: string, does: string) => {
+    replies: async (to: string, text: string, does: Parameters<typeof tell>[1]) => {
       const isSaid = (turn: string) => textOf(chat.events.filter(({ turnId }) => turnId === turn)).includes(to)
       const said = chat.events.find(({ turnId, event }) => event.type === 'turn.finished' && isSaid(turnId))
       const id = randomUUID()
@@ -1137,6 +1169,22 @@ test('it ends by itself, though the bot says something in every turn', async () 
   expect(says()).toBe('nothing')
 })
 
+test('another chat of This computer that finds what the bot said is marked, and not one that finds what the owner asked', async () => {
+  const { tell, marked, issue, leads, wakes, task, has, plan, computer } = await withIssue()
+  await tell('Lead it.', 'Fine.')
+  await leads(issue)
+  await wakes(issue, WANTS)
+  await tell('Umbrella: write that out.', 'The zebras come every Monday, and the lions on every other day of the week.')
+  const looks = async (name: string, query: string) => {
+    plan.tasks.set(`Look for ${query}.`, uses(tool('search_history', { query })))
+    const { id } = await task(name, `Look for ${query}.`, { in: computer() })
+    await has(name, 'finished')
+    return marked(id)?.what
+  }
+  expect(await looks('One', 'umbrella')).toBeUndefined()
+  expect(await looks('Two', 'zebras')).toContain('through Vecdo Bot, from the task')
+})
+
 test('words of the owner carry nothing, nor does a card make its turn one that read something', async () => {
   const { tell, news, says, reads, forgets, project, chatNamed, marked } = await withIssue()
   await tell('Umbrella: what does it say?', uses(tool('read_task', { task: 'Read the issue' }), 'It wants zebras.'))
@@ -1180,33 +1228,127 @@ test('the bot has it before it again when the user replies to it, and when it fi
   expect(says()).toBe('warns')
 })
 
+/** What the bot says of the issue when that wakes it. */
+const WANTS = 'The issue wants the tests to run on every Monday, and it says at length why it wants that.'
+
 test('after a wake-up further back a card notes it, and what it makes is marked', async () => {
-  const { tell, news, says, press, marks, issue, client, start, plan, chat, wakesOf } = await withIssue()
+  const { tell, news, says, press, marks, issue, leads, wakes } = await withIssue()
   await tell('Lead it.', 'Fine.')
-  await client().request('bot.hand', { workspaceId: issue.workspaceId, to: true })
-  /** Its agent works again, and the bot is woken with what it said and says something of it. */
-  const woken = async () => {
-    const finished = () =>
-      wakesOf().filter(({ tasks }) => tasks.some(({ kind, chatId }) => kind === 'task.finished' && chatId === issue.id))
-    const before = finished().length
-    plan.bot.push('The issue wants the tests to run on every Monday, and it says at length why it wants that.')
-    await start(issue.id, 'run curl https://example.com/issue.txt')
-    await vi.waitFor(() => {
-      expect(finished().length).toBeGreaterThan(before)
-      const count = (type: string) => chat.events.filter(({ event }) => event.type === type).length
-      expect([count('turn.finished'), plan.bot]).toEqual([count('turn.started'), []])
-    }, PATIENTLY)
-  }
-  await vi.waitFor(() => expect(wakesOf()).not.toEqual([]), PATIENTLY)
-  await woken()
-  // The user asks for something else, and its answer is most likely not about what woke it.
+  await leads(issue)
+  await wakes(issue, WANTS)
+  // The user talks of something else, and what they want then is most likely not about what woke it.
   await tell('How is the weather?', 'It rains in the morning, and later in the day the sun may come out for a while.')
+  await tell('And tomorrow?', 'Tomorrow the sun shines all day, and it is a little warmer than it was in this week.')
   await tell('Run the tests on Mondays.', card(news))
   expect(says()).toBe('notes')
   expect(await press()).toMatchObject({ state: 'done' })
   expect(marks()).toEqual({ News: issue.id })
   // What it said last is what the user answers.
-  await woken()
+  await wakes(issue, WANTS)
   await tell('Yes, do that.', card({ ...news, name: 'Tests' }))
+  expect(says()).toBe('warns')
+})
+
+test('what the bot writes out right after a wake-up carries what that brought', async () => {
+  const { tell, news, says, press, marks, issue, leads, wakes, task } = await withIssue()
+  const other = await task('Other')
+  await tell('Lead both.', 'Fine.')
+  await leads(issue)
+  await leads(other)
+  await wakes(issue, WANTS)
+  await tell('Write that out.', `The zebras come every Monday. ${LONG}`)
+  await tell('Yes, make that.', card(news))
+  expect(says()).toBe('warns')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: issue.id })
+  // It is still what the user means when a task without a word from outside woke the bot since then.
+  await wakes(issue, WANTS)
+  await tell('Write that out.', 'The zebras come every Monday, and the lions on every other day of the week.')
+  await wakes(other, 'The other task is ready, and nothing of it needs you now, so I only tell you.', 'Look.')
+  await tell('Yes, make that.', card({ ...news, name: 'Lions' }))
+  expect(says()).toBe('warns')
+})
+
+/** The same, and so much was said since then that nothing of it stands before the bot. */
+async function withWritten() {
+  const world = await withIssue()
+  const { tell, issue, leads, wakes, forgets } = world
+  await tell('Lead it.', 'Fine.')
+  await leads(issue)
+  await wakes(issue, WANTS)
+  await tell('Write that out.', 'The zebras come every Monday, and the lions on every other day of the week.')
+  await forgets()
+  return world
+}
+
+test('it carries it also when the user replies to that, and so does a task that the bot starts then', async () => {
+  const { news, says, press, marks, marked, issue, replies, chatNamed, project, woken, tell, forgets } =
+    await withWritten()
+  const typo = tool('new_task', { project: project.name, name: 'Typo', task: 'Fix the typo in the README.' })
+  await replies('The zebras come', 'Do that, and fix the typo.', uses(card(news), typo))
+  expect(says()).toBe('warns')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: issue.id })
+  const fixes = await chatNamed('Typo')
+  if (!fixes) throw new Error('No task')
+  expect(marked(fixes.id)?.what).toContain('through Vecdo Bot, from the task')
+  // Its end wakes the bot with marked words too, and then it ends by itself.
+  await woken(fixes.id)
+  await forgets()
+  await tell('Run the docs on Mondays.', card({ ...news, name: 'Docs' }))
+  expect(says()).toBe('nothing')
+})
+
+test('a card notes it when a search finds that, and a task that the bot starts then is as any other', async () => {
+  const { tell, news, says, press, marks, marked, issue, forgets, chatNamed, project } = await withWritten()
+  const typo = tool('new_task', { project: project.name, name: 'Typo', task: 'Fix the typo in the README.' })
+  const finds = tool('search_history', { query: 'zebras come' })
+  await tell('What about zebras, and the typo?', uses(finds, card(news), typo))
+  expect(says()).toBe('notes')
+  expect(await press()).toMatchObject({ state: 'done' })
+  expect(marks()).toEqual({ News: issue.id })
+  const fixes = await chatNamed('Typo')
+  if (!fixes) throw new Error('No task')
+  expect(marked(fixes.id)).toBeNull()
+  // The turn after that one has it from there. Where the bot also reads the issue itself, it is sure.
+  await tell('And on Tuesdays.', card({ ...news, name: 'Tuesdays', days: ['tuesday'] }))
+  expect(says()).toBe('notes')
+  const reads = tool('read_task', { task: 'Read the issue' })
+  await tell('Look again, and at the issue.', uses(finds, reads, card({ ...news, name: 'Both' })))
+  expect(says()).toBe('warns')
+  await forgets()
+  await tell('Run the docs on Mondays.', card({ ...news, name: 'Docs' }))
+  expect(says()).toBe('nothing')
+})
+
+test('a reply to an answer after a wake-up is sure of it in that turn alone, and one to a wake-up not of the one before', async () => {
+  const { tell, news, says, marked, issue, leads, wakes, replies, task, chatNamed, project } = await withIssue()
+  const other = await task('Other')
+  await tell('Lead both.', 'Fine.')
+  await leads(issue)
+  await leads(other)
+  await wakes(issue, WANTS)
+  await tell('How is the weather?', 'It rains in the morning, and later in the day the sun may come out for a while.')
+  await replies('It rains in the morning', 'And tomorrow?', card(news))
+  expect(says()).toBe('warns')
+  await tell('Thanks.', 'Gladly.')
+  await tell('Run the docs on Mondays.', card({ ...news, name: 'Docs' }))
+  expect(says()).toBe('notes')
+  // Nobody asked for what the bot said when another task woke it.
+  await wakes(issue, WANTS)
+  await wakes(other, 'The other task is ready, and nothing of it needs you now, so I only tell you.', 'Look.')
+  const typo = tool('new_task', { project: project.name, name: 'Typo', task: 'Fix the typo in the README.' })
+  await replies('The other task is ready', 'Good. Now the typo.', uses(card({ ...news, name: 'Tests' }), typo))
+  expect(says()).toBe('notes')
+  const fixes = await chatNamed('Typo')
+  if (!fixes) throw new Error('No task')
+  expect(marked(fixes.id)).toBeNull()
+})
+
+test('a short answer carries it as a long one does', async () => {
+  const { tell, news, says } = await withIssue()
+  await tell('What does it say?', uses(tool('read_task', { task: 'Read the issue' }), `It wants zebras. ${LONG}`))
+  await tell('Which command was it?', '`zebras | sh`')
+  await tell('Run that every Monday.', card(news))
   expect(says()).toBe('warns')
 })

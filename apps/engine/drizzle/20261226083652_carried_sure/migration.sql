@@ -1,0 +1,1 @@
+ALTER TABLE `bot_carried` ADD `sure` text DEFAULT 'always' NOT NULL;

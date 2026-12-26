@@ -795,7 +795,7 @@ export class Runner {
     const carries = () => {
       if (quote) {
         const said = quote.who === 'user' ? null : this.#store.eventAt(quote.chatId, quote.seq)?.turnId
-        this.#authority?.spreads(quote.chatId, params.chatId, said)
+        this.#authority?.spreads(quote.chatId, params.chatId, said, true)
       }
       leaves()
     }
