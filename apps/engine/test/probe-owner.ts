@@ -45,11 +45,13 @@ const told = (...folders: string[]) => ({
     ...folders.map((folder) => `'safe.directory=${slashes(folder).replaceAll("'", "'\\''")}'`),
   ].join(' '),
 })
-const own = told(task, `${task}/*`)
+// Nothing by hand any more: what git is told, the guard tells it.
+const own = {}
 const said = (run: { status: number | null; stdout: string; stderr: string }) =>
   JSON.stringify({ status: run.status, said: `${run.stdout}${run.stderr}`.trim().slice(0, 260) })
 const inGuard = (cwd: string, writable: string[], env: Record<string, string>, ...command: string[]) => {
-  const [file = '', ...args] = guard(command, writable)
+  // One that may write nothing looks at the task, as a reviewer does.
+  const [file = '', ...args] = guard(command, writable, [], [], writable.length === 0 ? [task] : [])
   return said(
     spawnSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...plain, ...env } }),
   )
@@ -69,7 +71,7 @@ say('7 the project of the user:', inGuard(project, open, own, 'git', 'status', '
 // The bash of Git for Windows writes some variables anew for the programs that it starts.
 const bash = 'C:\\Program Files\\Git\\bin\\bash.exe'
 const read = spawnSync(bash, ['-c', 'git config --show-scope --get-all safe.directory'], {
-  ...{ cwd: base, encoding: 'utf8', env: { ...plain, ...own } },
+  ...{ cwd: base, encoding: 'utf8', env: { ...plain, ...told(task, `${task}/*`) } },
 })
 say('8 through bash:', said(read))
 say('  as it was given:', slashes(task))
@@ -101,7 +103,7 @@ const outside = spawnSync('git', ['status', '--short'], { cwd: theirs, encoding:
 say('10 theirs, outside the guard:', said(outside), '| its program ran:', ran())
 say('11 theirs, in the guard:', inGuard(theirs, open, own, 'git', 'status', '--short'), '| its program ran:', ran())
 // What Vecdo never says. It shows that the program would run there.
-say('12 theirs, told of it by hand:', inGuard(theirs, open, told(theirs), 'git', 'status', '--short'), '| ran:', ran())
+say('12 theirs, told of it by hand:', inGuard(theirs, open, {}, 'git', '-c', `safe.directory=${slashes(theirs)}`, 'status', '--short'), '| ran:', ran())
 const evil = `${theirs}\\evil.cmd`
 say('13 the program itself, in the guard:', inGuard(theirs, open, {}, 'cmd.exe', '/d', '/c', evil), '| ran:', ran())
 say('14 the temporary folder in the guard:', inGuard(theirs, open, {}, 'cmd.exe', '/d', '/c', 'echo %TEMP%'), tmpdir())
