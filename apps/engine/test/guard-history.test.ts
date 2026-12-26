@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import {
   existsSync,
   mkdirSync,
@@ -14,7 +15,7 @@ import {
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
-import { macGuard, ownBranch, windowsGuard, windowsHasGuard } from '../src/guard.ts'
+import { macGuard, ownBranch, windowsGuard, windowsHasGuard, withoutUpkeep } from '../src/guard.ts'
 import { afterTurn, asTheUserLet, gitAtStart, onlyThere, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -451,6 +452,115 @@ test('what the user let run outside the guard in a turn stays after it', async (
   expect(git('tag', '--list', 'v1')).toBe('')
   expect(git('branch', '--list', 'loose')).toBe('')
   expect(git('stash', 'list')).toBe('')
+})
+
+/**
+ * What Vecdo keeps of a folder without git with large files, like videos, on whose packs git has work to do after every
+ * commit: each is in a pack of its own, as git keeps large files, and git would write them all into one again.
+ */
+function mediaHistory() {
+  const base = temporaryFolder()
+  const history = join(base, 'folder.git')
+  const worktree = join(base, 'tasks', 'film')
+  // Without what a guard around these tests gives them, like that of a task that works on Vecdo.
+  const { GIT_CONFIG_PARAMETERS: _, ...outside } = process.env
+  const run = (cwd: string, args: string[], env: NodeJS.ProcessEnv = {}) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: { ...outside, ...identity, ...env } })
+  execFileSync('git', ['init', '--quiet', '--bare', history])
+  const settings = {
+    ...{ 'core.compression': '0', 'pack.compression': '0', 'core.bigFileThreshold': '100k', 'core.autocrlf': 'false' },
+    // Git of every version begins with it at more than one pack here, and the commit waits until it is done.
+    ...{ 'gc.autoPackLimit': '1', 'gc.autoDetach': 'false', 'maintenance.autoDetach': 'false' },
+  }
+  for (const [key, value] of Object.entries(settings)) run(history, ['config', key, value])
+  const tree = run(history, ['hash-object', '-t', 'tree', '-w', '--stdin']).trim()
+  const first = run(history, ['commit-tree', tree, '-m', 'first']).trim()
+  run(history, ['worktree', 'add', '--quiet', '-b', 'film', worktree, first])
+  for (const n of [1, 2, 3]) {
+    writeFileSync(join(worktree, `video-${n}.bin`), randomBytes(MEDIA_BYTES))
+    run(worktree, ['add', '-A'])
+    run(worktree, ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0', 'commit', '--quiet', '-m', `video ${n}`])
+  }
+  const packs = join(history, 'objects', 'pack')
+  const kept = () => readdirSync(packs).filter((name) => name.endsWith('.pack'))
+  const bytes = () => readdirSync(packs).reduce((sum, name) => sum + statSync(join(packs, name)).size, 0)
+  return { history, worktree, kept, bytes, run }
+}
+
+/** The size of a large file of `mediaHistory`. */
+const MEDIA_BYTES = 300_000
+
+/** Three commits of an agent, each of one line in a small file, while the large files stay as they are. */
+const SMALL_COMMITS = [1, 2, 3].map(
+  (n) => `echo "note ${n}" > note.txt && git add note.txt && git commit --quiet -m "note ${n}"`,
+)
+
+test.runIf(process.platform === 'darwin')(
+  'in the guard a commit adds only what is new, never the large files again that did not change',
+  () => {
+    const { history, worktree, kept, bytes, run } = mediaHistory()
+    const before = { packs: kept(), bytes: bytes() }
+    expect(before.packs).toHaveLength(3)
+    const writable = [worktree, history, ownBranch(history, 'film')]
+    expect(inGuard(writable, SMALL_COMMITS, worktree, {})).toEqual(SMALL_COMMITS.map(() => 'yes'))
+    expect(run(worktree, ['log', '--format=%s', '-1'])).toBe('note 3\n')
+    // Git may not take away a pack there. So each commit left another copy of all of them, 6 GB each in one history.
+    expect(bytes()).toBeLessThan(before.bytes + MEDIA_BYTES)
+    expect(kept()).toEqual(before.packs)
+  },
+  60_000,
+)
+
+/** What each guard adds to the environment of what runs in it: that of Windows writes its policy everywhere. */
+const environments: [string, (writable: string[]) => NodeJS.ProcessEnv][] = [
+  [
+    'Windows',
+    (writable) => {
+      const policies = join(temporaryFolder(), 'policies')
+      windowsGuard('vecdo-windows.exe', policies)(['codex'], writable)
+      const [file = ''] = readdirSync(policies)
+      return JSON.parse(readFileSync(join(policies, file), 'utf8')).environment ?? {}
+    },
+  ],
+]
+if (process.platform === 'darwin') {
+  environments.push([
+    'macOS',
+    (writable) => {
+      const command = macGuard(['codex'], writable)
+      const given = command.slice(command.indexOf('/usr/bin/env') + 1, command.indexOf('codex'))
+      return Object.fromEntries(
+        given.map((word) => [word.slice(0, word.indexOf('=')), word.slice(word.indexOf('=') + 1)]),
+      )
+    },
+  ])
+}
+
+// Without the guard itself, so this runs everywhere, also in a guard, where no other one starts.
+test.each(environments)('with what the guard of %s gives it, git packs nothing again after a commit', (_, given) => {
+  const { history, worktree, kept, run } = mediaHistory()
+  const before = kept()
+  expect(before).toHaveLength(3)
+  const environment = given([worktree, history, ownBranch(history, 'film')])
+  for (const n of [1, 2, 3]) {
+    writeFileSync(join(worktree, 'note.txt'), `note ${n}\n`)
+    run(worktree, ['add', 'note.txt'], environment)
+    run(worktree, ['commit', '--quiet', '-m', `note ${n}`], environment)
+  }
+  expect(kept()).toEqual(before)
+  // Outside the guard git goes on with its upkeep, where it takes away what it has packed again, and nothing is lost.
+  run(worktree, ['commit', '--quiet', '--allow-empty', '-m', 'outside'])
+  expect(kept()).not.toEqual(before)
+  expect(spawnSync('git', ['-C', history, 'fsck', '--no-progress', '--no-dangling']).status).toBe(0)
+})
+
+test('the settings that the user gave git in the environment stay in the guard', () => {
+  const settingOf = (name: string, env: NodeJS.ProcessEnv) =>
+    execFileSync('git', ['config', '--get', name], { encoding: 'utf8', env: { ...process.env, ...env } }).trim()
+  const own = withoutUpkeep({ GIT_CONFIG_PARAMETERS: "'user.name=Their Name'" })
+  expect(settingOf('user.name', own)).toBe('Their Name')
+  expect([settingOf('maintenance.auto', own), settingOf('gc.auto', own)]).toEqual(['false', '0'])
+  expect(settingOf('maintenance.auto', withoutUpkeep({}))).toBe('false')
 })
 
 // The policy of Windows is only written here, so this runs everywhere.
