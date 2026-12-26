@@ -1,7 +1,17 @@
 import type { TurnEvent } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { BotRefused } from '../src/vecdo-bot.ts'
-import { type Asked, EVERYTHING, isOwners, OwnerGate, PAUSE, RESUME, type Wanted } from '../src/vecdo-bot-owner.ts'
+import {
+  type Asked,
+  EVERYTHING,
+  isOwners,
+  OwnerGate,
+  ownersWords,
+  PAUSE,
+  RESUME,
+  type Wanted,
+  wordsOf,
+} from '../src/vecdo-bot-owner.ts'
 
 // Whether the user asked for something themselves, which lets a tool of Vecdo Bot do what is else a button of theirs.
 // Without an engine, by the events of a turn alone.
@@ -177,4 +187,27 @@ test('words from outside, a file, or a terminal for what only an app does bring 
     how: 'card',
     why: /in a terminal/,
   })
+})
+
+test('any tool asks the gate for words of its own, and gets the message that they stand in', () => {
+  const archive = { says: wordsOf('archive|put away', 'သိမ်း') }
+  const events = [begun('Look at the login.'), joined('ok, archive the old voice task')]
+  expect(asks(events, archive)).toEqual({ how: 'now', words: 'ok, archive the old voice task' })
+  expect(asks([begun('voice task ဟောင်းကို သိမ်းလိုက်တော့')], archive).how).toBe('now')
+  expect(asks([begun('Never archive the voice task')], archive).how).toBe('card')
+  // Nor do the words of one tool do what another one does.
+  expect(asks([begun('Resume all')], archive).how).toBe('card')
+  expect(() => asks([begun('Archive it', { byTask: true })], archive)).toThrow(BotRefused)
+})
+
+test('the words of the user are only what they wrote themselves, without what they only picked from a list', () => {
+  const folders = [{ path: '/work/shop' }]
+  const events = [
+    begun('Look at Resume all the voices today', { chips: [{ at: 8, length: 21 }] }),
+    says('Doing it.'),
+    joined('From an agent', { byTask: true }),
+    joined('and this folder', { folders }),
+  ]
+  expect(ownersWords(events)).toEqual({ words: 'Look at \n today\n\nand this folder', folders: ['/work/shop'] })
+  expect(ownersWords([begun('News', { byVecdo: true, woke: { tasks: [] } })])).toEqual({ words: '', folders: [] })
 })

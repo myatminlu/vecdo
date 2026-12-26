@@ -26,6 +26,25 @@ export function isOwners(event: TurnEvent): event is Written {
   return !(byVecdo || byDecider || byTask || byBot || byCorrection || resumed || automationId || followUp || woke)
 }
 
+/**
+ * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
+ * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` stands in
+ * the place of each.
+ */
+const typed = ({ text, chips = [] }: Written, gap: string): string =>
+  chips
+    .toSorted((one, other) => other.at - one.at)
+    .reduce((rest, { at, length }) => `${rest.slice(0, at)}${gap}${rest.slice(at + length)}`, text)
+
+/** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
+export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
+  const own = events.filter(isOwners)
+  return {
+    words: own.map((message) => typed(message, '\n')).join('\n\n'),
+    folders: own.flatMap(({ folders = [] }) => folders.map(({ path }) => path)),
+  }
+}
+
 /** Throws without words of the user in this turn, or when they have a card like this for their last words already. */
 export function afterOwner(
   store: Pick<Store, 'readTurn'>,
@@ -130,12 +149,10 @@ interface Message {
 
 function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: TurnEvent): Message[] {
   if (!isOwners(event)) return []
-  const { text, chips = [], attachments = [] } = event
+  const { text, attachments = [] } = event
   const id = event.type === 'message.added' ? event.id : turn.id
-  const words = chips
-    .toSorted((one, other) => other.at - one.at)
-    .reduce((left, chip) => `${left.slice(0, chip.at)} ${left.slice(chip.at + chip.length)}`, text)
-  const own = words
+  // A chip stands in the middle of a sentence, which goes on after it.
+  const own = typed(event, ' ')
     .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, ' ')
     .replace(/^[ \t]*>.*$/gm, ' ')
     .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, ' ')
