@@ -1,4 +1,4 @@
-import type { Storage, StorageClean, TaskSecret } from '@vecdo/protocol'
+import { type Storage, type StorageClean, stayedText, type TaskSecret } from '@vecdo/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
@@ -117,6 +117,9 @@ export function StoragePage({
     tasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title ??
     data.workspaces.find(({ id }) => id === workspaceId)?.name ??
     'A task'
+  const stayed = stayedText(
+    (storage?.stayed ?? []).map(({ workspaceId, why }) => ({ name: titleOf(workspaceId), why })),
+  )
   const all = storage?.projects.flatMap((project) => project.tasks) ?? []
   const built = all.filter(({ busy, built: size }) => !busy && size > 0)
   const builtBytes = built.reduce((sum, { built: size }) => sum + size, 0)
@@ -180,7 +183,8 @@ export function StoragePage({
               />
               <SettingsRow
                 name="Clean up finished tasks by itself"
-                detail="Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back."
+                detail={`Only those that nobody used for 3 days and that leave nothing behind. Restore brings them back.${stayed ? ` ${stayed}` : ''}`}
+                wrap={stayed !== null}
                 control={
                   <Toggle
                     label="Clean up finished tasks by itself"

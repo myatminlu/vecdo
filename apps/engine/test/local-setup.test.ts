@@ -25,7 +25,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve, 300))
 
 const container = (more: Partial<SeenContainer> = {}): SeenContainer => ({
   ...{ id: 'c1'.padEnd(64, '0'), name: 'shop-db-1', image: 'postgres:18', running: true, madeAt: Date.now() - DAY },
-  ...{ ports: [5499], task: null, project: null, folder: null, compose: null },
+  ...{ ports: [5499], task: null, project: null, folder: null, compose: null, mounts: [] },
   ...more,
 })
 

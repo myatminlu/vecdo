@@ -1,4 +1,5 @@
 import { addProject } from './add-project.ts'
+import { cleanUp } from './clean-up.ts'
 import { defaultModel } from './default-model.ts'
 import { hideProject } from './hide-project.ts'
 import type { AnyCardKind } from './kind.ts'
@@ -11,6 +12,7 @@ import { renameProject } from './rename-project.ts'
 export const CARD_KINDS: readonly AnyCardKind[] = [
   // In the order of their names.
   addProject,
+  cleanUp,
   defaultModel,
   hideProject,
   renameProject,

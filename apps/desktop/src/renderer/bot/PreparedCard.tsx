@@ -2,11 +2,12 @@ import type { CardRow, CardWords } from '@vecdo/protocol'
 import { useContext, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
+import { useChoice } from './kept-choice.ts'
 import styles from './LearnedLine.module.css'
 import { useSaying } from './LearnedLine.tsx'
 import { MIDDLES } from './middles.ts'
 import own from './PreparedCard.module.css'
-import { CHOSEN, ENDED, GONE, PreparedCards, rowDoes, saysNew } from './prepared.ts'
+import { ENDED, GONE, PreparedCards, rowDoes, saysNew } from './prepared.ts'
 
 /**
  * In the chat of Vecdo Bot: what it prepared for the user, as the owner chose it on 2026-12-23 (D1). Every word is from
@@ -17,12 +18,9 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
   const here = useContext(PreparedCards)
   const { busy, problem, say } = useSaying()
   const [opened, setOpened] = useState(false)
+  const [stopping, setStopping] = useState(false)
   const middle = MIDDLES.get(kind)
-  const [choice, setChoice] = useState(() => (CHOSEN.has(id) ? CHOSEN.get(id) : middle?.first?.(words)))
-  const choose = (next: unknown) => {
-    CHOSEN.set(id, next)
-    setChoice(next)
-  }
+  const [choice, choose] = useChoice(id, () => middle?.first?.(words))
   if (!here) return <p className={`${styles.line} ${own.plain}`}>{text}</p>
   const card = here.find(id)
   // One that the engine no longer lists is long over.
@@ -57,7 +55,7 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
         {opened ? (
           <section className={own.over} aria-label={words.title}>
             {words.warning && <p className={own.warning}>{words.warning}</p>}
-            <Said words={words} />
+            {!middle?.hasRows && <Said words={words} />}
             {drawn}
             <Rest words={words} />
           </section>
@@ -73,14 +71,30 @@ export function PreparedCard({ id, kind, words, text }: { id: string; kind: stri
       <span className={styles.asks}>Prepared by Vecdo Bot</span>
       <p className={styles.title}>{words.title}</p>
       {words.warning && <p className={own.warning}>{words.warning}</p>}
-      <Said words={words} />
+      {!middle?.hasRows && <Said words={words} />}
       {drawn}
       <Rest words={words} />
       {problem && <p className={styles.problem}>{problem}</p>}
       {state === 'doing' && (
         <p className={styles.text} role="status">
-          Vecdo looks at it once more and does it now…
+          {stopping ? 'It stops after what Vecdo does now…' : 'Vecdo looks at it once more and does it now…'}
         </p>
+      )}
+      {state === 'doing' && middle?.stops && (
+        <div className={styles.foot} data-copy="skip">
+          <Button
+            look="ghost"
+            disabled={busy || stopping}
+            onClick={() =>
+              say(async () => {
+                await here.leave(id)
+                setStopping(true)
+              })
+            }
+          >
+            Stop
+          </Button>
+        </div>
       )}
       {state === 'open' && (
         <Foot

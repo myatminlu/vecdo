@@ -377,7 +377,7 @@ test('what works long says how far it is, is told by all that look, and survives
     ...{ state: 'done', said: 'Vecdo ended meanwhile: {"away":[],"next":"b"}, chosen {"keep":["a"]}.' },
   })
   expect(await stands(client(), quiet)).toMatchObject({
-    ...{ state: 'failed', said: expect.stringContaining('it is not known how far it came. It is not done again') },
+    ...{ state: 'failed', said: expect.stringContaining('how far it came is not known. It is not done again') },
   })
   expect([world.away, mute.world.away]).toEqual([['a', 'c'], []])
   // Of the one that had not begun nothing was done, so it waits as before, as do those that nobody pressed.

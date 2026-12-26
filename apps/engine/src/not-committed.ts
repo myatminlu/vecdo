@@ -21,10 +21,15 @@ export interface NotCommitted {
   from: string | null
 }
 
-async function ask(folder: string, args: string[]): Promise<string> {
+async function ask(folder: string, args: string[], mustSeeAll = false): Promise<string> {
   const command = [...unguardedGit(folder), ...args]
-  return exec(gitProgram(), command, { maxBuffer: LISTS, env: gitEnv() }).then(
-    ({ stdout }) => stdout,
+  // In English, because what git may not read it only says beside its list.
+  return exec(gitProgram(), command, { maxBuffer: LISTS, env: { ...gitEnv(), LC_ALL: 'C' } }).then(
+    ({ stdout, stderr }) => {
+      if (mustSeeAll && /could not open directory/.test(stderr))
+        throw new RequestError('invalid', `Git may not read all of ${folder}`)
+      return stdout
+    },
     (error: { stderr?: string }) => {
       throw new RequestError('invalid', error.stderr?.trim() || String(error))
     },
@@ -69,12 +74,17 @@ async function leftOut(folder: string): Promise<Set<string>> {
  * What is not committed in a folder, without the lock that git takes to write down what it found while it looked: the
  * agent's or the user's own git may need the index at that moment, and would stop with "index.lock: File exists", and an
  * engine that is killed while it looks would leave the lock there. Of what git does not know, it has every file (`all`) or
- * none (`no`), and else what the settings of the user say, like each folder as one.
+ * none (`no`), and else what the settings of the user say, like each folder as one. `mustSeeAll`: it throws where git may
+ * not read a folder in it, for what goes away when nothing is told here.
  */
-export async function notCommitted(folder: string, untracked?: 'all' | 'no'): Promise<NotCommitted[]> {
+export async function notCommitted(
+  folder: string,
+  untracked?: 'all' | 'no',
+  mustSeeAll = false,
+): Promise<NotCommitted[]> {
   const status = ['--no-optional-locks', 'status', '--porcelain', '-z', NO_SUBMODULES]
   if (untracked) status.push(`--untracked-files=${untracked}`)
-  const entries = (await ask(folder, status)).split('\0')
+  const entries = (await ask(folder, status, mustSeeAll)).split('\0')
   const found: NotCommitted[] = []
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index] ?? ''

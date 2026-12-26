@@ -33,6 +33,8 @@ export interface SeenContainer {
   /** The folder that compose started it in, with the names of its project and its service. */
   folder: string | null
   compose: { project: string; service: string } | null
+  /** The folders and files of this computer that it sees. */
+  mounts: string[]
 }
 
 /** A program with the folder that it works in, and a port of this computer that it listens on or is connected to. */
@@ -45,7 +47,8 @@ export interface SeenProgram {
 
 /** How the engine looks, which the tests replace. `null`: it cannot tell, which is never the same as nothing. */
 export interface LocalEyes {
-  containers(): Promise<SeenContainer[] | null>
+  /** `running`: only those that run, and `null` when they are more than can be looked at. */
+  containers(running?: boolean): Promise<SeenContainer[] | null>
   programs(): Promise<SeenProgram[] | null>
 }
 
@@ -71,7 +74,7 @@ export const said = (
 export const COMPOSE_FOLDER = 'com.docker.compose.project.working_dir'
 
 const FIELDS = [
-  ...['.Id', '.Name', '.Config.Image', '.State.Running', '.Created', '.NetworkSettings.Ports'],
+  ...['.Id', '.Name', '.Config.Image', '.State.Running', '.Created', '.NetworkSettings.Ports', '.Mounts'],
   ...[TASK_LABEL, PROJECT_LABEL, COMPOSE_FOLDER].map((label) => `(index .Config.Labels "${label}")`),
   ...['com.docker.compose.project', 'com.docker.compose.service'].map((label) => `(index .Config.Labels "${label}")`),
 ]
@@ -79,7 +82,8 @@ const FIELDS = [
 const MOST_CONTAINERS = 300
 
 type Ports = Record<string, { HostPort?: string }[] | null> | null
-type Fields = [string, string, string, boolean, string, Ports, ...(string | null)[]]
+type Mounts = { Type?: string; Source?: string }[] | null
+type Fields = [string, string, string, boolean, string, Ports, Mounts, ...(string | null)[]]
 
 /** The containers in what `docker inspect` prints with `FIELDS`, one in a line. */
 export function containersIn(out: string): SeenContainer[] {
@@ -91,7 +95,7 @@ export function containersIn(out: string): SeenContainer[] {
     } catch {
       return []
     }
-    const [id, name, image, running, made, ports, task, project, folder, composed, service] = fields
+    const [id, name, image, running, made, ports, mounts, task, project, folder, composed, service] = fields
     if (!/^[0-9a-f]{64}$/.test(id)) return []
     const published = Object.values(ports ?? {}).flatMap((to) => (to ?? []).map(({ HostPort }) => Number(HostPort)))
     return [
@@ -100,18 +104,30 @@ export function containersIn(out: string): SeenContainer[] {
         ports: [...new Set(published.filter((port) => port > 0))],
         ...{ task: task || null, project: project || null, folder: folder || null },
         compose: composed && service ? { project: composed, service } : null,
+        mounts: (mounts ?? []).flatMap(({ Type, Source }) => (Type === 'bind' && Source ? [outside(Source)] : [])),
       },
     ]
   })
 }
 
-async function containers(): Promise<SeenContainer[] | null> {
+/**
+ * A folder of this computer that Docker Desktop says by where its machine has it: on a Mac /host_mnt/Users/…, and on
+ * Windows /run/desktop/mnt/host/c/Users/… for C:\Users\….
+ */
+function outside(folder: string): string {
+  const own = folder.replace(/^(\/host_mnt|\/run\/desktop\/mnt\/host)(?=\/)/, '')
+  const [, disk, rest = ''] = (own !== folder && /^\/([a-z])(\/.*)?$/i.exec(own)) || []
+  return disk ? `${disk.toUpperCase()}:${rest.replaceAll('/', '\\') || '\\'}` : own
+}
+
+async function containers(running = false): Promise<SeenContainer[] | null> {
   // Only the Docker of this computer: another one has nothing of the local setup.
   if (engineWhere('docker', [], {}) !== 'here') return null
   try {
-    const listed = await said(program('docker'), ['container', 'ls', '-aq', '--no-trunc'])
+    const listed = await said(program('docker'), ['container', 'ls', running ? '-q' : '-aq', '--no-trunc'])
     const ids = listed.split('\n').filter((id) => /^[0-9a-f]{64}$/.test(id))
     if (ids.length === 0) return []
+    if (running && ids.length > MOST_CONTAINERS) return null
     const format = `[${FIELDS.map((field) => `{{json ${field}}}`).join(',')}]`
     return containersIn(
       await said(program('docker'), ['inspect', '--format', format, ...ids.slice(0, MOST_CONTAINERS)]),

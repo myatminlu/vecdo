@@ -158,6 +158,7 @@ test('what the user chose stays when the chat draws the card anew', async () => 
   onTestFinished(() => {
     middles.delete('model')
     CHOSEN.clear()
+    localStorage.clear()
   })
   const before = shown({})
   expect(before.names()).toContain('Chosen: one')

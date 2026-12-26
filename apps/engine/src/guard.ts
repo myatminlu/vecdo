@@ -15,7 +15,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
 import { sealClosed } from './windows-helper.ts'
 
@@ -115,8 +115,9 @@ export const NO_SUBMODULES = '--ignore-submodules=dirty'
  * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
  * of git-lfs that its packages for Linux put there.
  *
- * Everywhere without the replacements of `git replace`, by which an agent could show the engine other files than a commit
- * has, like to the review before a merge.
+ * Everywhere without the replacements of `git replace`, which every task of a repository may make, and by which an agent
+ * could show the engine other files than a commit has, like to the review before a merge, or another commit in the place
+ * of one: a branch that is merged nowhere would look as if the main branch had all of it.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const ofSystem = process.platform === 'darwin' ? { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : {}
@@ -1672,7 +1673,8 @@ function named(file: string, form: RegExp): string | null {
 }
 
 /**
- * The settings and hooks of a git folder and those of its worktrees. Its `modules` as a whole, also when it is not there
+ * The settings and hooks of a git folder and those of its worktrees, with the file in which git has where each worktree
+ * is: with another place in it, git would take the worktree of another task for this one. Its `modules` as a whole, also when it is not there
  * yet: git keeps the submodules of the user's own checkout there, at every depth, and makes one there when the user
  * fetches it, also through a link that something in the guard put in its place or in that of one of them (the reviews
  * of 2026-12-11). No task needs it: git keeps the submodules of a worktree in its admin folder, where an agent may still
@@ -1685,6 +1687,7 @@ function settingsOf(git: string): string[] {
     join(git, 'hooks'),
     join(git, 'modules'),
     join(git, 'worktrees/*/commondir'),
+    join(git, 'worktrees/*/gitdir'),
     join(git, 'worktrees/*/config.worktree'),
     ...unread,
     ...gits.flatMap((module) => [join(module, 'config'), join(module, 'hooks')]),
@@ -1968,12 +1971,23 @@ function refsOf(git: string): { names: string[]; loose: Set<string> } {
   return { names: [...names], loose }
 }
 
-/** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
+/** The admin folders of the worktrees of `git` that are open. */
 function ownAdmins(git: string, opened: string[]): string[] {
   return opened.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin !== null && isInside(join(git, 'worktrees'), real(admin)) ? [real(admin)] : []
   })
+}
+
+/**
+ * The admin folder of a worktree, as its `.git` file names it, when that one names the worktree too: a task can write a
+ * `.git` file in every open folder that has none yet, like in a cache or beside its notes, and name the admin folder of
+ * another task in it. In that one nothing but the engine says where its worktree is (`settingsOf`).
+ */
+function adminOf(folder: string): string | null {
+  const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+  const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+  return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder)) ? admin : null
 }
 
 /** A name as a pattern that finds it in every case of its letters, which a folder of macOS does not tell apart. */
@@ -2342,7 +2356,7 @@ function windowsHistory(writable: string[]): string[] {
     }
   }
   const admins = writable.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin === null ? [] : [found(admin)]
   })
   const entries = (folder: string) => {
@@ -2586,7 +2600,7 @@ function gitsElsewhere(): string {
   const settings = [
     `${IN_GIT}/config(\\.worktree)?$`,
     `${IN_GIT}/hooks(/|$)`,
-    `${IN_GIT}/worktrees/[^/]+/(commondir|config\\.worktree)$`,
+    `${IN_GIT}/worktrees/[^/]+/(commondir|gitdir|config\\.worktree)$`,
     `${IN_GIT}/modules/(.*/)?(config(\\.worktree)?|hooks(/.*)?)$`,
   ]
   const names = regex(`${IN_GIT}/(.*/)?(refs/(heads|remotes|tags)|logs/refs)/`)
