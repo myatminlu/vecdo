@@ -44,7 +44,7 @@ type With = Pick<Account, 'kind' | 'removedAt'>
 export function notWoken(store: Store, { chat, workspace }: Main, account?: With): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
-  const last = account ?? (chat.lastTurn ? store.getAccount(chat.lastTurn.accountId) : null)
+  const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
   if (!last) return 'it never worked, so no login is known for it'
   const { kind, removedAt } = last
   if (kind === 'key') return 'it works with an API key, which Vecdo never uses by itself'

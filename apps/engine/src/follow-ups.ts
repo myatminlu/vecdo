@@ -191,7 +191,7 @@ export class FollowUps {
    */
   #login({ id: chatId, lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
     if (!lastTurn) return null
-    const { accountId, model, effort } = lastTurn
+    const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const last = this.#store.getAccount(accountId)
     const works = (account: Account) => {
       if (account.kind !== 'login' || account.removedAt !== null || isPaused(account, this.#now())) return false

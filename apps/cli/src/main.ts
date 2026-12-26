@@ -1346,8 +1346,9 @@ function pickAccount(accounts: Account[], wanted = ''): Account {
   throw new Error(`There is no account "${wanted}". You have: ${names || 'none yet'}`)
 }
 
-/** The account and the model of the last message, or those of the options. */
-async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn }: Chat) {
+/** The account and the model that were chosen for the chat since, or of its last message, or those of the options. */
+async function sameAgain(client: EngineClient, accounts: Account[], { lastTurn: turn, next }: Chat) {
+  const lastTurn = next ?? turn
   const account = options.account
     ? pickAccount(accounts, options.account)
     : (accounts.find((a) => a.id === lastTurn?.accountId) ?? (await accountWithMostLeft(client, accounts)))

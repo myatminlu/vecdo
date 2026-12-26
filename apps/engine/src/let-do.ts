@@ -132,7 +132,7 @@ export class LetDo {
       return
     }
     const asks = asksThen(decision, this.#store.teachesOf(id))
-    const { accountId, model, effort } = lastTurn
+    const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const text = letDoWords(decision, asks)
     const letDo = { decisionId: id, what: inLine(detail ?? title, 400), asks }
     this.#runner.start(

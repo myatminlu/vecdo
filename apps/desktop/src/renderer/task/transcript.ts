@@ -216,6 +216,11 @@ export type Block =
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
   /** In the chat of Vecdo Bot: a card that it prepared for something that only the user does. */
   | ({ type: 'card.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'card.asked' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it switched to another login, model or effort. `undone`: taken back since. */
+  | ({ type: 'tasks.switched'; key: string; undone: boolean } & Omit<
+      Extract<ChatEvent['event'], { type: 'tasks.switched' }>,
+      'type'
+    >)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -271,7 +276,13 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
+        | {
+            kind: 'switched'
+            from: string
+            to: string
+            at: number
+            byUser?: { model: string; effort: Effort | null; byBot: boolean }
+          }
         /** The user paused the account that worked on it, and Vecdo goes on with another one. */
         | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
@@ -570,7 +581,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'account.switched':
         note(key, {
           ...{ kind: 'switched', from: event.from, to: event.to, at },
-          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+          ...(event.by
+            ? { byUser: { model: event.model ?? '', effort: event.effort ?? null, byBot: event.by === 'bot' } }
+            : {}),
         })
         break
       case 'notice':
@@ -592,6 +605,13 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'tasks.switched': {
+        // One of which nothing could be given back is not taken back.
+        const before = blocks.find((block) => block.type === 'tasks.switched' && block.id === event.back)
+        if (before?.type === 'tasks.switched' && event.moved.length > 0) before.undone = true
+        blocks.push({ ...event, key, undone: false })
+        break
+      }
       case 'unread.ran':
         unread.push({ command: event.command, guarded: event.guarded })
         break

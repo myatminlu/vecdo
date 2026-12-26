@@ -1,5 +1,13 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
+import {
+  BOT_DEFAULTS,
+  type Chat,
+  EFFORT_NAMES,
+  type LearnedRule,
+  type Params,
+  PERMISSION,
+  type Project,
+} from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -27,6 +35,7 @@ import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
 import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
+import { loginName } from '../bot/mentions.ts'
 import type { BotPages } from '../bot/panel.ts'
 import {
   BOT_NAME,
@@ -40,6 +49,7 @@ import {
   withoutBot,
 } from '../bot/plan.ts'
 import { PreparedCards, preparedCards } from '../bot/prepared.ts'
+import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
@@ -53,7 +63,7 @@ import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
-import { type Place, placeParams } from '../new-conversation/plan.ts'
+import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import {
@@ -1157,6 +1167,20 @@ export function Shell({ client }: { client: EngineClient }) {
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
   const prepared = preparedCards(data.cards, client)
+  // The tasks that the user switched with their words to the bot, as they are now.
+  const switching = {
+    find: (chatId: string) => {
+      const chat = everything.chats.find(({ id }) => id === chatId)
+      const workspace = chat && allWorkspaces.find(({ id }) => id === chat.workspaceId)
+      return chat && workspace ? { chat, name: workspace.name } : null
+    },
+    nameOf: ({ accountId, model, effort }: NonNullable<Chat['next']>) => {
+      const account = data.allAccounts.find(({ id }) => id === accountId)
+      const parts = [account && loginName(account), account ? modelName(account, model) : model]
+      return [...parts, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
+    },
+    back: (switchId: string) => client.request('bot.switchBack', { id: crypto.randomUUID(), switchId }),
+  }
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
@@ -1617,9 +1641,11 @@ export function Shell({ client }: { client: EngineClient }) {
               <Lending value={lending}>
                 <PreparedCards value={prepared}>
                   <SetAside value={setAside}>
-                    <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                      <VoiceContext value={voice}>{screen}</VoiceContext>
-                    </BotMood>
+                    <Switching value={switching}>
+                      <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                        <VoiceContext value={voice}>{screen}</VoiceContext>
+                      </BotMood>
+                    </Switching>
                   </SetAside>
                 </PreparedCards>
               </Lending>

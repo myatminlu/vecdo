@@ -8,6 +8,7 @@ import {
   type Params,
   percentLeft,
   type Turn,
+  type WorksWith,
 } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
 import { systemProgram, windowsPowerShell } from './platform.ts'
@@ -29,6 +30,11 @@ import { windowsHelper } from './windows-helper.ts'
 const RETRY_MS = 30 * 60_000
 /** After the time of a reset, so that the provider has reset it too. */
 const AFTER_RESET_MS = 60_000
+/** How far apart tasks go on that got another login together, because each start keeps the computer busy for a while. */
+export const APART_MS = 5_000
+/** Whether two of these work with the same login, model and effort. */
+export const isSameWork = (one: WorksWith, other: WorksWith): boolean =>
+  one.accountId === other.accountId && one.model === other.model && (one.effort ?? null) === (other.effort ?? null)
 /** A turn that a shutdown cut off longer ago than this is the user's to go on with. */
 const RECENT_MS = 12 * 60 * 60_000
 /** How often in a row a task goes on after a shutdown before it waits for the user, in case it brings the engine down. */
@@ -122,11 +128,13 @@ export class GoingOn {
    * then the user may do something else with it, and then it leaves the line: write there, pause or archive it, pause
    * everything, or turn that setting off.
    */
-  #lineUp(turn: Turn, setting: 'goOnAtReset' | 'goOnAfterRestart'): void {
-    const { id, chatId } = turn
+  #lineUp(stopped: Turn, setting: 'goOnAtReset' | 'goOnAfterRestart'): void {
+    const { id, chatId } = stopped
     this.#line.enter(chatId, {
-      wanted: () => !this.#closed && this.#store.getSettings()[setting] && this.#stillLast(turn),
+      wanted: () => !this.#closed && this.#store.getSettings()[setting] && this.#stillLast(stopped),
       start: () => {
+        // With what the user chose for it, also while it waited here.
+        const turn = this.#store.goesOnAs(stopped)
         // What a limit stopped looks again whether it may: others that waited for the same went on before it.
         if (setting === 'goOnAtReset') {
           const account = this.#store.getAccount(turn.accountId)
@@ -232,14 +240,19 @@ export class GoingOn {
 
   /** A limit stopped a turn: it waits for the limit of the login that worked last, and says until when. */
   async #limited(turnId: string): Promise<void> {
-    const turn = this.#store.findTurn(turnId)
-    if (!turn || !this.#store.getSettings().goOnAtReset) return
+    const failed = this.#store.findTurn(turnId)
+    if (!failed || !this.#store.getSettings().goOnAtReset) return
+    const turn = this.#store.goesOnAs(failed)
     const account = this.#store.getAccount(turn.accountId)
     // A key costs money, and what it may spend next month is the user's to decide.
     if (account.kind === 'key' || account.removedAt) return
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
-    const until = resetOf(checked, turn.model)
+    // Another login was chosen for it meanwhile.
+    if (this.#store.goesOnAs(failed).accountId !== account.id) return this.#limited(turnId)
+    // One that was chosen for it since has something left: it need not wait for that.
+    const free = turn.accountId !== failed.accountId && percentLeft(checked.info?.limits ?? [], turn.model) > 0
+    const until = resetOf(checked, turn.model) ?? (free ? Date.now() : null)
     // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
     if (isPaused(checked, until ?? Date.now())) {
       const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
@@ -263,6 +276,23 @@ export class GoingOn {
     this.#plan(turn, until)
   }
 
+  /**
+   * The user chose with what tasks go on that may wait for a limit (vecdo-bot-switch.ts). Those that do wait go on with
+   * it soon, not when the login before it resets, each at its turn. Those in the line already take it when theirs comes.
+   */
+  chosen(chatIds: string[]): void {
+    const waiting = chatIds.filter((chatId) => this.#timers.has(chatId))
+    for (const chatId of waiting) {
+      const { lastTurn } = this.#store.getChat(chatId)
+      if (!lastTurn) continue
+      const { accountId, model } = this.#store.goesOnAs(lastTurn)
+      // Taken back to one that is still at its limit, it waits for that again.
+      const until = resetOf(this.#store.getAccount(accountId), model) ?? Date.now()
+      this.#store.append(lastTurn, { type: 'turn.waits', accountId, until })
+      this.#plan(lastTurn, until)
+    }
+  }
+
   #plan(turn: Turn, until: number | null): void {
     this.#cancel(turn.chatId)
     const at = until === null ? Date.now() + this.#retryMs : until + Math.min(AFTER_RESET_MS, this.#retryMs)
@@ -283,8 +313,9 @@ export class GoingOn {
 
   /** The time of a plan has come: it goes on when the limit has reset and nobody has written in the chat since. */
   async #due(turnId: string): Promise<void> {
-    const turn = this.#store.findTurn(turnId)
-    if (!turn) return
+    const stopped = this.#store.findTurn(turnId)
+    if (!stopped) return
+    const turn = this.#store.goesOnAs(stopped)
     const stillWaits = () =>
       !this.#closed &&
       this.#store.getSettings().goOnAtReset &&
@@ -295,6 +326,8 @@ export class GoingOn {
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
+    // Another login, model or effort was chosen for it meanwhile.
+    if (!isSameWork(this.#store.goesOnAs(stopped), turn)) return this.#due(turnId)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
       return this.#planAgain(turn, checked ? resetOf(checked, turn.model) : null)
@@ -309,7 +342,8 @@ export class GoingOn {
    * Whether a turn that a shutdown cut off goes on: it was a moment ago, and that does not keep happening. Only turns
    * count, so a task that was still waiting for its turn when the engine ended again has not gone on, and loses no try.
    */
-  #maySoon(chatId: string, turn: Turn): boolean {
+  #maySoon(chatId: string, stopped: Turn): boolean {
+    const turn = this.#store.goesOnAs(stopped)
     if (Date.now() - (turn.endedAt ?? turn.createdAt) > RECENT_MS) return false
     const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
     if (!account || account.kind === 'key') return false

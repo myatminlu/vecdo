@@ -62,6 +62,7 @@ import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
 import type { Speaker, Voice } from './voice.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -101,6 +102,7 @@ interface Parts {
   vecdoBot: VecdoBot
   cards: Cards
   letDo: LetDo
+  switches: BotSwitches
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -232,6 +234,7 @@ class Connection implements Viewer, Speaker {
       vecdoBot,
       cards,
       letDo,
+      switches,
       computer,
       pauses,
       ideas,
@@ -508,6 +511,7 @@ class Connection implements Viewer, Speaker {
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),

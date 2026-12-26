@@ -195,6 +195,10 @@ export const efforts = (words: unknown): Effort[] =>
     ? words.filter((word): word is Effort => word !== 'ultracode' && Effort.safeParse(word).success)
     : []
 
+/** With what the agent of a chat works. */
+export const WorksWith = z.object({ accountId: Id, model: z.string(), effort: Effort.nullable() })
+export type WorksWith = z.infer<typeof WorksWith>
+
 export const EFFORT_NAMES: Record<Effort, string> = {
   low: 'Low',
   medium: 'Medium',
@@ -826,6 +830,26 @@ export const TurnEvent = z.discriminatedUnion('type', [
    */
   z.object({ type: z.literal('card.asked'), cardId: Id, kind: z.string(), words: CardWords, text: z.string() }),
   /**
+   * In the chat of Vecdo Bot: the user wrote that tasks are to go on with another login, model or effort, and the engine
+   * did it at once (`switch_tasks`). `said`: their words. `text` and `warning` are the engine's, and hold no name of a
+   * task. `moved`: from what to what, each for itself, so that `bot.switchBack` gives each its own back. `when`: `step`,
+   * once the step that runs there is done; `kept`, it had not switched away yet, so it just goes on; `soon`, a task that
+   * waited for a limit; `next`, when it works again. `not`: what stays as it was, and why. `back`: it took the switch
+   * with this id back.
+   */
+  z.object({
+    type: z.literal('tasks.switched'),
+    id: Id,
+    said: z.string(),
+    text: z.string(),
+    warning: z.string().nullable(),
+    moved: z.array(
+      z.object({ chatId: Id, from: WorksWith, to: WorksWith, when: z.enum(['step', 'kept', 'soon', 'next']) }),
+    ),
+    not: z.array(z.object({ chatId: Id, why: z.string() })),
+    back: Id.optional(),
+  }),
+  /**
    * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
    * everything is nearly over. `everything`: it is about everything at once (`bot.handEverything`), and names nothing by
@@ -916,12 +940,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
     total: z.int().min(0).optional(),
   }),
   // The first account reached its limit, the second one goes on with the same turn. `by`: the user switched it while it
-  // worked, also to another model of the same account or to another agent, with `model` and `effort` from then on.
+  // worked, also to another model of the same account or to another agent, with `model` and `effort` from then on. `bot`:
+  // Vecdo Bot did it for them, because they wrote it in its chat (`tasks.switched`).
   z.object({
     type: z.literal('account.switched'),
     from: Id,
     to: Id,
-    by: z.literal('user').optional(),
+    by: z.enum(['user', 'bot']).optional(),
     model: z.string().optional(),
     effort: Effort.nullable().optional(),
   }),
@@ -3248,6 +3273,11 @@ export const Chat = z.object({
   lined: Lined.optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
+  /**
+   * With what it goes on instead of what its last turn used, as the user chose while nothing worked there or while a step
+   * still ran. The next turn takes it, whoever starts it. Older engines do not say it.
+   */
+  next: WorksWith.optional(),
   /** The newest `context.updated` of the chat, so that a list or a late client does not read the whole chat. */
   context: z.object({ usedTokens: z.int(), windowTokens: z.int().nullable(), at: z.int() }).nullable(),
   /** The chat of a CLI that this one continues. */
@@ -4828,6 +4858,8 @@ export const methods = {
     params: z.object({ id: Id, accountId: Id, model: z.string().min(1), effort: Effort.nullable() }),
     result: Turn,
   },
+  /** "Undo" of `tasks.switched`: each task gets back what it had, but those that were changed again since. */
+  'bot.switchBack': { params: z.object({ id: Id, switchId: Id }), result: z.object({}) },
   /** Puts the branch and the files of the workspace back to what they were before the turn. */
   'turn.undo': { params: z.object({ id: Id }), result: Turn },
   /** The files of a project or a task. Without both, those that count for all projects. */

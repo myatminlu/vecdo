@@ -34,6 +34,7 @@ import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -86,6 +87,7 @@ export class BotTools {
   readonly #attachments: Pick<Attachments, 'read'>
   readonly #skills: Pick<Skills, 'list'>
   readonly #cards: Pick<Cards, 'tool' | 'prepare'>
+  readonly #switches: Pick<BotSwitches, 'switch' | 'back'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -99,6 +101,7 @@ export class BotTools {
     attachments: Pick<Attachments, 'read'>
     skills: Pick<Skills, 'list'>
     cards: Pick<Cards, 'tool' | 'prepare'>
+    switches: Pick<BotSwitches, 'switch' | 'back'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -111,6 +114,7 @@ export class BotTools {
     this.#attachments = parts.attachments
     this.#skills = parts.skills
     this.#cards = parts.cards
+    this.#switches = parts.switches
     this.#now = parts.now ?? Date.now
   }
 
@@ -178,6 +182,15 @@ export class BotTools {
         return this.#message(caller.turn, this.#own(text('task')), text('message'), gives)
       case 'stop_task':
         return this.#stop(caller.turn, this.#own(text('task')), text('why'))
+      case 'switch_tasks':
+        return args.back === true
+          ? this.#switches.back(caller.turn)
+          : this.#switches.switch(caller.turn, {
+              tasks: this.#chatsOf(listed(args.tasks)),
+              projects: listed(args.projects).map((which) => projectNamed(this.#store, which)),
+              ...{ everything: args.everything === true, working: args.working === true, from: text('from') },
+              ...{ login: text('login'), model: text('model'), effort: text('effort') },
+            })
       case ANSWER_TOOL:
         return this.#gate.answer(caller.turn, {
           ...{ decision: text('decision'), answer: text('answer').slice(0, ANSWER_LETTERS) },
@@ -640,7 +653,7 @@ export class BotTools {
     const free = this.#bot.reserve(agentsMore(this.#store, chat.id), 0)
     try {
       await this.#bot.freshen()
-      const { account, model, effort } = this.#goesOnWith(last)
+      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
       this.#bot.mayAct()
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       this.#tells(chat.id)
@@ -714,13 +727,9 @@ export class BotTools {
   }
 
   /** By the start of its id, as on the board, or its name. Never the chat of the bot itself. */
-  #task(which: string): Task {
+  #task(which: string, all = this.#everyTask()): Task {
     const wanted = alike(which)
     if (!wanted) throw new BotRefused('Say which task: its id as on the board, or its name.')
-    const all = this.#store.listChats().flatMap((chat): Task[] => {
-      const workspace = this.#store.findWorkspace(chat.workspaceId)
-      return workspace && !this.#bot.is(chat.id) ? [{ workspace, chat }] : []
-    })
     const byId = /^[0-9a-f-]{8,}$/.test(wanted) ? all.filter(({ chat }) => chat.id.startsWith(wanted)) : []
     const named = all.filter(({ workspace }) => alike(workspace.name) === wanted)
     const found = byId.length > 0 ? byId : named
@@ -729,6 +738,19 @@ export class BotTools {
     throw new BotRefused(
       `Several tasks are called "${which}": ${found.map(({ chat }) => shortId(chat.id)).join(', ')}. Use the id.`,
     )
+  }
+
+  /** All of them, read once for several names. */
+  #everyTask(): Task[] {
+    return this.#store.listChats().flatMap((chat): Task[] => {
+      const workspace = this.#store.findWorkspace(chat.workspaceId)
+      return workspace && !this.#bot.is(chat.id) ? [{ workspace, chat }] : []
+    })
+  }
+
+  #chatsOf(names: string[]): string[] {
+    const all = names.length > 0 ? this.#everyTask() : []
+    return names.map((which) => this.#task(which, all).chat.id)
   }
 
   /** A task that it leads. The others are the owner's own. */

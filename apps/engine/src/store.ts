@@ -93,6 +93,7 @@ import {
   type Way,
   type Woke,
   type Workspace,
+  type WorksWith,
   weekResetsAt,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
@@ -167,6 +168,7 @@ import {
   workspaces,
 } from './schema.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
+import { botRules, closedFor } from './vecdo-bot-rules.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -217,6 +219,7 @@ const REMOVED_MCP = 'removedMcpServers'
 const SKILL_ORIGINS = 'skillOrigins'
 /** The key of what is paused, beside the settings. */
 const PAUSE = 'pause'
+const CHOSEN = 'chosen'
 /** The key of what the engine keeps of Vecdo Bot, beside the settings, which clients see. */
 const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
@@ -230,6 +233,9 @@ const VOICE_DAY = 'voiceDay'
  * agents still end a step, so that a turn that an end of the engine cuts off meanwhile is paused and not interrupted.
  */
 export type Paused = { all: number | null; pausing: Record<string, { by: 'user' | 'account'; at: number }> }
+
+/** With what a chat goes on, as the user chose it for later (`Store.choose`). `by`: who did it for them, and when. */
+export type Chosen = WorksWith & { by: 'user' | 'bot'; at: number }
 
 /** What the engine keeps of Vecdo Bot (vecdo-bot.ts). Whether it is on, and its brakes, are in `Settings.vecdoBot`. */
 export interface BotState {
@@ -434,6 +440,8 @@ export class Store {
   readonly #sqlite: Database.Database
   readonly #db: ReturnType<typeof drizzle>
   readonly #listeners = new Set<(event: ChatEvent) => void>()
+  /** With what chats go on, by their ids (`choose`), read once: every list of chats asks for it. */
+  #chosen: Record<string, Chosen> | null = null
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
@@ -1057,6 +1065,58 @@ export class Store {
       | undefined
     const pausing = value?.pausing && typeof value.pausing === 'object' ? value.pausing : {}
     return { all: typeof value?.all === 'number' ? value.all : null, pausing }
+  }
+
+  /** With what a chat goes on instead of what its last turn used, `null` when nobody chose anything. */
+  chosenFor(chatId: string): Chosen | null {
+    this.#chosen ??= (this.#db.select().from(settings).where(eq(settings.key, CHOSEN)).get()?.value ?? {}) as Record<
+      string,
+      Chosen
+    >
+    return this.#chosen[chatId] ?? null
+  }
+
+  /**
+   * Keeps with what a chat goes on, so that neither the end of the turn that runs nor that of the engine loses it. The
+   * next turn there takes it (`goesOnAs`), whoever starts it, and it starts none.
+   */
+  choose(chatId: string, chosen: Omit<Chosen, 'at'> | null): void {
+    this.#keepChosen(chatId, chosen && { ...chosen, at: Date.now() })
+    this.#chatChanged(chatId)
+  }
+
+  #keepChosen(chatId: string, chosen: Chosen | null): void {
+    if (!chosen && !this.chosenFor(chatId)) return
+    const { [chatId]: _, ...others } = this.#chosen ?? {}
+    const value = chosen ? { ...others, [chatId]: chosen } : others
+    this.#db
+      .insert(settings)
+      .values({ key: CHOSEN, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    this.#chosen = value
+  }
+
+  /** A turn with who goes on after it: who worked there last, unless the user chose someone else since. */
+  goesOnAs<T extends WorksWith & { chatId: string }>(turn: T): T {
+    const { accountId, model, effort } = this.#chosenStill(turn) ?? turn
+    return { ...turn, accountId, model, effort }
+  }
+
+  /**
+   * What was chosen after a turn, while it may still be used there: not a login that was removed, and in a task that
+   * Vecdo Bot leads none that the bot chose for the user and that it may not use there now, like one that they do not
+   * tick any more, or that has only what is kept for them. `isLed`: whether the bot leads a chat, where many are asked.
+   */
+  #chosenStill(
+    { chatId, accountId }: WorksWith & { chatId: string },
+    isLed = (id: string) => this.ledByBot(id),
+  ): Chosen | null {
+    const chosen = this.chosenFor(chatId)
+    const account = chosen && this.getAccount(chosen.accountId)
+    if (!account || account.removedAt !== null) return null
+    if (chosen.by === 'user' || chosen.accountId === accountId) return chosen
+    return closedFor(account, chosen.model, botRules(this)) !== null && isLed(chatId) ? null : chosen
   }
 
   setPause(value: Paused): PauseState {
@@ -2377,7 +2437,10 @@ export class Store {
     this.#db.insert(botCarried).values({ turnId, chatId }).onConflictDoNothing().run()
   }
 
-  #withActivity({ continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect): Chat {
+  #withActivity(
+    { continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect,
+    isLed?: (chatId: string) => boolean,
+  ): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
@@ -2414,15 +2477,32 @@ export class Store {
     const isBot = lastTurn !== null && chat.id === this.getBot().chatId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
     const lined = this.#lined.get(chat.id)
+    const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
+    const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...(lined ? { lined } : {}),
-      ...{ ...chat, ...byUser, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
+      ...{
+        ...chat,
+        ...byUser,
+        ...next,
+        context,
+        lastTurn,
+        lastSeq: last?.seq ?? 0,
+        status,
+        waitingFor: waiting ?? null,
+      },
       rests: status === 'running' ? this.#restsOf(chat.id, lastTurn?.id) : null,
       ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },
     }
   }
 
   listChats(workspaceId?: string): Chat[] {
+    // Which ones the bot leads is read once for all of them, and only when one asks.
+    let led: Set<string> | undefined
+    const isLed = (chatId: string) => {
+      led ??= this.ledChats()
+      return led.has(chatId)
+    }
     return this.#db
       .select()
       .from(chats)
@@ -2431,7 +2511,7 @@ export class Store {
       )
       .orderBy(asc(chats.createdAt))
       .all()
-      .map((chat) => this.#withActivity(chat))
+      .map((chat) => this.#withActivity(chat, isLed))
   }
 
   /** The tasks with a chat whose id begins so: one, when it is enough of an id. Without reading how each chat is. */
@@ -2571,7 +2651,11 @@ export class Store {
         ...(byDecider ? { byDecider } : {}),
         ...(by === 'vecdo' || by === 'moved' || by === 'letDo' ? { byVecdo: true } : {}),
         ...(by === 'resume' || (by === 'moved' && before?.status === 'paused') ? { resumed: true } : {}),
-        ...((by === 'moved' || by === 'resume') && before && before.accountId !== accountId
+        // Not where the user chose this login: then no pause moved it.
+        ...((by === 'moved' || by === 'resume') &&
+        before &&
+        before.accountId !== accountId &&
+        this.chosenFor(chatId)?.accountId !== accountId
           ? { movedFrom: before.accountId }
           : {}),
         // Only Vecdo wakes a chat: never marked on what anybody else wrote.
@@ -2594,6 +2678,8 @@ export class Store {
       }
       return this.#insertEvent(tx, turn, started)
     })
+    // Whoever started it said with what, so what was chosen for it is used up.
+    this.#keepChosen(chatId, null)
     this.#publish(record)
     this.#chatChanged(chatId)
     if (by !== 'bot' && chatId !== this.getBot().chatId) this.#projectUsed(this.getWorkspace(workspaceId).projectId)
@@ -2713,6 +2799,8 @@ export class Store {
           .run()
       }
       if (event.type === 'account.switched') {
+        // What was chosen for this has happened. A limit does not take the choice away.
+        if (event.by) this.#keepChosen(turn.chatId, null)
         // With another model only when the user chose one. At a limit the model stays.
         const { model, effort } = event
         tx.update(turns)
@@ -4480,6 +4568,29 @@ export class Store {
     return ends
   }
 
+  /** The switches of tasks in the chat of Vecdo Bot (vecdo-bot-switch.ts), the newest first. */
+  switchesOf(chatId: string): { at: number; event: Extract<TurnEvent, { type: 'tasks.switched' }> }[] {
+    return this.#db
+      .select({ at: events.at, event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), sql`${events.event} like '{"type":"tasks.switched"%'`))
+      .orderBy(desc(events.seq))
+      .all()
+      .flatMap(({ at, event }) => (event.type === 'tasks.switched' ? [{ at, event }] : []))
+  }
+
+  /** Whether the user themselves switched a turn to something else after this time, in the task. */
+  userSwitched(turnId: string, since: number): boolean {
+    return this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(
+        and(eq(events.turnId, turnId), gt(events.at, since), sql`${events.event} like '{"type":"account.switched"%'`),
+      )
+      .all()
+      .some(({ event }) => event.type === 'account.switched' && event.by === 'user')
+  }
+
   /** The same with when each happened and its number in the chat. */
   eventsOf(turnId: string): ChatEvent[] {
     return this.#db.select().from(events).where(eq(events.turnId, turnId)).orderBy(asc(events.seq)).all()
@@ -4625,6 +4736,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'lead.asked':
     case 'lend.asked':
     case 'card.asked':
+    case 'tasks.switched':
     case 'handed':
     case 'review.finished':
     case 'secret.saved':
