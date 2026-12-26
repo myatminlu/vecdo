@@ -69,10 +69,11 @@ import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
-import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -312,6 +313,10 @@ export async function startEngine(
     const modules = withoutModulesOfPowerShell7(process.env.PSModulePath)
     if (modules === undefined) delete process.env.PSModulePath
     else process.env.PSModulePath = modules
+    // Its own git, and that of the CLIs, checks and terminals.
+    process.env.GIT_CONFIG_PARAMETERS = withLongPaths()
+    // What is installed while the engine of the app runs, like Node.js, is found too.
+    if (options.maintainClis === true) followPath()
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })

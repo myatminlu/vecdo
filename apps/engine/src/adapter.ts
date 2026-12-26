@@ -348,7 +348,7 @@ export function guardFor(
   }
   const open = input.unguarded
     ? fullAccessGuard(input.led === true)
-    : withDocker(throughProxy(guard, input.network), input.docker)
+    : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
 }
 
