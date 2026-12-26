@@ -173,6 +173,13 @@ function clickRestart() {
   button?.click()
   return Boolean(button)
 }
+/** Presses "Restart now" when Vecdo asks first, and gives what it asked. */
+function restartNow() {
+  const button = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Restart now')
+  const asked = button?.closest('[role=dialog], [role=alertdialog]')?.textContent
+  button?.click()
+  return button ? (asked ?? 'Restart now') : null
+}
 
 const wanted = /^sha512: (\S+)$/m.exec(latest)?.[1]
 console.log(`The release of ${AFTER}: ${readdirSync(releaseFolder).join(', ')}`)
@@ -277,7 +284,18 @@ try {
   step('Restart in the card: the engine stops, the installer runs, and Vecdo starts again')
   const watching = await watch()
   if (!(await window.run(clickRestart))) throw new Error('The card has no Restart')
-  await until('the app to quit', () => app.exitCode !== null || app.signalCode !== null, 90)
+  // On a new computer the agents are still being installed, and Vecdo asks whether to stop that.
+  let asked = null
+  await until(
+    'the app to quit',
+    async () => {
+      const question = await Promise.race([window.run(restartNow), sleep(1000)])
+      if (question && !asked) console.log(`  ${at()} it asks first: "${question}"`)
+      asked ||= question
+      return app.exitCode !== null || app.signalCode !== null
+    },
+    90,
+  )
   console.log(`  ${at()} the app quit (${app.exitCode ?? app.signalCode})`)
   await until(`${AFTER} to be installed`, () => versionOf() === AFTER, 300)
   console.log(`  ${at()} installed: ${versionOf()}`)
