@@ -298,7 +298,7 @@ test('what Vecdo Bot allowed for a site is looking alone, and a page of the web 
 
 /** What the app tells of an element before a click (`about`). */
 const element = (role: string, says: string[], more: Partial<PressedElement> = {}) =>
-  JSON.stringify({ role, says, to: null, whole: true, ...more } satisfies PressedElement)
+  JSON.stringify({ role, field: false, says, to: null, whole: true, ...more } satisfies PressedElement)
 
 test('with full permission a site needs nobody, but a button there that nobody takes back is the user’s', async () => {
   const { client, chat, commands, say, answerWith } = await setup()
@@ -309,11 +309,11 @@ test('with full permission a site needs nobody, but a button there that nobody t
     e1: element('button', ['Merge pull request']),
     e2: element('button', ['Comment']),
     e3: element('link', ['Files changed'], { to: files }),
-    e4: element('textbox', ['Leave a comment']),
-    e5: element('textbox', ['Search or jump to…']),
+    e4: element('textbox', ['Leave a comment'], { field: true }),
+    e5: element('textbox', ['Search or jump to…'], { field: true }),
     e6: element('link', ['Delete the branch'], { to: files }),
     e7: element('link', [], { to: files }),
-    e8: element('clickable', []),
+    e8: element('checkbox', []),
     e9: element('clickable', ['Shop'], { whole: false }),
   }
   const answers = (command: BrowserCommand): BrowserReply => {

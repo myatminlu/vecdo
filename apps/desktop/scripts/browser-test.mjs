@@ -57,6 +57,9 @@ const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position
 <button id="bare" style="top: 210px"><svg width="16" height="16"><rect width="16" height="16" /></svg></button>
 <a id="link" href="/green" data-method="delete" style="top: 260px">Green</a><a id="hash" href="#" style="top: 310px">Hash</a>
 <label style="top: 360px">Search <input id="field" value="Send"></label>
+<label style="top: 410px">Transfer to <input id="to" placeholder="Search people"></label>
+<button id="tick" role="checkbox" style="top: 460px">Delete all</button><div id="list" role="combobox" tabindex="0" style="top: 510px">Merge pull request</div>
+<div id="editor" contenteditable="true" aria-label="Comment" style="top: 560px">Please merge this</div>
 <button id="far" style="top: 4000px">Far</button>
 <script>window.got = []; addEventListener('click', (event) => window.got.push(event.target.id), true)</script>`
 
@@ -174,7 +177,7 @@ async function run() {
   // Before a click there the app says all that an element says, and then the click goes to it alone, or to nothing.
   const page = await agent('pressed', { action: 'open', url: `${base}/pressed` })
   const shown = [...(page.ok ? page.text : '').matchAll(/\[(e\d+)\]/g)].map(([, ref]) => ref)
-  const inPage = 'plain under over card inner icon bare link hash field far'.split(' ')
+  const inPage = 'plain under over card inner icon bare link hash field to tick list editor far'.split(' ')
   const refOf = (name) => shown[inPage.indexOf(name)]
   const told = async (name) => {
     const reply = await agent('pressed', { action: 'about', ref: refOf(name) })
@@ -187,6 +190,10 @@ async function run() {
     ['link', ['Green', 'Delete'], `${base}/green`],
     ['hash', ['Hash'], null],
     ['field', ['Search'], null],
+    ['to', ['Transfer to', 'Search people'], null],
+    ['tick', ['Delete all'], null],
+    ['list', ['Merge pull request'], null],
+    ['editor', ['Comment'], null],
   ]) {
     const { says: said, to: leads } = JSON.parse(await told(name))
     const same = JSON.stringify([said, leads]) === JSON.stringify([says, to])

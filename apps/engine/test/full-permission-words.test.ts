@@ -82,27 +82,33 @@ test('a button on a site that says what nobody takes back is the user’s', () =
 })
 
 test('a press is judged by all that the app tells of the element, and by nothing where that says nothing', () => {
-  const told = { role: 'button', says: ['Close', 'Merge pull request'], to: null, whole: true }
+  const told = { role: 'button', field: false, says: ['Close', 'Merge pull request'], to: null, whole: true }
   expect(pressedElement(JSON.stringify(told))).toEqual(told)
+  const { field: _field, ...older } = told
   for (const other of ['', 'Clicked "Close".', '{}', '[]', JSON.stringify({ ...told, says: 'Close' })])
     expect(pressedElement(other), other).toBeNull()
+  expect(pressedElement(JSON.stringify(older))).toBeNull()
   expect(judgedWords(told)).toEqual(['Close', 'Merge pull request'])
-  // An icon without a name may do anything, whatever it is made of, a field only holds what is put into it.
-  for (const role of ['button', 'clickable', 'menuitem', 'tab', 'switch', 'option', 'link', ''])
+  // An icon without a name may do anything, whatever role its page gives it. A field only holds what is put into it.
+  for (const role of ['button', 'clickable', 'menuitem', 'tab', 'switch', 'checkbox', 'combobox', 'link', ''])
     expect(judgedWords({ ...told, role, says: [] }), role).toEqual([''])
-  for (const role of ['textbox', 'searchbox', 'select', 'checkbox'])
-    expect(judgedWords({ ...told, role, says: [] }), role).toEqual([])
+  expect(judgedWords({ ...told, role: 'checkbox', field: true, says: [] })).toEqual([])
+  expect(judgedWords({ ...told, role: 'checkbox', field: true, says: ['Enable auto-merge'] })).toHaveLength(1)
 })
 
 test('Enter in a field is only free where it searches', () => {
-  const field = (role: string, ...says: string[]) => isSearch({ role, says, to: null, whole: true })
+  const field = (role: string, ...says: string[]) => isSearch({ role, field: true, says, to: null, whole: true })
   expect(field('textbox', 'Search or jump to…')).toBe(true)
+  expect(field('combobox', 'Search')).toBe(true)
+  expect(field('textbox', 'Search', 'e.g. shoes')).toBe(true)
   expect(field('searchbox', 'Orders')).toBe(true)
   expect(field('textbox', 'Message #general')).toBe(false)
   // Its name counts, not all that it says, and one without a name is none that searches.
-  expect(field('textbox', 'Write a comment', 'Search')).toBe(false)
+  expect(field('textbox', 'Transfer to', 'Search people')).toBe(false)
   expect(field('textbox')).toBe(false)
-  expect(field('button', 'Search and replace all')).toBe(false)
+  // Enter would go to what has the focus, and not to these.
+  expect(field('select', 'Search in')).toBe(false)
+  expect(field('checkbox', 'Search all')).toBe(false)
 })
 
 test('what no guard lets run is set aside at once, and never tried in the minimum guard', () => {

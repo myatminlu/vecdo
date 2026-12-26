@@ -148,11 +148,20 @@ const SAYS_LETTERS = 2_000
 const SAYS_PARTS = 40
 
 // What a click on an element does is told by all that it says, not only by its name: an icon in it may say what the text
-// does not, and a button around it gets the click as well. What a field has in it says nothing of it.
+// does not, and a button around it gets the click as well. What a field has in it says nothing of it, but what is a field
+// is told by the element itself, not by the role that the page gives it: a button may say that it is a checkbox.
 const ABOUT = `
-  const FIELDS = new Set(['textbox', 'searchbox', 'password', 'select', 'combobox', 'checkbox', 'radio', 'slider', 'file'])
+  const HOLDS = new Set(['textbox', 'searchbox', 'password', 'select', 'combobox', 'checkbox', 'radio', 'slider', 'file'])
+  const PRESSED_INPUT = /^(?:button|submit|reset|image)$/
+  const isField = (element, role) => {
+    if (!HOLDS.has(role)) return false
+    if (element.tagName === 'INPUT') return !PRESSED_INPUT.test(element.type)
+    if (element.tagName === 'SELECT' || element.tagName === 'TEXTAREA') return true
+    const isWritten = role === 'textbox' || role === 'searchbox' || role === 'combobox'
+    return isWritten && element.hasAttribute('contenteditable') && element.isContentEditable === true
+  }
   const about = (element) => {
-    const role = roleOf(element) || ''
+    const role = element.tagName === 'SELECT' ? 'select' : roleOf(element) || ''
     const says = new Set()
     let whole = true
     const say = (text) => {
@@ -161,16 +170,18 @@ const ABOUT = `
       if (words.length > ${SAYS_LETTERS} || says.size >= ${SAYS_PARTS}) whole = false
       else says.add(words)
     }
+    // Its names, the one that counts first: a label comes before the hint in a field.
     const named = (one) => {
-      for (const name of ['aria-label', 'title', 'alt', 'placeholder']) say(one.getAttribute(name))
       const ids = (one.getAttribute('aria-labelledby') || '').split(/\\s+/).filter(Boolean)
       for (const id of ids) say(one.getRootNode().getElementById?.(id)?.textContent)
+      say(one.getAttribute('aria-label'))
+      for (const label of one.labels ?? []) say(label.innerText)
+      for (const name of ['placeholder', 'title', 'alt']) say(one.getAttribute(name))
     }
     const sayAll = (one) => {
-      say(nameOf(one))
       named(one)
       say(one.innerText)
-      if (one.tagName === 'INPUT') say(one.value)
+      if (one.tagName === 'INPUT' && PRESSED_INPUT.test(one.type)) say(one.value)
       for (const part of one.querySelectorAll('[aria-label], [title], [alt], [aria-labelledby]')) named(part)
       for (const title of one.querySelectorAll('svg title')) say(title.textContent)
       for (const slot of one.querySelectorAll('slot'))
@@ -178,18 +189,16 @@ const ABOUT = `
       const method = one.dataset?.method || one.dataset?.turboMethod || ''
       if (/^delete$/i.test(method)) say('Delete')
     }
-    if (FIELDS.has(role)) {
+    const around = outOf(element)?.closest('button, summary, a[href], [role="button"], [role="menuitem"], [role="link"]')
+    const field = !around && isField(element, role)
+    if (isField(element, role)) {
       named(element)
-      for (const label of element.labels ?? []) say(label.innerText)
       if (says.size === 0) say(element.getAttribute('name'))
-    } else {
-      sayAll(element)
-      const around = outOf(element)?.closest('button, summary, a[href], [role="button"], [role="menuitem"], [role="link"]')
-      if (around) sayAll(around)
-    }
+    } else sayAll(element)
+    if (around) sayAll(around)
     const link = element.closest('a[href]')
     const leads = link && !link.getAttribute('href').startsWith('#') && /^https?:/.test(link.href)
-    return JSON.stringify({ role, says: [...says], to: leads ? link.href : null, whole })
+    return JSON.stringify({ role, field, says: [...says], to: leads ? link.href : null, whole })
   }
   // What is around an element as the page shows it, also out of the shadow of a component.
   const outOf = (one) => one.assignedSlot ?? one.parentElement ?? one.getRootNode().host ?? null

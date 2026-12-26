@@ -3529,7 +3529,15 @@ export type BrowserCommand = z.infer<typeof BrowserCommand>
 /** What the app tells of an element before it is clicked, see `about` of `BrowserCommand`. */
 export const PressedElement = z.object({
   role: z.string(),
-  /** All that it says, the name that `look` gives it first: also what an icon in it is called, and a button around it. */
+  /**
+   * Whether it only holds what is put into it, like a text or a tick, and does nothing by itself. By what the element is,
+   * never by the role that its page gives it.
+   */
+  field: z.boolean(),
+  /**
+   * All that it says, its name first: also what an icon in it is called, and a button around it. Of a field only its
+   * names, not what is in it.
+   */
   says: z.array(z.string()),
   /** Where a link leads, `null` for what leads nowhere by itself, like a button or a link to #. */
   to: z.string().nullable(),

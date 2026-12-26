@@ -263,9 +263,6 @@ function doing(command: BrowserCommand, url: string): string {
   return `${what[command.action]} ${url}`
 }
 
-/** What only holds what is put into it: it does nothing by itself, so it needs no words. */
-const FIELDS = new Set('textbox searchbox password select combobox checkbox radio slider file'.split(' '))
-
 /** What the app told of an element (`about`), `null` when it is not that. */
 export function pressedElement(told: string): PressedElement | null {
   try {
@@ -275,17 +272,16 @@ export function pressedElement(told: string): PressedElement | null {
   }
 }
 
-/** The words by which a press is judged: one without any has the empty ones, which say nothing of what it does. */
-export function judgedWords({ role, says }: PressedElement): string[] {
-  return says.length > 0 || FIELDS.has(role) ? says : ['']
+/** The words by which a press is judged: what has none has the empty ones, which say nothing of what it does. */
+export function judgedWords({ field, says }: PressedElement): string[] {
+  return says.length > 0 || field ? says : ['']
 }
 
-/** Whether Enter in a field only looks for something, by its name. */
+/** Whether Enter in a field only looks for something, by its name, and not by a hint in it, like "Search people". */
 export function isSearch({ role, says: [name = ''] }: PressedElement): boolean {
-  return (
-    role === 'searchbox' ||
-    (role === 'textbox' && /^(?:search|find|filter|look up|go to|jump to)\b|\bsearch\b/i.test(name))
-  )
+  if (role === 'searchbox') return true
+  const isWritten = role === 'textbox' || role === 'combobox'
+  return isWritten && /^(?:search|find|filter|look up|go to|jump to)\b|\bsearch\b/i.test(name)
 }
 
 // On a site that only full permission lets an agent use, Vecdo judges what is pressed by what the page says of it. What
