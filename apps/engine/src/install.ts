@@ -16,6 +16,7 @@ import {
   systemProgram,
   windowsPowerShell,
 } from './platform.ts'
+import { NO_GIT } from './problems.ts'
 import { spawn } from './processes.ts'
 import type { Adapters } from './runner.ts'
 
@@ -82,8 +83,17 @@ export function findGit(): Result<'git.find'> {
   if (found && !findOnPath('git.exe')) {
     process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
     findPrograms() // the git that the engine runs itself
-  }
+  } else if (found && !foundProgram('git')) findPrograms()
   return { path: found }
+}
+
+/**
+ * Fails in plain words when there is no git, which every task needs, before anything is made. It looks again each time,
+ * so that a git that the user installed meanwhile counts without a new start of the engine. Nothing that an agent made
+ * is found this way: without git this engine had started no task, and so no agent.
+ */
+export function needGit(): void {
+  if (!findGit().path) throw new RequestError('not_found', NO_GIT)
 }
 
 /** The installers that run, so that a second click or a repeated request waits for the same one. */

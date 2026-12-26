@@ -194,7 +194,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
       {noGit && (
         <>
-          <Heading title="Git" note="Needed for the branches of tasks" />
+          <Heading title="Git" note="Every task needs it" />
           <div className={styles.list}>
             <div className={rowClass(failed.has('git'))}>
               <div className={styles.agentContent}>
