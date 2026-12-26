@@ -308,15 +308,23 @@ test('a program that an installer left broken does not stand in the way of the n
   const half = join(options.dataDir, process.platform === 'win32' ? 'claude.exe' : 'claude')
   writeFileSync(half, Buffer.alloc(100, 'M'), { mode: 0o755 })
   options.adapters.claude.detect = () => detectCli('claude', half)
-  // The system refuses it at once, or as on Linux starts it as a script, which says no version.
-  const found = await options.adapters.claude.detect().catch((error: Error) => error.message)
-  expect(found).toEqual(process.platform === 'linux' ? { path: half, version: null } : expect.stringMatching(/^spawn /))
+  // The system refuses it at once, or as on Linux starts it as a script, which ends with an error.
+  await expect(options.adapters.claude.detect()).rejects.toThrow(/^(spawn |it ended with )/)
   expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
-  options.adapters.claude.detect = async () => ({ path: half, version: null })
-  expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
-  options.adapters.claude.detect = async () => ({ path: half, version: '1.0.0' })
-  const already = { ok: true, output: 'Claude Code is already installed.' }
-  expect(await install({ what: 'claude' }, options)).toEqual(already)
+  // Its own updater does not run either: the user hears what helps.
+  await expect(install({ what: 'claude', update: true }, options)).rejects.toThrow(
+    /does not start Claude Code \((spawn |it ended with ).*\)\. Install it again\.$/,
+  )
+})
+
+test('an agent that works, or is only slow to say its version, is not installed over', async () => {
+  const { options, asked } = await installing({})
+  for (const version of ['1.0.0', null]) {
+    options.adapters.claude.detect = async () => ({ path: join(options.dataDir, 'claude'), version })
+    const already = { ok: true, output: 'Claude Code is already installed.' }
+    expect(await install({ what: 'claude' }, options)).toEqual(already)
+  }
+  expect(asked).toEqual([])
 })
 
 test('updating reuses the native updater, while an external binary is left to its installer', async () => {
@@ -373,6 +381,36 @@ test('a CLI that does not start any more after its update is not told as one tha
     ok: false,
     output: expect.stringMatching(/^Codex is installed, but this computer does not start it \(spawn UNKNOWN\)/),
   })
+})
+
+test('an installer that leaves a program that does not run has not installed it', async () => {
+  const folder = temporaryFolder()
+  const program = join(folder, process.platform === 'win32' ? 'codex.exe' : 'codex')
+  const echo = echoAdapter()
+  const codex = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    // As an update that ended in the middle leaves it: there, but no whole program.
+    detect: async () => (existsSync(program) ? detectCli('codex', program) : { path: program, version: '1.0.0' }),
+    canUpdateCli: () => true,
+    updateCli: () => [
+      process.execPath,
+      ...['-e', `require('node:fs').writeFileSync(process.argv[1], 'M'.repeat(100), { mode: 0o755 })`, program],
+    ],
+  } satisfies Adapters['codex']
+  const adapters = { echo, claude: echo, antigravity: echo, codex }
+  const engine = await startEngine(join(folder, 'engine'), adapters, { secrets: memorySecrets() })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toEqual({
+    ok: false,
+    output: expect.stringMatching(
+      /^Codex is installed, but this computer does not start it \((spawn |it ended with ).*its file is damaged\.$/,
+    ),
+  })
+  // The app offers to install it again, and does not say that it is there.
+  const agents = await client.request('agent.list', { programsOnly: true })
+  expect(agents.find(({ family }) => family === 'codex')).toMatchObject({ path: null, installable: true })
 })
 
 test('the idle updater honors the setting and publishes the models from the updated CLI', async () => {

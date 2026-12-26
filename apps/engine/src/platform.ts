@@ -199,14 +199,25 @@ export function sshCommand(): string {
 }
 
 /**
- * With these the git of the engine talks to a server without asking anybody, so that it never waits for a password, a
- * host key or a window: without the last, the Git Credential Manager, which comes with Git for Windows, opens "Connect to
- * GitHub" in front of the user, also for a fetch in the background. What it keeps of an earlier sign-in still counts.
- * `userAsked`: the user just asked for exactly this themselves, and that window is how they sign in for it.
+ * With these git asks nobody for a sign-in, neither in a terminal that nobody sees nor in a window. Without the second,
+ * the Git Credential Manager, which comes with Git for Windows, opens "Connect to GitHub" in front of the user, whatever
+ * they do then, and git waits for it. What it keeps of an earlier sign-in still counts. For all that Vecdo starts by
+ * itself, also agents and their commands, but not for the terminal of the user, where they sign in.
+ */
+export function gitAsksNobody(windows = isWindows): Record<string, string> {
+  const quiet = { GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
+  // Git Bash, as a login shell, names a program with a window here, unless one is named already, and git asks that one
+  // when its credential manager may not. One of the user stays: it may know the password without asking.
+  return windows && !process.env.SSH_ASKPASS ? { ...quiet, SSH_ASKPASS: 'false' } : quiet
+}
+
+/**
+ * The same for the git of the engine that talks to a server, which waits for no host key of ssh either. `userAsked`: the
+ * user just asked for exactly this themselves, and the window is how they sign in for it.
  */
 export function serverEnv({ userAsked = false } = {}): Record<string, string> {
   const quiet = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() }
-  return userAsked ? quiet : { ...quiet, GCM_INTERACTIVE: 'never' }
+  return userAsked ? quiet : { ...gitAsksNobody(), ...quiet }
 }
 
 /** What git said, without the line of its credential manager that it may not ask: the next one says what is missing. */

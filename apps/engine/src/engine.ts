@@ -892,7 +892,7 @@ export async function startEngine(
               return { ok: false, output: `${FAMILY_NAMES[family]} could not be found after the installer finished.` }
             }
             if (found instanceof Error) {
-              const output = `${FAMILY_NAMES[family]} is installed, but this computer does not start it (${found.message}). A virus scanner or a rule of the computer may block it.`
+              const output = `${FAMILY_NAMES[family]} is installed, but this computer does not start it (${found.message}). A virus scanner or a rule of the computer may block it, or its file is damaged.`
               return { ok: false, output }
             }
             await Promise.allSettled(

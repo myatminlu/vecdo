@@ -6,7 +6,7 @@ import { cleanEnv } from './agent-process.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import { readOwn } from './own-files.ts'
-import { inShell, isWindows, killTree } from './platform.ts'
+import { gitAsksNobody, inShell, isWindows, killTree } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import { noteStartFailure, shellStart } from './windows-helper.ts'
 
@@ -171,7 +171,7 @@ export function runCheck(
   const shell = shellStart(guard(inShell(command), writable))
   const [file = '', ...args] = givingWay(shell.command)
   // Tools run once and without questions when they see CI.
-  const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
+  const env = { ...cleanEnv(gitAsksNobody()), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
   const child = spawn(file, args, {
     cwd,
     env,

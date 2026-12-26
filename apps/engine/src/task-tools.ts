@@ -41,7 +41,7 @@ import { notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
-import { inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
+import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
@@ -1486,7 +1486,8 @@ export function runOutside(
     const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
     const [shell = '', ...args] = givingWay(within ? within(line) : line)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
+    const env = { ...process.env, ...gitAsksNobody() }
+    const child = spawn(shell, args, { cwd, env, detached: !isWindows, windowsHide: true })
     giveWay(child.pid)
     let output = ''
     const keep = (chunk: Buffer) => {

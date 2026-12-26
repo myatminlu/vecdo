@@ -222,7 +222,7 @@ export const BROWSER_TOOLS = {
   browser_wait: 'Waits until the page shows a text, or for some seconds, like while it loads.',
 }
 
-const WORK_IN_GIT = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
+const WORK_IN_GIT = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it. Git asks nobody for a sign-in here, not in a window either: when it says "terminal prompts disabled" or "user interactivity has been disabled", do not turn that on, but ask the user to sign in themselves, with gh auth login or with that git command once in the terminal of Vecdo.
 
 Commits, pull requests, merges, issues and comments are the user's, under the git name and email this computer already has. Never add another author or a Co-Authored-By trailer, never write a line like "Generated with" or the name of an AI product or agent into them, and never set another git name or email.
 

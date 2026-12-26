@@ -7,8 +7,16 @@ import { RequestError } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
 import { withoutSecrets } from './masking.ts'
 import { type NotStarted, notStarted } from './not-started.ts'
-import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
+import {
+  cliFolders,
+  endsWithItsProgram,
+  gitAsksNobody,
+  isWindows,
+  killTree,
+  startsInHelper,
+  systemProgram,
+} from './platform.ts'
+import { type ChildProcessWithoutNullStreams, type ExecFileException, execFile, spawn } from './processes.ts'
 import { takeNewFolders } from './registered-path.ts'
 import { jobbed, noteStartFailure, programIn } from './windows-helper.ts'
 
@@ -258,15 +266,36 @@ export function cleanEnv(extra: Record<string, string>, windows = isWindows): Re
   return { ...Object.fromEntries(inherited), ...extra }
 }
 
-/** What a reviewer gets beside: git shows it every commit as it is, never what `git replace` puts in its place. */
-export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> =>
-  readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}
+/**
+ * What an agent gets beside: its git asks nobody for a sign-in. That of a reviewer also shows every commit as it is, never
+ * what `git replace` puts in its place.
+ */
+export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> => ({
+  ...gitAsksNobody(),
+  ...(readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}),
+})
 
-/** Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. */
+/** Why a program does not start now although it may a moment later: something holds its file, or the computer is full. */
+const FOR_A_MOMENT = new Set(['EBUSY', 'ETXTBSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM'])
+
+/** Why a program that was started does not run, `null` when it did or when it may only be slow or held for a moment. */
+export function whyItDoesNotRun(error: (Error & Partial<ExecFileException>) | null): string | null {
+  if (!error || error.killed || FOR_A_MOMENT.has(String(error.code))) return null
+  // Not the words of the program, which are in the message too: nobody knows what is in them.
+  if (typeof error.code === 'number') return `it ended with ${error.code}`
+  return error.signal ? `it ended with ${error.signal}` : error.message
+}
+
+/**
+ * Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. One that is there
+ * but does not run, like the half of a file, throws with why. Of one that may only be slow or held for a moment, like
+ * while a virus scanner looks at a new program, nothing is known: it has no version, and nobody hears that it is broken.
+ */
 export async function detectCli(
   name: string,
   chosen: string | null = null,
   places: string[] = [],
+  timeout = 15_000,
 ): Promise<{ path: string; version: string | null } | null> {
   let path: string
   try {
@@ -274,10 +303,17 @@ export async function detectCli(
   } catch {
     return null
   }
-  const said = await new Promise<string>((resolve) =>
-    execFile(path, ['--version'], { timeout: 15_000, env: cleanEnv({}) }, (_, stdout) => resolve(String(stdout ?? ''))),
-  )
-  return { path, version: /\d+\.\d+\.\d+[\w.-]*/.exec(said)?.[0] ?? null }
+  const { error, stdout } = await new Promise<{ error: ExecFileException | null; stdout: string }>((resolve) => {
+    try {
+      execFile(path, ['--version'], { timeout, env: cleanEnv({}) }, (error, stdout) => resolve({ error, stdout }))
+    } catch (error) {
+      resolve({ error: error as ExecFileException, stdout: '' }) // like a file that something holds, or a damaged one
+    }
+  })
+  const version = /\d+\.\d+\.\d+[\w.-]*/.exec(stdout)?.[0] ?? null
+  const why = version ? null : whyItDoesNotRun(error)
+  if (why) throw new Error(why)
+  return { path, version }
 }
 
 /**
