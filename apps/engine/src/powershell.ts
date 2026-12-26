@@ -406,9 +406,12 @@ class Reader {
       case 'return':
       case 'exit':
       case 'throw':
+        if (keyword === 'return') this.#parts.mayEnd()
+        if (keyword === 'throw') this.#parts.throws()
         return /^(?:[;\n)}]|$)/.test(this.#char()) ? null : this.#pipeline()
       case 'break':
       case 'continue':
+        this.#parts.mayEnd()
         this.#take(/[\w$]+/y)
         return null
       case 'using':
@@ -445,7 +448,11 @@ class Reader {
         }
         if (this.#char() === '(') {
           this.#at++
+          // What a loop looks at runs again too.
+          const again = /^(?:while|until|for)$/.test(keyword)
+          if (again) this.#parts.open('surely', LOOPS.more)
           this.#scope(() => this.#statements(')'))
+          if (again) this.#parts.close()
           this.#space(true)
         }
         const item = keyword === 'catch' || keyword === 'trap' ? null : this.#item
@@ -786,6 +793,17 @@ class Reader {
     const targets: { name: string; whole: boolean }[] = []
     const typed: string[] = []
     let last = -1
+    // What stands after -and, -or, ?? or ? may not run.
+    let isAside = false
+    const aside = () => {
+      if (!isAside) this.#parts.open('maybe')
+      isAside = true
+    }
+    const ended = <T>(given: T): T => {
+      if (isAside) this.#parts.close()
+      isAside = false
+      return given
+    }
     for (;;) {
       this.#space(typeof parts.at(-1) === 'string')
       if (this.#at === last || parts.length > MAX_LIST) throw new UnreadableLine('Vecdo cannot follow the line.')
@@ -796,7 +814,8 @@ class Reader {
       const assigns = this.#take(/(?:\?\?|[-+*/%])?=/y)?.[0]
       if (assigns) {
         this.#space(true)
-        const given = this.#inside(() => this.#statement())
+        if (assigns === '??=') aside()
+        const given = ended(this.#inside(() => this.#statement()))
         // Also of $a = $b = …, where the second gives nothing to a pipe, but its value to the first.
         const value = given && (given.words.length > 0 || given.table) ? given : unknown(this.#since(last))
         const [target] = targets
@@ -809,7 +828,7 @@ class Reader {
       if (startsValue(c) || (/[\d.]/.test(c) && this.#isNumber())) {
         const operand = this.#operand()
         // What follows is a statement of its own.
-        if (operand.ends) return { value: operand.value, keeps: true }
+        if (operand.ends) return ended({ value: operand.value, keeps: true })
         if (typeof parts.at(-1) === 'object') throw new UnreadableLine('Vecdo cannot follow the line.')
         if (operand.name !== undefined) targets.push({ name: operand.name, whole: operand.whole === true })
         if (operand.type !== undefined) typed.push(operand.type)
@@ -823,15 +842,19 @@ class Reader {
         for (const [, braced, name] of this.#since(from).matchAll(new RegExp(VARIABLE.source, 'g')))
           this.#unset(braced ?? name ?? '')
         parts.push(unknown(this.#since(from)))
-      } else if (operator !== undefined) parts.push(operator.replace(DASH, '-'))
+      } else if (operator !== undefined) {
+        const sign = operator.replace(DASH, '-')
+        if (/^(?:-and|-or|\?\??)$/.test(sign)) aside()
+        parts.push(sign)
+      }
       // No word belongs here, so what follows it may be another thing than this takes it for.
       else throw new UnreadableLine('Vecdo cannot follow the line.')
     }
     const [target] = targets
-    return {
+    return ended({
       value: calculated(parts) ?? unknown(this.#since(from)),
       ...(parts.length === 1 && target?.whole ? { variable: target.name } : {}),
-    }
+    })
   }
 
   /**
@@ -856,7 +879,11 @@ class Reader {
       }
       const name = found[1] ?? found[2] ?? ''
       const end = this.#at
+      // $a?.b(…) is of a variable whose name ends with ?, which mostly has no value, so that no method of it runs.
+      const isAside = name.endsWith('?')
+      if (isAside) this.#parts.open('maybe')
       const value = this.#after(this.#valueOf(name), from)
+      if (isAside) this.#parts.close()
       // Another name for a table, or one of its methods, may change it.
       if (value.table ? this.#at === end : this.#valueOf(name).table && this.#since(end).includes('('))
         this.#unset(name)
@@ -954,6 +981,8 @@ class Reader {
   /** The properties, methods and places right after a value, like .FullName, .Delete() or [0]. */
   #after(first: Value, from: number, type?: string): Value {
     let value = first
+    // What stands after ?. may not run.
+    let isAside = false
     for (let ofType = type; ; ofType = undefined) {
       const c = this.#char()
       if (c === '[') {
@@ -969,7 +998,14 @@ class Reader {
         continue
       }
       const dot = this.#take(/\?\.(?=[\w'"$({])|::|\.(?:[^\S\n]*\n\s*)?(?=[\w'"$({])/y)
-      if (!dot) return value
+      if (!dot) {
+        if (isAside) this.#parts.close()
+        return value
+      }
+      if (dot[0].startsWith('?') && !isAside) {
+        isAside = true
+        this.#parts.open('maybe')
+      }
       const word = this.#take(/\w+/y)?.[0]
       const name = word ?? this.#inside(() => this.#plainName())
       if (this.#char() === '(' || (this.#char() === '{' && /^(?:foreach|where)$/i.test(name)))
@@ -1711,7 +1747,7 @@ class Reader {
 
   #push(words: string[], more: Partial<Call> = {}): Call {
     const call: Call = { words, stdin: '', ...more, part: this.#parts.here }
-    this.#parts.begin()
+    this.#parts.run()
     this.#calls.push(call)
     return call
   }

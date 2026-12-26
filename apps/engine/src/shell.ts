@@ -42,6 +42,8 @@ export interface Call {
   shown?: true
   /** The part of the line in which it stands; missing where all of the line runs in its order. */
   part?: Part
+  /** The folder in which what runs it starts it, like start /d of cmd, from where the line is. */
+  from?: string
 }
 
 /** $HOME and ${HOME}, see `Call.literal`. */
@@ -97,6 +99,8 @@ function readSh(text: string, outer?: LineParts): Call[] {
   /** A name stood before the ( that began last, and the () of a function ended last, whose body comes. */
   let names = false
   let isBody = false
+  /** The line has a loop of zsh without do and done, like repeat 3 make or for x (a b) make, whose end is not looked for. */
+  let isShort = false
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
@@ -230,10 +234,12 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const isAside = call.words[0] === 'coproc' && files[0] !== true
       const program = call.words.findIndex((each) => !RESERVED.has(each))
       const isNot = call.words.slice(0, Math.max(program, 0)).includes('!')
-      const alone = isBody ? 'later' : isAside || isNot ? 'maybe' : null
-      if (alone) parts.open(alone)
+      if (call.words[Math.max(program, 0)] === 'repeat') isShort = true
+      const alone = isBody ? 'later' : isAside || isNot || isShort ? 'maybe' : null
+      if (alone) parts.open(alone, isShort ? { loops: true } : {})
       call.part = parts.here
       if (alone) parts.close()
+      if (/^(?:break|continue|return)$/.test(call.words[program] ?? '')) parts.mayEnd()
       parts.begin()
       isBody = false
     }
@@ -407,7 +413,9 @@ function readSh(text: string, outer?: LineParts): Call[] {
       const { words } = call
       names = words[0] === 'function' || (words.length === 1 && files[0] !== true && !words[0]?.includes('='))
       const runs = isBody ? 'later' : 'maybe'
+      const isList = /^(?:for|foreach|select)$/.test(words.at(-2) ?? '')
       endCall()
+      if (isList) isShort = true
       groups.push({ kind: '(', pipe, start: calls.length })
       parts.open(runs)
       isBody = false
@@ -772,6 +780,23 @@ export function programOf(path: string): string {
   return bare === name ? name : bare.toLowerCase()
 }
 
+/** A command of cmd itself and what stands right behind it, but not a file like start.bat. */
+const WITHOUT_SPACE =
+  /^(@*(?:(?:cd|chdir|pushd|popd|rd|rmdir|del|erase)(?=[\\/,;=]|\.(?:[.\\/]|$))|start(?=\/)))(.+)$/is
+
+/** The words of cmd as it reads its own commands: also without a space, like cd.. and rd/s, and options like /s/q. */
+export function spacedOut(words: string[]): string[] {
+  const [first = '', ...rest] = words
+  const [, own, more] = WITHOUT_SPACE.exec(first) ?? []
+  const all = own !== undefined && more !== undefined ? [own, more, ...rest] : words
+  // , ; and = stand between words like a space.
+  if (/^@*(?:cd|chdir|pushd)$/i.test(all[0] ?? ''))
+    return all.map((word) => word.replace(/^[,;=]+/, '')).filter(Boolean)
+  return /^@*(?:rd|rmdir|del|erase)$/i.test(all[0] ?? '')
+    ? all.flatMap((word) => word.split(/[,;=]+|(?<=^(?:\/[a-z])+)(?=(?:\/[a-z])+$)/i)).filter(Boolean)
+    : all
+}
+
 /** cmd.exe: ^ takes the next letter as it is, double quotes group, and &, &&, || and | separate the calls. */
 function callsInCmd(text: string): Call[] {
   const calls: Call[] = []
@@ -810,7 +835,7 @@ function callsInCmd(text: string): Call[] {
   }
   const endCall = (piped = false) => {
     endWord()
-    call.words = asRun(call.words, files, false, false)
+    call.words = spacedOut(asRun(call.words, files, false, false))
     files = []
     file = false
     writes = null

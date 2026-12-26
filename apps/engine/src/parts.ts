@@ -16,6 +16,8 @@ export interface Part {
   readonly loops?: true
   /** It may end after each of its commands, like try { … }. */
   tries?: true
+  /** And before the first of them, like at throw. */
+  early?: true
   /** Something in it runs where one of its commands failed, as || or an else stands in it. */
   fails?: true
 }
@@ -38,6 +40,8 @@ interface Level {
   or: boolean
   /** Something stands since the last sign, which a new line ends. */
   begun: boolean
+  /** One of its commands ran for sure. */
+  ran: boolean
 }
 
 export class LineParts {
@@ -80,7 +84,16 @@ export class LineParts {
 
   #level(group: Part): Level {
     const list = this.#part(group, 'surely')
-    return { base: group, group, list, last: list, pipe: this.#part(list, 'surely'), or: false, begun: false }
+    return {
+      base: group,
+      group,
+      list,
+      last: list,
+      pipe: this.#part(list, 'surely'),
+      or: false,
+      begun: false,
+      ran: false,
+    }
   }
 
   /** A command, or a word of one, stands here. */
@@ -105,6 +118,26 @@ export class LineParts {
     if (more.after === '||') top.group.fails = true
     top.base = this.#part(top.group, runs, more)
     this.next(';')
+  }
+
+  /** A command stands here, which runs whenever the group does. */
+  run(): void {
+    this.begin()
+    if (this.#top.last === this.#top.list) this.#top.ran = true
+  }
+
+  /** A try { … } around it ends here, at throw. */
+  throws(): void {
+    for (const { group, ran } of this.#levels.toReversed()) {
+      if (ran) return
+      if (group.tries) group.early = true
+    }
+  }
+
+  /** The groups around it may end here, like a loop at break and a function at return. */
+  mayEnd(): void {
+    for (const { group } of this.#levels) group.tries = true
+    this.#isNotPlain()
   }
 
   next(sign: Sign): void {

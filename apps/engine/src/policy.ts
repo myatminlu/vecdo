@@ -38,7 +38,17 @@ import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
-import { ASSIGNMENT, type Call, callsIn, cmdLine, type Dialect, HOME_WORD, powerShellRuns, programOf } from './shell.ts'
+import {
+  ASSIGNMENT,
+  type Call,
+  callsIn,
+  cmdLine,
+  type Dialect,
+  HOME_WORD,
+  powerShellRuns,
+  programOf,
+  spacedOut,
+} from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
 import {
   keptForLater,
@@ -228,11 +238,17 @@ function namedIn(name: 'forfiles' | 'wmic', args: string[]): string[] {
  */
 function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   if (dialect === 'sh' || depth > MAX_DEPTH) return [call]
-  const [first = '', ...rest] = call.words
+  const words = dialect === 'cmd' ? spacedOut(call.words) : call.words
+  if (words.join('\0') !== call.words.join('\0')) call = { ...call, words }
+  const [first = '', ...rest] = words
   const name = nameOfProgram(first, dialect)
-  const as = (words: string[]): Call[] => (words.length > 0 ? launchedBy({ ...call, words }, dialect, depth + 1) : [])
-  if (name === 'conhost') return as(rest)
-  if (name === 'forfiles' || name === 'wmic') return [call, ...as(namedIn(name, rest))]
+  let from = call.from
+  const as = (words: string[], run = call): Call[] =>
+    words.length > 0 ? launchedBy({ ...run, words, ...(from === undefined ? {} : { from }) }, dialect, depth + 1) : []
+  // A program of its own, so that the line stays where it is wherever that goes.
+  const own: Call = { ...call, part: { within: call.part ?? null, runs: 'maybe' } }
+  if (name === 'conhost') return as(rest, own)
+  if (name === 'forfiles' || name === 'wmic') return [call, ...as(namedIn(name, rest), own)]
   // What Windows opens: a program or a script of cmd runs then, while other files open in their app.
   if (name === 'invoke-item' || name === 'ii' || name === 'explorer') {
     const opened = rest.filter((word) => OPENED_RUNS.test(word))
@@ -241,6 +257,15 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   // Every rest of the words as a call of its own, not followed further, so that a long line stays fast: a launcher in it
   // is judged by the rests after it too.
   const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))
+  // Windows Terminal, whose own words, like split-pane, Vecdo does not tell from the program.
+  if (name === 'wt') {
+    const option = rest.findIndex((word) => /^(?:-d|--startingdirectory)$/i.test(word))
+    if (option >= 0) from = rest[option + 1]
+    return [
+      call,
+      ...eachWay(rest).map((each) => ({ ...each, part: own.part, ...(from === undefined ? {} : { from }) })),
+    ]
+  }
   if (dialect === 'cmd') {
     // @ keeps cmd from printing the command, like @del of a script, and do is that of for %f in (…) do del %f.
     if (first.startsWith('@')) return as([first.slice(1), ...rest].filter(Boolean))
@@ -248,12 +273,17 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
     if (name === 'start') {
       const options = (words: string[]) => {
         let n = 0
-        while (n < words.length && /^\//.test(words[n] ?? ''))
+        while (n < words.length && /^\//.test(words[n] ?? '')) {
+          // /d "C:\x", or /dC:\x in one word.
+          const [, inline] = /^\/d(.*)$/is.exec(words[n] ?? '') ?? []
+          if (inline !== undefined) from = inline || words[n + 1] || from
           n += /^\/(d|node|affinity)$/i.test(words[n] ?? '') ? 2 : 1
+        }
         return words.slice(n)
       }
       const named = options(rest)
-      return [...as(named), ...as(options(named.slice(1)))]
+      const titled = options(named.slice(1))
+      return [...as(named, own), ...as(titled, own)]
     }
     if (name === 'if') {
       let n = /^\/i$/i.test(rest[0] ?? '') ? 1 : 0
@@ -286,6 +316,7 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
     if (name === undefined) places.push(rest[n] ?? '')
     else if ('filepath'.startsWith(name) || name === 'path' || name === 'pspath') file = value()
     else if ('argumentlist'.startsWith(name) || name === 'args') list.push(value() ?? '')
+    else if (/^wo/.test(name) && 'workingdirectory'.startsWith(name)) from = value()
     else if (inline === undefined && valued(name)) n++
   }
   const split = (words: string[]) =>
@@ -293,9 +324,14 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   const unread = [file ?? '', ...places, ...list].some((word) => /[$`]|^(\(\)|\{\})$/.test(word))
   const [program = '', ...more] = file !== undefined ? [file, ...places] : places
   const runs = [
-    ...as([program, ...split([...more, ...list])]),
+    ...as([program, ...split([...more, ...list])], own),
     // A value of an option in the place of the file, like RunAs of -Verb RunAs git: each later word as the file too.
-    ...(file !== undefined ? [] : eachWay(more).map((each) => ({ ...each, words: split([...each.words, ...list]) }))),
+    ...(file !== undefined
+      ? []
+      : eachWay(more).map((each) => ({
+          ...{ ...each, part: own.part, words: split([...each.words, ...list]) },
+          ...(from === undefined ? {} : { from }),
+        }))),
   ]
   return unread ? [...runs, { ...call, words: ['invoke-expression', '$()'] }] : runs
 }
@@ -610,9 +646,11 @@ function lineConcerns(
     dialect,
     doubtful,
     ...(doubt === 'elsewhere' ? { elsewhere: true } : {}),
-    ...(standing && unsureOutside ? { unsure: true } : {}),
+    ...((standing && unsureOutside) || beginsUnsure ? { unsure: true } : {}),
     line: command,
   }
+  // For this line alone, and not for what it runs from a file.
+  beginsUnsure = false
   const placed = placedIn(calls, start)
   // What goes is only said of a command that stands alone in the line of the agent, but for cd: after anything else,
   // what is there when it runs is not what is there now, like a commit made, or a stash dropped, just before it.
@@ -1049,20 +1087,55 @@ function covers(known: readonly Spot[], spots: readonly Spot[]): boolean {
 interface Move {
   name: string
   rest: string[]
-  /** Another word stands before it, like command or time, so that it may not go anywhere. */
+  /** It may not go anywhere, like after another word, as command or time, or with words that it does not take. */
   maybe?: true
+}
+
+/** Where output goes without a file that may not be made. */
+const SINK = /^(?:\/dev\/(?:null|stdout|stderr|tty|fd\/\d)|nul|\$null)$/i
+/** A drive alone, which cmd and PowerShell go to: the folder of it where they were last. */
+const DRIVE = /^[a-z]:$/i
+/** The options of the commands of PowerShell that go somewhere, but for those that take no value. */
+const GOES_VALUED = /^(?!pa(?:s|$)|v|d|u)/
+
+/** The words of cd, pushd, popd and the like that are no options, nor their values. */
+function namesIn(rest: readonly string[], dialect: Dialect): string[] {
+  if (dialect !== 'powershell') return rest.filter((word) => !(dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
+  const names: string[] = []
+  for (let n = 0; n < rest.length; n++) {
+    const word = rest[n] ?? ''
+    const [, option, inline] = /^-([a-z]+)(?::(.*))?$/is.exec(word) ?? []
+    const name = option?.toLowerCase()
+    if (name === undefined) names.push(word)
+    else if (/^(?:pat?h?|l.*|pspath)$/.test(name)) names.push(inline || (rest[++n] ?? ''))
+    else if (GOES_VALUED.test(name) && !inline) n++
+  }
+  return names
 }
 
 /** What runs a text in the shell of the line, and the words of a text that goes somewhere. */
 const RUNS_TEXT = new Set(['eval', 'invoke-expression', 'iex'])
 const GOES = /(?<![\w-])(?:cd|chdir|pushd|popd|sl|(?:set|push|pop)-location)(?![\w-])/i
 
-function moveOf({ words }: Call, dialect: Dialect): Move | null {
+function moveOf({ words, inputs = [], outputs = [] }: Call, dialect: Dialect): Move | null {
   const moves = (name: string) => CHANGES_FOLDER.has(name) || name === 'popd' || name === 'pop-location'
-  const [program = '', ...rest] = words
+  const [program = '', ...all] = words
   const name = dialect === 'sh' ? program : nameOfProgram(program, dialect)
-  if (moves(name)) return { name, rest }
-  if (RUNS_TEXT.has(name)) return GOES.test(rest.join(' ')) ? { name, rest, maybe: true } : null
+  if (dialect !== 'sh' && DRIVE.test(program) && all.length === 0) return { name: 'drive', rest: [program] }
+  // PowerShell has them without a space as names of their own.
+  if (dialect === 'powershell' && /^cd(?:\.\.|\\|~)$/i.test(program)) return { name: 'cd', rest: [program.slice(2)] }
+  if (moves(name)) {
+    // The files of < and > stand after the other words.
+    const files = [...inputs, ...outputs]
+    const rest = all.slice(0, Math.max(all.length - files.length, 0))
+    const names = namesIn(rest, dialect).filter((word) => !/^\+\d+$/.test(word))
+    const most = /^pop/.test(name) ? 0 : 1
+    // cd of cmd takes a name with spaces without quotes.
+    const isMore = names.length > most && !(dialect === 'cmd' && /^c/.test(name))
+    const fails = isMore || files.some((file) => !SINK.test(file))
+    return { name, rest, ...(fails ? { maybe: true } : {}) }
+  }
+  if (RUNS_TEXT.has(name)) return GOES.test(all.join(' ')) ? { name, rest: all, maybe: true } : null
   if (dialect !== 'sh' || !words.some(moves)) return null
   const { path, args } = runs(words)
   return moves(path) ? { name: path, rest: args, maybe: true } : null
@@ -1090,6 +1163,34 @@ function isFolder(path: string): boolean {
   } catch {
     return false
   }
+}
+
+/** The folders to which env -C and sudo -D go before they start their program, each from the one before it. */
+function foldersOfEnv(words: readonly string[]): string[] {
+  const folders: string[] = []
+  const wrappers = words.slice(0, withoutWrappers(words).start)
+  let short: RegExp | undefined
+  for (const [n, word] of wrappers.entries()) {
+    const name = programOf(word)
+    if (WRAPPERS.has(name))
+      short = name === 'env' ? /^-[a-z0]*C(.*)$/s : name === 'sudo' ? /^-[A-Za-z]*D(.*)$/s : undefined
+    const found = short?.exec(word) ?? (short && /^--chdir(?:=(.*))?$/s.exec(word))
+    const folder = found && (found[1] || words[n + 1])
+    if (folder) folders.push(folder)
+  }
+  return folders
+}
+
+/** The folder in which pwsh -WorkingDirectory begins. */
+function folderOfPwsh(words: readonly string[], dialect: Dialect): string | undefined {
+  const at = words.findIndex((word) => /^pwsh(?:-preview)?$/.test(nameOfProgram(word, dialect)))
+  for (let n = at + 1; at >= 0 && n < words.length; n++) {
+    const [, name = '', inline] = /^(?:--?|\/)(\w+)(?::(.*))?$/s.exec(words[n] ?? '') ?? []
+    if (/^(?:wd|wo\w*)$/i.test(name)) return inline || words[n + 1]
+    // What comes after these is its text or its script.
+    if (/^(?:c|command|cwa|commandwithargs|e|ec|encodedcommand|f|file)$/i.test(name)) return undefined
+  }
+  return undefined
 }
 
 /** Leaves what it stands in, like exit in cd web || exit 1. */
@@ -1151,16 +1252,17 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     if (!ended) return
     const { part } = ended
     parts.delete(part)
+    const after = part.tries ? eitherOf(spots, ended.during) : spots
     if (part.loops) {
-      const isNew = before !== undefined && !covers(ended.from, spots)
+      const isNew = before !== undefined && !covers(ended.from, after)
       if (isNew) found.settled = false
-      found.again.set(part, isNew ? [anywhere(start)] : spots)
+      found.again.set(part, isNew ? [anywhere(start)] : after)
     }
-    if (part.runs === 'later' && eitherOf(ended.before, spots) !== ended.before)
-      found.strays = eitherOf(found.strays, spots)
+    if (part.runs === 'later' && eitherOf(ended.before, after) !== ended.before)
+      found.strays = eitherOf(found.strays, after)
     if (part.tries) tried = ended.before
     if (ended.leaves) spots = ended.before
-    else spots = eitherOf(eitherOf(spots, part.tries ? ended.during : []), ended.sure ? [] : ended.before)
+    else spots = eitherOf(after, ended.sure ? [] : ended.before)
   }
   const begin = (part: Part) => {
     const outer = spots
@@ -1174,7 +1276,7 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     if (part.runs === 'later') runsLater = true
     if (part.loops) spots = eitherOf(spots, before?.again.get(part) ?? [])
     if (part.runs === 'later') spots = eitherOf(spots, before?.all ?? [])
-    open.push({ part, before: outer, from: spots, sure, during: [] })
+    open.push({ part, before: outer, from: spots, sure, during: part.early ? spots : [] })
     parts.add(part)
   }
 
@@ -1188,12 +1290,23 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     const [program = '', ...args] = call.words
     const isTrap = dialect === 'sh' && program === 'trap'
     if (isTrap) found.returns = runsLater = true
-    found.spots.push(isTrap ? eitherOf(spots, before?.all ?? []) : spots)
+    const froms = [call.from, ...(dialect === 'sh' ? foldersOfEnv(call.words) : []), folderOfPwsh(call.words, dialect)]
+    const started = froms.reduce<Spot[]>(
+      (all, from) => (from === undefined ? all : all.map(({ at, left }) => ({ at: inFolder(at, from), left }))),
+      spots,
+    )
+    found.spots.push(isTrap ? eitherOf(spots, before?.all ?? []) : started)
     for (const each of open) if (each.part.fails) each.during = eitherOf(each.during, spots)
 
     const move = moveOf(call, dialect)
     if (move) {
       const from = spots
+      // Another drive only with /d: cd alone changes where cmd is on that drive, and stays on its own.
+      if (dialect === 'cmd' && /^c/.test(move.name) && !move.rest.some((word) => /^\/d$/i.test(word))) {
+        const [drive] = namesIn(move.rest, dialect)
+        const isOther = ({ at }: Spot) => !at.folder.toLowerCase().startsWith((drive ?? '').slice(0, 2).toLowerCase())
+        if (/^[a-z]:/i.test(drive ?? '') && spots.some(isOther)) move.maybe = true
+      }
       spots = from.flatMap((spot) => {
         const next = movedBy(move, spot)
         return move.maybe || mayFail(spot.at, next.at) ? [next, spot] : [next]
@@ -1258,8 +1371,13 @@ const NO_FOLDER =
 function movedBy({ name, rest }: Move, { at, left }: Spot): Spot {
   const unsure = { ...at, unsure: true }
   if (RUNS_TEXT.has(name)) return { at: unsure, left: left.map((place) => ({ ...place, unsure: true })) }
-  // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
-  const target = rest.find((word) => !(at.dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
+  if (name === 'drive') {
+    const isHere = sep === '\\' && at.folder.slice(0, 2).toLowerCase() === rest[0]?.toLowerCase()
+    return { at: isHere ? at : unsure, left }
+  }
+  // Without options of cd: -P of sh, /d of cmd, -Path of PowerShell.
+  const names = namesIn(rest, at.dialect)
+  const target = at.dialect === 'cmd' && /^c/.test(name) && names.length > 0 ? names.join(' ') : names[0]
   // Another stack than that of popd alone, by its name.
   const isNamed = at.dialect === 'powershell' && rest.some((word) => /^-s/i.test(word))
   if (name === 'popd' || name === 'pop-location') {
@@ -1560,6 +1678,18 @@ export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[];
 let standing: Set<string> | null = null
 /** Whether Vecdo cannot tell the folder of the call whose own lines are judged now, like sh -c after cd "$D". */
 let unsureOutside = false
+/** The line that is judged next begins in a folder that Vecdo cannot tell, like that of sh -c after cd "$D". */
+let beginsUnsure = false
+
+/** Judges the text of another shell in a line, which begins where the line is. */
+function judgedFrom(at: Place, judge: () => Concern[]): Concern[] {
+  beginsUnsure = at.unsure === true
+  try {
+    return judge()
+  } finally {
+    beginsUnsure = false
+  }
+}
 
 /** Forgets the projects of each workspace: what a look at a line finds, see `withFilesNow`, is not for the next one. */
 export const forgetProjects = (): void => projectsKept.clear()
@@ -1759,13 +1889,16 @@ function inFolder(at: Place, target: string): Place {
   const path = target.replace(/^(~|\$HOME|\$\{HOME\}|\$env:(USERPROFILE|HOME)|%USERPROFILE%)(?=[\\/]|$)/i, homedir())
   // A folder that Vecdo cannot tell, like cd "$X": a relative name after it counts by itself. In a git folder that a
   // command finds, like cd "$(git rev-parse --git-common-dir)", it is in the git history, as the review of #264 found.
+  // Nor can it tell one that only the shell knows, like ~- where it was before, or ~name of another person.
+  if (at.dialect === 'sh' && /^~[^/]/.test(path)) return { ...at, unsure: true, inGit: false }
   if (/\$|%|`/.test(path)) return { ...at, unsure: true, inGit: at.dialect === 'sh' && namesGitFolder(path, at) }
   if (/^-/.test(path)) return at
   // And in a folder of it, like cd objects after that.
   if (at.inGit && !isAbsolute(path)) return at
-  // Not one with a drive of Windows elsewhere, and from a folder that Vecdo cannot tell a name leads to another one.
-  const isStrange = at.dialect !== 'sh' && sep === '/' && /^[A-Za-z]:([\\/]|$)/.test(path)
-  const folder = onDrive(path, at)
+  // Not one of a drive of Windows elsewhere, and from a folder that Vecdo cannot tell a name leads to another one.
+  const isStrange = at.dialect !== 'sh' && sep === '/' && /^(?:[A-Za-z]:(?:[\\/]|$)|\\)/.test(path)
+  // PowerShell takes \ like / on every system.
+  const folder = onDrive(at.dialect !== 'sh' && sep === '/' ? path.replaceAll('\\', '/') : path, at)
   const unsure = isStrange || (at.unsure === true && !isAbsolute(folder))
   return { ...at, folder: resolve(at.folder, folder), unsure, inGit: false }
 }
@@ -2157,7 +2290,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   if (ran.inner !== null) {
     const input = call.inputs?.at(-1)
     const line = input === undefined ? ran.inner : `${ran.inner} < ${quoted(input)}`
-    return concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at))
+    return judgedFrom(at, () => concernsOf(line, at.workspace, at.folder, depth + 1, at.computer, 'sh', doubtOf(at)))
   }
   const { path, args } = ran
   const program = nameOfProgram(path, dialect)
@@ -2168,7 +2301,9 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     inner === null || unknownScript(inner, language, file)
       ? [unreadable(wordsShown(words))]
       : inner.trim()
-        ? concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at))
+        ? judgedFrom(file ? { ...at, unsure: false } : at, () =>
+            concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at)),
+          )
         : []
 
   // What goes into a function of the line, like f() { sh; }; echo '…' | f: each of its calls may run it, as the re-review
@@ -12148,7 +12283,7 @@ const RULES: Record<string, Rule> = {
  * before.
  */
 const DELETING_RULES: Record<string, Rule> = {
-  rm: (args, at) => (deletesOutside(operands(args), at) ? gone(data('Delete files?'), operands(args), at) : null),
+  rm: (args, at) => (deletesOutside(operands(args), at, true) ? gone(data('Delete files?'), operands(args), at) : null),
   rmdir: (args, at) =>
     deletesOutside(cmdOperands(operands(args)), at)
       ? gone(data('Delete folders?'), cmdOperands(operands(args)), at)
@@ -12247,6 +12382,9 @@ function findCommands(program: string, args: readonly string[]): string[] {
     const words = args.slice(n + 1, end < 0 ? undefined : end)
     const named = words.flatMap((word) => (word === '{}' ? roots : [word.replaceAll('{}', roots[0] ?? '.')]))
     if (named.length > 0) commands.push(wordsShown(named))
+    // In the folder of each file that it finds, where its other words name something else.
+    if (/dir$/.test(args[n] ?? '') && words.slice(1).some((word) => word !== '{}' && !word.startsWith('-')))
+      for (const root of roots) commands.push(`cd ${wordsShown([root])} && ${wordsShown(words)}`)
     n = end < 0 ? args.length : end
   }
   return commands
@@ -12327,9 +12465,10 @@ function cmdOperands(args: string[]): string[] {
 
 /**
  * Whether one of these paths is outside the folders of the task and the temporary folders, or cannot be known. Also
- * those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf.
+ * those that xargs or a pipe of PowerShell gives the program, like find ~/Documents | xargs rm -rf. `named`: an empty
+ * path is nothing to the program, like "$D" of rm where mktemp failed, and not the folder that it stands in.
  */
-function deletesOutside(paths: string[], at: Place): boolean {
+function deletesOutside(paths: string[], at: Place, named = false): boolean {
   const own = ownPlaces(at)
   const given = at.fed === undefined ? [] : (at.fed ?? ['$'])
   return [...paths, ...given].some((word, n) => {
@@ -12337,9 +12476,10 @@ function deletesOutside(paths: string[], at: Place): boolean {
     const variable = at.dialect === 'cmd' ? /[$`%!]/ : /[$`]/
     const unknown = variable.test(word.replace(/^(\$HOME|\$\{HOME\})(?=\/|$)/, ''))
     // The places that its variables may name, where the line itself says them all, like D=/tmp/x; rm -rf "$D".
-    const named = unknown ? (n < paths.length ? deletedBy(word, at) : null) : [word]
-    if (named === null) return true // a variable it cannot know
-    return named.some((path) => {
+    const places = unknown ? (n < paths.length ? deletedBy(word, at) : null) : [word]
+    if (places === null) return true // a variable it cannot know
+    return places.some((path) => {
+      if (named && path === '') return false
       // After cd to a folder that Vecdo cannot tell, like cd "$X", a relative name is anywhere.
       if (at.unsure && !isAbsolute(path) && !/^(~|\$HOME|\$\{HOME\})(?=[\\/]|$)/.test(path)) return true
       const whole = `${real(placeOf(path, at))}${sep}`
