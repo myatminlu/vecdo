@@ -60,6 +60,7 @@ const CATEGORIES = [
 ] as const
 const PASSED_BY = [
   'fullPermission',
+  'words',
   'fullAccess',
   'always',
   'task',
@@ -443,6 +444,8 @@ export const passed = sqliteTable(
     unread: integer({ mode: 'boolean' }).notNull().default(false),
     /** What Vecdo kept first, for Undo. */
     backupId: text('backup_id'),
+    /** The words of the user that asked for it. */
+    words: text(),
   },
   (t) => [
     index('passed_at').on(t.at),

@@ -70,6 +70,15 @@ test('the log tells what was done, where, whose it was and why nobody was asked,
   )
 })
 
+test('what the user asked for in their own words says which, for a person and for a program', () => {
+  const words = `deploy it\nto production ${'please '.repeat(40)}`
+  const step = passed({ category: 'publish', title: 'Deploy?', detail: 'vercel deploy --prod', by: 'words', words })
+  const facts = plain(describeLog([step], NAMES, AT).at(-1) ?? '').trim()
+  expect(facts).toMatch(/^You asked for it: “deploy it to production please .*…”$/)
+  expect(facts.length).toBeLessThan(200)
+  expect(JSON.parse(logAsJson([step], NAMES)[0] ?? '')).toMatchObject({ why: 'words', words })
+})
+
 test('a long command is cut for a person and whole for a program', () => {
   const detail = Array.from({ length: 30 }, (_, n) => `line ${n}`).join('\n')
   const lines = plain(describeLog([passed({ detail })], NAMES, AT).join('\n'))

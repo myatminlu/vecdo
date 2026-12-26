@@ -654,9 +654,11 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
  * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
+ * `words`: only the user decides it, and they asked for it in their own words, which stand beside it.
  */
 export const PassedBy = z.enum([
   'fullPermission',
+  'words',
   'fullAccess',
   'always',
   'task',
@@ -796,6 +798,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: PassedBy,
     unread: z.literal(true).optional(),
     backupId: Id.nullable().optional(),
+    /** The words of the user that asked for it, of `words`. */
+    words: z.string().optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
@@ -1356,6 +1360,8 @@ export const Passed = z.object({
   unread: z.literal(true).optional(),
   /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
   backupId: Id.nullable(),
+  /** The words of the user that asked for it, of `words`. */
+  words: z.string().optional(),
 })
 export type Passed = z.infer<typeof Passed>
 

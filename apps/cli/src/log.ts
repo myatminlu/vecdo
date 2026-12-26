@@ -1,8 +1,8 @@
 import {
   nameWithHiddenShown,
-  PASSED_WHY,
   type Passed,
   type Project,
+  passedWhy,
   taskName,
   type Workspace,
   withHiddenShown,
@@ -40,7 +40,7 @@ export function describeLog(passed: readonly Passed[], names: Names, now = Date.
     .flatMap((step) => {
       const { project, task } = nameOf(step, names)
       const facts = [
-        PASSED_WHY[step.by],
+        passedWhy(step),
         step.folder ? `ran in ${nameWithHiddenShown(step.folder)}` : '',
         step.unread ? 'Vecdo could not read all of it first' : '',
         step.backupId ? 'kept first, Undo is in the app' : '',
@@ -70,8 +70,16 @@ export const logAsJson = (passed: readonly Passed[], names: Names): string[] =>
   passed
     .toSorted((a, b) => a.at - b.at)
     .map((step) => {
-      const { id, at, chatId, turnId, category, title, detail, folder, by, unread, backupId } = step
-      const what = { title: doneTitle(title), category, command: detail, folder, why: by, unread: unread === true }
+      const { id, at, chatId, turnId, category, title, detail, folder, by, words, unread, backupId } = step
+      const what = {
+        title: doneTitle(title),
+        category,
+        command: detail,
+        folder,
+        why: by,
+        words,
+        unread: unread === true,
+      }
       const ids = { backupId, id, chatId, turnId }
       return JSON.stringify({ at: new Date(at).toISOString(), ...nameOf(step, names), ...what, ...ids }).replace(
         /[\p{Cc}\p{Cf}]/gu,

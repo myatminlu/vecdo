@@ -126,6 +126,10 @@ test('each step says what it was, why nobody was asked, and what Vecdo could not
   expect(doneFacts({ by: 'fullPermission', unread: true, folder: 'apps/engine' })).toBe(
     'Full permission is on · ran in apps/engine · Vecdo could not read all of it first',
   )
+  // What the user asked for in their own words says which, on one line.
+  expect(doneFacts({ by: 'words', words: 'ok,\n  merge #41 and deploy it' })).toBe(
+    'You asked for it: “ok, merge #41 and deploy it”',
+  )
   // Whatever let it, the log has words for it.
   for (const by of PassedBy.options) expect(doneFacts({ by })).toMatch(/^[A-Z].{8,}/)
 })

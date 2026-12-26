@@ -206,6 +206,8 @@ export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: 
  */
 const PASSED_DETAIL = 64_000
 const PASSED_IN_CHAT = 8_000
+/** How much of the words of the user it keeps, which stand in their chat as a whole. */
+const PASSED_WORDS = 600
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -2601,20 +2603,21 @@ export class Store {
   pass(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     what: Pick<Passed, 'category' | 'title' | 'detail' | 'by' | 'unread'> &
-      Partial<Pick<Passed, 'folder' | 'backupId'>>,
+      Partial<Pick<Passed, 'folder' | 'backupId' | 'words'>>,
     said: 'passed' | TurnEvent | null,
   ): void {
     const task = this.#taskOf(turn.chatId)
     if (!task) return
     const { category, by, unread, backupId = null } = what
     // Without the values that the task keeps as secrets, before it is cut: half of one would no longer be found.
-    const { title, detail, folder } = this.quoted(turn.chatId, {
+    const { title, detail, folder, words } = this.quoted(turn.chatId, {
       ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
+      words: what.words === undefined ? null : shortened(withoutSecrets(what.words), PASSED_WORDS),
     })
     const row = {
       ...{ id: randomUUID(), at: Date.now(), projectId: task.projectId, workspaceId: task.id, chatId: turn.chatId },
       ...{ turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId, category, title, folder },
-      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId },
+      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId, words },
     }
     const itself = {
       ...{
@@ -2627,6 +2630,7 @@ export class Store {
       },
       ...(unread ? { unread } : {}),
       ...(backupId ? { backupId } : {}),
+      ...(words ? { words } : {}),
     }
     if (said) this.append(turn, said === 'passed' ? itself : said, row)
     else this.#db.insert(passed).values(row).run()
@@ -2666,7 +2670,12 @@ export class Store {
     const end = first.length < limit ? undefined : first.at(-1)?.at
     const page = end === undefined ? first : rows(gte(passed.at, end)).all()
     const more = end !== undefined && rows(lt(passed.at, end)).limit(1).all().length > 0
-    return { passed: page.map(({ unread, ...row }) => ({ ...row, ...(unread ? { unread } : {}) })), more }
+    const shown = page.map(({ unread, words, ...row }) => ({
+      ...row,
+      ...(unread ? { unread } : {}),
+      ...(words ? { words } : {}),
+    }))
+    return { passed: shown, more }
   }
 
   /**

@@ -97,6 +97,7 @@ export const LEAVE_IT = 'Stop and leave it as it is'
 /** Why nobody was asked, in the log of what was done (`Passed`). */
 export const PASSED_WHY: Record<PassedBy, string> = {
   fullPermission: 'Full permission is on',
+  words: 'You asked for it',
   fullAccess: 'The project has Full access',
   always: 'You always allow it in this project',
   task: 'You allowed it for this task',
@@ -106,6 +107,13 @@ export const PASSED_WHY: Record<PassedBy, string> = {
   kept: 'Vecdo kept first what went',
   here: 'It is data of this computer',
   green: 'Vecdo merged it itself, as all of it was green',
+}
+
+/** The same for one step, with the words of the user that asked for it, on one line and not longer than a sentence or two. */
+export function passedWhy({ by, words }: { by: PassedBy; words?: string | undefined }): string {
+  if (by !== 'words' || !words) return PASSED_WHY[by]
+  const said = nameWithHiddenShown(words.replace(/\s+/g, ' ').trim())
+  return `${PASSED_WHY.words}: “${said.length > 160 ? `${said.slice(0, 160).trimEnd()}…` : said}”`
 }
 
 /** What the user reads at the end of a turn, where all of it is listed or named. */

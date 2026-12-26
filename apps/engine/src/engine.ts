@@ -87,6 +87,7 @@ import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
+import { TheirWords } from './their-words.ts'
 import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
 import { OwnerGate } from './vecdo-bot-owner.ts'
@@ -569,6 +570,8 @@ export async function startEngine(
   // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
   const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
   decisions.useSetAside(setAside)
+  // And what they asked for in their own words is done there, without a press.
+  decisions.useWords(new TheirWords({ store, checker, now: options.vecdoBot?.now }))
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
