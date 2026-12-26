@@ -67,6 +67,8 @@ function create(colour: () => string): BrowserWindow {
   window.on('closed', () => {
     box = null
   })
+  // An empty box helps nobody: the key makes a new one.
+  window.webContents.on('render-process-gone', () => window.destroy())
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(`${process.env.ELECTRON_RENDERER_URL}?view=idea`)
   else void window.loadFile(join(import.meta.dirname, '../renderer/index.html'), { query: { view: 'idea' } })
   box = window
