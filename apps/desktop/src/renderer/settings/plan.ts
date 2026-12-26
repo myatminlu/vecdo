@@ -73,6 +73,15 @@ export function statusOf(account: Account): { text: string; connected: boolean }
   return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
 }
 
+/**
+ * Whether the user set an account as the one that new tasks start on. `null`: it cannot be, like a key, which costs money,
+ * or a login that is not signed in, or the engine is older and knows no such setting.
+ */
+export function startsHere(settings: Settings | null, { id, kind, info }: Account): boolean | null {
+  if (kind !== 'login' || !settings || settings.startsOn === undefined) return null
+  return settings.startsOn === id || (info?.signedIn ? false : null)
+}
+
 /** The second line of an account: the email of a login, or which API and the end of a key. */
 export function secondLine(account: Account): string {
   if (account.kind === 'key') {

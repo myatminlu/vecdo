@@ -19,7 +19,7 @@ import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId, UNSEEN } from './vecdo-bot-lines.ts'
+import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -445,7 +445,7 @@ function wordsIn(args: Record<string, unknown>, key: string): string {
  * was heard, so it is hardly right.
  */
 function clean(said: string): string {
-  const text = said.replace(UNSEEN, '')
+  const text = withoutUnseen(said)
   if (withoutSecrets(text) === text) return text
   throw new VoiceRefused(
     'This has what looks like a password, a key or a token. Tell the user to give it to the task in its own chat, and say it without.',

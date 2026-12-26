@@ -601,6 +601,7 @@ const ACTIONS: Record<string, string> = {
   answers: 'Answering',
   learned: 'Learned',
   offered: 'Hand over?',
+  card: 'Card',
   handedOver: 'Handed over',
   kept: 'You keep it',
   takenBack: 'Asks again',

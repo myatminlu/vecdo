@@ -39,6 +39,7 @@ import {
   whileBotLooks,
   withoutBot,
 } from '../bot/plan.ts'
+import { PreparedCards, preparedCards } from '../bot/prepared.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
@@ -1145,6 +1146,7 @@ export function Shell({ client }: { client: EngineClient }) {
     keep: data.settings?.vecdoBot?.keep ?? BOT_DEFAULTS.keep,
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
+  const prepared = preparedCards(data.cards, client)
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
@@ -1593,11 +1595,13 @@ export function Shell({ client }: { client: EngineClient }) {
         <WhenToAsk value={whenToAsk}>
           <AllHandOvers each={handOvers} everything={bots.everything}>
             <Lending value={lending}>
-              <SetAside value={setAside}>
-                <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                  <VoiceContext value={voice}>{screen}</VoiceContext>
-                </BotMood>
-              </SetAside>
+              <PreparedCards value={prepared}>
+                <SetAside value={setAside}>
+                  <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                    <VoiceContext value={voice}>{screen}</VoiceContext>
+                  </BotMood>
+                </SetAside>
+              </PreparedCards>
             </Lending>
           </AllHandOvers>
         </WhenToAsk>

@@ -31,6 +31,7 @@ import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
@@ -98,6 +99,7 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   vecdoBot: VecdoBot
+  cards: Cards
   letDo: LetDo
   computer: Computer
   pauses: Pauses
@@ -189,6 +191,7 @@ class Connection implements Viewer, Speaker {
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
+  readonly #cards: Cards
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
   readonly #vecdoBot: VecdoBot
@@ -227,6 +230,7 @@ class Connection implements Viewer, Speaker {
       automations,
       followUps,
       vecdoBot,
+      cards,
       letDo,
       computer,
       pauses,
@@ -256,6 +260,7 @@ class Connection implements Viewer, Speaker {
     this.#socket = socket
     this.#store = store
     this.#devices = devices
+    this.#cards = cards
     this.#confirmations = confirmations
     this.#letDo = letDo
     this.#vecdoBot = vecdoBot
@@ -482,6 +487,12 @@ class Connection implements Viewer, Speaker {
       'bot.handEverything': (params) => vecdoBot.handEverything(params),
       'bot.manage': (params) => vecdoBot.manage(params),
       'bot.lend': (params) => vecdoBot.lend(params),
+      'bot.cards': () => cards.list(),
+      // Only with the signature of the user's app, see `#granting`.
+      'bot.pressCard': () => {
+        throw new RequestError('unauthorized', 'Only your app presses a card')
+      },
+      'bot.leaveCard': (params) => cards.leave(params),
       'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
@@ -762,6 +773,12 @@ class Connection implements Viewer, Speaker {
       subjects = this.#devices.adoptable(subjects, deviceId)
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
+    }
+    // Its card looks at everything again first, and only then keeps the signature with what the press grants.
+    if (method === 'bot.pressCard') {
+      return this.#cards.press(params as Params<'bot.pressCard'>, (some, work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, some, work),
+      )
     }
     // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
     if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()

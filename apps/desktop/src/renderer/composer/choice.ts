@@ -9,9 +9,8 @@ import {
   MENU_MODELS,
   type Model,
   modelKey,
-  newTaskModel,
+  newTaskStart,
   type Settings,
-  startWith,
 } from '@vecdo/protocol'
 
 // What the account and model menu offers, without React, so that tests can check it.
@@ -23,20 +22,9 @@ export interface Choice {
   effort: Effort | null
 }
 
-/** What a new task starts with, by the rule of `startWith` and `newTaskModel` in the protocol. */
-export function startChoice(accounts: Account[], settings: Settings | null): Choice | null {
-  if (!settings) return null
-  const start = startWith(
-    accounts.filter((a) => a.info?.models.length),
-    settings,
-  )
-  if (!start) return null
-  const { account, model, effort } = start
-  const listed = account.info?.models.find((m) => m.id === model)
-  if (listed) return { account, model: listed.id, effort: effort && listed.efforts.includes(effort) ? effort : null }
-  const pick = newTaskModel(account, settings.defaults)
-  return pick && { account, ...pick }
-}
+/** What a new task starts with, by the rule of `newTaskStart` in the protocol. */
+export const startChoice = (accounts: Account[], settings: Settings | null): Choice | null =>
+  settings && newTaskStart(accounts, settings)
 
 /** A choice as a screen keeps it: by the id of the account, so that a change of the account does not leave it old. */
 export interface Picked {

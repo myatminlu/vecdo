@@ -1,4 +1,5 @@
 import { styleText } from 'node:util'
+import { wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import type { EngineClient } from '@vecdo/client'
 import {
   type About,
@@ -772,6 +773,11 @@ export class Transcript {
       case 'handed':
         this.#line(dim(`${event.text}\n`))
         break
+      case 'card.asked': {
+        const { columns } = process.stdout
+        this.#line(dim(`${columns ? cardRows(event.text, columns).join('\n') : event.text}\n`))
+        break
+      }
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
         break
@@ -892,6 +898,24 @@ export class Transcript {
     console.log(text)
   }
 }
+
+/** Before each line of a long text on a card, as the engine writes it (`cards.ts`). */
+const SET_IN = '  | '
+
+/**
+ * The words of a card of Vecdo Bot in rows of this width. A line of a long text on it, which the bot may have written, stays
+ * set in where it breaks, so that no part of it looks like a line of Vecdo. Tabs are spaces, because a terminal goes further
+ * for one than what is counted here, and would break the row itself.
+ */
+export const cardRows = (text: string, width: number): string[] =>
+  text
+    .replaceAll('\t', '   ')
+    .split('\n')
+    .flatMap((line) => {
+      const before = line.startsWith(SET_IN) ? SET_IN : ''
+      const rows = wrapTextWithAnsi(line.slice(before.length), Math.max(1, width - before.length))
+      return rows.map((row) => `${before}${row}`)
+    })
 
 function describeEnd(
   event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,

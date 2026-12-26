@@ -7,12 +7,14 @@ import {
   type Account,
   type Chat,
   type Effort,
+  type Family,
   newTaskModel,
+  newTaskStart,
   type Project,
   mostLeft as protocolMostLeft,
   startWith as protocolStartWith,
-  type Settings,
   type Start,
+  type StartSettings,
   taskName,
   usualAccounts,
   type Workspace,
@@ -185,27 +187,35 @@ export function mostLeft(accounts: Account[]): Account {
   return best
 }
 
-/** The login and model that a new task starts with, by the rule of `startWith` in the protocol, or why there is none. */
-export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUsed' | 'defaults'>): Start {
+/**
+ * The login, model and effort that a new task starts with, or why there is none: what the app shows too, by
+ * `newTaskStart` of the protocol. Without a model only while no login has said which ones it has.
+ */
+export function startWith(accounts: Account[], settings: StartSettings): Start {
   if (usualAccounts(accounts).length === 0 && accounts.length > 0) throw new Error(ONLY_KEYS)
-  const start = protocolStartWith(accounts, settings)
+  const start = newTaskStart(accounts, settings) ?? protocolStartWith(accounts, settings)
   if (!start) throw new Error(NOBODY)
   return start
 }
 
+/** The agents whose logins a new task may start with, which have to say first what they have left. */
+export function startingFamilies(accounts: Account[], { startsOn, lastUsed }: StartSettings): Set<Family> {
+  const known = [startsOn, ...Object.values(lastUsed).map((use) => use?.accountId)]
+  return new Set(
+    [...usualAccounts(accounts), ...accounts.filter(({ id }) => known.includes(id))].map(({ family }) => family),
+  )
+}
+
 /** `startWith`, after asking the CLIs about the logins it may choose from. */
 export async function startingChoice(client: EngineClient, accounts: Account[]): Promise<Start> {
-  const { lastUsed, defaults } = await client.request('settings.get', {})
-  const families = new Set([
-    ...usualAccounts(accounts).map(({ family }) => family),
-    ...Object.values(lastUsed).flatMap((use) => accounts.find((a) => a.id === use?.accountId)?.family ?? []),
-  ])
+  const settings = await client.request('settings.get', {})
+  const families = startingFamilies(accounts, settings)
   const checked = await Promise.all(
     accounts.map((a) =>
       a.kind === 'login' && families.has(a.family) ? client.request('account.check', { id: a.id }).catch(() => a) : a,
     ),
   )
-  return startWith(checked, { lastUsed, defaults })
+  return startWith(checked, settings)
 }
 
 /** The model and effort a new task of the account starts with, by the one rule of `newTaskModel`. */

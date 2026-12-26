@@ -3,6 +3,7 @@ import type {
   Account,
   Automation,
   Backup,
+  BotCard,
   Change,
   Chat,
   ChatEvent,
@@ -69,6 +70,8 @@ export interface EngineData {
   localChanges: Record<string, number>
   /** Vecdo Bot with its board. `null` for an engine from before it, which knows none. */
   bot: VecdoBot | null
+  /** How the cards stand that Vecdo Bot prepared for the user, the newest first. `null` until known. */
+  cards: BotCard[] | null
 }
 
 export const NO_DATA: EngineData = {
@@ -95,6 +98,7 @@ export const NO_DATA: EngineData = {
   backups: null,
   localChanges: {},
   bot: null,
+  cards: null,
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -167,6 +171,12 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, pause: change.pause }
     case 'bot':
       return { ...data, bot: change.bot }
+    case 'card': {
+      // Until the list has come, which will have it.
+      if (!data.cards) return data
+      const known = data.cards.some(({ id }) => id === change.card.id)
+      return { ...data, cards: known ? upsert(data.cards, change.card) : [change.card, ...data.cards] }
+    }
     case 'local': {
       const { projectId } = change
       return { ...data, localChanges: { ...data.localChanges, [projectId]: (data.localChanges[projectId] ?? 0) + 1 } }
@@ -366,6 +376,7 @@ export class EngineState {
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('preferences', client.request('preference.list', {})).catch(() => {})
     void load('backups', client.request('backup.list', {})).catch(() => {})
+    void load('cards', client.request('bot.cards', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     // Only as the user: an app that is not accepted asks for nothing by itself.

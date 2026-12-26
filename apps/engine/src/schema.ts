@@ -4,6 +4,7 @@ import type {
   Attachment,
   AuthorityClass,
   AutomationTrigger,
+  CardWords,
   Check,
   CiCommand,
   DeciderCouncil,
@@ -865,6 +866,8 @@ export interface WakeAbout {
   pull?: { number: number; title: string; url: string }
   /** For Vecdo Bot: the project that the user handed over (`bot.project`). */
   projectId?: string
+  /** For Vecdo Bot: the card that the user pressed, after which it goes on with something (`bot.card`). */
+  cardId?: string
 }
 
 /**
@@ -915,4 +918,38 @@ export const botLog = sqliteTable(
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],
+)
+
+/**
+ * The cards that Vecdo Bot prepared for the user (`cards.ts`). `change`: what the kind of the card worked out then, which
+ * is exactly what its button does, and `words` all that the card says of it. `about`: what it is about within its kind.
+ * `chatId` and `turnId`: where it was prepared, without references, so that what the user pressed stays written down when
+ * that is deleted.
+ */
+export const botCards = sqliteTable(
+  'bot_card',
+  {
+    id: text().primaryKey(),
+    kind: text().notNull(),
+    chatId: text('chat_id').notNull(),
+    turnId: text('turn_id').notNull(),
+    about: text().notNull(),
+    change: text({ mode: 'json' }).$type<unknown>().notNull(),
+    words: text({ mode: 'json' }).$type<CardWords>().notNull(),
+    /** The task from which the bot had words of the outside before it when it prepared the card. */
+    outside: text({ mode: 'json' }).$type<{ chatId: string; name: string }>(),
+    state: text({ enum: ['open', 'doing', 'done', 'left', 'changed', 'failed', 'over'] }).notNull(),
+    /** What the user chose on it, as its kind read it. */
+    choice: text({ mode: 'json' }).$type<unknown>(),
+    said: text(),
+    result: text({ mode: 'json' }).$type<unknown>(),
+    /** What the bot is told after it, when it goes on with something then. */
+    tells: text(),
+    at: integer().notNull(),
+    until: integer().notNull(),
+    /** When its change began, written down before anything of it happens, so that it never happens twice. */
+    begunAt: integer('begun_at'),
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('bot_card_at').on(t.at)],
 )

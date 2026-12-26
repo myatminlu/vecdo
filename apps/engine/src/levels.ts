@@ -144,6 +144,10 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // What it does by itself from now on. Taking it back only brings the question back.
   'bot.handOver': 'authority',
   'bot.takeBack': 'work',
+  'bot.cards': 'read',
+  // The signature covers the words that the user saw, so only the app that shows the card presses it.
+  'bot.pressCard': 'app',
+  'bot.leaveCard': 'work',
   'bot.log': 'read',
   'bot.away': 'read',
   'bot.awaySeen': 'work',

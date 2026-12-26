@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { BotAway, BotTold } from './away.ts'
+import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
@@ -746,6 +747,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * shows a card for it. It lends nothing: only `bot.lend` does, with the signature of the app.
    */
   z.object({ type: z.literal('lend.asked'), accountId: Id, text: z.string() }),
+  /**
+   * In the chat of Vecdo Bot: it prepared a change of a known kind that only the user makes, so the engine shows a card for
+   * it, with words of its own. It changes nothing: only `bot.pressCard` does, with the signature of the app. How the card
+   * stands now is in `bot.cards`. `text` says it for clients without buttons.
+   */
+  z.object({ type: z.literal('card.asked'), cardId: Id, kind: z.string(), words: CardWords, text: z.string() }),
   /**
    * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of
@@ -1669,6 +1676,18 @@ export function tightestLimit(limits: LimitWindow[], model: string | null, now =
   return first ?? null
 }
 
+/**
+ * When an account that has nothing left for a model has something again: once the last of its full limits has reset.
+ * `null` while something is left, and when one of them does not say when.
+ */
+export function leftAgainAt(limits: LimitWindow[], model: string | null, now = Date.now()): number | null {
+  const resets = limitsFor(limits, model)
+    .filter((w) => w.usedPercent >= 100 && (w.resetsAt === null || w.resetsAt > now))
+    .map((w) => w.resetsAt)
+  const known = resets.filter((at) => at !== null)
+  return known.length > 0 && known.length === resets.length ? Math.max(...known) : null
+}
+
 /** Older than this, what an account has left may be something else by now, because agents and other apps use it. */
 export const LIMITS_FRESH_MS = 30 * 60_000
 
@@ -1859,37 +1878,66 @@ export interface Start {
   effort: Effort | null
 }
 
+/** What says with which login, model and effort a new task starts. */
+export type StartSettings = Pick<Settings, 'startsOn' | 'lastUsed' | 'defaults'>
+
 /**
- * The login of the last message, while it is signed in and has something left, else the login of the same agent with the
- * most left, and else the usual one. Its model and effort are the "Model for new tasks" of its agent, else those of the
- * last message. Reads only what the accounts say already. `null` when no login is signed in, also when there are only
- * API keys, which are never chosen without asking.
+ * The login that the user set for new tasks, else that of the last message, while it is signed in and has something left,
+ * else the login of the same agent with the most left, and else the usual one. Its model and effort are the "Model for
+ * new tasks" of its agent, else those that the user last used with that agent. Reads only what the accounts say already.
+ * `null` when no login is signed in, also when there are only API keys, which are never chosen without asking.
  */
-export function startWith(accounts: Account[], settings: Pick<Settings, 'lastUsed' | 'defaults'>): Start | null {
-  const start = startingLogin(accounts, settings.lastUsed)
+export function startWith(accounts: Account[], settings: StartSettings): Start | null {
+  const start = startingLogin(accounts, settings)
   if (!start) return null
   const chosen = settings.defaults[start.account.family]
   if (chosen && start.account.info?.models.some((m) => m.id === chosen.model)) return { ...start, ...chosen }
   return start
 }
 
-function startingLogin(accounts: Account[], lastUsed: Settings['lastUsed']): Start | null {
+function startingLogin(accounts: Account[], { startsOn, lastUsed, defaults }: StartSettings): Start | null {
   const logins = accounts.filter((account) => usableLogin(account))
-  const [last] = Object.values(lastUsed)
+  const uses = Object.values(lastUsed)
     .flatMap((use) => (use && accounts.some((a) => a.kind === 'login' && a.id === use.accountId) ? [use] : []))
     .sort((a, b) => b.at - a.at)
-  const before = last && accounts.find((a) => a.id === last.accountId)
-  if (last && before) {
-    const left = (account: Account) => leftOf(account, last.model)
-    if (usableLogin(before) && left(before) > 0) return { account: before, model: last.model, effort: last.effort }
+  // The one that the user set counts as that of the last message. What they last used with its agent comes along, also from
+  // another login: the model that they work with changes only when they change it.
+  const set = accounts.find((a) => a.kind === 'login' && a.id === startsOn)
+  const loginOf = ({ accountId }: { accountId: string }) => accounts.find(({ id }) => id === accountId)
+  const last = set ? uses.find((use) => loginOf(use)?.family === set.family) : uses[0]
+  const before = set ?? (last && loginOf(last))
+  if (before) {
+    const lists = ({ info }: Account, model?: string) => info?.models.some(({ id }) => id === model) ?? false
+    const had = (account: Account) =>
+      last && (account.id === last.accountId || lists(account, last.model))
+        ? { model: last.model, effort: last.effort }
+        : { model: null, effort: null }
+    // For the model that it would start with, which can have a limit of its own.
+    const own = defaults[before.family]?.model
+    const left = (account: Account) => leftOf(account, (lists(account, own) ? own : had(account).model) ?? undefined)
+    if (usableLogin(before) && left(before) > 0) return { account: before, ...had(before) }
     const [best] = logins.filter((a) => a.family === before.family).sort((a, b) => left(b) - left(a))
-    if (best && left(best) > 0) {
-      const has = best.info?.models.some((m) => m.id === last.model) ?? false
-      return { account: best, model: has ? last.model : null, effort: has ? last.effort : null }
-    }
+    if (best && left(best) > 0) return { account: best, ...had(best) }
   }
   const account = mostLeft(logins)
   return account ? { account, model: null, effort: null } : null
+}
+
+/**
+ * `startWith` with the model and effort that a new task really gets, of those that its login lists now: what a new
+ * conversation shows first. `null` while no login has said which models it has.
+ */
+export function newTaskStart(accounts: Account[], settings: StartSettings): (Start & { model: string }) | null {
+  const start = startWith(
+    accounts.filter((a) => a.info?.models.length),
+    settings,
+  )
+  if (!start) return null
+  const { account, model, effort } = start
+  const listed = account.info?.models.find((m) => m.id === model)
+  if (listed) return { account, model: listed.id, effort: effort && listed.efforts.includes(effort) ? effort : null }
+  const pick = newTaskModel(account, settings.defaults)
+  return pick && { account, ...pick }
 }
 
 /** How many models the user can choose for the model menu. */
@@ -2298,6 +2346,12 @@ export const Settings = z.object({
    * them, in `modelOrder`.
    */
   menuModels: z.array(z.string().min(1).max(200)).max(MENU_MODELS),
+  /**
+   * The login that new tasks of the user start with, as they set it in Settings › Accounts or with a card of Vecdo Bot.
+   * While it cannot be used or has nothing left, `startWith` finds another. Never an API key, which costs money. `null`:
+   * that of their last message. Older engines do not say it.
+   */
+  startsOn: Id.nullable().optional(),
   /** "Model for new tasks" of each agent. Without one, the default model of the CLI. */
   defaults: z.partialRecord(Family, z.object({ model: z.string().min(1).max(200), effort: Effort.nullable() })),
   /**
@@ -3740,10 +3794,11 @@ export const BotAction = z.object({
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
    * of its tasks: `answer`, `allow`, `script` for what Vecdo could not read first and the bot allowed once, `deny`,
-   * `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not asked `chose` for an answer of Vecdo itself,
-   * `way`, `aside`, `flood` when a task was paused for wanting too much and `merged` for a pull request that Vecdo merged, of
-   * what was set aside for them `letDo`, `done`, `notDone`, `dropped` and `unwanted` when its task wanted that once more, and
-   * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * `prepared`, `left`, `refused`, `halted`, `answers`, `card` of a card that it prepared and what the user did with it,
+   * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
+   * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
+   * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
+   * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
   text: z.string(),
@@ -3787,6 +3842,8 @@ export const Change = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('backup'), backup: Backup }),
   /** Something of the local setup of a project is new, was used or went (`local.list`). */
   z.object({ kind: z.literal('local'), projectId: Id }),
+  /** A card that Vecdo Bot prepared is new, or stands otherwise now (`bot.cards`). */
+  z.object({ kind: z.literal('card'), card: BotCard }),
   /** Vecdo Bot or its board, at most once in a moment, however much changes. */
   z.object({ kind: z.literal('bot'), bot: VecdoBot }),
 ])
@@ -4497,6 +4554,21 @@ export const methods = {
    * limit resets at `until`, which the app of the user signs. `null`: the user takes it back.
    */
   'bot.lend': { params: z.object({ accountId: Id, until: z.int().nullable() }), result: VecdoBot },
+  /** The cards that Vecdo Bot prepared, the newest first, at most 200. */
+  'bot.cards': { params: z.object({}), result: z.array(BotCard) },
+  /**
+   * The user pressed the button of a card (`card.asked`). `words`: all that the card said when they pressed it, so that
+   * the signature of their app covers what they saw, and it is refused when the engine has the card otherwise. `choice`:
+   * what they chose on it, for a kind that lets them. The engine looks at everything again first, and does nothing when
+   * something is not so any more. A card counts once: pressed again, the answer is how it stands. That comes at once when
+   * the work takes longer, and its end as a change.
+   */
+  'bot.pressCard': {
+    params: z.object({ id: Id, words: CardWords, choice: z.unknown().optional() }),
+    result: BotCard,
+  },
+  /** "Not now": the card ends, and nothing was changed. */
+  'bot.leaveCard': { params: z.object({ id: Id }), result: BotCard },
   /**
    * "Hand over": Vecdo Bot does this by itself from now on. The request says all of the rule, so that the signature of the
    * user's app covers exactly that, and it is refused when the engine has it otherwise by now.
@@ -4951,6 +5023,7 @@ export class RequestError extends Error {
 }
 
 export * from './away.ts'
+export * from './cards.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'

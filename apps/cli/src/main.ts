@@ -358,7 +358,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     if (!text) throw new Error('Say what to do: vecdo new "Fix the login"')
     const accounts = await client.request('account.list', {})
     const project = await projectAt(client, options.project ?? '.')
-    // Without a choice, the login, model and effort of the last message again.
+    // Without a choice, what the user set for new tasks, else the login, model and effort of the last message again.
     const start = options.account
       ? { account: pickAccount(accounts, options.account), model: null, effort: null }
       : await startingChoice(client, accounts)
