@@ -117,6 +117,12 @@ export function noteStartFailure(said: string): void {
   }
 }
 
+/**
+ * Whether a CLI ended because Windows started nothing in the guard, as the helper says it (`guarded` in main.rs). It has
+ * tried for a moment by itself then, so what is in the way stays there until the user does something about it.
+ */
+export const isGuardFailure = (said: string): boolean => /^Could not start the program in the guard: /m.test(said)
+
 /** What `noteStartFailure` noted since the engine started, the newest last. */
 export const startFailures = (): string[] => [...failedStarts]
 
