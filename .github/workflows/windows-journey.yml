@@ -1,0 +1,101 @@
+name: Windows journey
+
+# The whole way of a new user of Vecdo on Windows, with the real installer: installed with a double click, its setup, the
+# agents that it installs, their sign-ins up to the page in the browser, projects, the first answers from fakes in the
+# guard, stop, close, and until it is removed (apps/desktop/scripts/win-journey). Only by hand:
+#
+#   gh workflow run windows-journey.yml -f version=0.1.7        a release that is published
+#   gh workflow run windows-journey.yml --ref <branch>          the installer that this branch makes
+#
+# The runners are not like the computer of a user: windows-latest is a Windows Server without the guard of Vecdo, and
+# windows-11-arm is a Windows 11 with it, but with an ARM processor, on which the app of x64 runs translated.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A version that is published, like 0.1.7. Empty for the installer that this branch makes
+        type: string
+        default: ""
+      steps:
+        description: Only these steps, by their ids in walk.mjs, with commas. Empty for all
+        type: string
+        default: ""
+  # Only while the journey is made: a workflow that is not on main cannot be started by hand.
+  push:
+    branches: [vecdo/windows-install]
+    paths: [apps/desktop/scripts/win-journey/**, .github/workflows/windows-journey.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-journey
+  cancel-in-progress: true
+
+env:
+  VERSION: ${{ github.event_name == 'push' && '0.1.7' || inputs.version }}
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - if: env.VERSION != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern "Vecdo-Setup-$VERSION.exe" --pattern latest.yml
+      - if: env.VERSION == ''
+        uses: actions/checkout@v7
+      - if: env.VERSION == ''
+        uses: pnpm/action-setup@v6
+      - if: env.VERSION == ''
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - if: env.VERSION == ''
+        shell: bash
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm win
+          mkdir -p dist
+          cp apps/desktop/dist/Vecdo-Setup-*.exe dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: journey-installer
+          path: dist/*.exe
+          retention-days: 3
+
+  journey:
+    needs: installer
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v7
+        with:
+          name: journey-installer
+          path: installer
+      - name: The journey
+        shell: pwsh
+        env:
+          STEPS: ${{ inputs.steps }}
+        run: node apps/desktop/scripts/win-journey/run.mjs (Get-Item installer/*.exe).FullName $env:STEPS
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: journey-${{ matrix.os }}
+          path: C:\journey\out
+          if-no-files-found: warn
+          retention-days: 14
