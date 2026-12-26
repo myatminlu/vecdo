@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import type { Check } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import { giveWay, givingWay } from './give-way.ts'
 import { type Guard, gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import { readOwn } from './own-files.ts'
 import { inShell, isWindows, killTree } from './platform.ts'
@@ -168,7 +169,7 @@ export function runCheck(
 ): Promise<CheckResult> {
   const started = Date.now()
   const shell = shellStart(guard(inShell(command), writable))
-  const [file = '', ...args] = shell.command
+  const [file = '', ...args] = givingWay(shell.command)
   // Tools run once and without questions when they see CI.
   const env = { ...cleanEnv({}), CI: '1', FORCE_COLOR: '0', NO_COLOR: '1' }
   const child = spawn(file, args, {
@@ -178,6 +179,7 @@ export function runCheck(
     ...shell.options,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
+  giveWay(child.pid)
   let output = ''
   const keep = (data: Buffer) => {
     output = (output + data).slice(-OUTPUT_LENGTH)
