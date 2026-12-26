@@ -1175,7 +1175,8 @@ export class TaskTools {
     let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
-    let noHooks = false
+    // The folder of a git that nobody let run a hook.
+    let noHooks: string | undefined
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
@@ -1190,7 +1191,7 @@ export class TaskTools {
       told = answer.told
       used = answer.used
       if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
-      noHooks = answer.noHooks === true
+      noHooks = answer.noHooks
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
@@ -1210,7 +1211,7 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () =>
-      runOutside(command, path, ended, within, noHooks ? withoutHooks() : process.env),
+      runOutside(command, path, ended, within, noHooks === undefined ? process.env : withoutHooks(noHooks)),
     )
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))

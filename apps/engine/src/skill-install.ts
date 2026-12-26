@@ -16,7 +16,7 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
-import { type Guard, gitProgram } from './guard.ts'
+import { type Guard, gitProgram, hooksOff } from './guard.ts'
 import { renameInto, renameOver } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath, sshCommand } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -497,7 +497,7 @@ export class SkillInstaller {
       // A skill is copied as its repository has it, also where git would change its line ends, like on Windows, and
       // without the files of git's template folder, which an agent may have changed (C8, see `UNGUARDED_GIT`).
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
-      ...['-c', 'init.templateDir='],
+      ...['-c', 'init.templateDir=', ...hooksOff(null)],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
     await runGit(args, this.#staging).catch((error: Error) => {

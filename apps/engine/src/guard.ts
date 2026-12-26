@@ -14,6 +14,7 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hooksInSettings } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
@@ -107,6 +108,8 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
  * Nor does a repository that it makes, with `init` or `clone`, get the files of git's template folder: Homebrew's git
  * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
  * run in the new repository (C8, the review of 2026-12-11).
+ *
+ * Never alone: the hooks that settings define by a name have to be turned off besides (`engineGit`, `unguardedGit`).
  */
 export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
@@ -115,11 +118,32 @@ export const UNGUARDED_GIT = [
 ]
 
 /**
- * The environment of a line of an agent that runs outside the data guard because nothing in it starts another program
- * (`onlyTakes`): its git has the settings of `UNGUARDED_GIT`, so that a hook which comes there meanwhile does not run.
+ * What turns off the hooks that the settings of git define by a name, like [hook "lint"], for a git that works in
+ * `folder`, or that has no repository yet: git runs them besides those of `core.hooksPath`, and each is turned off only
+ * by its own name. Read anew for every git, right before it starts.
  */
-export function withoutHooks(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const settings = UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s))
+export function hooksOff(folder: string | null): string[] {
+  const names = hooksInSettings(folder)
+  // Such a setting ends at the first "=", so git would turn off another one.
+  const unclear = names.find((name) => name.includes('='))
+  if (unclear !== undefined)
+    throw new Error(`Vecdo cannot turn off the hook "${unclear}" of the settings of git, because of the = in its name`)
+  return names.flatMap((name) => ['-c', `hook.${name}.enabled=false`])
+}
+
+/** The start of a git command of the engine that works in `folder`, or that makes a repository: nothing of others runs. */
+export const engineGit = (folder: string | null): string[] => [...UNGUARDED_GIT, ...hooksOff(folder)]
+
+/**
+ * The environment of a line of an agent that runs outside the data guard because nothing in it starts another program
+ * (`onlyTakes`): its git, which works in `folder`, has the settings of `engineGit`, so that a hook which comes there
+ * meanwhile does not run.
+ */
+export function withoutHooks(folder: string, env: NodeJS.ProcessEnv = gitEnv()): NodeJS.ProcessEnv {
+  const settings = [
+    ...UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s)),
+    ...hooksInSettings(folder).map((name) => [`hook.${name}.enabled`, 'false']),
+  ]
   const first = Number(env.GIT_CONFIG_COUNT) || 0
   const added = settings.flatMap(([key = '', value = ''], n) => [
     [`GIT_CONFIG_KEY_${first + n}`, key],
@@ -2559,14 +2583,14 @@ function dataFolderOf(path: string): string | null {
 }
 
 /**
- * The start of a git command that the engine runs itself, outside the guard, in `cwd`: UNGUARDED_GIT, and in a data
+ * The start of a git command that the engine runs itself, outside the guard, in `cwd`: `engineGit`, and in a data
  * folder of the engine only in a folder of its own, with no link on the way, nor in the place of the admin folder of a
  * worktree. Through a link that something in the guard put there, git would take the settings of a repository of the
  * agent, like a filter, and start its program outside the guard (the reviews of 2026-12-10).
  */
 export function unguardedGit(cwd: string): string[] {
   if (!isWhereItShouldBe(cwd)) throw new Error(`${cwd} is not where it should be, so Vecdo does not run git there`)
-  return [...UNGUARDED_GIT, '-C', cwd]
+  return [...engineGit(cwd), '-C', cwd]
 }
 
 /**

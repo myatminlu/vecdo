@@ -62,6 +62,13 @@ export function temporaryRepository(folder = temporaryFolder()): string {
   return folder
 }
 
+/** Whether git knows hooks that its settings define by a name, like [hook "lint"], which came with 2.54. */
+export const knowsNamedHooks = (() => {
+  const said = /(\d+)\.(\d+)/.exec(execFileSync('git', ['version'], { encoding: 'utf8' }))
+  const [major, minor] = [Number(said?.[1]), Number(said?.[2])]
+  return major > 2 || (major === 2 && minor >= 54)
+})()
+
 /** A repository that knows a server, `origin`: another folder on this disk, to which nothing is pushed. */
 export function withServer(repository = temporaryRepository()): string {
   const server = join(temporaryFolder(), 'server.git')

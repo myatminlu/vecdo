@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -88,6 +88,29 @@ test.skipIf(process.platform === 'win32')(
     await world.has('Shop', 'finished')
     expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
     expect(await logOf(world, shop.id)).toEqual([])
+    const why = `It may start more than what Vecdo can take back, like a hook of git. ${NO_GUARD}`
+    expect(await leftRows(world)).toMatchObject([{ category: 'guard', detail: DELETES, why }])
+    expect(isThere()).toBe(true)
+  },
+)
+
+test.skipIf(process.platform === 'win32')(
+  'so is one whose repository gets a hook after the line was judged, and nothing that was kept for it stays',
+  async () => {
+    let project = ''
+    // This is asked after the line was read, and before Vecdo keeps what goes.
+    const minimum = () => {
+      const hook = '[hook "late"]\n\tevent = reference-transaction\n\tcommand = ./late.sh\n'
+      if (project) appendFileSync(join(project, '.git', 'config'), hook)
+      return true
+    }
+    const world = await free({ gate: { minimum } })
+    project = world.project.path
+    const isThere = withOld(world)
+    const shop = await world.task('Shop', together(outside(DELETES), 'The rest.'))
+    await world.has('Shop', 'finished')
+    expect(await logOf(world, shop.id)).toEqual([])
+    expect(ofType(await world.eventsOf(shop.id), 'backup')).toEqual([])
     const why = `It may start more than what Vecdo can take back, like a hook of git. ${NO_GUARD}`
     expect(await leftRows(world)).toMatchObject([{ category: 'guard', detail: DELETES, why }])
     expect(isThere()).toBe(true)

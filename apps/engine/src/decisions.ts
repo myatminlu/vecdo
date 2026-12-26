@@ -44,6 +44,7 @@ import {
   OF_VECDO,
   outsideFate,
   pressFate,
+  STARTS_MORE,
   spendFate,
   trashFate,
 } from './full-permission.ts'
@@ -370,13 +371,17 @@ export class Decisions {
    * so in the chat with Undo. Without a proof it says why, and nothing may run by it.
    */
   async #keepFirst(turn: Turn, backups: Backups, goes: Goes, taking: Taking) {
+    const made = await this.#keepSilently(turn, backups, goes, taking)
+    if ('backup' in made) this.#kept(turn, made.backup, false)
+    return made
+  }
+
+  /** The same before anything is said of it: a backup for a turn that ended meanwhile goes again. */
+  async #keepSilently(turn: Turn, backups: Backups, goes: Goes, taking: Taking) {
     const made = await backups.keep(goes, taking, true)
-    if ('backup' in made) {
-      if (this.#store.findTurn(turn.id)?.status !== 'running') {
-        if (!made.again) await backups.drop(made.backup.id)
-        throw new TurnEnded()
-      }
-      this.#kept(turn, made.backup, false)
+    if ('backup' in made && this.#store.findTurn(turn.id)?.status !== 'running') {
+      if (!made.again) await backups.drop(made.backup.id)
+      throw new TurnEnded()
     }
     return made
   }
@@ -1183,15 +1188,17 @@ export class Decisions {
     const closed = full && (noGuard || closedInEveryGuard(command))
     const ofLine = line.fate && theirsOf(line.fate)
     const kept = line.fate?.does === 'kept'
-    const only = kept && onlyTakes(command, workspace)
+    const only = kept && onlyTakes(command, workspace) !== null
     const ofGuard = outsideFate({ unguarded, minimum: this.#minimum(), outside, kept, only, noGuard: closed })
     // What the line itself does says more than where it would run.
     const ofIt = ofLine ? withReason(ofLine, line.open[0], unmerged) : theirsOf(ofGuard)
     let theirs = full ? ofIt : null
     if (full && !theirs) {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
-      const ran = isDecided ? critical('outside') : await this.#runsOutside(turn, line, { taken, reached })
-      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: true, told: ran.told, used: [] }
+      const ran = isDecided
+        ? critical('outside')
+        : await this.#runsOutside(turn, command, workspace, line, { taken, reached })
+      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: [] }
       theirs = ran
     }
     // For their list, where the reason does not say it already: the minimum guard is only for what nobody let run.
@@ -1287,20 +1294,30 @@ export class Decisions {
 
   /**
    * With full permission: a command that the data guard blocked runs outside it, in the minimum guard, once what it takes
-   * away is kept (`outsideFate`). Gives what the chat says after it, or why it stays the user's.
+   * away is kept (`outsideFate`). Gives what the chat says after it with the folder in which its one program works, or
+   * why it stays the user's.
    */
   async #runsOutside(
     turn: Turn,
+    command: string,
+    workspace: readonly string[],
     line: Line,
     { taken, reached }: { taken: Taken[]; reached: Reached[] },
-  ): Promise<{ told: string[] } | IsTheirs> {
+  ): Promise<{ told: string[]; folder: string } | IsTheirs> {
     const goes = line.open[0]?.goes
     const backups = this.#backups
     if (!goes || !backups || !PASSES_HERE) return critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE)
-    const made = await this.#keepFirst(turn, backups, goes, this.#taking(turn, null, line.detail))
+    const made = await this.#keepSilently(turn, backups, goes, this.#taking(turn, null, line.detail))
     if (!('backup' in made) && !('nothing' in made))
       return critical('unkept', 'asked' in made ? made.asked : `${sentence(made.why)}.`)
     const kept = 'backup' in made ? made.backup : null
+    // Once more, because to keep it takes a while, in which a hook may have come into its repository.
+    const folder = onlyTakes(command, workspace)
+    if (folder === null) {
+      if ('backup' in made && !made.again) await backups.drop(made.backup.id)
+      return critical('outside', STARTS_MORE)
+    }
+    if (kept) this.#kept(turn, kept, false)
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, line.detail, taken, goes)
     this.#mustRun(turn)
@@ -1308,7 +1325,7 @@ export class Decisions {
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'fullPermission', unread: undefined }
     const about = { asked: false, folder: null, backup: kept ?? databases.first }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, about)
-    return { told: databases.tell(toldOf(line.passes)) }
+    return { told: databases.tell(toldOf(line.passes)), folder }
   }
 
   /** A turn that ended while something was made ready, like after Stop, does nothing any more. */
@@ -1814,14 +1831,14 @@ interface Pass {
 
 /**
  * How a line runs outside the data guard: `once`, or without that guard from now on. `minimum`: in the minimum guard.
- * `noHooks`: without the hooks of git, as nobody let one of them run.
+ * `noHooks`: without the hooks of a git that works in this folder, as nobody let one of them run.
  */
 interface Outside {
   ran: 'once' | 'full'
   told: string[]
   used: string[]
   minimum: boolean
-  noHooks?: true
+  noHooks?: string
 }
 
 /** What a line does, as `#judge` says it. */

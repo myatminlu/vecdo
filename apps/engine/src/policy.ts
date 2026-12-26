@@ -33,6 +33,7 @@ import {
   takenByTool,
 } from './databases-taken.ts'
 import { blobId, gitObjects, treeEntries } from './git-objects.ts'
+import { gitSettings, hooksInSettings, includedBy } from './git-settings.ts'
 import { programFolders } from './guard.ts'
 import { readItself } from './own-files.ts'
 import type { Part } from './parts.ts'
@@ -188,10 +189,10 @@ const GIT_ONLY_TAKES = new Set(['branch', 'stash'])
  * only then does an Undo take back all that it does, where no data guard holds it. By a list of what is known, so what is
  * not known starts more: a program by a path or with variables of the line, git where a hook or a setting of the
  * repository runs something, and a path or a repository on the way through a folder of the task, where its agent can put
- * another one in the place of the one that was kept.
+ * another one in the place of the one that was kept. Gives the folder in which that program works, `null` for all else.
  */
-export function onlyTakes(command: string, workspace: readonly string[]): boolean {
-  if (judging !== null || command.length > MAX_LINE) return false
+export function onlyTakes(command: string, workspace: readonly string[]): string | null {
+  if (judging !== null || command.length > MAX_LINE) return null
   const place = { workspace, folder: workspace[0] ?? '', computer: 'full', dialect: 'sh', line: command } as const
   try {
     const placed = placedIn(callsOf(command, 'sh'), place)
@@ -199,15 +200,15 @@ export function onlyTakes(command: string, workspace: readonly string[]): boolea
       ({ call, also }) => !also?.length && !call.inputs?.length && !call.outputs?.length && !call.stdin && !call.piped,
     )
     const [only, another] = placed.filter(({ call }) => call.words[0] !== 'cd')
-    if (!isPlain || !only || another) return false
+    if (!isPlain || !only || another) return null
     return withCalls(placed, (each) => each(only.call, () => onlyTakesHere(only)))
   } catch {
-    return false
+    return null
   }
 }
 
-function onlyTakesHere({ call, at }: Placed): boolean {
-  if (at.unsure || at.fed !== undefined) return false
+function onlyTakesHere({ call, at }: Placed): string | null {
+  if (at.unsure || at.fed !== undefined) return null
   const program = (call.words[0] ?? '').replace(/^\/(usr\/)?bin\//, '')
   const args = call.words.slice(1)
   const own = ownPlaces(at)
@@ -218,12 +219,18 @@ function onlyTakesHere({ call, at }: Placed): boolean {
     }
   }
   if (ONLY_TAKES.has(program))
-    return operands(args).every((word) => plainPath(word, at) && !isTheirs(placeOf(word, at)))
-  if (program !== 'git') return false
+    return operands(args).every((word) => plainPath(word, at) && !isTheirs(placeOf(word, at))) ? at.folder : null
+  if (program !== 'git') return null
   const { at: there, command } = gitParts(args, at)
-  if (!GIT_ONLY_TAKES.has(command) || there.unsure) return false
-  if (!at.workspace.includes(there.folder) && isTheirs(there.folder)) return false
-  return gitCommands(args, at, {}).length === 0 && gitHookScripts(args, at).length === 0
+  if (!GIT_ONLY_TAKES.has(command) || there.unsure) return null
+  if (!at.workspace.includes(there.folder) && isTheirs(there.folder)) return null
+  if (gitCommands(args, at, {}).length > 0 || gitHookScripts(args, at).length > 0) return null
+  // Nor where the settings of git define a hook of any kind, or are in part in a file that its agent can write.
+  const repository = gitFolders(there.folder)
+  if (!repository || hooksInSettings(there.folder).length > 0) return null
+  const closed = [join(repository.common, 'config'), join(repository.gitDir, 'config.worktree')]
+  const open = gitConfigFiles(there.folder).filter((file) => !closed.includes(file))
+  return open.some((file) => isTheirs(file) || isTheirs(real(file))) ? null : there.folder
 }
 
 /**
@@ -400,7 +407,7 @@ function givesCode(program: string, arg: string): boolean {
 
 /** Settings of git that run a program of their own, like core.sshCommand, an alias with !, a pager or a helper. */
 const GIT_RUNS =
-  /^protocol\.|sshcommand$|^alias\.|^core\.(pager|editor|askpass|fsmonitor|hookspath)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^gpg\.|^url\.|^remote\..*\.(uploadpack|receivepack|proxy)$|^core\.gitproxy$|^http\.proxy$|^pager\./i
+  /^protocol\.|sshcommand$|^alias\.|^core\.(pager|editor|askpass|fsmonitor|hookspath)$|\.helper$|^(diff|merge|filter)\..*\.(command|driver|textconv|clean|smudge|process)$|^gpg\.|^url\.|^remote\..*\.(uploadpack|receivepack|proxy)$|^core\.gitproxy$|^http\.proxy$|^pager\.|^hook\./i
 /** Variables that make git, a client of a database or another program run a program of their choice. */
 const RUNS_PROGRAM =
   /^(GIT_ALLOW_PROTOCOL|GIT_SSH|GIT_SSH_COMMAND|GIT_PAGER|GIT_EXTERNAL_DIFF|GIT_ASKPASS|GIT_EDITOR|GIT_SEQUENCE_EDITOR|GIT_PROXY_COMMAND|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT|GIT_CONFIG_KEY_\d+|GIT_CONFIG_VALUE_\d+|PAGER|PSQL_PAGER|MYSQL_PAGER|MANPAGER|LESSOPEN|EDITOR|VISUAL|DOCKER_CONFIG|DOCKER_HOST|DOCKER_CONTEXT|CONTAINER_HOST|KUBECONFIG)$/
@@ -9929,6 +9936,9 @@ function settingCommands(key: string, value: string): (string | null)[] {
   const name = key.toLowerCase()
   if (name.startsWith('alias.')) return []
   if (/^include(if\..*)?\.path$/.test(name) || /^init\.templatedir$/.test(name)) return [null]
+  // A hook that settings define by a name: which command it has, or when it runs, may stand elsewhere in them.
+  const ofHook = /^hook\.(?:.*\.)?([^.]+)$/s.exec(name)?.[1]
+  if (ofHook !== undefined) return ofHook === 'command' ? [value] : ofHook === 'enabled' ? [] : [null]
   // The hooks of a folder that Vecdo does not read first.
   if (name === 'core.hookspath') return /^(\/dev\/null|)$/.test(value) ? [] : [null]
   // ext:: URLs, which run a command.
@@ -9942,28 +9952,6 @@ function settingCommands(key: string, value: string): (string | null)[] {
     return []
   }
   return GIT_RUNS_COMMAND.test(name) ? [value.replace(/^!/, '')] : []
-}
-
-/**
- * Every setting of the text of a settings file of git, by its whole name, like filter.lfs.clean, with its value as git
- * reads it.
- */
-function gitSettings(text: string): [string, string][] {
-  const found: [string, string][] = []
-  let section = ''
-  for (const raw of text.replace(/\\\r?\n/g, '').split(/\r?\n/)) {
-    let line = raw.trim()
-    const header = /^\[\s*([^\]\s"]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\](.*)$/.exec(line)
-    if (header) {
-      const [, name = '', sub] = header
-      section = sub === undefined ? name.toLowerCase() : `${name.toLowerCase()}.${sub.replace(/\\(.)/g, '$1')}`
-      line = (header[3] ?? '').trim()
-    }
-    if (!section || !line || /^[#;]/.test(line)) continue
-    const pair = /^([A-Za-z][\w-]*)\s*(?:=\s*(.*))?$/.exec(line)
-    if (pair) found.push([`${section}.${(pair[1] ?? '').toLowerCase()}`, gitValue(pair[2] ?? 'true')])
-  }
-  return found
 }
 
 /**
@@ -9981,16 +9969,11 @@ function repositoryCommands(folder: string): (string | null)[] {
       seen.add(file)
       const text = readSmall(file)
       if (text === null) return
-      for (const [key, value] of gitSettings(text)) {
-        const name = key.toLowerCase()
-        // The hooks are read by `gitHookScripts`, and what includes name is read here.
-        if (name === 'core.hookspath') continue
-        if (/^include(if\..*)?\.path$/.test(name)) {
-          if (value) visit(resolve(dirname(file), value.replace(/^~(?=\/|$)/, homedir())), depth + 1)
-          continue
-        }
-        lines.push(...settingCommands(key, value))
-      }
+      const settings = gitSettings(text)
+      // The hooks are read by `gitHookScripts`, and what includes name is read here.
+      for (const [key, value] of settings)
+        if (!/^(core\.hookspath$|hook\.|include(if)?\.)/.test(key)) lines.push(...settingCommands(key, value))
+      for (const included of includedBy(file, settings)) visit(included, depth + 1)
     }
     visit(join(repository.common, 'config'), 0)
     visit(join(repository.gitDir, 'config.worktree'), 0)
@@ -10043,17 +10026,22 @@ const HOOKS_OF: Record<string, string[]> = (() => {
  * The hooks that a command of git runs where they are, also those that a turn before wrote, as the review of c8796fd
  * found (S6): their text, like a script; for husky, lefthook and pre-commit, what they run of the project, like
  * .husky/pre-commit, the run of lefthook.yml or the entry of .pre-commit-config.yaml. `null` for one that Vecdo cannot
- * read. Not those that --no-verify skips.
+ * read. Also the hooks that the settings of git define by a name, those of the user too. Not those that --no-verify skips.
  */
 function gitHookScripts(args: string[], at: Place): (string | null)[] {
   const { at: place, command, rest } = gitIn(args, at)
-  const names = HOOKS_OF[command]
-  if (!names || names.length === 0) return []
-  const repository = gitFolders(place.folder)
-  if (!repository) return []
-  const skipped = rest.some(
+  const isSkipped = rest.some(
     (arg) => arg === '--no-verify' || (command === 'commit' && /^-[a-zA-Z]*n[a-zA-Z]*$/.test(arg)),
   )
+  // git hook run <hook> runs those of the hook that it names.
+  const all = command === 'hook' && rest[0] === 'run' ? operands(rest.slice(1)) : (HOOKS_OF[command] ?? [])
+  const names = all.filter(
+    (name) =>
+      !isSkipped || !/^(pre-commit|commit-msg|pre-merge-commit|pre-push|pre-applypatch|applypatch-msg)$/.test(name),
+  )
+  if (names.length === 0) return []
+  const repository = gitFolders(place.folder)
+  if (!repository) return []
   const home = homedir()
   // The folder of the hooks: core.hooksPath of -c or of the settings, else hooks of the repository.
   const given = gitParts(args, at)
@@ -10070,20 +10058,34 @@ function gitHookScripts(args: string[], at: Place): (string | null)[] {
         undefined,
       ),
     )
-  if (hooksPath === '/dev/null') return []
+  // git runs them in the folder of its files.
+  const scripts: (string | null)[] = commandsOfHooks(place.folder, names).map((line) =>
+    at.folder === repository.top ? line : `cd ${wordsShown([repository.top])} && ${line}`,
+  )
+  if (hooksPath === '/dev/null') return [...new Set(scripts)]
   const folder = hooksPath
     ? resolve(repository.top, hooksPath.replace(/^~(?=\/|$)/, home))
     : join(repository.common, 'hooks')
-  const scripts: (string | null)[] = []
   for (const name of names) {
-    if (skipped && /^(pre-commit|commit-msg|pre-merge-commit|pre-push|pre-applypatch|applypatch-msg)$/.test(name))
-      continue
     const path = join(folder, name)
     if (!present(path)) continue
     scripts.push(...hookScripts(path, name, repository.top))
   }
   // Each once, as nine hooks that Vecdo cannot read asked the same nine times, as the review of 9b42fc4 found.
   return [...new Set(scripts)]
+}
+
+/**
+ * The commands of the hooks that the settings of git define by a name, like [hook "lint"], for these hooks of git: also
+ * one that is turned off, which another setting may turn on.
+ */
+function commandsOfHooks(folder: string, names: readonly string[]): string[] {
+  const settings = gitSettingsOf(folder)
+  return [...settings].flatMap(([key, values]) => {
+    const own = /^(hook\..*)\.command$/s.exec(key)?.[1]
+    const isRun = own !== undefined && (settings.get(`${own}.event`) ?? []).some((event) => names.includes(event))
+    return isRun ? (values.at(-1) ?? []) : []
+  })
 }
 
 /**
@@ -10476,12 +10478,7 @@ function gitConfigFiles(folder: string): string[] {
     const text = readSmall(file)
     if (text === null) return
     files.push(file)
-    for (const [, section = ''] of text.matchAll(/^[ \t]*\[include(?:if\b[^\]]*)?\]([^[]*)/gim)) {
-      for (const [, path = ''] of section.matchAll(/^\s*path\s*=\s*"?([^"\n]*?)"?\s*$/gim)) {
-        const named = path.replace(/^~(?=\/|$)/, home)
-        if (named) visit(resolve(dirname(file), named), depth + 1)
-      }
-    }
+    for (const included of includedBy(file, gitSettings(text))) visit(included, depth + 1)
   }
   const start = [
     '/etc/gitconfig',
@@ -10494,41 +10491,10 @@ function gitConfigFiles(folder: string): string[] {
   return files
 }
 
-/**
- * The last value of a setting in the text of a settings file of git, like push --force of p in [alias], with its
- * quotes, escapes and comments read as git reads them: `undefined` where it has none.
- */
+/** The last value of a setting in the text of a settings file of git, like push --force of p in [alias]. */
 function gitSetting(text: string, section: string, name: string): string | undefined {
-  let current = ''
-  let found: string | undefined
-  for (const raw of text.replace(/\\\r?\n/g, '').split(/\r?\n/)) {
-    let line = raw.trim()
-    const header = /^\[\s*([^\]\s"]+)(?:\s+"[^"]*")?\s*\](.*)$/.exec(line)
-    if (header) {
-      current = /\s+"/.test(line.slice(0, line.indexOf(']'))) ? '' : (header[1] ?? '').toLowerCase()
-      line = (header[2] ?? '').trim()
-    }
-    if (current !== section.toLowerCase() || !line || /^[#;]/.test(line)) continue
-    const pair = /^([A-Za-z][\w-]*)\s*(?:=\s*(.*))?$/.exec(line)
-    if (pair?.[1]?.toLowerCase() === name.toLowerCase()) found = gitValue(pair[2] ?? 'true')
-  }
-  return found
-}
-
-/** A value of a settings file of git as git reads it: without its quotes, with its escapes, up to a comment. */
-function gitValue(raw: string): string {
-  let value = ''
-  let quoted = false
-  for (let n = 0; n < raw.length; n++) {
-    const char = raw[n] ?? ''
-    if (char === '\\') {
-      const next = raw[++n] ?? ''
-      value += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'b' ? '\b' : next
-    } else if (char === '"') quoted = !quoted
-    else if (!quoted && (char === '#' || char === ';')) break
-    else value += char
-  }
-  return value.trim()
+  const asked = `${section}.${name}`.toLowerCase()
+  return gitSettings(text).findLast(([key]) => key === asked)?.[1]
 }
 
 const git: Rule = (all, start) => {

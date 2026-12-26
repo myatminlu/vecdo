@@ -14,7 +14,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import type { CliChat } from './adapter.ts'
-import { gitEnv, gitProgram, UNGUARDED_GIT } from './guard.ts'
+import { engineGit, gitEnv, gitProgram } from './guard.ts'
 import { CLI_FAMILIES, type CliFamily, canUpdateCli, cliMaintenance } from './install.ts'
 import { realPath } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -228,7 +228,7 @@ async function repositoryOf(folder: string): Promise<{ root: string; top: string
   while (!existsSync(place) && dirname(place) !== place) place = dirname(place)
   try {
     const args = ['-C', place, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']
-    const [top = '', common = ''] = (await exec(gitProgram(), [...UNGUARDED_GIT, ...args], { env: gitEnv() })).stdout
+    const [top = '', common = ''] = (await exec(gitProgram(), [...engineGit(place), ...args], { env: gitEnv() })).stdout
       .trim()
       .split('\n')
     // A worktree belongs to the repository whose commits it uses.

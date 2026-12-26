@@ -550,8 +550,11 @@ export function outsideFate(where: {
   if (where.outside) return critical('outside', readFromOutside(where.outside))
   if (!where.kept)
     return critical('outside', 'It could change your files outside the task, of which Vecdo keeps nothing first.')
-  return where.only ? KEPT : critical('outside', 'It may start more than what Vecdo can take back, like a hook of git.')
+  return where.only ? KEPT : critical('outside', STARTS_MORE)
 }
+
+/** Why a line that takes away what Vecdo keeps does not run outside the data guard by itself. */
+export const STARTS_MORE = 'It may start more than what Vecdo can take back, like a hook of git.'
 
 /**
  * Files and folders that go to the Trash through Vecdo, which measured them: they can be put back from there. Vecdo moves

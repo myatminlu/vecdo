@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -317,7 +317,7 @@ test.skipIf(process.platform === 'win32')(
   'there it runs only as the one program that takes away what was kept, with nothing that starts beside it',
   () => {
     const [task, theirs] = [temporaryRepository(), join(homedir(), 'vecdo-no-such-project')]
-    const only = (line: string) => onlyTakes(line, [task])
+    const only = (line: string) => onlyTakes(line, [task]) !== null
     for (const line of [
       'git branch -D old',
       '/usr/bin/git branch -D old',
@@ -372,19 +372,53 @@ test.skipIf(process.platform === 'win32')(
     expect(only(line)).toBe(false)
     writeFileSync(join(task, '.git', 'config'), `${settings}[core]\n\tfsmonitor = ./watch\n`)
     expect(only(line)).toBe(false)
+    // A hook that the settings define by a name, for whatever it is.
+    for (const more of [
+      '[hook "x"]\n\tevent = reference-transaction\n\tcommand = ./scripts/x.sh\n',
+      '[hook "x"]\n\tevent = pre-commit\n\tcommand = ./scripts/x.sh\n',
+      '[alias] [hook "x"] command = ./scripts/x.sh\n\tevent = reference-transaction\n',
+      '[Hook "x"]\n\tcommand = ./scripts/x.sh\n',
+    ]) {
+      writeFileSync(join(task, '.git', 'config'), `${settings}${more}`)
+      expect(only(line), more).toBe(false)
+    }
+    // Settings in a file of the task, which its agent can change at any moment.
+    writeFileSync(join(task, 'shared.gitconfig'), '[user]\n\tname = Me\n')
+    writeFileSync(join(task, '.git', 'config'), `${settings}[include]\n\tpath = ../shared.gitconfig\n`)
+    expect(only(line)).toBe(false)
     writeFileSync(join(task, '.git', 'config'), settings)
-    expect(only(line)).toBe(true)
+    expect(onlyTakes(line, [task])).toBe(task)
+    expect(onlyTakes(`rm ${theirs}/a.txt`, [task])).toBe(task)
     hook(join(task, '.git', 'hooks'))
     expect(only(line)).toBe(false)
   },
 )
 
+posix('nor where the user’s own settings define a hook, which git runs in every repository', () => {
+  const [task, home] = [temporaryRepository(), temporaryFolder()]
+  vi.stubEnv('XDG_CONFIG_HOME', home)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const only = () => onlyTakes('git branch -D old', [task])
+  expect(only()).toBe(task)
+  mkdirSync(join(home, 'git'))
+  writeFileSync(join(home, 'git', 'config'), '[hook "x"]\n\tevent = pre-push\n\tcommand = lint\n')
+  expect(only()).toBeNull()
+})
+
 test('a git that runs there has no hooks, whatever comes into its repository meanwhile', () => {
-  const env = withoutHooks({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Me' })
+  const folder = temporaryRepository()
+  const own = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Me' }
   const read = (key: string) =>
-    execFileSync('git', ['config', '--get', key], { env: { ...process.env, ...env }, encoding: 'utf8' }).trim()
+    execFileSync('git', ['-C', folder, 'config', '--get', key], {
+      env: { ...process.env, ...withoutHooks(folder, own) },
+      encoding: 'utf8',
+    }).trim()
   expect([read('core.hooksPath'), read('core.fsmonitor'), read('user.name')]).toEqual(['/dev/null', 'false', 'Me'])
-  expect(withoutHooks({ PATH: '/bin' })).toMatchObject({ PATH: '/bin', GIT_CONFIG_KEY_0: 'core.hooksPath' })
+  // Also those that settings define by a name, which only their name turns off.
+  const more = '[hook "x"]\n\tevent = reference-transaction\n\tcommand = ./x.sh\n[hook "a = b"]\n\tcommand = y\n'
+  appendFileSync(join(folder, '.git', 'config'), more)
+  expect([read('hook.x.enabled'), read('hook.a = b.enabled')]).toEqual(['false', 'false'])
+  expect(withoutHooks(folder, { PATH: '/bin' })).toMatchObject({ PATH: '/bin', GIT_CONFIG_KEY_0: 'core.hooksPath' })
 })
 
 test('a skill for every project is the user’s, because every agent follows it from then on', () => {

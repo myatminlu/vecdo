@@ -49,7 +49,7 @@ import {
   US,
 } from './backups.ts'
 import { forgetWorktree, knowsWorktree, realPlace } from './forget-worktree.ts'
-import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
+import { engineGit, gitEnv, gitProgram, isWhereItShouldBe, unguardedGit } from './guard.ts'
 import { needGit } from './install.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import { notCommitted } from './not-committed.ts'
@@ -502,7 +502,7 @@ export class Workspaces {
     if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
     await this.#haveGit()
     try {
-      await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
+      await exec(gitProgram(), [...engineGit(null), 'clone', '--quiet', '--', url, path], {
         env: { ...process.env, ...serverEnv() },
         timeout: CLONE_TIMEOUT_MS,
       })
@@ -730,9 +730,10 @@ export class Workspaces {
         if (waited === 'timeout') return false
         if (this.#fetched.get(repository)?.problem === null) return true
       }
-      const fetch = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--no-tags', 'origin', name]
+      const fetch = ['fetch', '--quiet', '--no-tags', 'origin', name]
       const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
-      const once = () => exec(gitProgram(), fetch, { env, timeout: START_FETCH_MS })
+      const once = async () =>
+        exec(gitProgram(), [...unguardedGit(project.path), ...fetch], { env, timeout: START_FETCH_MS })
       try {
         await once().catch(async (error: { stderr?: string }) => {
           if (!LOCKED.test(error.stderr ?? '')) throw error
@@ -852,10 +853,11 @@ export class Workspaces {
     const running = this.#fetching.get(repository)
     if (running) return running
     const fetch = async () => {
-      const args = [...UNGUARDED_GIT, '-C', project.path, 'fetch', '--quiet', '--prune', '--no-tags', 'origin']
+      const args = ['fetch', '--quiet', '--prune', '--no-tags', 'origin']
       // In English, so that what went wrong can be told apart.
       const env = { ...process.env, ...serverEnv(), LC_ALL: 'C' }
-      const once = () => exec(gitProgram(), args, { env, timeout: SYNC_FETCH_MS })
+      const once = async () =>
+        exec(gitProgram(), [...unguardedGit(project.path), ...args], { env, timeout: SYNC_FETCH_MS })
       const before = this.#fetched.get(repository)?.at ?? null
       try {
         await once().catch(async (error: { stderr?: string }) => {
@@ -2591,8 +2593,13 @@ export class Workspaces {
     const last = this.#fetchedAt.get(origin.id) ?? 0
     if (Date.now() - last < FETCH_EVERY_MS) return
     this.#fetchedAt.set(origin.id, Date.now())
-    const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
-    exec(gitProgram(), args, { env: { ...process.env, ...serverEnv() }, timeout: 60_000 }).catch(() => {})
+    const args = ['fetch', '--quiet', '--no-tags', 'origin', origin.branch]
+    const fetch = async () =>
+      exec(gitProgram(), [...unguardedGit(origin.path), ...args], {
+        env: { ...process.env, ...serverEnv() },
+        timeout: 60_000,
+      })
+    fetch().catch(() => {})
   }
 
   /** One at a time per project or other repository, because git locks the repository. */
@@ -2820,7 +2827,7 @@ export class Workspaces {
     return this.#alone(projectId, async () => {
       const project = this.#store.getProject(projectId)
       if (!project.git) return []
-      const prune = [...UNGUARDED_GIT, '-C', project.path, 'remote', 'prune', 'origin']
+      const prune = [...unguardedGit(project.path), 'remote', 'prune', 'origin']
       await exec(gitProgram(), prune, { env: { ...process.env, ...serverEnv() }, timeout: 30_000 }).catch(() => {})
       const merged = (await this.#local(project)).filter(cleanable)
       const deleted: string[] = []
@@ -2875,7 +2882,7 @@ export class Workspaces {
     await mkdir(this.#folders, { recursive: true, mode: 0o700 })
     const unfinished = `${history}.new`
     rmSync(unfinished, { recursive: true, force: true })
-    await exec(gitProgram(), [...UNGUARDED_GIT, 'init', '--quiet', '--bare', unfinished], { env: gitEnv() })
+    await exec(gitProgram(), [...engineGit(null), 'init', '--quiet', '--bare', unfinished], { env: gitEnv() })
     const settings: [string, string][] = [
       // The files as they are, also on Windows, where git would change their line ends.
       ['core.autocrlf', 'false'],
@@ -2900,7 +2907,7 @@ export class Workspaces {
     const withIndex = { ...folder, GIT_INDEX_FILE: join(history, 'folder.index') }
     const run = async (args: string[], own = false) =>
       (
-        await exec(gitProgram(), [...UNGUARDED_GIT, ...args], {
+        await exec(gitProgram(), [...engineGit(history), ...args], {
           cwd: project.path,
           env: gitEnv({ ...process.env, ...(own ? withIndex : folder) }),
         })
