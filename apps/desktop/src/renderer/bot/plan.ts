@@ -12,6 +12,7 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  doneAnyway,
   GOES_ON_SOON,
   isPaused,
   lasted,
@@ -19,7 +20,10 @@ import {
   leftOf,
   type Manages,
   PERMISSION,
+  type Project,
+  type Settings,
   unaskedTasks,
+  unguardedWords,
   type VecdoBot,
   type Woke,
   type Workspace,
@@ -359,8 +363,32 @@ interface MayDo {
   how: string
 }
 
+/** What of the settings and the projects changes what the bot and its tasks may do. */
+interface Allowed {
+  /** Full permission is on. */
+  full: boolean
+  askBefore: Pick<Settings['askBefore'], 'push' | 'publish'>
+  projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]
+}
+
+/** The parts of a line that are there, one after the other, which begin with a capital letter. */
+const partsOf = (...parts: (string | false)[]) =>
+  parts
+    .filter(Boolean)
+    .join(' · ')
+    .replace(/^./, (first) => first.toUpperCase())
+/** What is done all the same, because the user let it go without a question, as every place that tells the risk says. */
+const letGo = ({ askBefore, projects }: Allowed) =>
+  [
+    doneAnyway(askBefore),
+    unguardedWords(projects),
+    'What you let go without a question before, like with “Always allow”, still goes.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
 /** What it may do, for its settings, as the engine has it (authority.ts). Only words: nothing here changes it. */
-const MAY_DO: readonly MayDo[] = [
+const whenAsked = (allowed: Allowed): readonly MayDo[] => [
   {
     name: 'Without asking',
     detail:
@@ -375,8 +403,11 @@ const MAY_DO: readonly MayDo[] = [
   },
   {
     name: 'Prepared, then you',
-    detail:
-      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database elsewhere · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
+    detail: `${partsOf(
+      allowed.askBefore.push && 'production and staging · the main branch · a push to another server',
+      allowed.askBefore.publish && 'releases and packages',
+      'messages to people · data of a database elsewhere · whatever Vecdo cannot tell',
+    )}. What you allow again and again you may hand over, but never what names production or the main branch. ${letGo(allowed)}`,
     how: 'one click',
   },
   {
@@ -387,7 +418,7 @@ const MAY_DO: readonly MayDo[] = [
 ]
 
 /** The same with full permission, where nothing waits for a press (full-permission.ts and in-their-place.ts there). */
-const MAY_DO_IN_FULL: readonly MayDo[] = [
+const inFull = (allowed: Allowed): readonly MayDo[] => [
   {
     name: 'Without asking',
     detail:
@@ -401,8 +432,11 @@ const MAY_DO_IN_FULL: readonly MayDo[] = [
   },
   {
     name: 'Only when you write it yourself',
-    detail:
-      'Production · releases and packages · messages to people · the main branch · data of a database elsewhere · Full access · this page and its brakes. Else it is left out, and nothing waits for a press.',
+    detail: `${partsOf(
+      allowed.askBefore.push && 'production · the main branch',
+      allowed.askBefore.publish && 'releases and packages',
+      'messages to people · data of a database elsewhere · Full access · this page and its brakes',
+    )}. Else it is left out, and nothing waits for a press. ${letGo(allowed)}`,
     how: 'by your words',
   },
   {
@@ -412,8 +446,8 @@ const MAY_DO_IN_FULL: readonly MayDo[] = [
   },
 ]
 
-/** What the bot may do, as the settings of the user have it now. */
-export const mayDo = (full: boolean): readonly MayDo[] => (full ? MAY_DO_IN_FULL : MAY_DO)
+/** What the bot may do, as the settings of the user and their projects have it now. */
+export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inFull(allowed) : whenAsked(allowed))
 
 /** The colour of a state on the board, one of the status colours of the app. */
 export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'

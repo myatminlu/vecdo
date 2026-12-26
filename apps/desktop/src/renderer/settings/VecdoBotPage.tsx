@@ -180,7 +180,7 @@ export function VecdoBotPage({
           note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
         />
         <SettingsList label="What it may do">
-          {mayDo(full).map(({ name, detail, how }) => (
+          {mayDo({ full, askBefore: settings.askBefore, projects: data.projects }).map(({ name, detail, how }) => (
             <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
           ))}
         </SettingsList>

@@ -24,8 +24,9 @@ import { typedBy } from './vecdo-bot-owner.ts'
 //   that they wrote after that count: a release of what is on the main branch, by a workflow that is there, is the one
 //   exception, because what is there was merged by its own rules.
 // - The same words again and again. No number uses them up, as the owner asked on 2026-12-26: the check sees each time
-//   what went on by them already, and has to say that they ask for this one too. That is so for another task as well that
-//   hears the same words, like one that Vecdo Bot starts later by itself, and when they have written something else since.
+//   what went on by them already and how it ended, and has to say that they ask for this one too. That is so for another
+//   task as well that hears the same words, like one that Vecdo Bot starts later by itself, for a main chat whose tasks
+//   heard it, and when they have written something else since.
 //
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
@@ -158,9 +159,8 @@ export class TheirWords {
    * only what an app of theirs signed.
    */
   #said(chatId: string): Said[] {
-    const { leadChatId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     const bot = this.#store.ledByBot(chatId) ? this.#store.getBot().chatId : null
-    const chats = new Set([chatId, leadChatId, bot].filter((id) => id !== null && id !== undefined))
+    const chats = new Set([chatId, this.#leadOf(chatId), bot].filter((id) => id !== null))
     return [...chats]
       .flatMap((id) => this.#store.ownerWords(id, WORDS).map((one) => ({ ...one, own: typedBy(one), chatId: id })))
       .filter(({ id, at, text, byVoice }) => {
@@ -209,28 +209,52 @@ export class TheirWords {
         : []),
       ...(since.length > 0
         ? [
-            `Since their newest words ${many(since)} went on already by what they wrote. When it is what they asked for, and once is enough, the answer is not "yes" again unless that did not work: ${this.#stepsIn(since, chatId)}`,
+            `Since their newest words ${many(since)} went on already by what they wrote. When it is what they asked for, and once is enough, the answer is not "yes" again unless that did not work: ${this.#stepsIn(since, chatId, done)}`,
           ]
         : []),
       ...(before.length > 0
         ? [
-            `Before their newest words ${many(before)} went on already by what they had written until then. What they asked for there is done with it, where once is enough, and only what they wrote after it asks for it anew: ${this.#stepsIn(before, chatId)}`,
+            `Before their newest words ${many(before)} went on already by what they had written until then. What they asked for there is done with it, where once is enough, and only what they wrote after it asks for it anew, unless that did not work: ${this.#stepsIn(before, chatId, done)}`,
           ]
         : []),
     ]
   }
 
-  /** Steps that went on, for the check: when, what, and in which task where that was another one. */
-  #stepsIn(steps: Passed[], chatId: string): string {
+  /**
+   * Steps that went on, for the check: when, what, in which task where that was another one, and how each ended. `done`:
+   * all that went on, of which these are some.
+   */
+  #stepsIn(steps: Passed[], chatId: string, done: Passed[]): string {
     return steps
       .slice(0, SHOWN_STEPS)
-      .map(({ at, chatId: of, detail, title }) => {
+      .map((step) => {
+        const { at, chatId: of, detail, title } = step
         const line = `(${clock(at)}) “${inLine(withoutSecrets(detail ?? title), 200)}”`
-        if (of === chatId) return line
+        const ended = ENDED[this.#endOf(step, done)]
+        if (of === chatId) return `${line}, ${ended}`
         const { name, projectId } = this.#store.getWorkspace(this.#store.getChat(of).workspaceId)
-        return `${line} in the task ${named(name)} of the project ${named(this.#store.getProject(projectId).name)}`
+        return `${line} in the task ${named(name)} of the project ${named(this.#store.getProject(projectId).name)}, ${ended}`
       })
-      .join(', ')
+      .join('; ')
+  }
+
+  /**
+   * How a step ended, as the CLI said it and never as an agent says it: the log has a step before it runs, so one that
+   * failed stands there too. Of the same line more than once in a turn one that went well counts for all of them, and
+   * where not each of them has ended, or Vecdo does not find it again, like a tool, it is not known.
+   */
+  #endOf({ turnId, detail }: Passed, done: Passed[]): keyof typeof ENDED {
+    if (detail === null) return 'unknown'
+    const events = this.#store.readTurn(turnId)
+    const ends = new Map(events.flatMap((event) => (event.type === 'tool.finished' ? [[event.id, event]] : [])))
+    const ended = events.flatMap((event) => {
+      if (event.type !== 'tool.started' || event.kind !== 'command' || !isKeptOf(detail, event.title)) return []
+      const end = ends.get(event.id)
+      return end && !end.instead ? [end.ok] : []
+    })
+    if (ended.includes(true)) return 'well'
+    const times = done.filter((one) => one.turnId === turnId && one.detail === detail).length
+    return ended.length > 0 && ended.length >= times ? 'failed' : 'unknown'
   }
 
   /** What the agent of the task was given to do in this turn, where the user did not write it. */
@@ -247,16 +271,21 @@ export class TheirWords {
 
   /**
    * The steps that went on by these words of the user, the newest first: all of this task since the first of them, and of
-   * another task those that went on by the same words, which stand in a chat that both hear.
+   * another task those that went on by the same words, which stand in a chat that both hear. That is the chat of this task
+   * itself for the tasks whose main chat it is, and for no other.
    */
   #doneBy(chatId: string, written: Said[]): Passed[] {
-    const shared = written.flatMap((one) => (one.chatId === chatId ? [] : [withoutSecrets(one.text.trim())]))
-    return this.#store
-      .passedByWords(written[0]?.at ?? 0)
-      .filter(
-        ({ chatId: of, words }) =>
-          of === chatId || (words !== undefined && shared.some((text) => isKeptOf(words, text))),
-      )
+    const heard = written.map((one) => ({ chatId: one.chatId, text: withoutSecrets(one.text.trim()) }))
+    return this.#store.passedByWords(written[0]?.at ?? 0).filter(({ chatId: of, words }) => {
+      if (of === chatId) return true
+      const same = heard.filter(({ text }) => words !== undefined && isKeptOf(words, text))
+      return same.some((one) => one.chatId !== chatId) || (same.length > 0 && this.#leadOf(of) === chatId)
+    })
+  }
+
+  /** The main chat of the task of a chat. */
+  #leadOf(chatId: string): string | null {
+    return this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId).leadChatId
   }
 
   /** The login of the task itself, for when Vecdo Bot has none to check with. Never a key, which costs money. */
@@ -269,7 +298,14 @@ const named = (text: string) => JSON.stringify(inLine(text, 120))
 
 const many = ({ length }: Passed[]) => (length === 1 ? 'this' : `${length} steps, the newest first,`)
 
-/** Whether these are the words that the log has as `kept`: of long ones it has only the beginning. */
+/** How a step ended, for the check. An error may also come after it was done. */
+const ENDED = {
+  well: 'which ended without an error',
+  failed: 'which ended with an error, so maybe it was not done, or only in part',
+  unknown: 'of which Vecdo does not know how it ended',
+} as const
+
+/** Whether this is what the log has as `kept`, like the words of the user or a command: of a long one only the beginning. */
 function isKeptOf(kept: string, text: string): boolean {
   const begins = kept.replace(/… \([\d,]+ more letters\)$/, '')
   return begins === kept ? text === kept : text.startsWith(begins)

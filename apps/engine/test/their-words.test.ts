@@ -58,7 +58,11 @@ function setup({
   says = 'yes' as BotCheck['says'],
   /** Which message the check names, of all that it was given. */
   names = (given: { id: string }[]) => given.at(-1)?.id ?? null,
-  passed = [] as { at: number; title: string; detail: string; chatId: string; words: string }[],
+  passed = [] as { at: number; title: string; detail: string; chatId: string; words: string; turnId?: string }[],
+  /** The main chat of a task by its chat, where that is not `MAIN`. */
+  leads = {} as Record<string, string | null>,
+  /** What the agents of other turns did, by the id of the turn. */
+  turns = {} as Record<string, object[]>,
   /** What happens while the check looks. */
   meanwhile = () => {},
 } = {}) {
@@ -67,10 +71,13 @@ function setup({
     fullPermissionIn: () => now.full,
     getBot: () => ({ chatId: BOT, stopped, halted }),
     ledByBot: () => led,
-    getChat: (id: string) => ({ id, workspaceId: id === CHAT ? 'w' : 'other', lastTurn: null }),
-    getWorkspace: (id: string) => ({
-      ...{ id, name: id === 'w' ? 'Checkout' : 'Prices', branch: 'vecdo/checkout', projectId: 'p', leadChatId: MAIN },
-    }),
+    getChat: (id: string) => ({ id, workspaceId: `of ${id}`, lastTurn: null }),
+    getWorkspace: (id: string) => {
+      const [chat, name] = [id.slice('of '.length), id === `of ${CHAT}` ? 'Checkout' : 'Prices']
+      const leadChatId = leads[chat] === undefined ? MAIN : leads[chat]
+      return { id, name, branch: 'vecdo/checkout', projectId: 'p', leadChatId }
+    },
+    readTurn: (id: string) => turns[id] ?? [],
     getProject: () => ({ name: 'Shop' }),
     ownerWords: (id: string) => words[id] ?? [],
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
@@ -258,9 +265,60 @@ test('words that did their work stay used: when they wrote something else since,
     })
     expect(none).not.toContain('went on already')
   }
-  // What they wrote in the chat of this task alone, no other task has heard, although it had the same letters.
-  const alike = await facts({ words: { [CHAT]: [word('Yes.')] }, passed: [row(NOW - 1, 'Yes.')] })
-  expect(alike).not.toContain('went on already')
+  // What they wrote in the chat of this task hear only the tasks whose main chat it is. Another one that was told the
+  // same letters was told them elsewhere.
+  const alike = { words: { [CHAT]: [word('Yes.')] }, passed: [row(NOW - 1, 'Yes.')] }
+  expect(await facts(alike)).not.toContain('went on already')
+  expect(await facts({ ...alike, leads: { 'other-1': null } })).not.toContain('went on already')
+  const led = { ...alike, leads: { [CHAT]: null, 'other-1': CHAT } }
+  expect(await facts(led)).toContain('Since their newest words this went on already by what they wrote.')
+  expect(await facts(led)).toContain('“npm publish” in the task "Prices" of the project "Shop"')
+  // And of its own tasks nothing that went on by other words, like those that they wrote to that task alone.
+  expect(await facts({ ...led, passed: [row(NOW - 1, 'Yes, both.')] })).not.toContain('went on already')
+})
+
+test('the check hears how each step ended, as the CLI said it, so that what failed may be done once more', async () => {
+  const ran = (id: string, ok?: boolean, title = 'npm publish', more: object = {}) => [
+    { type: 'tool.started', id, kind: 'command', title },
+    ...(ok === undefined ? [] : [{ type: 'tool.finished', id, ok, ...more }]),
+  ]
+  const row = { at: NOW - 2 * HOUR, title: 'Publish?', detail: 'npm publish', chatId: CHAT, words: 'Publish it.' }
+  const facts = async (turn: object[], { count = 1, detail = 'npm publish', since = false } = {}) => {
+    const later = since ? [] : [word('Also update the changelog.')]
+    const { ask, told } = setup({
+      words: { [CHAT]: [word('Publish it.', NOW - 3 * HOUR), ...later] },
+      passed: Array.from({ length: count }, () => ({ ...row, detail, turnId: 'before' })),
+      turns: { before: turn },
+    })
+    await ask()
+    return told()?.facts.join('\n') ?? ''
+  }
+  const [WELL, FAILED, UNKNOWN] = [
+    '“npm publish”, which ended without an error',
+    '“npm publish”, which ended with an error, so maybe it was not done, or only in part',
+    '“npm publish”, of which Vecdo does not know how it ended',
+  ]
+  // Whether they wrote something else since or not, one that did not work may be done once more.
+  for (const since of [true, false]) {
+    const failed = await facts(ran('a', false), { since })
+    expect(failed).toContain(`${since ? 'Since' : 'Before'} their newest words this went on already`)
+    expect(failed).toContain('unless that did not work')
+    expect(failed).toContain(FAILED)
+    expect(await facts(ran('a', true), { since })).toContain(WELL)
+  }
+  // Tried again in the same turn: one that went well is enough, and one that still runs is not taken for a failure.
+  expect(await facts([...ran('a', false), ...ran('b', true)], { count: 2 })).not.toContain(FAILED)
+  expect(await facts([...ran('a', false), ...ran('b')], { count: 2 })).not.toContain(FAILED)
+  expect(await facts([...ran('a', false), ...ran('b', false)], { count: 2 })).toContain(FAILED)
+  // What the CLI did not say, what was another command, and what did not run at all says nothing of it.
+  expect(await facts([])).toContain(UNKNOWN)
+  expect(await facts(ran('a'))).toContain(UNKNOWN)
+  expect(await facts(ran('a', false, 'npm test'))).toContain(UNKNOWN)
+  expect(await facts(ran('a', false, 'npm publish', { instead: 'left' }))).toContain(UNKNOWN)
+  // The log has only the beginning of a long one.
+  const long = `npm publish ${'--tag next '.repeat(9_000)}`.trim()
+  const kept = `${long.slice(0, 64_000)}… (${(long.length - 64_000).toLocaleString('en-US')} more letters)`
+  expect(await facts(ran('a', false, long), { detail: kept })).toContain('which ended with an error')
 })
 
 // ---- With an engine ----
@@ -325,6 +383,35 @@ test('a later task that hears the same words is looked at with what they let ano
   expect(checks()[1]?.text).toContain('went on already')
   expect(checks()[1]?.text).toContain(`“${RELEASE}” in the task "First"`)
   expect(await logOf(world, second.id)).toEqual([])
+})
+
+test('a main chat is looked at with what its own task did already with its words, and how that ended', async () => {
+  // Nothing wakes the main chat here, so that its turns are those of this test.
+  const world = await free({ wakes: { soonMs: 60_000, finishedMs: 60_000, laterMs: 60_000 } })
+  const { plan, checks, task, has, client, idOf } = world
+  plan.checks = [agreed('release it'), REFUSED, REFUSED]
+  const text = 'Fix the login and release it.'
+  const main = await writes(world, 'Main', text, ['Done.'])
+  const first = await task('First', together(`run ${RELEASE} — fails: No network.`), { leadChatId: main.id })
+  await has('First', 'finished')
+  expect(await logOf(world, first.id)).toMatchObject([{ detail: RELEASE, by: 'words', words: text }])
+  // Now the main chat wants the same, by the same words, and then after others.
+  await world.start(main.id, together(`run ${RELEASE}`))
+  await afterTurns(world, main.id, 2)
+  const ended = `“${RELEASE}” in the task "First" of the project "`
+  expect(checks()).toHaveLength(2)
+  expect(checks()[1]?.text).toContain('Since their newest words this went on already by what they wrote.')
+  expect(checks()[1]?.text).toContain(ended)
+  expect(checks()[1]?.text).toContain('which ended with an error')
+  plan.tasks.set('Also update', uses(`run ${RELEASE}`))
+  const params = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet' }
+  await client().write({ ...params, text: 'Also update the changelog.' })
+  await afterTurns(world, main.id, 3)
+  expect(checks()).toHaveLength(3)
+  expect(checks()[2]?.text).toContain('Before their newest words this went on already')
+  expect(checks()[2]?.text).toContain('asks for it anew, unless that did not work:')
+  expect(checks()[2]?.text).toContain(ended)
+  expect(await logOf(world, main.id)).toEqual([])
 })
 
 test('words from before anybody knew that a merge changes what agents may do are told to the check as that', async () => {

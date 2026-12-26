@@ -815,7 +815,9 @@ test('the board begins it and takes it back too, with until when', async () => {
 })
 
 test('the settings begin it and take it back, and say that the bot answers while it is so', async () => {
-  const settings = { vecdoBot: { on: true, answers: false, logins: [], keep: 20 } } as unknown as Settings
+  const settings = {
+    ...{ vecdoBot: { on: true, answers: false, logins: [], keep: 20 }, askBefore: { push: true, publish: true } },
+  } as unknown as Settings
   const client = { onTerminal: () => {}, request: async () => null } as unknown as EngineClient
   const page = (bot: VecdoBot) =>
     createElement(app.VecdoBotPage, {
