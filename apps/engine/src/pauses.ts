@@ -296,7 +296,9 @@ export class Pauses {
     // "Resume all" chooses no account, so it never goes on with one that was paused since: another login does, like at
     // that pause. What the user began by hand on a paused account goes on there, and so does what they resume by name.
     const moves = (account: Account, turn: Turn) => !byName && isPaused(account) && !chosenWhilePaused(account, turn)
-    const first = this.#store.findChat(chatId)?.lastTurn
+    // With what was chosen for it since, which counts more than what worked there last.
+    const goesOnAs = (turn: Turn | null | undefined) => turn && this.#store.goesOnAs(turn)
+    const first = goesOnAs(this.#store.findChat(chatId)?.lastTurn)
     if (first && moves(this.#store.getAccount(first.accountId), first) && maySwitch(this.#store, chatId)) {
       const account = this.#store.getAccount(first.accountId)
       const looking = looked.get(account.id) ?? this.#runner.checkOthers(account)
@@ -304,7 +306,7 @@ export class Pauses {
       await looking
     }
     const chat = this.#store.findChat(chatId)
-    const turn = chat?.lastTurn
+    const turn = goesOnAs(chat?.lastTurn)
     // Something else happened there meanwhile, like a message of the user.
     if (!chat || !turn || chat.status !== 'paused') return
     if (isPausedSince()) return stays('again', PAUSED_SINCE)
