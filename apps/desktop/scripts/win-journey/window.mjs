@@ -59,18 +59,24 @@ export async function windowOf(port, seconds) {
     async click(what, seconds = 10) {
       let found = null
       for (const end = Date.now() + seconds * 1_000; ; await sleep(found ? STANDS_MS : 250)) {
-        const before = found
+        // Under the browser that a sign-in opened, a user first brings Vecdo forward. It takes no click meanwhile, because
+        // nobody sees what they would click there.
+        const hidden = await run(() => document.hidden)
+        if (hidden) await send('Page.bringToFront')
+        const before = hidden ? null : found
         found = await run(findShown, what)
         const stands = before && found && Math.hypot(found.x - before.x, found.y - before.y) < 2
         if (stands && !found.disabled && !found.covered) break
         if (Date.now() > end) {
           const why = !found
             ? 'is not there'
-            : found.disabled
-              ? 'is disabled'
-              : found.covered
-                ? `is covered by ${found.covered}`
-                : 'does not stand still'
+            : hidden
+              ? 'is under another window'
+              : found.disabled
+                ? 'is disabled'
+                : found.covered
+                  ? `is covered by ${found.covered}`
+                  : 'does not stand still'
           const name = what.text ?? what.like ?? what.selector
           throw new Error(`"${name}"${what.near ? ` of ${what.near}` : ''} ${why}`)
         }
@@ -79,7 +85,7 @@ export async function windowOf(port, seconds) {
       await mouse('mousePressed', found)
       await mouse('mouseReleased', found)
     },
-    /** As a user does with a click on the taskbar: a window that others cover takes five seconds for each press. */
+    /** As a user does with a click on the taskbar. */
     front: () => send('Page.bringToFront'),
     type: (text) => send('Input.insertText', { text }),
     async key(key, code) {
