@@ -308,8 +308,15 @@ test('a program that an installer left broken does not stand in the way of the n
   const half = join(options.dataDir, process.platform === 'win32' ? 'claude.exe' : 'claude')
   writeFileSync(half, Buffer.alloc(100, 'M'), { mode: 0o755 })
   options.adapters.claude.detect = () => detectCli('claude', half)
-  await expect(options.adapters.claude.detect()).rejects.toThrow(/^spawn /)
+  // The system refuses it at once, or as on Linux starts it as a script, which says no version.
+  const found = await options.adapters.claude.detect().catch((error: Error) => error.message)
+  expect(found).toEqual(process.platform === 'linux' ? { path: half, version: null } : expect.stringMatching(/^spawn /))
   expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
+  options.adapters.claude.detect = async () => ({ path: half, version: null })
+  expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
+  options.adapters.claude.detect = async () => ({ path: half, version: '1.0.0' })
+  const already = { ok: true, output: 'Claude Code is already installed.' }
+  expect(await install({ what: 'claude' }, options)).toEqual(already)
 })
 
 test('updating reuses the native updater, while an external binary is left to its installer', async () => {

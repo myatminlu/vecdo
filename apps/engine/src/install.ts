@@ -234,10 +234,10 @@ async function installCli(
     throw new RequestError('invalid', `Vecdo cannot install ${what} on this computer. Its own page says how.`)
   }
   const name = AGENT_NAMES[what]
-  // One that does not even start is as good as none, like the half of a file that an installer left when a restart ended
-  // it: the installer puts a whole one in its place.
+  // One that does not run, and so says no version, is as good as none, like the half of a file that an installer left
+  // when a restart ended it: the installer puts a whole one in its place.
   const before = await adapter.detect?.().catch(() => null)
-  if (!update && before) return { ok: true, output: `${name} is already installed.` }
+  if (!update && before?.version) return { ok: true, output: `${name} is already installed.` }
   if (update && (!before || !canUpdateCli(adapters, what, before.path))) {
     throw new RequestError('invalid', `Update ${name} using the installer or package manager that installed it.`)
   }
