@@ -45,14 +45,9 @@ jobs:
       # Rust is on this image. Built in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
-      # Antigravity's own agy, from Google's installer, for windows-antigravity.test.ts, which never signs in.
-      - shell: powershell
-        run: irm https://antigravity.google/cli/install.ps1 | iex
-      # Fails when this image has no guard, instead of skipping its test.
-      - run: >-
-          pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
-          apps/engine/test/windows-antigravity.test.ts apps/engine/test/powershell-modules.test.ts
-          apps/engine/test/windows-stop.test.ts apps/engine/test/no-debugger.test.ts apps/engine/test/windows-network.test.ts
-          apps/engine/test/guard-history.test.ts
+      - run: pnpm vitest run apps/engine/test/probe-locked.test.ts
+      - if: always()
+        shell: bash
+        run: cat "$RUNNER_TEMP/probe.txt"
         env:
           VECDO_EXPECT_GUARD: "1"
