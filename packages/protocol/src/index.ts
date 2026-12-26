@@ -808,6 +808,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     folders: z.array(SharedFolder).optional(),
     /** Where its words name its files and folders, which clients draw as chips. */
     chips: z.array(TextChip).optional(),
+    /** The earlier message that this one is, sent once more by the user, see `turn.start`. */
+    again: Id.optional(),
   }),
   /** The agent planned to look at something again later. How it stands now is in `followup.list`. */
   z.object({ type: z.literal('followup'), id: Id, title: z.string(), dueAt: z.int(), onlyReads: z.boolean() }),
@@ -4902,6 +4904,12 @@ export const methods = {
         .array(TextChip)
         .max(MESSAGE_FILES + MESSAGE_FOLDERS)
         .optional(),
+      /**
+       * The earlier message that this one is, sent once more, by its id, like with /retry of the terminal. Only then an
+       * agent that got neither of them reads it once, and only when both say the same to it: words that are alike say
+       * nothing, since they can be about something else.
+       */
+      again: Id.optional(),
       /** The signature of the app over what the user wrote (`WORDS`), which `EngineClient` adds. */
       signed: Proof.optional(),
     }),

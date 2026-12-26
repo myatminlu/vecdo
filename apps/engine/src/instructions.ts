@@ -1009,6 +1009,9 @@ export const startedByAutomation = ({ name, when, mode, branch, news, full = fal
   return note([...sentences, news.length > 0 && whatIsNew(news)].filter(Boolean).join(' '))
 }
 
+/** Only what is new, for a run whose automation is not there any more. */
+export const startedByNews = (news: News[]) => (news.length > 0 ? note(whatIsNew(news)) : '')
+
 export interface AutomationNote {
   name: string
   /** When it runs, like "every weekday at 9:00 am". */
@@ -1016,9 +1019,9 @@ export interface AutomationNote {
   mode: AutomationMode
   /**
    * The one branch of an automation that changes code: `fresh` without work of its own, at the newest `from`, like when
-   * it is new or its work was merged, or `open` with the work of the runs before.
+   * it is new or its work was merged, or `open` with the work of the runs before. `unknown`: it is told once more, later.
    */
-  branch: { name: string; from: string; state: 'fresh' | 'open' } | null
+  branch: { name: string; from: string; state: 'fresh' | 'open' | 'unknown' } | null
   /** What happened that started it, for one that waits for something to happen. */
   news: News[]
   /** Its task works with full permission, which one that asks first (`ask`) never does. */
@@ -1049,6 +1052,8 @@ const MODES: Record<AutomationMode, (full: boolean) => string> = {
 function codeBranch({ name, from, state }: NonNullable<AutomationNote['branch']>, full: boolean): string {
   if (state === 'fresh')
     return `The branch ${name} has no work of its own yet: it is at the newest ${from}. When GitHub refuses the push because it still has an older ${name} of a pull request that was merged or closed, ${full ? 'push it with force, alone in its line, so that Vecdo can keep first what is there' : 'ask the user before you overwrite it'}.`
+  if (state === 'unknown')
+    return `Look first whether the branch ${name} has work of the runs before that is not merged yet, and whether it has a pull request, with what reviewers and checks said. Bring it up to date with ${from} when it is behind.`
   return `The branch ${name} has the work of the runs before, which is not merged yet. Look at its pull request first, with what reviewers and checks said, and bring the branch up to date with ${from} when it is behind.`
 }
 
@@ -1211,6 +1216,14 @@ export function neverBegan({ status }: Turn, events: TurnEvent[], texts: string[
   const why = `This was written for a turn that was cut off before any agent had begun with it, ${whyCutOff(status, events)}. So you have not got it yet, and nothing of it is done.${stopped}`
   return `${note(why)}${texts.join(`\n\n${note('And this, while it waited:')}`)}\n\n`
 }
+
+/**
+ * When some of it has the same words as another message there. Vecdo leaves none out for that, because they can be about
+ * something else, so the agent is told that it can be one thing.
+ */
+export const SAME_WORDS = note(
+  'Some of these messages have the same words. Read what each is about, like the lines, the files or the message that it names. Where nothing tells them apart, it is most likely one message that was sent once more: do not do the same thing twice then.',
+)
 
 /** Where that ends. */
 export const COMES_NOW = note('That was it. This comes now:')

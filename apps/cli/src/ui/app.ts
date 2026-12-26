@@ -206,7 +206,7 @@ class App {
   /** The account, model and effort that the open task goes on with by itself, until another one is chosen here. */
   #given = ''
   /** The last message of the open task, for /retry. */
-  #last: { text: string; about: About | null } | null = null
+  #last: { id: string; text: string; about: About | null } | null = null
   /** Resolves when it is known which account to use. */
   #ready: Promise<void> = Promise.resolve()
   /** Resolves when all accounts have answered. */
@@ -538,7 +538,8 @@ class App {
       .catch((error) => this.#complain(error))
   }
 
-  async #send(text: string, about: About | null = null): Promise<void> {
+  /** `again`: it is this earlier message, sent once more. */
+  async #send(text: string, about: About | null = null, again?: string): Promise<void> {
     try {
       await this.#ready
       if (!this.#account || !this.#model) throw new Error('No account is signed in. See: vecdo accounts')
@@ -556,6 +557,7 @@ class App {
         effort: this.#effort,
         text,
         about,
+        ...(again ? { again } : {}),
       }
       await this.#client.write(turn)
       this.#chosen = false
@@ -663,7 +665,7 @@ class App {
     this.#doing = ''
     if (event.type === 'turn.started') {
       this.#turn = { id: turnId, createdAt: at }
-      this.#last = { text: event.text, about: event.about ?? null }
+      this.#last = { id: turnId, text: event.text, about: event.about ?? null }
       this.#worker = this.#accounts.find((a) => a.id === event.accountId)
     }
     if (event.type === 'tool.started' && event.kind === 'command')
@@ -1283,7 +1285,7 @@ class App {
   async #retry(): Promise<void> {
     if (this.#turn) return this.#transcript.say('It is still running.')
     if (!this.#task || !this.#last) return this.#transcript.say('There is nothing to send again.')
-    await this.#send(this.#last.text, this.#last.about)
+    await this.#send(this.#last.text, this.#last.about, this.#last.id)
   }
 
   async #copyAnswer(): Promise<void> {
