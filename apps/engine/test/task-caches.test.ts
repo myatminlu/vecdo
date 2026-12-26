@@ -36,6 +36,9 @@ test('the tools hear of the folder by their own variables, in the guard of Windo
   const variables = networkEnvironment({ proxy: '127.0.0.1:1', bin: null, more }, 'vecdo-windows.exe', {})
   expect(variables.npm_config_cache).toBe(join('data', 'caches', 'one', 'npm'))
   expect(variables.HTTPS_PROXY).toBe('http://127.0.0.1:1')
+  // A repository that keeps the packages of Yarn in itself goes on doing so.
+  expect(Object.keys(variables)).toContain('YARN_GLOBAL_FOLDER')
+  expect(Object.keys(variables)).not.toContain('YARN_CACHE_FOLDER')
   const without = networkEnvironment({ proxy: '127.0.0.1:1', bin: null }, 'vecdo-windows.exe', {})
   expect(Object.keys(without)).not.toContain('npm_config_cache')
 })

@@ -20,7 +20,9 @@ const TOOLS = {
   // pnpm: its store, and the versions of itself that a package.json asks for. Corepack keeps those that it starts.
   PNPM_HOME: 'pnpm',
   COREPACK_HOME: 'corepack',
-  YARN_CACHE_FOLDER: 'yarn',
+  // Not YARN_CACHE_FOLDER: it goes before the settings of a repository that keeps its packages in itself (`.yarn/cache`),
+  // whose new ones would then be missing in its commits. Yarn 1 knows only that one, and downloads anew as before.
+  YARN_GLOBAL_FOLDER: 'yarn',
   PIP_CACHE_DIR: 'pip',
   UV_CACHE_DIR: 'uv',
   GOCACHE: 'go-build',

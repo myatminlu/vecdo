@@ -38,7 +38,7 @@ import type { Store, StoredMcpServer } from './store.ts'
 import { cachesIn } from './task-caches.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
-/** The same for a server that npx and the like download first, which took 18 to 30 seconds on a Windows of GitHub. */
+/** The same on Windows for a server that npx and the like download first, which took 18 to 30 seconds on one of GitHub. */
 const DOWNLOAD_TIMEOUT_MS = 120_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 /** How long agents wait for servers that are still connecting, before they get the tools of the others. */
@@ -828,7 +828,7 @@ export class McpServers {
           live.status = 'waiting' // connects again when it is needed
           if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
-        const ms = downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
+        const ms = isWindows && downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
         await withTimeout(client.connect(await this.#transport(server, live)), ms, () => client.close())
         // Removed in the meantime. Its program must not keep running.
         if (this.#live.get(server.id) !== live) return void (await client.close())

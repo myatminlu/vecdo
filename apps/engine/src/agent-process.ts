@@ -212,11 +212,15 @@ export function originOf(url: string): string {
 export const withoutAddresses = (text: string): string =>
   text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `${originOf(url)}/…`)
 
-/** The environment without variables that would change the account or the behavior of a CLI. */
-export function cleanEnv(extra: Record<string, string>): Record<string, string | undefined> {
+/**
+ * The environment without variables that would change the account or the behavior of a CLI. Windows knows a variable by
+ * its letters alone, and of two that differ only in capitals a program gets one: that is the one in `extra`.
+ */
+export function cleanEnv(extra: Record<string, string>, windows = isWindows): Record<string, string | undefined> {
   takeNewFolders()
+  const given = new Set(windows ? Object.keys(extra).map((name) => name.toLowerCase()) : [])
   const inherited = Object.entries(process.env).filter(
-    ([name]) => !/^(CLAUDE|ANTHROPIC|CODEX|OPENAI|VECDO_)/.test(name),
+    ([name]) => !/^(CLAUDE|ANTHROPIC|CODEX|OPENAI|VECDO_)/.test(name) && !given.has(name.toLowerCase()),
   )
   return { ...Object.fromEntries(inherited), ...extra }
 }

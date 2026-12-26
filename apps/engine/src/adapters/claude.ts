@@ -221,7 +221,7 @@ export class ClaudeAdapter implements AgentAdapter {
       let whole = command(words)
       if (commandLength(whole) > longestCommand) {
         // Where the links are, nothing in the guard writes.
-        const folder = join(this.#options.linkDir, 'told')
+        const folder = this.#toldDir
         mkdirSync(folder, { recursive: true, mode: 0o700 })
         told ??= join(folder, `${randomUUID()}.md`)
         const [flag, text = ''] = words
@@ -576,6 +576,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
    */
   async tidy(): Promise<void> {
+    await this.#forgetTold()
     const root = this.#options.tmpDir
     const before = Date.now() - TIDY_AFTER_MS
     let names: string[]
@@ -592,6 +593,17 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!isRealFolder(root) || !isRealFolder(folder)) continue
       await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
     }
+  }
+
+  /** Where a run finds what it is told when that is too long for its command line. The file goes with the run. */
+  get #toldDir(): string {
+    return join(this.#options.linkDir, 'told')
+  }
+
+  /** What an engine that was ended in the middle of a run left there: the rules of the user, which nobody reads again. */
+  async #forgetTold(): Promise<void> {
+    if (!isRealFolder(this.#options.linkDir) || !isRealFolder(this.#toldDir)) return
+    await removeTree(this.#toldDir).catch((error) => console.error(`${this.#toldDir} could not be removed`, error))
   }
 
   /**
