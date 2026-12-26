@@ -13,8 +13,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm]
-    runs-on: ${{ matrix.os }}
+        include:
+          - of: this branch
+            engine: apps/engine
+            tries: 2.1.358
+          - of: v0.1.7
+            engine: old/apps/engine
+            tries: 2.1.358
+    name: ${{ matrix.of }}
+    runs-on: windows-11-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -24,8 +31,18 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - working-directory: apps/engine/native/windows
+      - if: matrix.of == 'v0.1.7'
+        uses: actions/checkout@v7
+        with:
+          ref: v0.1.7
+          path: old
+      - if: matrix.of == 'v0.1.7'
+        working-directory: old
+        run: pnpm install --frozen-lockfile
+      - working-directory: ${{ matrix.engine }}/native/windows
         run: cargo build --release --locked
       # Not in PowerShell 7, whose folder is taken away meanwhile.
       - shell: cmd
-        run: node apps/desktop/scripts/shell-probe/codes.mjs 2.1.358 2.1.352 2.1.341 2.1.326 2.1.310
+        run: node apps/desktop/scripts/shell-probe/codes.mjs ${{ matrix.tries }}
+        env:
+          ENGINE: ${{ matrix.engine }}

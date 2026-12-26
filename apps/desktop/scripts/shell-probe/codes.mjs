@@ -3,11 +3,16 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { windowsGuard, windowsGuardState } from '../../../engine/src/guard.ts'
-import { windowsHelper } from '../../../engine/src/windows-helper.ts'
+import { join, resolve as whole } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { agents, fakeModel } from './model.mjs'
 
+// The engine whose guard it is, like that of 0.1.7.
+const engine = whole(process.env.ENGINE ?? 'apps/engine')
+const load = (name) => import(pathToFileURL(join(engine, 'src', name)).href)
+const { windowsGuard, windowsGuardState } = await load('guard.ts')
+const { windowsHelper } = await load('windows-helper.ts')
+console.log(`the guard of ${engine}`)
 const system = process.env.SystemRoot
 const old = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 const root = join(homedir(), 'codes')
