@@ -2,9 +2,11 @@ import type { EngineClient } from '@vecdo/client'
 import type { GithubRepo, Project } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { below, folderOf } from '../../shared/paths.ts'
 import dialog from '../accounts/AddAccount.module.css'
 import { bridge } from '../engine.ts'
 import { Button } from '../parts/parts.tsx'
+import { theKeychain } from '../where.ts'
 import styles from './CloneDialog.module.css'
 import { githubRows, repositoryName } from './plan.ts'
 
@@ -27,7 +29,7 @@ export function CloneDialog({
 }) {
   const newest = projects.toSorted((a, b) => (b.usedAt ?? b.createdAt) - (a.usedAt ?? a.createdAt))[0]
   const [url, setUrl] = useState('')
-  const [parent, setParent] = useState(newest ? newest.path.replace(/\/[^/]+$/, '') : (bridge?.home ?? ''))
+  const [parent, setParent] = useState(newest ? folderOf(newest.path) : (bridge?.home ?? ''))
   const [name, setName] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
@@ -48,7 +50,7 @@ export function CloneDialog({
   }, [client])
   const rows = githubRows(repos ?? [], words)
   const folder = name ?? repositoryName(url)
-  const path = parent && folder ? `${parent}/${folder}` : ''
+  const path = parent && folder ? below(parent, folder) : ''
   const shown = bridge?.home && path.startsWith(`${bridge.home}/`) ? `~${path.slice(bridge.home.length)}` : path
 
   const clone = async () => {
@@ -155,7 +157,7 @@ export function CloneDialog({
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note}>
-            {shown ? `Goes to ${shown}` : 'Git uses the login it has, like an SSH key or the keychain.'}
+            {shown ? `Goes to ${shown}` : `Git uses the login it has, like an SSH key or ${theKeychain()}.`}
           </span>
           <Button look="secondary" onClick={onClose}>
             Cancel

@@ -47,7 +47,7 @@ import {
   US,
 } from './backups.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
-import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
+import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
   createOwn,
   isOwnFolder,
@@ -58,7 +58,7 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { isWindows, realPath, sshCommand } from './platform.ts'
+import { isInside, isWindows, realPath, sshCommand } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
@@ -848,7 +848,6 @@ export class Workspaces {
   #addFolder(id: string, folder: string): Project {
     const known = this.#store.listProjects().find((project) => project.path === folder)
     if (known) return known
-    const isInside = (parent: string, child: string) => `${child}${sep}`.startsWith(`${parent}${sep}`)
     if (folder === real(homedir()) || dirname(folder) === folder)
       throw new RequestError('invalid', `Choose the folder of the work, not ${folder} as a whole`)
     // Its history would hold Vecdo's own data, which changes all the time.

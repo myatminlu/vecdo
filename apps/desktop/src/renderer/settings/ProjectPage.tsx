@@ -1,5 +1,6 @@
 import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { BUT, Everything, mergesNow, neverList } from '../bot/everything.ts'
@@ -96,7 +97,7 @@ export function ProjectPage({
   /** For a project that was handed over alone only where the Decider may merge: else the user is asked there. */
   const merges = mergesNow(everything)
   /** The repository the tasks work in, the folder of the project. */
-  const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
+  const main = lastName(project.path)
   const rename = (name: string | null) => {
     setRenaming(false)
     if (!name || name === project.name) return
@@ -194,7 +195,7 @@ export function ProjectPage({
               {project.repositories.map((path) => (
                 <SettingsRow
                   key={path}
-                  name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
+                  name={projects.find((other) => other.path === path)?.name ?? lastName(path)}
                   detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
                   control={
                     <Button

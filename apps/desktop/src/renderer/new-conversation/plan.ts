@@ -1,4 +1,5 @@
 import { type Account, EFFORT_NAMES, type Effort, leftNow, type Project, type ProjectBranch } from '@vecdo/protocol'
+import { lastName } from '../../shared/paths.ts'
 import { recentProjects } from '../shell/plan.ts'
 
 // What the screen "New conversation" shows and starts, without React, so that tests can check it.
@@ -74,15 +75,14 @@ export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
   section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
 
 /** The last part of a path, like the name of a repository. */
-const nameOf = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
 /**
  * The label of the button of the repositories a new task changes: the main one, the folder of the project, and those of
  * the others that are chosen, like "Only app" or "app + backend". Those no longer of the project are left out.
  */
 export function repositoriesLabel(chosen: readonly string[], project: Project): string {
-  const main = nameOf(project.path)
-  const names = chosen.filter((path) => project.repositories.includes(path)).map(nameOf)
+  const main = lastName(project.path)
+  const names = chosen.filter((path) => project.repositories.includes(path)).map(lastName)
   if (names.length === 0) return `Only ${main}`
   if (names.length === 1) return `${main} + ${names[0]}`
   return `${main} + ${names.length} more`

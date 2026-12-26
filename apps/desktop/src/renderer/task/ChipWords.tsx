@@ -1,5 +1,6 @@
 import type { Attachment, Reference, SharedFolder, TextChip } from '@vecdo/protocol'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { startOf } from '../../shared/secrets.ts'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
@@ -238,7 +239,7 @@ function ChipOfWords({
   onClick: (element: HTMLElement) => void
 }) {
   const picture = usePicture(file, read)
-  const name = chip.k !== 'folder' ? chip.name : (chip.path.split('/').filter(Boolean).at(-1) ?? chip.path)
+  const name = chip.k !== 'folder' ? chip.name : lastName(chip.path)
   const title =
     chip.k === 'file'
       ? chip.name

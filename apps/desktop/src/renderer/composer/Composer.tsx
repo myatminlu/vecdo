@@ -11,6 +11,7 @@ import {
   type SharedFolder,
 } from '@vecdo/protocol'
 import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { folderOf, namesIn } from '../../shared/paths.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -1014,10 +1015,7 @@ export function Composer({
           originOf={() =>
             viewed.from && bridge?.reveal
               ? {
-                  where: homeShort(viewed.from.replace(/\/[^/]*$/, ''))
-                    .split('/')
-                    .filter(Boolean)
-                    .join(' › '),
+                  where: namesIn(homeShort(folderOf(viewed.from))).join(' › '),
                   label: REVEAL_LABEL,
                   reveal: () => void bridge?.reveal(viewed.from ?? ''),
                 }

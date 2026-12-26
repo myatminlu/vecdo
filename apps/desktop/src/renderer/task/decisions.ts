@@ -1,6 +1,6 @@
 import { type Decision, PERMISSION, withNote } from '@vecdo/protocol'
 import type { DeciderAdviceInfo } from '../decider/plan.ts'
-import { onMac, thisComputer } from '../where.ts'
+import { onMac, theKeychain, thisComputer } from '../where.ts'
 import { withoutFolder } from './transcript.ts'
 
 // How a decision of the engine is drawn, without React, so that tests can check it.
@@ -37,7 +37,7 @@ export const consequences = (mac: boolean): Partial<Record<Decision['category'],
   deploy: 'It changes what runs somewhere else, which Vecdo cannot undo.',
   data: 'Vecdo cannot undo this: what it changes or deletes may be gone.',
   history: 'It changes the history of git, from which Vecdo undoes.',
-  secret: 'The command gets a password or key from the keychain.',
+  secret: `The command gets a password or key from ${theKeychain()}.`,
   tool: 'A tool of an MCP server, which may change something.',
   guard: `It runs as you, without the data guard, so it can change files anywhere on ${thisComputer(mac)}.`,
 })

@@ -5,6 +5,7 @@ import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { theKeychain } from '../where.ts'
 import { DirectLogins } from './DirectLogins.tsx'
 import page from './page.module.css'
 import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
@@ -487,7 +488,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
             <input
               className={styles.inputCode}
               type="password"
-              placeholder="Authorization: Bearer … (kept in the keychain)"
+              placeholder={`Authorization: Bearer … (kept in ${theKeychain()})`}
               value={header}
               onChange={(event) => setHeader(event.target.value)}
             />

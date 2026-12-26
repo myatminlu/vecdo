@@ -13,6 +13,7 @@ import { bridge } from '../engine.ts'
 import { Menu } from '../parts/Menu.tsx'
 import { Button, Icon, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { REVEAL_LABEL } from '../task/places.tsx'
 import { AddSkill, type AddWay } from './AddSkill.tsx'
 import { findSkill, skillFits, skillGroups, skillSource } from './plan.ts'
 import styles from './SkillList.module.css'
@@ -315,7 +316,7 @@ function SkillDetails({
       <div className={styles.buttons}>
         {bridge && (
           <Button look="secondary" onClick={() => void bridge?.reveal(skill.path)}>
-            Show in Finder
+            {REVEAL_LABEL}
           </Button>
         )}
         <span className={styles.space} />

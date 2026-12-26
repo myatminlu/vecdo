@@ -9,6 +9,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { Icon, logoColour } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { onMac } from '../where.ts'
 import styles from './DefaultModelsPage.module.css'
 import page from './page.module.css'
 import { Choice, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
@@ -54,7 +55,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 // biome-ignore lint/suspicious/noArrayIndexKey: an empty place is its number
                 <li key={index} className={styles.empty}>
                   <span className={styles.emptyText}>Empty</span>
-                  <span className={styles.shortcut}>{shortcutOf(index)}</span>
+                  <span className={styles.shortcut}>{shortcutOf(index, onMac)}</span>
                 </li>
               )
             }
@@ -85,7 +86,9 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 <div className={styles.cardText}>
                   <span className={styles.cardName}>{model.model.name}</span>
                   <span className={styles.cardDetail}>
-                    {effort ? EFFORT_NAMES[effort] : 'Automatic'} · {shortcutOf(index)}
+                    {[effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutOf(index, onMac)]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </span>
                 </div>
               </li>
