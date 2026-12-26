@@ -236,6 +236,7 @@ export class Transcript extends Container {
       case 'lead.asked':
       case 'lend.asked':
       case 'app.asked':
+      case 'tasks.renamed':
       case 'handed':
         this.say(event.text, quiet)
         break

@@ -839,6 +839,7 @@ export class Transcript {
       case 'lead.asked':
       case 'lend.asked':
       case 'app.asked':
+      case 'tasks.renamed':
       case 'handed':
         this.#line(dim(`${event.text}\n`))
         break

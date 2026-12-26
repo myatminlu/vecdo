@@ -1187,6 +1187,7 @@ export function Shell({ client }: { client: EngineClient }) {
       return [...parts, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
     },
     back: (switchId: string) => client.request('bot.switchBack', { id: crypto.randomUUID(), switchId }),
+    rename: (chats: Params<'chat.renameMany'>['chats']) => client.request('chat.renameMany', { chats }),
   }
   // What Vecdo Bot asks of this window, because the user wrote so.
   const appAsked = {

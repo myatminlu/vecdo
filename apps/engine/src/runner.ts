@@ -1763,7 +1763,7 @@ export class Runner {
       })
       const words = text === null ? null : readTitle(text)
       // The user may have given it a title meanwhile.
-      if (words && this.#store.untitled(turn.chatId)) this.#store.renameChat(turn.chatId, words)
+      if (words && this.#store.untitled(turn.chatId)) this.#store.renameChat(turn.chatId, words, { byAgent: true })
     }
     title.done = ask()
       .catch((error) => console.error(`The title of chat ${turn.chatId} could not be written`, error))

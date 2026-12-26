@@ -33,6 +33,7 @@ function line(more: Partial<Line> = {}, chats: Record<string, Partial<Chat>> = {
       return chat ? { chat: chat as Chat, name: `Task ${chatId}` } : null
     },
     nameOf: ({ accountId, model }: WorksWith) => `${accountId} · ${model}`,
+    rename: async () => {},
     back: async (id: string) => {
       taken.push(id)
       if (fails) throw new Error('The engine does not answer.')

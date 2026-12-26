@@ -740,6 +740,9 @@ export const AppAsk = z.discriminatedUnion('do', [
 ])
 export type AppAsk = z.infer<typeof AppAsk>
 
+/** A chat that got another title, see `tasks.renamed`. */
+const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -917,6 +920,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     not: z.array(z.object({ chatId: Id, why: z.string() })),
     back: Id.optional(),
   }),
+  /**
+   * In the chat of Vecdo Bot: chats that it gave another title, each from what to what, so that `chat.renameMany` gives
+   * each its own back. `text` is the engine's, and holds none of the names.
+   */
+  z.object({ type: z.literal('tasks.renamed'), id: Id, renamed: z.array(Renamed), text: z.string() }),
   /**
    * In the chat of Vecdo Bot: what only an app does, because the user wrote so (`AppAsk`). An app does it once, by its
    * `id`, when the user sees this line, and says there what became of it. `text` says it for clients that are no app.
@@ -4801,8 +4809,21 @@ export const methods = {
   'chat.create': { params: z.object({ id: Id, workspaceId: Id, title: Name }), result: Chat },
   /** Without `workspaceId` the chats of all projects. */
   'chat.list': { params: z.object({ workspaceId: Id.optional() }), result: z.array(Chat) },
-  /** Gives a chat another title, for the sidebar. The branch and folder of its task stay as they are. */
+  /** Gives a chat another title, and with its first chat its task. The branch and folder of it stay as they are. */
   'chat.rename': { params: z.object({ id: Id, title: Name }), result: Chat },
+  /**
+   * The same for many at once. `from`: only one that is still called so, like with "Undo" of `tasks.renamed`. Gives those
+   * that have another title now.
+   */
+  'chat.renameMany': {
+    params: z.object({
+      chats: z
+        .array(z.object({ id: Id, title: Name, from: z.string().optional() }))
+        .min(1)
+        .max(500),
+    }),
+    result: z.object({ renamed: z.array(Renamed) }),
+  },
   /**
    * The user has seen a chat up to the event `seq`, like in its tab while the window was in front. What was seen never
    * goes back and never past the newest event, so asking again changes nothing. Watching clients hear the chat change.

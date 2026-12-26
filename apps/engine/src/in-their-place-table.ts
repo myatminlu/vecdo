@@ -178,7 +178,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 
   'chat.create': itself('Make another chat in a task'),
   'chat.list': reads('List the chats'),
-  'chat.rename': itself('Rename a chat', 'the name from before'),
+  'chat.rename': itself('Rename a task', 'Undo in this chat'),
+  'chat.renameMany': itself('Rename many tasks at once', 'Undo in this chat'),
   'chat.read': asked('Mark a chat as read', 'Mark it as unread'),
   'chat.unread': asked('Mark a chat as unread', 'Mark it as read'),
   'chat.search': reads('Search in all chats'),

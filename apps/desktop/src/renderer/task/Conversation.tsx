@@ -60,6 +60,7 @@ import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
 import { PreparedCard } from '../bot/PreparedCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
+import { RenamedLine } from '../bot/RenamedLine.tsx'
 import { SwitchedLine } from '../bot/SwitchedLine.tsx'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
@@ -589,6 +590,8 @@ export function Conversation({
               )
             case 'app.asked':
               return <AppAskedLine key={block.key} id={block.id} at={block.at} ask={block.ask} text={block.text} />
+            case 'tasks.renamed':
+              return <RenamedLine key={block.key} renamed={block.renamed} text={block.text} />
             case 'tasks.switched': {
               const { key, type: _, ...switched } = block
               return <SwitchedLine key={key} {...switched} />

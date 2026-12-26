@@ -76,6 +76,7 @@ import {
   type Quote,
   RequestError,
   type Rests,
+  type Result,
   Settings,
   type SharedFolder,
   type StepNow,
@@ -2482,11 +2483,29 @@ export class Store {
     return this.#lined.has(chatId) && this.findChat(chatId)?.lastTurn?.id === id
   }
 
-  /** By the user, or by its agent after the first answer. Either way the agent does not write another one. */
-  renameChat(id: string, title: string): Chat {
-    this.getChat(id)
+  /**
+   * By the user, or by its agent after the first answer. Either way the agent does not write another one. With its first
+   * chat the task is called so too, as the board, the notes and every question name it. An agent names no task: it could
+   * take the name of another one.
+   */
+  renameChat(id: string, title: string, { byAgent = false } = {}): Chat {
+    const { workspaceId } = this.getChat(id)
     this.#db.update(chats).set({ title, titledAt: Date.now() }).where(eq(chats.id, id)).run()
+    if (!byAgent && this.listChats(workspaceId)[0]?.id === id) {
+      this.#db.update(workspaces).set({ name: title }).where(eq(workspaces.id, workspaceId)).run()
+      this.#changed({ kind: 'workspace', workspace: this.getWorkspace(workspaceId) })
+    }
     return this.#chatChanged(id)
+  }
+
+  /** The same for many. `from`: only one that is still called so. Gives those that are called otherwise now. */
+  renameChats(wanted: Params<'chat.renameMany'>['chats']): Result<'chat.renameMany'>['renamed'] {
+    const known = wanted.map(({ id, title, from }) => ({ now: this.getChat(id).title, id, title, from }))
+    return known.flatMap(({ now, id, title, from }) => {
+      if (now === title || (from !== undefined && from !== now)) return []
+      this.renameChat(id, title)
+      return [{ chatId: id, from: now, to: title }]
+    })
   }
 
   /**
@@ -5023,6 +5042,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'lend.asked':
     case 'card.asked':
     case 'app.asked':
+    case 'tasks.renamed':
     case 'tasks.switched':
     case 'handed':
     case 'goal':

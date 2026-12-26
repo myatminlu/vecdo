@@ -472,6 +472,7 @@ class Connection implements Viewer, Speaker {
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
+      'chat.renameMany': ({ chats }) => ({ renamed: store.renameChats(chats) }),
       'chat.read': ({ id, seq }) => store.readChat(id, seq),
       'chat.unread': ({ id }) => store.unreadChat(id),
       'chat.search': ({ query, projectId }) =>

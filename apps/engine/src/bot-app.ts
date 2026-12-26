@@ -121,6 +121,8 @@ export class BotApp {
       },
       'pause.resume': (_: Turn, params: Params<'pause.resume'>) => parts.pauses.resume(params),
       'bot.stop': (_: Turn, params: Params<'bot.stop'>) => parts.bot.stop(params),
+      'chat.rename': (turn: Turn, one: Params<'chat.rename'>) => this.#renames(turn, [one]),
+      'chat.renameMany': (turn: Turn, { chats }: Params<'chat.renameMany'>) => this.#renames(turn, chats),
       'app.settings': (turn: Turn, settings: AppSettings) => this.#asksApp(turn, { do: 'settings', settings }),
       'app.update': (turn: Turn, { when }: { when: 'idle' | 'now' }) => this.#asksApp(turn, { do: 'update', when }),
     }
@@ -217,6 +219,15 @@ export class BotApp {
     const kind = APP_PLACES.find((one) => one === place)
     if (!kind) throw new BotRefused(`There is no place "${inLine(place, 60)}". Places: ${PLACES.join(', ')}.`)
     return { kind }
+  }
+
+  /** Renames chats, with a line in the chat of the bot that gives them back their names. */
+  #renames(turn: Turn, chats: Params<'chat.renameMany'>['chats']): { renamed: number; not?: string } {
+    const renamed = this.#store.renameChats(chats)
+    const many = renamed.length === 1 ? 'A task has another name now.' : `${renamed.length} tasks have other names now.`
+    if (renamed.length > 0) this.#store.append(turn, { type: 'tasks.renamed', id: randomUUID(), renamed, text: many })
+    const left = chats.length - renamed.length
+    return { renamed: renamed.length, ...(left > 0 ? { not: `${left} had that name already.` } : {}) }
   }
 
   /** Asks the app of the user for what only it can do. It stands in the chat, so it is not lost while no app is open. */
@@ -324,6 +335,8 @@ export class BotApp {
         return { label, pause, budget }
       }
       if (does === 'chat.rename') return { title: store.findChat(params.id)?.title }
+      if (does === 'chat.renameMany')
+        return (params as unknown as Params<'chat.renameMany'>).chats.map(({ id }) => store.findChat(id)?.title)
       if (does === 'automation.save' || does === 'automation.remove') return store.findAutomation(params.id)
       if (does === 'idea.remove') return { text: store.findIdea(params.id)?.text }
       if (does === 'preference.save' || does === 'preference.remove')

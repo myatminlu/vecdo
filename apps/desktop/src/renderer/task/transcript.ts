@@ -221,6 +221,8 @@ export type Block =
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
   /** In the chat of Vecdo Bot: a card that it prepared for something that only the user does. */
   | ({ type: 'card.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'card.asked' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it gave another name. */
+  | ({ type: 'tasks.renamed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'tasks.renamed' }>, 'type'>)
   /** In the chat of Vecdo Bot: the tasks that it switched to another login, model or effort. `undone`: taken back since. */
   | ({ type: 'tasks.switched'; key: string; undone: boolean } & Omit<
       Extract<ChatEvent['event'], { type: 'tasks.switched' }>,
@@ -609,6 +611,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'lead.asked':
       case 'lend.asked':
       case 'card.asked':
+        blocks.push({ ...event, key })
+        break
+      case 'tasks.renamed':
         blocks.push({ ...event, key })
         break
       case 'app.asked':

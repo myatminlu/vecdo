@@ -332,6 +332,73 @@ test('in a whole engine the user says what they want, and it is read, changed an
   expect(new Set(asked.map(({ id: one }) => one)).size).toBe(2)
 })
 
+test('six tasks of the user get another name after one sentence of theirs, whatever they do, and Undo gives it back', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, tell, plan, task, led, has, chat, log, checks } = world
+  plan.tasks.set('Work', works)
+  const main = await task('0.1.8: Everything of the bot', 'All of it')
+  const parts = { leadChatId: main.id }
+  const six = [
+    main,
+    await task('0.1.8: Its first part', 'Do it', parts),
+    await task('0.1.8: Its second part', 'Work on it', parts),
+    await task('0.1.8: Not begun'),
+    await led('0.1.8: Of the bot', 'Do it'),
+    await task('0.1.8: Works now', 'Work on it'),
+  ]
+  await task('0.1.8 without a colon stays')
+  for (const name of ['Everything of the bot', 'Its first part', 'Of the bot']) await has(`0.1.8: ${name}`, 'finished')
+  const second = await has('0.1.8: Its second part', 'running')
+  await client().request('turn.stop', { id: second.lastTurn.id })
+  await has('0.1.8: Its second part', 'stopped')
+  await has('0.1.8: Works now', 'running')
+
+  const names = async () =>
+    (await client().request('chat.list', {})).flatMap(({ id: one, title }) =>
+      six.some((each) => each.id === one) ? [title] : [],
+    )
+  const folders = async () =>
+    (await client().request('workspace.list', {})).map(({ id: one, branch, path }) => [one, branch, path])
+  const [before, places] = [await names(), await folders()]
+  const newer = (name: string) => name.replace('0.1.8:', '0.1.9:')
+  const words = 'Rename all tasks that begin with "0.1.8:" to "0.1.9:"'
+  plan.checks = [agreed(words)]
+  const chats = before.map((name) => ({ id: name, title: newer(name) }))
+  const said = await tell(words, doing('chat.renameMany', { chats }))
+  expect(said).toContain('because the owner asked for it')
+  expect(checks()).toHaveLength(1)
+  expect(await names()).toEqual(before.map(newer))
+  // Their branches and folders stay, and what works goes on.
+  expect(await folders()).toEqual(places)
+  await has('0.1.9: Works now', 'running')
+  // The bot knows them by the new names from now on, and the log has the old ones.
+  expect((await log('forYou'))[0]?.text).toContain('0.1.8: Not begun')
+  const read = await tell(
+    'Which is it?',
+    tool('look_in_vecdo', { request: 'chat.list', params: { workspaceId: '0.1.9: Not begun' } }),
+  )
+  expect(read).toContain('0.1.9: Not begun')
+
+  // "Undo" of the line, but not over a name that the user chose since.
+  const [line] = chat.events.flatMap(({ event }) => (event.type === 'tasks.renamed' ? [event] : []))
+  expect(line).toMatchObject({ text: '6 tasks have other names now.' })
+  await client().request('chat.rename', { id: main.id, title: 'Mine' })
+  const undo = (line?.renamed ?? []).map(({ chatId, from, to }) => ({ id: chatId, title: from, from: to }))
+  expect((await client().request('chat.renameMany', { chats: undo })).renamed).toHaveLength(5)
+  expect(await names()).toEqual(before.map((name) => (name === before[0] ? 'Mine' : name)))
+  // Once more changes nothing.
+  expect((await client().request('chat.renameMany', { chats: undo })).renamed).toEqual([])
+})
+
+test('what is no word of the user renames none of their tasks', async () => {
+  const { tell, plan, task, chat } = await setup({ settings: { fullPermission: true } })
+  await task('Shop')
+  plan.checks = [JSON.stringify({ says: 'no', why: 'They asked how it is.' })]
+  const said = await tell('How is it?', doing('chat.renameMany', { chats: [{ id: 'Shop', title: 'Deleted' }] }))
+  expect(said).toContain('They asked how it is.')
+  expect(chat.events.some(({ event }) => event.type === 'tasks.renamed')).toBe(false)
+})
+
 test('it pauses and resumes the tasks of the user as they say, and itself goes on until its turn ends', async () => {
   const { client, tell, plan, task, has, eventsOf, chat, decisions } = await setup({
     settings: { fullPermission: true },

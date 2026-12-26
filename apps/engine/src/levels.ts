@@ -115,6 +115,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'chat.create': 'work',
   'chat.list': 'read',
   'chat.rename': 'work',
+  'chat.renameMany': 'work',
   'chat.read': 'work',
   'chat.unread': 'work',
   'chat.search': 'read',
