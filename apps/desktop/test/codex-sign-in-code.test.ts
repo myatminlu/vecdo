@@ -98,6 +98,8 @@ const press = async (name: string) => {
 /** Until the window asked the engine again how the sign-in gets its answer. */
 const looked = () => act(() => new Promise((resolve) => setTimeout(resolve, 1_100)))
 const shownCode = () => document.querySelector('output')?.textContent ?? null
+/** What the window says went wrong. */
+const said = () => document.querySelector('[role=alert]')?.textContent ?? null
 
 test('Accounts: a Codex whose browser does not come back shows a code, how long it counts, and forgets it', async () => {
   const { client, now, ends, asked } = engine()
@@ -175,18 +177,40 @@ test('Accounts: Cancel and the end of the sign-in take the code off the screen',
   expect(shownCode()).toBeNull()
 })
 
-test('Accounts: a page that does not open and a clipboard that is closed say so, and the code stays', async () => {
-  const { client, now } = engine([codexOf()], { opens: false })
+test('Accounts: a page that does not open says so, and the code stays', async () => {
+  const { client, now, asked } = engine([codexOf()], { opens: false })
   now.state = { by: 'device', why: 'asked' }
   now.given = { code: 'MADE-UPC0D', page: PAGE, left: 60_000 }
   await show(page(client, [codexOf()]))
   await press('Sign in')
   await looked()
   await press('Copy code and open the page')
-  expect(document.querySelector('[role=alert]')?.textContent).toBe('Vecdo could not open your browser.')
+  expect(asked('account.openDevicePage')).toBe(1)
+  expect(said()).toBe('Vecdo could not open your browser.')
+  expect(clipboard.texts).toEqual(['MADE-UPC0D'])
+  expect(shownCode()).toBe('MADE-UPC0D')
+  expect(buttons()).toContain('Copy code and open the page') // it was not opened yet
+})
+
+test('Accounts: a clipboard that is closed says so, and the page opens all the same', async () => {
+  const { client, now, asked } = engine()
+  now.state = { by: 'device', why: 'asked' }
+  now.given = { code: 'MADE-UPC0D', page: PAGE, left: 60_000 }
+  await show(page(client, [codexOf()]))
+  await press('Sign in')
+  await looked()
   clipboard.works = false
   await press('Copy code and open the page')
+  expect(asked('account.openDevicePage')).toBe(1)
+  expect(said()).toBe('Vecdo could not copy the code. Type it on the page as it stands here.')
+  expect(clipboard.texts).toEqual([])
   expect(shownCode()).toBe('MADE-UPC0D')
+  // Once it can be copied, nothing is wrong any more.
+  clipboard.works = true
+  await press('Copy and open it again')
+  expect(asked('account.openDevicePage')).toBe(2)
+  expect(said()).toBeNull()
+  expect(clipboard.texts).toEqual(['MADE-UPC0D'])
 })
 
 test('Add an account shows the code too', async () => {
