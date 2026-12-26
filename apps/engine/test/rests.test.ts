@@ -11,7 +11,9 @@ import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryF
 // A turn whose agent has ended its answer and only waits for its commands in the background: the engine says so of the
 // chat, and what the agent left to the user, so that the apps show the task as waiting for them and not as working.
 
-const status = (...points: string[]) =>
+/** Something that only the user can do, and that the agent waits for. */
+const waitsFor = (text: string) => ({ text, waits: true })
+const status = (...points: (string | object)[]) =>
   `\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Your decision', items: points } })}\n\`\`\`\n`
 const job = (id: string) => ({ id, title: `Job ${id}`, since: 1 })
 const waits = (...ids: string[]): AgentEvent => ({ type: 'jobs', jobs: ids.map(job), waiting: ids.length > 0 })
@@ -85,15 +87,15 @@ test('what the user has to do comes from the status of the answer: its first poi
   expect(todoIn(null)).toBeNull()
   expect(todoIn('Done.')).toBeNull()
   expect(todoIn(`Done.${status()}`)).toBeNull()
-  expect(todoIn(`Look.${status('Sign in  to\nGitHub', 'Then allow it')}`)).toEqual({
+  expect(todoIn(`Look.${status(waitsFor('Sign in  to\nGitHub'), waitsFor('Then allow it'))}`)).toEqual({
     text: 'Sign in to GitHub',
     count: 2,
   })
   // It goes with every change of the chat, so it stays short.
-  expect(todoIn(`Look.${status('x'.repeat(2_000))}`)?.text).toHaveLength(300)
+  expect(todoIn(`Look.${status(waitsFor('x'.repeat(2_000)))}`)?.text).toHaveLength(300)
   // The next answer behind it counts, also when that leaves nothing.
-  expect(todoIn(`Look.${status('Sign in')}Thanks.${status('Allow it')}`)?.text).toBe('Allow it')
-  expect(todoIn(`Look.${status('Sign in')}Thanks.${status()}`)).toBeNull()
+  expect(todoIn(`Look.${status(waitsFor('Sign in'))}Thanks.${status(waitsFor('Allow it'))}`)?.text).toBe('Allow it')
+  expect(todoIn(`Look.${status(waitsFor('Sign in'))}Thanks.${status()}`)).toBeNull()
 })
 
 test('a chat says that its agent only waits, and what the user has to do, until the agent goes on', async () => {
@@ -105,7 +107,7 @@ test('a chat says that its agent only waits, and what the user has to do, until 
   play({ type: 'jobs', jobs: [job('a')], waiting: false })
   expect((await now()).rests).toBeNull()
 
-  play(says(status('Allow the dialog of macOS')), waits('a', 'b'))
+  play(says(status(waitsFor('Allow the dialog of macOS'))), waits('a', 'b'))
   await until((chat) => expect(todoOf(chat)).not.toBeNull())
   const first = await now()
   // The turn still runs: it goes on by itself.
@@ -126,7 +128,7 @@ test('a chat says that its agent only waits, and what the user has to do, until 
   await new Promise((resolve) => setTimeout(resolve, 5))
   play(waits(), says('Not yet.'))
   await until((chat) => expect(chat.rests).toBeNull())
-  play(says(status('Allow the dialog of macOS')), waits('c'))
+  play(says(status(waitsFor('Allow the dialog of macOS'))), waits('c'))
   await until((chat) => expect(todoOf(chat)).not.toBeNull())
   const again = await now()
   expect(again.rests?.todo?.at).toBe(first.rests?.todo?.at)
@@ -141,13 +143,13 @@ test('a chat says that its agent only waits, and what the user has to do, until 
 test('what the user writes answers it, and asked again after that it is new', async () => {
   const { send, now, until, play, end, events } = await setup()
   await send('Release it')
-  play(says(status('Plug in the phone')), waits('a'))
+  play(says(status(waitsFor('Plug in the phone'))), waits('a'))
   await until((chat) => expect(todoOf(chat)).not.toBeNull())
   const before = await now()
   await new Promise((resolve) => setTimeout(resolve, 5))
   await send('It is plugged in')
   await until((chat) => expect(chat.rests).toBeNull())
-  play(says(status('Plug in the phone')), waits('a'))
+  play(says(status(waitsFor('Plug in the phone'))), waits('a'))
   await until((chat) => expect(todoOf(chat)).not.toBeNull())
   const after = await now()
   expect(after.rests?.todo?.at).toBeGreaterThan(before.rests?.todo?.at ?? 0)
@@ -156,7 +158,7 @@ test('what the user writes answers it, and asked again after that it is new', as
   // What it asks next is what the user sees, although the agent used no tool in between.
   await send('It really is')
   await until((chat) => expect(chat.rests).toBeNull())
-  play(says(status('Unlock the phone')), waits('a'))
+  play(says(status(waitsFor('Unlock the phone'))), waits('a'))
   await until((chat) => expect(todoOf(chat)?.text).toBe('Unlock the phone'))
   end()
   await ended(events)
@@ -176,6 +178,26 @@ test('an answer that leaves nothing to the user is only something to read, also 
   await until((chat) => expect(chat.lastSeq).toBeGreaterThan(rests?.seq ?? 0))
   const unread = await client.request('chat.unread', { id: chat.id })
   expect(unread.readSeq).toBe((rests?.seq ?? 0) - 1)
+  end()
+  await ended(events)
+})
+
+test('a note for the user holds nothing up: the chat only waits for its command, and has something to read', async () => {
+  const { send, now, until, play, end, events } = await setup()
+  await send('Release it')
+  play(says(status('Restart the Mac when you have time, then update to 0.1.7')), waits('ci'))
+  await until((chat) => expect(chat.rests).not.toBeNull())
+  const chat = await now()
+  expect(chat.rests).toMatchObject({ jobs: 1, todo: null })
+  expect([todoOf(chat), waitsForUser(chat)]).toEqual([null, false])
+  // What is new to read since the user looked: the answer with the note in it.
+  expect(chat.lastSeq).toBeGreaterThanOrEqual(chat.rests?.seq ?? 0)
+
+  // Beside a real question it is not counted, wherever it stands.
+  play(waits(), says('It is green.'))
+  await until((now) => expect(now.rests).toBeNull())
+  play(says(status('Archive the eight old tasks', { text: 'Release now?', options: ['Now', 'Later'] })), waits('ci'))
+  await until((now) => expect(todoOf(now)).toMatchObject({ text: 'Release now?', count: 1 }))
   end()
   await ended(events)
 })

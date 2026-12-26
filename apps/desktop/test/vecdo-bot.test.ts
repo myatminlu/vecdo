@@ -353,6 +353,11 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     chat.id === started.chat.id ? { ...chat, status: 'interrupted' as const, lined } : chat,
   )
   expect(sideOf({ ...data, chats: soon }, false)).toMatchObject({ look: 'quiet', words: '1 task goes on soon' })
+  // What they dropped goes along for the Decision Box. An older engine says nothing of it.
+  expect(sideOf(data, false)?.dropped).toEqual([])
+  const dropped = [{ chatId: mine.chat.id, turnId: 't', asks: [1] }]
+  const bot = data.bot && { ...data.bot, board: { ...data.bot.board, dropped } }
+  expect(sideOf({ ...data, bot }, false)?.dropped).toEqual(dropped)
 
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)

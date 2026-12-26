@@ -491,7 +491,8 @@ export type Delivered = z.infer<typeof Delivered>
  * never from the words of an agent. `kind` is open, so that an engine to come can tell of more: today `task.finished`,
  * a task ended its turn and Vecdo does not go on with it by itself; `task.asks`, it asks the user a question or a
  * permission that nobody answered; `task.failed`, it failed and Vecdo does not try it again; `task.waits`, it waits for
- * the user, like at a limit that Vecdo cannot go on after by itself.
+ * the user, like at a limit that Vecdo cannot go on after by itself; `task.left`, it asks them something at the end of its
+ * answer, while it only waits for its commands.
  */
 export const WokeTask = z.object({
   kind: z.string(),
@@ -532,6 +533,7 @@ export type Woke = z.infer<typeof Woke>
 const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.finished': ['task finished', 'tasks finished'],
   'task.asks': ['asks', 'ask'],
+  'task.left': ['asks while it waits', 'ask while they wait'],
   'task.failed': ['failed', 'failed'],
   'task.waits': ['waits for you', 'wait for you'],
   'task.stuck': ['task has not moved', 'tasks have not moved'],
@@ -575,6 +577,7 @@ export function offeredWhy(why: readonly ('full' | 'led' | 'unled')[] = []): str
 const WOKE_WORD: Record<string, string> = {
   'task.finished': 'finished',
   'task.asks': 'asks',
+  'task.left': 'asks while it waits for a command',
   'task.failed': 'failed',
   'task.waits': 'waits for you',
   'task.stuck': 'has not moved',
@@ -3223,8 +3226,9 @@ export const Rests = z.object({
   /** How many commands it waits for. */
   jobs: z.int(),
   /**
-   * What the agent left to the user in the status of that answer (`decide`): the first point, and how many there are.
-   * `at`: since when it has asked this, also when it went on in between and asks the same again. `null`: nothing.
+   * What that answer asks the user (`asksIn`): the first point, and how many there are. `at`: since when it has asked
+   * this, also when it went on in between and asks the same again. `null`: nothing, or nothing that waits for the user,
+   * because they handed over everything and are not asked: then it is for Vecdo Bot first (`BotLeft`).
    */
   todo: z.object({ text: z.string(), count: z.int().positive(), at: z.int() }).nullable(),
 })
@@ -3925,6 +3929,23 @@ export const BotAside = z.object({
 })
 export type BotAside = z.infer<typeof BotAside>
 
+/**
+ * What a task asks the user at the end of an answer, while they handed over everything and are not asked: Vecdo Bot had it
+ * first, and left it to them. No permission and nothing that Vecdo could do: they answer it in the chat of the task.
+ */
+export const BotLeft = z.object({
+  workspaceId: Id,
+  chatId: Id,
+  /** The name of the task, and that of its project. */
+  name: z.string(),
+  project: z.string(),
+  asks: z
+    .array(z.object({ text: z.string(), options: z.array(z.string()), recommended: z.string().nullable() }))
+    .min(1),
+  at: z.int(),
+})
+export type BotLeft = z.infer<typeof BotLeft>
+
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0) })
 
 /** What Vecdo Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
@@ -3951,6 +3972,13 @@ export const BotBoard = z.object({
   goals: z.array(BotGoal),
   /** What waits for the user on their list, the newest first, at most a hundred. Older engines do not say it. */
   aside: z.array(BotAside).optional(),
+  /** What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list. Older engines do not say it. */
+  left: z.array(BotLeft).optional(),
+  /**
+   * What the user dropped there of what the last answer of a chat asks, by its number in that answer from 1 (`asksIn`), so
+   * that no device asks it again. Older engines do not say it.
+   */
+  dropped: z.array(z.object({ chatId: Id, turnId: Id, asks: z.array(z.int().positive()) })).optional(),
 })
 export type BotBoard = z.infer<typeof BotBoard>
 
@@ -4042,6 +4070,11 @@ export const BotAction = z.object({
    * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
+  /**
+   * In words. Of what a task asks at the end of an answer there is a row for each question that the bot answered
+   * (`replied`), each that it left to the user (`stays`) and each that they dropped (`passed`), and one when it left none
+   * any more (`settled`).
+   */
   text: z.string(),
   /** The chat that it is about. */
   chatId: Id.nullable(),
@@ -4843,6 +4876,11 @@ export const methods = {
   'bot.away': { params: z.object({}), result: BotAway.nullable() },
   /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
   'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
+  /**
+   * The user does not want what a task asks them on their list (`BotBoard.left`). `at`: that of the entry as they saw it,
+   * so that nothing goes that came there since. Not listed again until they write in that chat.
+   */
+  'bot.dropLeft': { params: z.object({ chatId: Id, at: z.int() }), result: VecdoBot },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */
@@ -5287,6 +5325,7 @@ export class RequestError extends Error {
   }
 }
 
+export * from './asks.ts'
 export * from './away.ts'
 export * from './cards.ts'
 export * from './clean-up.ts'

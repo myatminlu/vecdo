@@ -2,6 +2,7 @@ import {
   type About,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type ChatEvent,
   checksWaitFor,
   type DeciderMerge,
@@ -820,7 +821,7 @@ function steadyCarry(id: string, list: Carried[]): Carried[] {
 const agentCards = new Map<string, { text: string; card: CardLeft | null }>()
 
 /**
- * What the status at the end of a finished answer leaves to the user, as the things of its card, `null` for none. A
+ * What the status at the end of a finished answer asks the user, as the things of its card, `null` for none. A
  * finished answer does not change, so its card is made once, and the memo of the card holds while an agent writes; with
  * other words under the same id, it is made again.
  */
@@ -828,7 +829,8 @@ function agentCardOf(id: string, text: string): CardLeft | null {
   const known = agentCards.get(id)
   if (known?.text === text) return known.card
   const decide = findStatus(text)?.status?.find(({ kind }) => kind === 'decide')
-  const card = decide ? agentLeft(decide) : null
+  const asks = decide ? askingPart(decide, true) : null
+  const card = asks ? agentLeft(asks) : null
   // The newest few hundred are enough for the chats that are open.
   if (!known && agentCards.size >= 500) agentCards.delete(agentCards.keys().next().value ?? '')
   agentCards.set(id, { text, card })

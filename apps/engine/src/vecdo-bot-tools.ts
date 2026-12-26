@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
   type Account,
+  type Ask,
   type Chat,
   Effort,
   FAMILY_NAMES,
@@ -13,6 +14,7 @@ import {
   type Turn,
   type Workspace,
 } from '@vecdo/protocol'
+import { asksText, isTheirs, needsHands, type OpenAsks, openAsks, staysNote } from './asks.ts'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { automationsText } from './automation-words.ts'
@@ -179,7 +181,7 @@ export class BotTools {
       case CARD_TOOL:
         return this.#cards.prepare(caller.turn, text('kind'), args.values)
       case 'message_task':
-        return this.#message(caller.turn, this.#own(text('task')), text('message'), gives)
+        return this.#message(caller.turn, this.#own(text('task')), text('message'), gives, numbersIn(args.answers))
       case 'stop_task':
         return this.#stop(caller.turn, this.#own(text('task')), text('why'))
       case 'switch_tasks':
@@ -610,11 +612,48 @@ export class BotTools {
     return main && managesOf(this.#store, main) === 'main' ? main : null
   }
 
-  async #message(turn: Turn, { workspace, chat }: Task, words: string, { skills, files }: Gives): Promise<string> {
-    const message = words && this.#withSkills(words, skills, workspace.path)
-    if (!message) throw new BotRefused('Say what to tell the task.')
-    hasNoKeys(message)
-    if (message.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
+  /**
+   * What a task asks the owner at the end of its answer, while they are not asked, and which of it this message answers.
+   * Any message closes all of it in the chat, so the bot has to say so: what it does not answer stays the owner's, on their
+   * list and in the next answer of the task, and so does what only they can do, and what is always theirs, like money.
+   * `null`: the task asks nothing.
+   */
+  #asked({ workspace, chat }: Task, answers: number[] | null): (OpenAsks & { answered: Set<number> }) | null {
+    const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
+    if (!open) return null
+    const { asks } = open
+    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(open)))}\n`
+    if (answers === null)
+      throw new BotRefused(
+        `"${workspace.name}" asks the owner this at the end of its answer:${which}Say in answers the numbers of what your message answers, [] for none of it. The rest stays the owner's, on their list. What is about money, passwords, sign-ins, production or a release is always theirs.`,
+      )
+    if (answers.some((n) => !asks[n - 1])) throw new BotRefused(`Say in answers only numbers of these:${which}`)
+    const hands = answers.filter((n) => asks[n - 1] && needsHands(asks[n - 1] as Ask))
+    if (hands.length > 0)
+      throw new BotRefused(
+        `Only the owner can do number ${hands.join(' and ')} themselves, so leave it out of answers.`,
+      )
+    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask))
+    if (theirs.length > 0)
+      throw new BotRefused(
+        `Number ${theirs.join(' and ')} is about what only the owner decides, like money, a password, production or a release, so leave it out of answers, and tell the task nothing that stands for their answer.`,
+      )
+    if (answers.length > 0 && !this.#gate.isAnswering(chat.id))
+      throw new BotRefused('You answer nothing for the owner now, so answers has to be [].')
+    return { ...open, answered: new Set(answers) }
+  }
+
+  async #message(
+    turn: Turn,
+    { workspace, chat }: Task,
+    words: string,
+    { skills, files }: Gives,
+    answers: number[] | null,
+  ): Promise<string> {
+    const told = words && this.#withSkills(words, skills, workspace.path)
+    if (!told) throw new BotRefused('Say what to tell the task.')
+    hasNoKeys(told)
+    if (told.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
     if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
@@ -629,6 +668,9 @@ export class BotTools {
       if (main)
         this.#bot.tellMain(main, `Vecdo Bot wrote to "${inLine(workspace.name, 80)}", a task of this chat, itself.`)
     }
+    const asked = this.#asked({ workspace, chat }, answers)
+    const isOpen = (n: number) => !asked?.answered.has(n) && !asked?.dropped.has(n)
+    const message = told + (asked ? staysNote(asked.asks.filter((_, n) => isOpen(n + 1))) : '')
     const last = chat.lastTurn
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
@@ -641,6 +683,7 @@ export class BotTools {
         )
       }
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)
       const { accountId, model, effort } = last
       this.#runner.start(
@@ -656,6 +699,7 @@ export class BotTools {
       const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
       this.#bot.mayAct()
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
+      if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)
       this.#runner.start(
         { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message, ...given },
@@ -690,6 +734,9 @@ export class BotTools {
     if (!turn || (turn.status !== 'running' && !chat.lined))
       return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
+    const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
+    // Nobody answers it there any more, and it is still the owner's.
+    if (open) this.#bot.noteAsks(chat.id, { asks: open.asks, answered: new Set() })
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
     await this.#runner.stop(turn.id, 'user', 'bot')
     this.#tells(chat.id)
@@ -769,6 +816,9 @@ interface Gives {
   skills: string[]
   files: string[]
 }
+
+/** The numbers that a tool got, `null` when it was given none, not even an empty list. */
+const numbersIn = (given: unknown): number[] | null => (Array.isArray(given) ? given.map(Number) : null)
 
 /** A list of names as a tool got it, all of it: what is too much is refused where it is used, never left out. */
 const listed = (given: unknown): string[] =>

@@ -118,7 +118,8 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const [ms = '1000', ...what] = rest.split(' ')
             const [title, todo] = what.join(' ').split(' | ')
             const jobs = [{ id: 'job-1', title: title || 'A job', since: Date.now() }]
-            const left = todo ? `\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: [todo] } })}\n\`\`\`` : ''
+            const status = JSON.stringify({ decide: { items: [{ text: todo, waits: true }] } })
+            const left = todo ? `\n\n\`\`\`vecdo-status\n${status}\n\`\`\`` : ''
             for (const word of `It runs in the background.${left}`.split(/(?<= )/)) {
               await sleep(delayMs, undefined, { signal: abort.signal })
               yield { type: 'text.delta' as const, text: word }

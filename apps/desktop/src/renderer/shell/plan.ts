@@ -1,12 +1,11 @@
 import {
   type Account,
   ago,
+  asksIn,
   type Chat,
   type GithubRepo,
   GOES_ON_SOON,
-  lastStatusJson,
   type Project,
-  readStatus,
   searchWords,
   todoOf,
   type Workspace,
@@ -91,22 +90,26 @@ export interface LeftToUser {
 const leftIn = new Map<string, LeftToUser | null>()
 
 /**
- * What the last answer of a chat left to the user in its status, `null` for nothing. Only while nothing came after it:
+ * What the last answer of a chat asks the user in its status, `null` for nothing. Only while nothing came after it:
  * any turn that starts closes the points, like in the chat, and so does skipping them (`answeredSince`). While its turn
- * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol).
+ * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol). `dropped`: the
+ * numbers of those that they dropped on the list of what is set aside, on any device (`BotBoard.dropped`).
  */
-export function leftToUser({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>): LeftToUser | null {
+export function leftToUser(
+  { status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>,
+  dropped: readonly number[] = [],
+): LeftToUser | null {
   if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
-  const known = leftIn.get(lastTurn.id)
+  const key = [lastTurn.id, ...dropped].join(' ')
+  const known = leftIn.get(key)
   if (known !== undefined) return known
-  // The last status counts, as in the engine (`todoIn`): an agent that heard more of the user writes another one.
-  const json = lastStatusJson(lastTurn.result)
-  const points = (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
-  const [first] = points
-  const left = first ? { text: inOneLine(first), count: points.length, at: lastTurn.endedAt } : null
+  // As in the engine (`todoIn`): what asks them something. A note is only in the answer, which is unread until then.
+  const asks = asksIn(lastTurn.result).filter((_, n) => !dropped.includes(n + 1))
+  const [first] = asks
+  const left = first ? { text: inOneLine(first.text), count: asks.length, at: lastTurn.endedAt } : null
   // The newest thousand are enough for the chats of a sidebar.
   if (leftIn.size >= 1_000) leftIn.delete(leftIn.keys().next().value ?? '')
-  leftIn.set(lastTurn.id, left)
+  leftIn.set(key, left)
   return left
 }
 

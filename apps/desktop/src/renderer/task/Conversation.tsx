@@ -2,6 +2,7 @@ import {
   type Account,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type DeciderRun,
   type Decision,
   EFFORT_NAMES,
@@ -1224,7 +1225,8 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       if (!card || !decidesApart(card.apart, card.replyId ?? null, keptOf(card.id))) return drawn
       // What the user decides shows in the card under the answer, not in it, and is still what the agent said, like
       // with ⌥: its points come after the answer, where the card is.
-      return [...drawn, ...statusBlocks(statusIn(text).filter(({ kind }) => kind === 'decide'))]
+      const asks = statusIn(text).flatMap((one) => (one.kind === 'decide' ? (askingPart(one, true) ?? []) : []))
+      return [...drawn, ...statusBlocks(asks)]
     })
     const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
     const item = new ClipboardItem({

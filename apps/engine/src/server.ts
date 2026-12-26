@@ -506,6 +506,7 @@ class Connection implements Viewer, Speaker {
       'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
+      'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),

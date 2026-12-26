@@ -157,6 +157,8 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'bot.log': 'read',
   'bot.away': 'read',
   'bot.awaySeen': 'work',
+  // Only their no to a question of a task: it takes one off a list, and allows nothing.
+  'bot.dropLeft': 'work',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',

@@ -5,6 +5,7 @@ import {
   type BotBoard,
   type BotFamily,
   type BotGoal,
+  type BotLeft,
   type BotLogin,
   type BotNote,
   type BotPull,
@@ -14,6 +15,7 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
+import { droppedLast, leftToThem } from './asks.ts'
 import { asksThen } from './let-do.ts'
 import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -221,6 +223,11 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
         },
       ]
     }),
+    left: leftToThem(store, chats, (chat) => ({ name: taskOf(chat).name, project: taskOf(chat).project }), now).slice(
+      0,
+      LISTED,
+    ),
+    dropped: droppedLast(store, chats, now),
   }
 }
 
@@ -342,6 +349,22 @@ function asideLines(board: BotBoard): string[] {
 
 /** The heading of the tasks that wait for their turn, which tells the bot that nobody has to go on with them. */
 const LINED = 'Go on by themselves, one after the other, so leave them'
+/** Which tasks asked the owner something that is on their list, as the bot reads it: without a word of an agent. */
+function leftLines(left: readonly BotLeft[]): string[] {
+  if (left.length === 0) return []
+  const more = left.length > ASIDE_READ ? [`… and ${left.length - ASIDE_READ} more.`] : []
+  const lines = left
+    .slice(0, ASIDE_READ)
+    .map(
+      ({ chatId, name, project, asks }) =>
+        `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: ${count(asks.length, 'question')}`,
+    )
+  return [
+    'Asked at the end of an answer and left to the owner, who answers it in the chat of the task:',
+    ...lines,
+    ...more,
+  ]
+}
 
 /** The status of a task in words, for the bot. */
 const statusOf = ({ status, asksBot, stoppedBy, lined }: BotTask): string =>
@@ -412,6 +435,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
     ...asideLines(board),
+    ...leftLines(board.left ?? []),
     "## The owner's own, which you only see",
     ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
   ]

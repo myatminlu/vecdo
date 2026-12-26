@@ -130,7 +130,7 @@ const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
 - What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside for them without asking you, and tells the task to go on with the rest. The board says what that is.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
-- When a task ends and leaves something for the owner to decide, decide what can be undone yourself, and write to the task to go on with it. What is really theirs stays for them.
+- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
 - Ask them nothing in this chat, and leave out the block with a decision at the end of your answer. When they write to you, answer as always.`
 
@@ -252,6 +252,7 @@ export const BOT_WRITES =
 export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.finished': 'finished its turn',
   'task.asks': 'asks the owner, and nobody has answered yet',
+  'task.left': 'only waits for a command of its own now, and asked the owner something at the end of its answer',
   'task.failed': 'failed, and Vecdo does not try it again',
   'task.waits': 'waits for the owner, and Vecdo cannot go on with it by itself',
   'task.stuck': 'works, but nothing has moved in it for 20 minutes or longer',
@@ -494,7 +495,20 @@ export const BOT_TOOLS: Tool[] = [
     name: 'message_task',
     description:
       'Writes to a task that you lead. One that works takes it in at its next step, one that has ended works again. It is marked as from you, not from the owner.',
-    inputSchema: object({ task: TASK, message: words('What to tell it'), ...GIVES }, ['task', 'message']),
+    inputSchema: object(
+      {
+        task: TASK,
+        message: words('What to tell it'),
+        answers: {
+          type: 'array' as const,
+          items: { type: 'integer' as const },
+          description:
+            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list',
+        },
+        ...GIVES,
+      },
+      ['task', 'message'],
+    ),
     annotations: writes,
   },
   {
