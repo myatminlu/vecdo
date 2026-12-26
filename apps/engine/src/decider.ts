@@ -27,9 +27,11 @@ import {
   type TurnEvent,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, TurnInput } from './adapter.ts'
+import { isSameAsk } from './asked-again.ts'
 import { isOfUser, onlyLooking } from './decisions.ts'
 import { cliMaintenance } from './install.ts'
 import {
+  ANSWERED_BEFORE,
   askedAbout,
   BEGUN_ASKED,
   DECIDER_CHALLENGE_INSTRUCTIONS,
@@ -53,6 +55,7 @@ import {
   deciderMerged,
   deciderMergedAnswer,
   deciderNextRequest,
+  deciderNotNow,
   deciderNotYet,
   deciderNotYetAnswer,
   deciderRequest,
@@ -583,6 +586,9 @@ export class Decider {
     // What the agent left to the user in its status, which the Decider names, so that the user can reply to it there.
     // Only what asks them: a note under it is nothing to decide, here as in the Decision Box.
     const points = asksIn(ended.result).map(({ text }) => text)
+    // What it answered already, so that the agent is not started again and again for the same.
+    const earlier = mode === 'on' ? this.#answeredBefore(ended) : []
+    const worked = this.#store.readTurn(ended.id).some(({ type }) => type === 'tool.started')
     const text = deciderNextRequest(
       this.#asked(ended),
       withoutSecrets(ended.result ?? ''),
@@ -590,6 +596,7 @@ export class Decider {
       this.#style(),
       this.#mayMerge(),
       points.map(withoutSecrets),
+      earlier,
     )
     const input = this.#input(ended, by, DECIDER_NEXT_INSTRUCTIONS, text)
     const words = await this.#runAgent(input, job)
@@ -603,11 +610,24 @@ export class Decider {
       this.#store.changeDeciderRun(id, { status: 'skipped', leftToUser: 'The agent asked nothing.', items: [] })
       return
     }
-    let items: DeciderItem[] = read.map(({ merges: _merges, point, ...item }) => {
+    const verifies = this.#store.getSettings().decider.merge
+    /** The places of those that were left to the user before, and are shown to them already. */
+    const shown = new Set<number>()
+    let items: DeciderItem[] = read.map(({ merges, point, again, ...item }, n) => {
       const topic = DeciderTopic.safeParse(item.topic).data ?? 'other'
       const evidence = item.evidence.map(({ claim, source }) => ({ claim, source, checked: found(input.cwd, source) }))
-      const left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
       const named = point === null ? null : (points[point - 1] ?? null)
+      let left = mode === 'on' ? this.#leftToUser(topic, item.confidence, evidence, sure, item.leave) : null
+      // What was left to the user stays theirs however often and in whatever words it is asked. What it answered is not
+      // answered again where nothing was done since, but for a merge, which the engine verifies anew each time.
+      const before =
+        (again === null ? undefined : earlier[again - 1]) ??
+        earlier.find((one) => (one.leftToUser !== null || !worked) && isSameAsk(one, { ask: item.ask, point: named }))
+      if (before && before.leftToUser !== null) shown.add(n)
+      if (left === null && before) {
+        const merging = topic === 'merge' && merges && verifies
+        left = before.leftToUser ?? (item.now && !merging ? ANSWERED_BEFORE : null)
+      }
       return { ...item, topic, evidence, leftToUser: left, user: null, agreed: null, point: named }
     })
     // What it would do itself and is big is questioned first, all together. Thinking deeply, all of it.
@@ -648,8 +668,8 @@ export class Decider {
       if (merged.kind === 'fix') work = merged.work
       items = items.map((item, n) => {
         if (n !== merging) return item
-        if (merged.kind === 'merged') return { ...item, answer: deciderMerged(merged.merge), reason: '' }
-        if (merged.kind === 'fix') return { ...item, answer: deciderNotYet(merged.why), reason: '' }
+        if (merged.kind === 'merged') return { ...item, answer: deciderMerged(merged.merge), reason: '', now: true }
+        if (merged.kind === 'fix') return { ...item, answer: deciderNotYet(merged.why), reason: '', now: true }
         return merged.kind === 'left' ? { ...item, leftToUser: merged.why } : item
       })
     }
@@ -658,8 +678,9 @@ export class Decider {
     const message = deciderGoesOn(items, work)
     // Only when nobody has written in the chat meanwhile, and nothing runs in it.
     const latest = this.#store.getChat(ended.chatId).lastTurn
-    const goesOn =
-      mode === 'on' && !this.#closed && decided.length > 0 && latest?.id === ended.id && latest.status !== 'running'
+    const isThere = !this.#closed && latest?.id === ended.id && latest.status !== 'running'
+    // An agent that has nothing to do now would only ask the rest once more.
+    const goesOn = mode === 'on' && isThere && decided.some(({ now }) => now !== false)
     this.#store.changeDeciderRun(id, {
       ...{ status: goesOn ? 'decided' : 'advised', items, answer: message, council, decidedAt: Date.now() },
       leftToUser: decided.length === items.length ? null : 'Some of it is for the user.',
@@ -674,9 +695,38 @@ export class Decider {
       return
     }
     const left = items.filter(({ leftToUser }) => leftToUser !== null)
+    const isNew = items.some(({ leftToUser }, n) => leftToUser !== null && !shown.has(n))
     // Not when the user wrote while it thought: they answered it themselves, and a card under their reply would ask again.
-    if (left.length > 0 && run.userAnswer === null) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
+    // While the work goes on, the card that asks the same already stays the one that asks.
+    if (run.userAnswer === null) {
+      if (isThere && !goesOn && decided.length > 0) this.#tell(ended.id, deciderNotNow(decided))
+      if (left.length > 0 && (!goesOn || isNew)) this.#tellLeft(ended.id, deciderLeaves(left, goesOn))
+    }
     if (goesOn) this.#goOn(ended, message)
+  }
+
+  /**
+   * What it answered or left to the user at the end of the turns before this one, since anybody but itself last wrote in
+   * the chat, the oldest first and each once, as it said it last. With what they wrote everything is new.
+   */
+  #answeredBefore(ended: Turn): DeciderItem[] {
+    const turns = this.#turnsOf(ended.chatId)
+    const before = turns.slice(
+      0,
+      turns.findIndex(({ id }) => id === ended.id),
+    )
+    const since = ended.byDecider ? before.findLastIndex((turn) => !turn.byDecider) : before.length
+    const those = new Set(before.slice(Math.max(0, since)).map(({ id }) => id))
+    const answered: DeciderItem[] = []
+    for (const { kind, turnId, items } of this.#store.listDeciderRuns({ chatId: ended.chatId }).toReversed()) {
+      if (kind !== 'next' || !those.has(turnId)) continue
+      for (const item of items ?? []) {
+        const at = answered.findIndex((one) => isSameAsk(one, item))
+        if (at < 0) answered.push(item)
+        else answered[at] = item
+      }
+    }
+    return answered
   }
 
   /**

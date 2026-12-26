@@ -2173,7 +2173,11 @@ For each thing, think briefly: the real problem, the facts you have seen yoursel
 
 Some things are never yours to decide: the main branch, production or publishing (release), unless the request says that the user allowed you to merge the pull request of this task; deleting data, files outside the task or history (data); money (money); keys, passwords, accounts and another agent, model or key (access). Answer them anyway, with the topic, and the user decides. Everything else, also how the product behaves and looks, decide the way the user would, by your own judgment, and say honestly how sure you are. Leave a thing to the user only when it is theirs by what they said or decided, and say why in "leave", in a few words like "you asked to choose the design yourself".
 
-For each thing, give the choices the user has in "options", two to four, each with what happens when they choose it in "means"; when one of them is your answer, "answer" is its label. The user reads them to decide what you leave to them. When the request lists the points that the agent left to the user in its status, "point" is the number of the one this thing is, else null. Write "reason", "leave" and the options the way the user wants to be talked to, when the request says how.
+For each thing, give the choices the user has in "options", two to four, each with what happens when they choose it in "means"; when one of them is your answer, "answer" is its label. The user reads them to decide what you leave to them. When the request lists the points that the agent left to the user in its status, "point" is the number of the one this thing is, else null.
+
+"now" says whether the agent has something to do right away because of your answer. It is false when your answer is to wait, to do it later, or not to do it, and true when the agent should go on, also in another way than it asked. The agent is started again only when something is to be done now, so do not say true for what it only has to note down. When the request lists what you answered before, "again" is the number of the one that the agent asks once more, whatever words it uses now, else null. It is not again when the agent has done that one and asks about the next, like another step or another pull request. An answer that left something to the user still counts: nobody has allowed it since.
+
+Write "reason", "leave" and the options the way the user wants to be talked to, when the request says how.
 
 End with this JSON block and nothing after it. When the message asks or offers nothing, the list is empty.
 \`\`\`json
@@ -2189,7 +2193,9 @@ End with this JSON block and nothing after it. When the message asks or offers n
       "leave": null,
       "merges": false,
       "options": [{ "label": "yes", "means": "what happens when the user chooses it, in a few words" }],
-      "point": null
+      "point": null,
+      "now": true,
+      "again": null
     }
   ]
 }
@@ -2204,12 +2210,23 @@ export function deciderNextRequest(
   style = '',
   merges = false,
   points: string[] = [],
+  earlier: Pick<DeciderItem, 'ask' | 'answer' | 'leftToUser'>[] = [],
 ): string {
   return [
     `What the user asked for in this turn:\n${asked}`,
     `The agent ended its turn with this message:\n${said}`,
     points.length > 0 &&
       `The points that the agent left to the user in its status, by number:\n${points.map((point, n) => `${n + 1}. ${point}`).join('\n')}`,
+    earlier.length > 0 &&
+      `What you answered in this task already since somebody else last wrote to it, by number:\n${earlier
+        .map(({ ask, answer, leftToUser }, n) => {
+          const said =
+            leftToUser === null
+              ? `you answered: ${withoutStop(answer)}`
+              : 'you left it to the user, who has not decided it'
+          return `${n + 1}. ${withoutMark(ask)}: ${said}`
+        })
+        .join('\n')}`,
     taught(lessons),
     merges && MERGE_ALLOWED,
     style && `How the user wants to be talked to, also in your JSON block:\n${style}`,
@@ -2235,6 +2252,10 @@ export interface DeciderNextAnswer {
   options: { label: string; means: string }[]
   /** The number of the point of the agent's status that it is, from 1. `null` when it is none of them. */
   point: number | null
+  /** Whether the agent has something to do right away because of it. */
+  now: boolean
+  /** The number of what the Decider answered before that the agent asks once more, from 1. `null` when it is new. */
+  again: number | null
 }
 
 /** What the Decider answers about the end of a turn. `null` when it gave no block that fits. */
@@ -2242,6 +2263,7 @@ export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
   const data = lastBlock(words)
   if (!data || !Array.isArray(data.items)) return null
   const text = (value: unknown) => (typeof value === 'string' ? value.trim() : '')
+  const place = (value: unknown) => (typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null)
   return data.items
     .filter((item): item is Record<string, unknown> => typeof item === 'object' && item !== null)
     .map((item) => ({
@@ -2258,7 +2280,10 @@ export function readDeciderNext(words: string): DeciderNextAnswer[] | null {
         .map((o) => ({ label: text(o.label), means: text(o.means) }))
         .filter(({ label }) => label)
         .slice(0, MOST_OPTIONS),
-      point: typeof item.point === 'number' && Number.isInteger(item.point) && item.point > 0 ? item.point : null,
+      point: place(item.point),
+      // Said nothing, the agent goes on as before.
+      now: item.now !== false,
+      again: place(item.again),
     }))
     .filter(({ ask, answer }) => ask && answer)
 }
@@ -2344,6 +2369,15 @@ export const deciderMergedAnswer = (merge: { number: number; base: string; sha: 
 /** The answer to a question about merging, when Vecdo found something to fix first. */
 export const deciderNotYetAnswer = (why: string, work: string) =>
   `Not yet. ${why} Fix this first, and ask again when it is done:\n\n${work}`
+
+/** Why something is the user's that the Decider answered before, when its answer did not end the question. */
+export const ANSWERED_BEFORE = 'it answered this before, and the agent asks it once more.'
+
+/** For the user, when what the Decider answered at the end of a turn gives the agent nothing to do now. */
+export const deciderNotNow = (items: Pick<DeciderItem, 'ask' | 'answer' | 'reason'>[]): string =>
+  `The Decider answered, and nothing of it is to do now, so the agent was not started again:\n${items
+    .map(({ ask, answer, reason }) => `- ${withoutMark(ask)}: ${withoutStop(answer)}. ${reason}`.trim())
+    .join('\n')}`
 
 /** What happens next when the Decider leaves things at the end of a turn: the agent goes on with the rest, or waits. */
 export const leftNext = (goesOn: boolean) =>

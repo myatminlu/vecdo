@@ -28,6 +28,7 @@ import {
   forUser,
   hasFullPermission,
   insteadLine,
+  isNotNow,
   isPaused,
   isStepOver,
   LEFT_OUT_THEN,
@@ -662,7 +663,12 @@ function describeNextRun(run: DeciderRun, time: string): string {
   const what = {
     thinking: 'Thinks about it.',
     decided: 'Went on in your place.',
-    advised: run.mode === 'learn' ? 'Answered for itself.' : 'Left it to you.',
+    advised:
+      run.mode === 'learn'
+        ? 'Answered for itself.'
+        : isNotNow(run)
+          ? 'Nothing of it was to do now.'
+          : 'Left it to you.',
     failed: 'Found no answer.',
     skipped: 'Did not think about it.',
   }[run.status]

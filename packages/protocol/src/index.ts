@@ -2406,6 +2406,8 @@ export const DeciderItem = z.object({
   options: z.array(LeftOption).optional(),
   /** The point of the agent's status that it is, which Reply answers. Older engines do not say it. */
   point: z.string().nullable().optional(),
+  /** Whether the agent has something to do right away by the answer. Not when it is to wait or not to do it. Older engines do not say it. */
+  now: z.boolean().optional(),
 })
 export type DeciderItem = z.infer<typeof DeciderItem>
 
@@ -2514,6 +2516,14 @@ export const DeciderRun = z.object({
   decidedAt: z.int().nullable(),
 })
 export type DeciderRun = z.infer<typeof DeciderRun>
+
+/** Whether the Decider answered all that an agent asked at the end of its turn, and nothing of it was to be done then. */
+export const isNotNow = ({ kind, mode, status, items }: DeciderRun): boolean =>
+  kind === 'next' &&
+  mode === 'on' &&
+  status === 'advised' &&
+  !!items?.length &&
+  items.every(({ leftToUser, now }) => leftToUser === null && now === false)
 
 /** The most that agents are told about how the user likes to work. */
 export const MOST_PREFERENCES = 30
