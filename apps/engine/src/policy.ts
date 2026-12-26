@@ -39,7 +39,14 @@ import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from 
 import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { ASSIGNMENT, type Call, callsIn, cmdLine, type Dialect, HOME_WORD, powerShellRuns, programOf } from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
-import { keptForLater, REGISTERED, registersStart, startsByPlace, type Written } from './windows-later.ts'
+import {
+  keptForLater,
+  REGISTERED,
+  registersStart,
+  startsByPlace,
+  startsSomewhere,
+  type Written,
+} from './windows-later.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -971,6 +978,9 @@ function movesFolder({ words }: Call, at: Place): boolean {
 /** The calls of a line with where each runs, after a cd before it. */
 function placedIn(calls: Call[], start: Place): Placed[] {
   let at = start
+  // Where pushd and Push-Location left, which popd and Pop-Location go back to: also a line that only came back was
+  // judged by the folder that it left.
+  const left: Place[] = []
   const moves = calls.filter(({ words: [word = ''] }) => /^(cd|pushd|chdir)$/.test(word)).length
   const plainly = !standing || moves === 0 || movesPlainly(start.line ?? '', moves)
   return calls.map((call) => {
@@ -978,8 +988,25 @@ function placedIn(calls: Call[], start: Place): Placed[] {
     const [program = '', ...rest] = call.words
     // Options of cd: -P of sh, /d of cmd, -Path of PowerShell.
     const target = rest.find((word) => !(at.dialect === 'sh' ? /^-/ : /^[-/]/).test(word))
+    const name = at.dialect === 'sh' ? program : program.toLowerCase()
+    const pushes = name === 'pushd' || name === 'push-location'
+    if (name === 'popd' || name === 'pop-location') {
+      const back = left.pop()
+      // One of another line, or by its number or the name of its list; and for whoever is shown what runs, any.
+      const isKnown = back !== undefined && !standing && !rest.some((word) => /^[-+]/.test(word))
+      at = isKnown ? back : { ...at, unsure: true }
+      return placed
+    }
+    if (pushes) left.push(at)
+    // pushd of sh with nothing or a number goes to one that it left, and cd to a place that is no folder, like a key of
+    // the registry, leaves the folder in which programs run.
+    if (pushes && (target === undefined || /^[-+]\d/.test(target))) {
+      if (at.dialect === 'sh') at = { ...at, unsure: true }
+    } else if (at.dialect === 'powershell' && CHANGES_FOLDER.has(name) && /^\w{2,}:|::/.test(target ?? '')) {
+      return placed
+    }
     // cd without a folder goes home, as the re-review of the freedom fixes found.
-    if (CHANGES_FOLDER.has(at.dialect === 'sh' ? program : program.toLowerCase())) {
+    else if (CHANGES_FOLDER.has(name)) {
       // A name without / . or .. first goes to a folder of CDPATH where it has one, as the re-review of ad28958 found
       // export CDPATH=/tmp/x; cd scripts; ./test.sh run /tmp/x/scripts/test.sh: a folder that Vecdo cannot tell. Not a
       // whole path with a drive on Windows, like C:/work of Git Bash, which is not searched either.
@@ -5653,7 +5680,9 @@ function windowsStarts(program: string, args: string[], call: Call, at: Place): 
       for (const each of [line, ...(dialect === 'sh' ? aliasLines(line) : [])])
         if (each.trim() !== '') jobs.lines.push({ line: each, dialect, folder: homedir() })
   }
-  for (const kept of keptForLater(program.toLowerCase(), args, call.outputs ?? [], at.dialect)) {
+  // Where a name alone lies, as far as Vecdo can tell.
+  const where = at.unsure ? at.line : at.folder
+  for (const kept of keptForLater(program.toLowerCase(), args, call.outputs ?? [], at.dialect, where)) {
     if ('line' in kept) add(kept.line === null ? null : asWritten(kept.line, call, at), 'cmd')
     else if (kept.file.startsWith(REGISTERED)) {
       const text = textKept(kept.text, call, at)
@@ -5670,10 +5699,15 @@ function windowsStarts(program: string, args: string[], call: Call, at: Place): 
 function startsHere(word: string, at: Place): Dialect | null | undefined {
   const file = word.replace(/^%(?:USERPROFILE|HOME)%(?=[\\/]|$)/i, '~')
   const known = !/[$`%]/.test(file)
-  const language = startsByPlace(file)
+  const path = known ? placeOf(file, at) : undefined
+  // A name alone counts by the folder of the line, or by what the line says where Vecdo cannot tell that folder.
+  const alone = !/^([\\/~$%]|[a-z]:)/i.test(file)
+  const said = alone && at.unsure === true ? startsSomewhere(file, at.line ?? '') : undefined
+  const byFolder = alone && path !== undefined ? startsByPlace(path) : undefined
+  const language = [startsByPlace(file), byFolder, said].find((each) => each !== undefined)
   if (language !== undefined) {
-    const path = known ? placeOf(file, at) : undefined
-    return path !== undefined && at.workspace.some((folder) => isInside(path, folder)) ? undefined : language
+    const inTask = path !== undefined && !at.unsure && at.workspace.some((folder) => isInside(path, folder))
+    return inTask ? undefined : language
   }
   // Those of sh are found by `startupWrites` in sh itself.
   if (at.dialect === 'sh' || !STARTUP_NAME.test(file)) return undefined
