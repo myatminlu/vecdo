@@ -1,7 +1,7 @@
 // The way of a new user of Vecdo on Windows, from the installer to the first answer of each agent, and until Vecdo is
 // removed. Each step says how long it took, what the user saw and whether it worked, and the walk goes on when one
 // before it did not, so that one run finds as much as it can.
-import { existsSync, renameSync } from 'node:fs'
+import { existsSync, renameSync, rmSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
@@ -24,6 +24,7 @@ import {
   inGuard,
   inSetup,
   install,
+  isOwnGit,
   local,
   log,
   named,
@@ -53,6 +54,20 @@ import {
   WAITS,
   windows,
 } from './user.mjs'
+
+/** From here on the user has no Git, wherever it was installed to: neither one of the computer, nor one of Vecdo. */
+async function noGit(see) {
+  const { path } = await reading((client) => client.request('git.find', {}))
+  if (path && isOwnGit(path)) {
+    await endAll()
+    rmSync(dirname(dirname(dirname(dirname(path)))), { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
+    await open()
+  } else if (path?.startsWith(local)) renameSync(dirname(dirname(path)), `${dirname(dirname(path))}.again`)
+  else if (path) await ask('no-git')
+  const { path: left } = await reading((client) => client.request('git.find', {}))
+  if (left) throw new Error(`Git is still there: ${left}`)
+  see(path ? `Git is gone again: ${path}` : 'There is none yet')
+}
 
 await computer()
 await install('install', 'The installer, opened with a double click', setup)
@@ -121,6 +136,10 @@ await step('sign-in-cancel', 'The browser is closed without a sign-in', async ({
   await shot('closed-browser')
   if (start === 'disabled')
     throw new Error('The button that starts Vecdo is dead while the sign-in waits for a browser that is closed')
+  await view.click({ text: 'Cancel', near: agent.name, apart: others(agent.name) })
+  const cancelled = await follow(see, 15, ({ rows }) => !WAITS.test(rows[0].says))
+  await shot('cancelled')
+  if (!cancelled) throw new Error('15 s after "Cancel" the sign-in still waits')
 })
 
 await step('sign-in-all', 'All sign-ins clicked, one right after the other', async ({ see, shot, screen }) => {
@@ -155,24 +174,19 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   if (!all) throw new Error('After 7 minutes a sign-in still waits')
 })
 
-/** The steps after this one are those of a user without Git, wherever its installer put it. */
-async function takeGitAway(path) {
-  const folder = dirname(dirname(path))
-  if (folder.startsWith(local)) renameSync(folder, `${folder}.again`)
-  else await ask('no-git')
-  const { path: left } = await reading((client) => client.request('git.find', {}))
-  if (left) throw new Error(`Git is still there: ${left}`)
-}
-await step('git-install', 'Git, with the button of the setup', async ({ see, shot, screen }) => {
-  await view.click({ text: 'Install', near: GIT, apart: AGENTS.map(({ name }) => name) })
+await step('git-install', 'Git, from the setup', async ({ see, shot, screen }) => {
+  // Vecdo gets it by itself, or the user has to press "Install".
+  await view.click({ text: 'Install', near: GIT, apart: AGENTS.map(({ name }) => name) }, 3).then(
+    () => see(`The user pressed "Install" of ${GIT}`),
+    () => see('There is nothing to press'),
+  )
   await sleep(15_000)
   screen('asks')
-  const over = await follow(see, 6 * 60, ({ git }) => !INSTALLS.test(git))
+  const over = await follow(see, 15 * 60, ({ git }) => !INSTALLS.test(git))
   await shot('git')
-  screen('git-screen')
   const { path } = await reading((client) => client.request('git.find', {}))
   see(`Git: ${path}`)
-  if (path) await takeGitAway(path)
+  if (path) await noGit(see)
   if (!over || !path) throw new Error('Git is not installed')
 })
 
@@ -180,7 +194,7 @@ await step(
   'close-in-the-middle',
   'Vecdo is closed while a sign-in waits',
   async ({ see, shot }) => {
-    await view.click({ like: '^(Sign in|Try again|Retry)$', near: 'Claude Code', apart: others('Claude Code') })
+    await view.click({ like: '^(Sign in|Try again|Retry)$', near: 'Claude Code', apart: others('Claude Code') }, 90)
     await sleep(6_000)
     const [window] = windows().filter(({ name, title }) => name === 'Vecdo' && title)
     desk('close', String(window.handle))
@@ -277,10 +291,13 @@ if (!GUARD) {
   await hi(AGENTS[1], PROJECTS[1], ', on a Windows without the guard', 'no-guard', { told: /Full access/ })
   await fullAccess(PROJECTS)
 }
-// Without Git an agent may not answer, but then Vecdo has to say that Git is missing, and what to do.
-const noGit = { git: false, told: /install git/i }
-await hi(AGENTS[1], PROJECTS[0], ', without Git on the computer', 'no-git', noGit)
-await hi(AGENTS[1], PROJECTS[1], ', without Git on the computer', 'no-git-folder', noGit)
+// Every task needs Git, and a new user does not know that.
+await step('no-git', 'There is no Git when the first task starts', async ({ see }) => {
+  await noGit(see)
+  await vecdoShows()
+})
+await hi(AGENTS[1], PROJECTS[0], ', without Git on the computer', 'no-git', { git: false })
+await hi(AGENTS[1], PROJECTS[1], ', without Git on the computer', 'no-git-folder', { git: false })
 await step('git', 'Git is installed, and Vecdo is opened again', async ({ see }) => {
   await ask('git')
   await endAll()

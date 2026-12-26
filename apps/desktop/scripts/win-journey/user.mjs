@@ -68,6 +68,10 @@ export const AGENTS = [
   },
 ]
 export const GIT = 'Git for Windows'
+/** Whether the git at `path` is the one that Vecdo gets itself on a computer without one. */
+export const isOwnGit = (path) => path.toLowerCase().startsWith(`${data.toLowerCase()}\\`)
+/** How long Vecdo may take to get it: the runner with an ARM processor unpacks it slowly. */
+const GIT_SECONDS = 15 * 60
 /** What a row of the setup says while its sign-in waits for the browser, and while its program is installed. */
 export const WAITS = /Signing in|Waiting/i
 export const INSTALLS = /Installing…|installer runs/i
@@ -276,8 +280,10 @@ export async function follow(see, seconds, done) {
   for (const last = Date.now() + seconds * 1_000; ; await sleep(1_000)) {
     const now = await setUp()
     const words = `${now.rows.map(({ says }) => says).join(' | ')} | ${now.git} | Start: ${now.start}`
-    if (words !== before) see(words)
-    before = words
+    // The time that a row counts is no change.
+    const still = words.replace(/\d+/g, '')
+    if (still !== before) see(words)
+    before = still
     if (done(now)) return now
     if (Date.now() > last) return null
   }
@@ -508,9 +514,11 @@ export const install = (id, title, file) =>
           ({ kind, text, enabled }) =>
             enabled &&
             /^Button$/i.test(kind) &&
-            /^&?(next|install|finish|ok|close|retry)\b/i.test(text.replace('&', '')),
+            /^(next|install|finish|ok|close|retry)\b/i.test(text.replace('&', '')) &&
+            // While the installer opens Vecdo, its window goes by itself, so nobody has to close it.
+            !(/^&?close/i.test(text) && /Opening Vecdo|not opened yet/.test(words)),
         )
-        if (next && !clicked.has(`${words}`)) {
+        if (next && !clicked.has(words)) {
           clicked.add(words)
           of(handle, 'page')
           see(`The user presses "${next.text}"`)
@@ -619,6 +627,8 @@ export const inGuard = (id, title, { browser = false } = {}) =>
 
 /** What a click on "Sign in" of an agent opens, after how long. */
 export async function signIn(see, { name }, known) {
+  // A button that has just come takes no click yet, because that one was meant for what stood there before.
+  await sleep(1_000)
   const began = Date.now()
   await view.click({ like: '^(Sign in|Try again|Retry)$', near: name, apart: others(name) })
   see(`Pressed "Sign in" of ${name}`)
@@ -640,8 +650,8 @@ export async function signIn(see, { name }, known) {
 }
 
 /**
- * "HI" to an agent: until its answer. `browser`: while one is open. `git: false`: on a computer without Git. `told`: what
- * the user may be told instead of an answer, when it says what to do.
+ * "HI" to an agent: until its answer. `browser`: while one is open. `git: false`: on a computer without Git, which only
+ * Vecdo can have got. `told`: what the user may be told instead of an answer, when it says what to do.
  */
 export const hi = (agent, project, when, id, { browser = false, git = true, told = null } = {}) =>
   step(`hi-${id}-${agent.family}`, `HI to ${agent.name} in "${project.name}"${when}`, async ({ see, shot }) => {
@@ -649,12 +659,18 @@ export const hi = (agent, project, when, id, { browser = false, git = true, told
     else seeOpen(see)
     if (!git) {
       const { path } = await reading((client) => client.request('git.find', {}))
-      if (path) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
+      if (path && !isOwnGit(path)) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
+      see(path ? `Vecdo got a Git of its own: ${path}` : 'There is no Git')
     }
     const sent = await send('HI', { project: project.name, agent: agent.login })
     see('Sent')
     try {
-      const chat = await ending(sent, 120)
+      if (!git) {
+        await sleep(3_000)
+        see(`Meanwhile the window says: ${await shown()}`)
+        await shot('meanwhile')
+      }
+      const chat = await ending(sent, git ? 120 : GIT_SECONDS)
       see(
         `${chat.status}: ${chat.lastTurn?.failure ? `${chat.lastTurn.failure.reason}: ${chat.lastTurn.failure.message}` : chat.lastTurn?.result}`,
       )
