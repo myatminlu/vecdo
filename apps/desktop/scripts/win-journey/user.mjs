@@ -49,6 +49,7 @@ export const AGENTS = [
   },
   { family: 'antigravity', name: 'Antigravity', program: join(local, 'agy', 'bin', 'agy.exe'), cli: 'agy' },
 ]
+export const GIT = 'Git for Windows'
 export const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
 
 // What is written down.
@@ -228,11 +229,11 @@ export const inSetup = async () => (await view.text()).includes('Set up Vecdo')
 export const setupShows = () => until('The setup', inSetup, 90, 200)
 export const inVecdo = () => view.run(() => document.querySelector('nav[aria-label="Sidebar"]') !== null)
 export const vecdoShows = () => until('The sidebar', inVecdo, 90)
-/** What stands at each agent in the setup, and whether the button that starts Vecdo can be pressed. */
+/** What stands at each agent and at Git in the setup, and whether the button that starts Vecdo can be pressed. */
 export const setUp = () =>
   view.run(
-    (agents, start) => {
-      const rows = agents.map(({ name, apart }) => {
+    (agents, git, start) => {
+      const [gitRow, ...rows] = [git, ...agents].map(({ name, apart }) => {
         const title = [...document.querySelectorAll('p')].find((p) => p.textContent.trim() === name)
         let part = title
         while (part?.parentElement && !apart.some((other) => part.parentElement.textContent.includes(other)))
@@ -241,9 +242,10 @@ export const setUp = () =>
         return { name, says: part ? part.innerText.replace(/\s+/g, ' ').trim() : 'not there' }
       })
       const button = [...document.querySelectorAll('button')].find((b) => new RegExp(start).test(b.textContent.trim()))
-      return { rows, start: button ? (button.disabled ? 'disabled' : 'can be pressed') : 'not there' }
+      return { rows, git: gitRow.says, start: button ? (button.disabled ? 'disabled' : 'can be pressed') : 'not there' }
     },
-    AGENTS.map(({ name }) => ({ name, apart: others(name) })),
+    AGENTS.map(({ name }) => ({ name, apart: [GIT, ...others(name)] })),
+    { name: GIT, apart: AGENTS.map(({ name }) => name) },
     START,
   )
 /** Follows the setup until `done`, and writes down each change of what it says. */
@@ -251,7 +253,7 @@ export async function follow(see, seconds, done) {
   let before = ''
   for (const last = Date.now() + seconds * 1_000; ; await sleep(1_000)) {
     const now = await setUp()
-    const words = `${now.rows.map(({ says }) => says).join(' | ')} | Start: ${now.start}`
+    const words = `${now.rows.map(({ says }) => says).join(' | ')} | ${now.git} | Start: ${now.start}`
     if (words !== before) see(words)
     before = words
     if (done(now)) return now

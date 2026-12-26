@@ -137,16 +137,23 @@ const tell = () => {
   process.stdout.write(words.slice(told))
   told = words.length
 }
+const answer = (what, fn) => {
+  const asked = join(out, `ask-${what}`)
+  if (!existsSync(asked)) return
+  fn()
+  rmSync(asked)
+}
 const last = Date.now() + MOST_MS
 while (code === null && Date.now() < last) {
   await sleep(1_000)
   tell()
   // What the user does outside Vecdo and needs an administrator for: Git, as its installer puts it there.
-  const wantsGit = join(out, 'ask-git')
-  if (existsSync(wantsGit)) {
+  answer('git', () => {
     if (existsSync(hidden)) renameSync(hidden, git)
-    rmSync(wantsGit)
-  }
+  })
+  answer('no-git', () => {
+    if (existsSync(git)) renameSync(git, `${git}.again`)
+  })
 }
 tell()
 if (code === null) console.log(`The walk did not end within ${MOST_MS / 60_000} minutes`)

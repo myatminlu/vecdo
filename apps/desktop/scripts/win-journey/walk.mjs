@@ -15,6 +15,7 @@ import {
   ending,
   follow,
   forget,
+  GIT,
   hi,
   inGuard,
   install,
@@ -138,6 +139,20 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   const all = await follow(see, 7 * 60, ({ rows }) => rows.every(({ says }) => !/Signing in|Waiting/i.test(says)))
   await shot('all-over')
   if (!all) throw new Error('After 7 minutes a sign-in still waits')
+})
+
+await step('git-install', 'Git, with the button of the setup', async ({ see, shot, screen }) => {
+  await view.click({ text: 'Install', near: GIT, apart: AGENTS.map(({ name }) => name) })
+  await sleep(15_000)
+  screen('asks')
+  const over = await follow(see, 6 * 60, ({ git }) => !/Installing/.test(git))
+  await shot('git')
+  screen('git-screen')
+  const { path } = await reading((client) => client.request('git.find', {}))
+  see(`Git: ${path}`)
+  // The next steps are those of a user who has none.
+  if (path) await ask('no-git')
+  if (!over || !path) throw new Error('Git is not installed')
 })
 
 await step(
