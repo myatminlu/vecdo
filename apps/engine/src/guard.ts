@@ -659,8 +659,8 @@ const WINDOWS_SECRET_READS = [
   'AppData/Roaming/gnupg/private-keys-v1.d',
   '_netrc',
   // The passwords and cookies of the browsers, and Local State with the key of their cookies. The cookies by their folder
-  // Network and never by their file: a browser that runs shares it with nobody, and Windows then starts nothing in the
-  // guard whose policy names it (0x80070020), while a folder stays closed with all in it, also once the browser ended.
+  // Network, as a browser that runs shares their file with nobody: a folder stays closed with all in it, whatever has a
+  // file in it open, also once the browser ended (`named` in `windowsGuardThrough`).
   ...WINDOWS_CHROMIUM.flatMap((data) => [
     `${data}/Local State`,
     ...['Login Data*', 'Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
@@ -2133,6 +2133,17 @@ function windowsGuardThrough(
     const unreadable = [...own, ...PRIVATE, ...secrets.flatMap(expanded), ...windowsKeysInAgent(home), ...out]
       .filter((path) => existsSync(dirname(path)))
       .map((path) => (existsSync(path) ? realEntry(path) : join(realPath(dirname(path)), basename(path))))
+    // Nothing in a folder that is closed already, unless something between them is open again: Windows opens every place
+    // that the policy names, and starts nothing while a program shares one with nobody (0x80070020), as Vecdo itself and
+    // the browsers do with their cookies.
+    const named = unreadable.filter(
+      (path) =>
+        !unreadable.some(
+          (above) =>
+            isInside(above, dirname(path)) &&
+            ![...open, ...closed].some((between) => isInside(above, between) && isInside(between, path)),
+        ),
+    )
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     if (!sealed.done) {
       sealClosed([folder], helper)
@@ -2142,7 +2153,7 @@ function windowsGuardThrough(
     const reach = network
       ? { environment: networkEnvironment(network, helper), path: network.bin ? [network.bin] : [] }
       : {}
-    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, ...reach }), { mode: 0o600 })
+    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable: named, ...reach }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
   }
   if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)

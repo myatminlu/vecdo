@@ -241,7 +241,7 @@ test('an error of no known kind is tried twice, not ten times', async () => {
 
 test('an agent that Windows does not start in the guard is tried twice, not ten times, and the chat says what is in the way', async () => {
   const why =
-    'Could not start the program in the guard: msedge.exe (process 4711) keeps a file to itself that the guard has to protect. End it, also in the background, and try again. The file: C:\\x (0x80070020)'
+    'Could not start the program in the guard: msedge.exe (process 4711) keeps a file to itself that the guard has to protect. Try again when that program is done with it or closed. The file: C:\\x (0x80070020)'
   const { inputs, say } = await setup({ plays: Array.from({ length: 5 }, () => new Error(why)) })
   const events = await say('Go')
   expect(triesIn(events).map(({ attempt, of }) => [attempt, of])).toEqual([
@@ -254,7 +254,7 @@ test('an agent that Windows does not start in the guard is tried twice, not ten 
   const [first] = events.filter(({ event }) => event.type === 'retry')
   const line = first?.event.type === 'retry' ? retryLine(first.event, first.at) : ''
   expect(line).toContain('msedge.exe (process 4711) keeps a file to itself')
-  expect(line).toContain('End it, also in the background, and try again.')
+  expect(line).toContain('Try again when that program is done with it or closed.')
 })
 
 test('while the internet is not there no try is used: it waits for the network and tries then', async () => {

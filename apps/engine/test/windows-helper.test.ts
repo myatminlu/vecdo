@@ -598,6 +598,30 @@ async function heldAlone(path: string): Promise<() => Promise<void>> {
   }
 }
 
+test('the guard of Windows names nothing in a folder that it closes already, like the cookies that a browser or Vecdo itself keeps to itself', () => {
+  const home = realPath(temporaryFolder())
+  const roaming = join(home, 'AppData', 'Roaming')
+  const folders = [
+    join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'Default', 'Network'),
+    join(roaming, 'Vecdo', 'Network'),
+    join(roaming, 'Vecdo', 'Partitions', 'vecdo-browser', 'Network'),
+    join(roaming, 'Opera Software', 'Opera Stable', 'Network'),
+  ]
+  const [account, open] = [join(home, 'account'), join(home, 'account', 'open')]
+  const login = join(open, 'login.json')
+  for (const folder of [...folders, open]) mkdirSync(folder, { recursive: true })
+  for (const folder of folders) for (const name of ['Cookies', 'Cookies-journal']) writeFileSync(join(folder, name), 'x')
+  writeFileSync(join(account, 'auth.json'), 'x')
+  writeFileSync(login, 'x')
+  keepUnreadable(account, join(account, 'auth.json'), login)
+  const guard = windowsGuard('vecdo-windows.exe', join(home, 'policies'), home)
+  const [, , , file = ''] = guard(['program'], [open])
+  const { unreadable } = JSON.parse(readFileSync(file, 'utf8')) as { unreadable: string[] }
+  expect(unreadable.filter((path) => folders.some((folder) => path.startsWith(folder))).sort()).toEqual(folders.sort())
+  // But what lies in a folder that is open again inside a closed one is named, else it would be open too.
+  expect(unreadable.filter((path) => path.startsWith(account))).toEqual([account, login])
+})
+
 test.runIf(guarded)(
   'in the guard of Windows an agent starts while a browser keeps its cookies to itself, and reads them neither then nor once the browser ended',
   async () => {
@@ -671,7 +695,7 @@ test.runIf(guarded)(
     // The agent names the folder itself, so it needs it: then nothing starts, and it says which program and which file.
     for (const said of [await start(), await start([folder])]) {
       expect(said).toMatch(
-        /^Could not start the program in the guard: powershell\.exe \(process \d+\) keeps a file to itself that the guard has to protect\. End it/,
+        /^Could not start the program in the guard: powershell\.exe \(process \d+\) keeps a file to itself that the guard has to protect\. Try again when/,
       )
       expect(said).toContain(`The file: ${path} (0x80070020)`)
       expect(isGuardFailure(said)).toBe(true)

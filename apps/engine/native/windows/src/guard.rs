@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,7 +16,9 @@ use mxc_sdk::v1::{
 };
 use serde::Deserialize;
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use crate::holders::Inside;
@@ -179,16 +182,22 @@ pub fn run(command: String, policy: &Policy) -> Result<u32, String> {
     }
 }
 
-/// Whether another program has a file open and shares it with nobody. Opened and closed again, never read. A folder does
-/// not open this way at all, with another error.
+/// Whether another program has a file or a folder open in a way that Windows makes no container beside: it shares it with
+/// nobody, or may delete it, as Windows itself lets nobody delete what it opens for the policy. Opened the same way and
+/// closed again, never read.
 fn is_held(path: &str) -> bool {
-    std::fs::File::open(path).is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
 /// The policy with more closed: the folder of each file that may not be read and that a program keeps to itself, in the
 /// place of that file, as Windows takes a folder whatever is open in it. So a browser that keeps one more of its files
 /// that way stops no agent. `None` when no such file is there, or when `command` needs the folder of one: because the
-/// policy opens something in it, or it is the home folder or above it, or the program is in it or works there.
+/// policy opens something in it, or it is the home folder or above it, or a program that it starts is in it, or it works there.
 fn by_folder(policy: &Policy, command: &str) -> Option<Policy> {
     let (kept, free): (Vec<String>, Vec<String>) = policy.unreadable.iter().cloned().partition(|path| is_held(path));
     if kept.is_empty() {
@@ -197,6 +206,7 @@ fn by_folder(policy: &Policy, command: &str) -> Option<Policy> {
     let line = command.to_lowercase().replace('/', "\\");
     let needed: Vec<PathBuf> = [PathBuf::from(std::env::var_os("USERPROFILE")?), std::env::current_dir().ok()?]
         .into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|path| path.is_absolute()))
         .chain(policy.writable.iter().chain(&policy.closed).chain(&policy.path).map(PathBuf::from))
         .collect();
     let mut unreadable = free;
@@ -213,13 +223,14 @@ fn by_folder(policy: &Policy, command: &str) -> Option<Policy> {
 }
 
 /// Which program keeps which file of the policy to itself, and what the user does then, in one line that says the most
-/// first, as a chat shows only its beginning. `None` when no such file is there any more.
+/// first, as a chat shows only its beginning. It may be a virus scanner, so it never says to end that program. `None`
+/// when no such file is there any more.
 fn held(policy: &Policy) -> Option<String> {
     let file = policy.unreadable.iter().chain(&policy.closed).chain(&policy.writable).find(|path| is_held(path))?;
     let programs = crate::holders::of_files(&[PathBuf::from(file)]);
     let who = if programs.is_empty() { "another program".to_owned() } else { programs.join(", ") };
     Some(format!(
-        "{who} keeps a file to itself that the guard has to protect. End it, also in the background, and try again. The file: {file} ({HELD})"
+        "{who} keeps a file to itself that the guard has to protect. Try again when that program is done with it or closed. The file: {file} ({HELD})"
     ))
 }
 
@@ -278,7 +289,6 @@ mod tests {
 
     #[test]
     fn a_file_that_a_program_keeps_to_itself_is_named_with_the_program() {
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = std::env::temp_dir().join(format!("vecdo-held-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (free, kept) = (folder.join("free"), folder.join("kept"));

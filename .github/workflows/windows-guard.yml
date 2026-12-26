@@ -72,17 +72,12 @@ jobs:
         run: cargo build --release --locked
       - working-directory: apps/desktop
         run: node node_modules/electron/install.js
-      - run: pnpm vitest run apps/engine/test/probe-locked.test.ts
+      - run: pnpm vitest run apps/engine/test/probe-held.test.ts
       - if: always()
         shell: bash
-        run: cat "$RUNNER_TEMP/probe.txt"
-      # Red: the new tests with the guard.ts of main.
+        run: cat "$RUNNER_TEMP/held.txt"
       - if: always()
-        continue-on-error: true
-        shell: bash
-        run: |
-          git fetch -q --depth 1 origin main && git checkout FETCH_HEAD -- apps/engine/src/guard.ts
-          pnpm vitest run apps/engine/test/windows-helper.test.ts -t "browser keeps its cookies"
+        run: pnpm vitest run apps/engine/test/windows-helper.test.ts -t "browser|keeps to itself"
       - if: always()
         working-directory: apps/engine/native/windows
-        run: cargo test --release --locked held
+        run: cargo test --release --locked keeps_to_itself
