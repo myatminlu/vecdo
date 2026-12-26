@@ -745,6 +745,7 @@ async function* follow(
   let ended = false
   let heard: (() => void) | undefined
   server.onRequest = (message) => answerRequest(message, input, refusals)
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, { method, params }) => {
       if (!line.includes('_chunk"')) input.log(line)
