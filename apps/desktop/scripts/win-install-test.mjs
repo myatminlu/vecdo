@@ -4,7 +4,7 @@
 //
 // A new installation; one over a Vecdo that is open; one over the releases that are given, like 0.1.7 that is open and
 // still in its setup; the silent way in which electron-updater runs the installer, without any window; a second installer
-// while one works; a drive without room; files that an antivirus took away; and a user whose name has a space and
+// while one works; drives without room, for Vecdo and for the temporary files; one small file that an antivirus took away; and a user whose name has a space and
 // letters that are not English. Pictures of each step go to dist/installer.
 //
 //   node apps/desktop/scripts/win-install-test.mjs [0.1.5 0.1.6 0.1.7]
@@ -58,7 +58,8 @@ const button = (window, words) => {
 }
 const vecdoWindow = (program = vecdo) =>
   windows().find((one) => one.kind === 'Chrome_WidgetWin_1' && one.title === 'Vecdo' && same(one.program, program))
-const open = (args = [], program = setup) => spawn(program, args, { stdio: 'ignore' })
+const open = (args = [], program = setup, env = {}) =>
+  spawn(program, args, { stdio: 'ignore', env: { ...process.env, ...env } })
 const ended = (child, what, seconds = 60) =>
   until(what, () => (child.exitCode === null ? null : { code: child.exitCode }), seconds)
 const silently = (program) => execFileSync(program, ['/S'], { stdio: 'inherit' })
@@ -241,10 +242,10 @@ const cases = {
     installedOnce()
   },
 
-  async 'Files that something took away: it does not say that Vecdo is installed'() {
+  async 'One small file that something took away: it does not say that Vecdo is installed'() {
     await clean()
     const child = open()
-    const victim = join(app, 'LICENSES.chromium.html')
+    const victim = join(app, 'resources', 'app', 'package.json')
     let gone = false
     await until(
       'the last page',
@@ -276,13 +277,20 @@ const cases = {
       ].join('\r\n'),
     )
     execFileSync('diskpart.exe', ['/s', script], { stdio: 'inherit' })
-    const child = open(['/D=V:\\vecdo'])
-    const said = await until('it to say so', () => installerWindow(/MB of free space/), 60)
-    console.log(`  It says: ${wordsOf(said).replaceAll('\n', ' | ')}`)
-    shot('no-room', said)
-    press(button(said, /^Cancel$/))
-    await ended(child, 'the installer to end')
+    const refused = async (name, args, env) => {
+      const child = open(args, setup, env)
+      const said = await until('it to say so', () => installerWindow(/MB of free space on V:/), 60)
+      console.log(`  ${name}: ${wordsOf(said).replaceAll('\n', ' | ')}`)
+      shot(name, said)
+      press(button(said, /^Cancel$/))
+      await ended(child, 'the installer to end')
+    }
+    await refused('no-room', ['/D=V:\\vecdo'])
     check(!existsSync('V:\\vecdo\\Vecdo.exe') && entries().length === 0, 'Nothing was installed')
+    // The temporary folder there, and Vecdo on the drive that has room: an old version has to stay.
+    silently(setup)
+    await refused('no-room-for-temporary-files', [], { TEMP: 'V:\\', TMP: 'V:\\' })
+    installedOnce()
   },
 }
 

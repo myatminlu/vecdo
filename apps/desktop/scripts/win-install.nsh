@@ -44,6 +44,19 @@ Var vecdoButton
   SendMessage $0 ${WM_SETTEXT} 0 "STR:${TEXT}"
 !macroend
 
+; Takes a file that is there off the size in $0 and the number of files in $1.
+!macro vecdoWithout FILE
+  ${If} ${FileExists} "${FILE}"
+    StrCpy $2 0
+    FileOpen $3 "${FILE}" r
+    FileSeek $3 0 END $2
+    FileClose $3
+    IntOp $2 $2 / 1024
+    IntOp $0 $0 - $2
+    IntOp $1 $1 - 1
+  ${EndIf}
+!macroend
+
 ; In customCheckAppRunning (win-uninstall.nsh), the first thing after electron-builder put its small banner over the
 ; window: the banner goes, and the window with the bar comes back.
 !macro vecdoGetReady
@@ -128,18 +141,32 @@ Var vecdoButton
     ${Loop}
   FunctionEnd
 
-  ; Whether the drive has room, before anything is changed: electron-builder removes the old version first, and says of a
-  ; full disk that Vecdo cannot be closed. The files are there twice for a while, and the installer too.
+  ; Whether there is room, before anything is changed: electron-builder removes the old version first, and says of a full
+  ; disk that Vecdo cannot be closed. It puts the package and all files of it into the temporary folder, and copies them
+  ; from there to where Vecdo is, which has the room of the old version when there was one. These can be two drives.
   Function vecdoRoom
     ${GetRoot} "$INSTDIR" $0
     ${GetRoot} "$TEMP" $1
     IntOp $2 ${ESTIMATED_SIZE} / 1024
     IntOp $3 $2 / 2
     IntOp $3 $3 + $2
-    ${If} $0 == $1
-    ${AndIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-      IntOp $3 $3 + $2
+    ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      StrCpy $2 0
     ${EndIf}
+    ${If} $0 == $1
+      IntOp $3 $3 + $2
+    ${ElseIf} $2 > 0
+      StrCpy $5 $3
+      StrCpy $3 $2
+      Call vecdoRoomOn
+      StrCpy $3 $5
+    ${EndIf}
+    StrCpy $0 $1
+    Call vecdoRoomOn
+  FunctionEnd
+
+  ; Whether the drive $0 has $3 MB.
+  Function vecdoRoomOn
     ${Do}
       ClearErrors
       ${DriveSpace} "$0\" "/D=F /S=M" $4
@@ -161,11 +188,17 @@ Var vecdoButton
   FunctionEnd
 
   ; Whether all of Vecdo is there: a full disk or an antivirus can take files away, which electron-builder does not see.
+  ; As many files as win.mjs counted, and as large together, without the two that electron-builder adds.
   Function vecdoInstalled
     !insertmacro vecdoSay "Checking the files..."
     StrCpy $vecdoState "installed"
     ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
-    ${If} $0 < ${ESTIMATED_SIZE}
+    !insertmacro vecdoWithout "$INSTDIR\${UNINSTALL_FILENAME}"
+    !insertmacro vecdoWithout "$INSTDIR\resources\elevate.exe"
+    ; Both are in whole KB, this one without the rest and ESTIMATED_SIZE rounded.
+    IntOp $0 $0 + 1
+    ${If} $1 < ${VECDO_FILES}
+    ${OrIf} $0 < ${ESTIMATED_SIZE}
     ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
     ${OrIfNot} ${FileExists} "$INSTDIR\resources\node\bin\node.exe"
     ${OrIfNot} ${FileExists} "$INSTDIR\resources\node\bin\vecdo-windows.exe"

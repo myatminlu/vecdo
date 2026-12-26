@@ -28,7 +28,7 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { watch } from './win-windows.mjs'
+import { picture, watch } from './win-windows.mjs'
 
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   throw new Error(
@@ -47,12 +47,14 @@ const BEFORE = readdirSync(beforeFolder)
 if (!BEFORE || !AFTER) throw new Error(`No two versions in ${beforeFolder} and ${releaseFolder}`)
 /** The server of this computer that electron-updater reads instead of GitHub. */
 const FEED = 'http://127.0.0.1:45873/'
-const DEBUG_PORT = 9333
+/** Where the window answers. Each start has a port of its own: see whoListens. */
+let debugPort = 9333
 const installed = join(process.env.LOCALAPPDATA, 'Programs', 'vecdo')
 const pendingFolder = join(process.env.LOCALAPPDATA, 'vecdo-updater', 'pending')
 const userData = join(process.env.APPDATA, 'Vecdo')
 const data = join(homedir(), 'vecdo')
 const marker = join(data, 'update-test-marker.txt')
+const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
 const step = (text) => console.log(`\n▸ ${text}`)
 const at = () => new Date().toISOString().slice(11, 23)
 
@@ -84,15 +86,24 @@ async function until(what, check, seconds) {
   throw new Error(`Waited ${seconds} s for ${what}`)
 }
 
-/** The window of the app, which was started with --remote-debugging-port: a function of this file runs in it. */
+const start = () => spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${++debugPort}`], { stdio: 'ignore' })
+
+/** Who still has the port of the window after Vecdo was closed: its engine goes on, and may have got it from the app. */
+function whoListens() {
+  const said = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'utf8' })
+  const line = said.split(/\r?\n/).find((one) => one.includes(`:${debugPort} `) && one.includes('LISTENING'))
+  const engine = JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')).pid
+  console.log(`  Port ${debugPort}: ${line?.trim() ?? 'nobody listens'}. The engine is process ${engine}.`)
+}
+
+/** The window of the app that `start` started: a function of this file runs in it. */
 async function windowOf() {
   const target = await until(
     'the window of Vecdo',
     async () => {
-      const targets = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(
-        (response) => response.json(),
-        () => [],
-      )
+      const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) })
+        .then((response) => response.json())
+        .catch(() => [])
       return targets.find((target) => target.type === 'page' && target.url.includes('index.html'))
     },
     90,
@@ -101,6 +112,7 @@ async function windowOf() {
   await new Promise((resolve, reject) => {
     socket.onopen = resolve
     socket.onerror = reject
+    setTimeout(() => reject(new Error('The window does not answer')), 30_000).unref()
   })
   const answers = new Map()
   socket.onmessage = ({ data }) => {
@@ -201,7 +213,7 @@ try {
   // Like a user who opens Vecdo again later. The server is not there yet, so this start finds nothing to download. Only
   // the app itself may finish the setup: the engine takes that from nobody who has just the key in engine.json.
   step('The first start, where "Start using Vecdo" ends the setup; then Vecdo is closed')
-  app = spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${DEBUG_PORT}`], { stdio: 'ignore' })
+  app = start()
   window = await windowOf()
   await until('"Start using Vecdo"', () => window.run(startUsing), 180)
   await until('the sidebar after the setup', () => window.run(sidebarShown), 90)
@@ -211,11 +223,12 @@ try {
   app.kill()
   spawnSync('taskkill.exe', ['/IM', 'Vecdo.exe', '/F'], { stdio: 'ignore' }) // its helpers; the engine goes on
   await until('Vecdo to be closed', () => vecdos() === 0, 60)
+  whoListens()
 
   step(`The release of ${AFTER} on the server, and Vecdo started again`)
   await new Promise((resolve) => server.listen(Number(url[2]), '127.0.0.1', resolve))
   console.log(`  served at ${url[1]}`)
-  app = spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${DEBUG_PORT}`], { stdio: 'ignore' })
+  app = start()
   window = await windowOf()
   await until('the sidebar', () => window.run(sidebarShown), 90)
   console.log('  The window shows the sidebar.')
@@ -281,10 +294,13 @@ try {
   ok = true
   console.log(`\n✓ Vecdo ${BEFORE} updated itself to ${AFTER} from latest.yml, checked its sha512, and started again.`)
 } catch (error) {
-  // What the window showed, in the log and as a picture of the job.
+  // What the screen and the window showed, in the log and as pictures of the job.
+  try {
+    picture(join(dist, 'update-test-screen.png'))
+  } catch {}
   if (window && app?.exitCode === null) {
     console.log(`\nThe window showed: ${await window.run(shown)}`)
-    await window.shot(join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'update-test.png'))
+    await window.shot(join(dist, 'update-test.png'))
   }
   throw error
 } finally {
