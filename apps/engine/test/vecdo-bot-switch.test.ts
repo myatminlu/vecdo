@@ -559,3 +559,47 @@ test('what the user does after they wrote counts more than their words, also whi
   expect(await goesOn('Resting')).toEqual(OLD)
   expect(done().filter(({ back }) => back)).toHaveLength(2)
 })
+
+test('a login that waits for its turn is looked at again wherever a task goes on, and stops no work elsewhere', async () => {
+  const world = await switchWorld()
+  const { client, plan, tech, idOf, tell, runs, rests, led, start, has, now, goesOn, done, typesOf } = world
+  const given = await led('Led')
+  await start(given.id, 'Hello')
+  await has('Led', 'finished')
+  await tell('Switch "Led" to YEC', switches({ tasks: ['Led'], login: 'YEC' }))
+  const left = async (used: number) => {
+    plan.used.set('YEC', used)
+    await client().request('account.check', { id: idOf('YEC') })
+  }
+  // Only what is kept for the user is left there now: the task of the bot stays where it was, as long as that is so.
+  await left(95)
+  expect(await goesOn('Led')).toEqual(OLD)
+  await left(10)
+  expect((await goesOn('Led')).login).toBe('YEC')
+  // Sent back meanwhile, it does not go there later all the same.
+  await left(95)
+  await tell('Switch "Led" to Saya', switches({ tasks: ['Led'], login: 'Saya' }))
+  expect(last(done()).moved).toHaveLength(1)
+  await left(10)
+  expect(await goesOn('Led')).toEqual(OLD)
+
+  // Two switches in one step, and what was between them is given back, although nothing may begin on that login now.
+  await rests('Resting')
+  const running = await runs('Runs')
+  await tell('Switch "Runs" to effort high', switches({ tasks: ['Runs'], effort: 'high' }))
+  await tell(ALL, switches(EVERYTHING))
+  await client().request('account.pause', { id: idOf('Saya'), pause: { from: Date.now(), until: null } })
+  await client().request('bot.switchBack', { id: randomUUID(), switchId: last(done()).id })
+  expect(last(done()).not.map(({ chatId }) => chatId)).not.toContain(running.id)
+  expect(await goesOn('Runs')).toEqual({ ...OLD, effort: 'high' })
+  await client().request('account.pause', { id: idOf('Saya'), pause: null })
+
+  // A pause of the login that it would go to, which stops the agents there, is none of the one that works on another.
+  await tell('Switch "Runs" to YEC Technology', switches({ tasks: ['Runs'], login: 'YEC Technology' }))
+  await client().request('account.pause', { id: tech, pause: { from: Date.now(), until: null, stop: true } })
+  await settled()
+  running.end()
+  await vi.waitFor(async () => expect((await now('Runs')).next).toBeUndefined(), PATIENTLY)
+  expect((await now('Runs')).lastTurn).toMatchObject({ accountId: idOf('Saya'), status: 'running' })
+  expect(await typesOf(running.id)).not.toContain('turn.paused')
+})

@@ -158,6 +158,7 @@ import {
   workspaces,
 } from './schema.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
+import { botRules, closedFor } from './vecdo-bot-rules.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -1060,14 +1061,18 @@ export class Store {
 
   /**
    * What was chosen after a turn, while it may still be used there: not a login that was removed, and in a task that
-   * Vecdo Bot leads none that the bot chose for the user and that they do not tick for it any more.
+   * Vecdo Bot leads none that the bot chose for the user and that it may not use there now, like one that they do not
+   * tick any more, or that has only what is kept for them. `isLed`: whether the bot leads a chat, where many are asked.
    */
-  #chosenStill({ chatId, accountId }: WorksWith & { chatId: string }): Chosen | null {
+  #chosenStill(
+    { chatId, accountId }: WorksWith & { chatId: string },
+    isLed = (id: string) => this.ledByBot(id),
+  ): Chosen | null {
     const chosen = this.chosenFor(chatId)
-    if (!chosen || this.getAccount(chosen.accountId).removedAt !== null) return null
+    const account = chosen && this.getAccount(chosen.accountId)
+    if (!account || account.removedAt !== null) return null
     if (chosen.by === 'user' || chosen.accountId === accountId) return chosen
-    const isTicked = this.getSettings().vecdoBot?.logins.includes(chosen.accountId) === true
-    return isTicked || !this.ledByBot(chatId) ? chosen : null
+    return closedFor(account, chosen.model, botRules(this)) !== null && isLed(chatId) ? null : chosen
   }
 
   setPause(value: Paused): PauseState {
@@ -2208,7 +2213,10 @@ export class Store {
       .run()
   }
 
-  #withActivity({ continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect): Chat {
+  #withActivity(
+    { continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect,
+    isLed?: (chatId: string) => boolean,
+  ): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }
     const ofChat = eq(turns.chatId, chat.id)
     const lastTurn = this.#db.select().from(turns).where(ofChat).orderBy(desc(turns.createdAt)).limit(1).get() ?? null
@@ -2244,7 +2252,7 @@ export class Store {
     // Only for the one chat that needs it, because it reads the events of the turn.
     const isBot = lastTurn !== null && chat.id === this.getBot().chatId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
-    const chosen = lastTurn && this.#chosenStill(lastTurn)
+    const chosen = lastTurn && this.#chosenStill(lastTurn, isLed)
     const next = chosen && { next: { accountId: chosen.accountId, model: chosen.model, effort: chosen.effort } }
     return {
       ...{
@@ -2263,6 +2271,12 @@ export class Store {
   }
 
   listChats(workspaceId?: string): Chat[] {
+    // Which ones the bot leads is read once for all of them, and only when one asks.
+    let led: Set<string> | undefined
+    const isLed = (chatId: string) => {
+      led ??= this.ledChats()
+      return led.has(chatId)
+    }
     return this.#db
       .select()
       .from(chats)
@@ -2271,7 +2285,7 @@ export class Store {
       )
       .orderBy(asc(chats.createdAt))
       .all()
-      .map((chat) => this.#withActivity(chat))
+      .map((chat) => this.#withActivity(chat, isLed))
   }
 
   /** Whether the files were put back after the last thing the agent knows about. */

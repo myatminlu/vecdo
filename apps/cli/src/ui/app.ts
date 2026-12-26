@@ -190,6 +190,8 @@ class App {
   #account: Account | null = null
   #model: string | null = null
   #effort: Effort | null = null
+  /** The account, model and effort that the open task goes on with by itself, until another one is chosen here. */
+  #given = ''
   /** The last message of the open task, for /retry. */
   #last: { text: string; about: About | null } | null = null
   /** Resolves when it is known which account to use. */
@@ -528,7 +530,7 @@ class App {
         const project = await this.#findProject()
         if (!project) return this.#prompt.setText(text)
         await this.#open(await createTask(this.#client, project, text))
-      }
+      } else if (!this.#turn) await this.#takeSwitch(this.#task)
       const chatId = this.#task?.chat.id ?? ''
       const turn = {
         id: randomUUID(),
@@ -540,6 +542,7 @@ class App {
         about,
       }
       await this.#client.request('turn.start', turn)
+      this.#given = this.#chosen()
     } catch (error) {
       this.#complain(error)
       if (!this.#prompt.getText()) this.#prompt.setText(text) // so that nothing has to be written again
@@ -592,6 +595,7 @@ class App {
     const account = this.#accounts.find((a) => a.id === next?.accountId)
     if (account && next) this.#use(account, next.model, next.effort)
     else this.#use(this.#account, this.#model)
+    this.#given = this.#chosen()
     this.#last = null
 
     let history: ChatEvent[] | null = []
@@ -621,7 +625,9 @@ class App {
     this.#reading.shown(chatId, record.seq, now)
     // The next message goes on with the account that has taken over at a limit.
     if (event.type === 'account.switched' && this.#account?.id === event.from) {
-      this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, this.#model, this.#effort)
+      const { model = this.#model, effort = this.#effort } = event
+      this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, model, effort)
+      this.#given = this.#chosen()
     }
     if (!this.#turn && this.#account) this.#check(this.#account.id)
     this.#tui.requestRender()
@@ -701,6 +707,21 @@ class App {
     }
     this.#tui.requestRender()
   }
+
+  /**
+   * The user may have chosen since the task was opened here with what it goes on, like in the chat of Vecdo Bot: the next
+   * message takes that, unless they chose something else here.
+   */
+  async #takeSwitch({ chat, workspace }: Task): Promise<void> {
+    const chats = await this.#client.request('chat.list', { workspaceId: workspace.id })
+    const next = chats.find(({ id }) => id === chat.id)?.next
+    const account = this.#accounts.find(({ id }) => id === next?.accountId)
+    if (!next || !account || this.#chosen() !== this.#given) return
+    this.#use(account, next.model, next.effort)
+    this.#given = this.#chosen()
+  }
+
+  #chosen = (): string => [this.#account?.id, this.#model, this.#effort].join(' ')
 
   /** The effort stays when the model has it too. */
   #use(account: Account | null, model: string | null, effort: Effort | null = this.#effort): void {

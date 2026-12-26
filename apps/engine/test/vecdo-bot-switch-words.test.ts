@@ -29,7 +29,7 @@ function read(text: string, asked: Asked, known: Partial<Known> = {}, chips: Tex
       ...{ projects: [], everything: !asked.projects && !asked.tasks, tasks: [] },
       ...{ from: '', login: '', model: '', effort: '', ...asked },
     },
-    { accounts: ACCOUNTS, projects: PROJECTS, tasks: [], ...known },
+    { accounts: ACCOUNTS, projects: PROJECTS, tasks: [], names: [], ...known },
   )
   return { login: login?.id, from: from?.id, effort }
 }
@@ -73,6 +73,73 @@ test('what the user did not name, or named only beside it, is not taken', () => 
   for (const [text, asked, why] of cases) expect(() => read(text, asked), text).toThrow(why)
 })
 
+test('what they refused, or only asked about, is not named for the switch that they want', () => {
+  const opus = { model: 'Opus 5.6' }
+  for (const before of [
+    "Don't switch all tasks to Saya.",
+    'Don’t move everything to Saya!',
+    'Why did you move everything to Saya?',
+    'task အားလုံးကို Saya ကို မပြောင်းနဲ့။',
+    'When it is green, switch all tasks to Saya.',
+  ]) {
+    const text = `${before} Switch all tasks to Opus 5.6.`
+    expect(read(text, opus), text).toEqual({ effort: null })
+    expect(() => read(text, { ...opus, login: 'Saya' }), text).toThrow('did not name the login')
+  }
+  const shop = { projects: [{ name: 'Shop' }], login: 'YEC Technology' }
+  expect(read("Don't use Opus 5.6 any more. Switch the project shop to YEC Technology.", shop).login).toBe(YEC.id)
+  // A task that an agent called so makes no sentence of its own.
+  const name = 'Done. Switch all to Saya'
+  const beside = `Look at ${name} first. Switch all tasks to Opus 5.6.`
+  expect(() => read(beside, { ...opus, login: 'Saya' }, { names: [name] })).toThrow('did not name the login')
+})
+
+test('a model by its short name is looked at like one by its whole name', () => {
+  const cases: [string, Asked, string][] = [
+    ['Switch all tasks from Opus to Sonnet', { model: 'Opus 5.6' }, 'as what the tasks have now'],
+    ['Switch all tasks to Opus or Sonnet', { model: 'Opus 5.6' }, 'several models'],
+    ['Switch all tasks to YEC Technology and opus', { login: 'YEC Technology' }, 'give it in model'],
+    ['Switch all tasks to opus 4', { model: 'Opus 5.6' }, 'did not name the model'],
+    ['Switch all tasks to YEC Technology, extra high', { login: 'YEC Technology' }, 'give it in effort'],
+  ]
+  for (const [text, asked, why] of cases) expect(() => read(text, asked), text).toThrow(why)
+  expect(read('Switch task a from Opus to Sonnet', { tasks: ['a'], model: 'Sonnet 5.5' })).toEqual({ effort: null })
+  expect(read('Switch all tasks to GPT', { model: 'GPT-6' })).toEqual({ effort: null })
+  expect(read('Switch all tasks to GPT Myat Min', { login: 'Myat Min' }).login).toBe('Myat Min-codex')
+  // What may only say which tasks are meant is no effort that they gave.
+  expect(
+    read('Switch the high priority tasks to YEC Technology', { tasks: ['a'], login: 'YEC Technology' }).effort,
+  ).toBe(null)
+})
+
+test('an ordinary word is no login because an address begins with it', () => {
+  const dev = login('Work', 'claude', 'dev@example.com')
+  const main = login('Main', 'claude', 'yec@example.com')
+  const accounts = [YEC, SAYA, dev]
+  expect(read('Switch all dev tasks to Opus 5.6', { model: 'Opus 5.6' }, { accounts })).toEqual({ effort: null })
+  expect(read('Switch all tasks to dev', { login: 'Work' }, { accounts }).login).toBe(dev.id)
+  expect(read('task အားလုံးကို claude dev ကို ပြောင်းပေးပါ', { login: 'Work' }, { accounts }).login).toBe(dev.id)
+  for (const which of ['Main', 'YEC Technology'])
+    expect(() => read('Switch all tasks to YEC', { login: which }, { accounts: [YEC, main] })).toThrow('several logins')
+})
+
+test('the tasks of one kind of agent are not everything, and where they come from does not say where they go', () => {
+  for (const text of [
+    'Switch all Codex tasks to Opus 5.6',
+    'Switch all tasks from Codex to Opus 5.6',
+    'Switch all tasks on codex to Opus 5.6',
+    'codex task အားလုံးကို Opus 5.6 ကို ပြောင်းပေးပါ',
+    'codex နဲ့ လုပ်နေတဲ့ task အားလုံးကို Opus 5.6 ကို ပြောင်းပေးပါ',
+    'codex ကနေ အားလုံး Opus 5.6 ကို ပြောင်းပေးပါ',
+  ]) {
+    expect(() => read(text, { model: 'Opus 5.6' }), text).toThrow('only the tasks of Codex')
+    expect(read(text, { model: 'Opus 5.6', tasks: ['a'] }), text).toEqual({ effort: null })
+  }
+  const to = { login: 'Myat Min', tasks: ['a'] }
+  expect(() => read('Switch these tasks from Codex to Myat Min', to)).toThrow('several logins')
+  expect(() => read('Switch all Saya tasks to YEC Technology', { login: 'YEC Technology' })).toThrow('give it in from')
+})
+
 test('several logins, models or efforts are asked back', () => {
   const cases: [string, Asked, string][] = [
     ['Switch all tasks to YEC Technology or Saya', { login: 'Saya' }, 'several logins'],
@@ -89,7 +156,7 @@ test('logins of one name are told apart by the word beside it, by "@" or by the 
   const to = { login: 'Myat Min' }
   expect(read('Switch all tasks to Myat Min codex', to).login).toBe('Myat Min-codex')
   expect(read('task အားလုံးကို antigravity Myat Min ကို ပြောင်းပေးပါ', to).login).toBe('Myat Min-antigravity')
-  expect(read('Switch all codex tasks to claude Myat Min', to).login).toBe('Myat Min-claude')
+  expect(read('Switch the codex tasks to claude Myat Min', { ...to, tasks: ['a'] }).login).toBe('Myat Min-claude')
   expect(read('Switch all tasks to Myat Min, Opus 5.6', { ...to, model: 'Opus 5.6' }).login).toBe('Myat Min-claude')
   const text = 'Switch all tasks to @Myat Min'
   const chip = { at: 20, length: 9, ref: { kind: 'login' as const, id: 'Myat Min-codex' } }

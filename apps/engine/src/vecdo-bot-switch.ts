@@ -103,13 +103,13 @@ export class BotSwitches {
     let same = 0
     const led = this.#store.ledChats()
     for (const task of this.#meant(asked)) {
-      const from = worksWith(this.#store.goesOnAs(task.chat.lastTurn))
-      if (source && from.accountId !== source.id) continue
-      const to = this.#target(from, login, asked.model, effort, led.has(task.chat.id))
+      const now = worksWith(this.#store.goesOnAs(task.chat.lastTurn))
+      if (source && now.accountId !== source.id) continue
+      const from = this.#chosenIn(task)
+      const to = this.#target(now, login, asked.model, effort, led.has(task.chat.id))
       if (typeof to === 'string') not.push({ chatId: task.chat.id, why: to })
       else if (isSameWork(from, to)) same++
-      else if (this.#choseSince(task, message.at))
-        not.push({ chatId: task.chat.id, why: 'was changed by the owner since' })
+      else if (this.#choseSince(task, message.at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
       else moves.push({ ...task, from, to })
     }
     const model = asked.model && (moves[0] ? this.#modelName(moves[0].to) : inLine(asked.model, 60))
@@ -147,11 +147,9 @@ export class BotSwitches {
       if (!task) continue
       const account = this.#store.getAccount(to.accountId)
       // Where it has not begun on the other login yet, nothing begins anew on this one: also when it is at its limit.
-      const has = isSameWork(task.chat.lastTurn, to)
+      const has = task.chat.lastTurn.accountId === to.accountId
       const closed = has ? (account.removedAt === null ? null : 'was removed') : this.#closed(account, to.model, false)
-      const why = isSameWork(this.#store.goesOnAs(task.chat.lastTurn), from)
-        ? this.#stays(account, closed)
-        : 'was changed again since'
+      const why = isSameWork(this.#chosenIn(task), from) ? this.#stays(account, closed) : 'was changed again since'
       if (why) not.push({ chatId, why })
       else moves.push({ ...task, from, to })
     }
@@ -173,7 +171,11 @@ export class BotSwitches {
       return chat ? [chat.title, this.#store.getWorkspace(chat.workspaceId).name] : []
     })
     const accounts = this.#store.listAccounts().filter(({ removedAt }) => removedAt === null)
-    return readSwitch(event, asked, { accounts, projects: this.#store.listProjects(), tasks: called })
+    const names = [
+      ...this.#store.listChats().map(({ title }) => title),
+      ...this.#store.listWorkspaces().map(({ name }) => name),
+    ]
+    return readSwitch(event, asked, { accounts, projects: this.#store.listProjects(), tasks: called, names })
   }
 
   /** The message of the user with these words, and when they wrote it. */
@@ -190,6 +192,9 @@ export class BotSwitches {
   #takenBackAt(turn: Turn): number | null {
     return this.#store.switchesOf(turn.chatId).find(({ event }) => event.back && event.moved.length > 0)?.at ?? null
   }
+
+  /** What was chosen for a task last, also where its login may not be used now, so that nothing brings it back later. */
+  #chosenIn = ({ chat: { id, lastTurn } }: Task): WorksWith => worksWith(this.#store.chosenFor(id) ?? lastTurn)
 
   /** Whether the user chose with what this task goes on after they wrote to the bot: that is newer, so it counts. */
   #choseSince({ chat: { id, workspaceId, lastTurn } }: Task, since: number): boolean {
@@ -242,11 +247,12 @@ export class BotSwitches {
    * for it, above what is kept for them. One that stays on its own login keeps it, as when they handed it over.
    */
   #closed(account: Account, model: string | null, led: boolean): string | null {
-    if (account.kind === 'key') return 'is an API key, which costs money, so only the owner chooses it, in the task'
+    if (account.kind === 'key') return 'is an API key, which costs money, so it is chosen only in the task itself'
     return closedFor(account, model, led ? botRules(this.#store) : { logins: [account.id], keep: 0 }, this.#now())
   }
 
-  #stays = (account: Account, why: string | null): string | null => why && `stays, because ${loginName(account)} ${why}`
+  #stays = (account: Account, why: string | null): string | null =>
+    why && `stays, because ${loginName(account)} ${why.replace('the owner', 'you')}`
 
   /** Does it, writes it down before and shows it in the chat, with what it means for the logins. */
   #do(
@@ -351,13 +357,15 @@ export class BotSwitches {
 
   /** What was done, for the bot, which the user sees in the chat already. */
   #told({ text, warning, not }: Switched, everything: boolean): string {
+    // The line in the chat says "you" to the user.
+    const ofOwner = (words: string) => words.replace(/\b(for|by) you\b/g, '$1 the owner')
     const names = not.slice(0, MOST_NAMED).map(({ chatId, why }) => {
       const task = this.#find(chatId)
-      return `- ${shortId(chatId)} "${inLine(task?.workspace.name ?? '', 70)}" ${why}`
+      return `- ${shortId(chatId)} "${inLine(task?.workspace.name ?? '', 70)}" ${ofOwner(why)}`
     })
     const more = not.length > MOST_NAMED ? [`- and ${not.length - MOST_NAMED} more`] : []
     return [
-      text,
+      ofOwner(text),
       ...(warning ? [warning] : []),
       ...names,
       ...more,

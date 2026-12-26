@@ -1,8 +1,16 @@
-import { type Account, EFFORT_NAMES, Effort, type Family, type Project, type TextChip } from '@vecdo/protocol'
+import {
+  type Account,
+  EFFORT_NAMES,
+  Effort,
+  FAMILY_NAMES,
+  type Family,
+  type Project,
+  type TextChip,
+} from '@vecdo/protocol'
 import { loginName } from './references.ts'
 import { BotRefused } from './vecdo-bot.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { EVERYTHING, wordsOf } from './vecdo-bot-owner.ts'
+import { asksNothing, EVERYTHING, wordsOf } from './vecdo-bot-owner.ts'
 
 // Which login, model and effort the user named themselves, for a switch that Vecdo Bot does for them (vecdo-bot-switch.ts).
 // What the bot names has to stand in the sentence that asks for it. Where that may mean several things, or something
@@ -23,11 +31,15 @@ export interface Named {
   effort: string
 }
 
-/** What there is to name. `tasks`: what those are called that the bot named, which is no word of the user. */
+/**
+ * What there is to name. `tasks`: what those are called that the bot named, which is no word of the user. `names`: what
+ * all tasks are called.
+ */
 export interface Known {
   accounts: Account[]
   projects: Pick<Project, 'name'>[]
   tasks: string[]
+  names: string[]
 }
 
 /** What leaves some out of all, like "all others". */
@@ -40,12 +52,12 @@ const MOST_BY_NAME = 10
 export function readSwitch(
   message: { text: string; chips?: TextChip[] | undefined },
   asked: Named & { tasks: string[] },
-  { accounts, projects, tasks }: Known,
+  { accounts, projects, tasks, names: taskNames }: Known,
 ): { login: Account | null; from: Account | null; effort: Effort | null } {
   const { model } = asked
   const models = accounts.flatMap(({ info }) => info?.models ?? [])
   const names = [...accounts.flatMap(namesOf), ...[...models, ...projects].map(({ name }) => name)]
-  const all = plain(asking(ownWords(message, names), asked.everything))
+  const all = plain(asking(ownWords(message, names), asked.everything, taskNames))
   if (!all) throw new BotRefused(`Their sentence that asks for it names nothing. ${HOW}`)
   let words = without(all, tasks)
   if (asked.tasks.length > MOST_BY_NAME && !EVERYTHING.test(all))
@@ -54,6 +66,9 @@ export function readSwitch(
     )
   if (asked.everything && LESS.test(words))
     throw new BotRefused('Their words leave some out, so not everything is meant. Give those that are meant in tasks.')
+  const kind = FAMILY_WORDS.find(([, is]) => familyFrom(is).test(words))
+  if (asked.everything && kind)
+    throw new BotRefused(`They mean only the tasks of ${FAMILY_NAMES[kind[0]]}. Give those in tasks.`)
 
   // A project holds many tasks, so each has to stand in their words, at least with a part of its name.
   for (const { name } of asked.projects) {
@@ -80,9 +95,9 @@ export function readSwitch(
       `Their words may mean a project or the login ${loginName(login)}. Nothing was switched. Ask them which.`,
     )
   // What a login is called is no model and no effort.
-  words = without(words, accounts.flatMap(namesOf))
+  words = without(words, [...accounts.map(({ label }) => label), ...named.map(({ name }) => name)])
 
-  const found = modelsIn(words, models)
+  const found = modelsIn(words, models, model)
   if (found.some(({ place }) => place === 'from') && asked.tasks.length === 0)
     throw new BotRefused(
       'The owner named a model as what the tasks have now, and Vecdo does not choose tasks by that. Name each of these tasks in tasks.',
@@ -93,9 +108,8 @@ export function readSwitch(
   if (model) {
     const wanted = models.filter((one) => isModel(one, model))
     if (wanted.length === 0) throw new BotRefused(`No login has a model "${inLine(model, 60)}". ${HOW}`)
-    const isNamed =
-      targets.length > 0 ? wanted.some((one) => isModel(one, targets[0] ?? '')) : isNewest(wanted, models, words)
-    if (!isNamed) throw new BotRefused(`The owner did not name the model "${inLine(model, 60)}". ${HOW}`)
+    if (!wanted.some((one) => isModel(one, targets[0] ?? '')))
+      throw new BotRefused(`The owner did not name the model "${inLine(model, 60)}". ${HOW}`)
   } else if (targets[0]) throw new BotRefused(`The owner named the model ${targets[0]}: give it in model.`)
 
   words = without(
@@ -111,6 +125,14 @@ export function readSwitch(
     throw new BotRefused(
       `The owner named several efforts: ${[...efforts].map((one) => EFFORT_NAMES[one]).join(', ')}. Ask them which one. ${HOW}`,
     )
+  // "High" alone may say something else, like which tasks.
+  const [said] = efforts
+  if (
+    !effort &&
+    said &&
+    (said === 'xhigh' || /\b(?:effort (?:low|medium|high|max)|(?:low|medium|high|max) effort)\b/.test(words))
+  )
+    throw new BotRefused(`The owner named the effort ${EFFORT_NAMES[said]}: give it in effort.`)
   return { login, from, effort }
 }
 
@@ -125,7 +147,13 @@ function loginsIn(words: string, accounts: Account[]): Found[] {
     namesOf(account).flatMap((label): Found[] => {
       const name = plain(label)
       const place = placeOf(words, name)
-      return place ? [{ account, name, place }] : []
+      if (!place) return []
+      // One word before the "@" of an address, like "dev", is an ordinary word, or a part of what another one is called.
+      const isWord = !name.includes(' ') && !finds(name).test(plain(account.label))
+      if (!isWord) return [{ account, name, place }]
+      if (!isMeant(words, name)) return []
+      const alike = accounts.filter((one) => one === account || finds(name).test(plain(one.label)))
+      return alike.map((one) => ({ account: one, name, place }))
     }),
   )
   const longest = found.filter(({ name }) => !found.some((other) => other.name !== name && other.name.includes(name)))
@@ -152,7 +180,8 @@ function toldApart(found: Found[], words: string, anywhere: boolean): Account[] 
     return families.length === 0 || families.includes(account.family)
   })
   const logins = [...new Set(meant.map(({ account }) => account))]
-  const said = FAMILY_WORDS.filter(([, is]) => is.test(words)).map(([family]) => family)
+  // What they come from says nothing about where they go.
+  const said = FAMILY_WORDS.filter(([, is]) => is.test(words.replace(familyFrom(is), ' , '))).map(([family]) => family)
   const some = logins.filter(({ family }) => said.includes(family))
   return anywhere && logins.length > 1 && some.length > 0 ? some : logins
 }
@@ -213,6 +242,23 @@ const FAMILY_WORDS: [Family, RegExp][] = [
   ['antigravity', /\b(?:antigravity|gemini|google)\b/],
 ]
 
+/** Such a word where it only says which tasks are meant, like "Codex tasks" or "from Codex to …". */
+const familyFrom = ({ source: is }: RegExp): RegExp => {
+  const source = '(?:from|off|(?:tasks?|those|ones) (?:on|at|with|using|of|in|that use)) (?:the )?'
+  const ends = String.raw`(?= (?:to|onto|into)\b| ?,| ?$)`
+  const after = String.raw` ?(?:(?:login |account )?(?:tasks?|agents?|projects?)\b|တွေ|ကနေ|(?:က|မှ|ပေါ်က)(?![\u102b-\u103e])|(?:နဲ့|မှာ|ပေါ်မှာ).{0,20}?(?:တဲ့|တာ))`
+  return new RegExp(`\\b${source}${is}${ends}|${is}${after}`, 'gu')
+}
+
+/** Whether a word is written as a login: after "to" and the like, or beside a word for an agent. */
+function isMeant(words: string, name: string): boolean {
+  const kinds = FAMILY_WORDS.map(([, { source }]) => source).join('|')
+  const before = String.raw`\b(?:to|onto|on|at|with|using|use|from|off|login|account) `
+  const after = String.raw` ?(?:login\b|account\b|အကောင့်|ကို|နဲ့|သို့|ပေါ်|မှာ|ကနေ|(?:က|မှ)(?![\u102b-\u103e]))`
+  const is = finds(name).source
+  return new RegExp(`(?:${before}|(?:${kinds}) )${is}|${is}(?:${after}| (?:${kinds}))`, 'u').test(words)
+}
+
 /**
  * How a name stands in the words: `to`, as where something goes; `from`, as what it comes from, like "YEC က", "from
  * YEC" or "tasks on YEC to …"; `at`, which may be both, like "on YEC". `null`: it does not stand there.
@@ -221,6 +267,8 @@ function placeOf(words: string, name: string): Place | null {
   const places = [...words.matchAll(finds(name))].map(({ index, 0: found }): Place => {
     const [before, after] = [words.slice(0, index), words.slice(index + found.length)]
     if (/\b(?:from|off|leaves?) $/.test(before) || FROM.test(after)) return 'from'
+    // "All Saya tasks".
+    if (/^ (?:login |account )?tasks?\b/.test(after)) return 'from'
     if (/\b(?:tasks?|those|ones) (?:on|at|with|using|that use) $/.test(before) && /\bto\b/.test(after)) return 'from'
     return /\b(?:on|at) $/.test(before) || AT.test(after) ? 'at' : 'to'
   })
@@ -237,24 +285,33 @@ type Model = NonNullable<Account['info']>['models'][number]
 export const isModel = ({ id, name }: { id: string; name: string }, wanted: string): boolean =>
   id === wanted || modelWords(name) === modelWords(wanted)
 
-/** The models that the words name, each once, and how. */
-function modelsIn(words: string, models: { name: string }[]): { name: string; place: Place }[] {
+/**
+ * The models that the words name, each once, and how. "Opus" alone is the newest one of that name. `asked`: what the bot
+ * names, because a word like "GPT" may also say of which kind a login is.
+ */
+function modelsIn(words: string, models: Model[], asked: string): { name: string; place: Place }[] {
   const names = [...new Map(models.map(({ name }) => [modelWords(name), name]))]
-  const found = names.flatMap(([plainly, name]) => {
+  const whole = names.flatMap(([plainly, name]) => {
     const place = placeOf(words, plainly)
     return place ? [{ plainly, name, place }] : []
   })
-  return found.filter(({ plainly: one }) => !found.some(({ plainly: other }) => other !== one && other.includes(one)))
-}
-
-/** "Opus" alone is the newest one of that name. */
-function isNewest(wanted: Model[], models: Model[], words: string): boolean {
-  return wanted.some(({ name }) => {
-    const [kind = ''] = modelWords(name).split(' ')
-    const first = models.find((one) => !one.older && modelWords(one.name).split(' ')[0] === kind)
-    const alone = new RegExp(`${finds(kind).source}(?! \\d)`, 'u')
-    return /^[a-z]+$/.test(kind) && first?.name === name && alone.test(words)
-  })
+  const found = whole.filter(
+    ({ plainly: one }) => !whole.some(({ plainly: other }) => other !== one && other.includes(one)),
+  )
+  const rest = without(
+    words,
+    names.map(([plainly]) => plainly),
+  )
+  const kindOf = ({ name }: { name: string }) => modelWords(name).split(' ')[0] ?? ''
+  for (const kind of new Set(models.map(kindOf).filter((one) => /^[a-z]{3,}$/.test(one)))) {
+    const newest = models.find((one) => !one.older && kindOf(one) === kind)
+    // "Opus 4" is not the newest one where that is another.
+    const place = placeOf(rest.replace(new RegExp(`(?<![a-z0-9])${kind} \\d`, 'g'), ' , '), kind)
+    if (!newest || !place || found.some(({ name }) => isModel(newest, name))) continue
+    if (FAMILY_WORDS.some(([, is]) => is.test(kind)) && !isModel(newest, asked)) continue
+    found.push({ plainly: kind, name: newest.name, place })
+  }
+  return found
 }
 
 function effortOf(wanted: string): Effort | null {
@@ -285,16 +342,21 @@ function ownWords({ text, chips = [] }: { text: string; chips?: TextChip[] | und
     .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, (quote) => (known.has(plain(quote)) ? quote : ' '))
 }
 
-/** The sentences that ask for a switch, as `OwnerGate` reads them. What stands in another one is not asked for. */
-function asking(text: string, everything: boolean): string {
-  return text
-    .normalize('NFC')
-    .replace(UNSEEN, '')
+/**
+ * The sentences that ask for a switch, as `OwnerGate` reads them. What stands in another one, like in "Do not switch to
+ * …", is not asked for, and a name with the end of a sentence in it makes none of its own.
+ */
+function asking(text: string, everything: boolean, names: string[]): string {
+  const lower = (words: string) => words.normalize('NFC').toLowerCase().replace(UNSEEN, '')
+  return names
+    .map((name) => lower(name).trim())
+    .filter((name) => /[.!?]\s|[။\n]/.test(name))
+    .reduce((rest, name) => rest.replaceAll(name, ' , '), lower(text))
     .replace(/([:,၊–-])[ \t]*\n+/g, '$1 ')
     .split(/(?<=[.!?])(?=\s)|(?<=။)|\n+/)
     .filter((said) => {
-      const one = said.toLowerCase().replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '')
-      return SWITCH.test(one) && (!everything || EVERYTHING.test(one))
+      const one = said.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '')
+      return SWITCH.test(one) && (!everything || EVERYTHING.test(one)) && !asksNothing(said)
     })
     .join(' ')
 }

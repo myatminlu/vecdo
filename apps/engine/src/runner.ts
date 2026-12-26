@@ -1198,7 +1198,8 @@ export class Runner {
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
     const same = turn.accountId === accountId && turn.model === model && (turn.effort ?? null) === effort
     // Who works there already goes on, also when nothing may begin on that account now: a switch is only taken back.
-    const account = same
+    const stays = same || (by === 'bot' && turn.accountId === accountId)
+    const account = stays
       ? this.#store.getAccount(accountId)
       : this.#mayWork({ accountId, model, effort }, by === 'user')
     if (by === 'user') this.#store.noteUse(account, model, effort)
@@ -1294,9 +1295,14 @@ export class Runner {
     }
   }
 
-  /** The account that works on a turn, or that takes it over at its next step, when the user has just switched it. */
+  /**
+   * The account that works on a turn, or that takes it over at its next step, when the user has just switched it. Not one
+   * that may not take it over any more, like when they paused it meanwhile: the task stays with its own then.
+   */
   worksOn(turn: Turn): string {
-    return this.#running.get(turn.id)?.next?.account.id ?? this.#store.findTurn(turn.id)?.accountId ?? turn.accountId
+    const { accountId } = this.#store.findTurn(turn.id) ?? turn
+    const next = this.#running.get(turn.id)?.next
+    return next && this.#closedSince(turn, accountId, next) === null ? next.account.id : accountId
   }
 
   /** Whether nothing of the turn would be cut off now: no agent works on it, or its agent is between two steps. */
@@ -2837,10 +2843,13 @@ export class Runner {
       if (running.next && takesMessages) {
         const { next } = running
         running.next = null
-        const why = this.#closedSince(turn, input.account, next)
+        const why = this.#closedSince(turn, input.account.id, next)
         if (why) {
           this.#store.choose(turn.chatId, null)
-          this.#notice(turn, `The task stays with ${input.account.label}, because ${next.account.label} ${why}.`)
+          this.#notice(
+            turn,
+            `The task stays with ${input.account.label}, because ${next.account.label} ${why.replace('the owner', 'you')}.`,
+          )
           again('the switch to another account was not done')
         } else {
           input = this.#handOver(turn, running, plain, next, worked)
@@ -3016,11 +3025,11 @@ export class Runner {
    * Why a switch that waited for the end of a step is not done any more, like when the user paused that account since.
    * What they chose in the task themselves counts, also a paused one, but not one that they removed.
    */
-  #closedSince({ chatId }: Turn, now: Account, { account: { id }, model, by }: NonNullable<Running['next']>) {
+  #closedSince({ chatId }: Turn, now: string, { account: { id }, model, by }: NonNullable<Running['next']>) {
     const account = this.#store.getAccount(id)
     if (by === 'user') return account.removedAt === null ? null : 'was removed'
     // With the same login only the model or the effort changes.
-    if (id === now.id) return null
+    if (id === now) return null
     return closedFor(account, model, this.#store.ledByBot(chatId) ? botRules(this.#store) : { logins: [id], keep: 0 })
   }
 

@@ -431,6 +431,33 @@ test('a folder without git works in copies, and /apply puts the changes of a tas
   expect(existsSync(join(plain, 'plan.md'))).toBe(false)
 })
 
+test('the next message takes what was chosen elsewhere for the open task, but not over a choice made here', async () => {
+  const { open, connect } = await setup({ accounts: ['Parrot', 'Magpie', 'Finch'] })
+  const { sees, send } = await open()
+  await sees(/Echo Parrot · Echo +new task/)
+  await send('ask Which day? | Monday')
+  await sees('❯ 1  Monday')
+  const client = await connect()
+  /** Like in the app, or by Vecdo Bot: the turn is stopped before it goes there, so this screen hears nothing of it. */
+  const elsewhere = async (name: string) => {
+    const accountId = (await client.request('account.list', {})).find(({ label }) => label === name)?.id ?? ''
+    const id = (await client.request('chat.list', {}))[0]?.lastTurn?.id ?? ''
+    await client.request('turn.switch', { id, accountId, model: 'echo', effort: null })
+    await client.request('turn.stop', { id })
+  }
+  await elsewhere('Magpie')
+  await sees('What next?')
+  await send('ask Which size? | Small')
+  await sees(/Echo Magpie, echo.*❯ 1 {2}Small/s)
+
+  await send('/account parrot')
+  await sees(/Echo Parrot · Echo/)
+  await elsewhere('Finch')
+  await sees('What next?')
+  await send('the last one')
+  await sees(/❯ the last one\s+Echo Parrot, echo/)
+})
+
 test('work that was cut off is offered, and rules can be changed', async () => {
   const { open, restart, connect } = await setup()
   // Cut off, it is offered here. That it goes on by itself is tested in the engine.
