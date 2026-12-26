@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { fateOf, isKnown } from '../src/full-permission.ts'
 import { DELETES_IN_CODE, MORE, moreIn } from '../src/full-permission-lines.ts'
-import { concernsOf } from '../src/policy.ts'
+import { concernsOf, TOO_LONG } from '../src/policy.ts'
 
 // What full permission looks for in a line besides what policy.ts asks. The lines are those that a review of its
 // security let through, each with the kind that it has to have, and as many that agents run all day.
@@ -486,6 +486,67 @@ posix('what only reads goes on, however its options are written together', () =>
   expect(kindsOf(`curl -fo x -d a=b ${SLACK}`)).toContain('send')
   expect(kindsOf(`curl -verbose -d a=b ${SLACK}`)).toContain('send')
   expect(kindsOf('http "$M" api.example.com/things/1?a=b')).toContain('deploy')
+})
+
+posix('a variable first may be the method, wherever the word behind it may be an address', () => {
+  const held: Record<string, string> = {
+    'http "$M" me:pw@api.example.com/things/1': 'deploy',
+    'http "$M" me:$PW@api.example.com/things/1': 'deploy',
+    'http "$M" me:@api.example.com/things/1': 'deploy',
+    'http "$M" me@api.example.com/things/1': 'deploy',
+    'http "$M" Accept:x@api.example.com/things/1': 'deploy',
+    'http "$M" a=b@api.example.com/things/1': 'deploy',
+    'http "$M" myhost:$PORT': 'deploy',
+    'http "$M" myhost:$PORT/things/1': 'deploy',
+    'http "$M" myhost:8080': 'deploy',
+    'http "$M" myhost:/things/1': 'deploy',
+    'http "$M" --an-option-of-next-year v me:pw@api.example.com/things/1': 'deploy',
+    'xh $M me:pw@api.stripe.com/v1/refunds': 'spend',
+    'curlie $M me:pw@hooks.slack.com/services/x': 'send',
+    // It may be the address too, and then what stands behind it is sent there with a key.
+    'http "$URL" X-Count:5 a=b "Authorization:$T"': 'deploy',
+  }
+  for (const [line, kind] of Object.entries(held)) expect(kindsOf(line), line).toContain(kind)
+  const free = `
+    http "$URL" photo@./x.png
+    http "$URL" photo@/tmp/x.png
+    http "$URL" photo@~/x.png
+    http "$URL" Accept:application/json q==x
+    http "$URL" "X-Trace:id-$N"
+    http "$M" localhost:$PORT/things/1
+    http "$M" localhost:3000/things/1 a=b "Authorization:$T"
+    http "$M" 127.0.0.1:3000/things/1 a=b "Authorization:$T"
+    http "$M" :3000/things/1`
+  expect(linesOf(free).filter((line) => kindsOf(line).length > 0)).toEqual([])
+})
+
+posix('an address that a variable gives counts beside one of this computer too', () => {
+  expect(kindsOf('curl -X DELETE http://localhost:3000/x "$URL"')).toContain('unkept')
+  expect(kindsOf('curl -X PUT "$PROD/x" http://localhost:3000/x')).toContain('deploy')
+  expect(kindsOf('curl http://localhost:3000/x "$URL"')).toEqual([])
+  expect(kindsOf('curl -X DELETE -H "$H" http://localhost:3000/x')).toEqual([])
+})
+
+test('a line full of options that Vecdo does not know is read in no time, and nothing in it gets lost', () => {
+  const upTo = (length: number, words: string) => words.repeat(Math.floor(length / words.length))
+  const lines = (length: number) => [
+    `http ${upTo(length, '--z v ')}${SLACK} a=b`,
+    `http ${upTo(length, '--z $V ')}${SLACK} a=b`,
+    `curlie ${upTo(length, '--z v ')}${SLACK} a=b`,
+    `curlie ${upTo(length, '--z v --next ')}${SLACK} a=b`,
+    `curlie ${upTo(length, '--z v --url a.b --next ')}${SLACK} a=b`,
+    `curl ${upTo(length, '--next --url a.b ')}-d a=b ${SLACK}`,
+    `curl -d '${upTo(length, 'x-')}' ${SLACK}`,
+  ]
+  for (const line of lines(60_000)) {
+    const start = performance.now()
+    expect(moreIn(line, { folders: cwd, folder: cwd, held: true }).map(({ title }) => title)).toEqual([MORE.send.title])
+    expect(performance.now() - start, line.slice(0, 40)).toBeLessThan(1_500)
+  }
+  // One longer than Vecdo reads is not read here either.
+  expect(moreIn(`git commit -m ${'a'.repeat(1_000_000)}`, { folders: cwd, folder: cwd, held: true })).toMatchObject([
+    { title: TOO_LONG },
+  ])
 })
 
 posix('a key counts wherever the line has it: a POST with one is done as the user', () => {

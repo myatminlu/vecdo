@@ -9,7 +9,7 @@
 export interface WebRequest {
   /** Every address, as it stands there: maybe without a scheme, and with $ where the shell puts something in. */
   addresses: string[]
-  /** GET, POST, …, by what the line says or sends. PUT where a variable says it, which may be anything. */
+  /** By what the line says or sends: GET, HEAD, OPTIONS, POST or DELETE. PUT for all else, also what a variable says. */
   method: string
   /** It is done as somebody: with a password, a key, a token or a cookie, wherever the line has it. */
   signed: boolean
@@ -87,7 +87,6 @@ const LONG: Record<string, string> = {
   ':': 'next',
 }
 
-const VARIES = /[$`]/
 /** A header with a password, a key, a token or a cookie, or one that a variable gives whole. */
 const OF_SOMEBODY =
   /^["']?(?:[$`]|(?:proxy-)?authorization|cookie|[\w-]*(?:token|api-?key|secret))(?:["']?\s*[:=]|\W|$)/im
@@ -96,7 +95,7 @@ const OF_SOMEBODY =
  * variable that gives it. The token of a page is how one reads on, and no key.
  */
 const NAMES_KEY: readonly RegExp[] = [
-  /authorization["']?\s*[:=]|api[-_]?key|x-[\w-]*token/i,
+  /authorization["']?\s*[:=]|api[-_]?key|x-[\w-]{0,60}token/i,
   /(?:(?<!page[-_]?)token|secret|passw(?:or)?d|passphrase|credentials?)["'\\\]]*\s*:?[:=]/i,
   /[?&](?:key|auth|sig|signature)=/i,
   /[$][\w:{]*(?:token|secret|passw(?:or)?d|key)\b/i,
@@ -172,11 +171,14 @@ function nameOf(long: string, { names, alone }: Options): string {
   return only !== undefined && others.length === 0 ? only : name
 }
 
-/** What a variable names may be anything, so it counts as what changes something. */
-const methodOf = (said: string): string => {
-  const name = said.replace(/^[=:"'\s]+/, '')
-  return VARIES.test(name) ? 'PUT' : (/^[A-Za-z]+/.exec(name)?.[0] ?? '').toUpperCase()
-}
+/** What a variable names may be anything, so it counts as what changes something, like every method not known here. */
+const methodOf = (said: string): string =>
+  /^[=:"'\s]*(get|head|options|post|delete)["'\s]*$/i.exec(said)?.[1]?.toUpperCase() ?? 'PUT'
+
+/** Each way to ask once, however often the line says it: requests of the same addresses differ in nothing else. */
+const eachOnce = (requests: readonly WebRequest[]): WebRequest[] => [
+  ...new Map(requests.map((request) => [`${request.method} ${request.signed}`, request])).values(),
+]
 
 /** Each request of a line of curl: one, or more with --next between them. */
 function ofCurl({ given, words }: Line): WebRequest[] {
@@ -187,11 +189,8 @@ function ofCurl({ given, words }: Line): WebRequest[] {
     if (long === 'next') parts.push([])
     else parts.at(-1)?.push({ name: long, value })
   }
-  const addresses = [
-    ...words.map(({ text }) => text),
-    ...given.flatMap(({ name, value }) => (name === 'url' ? [value] : [])),
-  ]
-  return parts.map((options) => {
+  const addresses = [...words.map(({ text }) => text), ...urlsOf(given)]
+  const requests = parts.map((options) => {
     const value = (name: string) => options.findLast((one) => one.name === name)?.value
     const has = (pattern: RegExp) => options.some(({ name }) => pattern.test(name))
     const said = value('request')
@@ -202,7 +201,9 @@ function ofCurl({ given, words }: Line): WebRequest[] {
     // An upload changes what is there, whatever the line calls it.
     return { addresses, method: sent === 'PUT' && method !== 'DELETE' ? 'PUT' : method, signed }
   })
+  return eachOnce(requests)
 }
+const urlsOf = (given: readonly Given[]) => given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))
 
 function ofWget(args: readonly string[]): WebRequest[] {
   // -nv, -nH and the like are options of their own.
@@ -228,57 +229,107 @@ function ofWget(args: readonly string[]): WebRequest[] {
 /** What divides an item of HTTPie: a=b, a:=1 and a@file are sent, a==b is part of the address, and a:b is a header. */
 const ITEM = /^(?:\\.|[^\\=:@])*(==|:=|=|@|:)/s
 
-/** What can only be an item, like q==x or Accept:json, and no address, like localhost:3000 or shop.example.com/?a=b. */
-const ONLY_ITEM = /^(?!localhost:)[\w-]+(?:==|:=|=|@|:(?!\/\/|\d|[$`][^/]*\/))/i
-
-function itemsOf([first = '', ...rest]: readonly string[]): { method?: string; address: string; items: string[] } {
-  // A word of letters alone before the address is the method, and so may be a variable before what may be the address.
-  const isVariable = /^["']?[$`]/.test(first) && !ONLY_ITEM.test(rest[0] ?? '')
-  const isMethod = (/^[A-Za-z]+$/.test(first) || isVariable) && rest.length > 0
-  const [address = '', ...items] = isMethod ? rest : [first, ...rest]
-  return { ...(isMethod ? { method: methodOf(first) } : {}), address, items }
-}
+/** Headers that no host is called like, so that a variable behind one is no port. */
+const HEADERS = split(
+  `accept accept-encoding accept-language authorization content-type cookie proxy-authorization user-agent x-api-key
+  x-auth-token`,
+)
 /**
- * The words of a line of HTTPie in each way that they may be meant, because their order says what they are: a method or
- * none, the address, and then the items. What stands before the address and is neither has to be the value of an option.
+ * What can only be an item, like q==x, Accept:json or photo@./x.png, and no address: what stands where that has its host
+ * could be none. me:pw@example.com, me@example.com and example:$PORT may be both, so they are not meant.
  */
-function eachWay(words: readonly Word[]): string[][] {
-  const texts = words.map(({ text }) => text)
-  if (!words.some(({ maybe }) => maybe)) return [texts]
-  return texts.flatMap((_, at) => {
-    const before = words.slice(0, at)
-    const sure = before.filter(({ maybe }) => !maybe)
-    if (sure.length > 1) return []
-    const methods = (sure.length === 1 ? sure : before).map(({ text }) => [text, ...texts.slice(at)])
-    return sure.length === 1 ? methods : [texts.slice(at), ...methods]
-  })
+function isOnlyItem(word: string): boolean {
+  const [host = ''] = word.replace(/^["']/, '').split(/[/?#]/, 1)
+  if (host.includes('@')) return /@(?:\.{1,2}|~)?$/.test(host) && word.includes('/')
+  const [, name = '', sign, value = ''] = /^([^:=$`]+)(:=|=|:)(.*)$/s.exec(host) ?? []
+  if (sign !== ':') return sign !== undefined
+  return /^[\w-]+$/.test(name) && (HEADERS.has(name.toLowerCase()) || /^[^\d$`]/.test(value))
 }
-const sendsItems = (items: readonly string[]) => items.some((item) => /^(?::?=|@)$/.test(ITEM.exec(item)?.[1] ?? ''))
+/** What is an address and no item, although it has a colon: with a scheme, or of this computer. */
+const ONLY_ADDRESS =
+  /^["']?(?:[a-z][\w+.-]*:\/\/|[:[]|(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|host\.docker\.internal)(?:[:/]|$))/i
+
+/** One way in which the words of HTTPie may be meant. `sends` and `signed`: what the items behind the address do. */
+interface Meant {
+  method?: string
+  address: string
+  sends: boolean
+  signed: boolean
+}
+
+/**
+ * The words of a line of HTTPie in each way that they may be meant, because their order says what they are: a method of
+ * letters or none, the address, and then the items. A variable may be the method or the address, and what stands before
+ * the address and is neither has to be the value of an option. A line can have thousands of words that are not known, so
+ * each word is looked at once, for what the words before it may say and what those behind it do.
+ */
+function eachWay(words: readonly Word[]): Meant[] {
+  const behind: { sends: boolean; signed: boolean; sure: string | undefined }[] = []
+  let last = { sends: false, signed: false, sure: undefined as string | undefined }
+  for (const { text, maybe } of words.toReversed()) {
+    behind.push(last)
+    last = {
+      sends: last.sends || /^(?::?=|@)$/.test(ITEM.exec(text)?.[1] ?? ''),
+      signed: last.signed || OF_SOMEBODY.test(text),
+      sure: maybe ? last.sure : text,
+    }
+  }
+  behind.reverse()
+
+  const ways: Meant[] = []
+  // What the words before may say as the method, and whether one of them surely is no value of an option.
+  let methods = new Set<string>()
+  let byVariable = false
+  let hasSure = false
+  for (const [at, { text, maybe }] of words.entries()) {
+    const { sure, ...items } = behind[at] ?? last
+    const isName = /^[A-Za-z]+$/.test(text)
+    const isVariable = /^["']?[$`]/.test(text)
+    const isMethod = sure !== undefined && (isName || (isVariable && (!ITEM.test(sure) || ONLY_ADDRESS.test(sure))))
+    if (!hasSure && !isMethod) ways.push({ address: text, ...items })
+    for (const method of methods) ways.push({ method, address: text, ...items })
+    if (byVariable && !methods.has('PUT') && !isOnlyItem(text)) ways.push({ method: 'PUT', address: text, ...items })
+    if (maybe && hasSure) continue
+    if (!maybe) {
+      // The second word that is no value of an option is the address at the latest.
+      if (hasSure) break
+      hasSure = true
+      methods = new Set()
+      byVariable = false
+    }
+    if (isName) methods.add(methodOf(text))
+    if (isVariable) byVariable = true
+  }
+  return ways
+}
 
 function ofHttpie(args: readonly string[], hasInput: boolean): WebRequest[] {
   const line = read(args, HTTPIE)
   const has = (pattern: RegExp) => line.given.some(({ name }) => pattern.test(name))
   if (has(/^(?:offline|curl)$/)) return []
-  const reads = hasInput && !has(/^(?:ignore-stdin|I)$/)
-  return eachWay(line.words).map((words) => {
-    const { method, address, items } = itemsOf(words)
-    const sends = reads || sendsItems(items) || has(/^raw$/)
-    const signed = has(/^(?:a|auth|session.*|cert)$/) || items.some((item) => OF_SOMEBODY.test(item))
-    return { addresses: address ? [address] : [], method: method ?? (sends ? 'POST' : 'GET'), signed }
-  })
+  const sendsAll = (hasInput && !has(/^(?:ignore-stdin|I)$/)) || has(/^raw$/)
+  const isSigned = has(/^(?:a|auth|session.*|cert)$/)
+  return eachWay(line.words).map(({ method, address, sends, signed }) => ({
+    addresses: [address],
+    method: method ?? (sendsAll || sends ? 'POST' : 'GET'),
+    signed: isSigned || signed,
+  }))
 }
 
 /** curl with the words of HTTPie. */
 function ofCurlie(args: readonly string[]): WebRequest[] {
-  const line = read(args, CURL)
-  return eachWay(line.words).flatMap((words) => {
-    const { method, address, items } = itemsOf(words)
-    const sent = method ?? (sendsItems(items) ? 'POST' : null)
-    return ofCurl({ ...line, words: address ? [{ text: address, maybe: false }] : [] }).map((request) => ({
-      ...{ ...request, method: sent && request.method === 'GET' ? sent : request.method },
-      signed: request.signed || items.some((item) => OF_SOMEBODY.test(item)),
-    }))
-  })
+  const { given, words } = read(args, CURL)
+  // At most a few of them, as each counts once.
+  const own = ofCurl({ given, words: [] })
+  const requests = eachWay(words).flatMap(({ method, address, sends, signed }) =>
+    own.map((request) => ({
+      addresses: [address],
+      method: request.method === 'GET' ? (method ?? (sends ? 'POST' : 'GET')) : request.method,
+      signed: request.signed || signed,
+    })),
+  )
+  const addresses = urlsOf(given)
+  return [...requests, ...eachOnce([...own, ...requests]).map((request) => ({ ...request, addresses }))]
 }
 
 /** The options of PowerShell that have a value, and those without one. */
