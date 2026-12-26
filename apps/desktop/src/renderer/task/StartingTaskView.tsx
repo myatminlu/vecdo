@@ -1,5 +1,6 @@
+import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { keptFile, keptFolder, type Outgoing } from '../composer/chips.ts'
 import type { Choice } from '../composer/choice.ts'
 import type { Place } from '../new-conversation/plan.ts'
@@ -29,11 +30,38 @@ export interface PendingTask {
   createdChatId: string | null
 }
 
+/** How often the view asks how far the engine is with getting git. */
+const LOOK_MS = 1_000
+
+/**
+ * How far Vecdo is with getting git, which every task needs, for the first task on a Windows without it, from 0 to 1.
+ * `null` when none comes, as nearly always.
+ */
+function useGettingGit(client: EngineClient, creating: boolean): number | null {
+  const [part, setPart] = useState<number | null>(null)
+  useEffect(() => {
+    if (!creating) return
+    let gone = false
+    const look = () =>
+      client.request('git.find', {}).then(
+        ({ getting }) => !gone && setPart(getting ?? null),
+        () => {}, // the task itself says what is wrong
+      )
+    const timer = setInterval(() => void look(), LOOK_MS)
+    return () => {
+      gone = true
+      clearInterval(timer)
+    }
+  }, [client, creating])
+  return creating ? part : null
+}
+
 /**
  * Optimistic chat view shown immediately when the user presses Send in New conversation or a new draft tab.
  * Renders the user's message and working progress in the exact `TaskView` layout until the real task takes over.
  */
 export function StartingTaskView({
+  client,
   pending,
   project,
   allAccounts,
@@ -43,6 +71,7 @@ export function StartingTaskView({
   onOpenCreated,
   onDismiss,
 }: {
+  client: EngineClient
   pending: PendingTask
   project: Project
   allAccounts: Account[]
@@ -53,6 +82,7 @@ export function StartingTaskView({
   onDismiss: () => void
 }) {
   const { outgoing } = pending
+  const git = useGettingGit(client, pending.stage === 'creating')
   const userBlock: Block = {
     type: 'user',
     key: `pending:${pending.turnId}`,
@@ -99,7 +129,13 @@ export function StartingTaskView({
           waiting: false,
           colour: accountColour(pending.choice.account),
           label:
-            project.git && pending.place.kind === 'from' ? 'Preparing workspace & branch…' : 'Preparing workspace…',
+            git !== null
+              ? git < 1
+                ? `Downloading Git · ${Math.floor(git * 100)}%`
+                : 'Setting up Git…'
+              : project.git && pending.place.kind === 'from'
+                ? 'Preparing workspace & branch…'
+                : 'Preparing workspace…',
         }
 
   return (
@@ -145,7 +181,11 @@ export function StartingTaskView({
                 </div>
               ) : (
                 <div className={styles.waits}>
-                  <span>Preparing workspace… The composer will be ready in a moment.</span>
+                  <span>
+                    {git === null
+                      ? 'Preparing workspace… The composer will be ready in a moment.'
+                      : 'Every task needs Git, and this computer has none, so Vecdo gets it now, only this once. Your task then starts by itself.'}
+                  </span>
                 </div>
               )}
             </div>

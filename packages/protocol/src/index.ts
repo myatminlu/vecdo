@@ -3936,8 +3936,17 @@ export const methods = {
    * says to stop it (`Pause.stop`). A time that has passed is refused.
    */
   'account.pause': { params: z.object({ id: Id, pause: Pause.nullable() }), result: Account },
-  /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
+  /**
+   * Opens the sign-in page of the CLI in the browser and answers when the user is done. What the browser says is not
+   * known: one that refuses the account never comes back, and then this waits until it is stopped, or for some minutes. It
+   * ends with the connection that asked for it.
+   */
   'account.login': { params: z.object({ id: Id }), result: Account },
+  /**
+   * Stops the sign-in of an account that `account.login` or `account.separate` waits for, which answers with an error at
+   * once. The program of the CLI ends behind it, and what the browser brings then is not taken. Nothing when none is open.
+   */
+  'account.stopLogin': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * The account is the login the CLI has now, after the terminal signed in with another one in the CLI's own folder:
    * "Use it here". Its chats go on with that login.
@@ -4583,8 +4592,14 @@ export const methods = {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
   },
-  /** Where git is. `null` when this computer has none, like a new Windows. */
-  'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
+  /**
+   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one
+   * by itself, from 0 to 1, where 1 is the unpacking, and `null` when none comes.
+   */
+  'git.find': {
+    params: z.object({}),
+    result: z.object({ path: z.string().nullable(), getting: z.number().nullable().optional() }),
+  },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },
   /** The chats of the CLIs in a project and its worktrees, the newest first. */

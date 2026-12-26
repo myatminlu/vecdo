@@ -55,7 +55,7 @@ import {
 import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
-import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -67,17 +67,20 @@ import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
-import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
@@ -173,6 +176,8 @@ interface Options {
   watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
+  /** The git that the engine gets by itself where a task needs one and there is none (own-git.ts). None in tests. */
+  ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs' | 'free'>
   /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -303,14 +308,20 @@ export async function startEngine(
   // Nor, in the minimum guard, where everything else of the computer is open, the programs of Vecdo itself, which run
   // outside every guard.
   keepPrograms(...ownPrograms())
-  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  // The git that the engine runs itself, by its whole path, found before any agent runs. Also the one that Vecdo got
+  // itself on a Windows without one.
   findPrograms()
+  findGit(dataDir)
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
   // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
   if (process.platform === 'win32') {
     const modules = withoutModulesOfPowerShell7(process.env.PSModulePath)
     if (modules === undefined) delete process.env.PSModulePath
     else process.env.PSModulePath = modules
+    // Its own git, and that of the CLIs, checks and terminals.
+    process.env.GIT_CONFIG_PARAMETERS = withLongPaths()
+    // What is installed while the engine of the app runs, like Node.js, is found too.
+    if (options.maintainClis === true) followPath()
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -436,10 +447,15 @@ export async function startEngine(
     })
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
-  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  const installer = new SkillInstaller({
+    ...{ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard },
+    haveGit: () => haveGit(),
+  })
   // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
   // starting, whatever was left there.
   await installer.forgetStaged()
+  // Nor an older git that Vecdo got itself, or one that broke off. Now that this engine has the data folder alone.
+  tidyOwnGits(dataDir)
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -692,6 +708,7 @@ export async function startEngine(
     }
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
+    runner.signIns.stop(id)
     automations.accountRemoved(id)
     const { reviewer, vecdoBot: bot } = store.getSettings()
     if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
@@ -704,9 +721,7 @@ export async function startEngine(
    * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
    * own, its agents never reach the user's settings. Its conversations come along.
    */
-  /** The kinds of agent whose CLI signs an account in in a folder of its own now. */
-  const separating: Family[] = []
-  const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
+  const separateAccount = async ({ id }: Params<'account.separate'>, by: Asker): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.home) return account // a repeated request
     const adapter = adapters[account.family]
@@ -721,25 +736,21 @@ export async function startEngine(
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
-    separating.push(account.family)
-    let info: Awaited<ReturnType<typeof adapter.check>>
-    try {
-      try {
-        await adapter.login(moved)
-      } finally {
-        sealPrivate([folder])
-      }
-      info = await adapter.check(moved, null)
-    } finally {
-      separating.splice(separating.indexOf(account.family), 1)
-    }
-    if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
-    // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
-    // other login, and the user sees in the list who it is now.
-    adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
-    store.moveAccount(id, folder)
-    // Signed in on purpose in its own folder: that login is who the account is now.
-    return store.saveAccountInfo(id, info, true)
+    return runner.signIns.start(moved, by, {
+      fresh: true,
+      async finish(signal) {
+        const info = await adapter.check(moved, null)
+        signal.throwIfAborted() // cancelled meanwhile: it stays where it was
+        if (!info.signedIn)
+          throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
+        // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the
+        // terminal's other login, and the user sees in the list who it is now.
+        adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
+        store.moveAccount(id, folder)
+        // Signed in on purpose in its own folder: that login is who the account is now.
+        return store.saveAccountInfo(id, info, true)
+      },
+    })
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
@@ -755,12 +766,7 @@ export async function startEngine(
     const { turns, other } = runner.cliWork(family)
     return {
       turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
-      other:
-        other ||
-        checker.runs(family) ||
-        separating.includes(family) ||
-        mcp.busyWith(family) ||
-        importer.busyWith(family),
+      other: other || checker.runs(family) || mcp.busyWith(family) || importer.busyWith(family),
     }
   }
   const cliBusy = (family: CliFamily, counted: Counted) => {
@@ -874,6 +880,7 @@ export async function startEngine(
       .then(() => {
         beforeChange()
         return install(params, {
+          ...options.ownGit,
           adapters,
           dataDir,
           signal: stopInstalls.signal,
@@ -910,6 +917,22 @@ export async function startEngine(
       .finally(() => installing.delete(what))
     installing.set(what, work)
     return work
+  }
+  /**
+   * Waits until this computer has a git, which every task needs, as the owner decided on 2026-12-26: on a Windows
+   * without one Vecdo gets it by itself, once for all who wait. Fails with why it could not, and what the user can do.
+   */
+  const haveGit = async () => {
+    if (options.ownGit?.git && !findGit(dataDir).path) {
+      const { ok, output, help } = await manageCli({ what: 'git' })
+      if (!ok) throw new RequestError('not_found', ['Every task needs Git.', output, help].filter(Boolean).join(' '))
+    }
+    needGit(dataDir)
+  }
+  workspaces.useGit(haveGit)
+  // One that Vecdo got before comes anew with a Vecdo that has a newer one, for the next start of the engine.
+  if (options.ownGit?.git && isOldGit(dataDir, options.ownGit.git)) {
+    void manageCli({ what: 'git', update: true }).catch((error) => console.warn('Git could not be updated', error))
   }
   /** The CLIs with what an update of each waits for, or how its last one ended. */
   const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
@@ -995,7 +1018,7 @@ export async function startEngine(
       taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    ...{ install: manageCli, cancelUpdate, agents },
+    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
     service: options.service ?? noService,
     voice,
     github,

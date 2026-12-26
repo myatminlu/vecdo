@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { readItself, wayIsClear } from './own-files.ts'
 import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
+import { cachesIn, cachesOf } from './task-caches.ts'
 import { sealClosed } from './windows-helper.ts'
 
 /**
@@ -49,11 +50,21 @@ export type Guard = ((
    * the list of the hosts that it reached (network.ts). Only the guard of Windows has one.
    */
   through?: (proxy: string) => Guard
+  /**
+   * The same guard for what works in the folder `task`, with a folder of its own for the caches of npm and the like
+   * (task-caches.ts). Only the guard of Windows has one: elsewhere the caches of the user are open.
+   */
+  caching?: (task: string) => Guard
 }
 
-/** `guard`, through the proxy of a task when it has one. */
-export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
-  proxy && guard.through ? guard.through(proxy) : guard
+/**
+ * `guard`, through the proxy of a task when it has one, and with the caches of what works in the folder `task` where it
+ * needs its own.
+ */
+export const throughProxy = (guard: Guard, proxy: string | null | undefined, task?: string): Guard => {
+  const through = proxy && guard.through ? guard.through(proxy) : guard
+  return (task && through.caching?.(task)) || through
+}
 
 /**
  * `guard`, in which a command also reaches `socket`, the one of Vecdo's filter of Docker for its task
@@ -2054,6 +2065,8 @@ const WINDOWS_CACHES = [
 export interface GuardNetwork {
   proxy: string
   bin: string | null
+  /** More variables for its programs, like the folders of the caches of a task. */
+  more?: Record<string, string>
 }
 
 /**
@@ -2156,7 +2169,15 @@ function windowsGuardThrough(
     writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable: named, ...reach }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
   }
-  if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+  if (network) {
+    guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
+    guard.caching = (task) => {
+      const caches = cachesOf(join(dirname(folder), 'caches'), task)
+      if (!caches) return guard
+      const own = windowsGuardThrough(helper, folder, home, { ...network, more: cachesIn(caches) }, sealed)
+      return (command, writable, ...rest) => own(command, [...writable, caches], ...rest)
+    }
+  }
   return guard
 }
 
@@ -2170,7 +2191,7 @@ const HERE = 'localhost,127.0.0.1,::1'
  * the proxy added.
  */
 export function networkEnvironment(
-  { proxy, bin }: GuardNetwork,
+  { proxy, bin, more = {} }: GuardNetwork,
   helper: string,
   env = process.env,
 ): Record<string, string> {
@@ -2186,6 +2207,7 @@ export function networkEnvironment(
     '-Dhttp.nonProxyHosts=localhost|127.*|[::1]',
   ]
   const variables: Record<string, string> = {
+    ...more,
     ...{ HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: HERE },
     // The tools of Git for Windows, like its curl, look only for these.
     ...{ https_proxy: url, http_proxy: url, no_proxy: HERE },
@@ -2451,7 +2473,7 @@ export function hostGuard(windows: Guard | null = null): Guard {
   return () => {
     throw new NoGuard(
       process.platform === 'win32'
-        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Agents run here only in a project with Full access.'
+        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Update Windows to get it, or turn on Full access in the settings of the project: its agents then work without a guard, as in your own terminal.'
         : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',
     )
   }

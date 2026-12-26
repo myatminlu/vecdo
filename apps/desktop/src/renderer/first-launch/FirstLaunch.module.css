@@ -7,7 +7,7 @@
   container-type: inline-size;
   margin: auto;
   /* Centred in the panel, which is 30 px above and below in the design. When the window is lower, it scrolls. */
-  padding: 24px 0;
+  padding: 24px 0 12px;
 }
 
 /* The mark of the brand over the title, on the same left edge. */
@@ -76,11 +76,11 @@
   background: var(--line-soft);
 }
 
-/* "Set up / Agent". */
+/* "Set up / Agent". Taller when what its account needs, or what went wrong with it, takes more than a line. */
 .agent {
   display: flex;
   flex-direction: column;
-  height: 50px;
+  min-height: 50px;
 }
 
 .agentContent {
@@ -88,18 +88,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 12px 0 16px;
-  min-height: 0;
-}
-
-/* A row with what went wrong with it below, like an install that the antivirus stopped. */
-.withProblem {
-  height: auto;
-}
-
-.withProblem .agentContent {
-  flex: none;
-  height: 50px;
+  padding: 5px 12px 5px 16px;
+  min-height: 49px;
+  box-sizing: border-box;
 }
 
 .rowProblem {
@@ -120,7 +111,34 @@
 }
 
 .agentDetail {
-  composes: meta quiet cut from "../type.module.css";
+  composes: meta quiet from "../type.module.css";
+}
+
+/* A new version of Vecdo is ready: the card of the sidebar. */
+.update {
+  margin-top: 10px;
+}
+
+.update:empty {
+  display: none;
+}
+
+/* What to do while the browser is waited for, under all of the agents, with what the account of each has to be. */
+.help {
+  composes: meta soft from "../type.module.css";
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.needs {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.needsName {
+  font-weight: 600;
+  color: var(--text-main);
 }
 
 .nameLabel {
@@ -242,6 +260,10 @@
   padding: 0 16px;
 }
 
+.looking {
+  flex: 1;
+}
+
 .more {
   flex: none;
   display: flex;
@@ -304,11 +326,16 @@
   padding: 8px 4px 0;
 }
 
+/* The way on is always in sight, also in a low window, whatever the lists above it are. */
 .footer {
+  position: sticky;
+  bottom: 0;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding-top: 18px;
+  margin-top: 6px;
+  padding: 12px 0;
+  background: var(--bg-panel);
 }
 
 .footerNote {
@@ -327,11 +354,12 @@
     padding-inline: 10px;
   }
 
-  .withProblem .agentContent {
+  .agentContent {
     flex-wrap: wrap;
-    height: auto;
-    min-height: 50px;
-    padding-block: 8px;
+  }
+
+  .agentText {
+    flex-basis: 180px;
   }
 
   .nameLabel {

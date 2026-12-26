@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
+  type AccountInfo,
   ChatMasker,
   type Check,
   type CiCommand,
@@ -62,7 +63,7 @@ import type { Decider } from './decider.ts'
 import { type Decisions, IN_SHELL, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
-import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
+import { type Guard, NoGuard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -128,11 +129,13 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
+import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
+import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
@@ -143,7 +146,7 @@ import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecd
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
-import { isGuardFailure, sealPrivate } from './windows-helper.ts'
+import { isGuardFailure } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -416,8 +419,8 @@ export class Runner {
   readonly #writingLogs = new Map<string, Promise<void>>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
-  /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
-  readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
+  /** The sign-ins that run now, which end with the engine. */
+  readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
@@ -491,6 +494,7 @@ export class Runner {
     this.#context = parts.context
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
+    this.signIns = new SignIns(parts.adapters)
     this.#secrets = parts.secrets
     this.#taskSecrets = parts.taskSecrets
     this.#skills = parts.skills
@@ -565,9 +569,14 @@ export class Runner {
   async #checkNow(id: string, duringMaintenance = false): Promise<Account> {
     const account = this.#store.usableAccount(id)
     if (!duringMaintenance) this.#ensureCliReady(account.family)
+    return this.#store.saveAccountInfo(id, await this.#ask(account))
+  }
+
+  /** What the CLI says about the account now, which is not kept yet. */
+  async #ask(account: Account): Promise<AccountInfo> {
     try {
-      const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
-      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
+      const keyCommand = account.kind === 'key' ? this.#secrets.command(account.id) : null
+      return await this.#adapters[account.family].check(account, keyCommand)
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError('internal', `${account.label} could not be checked: ${(error as Error).message}`)
@@ -588,7 +597,7 @@ export class Runner {
       return !!turn && ofFamily(turn.accountId)
     })
     const other =
-      [...this.#signingIn.values()].some(own) ||
+      this.signIns.runs(family) ||
       [...this.#checking.keys()].some(ofFamily) ||
       [...this.#titling].some(own) ||
       [...this.#reviewing].some(own) ||
@@ -640,25 +649,28 @@ export class Runner {
     return cliMaintenance(this.#dataDir, family)
   }
 
-  async login(id: string): Promise<Account> {
+  /** Signs an account in, in its CLI. `by`: who asked for it, with whom it ends, like the app that was closed. */
+  async login(id: string, by: Asker = this): Promise<Account> {
     const account = this.#store.usableAccount(id)
     this.#ensureCliReady(account.family)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
-    if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
-    const stop = new AbortController()
-    const signingIn = this.#adapters[account.family].login(account, stop.signal)
-    this.#signingIn.set(stop, { family: account.family, done: signingIn.catch(() => {}) })
-    try {
-      await signingIn
-    } finally {
-      this.#signingIn.delete(stop)
-      if (account.home) sealPrivate([account.home])
-    }
-    const checked = await this.check(id)
-    if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
-    // Signed in through Vecdo on purpose: this is who the account is now.
-    return checked.info ? this.#store.saveAccountInfo(id, checked.info, true) : checked
+    const made = account.home !== null && isInside(join(this.#dataDir, 'accounts'), account.home)
+    return this.signIns.start(account, by, {
+      fresh: made && !account.info?.signedIn,
+      finish: async (signal) => {
+        // One from before the sign-in would keep its older answer after this one.
+        await this.#checking.get(id)?.catch(() => {})
+        const info = await this.#ask(account)
+        signal.throwIfAborted() // cancelled meanwhile: nobody signed in, so nothing of it is kept
+        // Signed in through Vecdo on purpose: this is who the account is now.
+        const signed = this.#store.saveAccountInfo(id, info, info.signedIn)
+        if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
+        return signed
+      },
+      // A check of its own, like that of the page of accounts, may have seen the login before it was taken away.
+      signedOut: () => this.check(id),
+    })
   }
 
   /** "Use it here": the account is the login its CLI has now, after the terminal signed in with another one. */
@@ -1383,14 +1395,10 @@ export class Runner {
 
   async close(): Promise<void> {
     this.#closing = true
-    for (const signIn of this.#signingIn.keys()) signIn.abort()
+    const signedIn = this.signIns.close()
     for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([
-      ...this.#checking.values(),
-      ...[...this.#titling].map(({ done }) => done),
-      ...[...this.#signingIn.values()].map(({ done }) => done),
-    ])
+    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done), signedIn])
   }
 
   /**
@@ -2515,7 +2523,7 @@ export class Runner {
     // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
       fullGuardOf(this.#store, projectId, turn.chatId) ??
-      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
+      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
       // A stop that came while nothing ran: no command starts any more.
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
@@ -2778,7 +2786,7 @@ export class Runner {
           // Those of a task of Vecdo Bot in the minimum guard, like its agent.
           const guard =
             fullGuardOf(this.#store, projectId, turn.chatId) ??
-            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
+            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.
@@ -2905,6 +2913,9 @@ export class Runner {
         end = { ...end, reason: 'limit' }
       }
       if (running.stoppedBy) return running.stoppedBy
+
+      // A computer without a data guard gets none by trying again, only by what the user does about it.
+      if (attempt.unguarded) return end
 
       // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
@@ -3080,6 +3091,7 @@ export class Runner {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
     let worked = false
     let hung = false
+    let unguarded = false
     /** The CLI has taken the conversation up, so it may have kept the message. */
     let began = false
     /** A step has worked: the agent got somewhere. One that failed may have failed for the same reason as the turn. */
@@ -3285,7 +3297,9 @@ export class Runner {
       // Windows starts nothing: its kind is not known.
       const missing =
         ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '') || isGuardFailure(message)
-      end = { type: 'turn.failed', reason: missing || error instanceof RequestError ? 'other' : 'crashed', message }
+      unguarded = error instanceof NoGuard
+      const passes = !missing && !unguarded && !(error instanceof RequestError)
+      end = { type: 'turn.failed', reason: passes ? 'crashed' : 'other', message }
     }
     shownAll()
     clearTimeout(timer)
@@ -3308,7 +3322,7 @@ export class Runner {
     // of limits, and nobody is asked for more money, which would not help.
     const capped =
       kind === 'key' && end.type !== 'turn.finished' && !this.#overBudget(id) && this.#taskLeft(turn.chatId, id) === 0
-    return { end, worked, hung, began, progressed, capped }
+    return { end, worked, hung, unguarded, began, progressed, capped }
   }
 
   /** What a task may still spend with a key, in US dollars. */
