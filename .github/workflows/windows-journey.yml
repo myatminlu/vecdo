@@ -59,7 +59,7 @@ jobs:
       - if: env.VERSION == ''
         uses: actions/checkout@v7
         with:
-          ref: d655d5db0edaaf298a597006d085e34357b3b925
+          ref: 78fd46d1cdb8b260d4ae336bb0d267667e6417aa
       - if: env.VERSION == ''
         uses: pnpm/action-setup@v6
       - if: env.VERSION == ''
