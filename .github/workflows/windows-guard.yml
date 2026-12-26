@@ -32,20 +32,8 @@ jobs:
           Set-ItemProperty $key -Name AllowDevelopmentWithoutDevLicense -Value 0 -Type DWord
           Write-Output "PROBE developer mode is: $((Get-ItemProperty $key).AllowDevelopmentWithoutDevLicense)"
       - if: always()
-        run: pnpm vitest run apps/engine/test/windows-network.test.ts apps/engine/test/task-caches.test.ts --reporter=verbose
-      - if: always()
         env:
           PROBE: after
-        run: pnpm vitest run apps/engine/test/probe-windows.test.ts --reporter=verbose
-      - name: The code of the release
-        if: always()
-        shell: bash
-        run: git checkout dbe89670 -- apps/engine/src
-      - if: always()
-        run: pnpm vitest run apps/engine/test/adapters.test.ts -t "claude. starts with rules" --reporter=verbose
-      - if: always()
-        env:
-          PROBE: before
         run: pnpm vitest run apps/engine/test/probe-windows.test.ts --reporter=verbose
       - name: Developer mode on
         if: always()
@@ -53,5 +41,5 @@ jobs:
         run: Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 1 -Type DWord
       - if: always()
         env:
-          PROBE: before, developer mode
-        run: pnpm vitest run apps/engine/test/probe-windows.test.ts -t tools --reporter=verbose
+          PROBE: after, developer mode
+        run: pnpm vitest run apps/engine/test/probe-windows.test.ts --reporter=verbose
