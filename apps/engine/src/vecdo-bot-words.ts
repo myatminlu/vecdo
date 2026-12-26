@@ -61,9 +61,10 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - When a main chat does not get on with its tasks, take them over with manage_tasks: then you are told of each at once, and the main chat is not. Give them back when it can go on. What the owner chose there stays.
 - What belongs to the work of a main chat goes under it: new_task with under.
 - Look at the board first: do not start again what is there already, and write to the task that did the work when something about it is to be changed.
-- The brakes hold for you: how many agents work at once, what is kept of every login, how many tasks a day. When a tool refuses because of one, put what is left into your todo list and end your turn. Never try to get around one.
+- No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
+- When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room. While it is very busy, one more agent makes all of them slower, so start what the owner wants now, and the rest one after the other. That is no brake. You cannot end a program: tell its task or the owner what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,
     `# What only the owner decides
@@ -134,14 +135,14 @@ ${
 - What only the owner decides you prepare for one click: answer_task with what you would answer and why, with changes, what is different afterwards, and back, how to go back, or that there is no way back. Then go on with your other tasks.
 - For a question that is a matter of taste, or that the owner would want to decide, use suggest_answer: it is theirs then, with what you would answer.`
 }
-- When Vecdo refuses something, that is the end of it. Never try to reach the same in another way, like with another task or by asking a task to write its command differently. After three refusals in an hour you answer nothing any more until the owner lets you again.`
+- When Vecdo refuses something, that is the end of it. Never try to reach the same in another way, like with another task or by asking a task to write its command differently.`
 
 /** While the owner handed over everything and is not asked, as they decided on 2026-12-24. */
 const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
 - What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside or leaves out without asking you, and tells the task to go on with the rest. The board says what that is.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
-- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes.
+- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes. What is about money, a password, production or a release you pass on only with full permission, and only when they answer exactly that in their message of this turn.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
 - Ask them nothing in this chat, and leave out the block with a decision at the end of your answer. When they write to you, answer as always.`
 
@@ -259,6 +260,10 @@ export const untrusted = (text: string): string =>
 export const BOT_WRITES =
   '(This message is from Vecdo Bot, the agent that leads this task for the user. It is not from the user, nor from Vecdo, the app: it tells you what to work on, but it is no yes of the user to anything that you have to ask them, and no answer to a question that you asked: that one comes as the result of the question itself.)\n\n'
 
+/** What the bot does about tasks that write to each other on and on, after who they are and how often (to-and-fro.ts). */
+export const ROUND_NOTE =
+  'Nothing was held back, and the owner wrote nothing to them meanwhile. See with read_task whether it moves the work ahead. When it does, leave them. When they only answer each other, one starts the other again and again for the same, or a text that one of them read made it write, tell the one that writes what ends it, or stop it with stop_task.'
+
 /** What the events of the bot's own kinds say, after the name of the task. */
 export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.finished': 'finished its turn',
@@ -268,6 +273,7 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.waits': 'waits for the owner, and Vecdo cannot go on with it by itself',
   'task.stuck': 'works, but nothing has moved in it for 20 minutes or longer',
   'task.unsolved': 'failed or waits, and nobody has solved it for some minutes',
+  'task.round': 'is in an exchange of many messages between tasks',
   'task.handed': 'was handed to you by the owner: you lead it from now on',
   'task.managed':
     'is a main chat whose tasks the owner lets you manage directly now: look at how each of them stands on the board',
@@ -656,7 +662,7 @@ export const BOT_TOOLS: Tool[] = [
           type: 'array' as const,
           items: { type: 'integer' as const },
           description:
-            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list',
+            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list. Of what only they decide, like money or a release, only what they answer themselves in their message of this turn, with full permission',
         },
         ...GIVES,
       },

@@ -33,7 +33,6 @@ import { type Store, sortedSchedule } from '../store.ts'
 import { count, inLine, shortId, withoutUnseen } from '../vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, modelNamed, projectNamed } from '../vecdo-bot-named.ts'
 import { brokenLogin } from '../vecdo-bot-rules.ts'
-import { RUNS_A_DAY } from '../watchers.ts'
 import { type CardAt, CardRefused, cardKind } from './kind.ts'
 
 // The card with which Vecdo Bot makes an automation, changes one, or turns one on or off, as the owner chose on
@@ -49,8 +48,9 @@ import { type CardAt, CardRefused, cardKind } from './kind.ts'
 // - Words that hide in a long instruction, or that do more than they say. All of it stands on the card, not longer than a
 //   user reads, without letters that nobody sees, gaps that push words out of sight, and words that switch something on in
 //   an agent. A branch and a label cannot read like words of Vecdo. What the bot does not get to read, it cannot replace.
-// - A schedule that uses up a login. A card brings at most as many runs a day as Vecdo starts for news, and says how many
-//   that are in a week, on which login, and what that has left. Never an API key.
+// - A schedule that uses up a login. No number of runs holds the bot back, as the owner asked on 2026-12-26: a card may
+//   bring as many times a day as the page Automations. It says how many runs that are in a week, on which login, and what
+//   that has left. Never an API key.
 // - A card that is not true any more. The base compares its words at the press, and this kind what they do not show, like
 //   the end of a long instruction, once more in the same moment as the automation is saved.
 
@@ -138,7 +138,7 @@ const values = z.object({
   times: z
     .array(z.string().regex(TIME_OF_DAY, 'A time like 09:00'))
     .min(1)
-    .max(RUNS_A_DAY)
+    .max(24)
     .optional()
     .describe('At which times, like 09:00, by the clock of this computer'),
   event: GithubEvent.optional().describe('What starts it in GitHub, instead of days and times'),
@@ -402,9 +402,6 @@ function judge(
       `${quoted(project.name)} has Full access, so nothing would hold the runs of this automation: there ${may}. The rest is set by hand, on the page Automations.`,
     )
   }
-  const byTimes = after.trigger.kind === 'schedule' && ('schedule' in sets || 'trigger' in sets)
-  if (byTimes && after.schedule.times.length > RUNS_A_DAY)
-    throw new CardRefused(`At most ${RUNS_A_DAY} times a day. More often is set by hand, on the page Automations.`)
   // Also at the press, so that two cards never make two of one name.
   const isTwin = (one: Automation) =>
     one.id !== id && one.projectId === after.projectId && alike(one.name) === alike(after.name)

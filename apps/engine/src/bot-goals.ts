@@ -725,8 +725,9 @@ function movesOf(states: readonly StepNow[], { held, problem, brakes }: GoalsKno
   const goesOn = states.some(isMoving)
   // Those that wait for the user first, who can do something about it.
   const waits = states.filter(({ is }) => is === 'waits').toSorted((a, b) => (a.until ?? 0) - (b.until ?? 0))
-  const isFull = !goesOn && brakes.agents.used >= brakes.agents.of
-  const isUsedUp = !goesOn && brakes.tasks.used >= brakes.tasks.of
+  const isReached = ({ used, of }: GoalsKnown['brakes']['agents']) => !goesOn && of !== null && used >= of
+  const isFull = isReached(brakes.agents)
+  const isUsedUp = isReached(brakes.tasks)
   const full = isFull
     ? `As many agents of Vecdo Bot work now as you allow, which is ${brakes.agents.of}`
     : isUsedUp

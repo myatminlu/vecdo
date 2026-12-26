@@ -186,7 +186,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     tasks: new Set(all.map(({ workspaceId }) => workspaceId)).size,
     projects: new Set(all.map(({ project }) => project)).size,
     // What only the bot is asked waits for nobody: the user hears of it when it comes to them.
-    working: list(all.filter(({ status, asksBot }) => status === 'running' || asksBot)),
+    working: list(all.filter(({ status, asksBot, lined }) => (status === 'running' && !lined) || asksBot)),
     lined: list(goOn.toSorted((a, b) => (a.lined?.before ?? 0) - (b.lined?.before ?? 0))),
     paused: list(of('paused')),
     waiting: list(of('waiting').filter(({ asksBot }) => !asksBot)),
@@ -534,8 +534,10 @@ export function authorityText({ brakes, logins }: BotBoard, worksOn: string | nu
   const named = ({ label, family, left, lentUntil }: BotLogin) =>
     `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
-    `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
-    `- Tasks started today: ${tasks.used} of ${tasks.of}.`,
+    agents.of === null
+      ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
+      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+    `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Logins for your tasks: ${open.map(named).join(', ') || 'none now'}.`,
     ...(closed.length > 0

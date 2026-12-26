@@ -635,7 +635,7 @@ class App {
     for (const record of history.slice(from)) this.#add(record)
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
-    if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined))
+    if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined, task.chat.status === 'running'))
     history = null
   }
 

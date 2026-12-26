@@ -660,7 +660,7 @@ test('the page of a task says who answers its questions, by how the engine treat
     false,
   ])
 
-  const words = (of: { unasked: boolean; answers: boolean }, more: Partial<VecdoBot> = {}) =>
+  const words = (of: { unasked: boolean; answers: boolean; goesOn?: number }, more: Partial<VecdoBot> = {}) =>
     questionWords({ ...BOT, ...more }, of)
   const itself = 'You are not asked: Vecdo itself answers what it asks, or leaves it out.'
   expect(words({ unasked: true, answers: true })).toContain('You are not asked: it answers what it may')
@@ -668,6 +668,9 @@ test('the page of a task says who answers its questions, by how the engine treat
   expect(words({ unasked: true, answers: true }, { problem: 'No login.' })).toBe(itself)
   expect(words({ unasked: false, answers: true })).toContain('The rest comes to you.')
   expect(words({ unasked: false, answers: false })).toBe('You answer its questions, here or there.')
+  // With full permission none of them waits for the user.
+  expect(words({ unasked: false, answers: false, goesOn: 15 })).toContain('it goes on by itself after 15 minutes')
+  expect(words({ unasked: false, answers: true, goesOn: 15 })).toContain('nothing waits for you')
 })
 
 const DATA: EngineData = { ...NO_DATA, loaded: true, projects: PROJECTS, workspaces: PLACES }

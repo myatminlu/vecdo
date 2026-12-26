@@ -303,11 +303,6 @@ interface Rules {
 
 /** How often in a row GitHub may fail to answer while a merge waits for it. */
 const UNHEARD = 5
-/**
- * How often the agent of a turn is told to do something first, and how often to say all of it in its line. Then it is the
- * user's, so that nothing goes on for ever.
- */
-const TELLS = 6
 /** How long the engine waits, when it ends, for a merge that GitHub was told of. */
 const LAST_MS = 20_000
 
@@ -343,10 +338,12 @@ export class OwnMerges {
   readonly #asking = new Set<{ turnId: string; stop: AbortController }>()
   /** The merges that are verified now, by the workspace of the task: one at a time. */
   readonly #running = new Map<string, { line: string; done: Promise<Answer> }>()
-  /** What the agent of a turn was told to do first, each once. */
+  /**
+   * What the agent of a turn was told, each once: what to do first for a commit, and to say all of the merge in its line.
+   * Not how often, as the owner asked on 2026-12-26: it may do better as often as it takes, but what it asks once more
+   * without having changed anything is the user's, so that nothing goes round for ever.
+   */
   readonly #told = new Map<string, Set<string>>()
-  /** How often it was told to say all of the merge in its line. */
-  readonly #toldInFull = new Map<string, number>()
   /**
    * Why the merge of a commit is the user's, for the line in full that the agent of a turn was told to ask with. It counts
    * until they write something (`read`), which may change it.
@@ -427,7 +424,6 @@ export class OwnMerges {
   /** The turn ends or is stopped: nothing is merged for it any more. */
   cancel(turnId: string): void {
     this.#told.delete(turnId)
-    this.#toldInFull.delete(turnId)
     this.#theirs.delete(turnId)
     for (const own of this.#asking) if (own.turnId === turnId) own.stop.abort()
   }
@@ -449,7 +445,8 @@ export class OwnMerges {
 
   /**
    * What its agent can do something about it is told, once for the same `commit`. Else it is the user's: with a line that
-   * says all of it, which its agent is told first where it `asked` with less. `found`: the pull request that it asks for.
+   * says all of it, which its agent is told first where it `asked` with less, once for the same line. `found`: the pull
+   * request that it asks for.
    */
   #not(
     turn: Turn,
@@ -459,15 +456,14 @@ export class OwnMerges {
   ): Answer {
     if (done && work) return { told: work }
     const told = this.#told.get(turn.id) ?? new Set()
-    const about = `${commit} ${why}`
-    if (work && told.size < TELLS && !told.has(about)) {
+    const isNew = (about: string) => {
+      if (told.has(about)) return false
       this.#told.set(turn.id, told.add(about))
-      return { told: notMergedYet(work) }
+      return true
     }
-    // Each time, unlike the rest, and whatever it was told to do first: a line that says less does nothing on their list.
-    const times = this.#toldInFull.get(turn.id) ?? 0
-    if (!asked || saysAll(asked, found) || times >= TELLS) return { aside: why }
-    this.#toldInFull.set(turn.id, times + 1)
+    if (work && isNew(`${commit} ${why}`)) return { told: notMergedYet(work) }
+    // Whatever it was told to do first: a line that says less does nothing on their list.
+    if (!asked || saysAll(asked, found) || !isNew(`${commit} ${JSON.stringify(asked)}`)) return { aside: why }
     return { told: notMergedYet(askInFull(found && lineOf(found))), theirs: true }
   }
 

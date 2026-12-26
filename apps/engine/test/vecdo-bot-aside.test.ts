@@ -213,20 +213,19 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task until the user lets it go on')
 })
 
-test('a task that asks and asks is paused as well, although every question is answered', async () => {
+test('a task that asks and asks is answered each time and asked back why, and nothing pauses it for that', async () => {
   const world = await unasked()
-  const { task, plan, has, log, get, eventsOf } = world
+  const { task, plan, has, log, get } = world
   // No login of the bot, so that Vecdo answers each at once.
   await usedUp(world)
   plan.tasks.set('Ask', uses(...Array.from({ length: 18 }, (_, n) => `ask Which ${n}? | A | B`), 'The rest.'))
   const loop = await task('Loop', 'Ask')
-  await has('Loop', 'paused')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({
-    ...{ type: 'turn.paused', by: 'user', why: expect.stringContaining('asked more than 15 questions in ten minutes') },
-  })
-  expect(await log('chose')).toHaveLength(16)
-  expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
-  expect((await log('flood')).map(({ text }) => text)).toEqual(['Paused "Loop": it asked too many questions.'])
+  await has('Loop', 'finished')
+  expect(await log('chose')).toHaveLength(18)
+  const said = await wordsOf(world, loop.id)
+  expect(said).toMatch(/The rest\.$/)
+  expect(said.match(/you asked \d+ questions/g)).toEqual([5, 10, 15].map((times) => `you asked ${times} questions`))
+  expect(await log('flood')).toEqual([])
   // They are no permissions, so nothing stands on the list, and the bot is not stopped.
   expect(await listOf(world)).toEqual([])
   expect((await get()).halted).toBeNull()

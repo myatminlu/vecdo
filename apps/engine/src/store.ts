@@ -24,6 +24,7 @@ import {
   type BotAway,
   type BotCard,
   type BotPull,
+  type BotSettings,
   type BotTask,
   type BotTold,
   botSubject,
@@ -65,6 +66,7 @@ import {
   lentSubject,
   type NetworkHost,
   type News,
+  OLD_BRAKES,
   type Params,
   type Passed,
   type Pause,
@@ -652,6 +654,7 @@ export class Store {
       voice: VOICE_DEFAULTS,
     }
     const all = Object.fromEntries(changed.map((row) => [row.key, row.value]))
+    if (all.vecdoBot) all.vecdoBot = this.#withoutOldBrakes(all.vecdoBot as Partial<BotSettings>)
     // What says what agents may do counts only as a device of the user granted it: else it is as Vecdo starts.
     const stored = proven && this.#grants ? this.#provenSettings(all, defaults) : all
     // A switch that came later is missing in what was stored before.
@@ -1095,6 +1098,17 @@ export class Store {
   }
 
   /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
+  /**
+   * What is stored of Vecdo Bot without the numbers that Vecdo began with before 0.1.9, which were stored with everything
+   * else as soon as anything of it was set. One that the user chose has the signature of their app, and stays.
+   */
+  #withoutOldBrakes(stored: Partial<BotSettings>): Partial<BotSettings> {
+    const isOld = ([part, value]: [string, unknown]) =>
+      value === OLD_BRAKES[part as keyof typeof OLD_BRAKES] &&
+      !(this.#grants && this.isGranted({ what: `setting vecdoBot.${part}`, value: canonical(value) }))
+    return Object.fromEntries(Object.entries(stored).filter((each) => !isOld(each)))
+  }
+
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(stored)) {
@@ -2481,9 +2495,13 @@ export class Store {
     if (this.findChat(id)) this.#chatChanged(id)
   }
 
-  /** Whether the task of a turn waits for its turn to go on with it by itself, see `setLined`. */
+  /**
+   * Whether the task of a turn that has ended waits for its turn to go on with it by itself, see `setLined`. Not one that
+   * runs and whose agent waits for room, which stops and pauses like any other that runs.
+   */
   goesOnSoon({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): boolean {
-    return this.#lined.has(chatId) && this.findChat(chatId)?.lastTurn?.id === id
+    const last = this.#lined.has(chatId) ? this.findChat(chatId)?.lastTurn : null
+    return last?.id === id && last.status !== 'running'
   }
 
   /**
@@ -3462,7 +3480,8 @@ export class Store {
       this.#db.update(decisions).set(ofThis).where(isOfFirst).run()
       this.#setAside(first.id, { ...first.aside, state: 'same', of: id })
     }
-    const isChanged = first?.aside?.until !== undefined
+    // The user had let its task do it, and it is not the same any more. Older versions wrote only until when.
+    const isChanged = first?.aside?.letAt !== undefined || first?.aside?.until !== undefined
     this.#setAside(id, {
       ...{ state, ...row, times: (first?.aside?.times ?? 0) + 1 },
       ...(isChanged ? { why: `${ASIDE_CHANGED} ${why ?? ''}`.trim() } : itsWhy ? { why: itsWhy } : {}),

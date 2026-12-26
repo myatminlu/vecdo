@@ -158,10 +158,16 @@ export class GoingOn {
 
   /**
    * Starts something in a chat at its turn, after those that go on by themselves: for `Pauses`, which goes on with many
-   * tasks at once after "Pause all", see `StartLine.enter`.
+   * tasks at once after "Pause all", and for what Vecdo Bot and other agents start (`Runner.useLine`), see
+   * `StartLine.enter`.
    */
   inTurn(chatId: string, parts: Parameters<StartLine['enter']>[1]): void {
     this.#line.enter(chatId, parts)
+  }
+
+  /** What waited for its turn does not any more, like because its turn was stopped. */
+  outOfTurn(chatId: string): void {
+    this.#line.leave(chatId)
   }
 
   /**

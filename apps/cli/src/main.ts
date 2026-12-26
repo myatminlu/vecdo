@@ -851,7 +851,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     detachOnInterrupt(workspace)
     // Also the names of accounts that were removed since.
     await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
-    if (chat.lined) console.log(dim(linedWords(chat.lined)))
+    if (chat.lined) console.log(dim(linedWords(chat.lined, chat.status === 'running')))
     printPlace(workspace)
   },
 

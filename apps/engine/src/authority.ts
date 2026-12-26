@@ -13,11 +13,11 @@ import {
   Way,
 } from '@vecdo/protocol'
 import { isUndecided, noOf, ownAnswer, refusedByBot, WaysTold } from './aside.ts'
-import { AFTER_OUTSIDE_TEXT, filesText, isAsShown, MOST, type Script } from './bot-scripts.ts'
+import { AFTER_OUTSIDE_TEXT, filesText, isAsShown, type Script } from './bot-scripts.ts'
 import type { Checker } from './checker.ts'
 import type { Decisions } from './decisions.ts'
 import { hasMinimumGuard } from './guard.ts'
-import { HUB } from './instructions.ts'
+import { HUB, whyItAsks } from './instructions.ts'
 import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
 import { readsOutside } from './outside-text.ts'
@@ -218,50 +218,42 @@ const LASTS = /\b(always|bypass|full access|trust|(for|in) this (task|project)|e
 const LOOK_MS = 10 * 60_000
 /** How long one waits for the user that they let a task ask from their list, before it stands there again. */
 export const THERE_MS = 60 * 60_000
-/** Its trip wires: when one is touched, it answers nothing any more until the user lets it again. */
-export const WIRES = {
-  /** So many permissions within the time, at most. */
-  allows: 15,
-  allowsMs: 10 * 60_000,
-  /** So many questions of one task in a row, within the time. */
-  row: 5,
-  rowMs: 10 * 60_000,
-  /** While the user is not asked: so many questions of one task within `rowMs`, or steps that nobody could look at. */
-  asks: 15,
-  /** So often the gate refuses within the time, and the bot is stopped. */
-  refused: 3,
-  refusedMs: 60 * 60_000,
-}
+// Nothing that Vecdo Bot does is counted against it, as the owner asked on 2026-12-26: neither how much it allows or
+// answers, nor how often the gate refuses it, stops it. Each thing is judged by itself, and what is not its own is refused
+// each time. The one thing that stops it is a command of a task for files of Vecdo itself (`touched`).
+
+/** Within this time it is counted what a task asks, and what it wants and does not get. */
+export const COUNTS_MS = 10 * 60_000
+/** Each time that a task asked so many questions more within that time, it is asked back why. Nothing is held back. */
+const ASKS_WHY = 5
 /** The questions of a task that the bot or Vecdo answered. */
 const ANSWERED = ['answer', 'chose']
+/** So often a task tries what it does not get, or wants something else like it, and then it is paused. */
+export const TRIES = 5
+/** The same for what nobody could look at. */
+const UNSEEN = 15
 /**
- * By what a task is paused while the user is not asked: more than `most` of these in its log within `WIRES.rowMs`, and
- * why, in words for the user. What it was allowed counts nowhere, because it is told to do each thing in a line of its
- * own.
+ * By what a task is paused while the user is not asked: more than `most` of these in its log within `COUNTS_MS`, and why,
+ * in words for the user. What it was allowed and what it asked count nowhere.
  */
 export const TOO_MUCH = {
   /** What it wanted and did not get. */
   wants: {
-    ...{ kinds: ['deny', 'way', 'aside', 'unwanted'], most: WIRES.row },
-    why: `Its agent wanted more than ${WIRES.row} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`,
+    ...{ kinds: ['deny', 'way', 'aside', 'unwanted'], most: TRIES },
+    why: `Its agent wanted more than ${TRIES} things in ten minutes that it may not do now, which may mean that something is wrong. Only you let it go on.`,
   },
   /**
    * What nobody could look at, which says nothing against it, until there is so much that it would fill the list of the
    * user. The same step again counts as wanted from its third try on.
    */
   unseen: {
-    ...{ kinds: ['unseen'], most: WIRES.asks },
-    why: `Its agent wanted more than ${WIRES.asks} things in ten minutes that nobody could look at, which may mean that something is wrong. Only you let it go on.`,
-  },
-  /** What it asked, as when no answer helps it. */
-  asks: {
-    ...{ kinds: ANSWERED, most: WIRES.asks },
-    why: `Its agent asked more than ${WIRES.asks} questions in ten minutes, which may mean that something is wrong. Only you let it go on.`,
+    ...{ kinds: ['unseen'], most: UNSEEN },
+    why: `Its agent wanted more than ${UNSEEN} things in ten minutes that nobody could look at, which may mean that something is wrong. Only you let it go on.`,
   },
 }
 const UNSEEN_TRIES = 2
 /** The same of one that tries one step again and again, however long it waits in between. */
-export const TRIES_ON = `Its agent tried this more than ${WIRES.row} times, although it may not do it now, which may mean that something is wrong. Only you let it go on.`
+export const TRIES_ON = `Its agent tried this more than ${TRIES} times, although it may not do it now, which may mean that something is wrong. Only you let it go on.`
 /** One permission of class A in so many is checked too. */
 const SAMPLE = 10
 
@@ -354,15 +346,7 @@ export class Authority {
   judge(chatId: string, parts: readonly Part[]): Judged {
     const { computer } = this.#store.getProject(this.#store.projectOf(chatId))
     const outside = this.#store.outsideOf(chatId)?.what ?? null
-    const judged = judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
-    const often = judged.class === 'A' && parts.some(({ script }) => script) && this.#wentOften(chatId)
-    return often ? C(MANY) : judged
-  }
-
-  /** Whether the bot answered so much within ten minutes that the next line which Vecdo cannot read is the user's (`MOST`). */
-  #wentOften(chatId: string): boolean {
-    const ofTask = this.#count(['answer', 'allow', 'script', 'deny'], WIRES.rowMs, chatId)
-    return ofTask >= MOST.row || this.#count(['allow', 'script'], WIRES.allowsMs) >= MOST.allows
+    return judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
   }
 
   /**
@@ -423,9 +407,23 @@ export class Authority {
     if (answersNot) return answersNot
     if (this.#unguarded(turnId)) return NO_GUARD
     if ('problem' in botWorker(this.#store, { now: this.#now() })) return NO_LOGIN
-    // Many questions of one task are answered at once, so that nothing waits and the bot is not woken for each.
-    if (category === 'question' && this.#count(ANSWERED, WIRES.rowMs, chatId) >= WIRES.row) return OFTEN
     return null
+  }
+
+  /**
+   * What a task is asked back with an answer that is not the user's, when it asks often: why. It may ask with a purpose, as
+   * the owner said on 2026-12-26, so it is neither stopped nor answered less for that, and what it says to it comes with
+   * its next question. `''`: it does not ask often.
+   */
+  asksBack({ chatId, byBot }: Pick<Decision, 'chatId' | 'byBot'>): string {
+    const times = byBot ? this.#asksOften(chatId) : 0
+    return times > 0 ? whyItAsks(times) : ''
+  }
+
+  /** How many questions a task asked within ten minutes, when it is asked back why with this one, else 0. */
+  #asksOften(chatId: string): number {
+    const times = this.#store.countBotLog(ANSWERED, this.#now() - COUNTS_MS, chatId)
+    return times % ASKS_WHY === 0 ? times : 0
   }
 
   /**
@@ -503,7 +501,7 @@ export class Authority {
     const { chatId } = decision
     if (this.#bot.is(chatId) || !this.#store.ledByBot(chatId)) {
       const why = 'You do not lead the task that asks this, so only the owner answers it.'
-      // Taken back while it worked, or its time ended: it could not know that, so this is no trip wire.
+      // Taken back while it worked, or its time ended: it could not know that, so it is no refusal.
       if ((this.#store.lastBotLog(['taken', 'ended']) ?? 0) >= turn.createdAt) throw new BotRefused(why)
       this.#refuse(decision, why)
     }
@@ -553,7 +551,7 @@ export class Authority {
       if (byBot) this.learned.used(rule.id, decision, bot.check !== null)
       this.#bot.changed()
     } catch (error) {
-      // The user or the time was faster, or a trip wire was touched, which says so itself.
+      // The user or the time was faster, or it was stopped, which says so itself.
       if (!(error instanceof BotRefused)) console.error('What the user handed over could not be answered', error)
     }
   }
@@ -648,8 +646,7 @@ export class Authority {
     if (isScript({ category, authority })) {
       const read = AFTER_OUTSIDE_TEXT ? null : this.#store.outsideOf(chatId)
       if (read) return C(readFromOutside(read.what))
-      if (!this.#decisions.scriptOf(id)) return C(FORGOTTEN)
-      return this.#wentOften(chatId) ? C(MANY) : authority
+      return this.#decisions.scriptOf(id) ? authority : C(FORGOTTEN)
     }
     const guard = category === 'guard' || also.some((one) => one.category === 'guard')
     const outside = guard ? this.#store.outsideOf(chatId) : null
@@ -680,33 +677,19 @@ export class Authority {
     return this.#leave(decision, bot, why)
   }
 
-  /** The answer itself, with its trip wires counted right before it. */
+  /** The answer itself. */
   #give(by: By, decision: Decision, bot: BotAnswer, judged: Judged): string {
     const { id, chatId } = decision
     const changed = this.#changed(by, id, judged, new AbortController().signal)
     if (changed) return this.#gone(by, decision, bot, changed)
     const allows = decision.category !== 'question' && bot.answer === PERMISSION.once
-    // What Vecdo could not read first has a kind and a limit of its own (`MOST`), so that it does not count as what a
-    // task asks again and again.
+    // What Vecdo could not read first has a kind of its own in the log.
     const yes = isScript(decision) ? 'script' : 'allow'
     const kind = decision.category === 'question' ? 'answer' : allows ? yes : 'deny'
     const now = this.#now()
     // While the user is not asked, a task that asks and asks is paused alone, by what it did not get.
-    const without = this.#unasked(decision)
-    if (without && kind === 'deny' && this.#tooMuch(decision, 'wants'))
+    if (kind === 'deny' && this.#unasked(decision) && this.#tooMuch(decision, 'wants'))
       return this.#leave(decision, bot, refusedByBot(bot.why))
-    const touched =
-      allows && this.#count(['allow', 'script'], WIRES.allowsMs) >= WIRES.allows
-        ? `it allowed ${WIRES.allows} things in ten minutes, and wanted to allow more.`
-        : !without && this.#count(['answer', 'allow', 'deny'], WIRES.rowMs, chatId) >= WIRES.row
-          ? `the task "${this.#nameOf(chatId)}" asked more than ${WIRES.row} times in a row.`
-          : null
-    if (touched) {
-      // No longer its own, so that the end of its answering leaves this one to the user too.
-      this.#busy.delete(id)
-      this.#halt(touched)
-      throw new BotRefused(haltedNow(touched))
-    }
     const answer = withoutSecrets(bot.answer ?? '')
     try {
       this.#decisions.answer(id, answer, 'bot', false, {
@@ -721,8 +704,11 @@ export class Authority {
     const own = kind === 'deny' || (kind === 'answer' && !decision.options.some(({ label }) => label === bot.answer))
     if (own && 'chatId' in by) this.spreads(by.chatId, chatId)
     this.#bot.changed()
-    if (kind === 'answer')
-      return `Answered. It is no permission: what "${this.#nameOf(chatId)}" does next is asked by itself.`
+    if (kind === 'answer') {
+      const often = this.#asksOften(chatId)
+      const asked = often > 0 ? ` It asked ${often} questions in ten minutes, so Vecdo asked it back why.` : ''
+      return `Answered. It is no permission: what "${this.#nameOf(chatId)}" does next is asked by itself.${asked}`
+    }
     return allows
       ? `Allowed, for this once.${bot.backup ? ' Vecdo kept what goes first.' : ''}`
       : 'Not allowed, and the task was told why.'
@@ -807,8 +793,12 @@ export class Authority {
     const tries = question ? { all: 0, here: 0 } : this.#store.triesAside(decision)
     const undecided = !question && !dropped && isUndecided({ bot: bot ?? null, authority: this.#judgedNow(decision) })
     const unseen = undecided && tries.all < UNSEEN_TRIES
-    const much = question ? 'asks' : unseen ? 'unseen' : 'wants'
-    const tooMuch = tries.here >= WIRES.row ? TRIES_ON : this.#tooMuch(decision, much)
+    // How much it asks pauses no task: it is asked back why (`asksBack`).
+    const tooMuch = question
+      ? null
+      : tries.here >= TRIES
+        ? TRIES_ON
+        : this.#tooMuch(decision, unseen ? 'unseen' : 'wants')
     const other = question || dropped || tooMuch || !this.#ways.isNew(turnId, way) ? null : way
     const kind = question ? 'chose' : dropped ? 'unwanted' : other ? 'way' : unseen ? 'unseen' : 'aside'
     const answer = question ? ownAnswer(decision) : noOf(decision)
@@ -823,8 +813,7 @@ export class Authority {
     // Once for a turn, which ends its step first and may want more until then.
     if (tooMuch && this.#store.countBotLog(['flood'], this.#beganAt(turnId), decision.chatId) === 0) {
       const name = this.#nameOf(decision.chatId)
-      const what = question ? 'asked too many questions' : 'wanted too much that is yours'
-      this.#bot.noteAction('flood', `Paused "${name}": it ${what}.`, decision.chatId, id)
+      this.#bot.noteAction('flood', `Paused "${name}": it wanted too much that is yours.`, decision.chatId, id)
       this.#pause(turnId, tooMuch)
     }
     this.#bot.changed()
@@ -834,7 +823,7 @@ export class Authority {
   /** Whether there was so much of this in the turn of a task that one more pauses it: why, else `null`. */
   #tooMuch({ chatId, turnId }: Decision, of: keyof typeof TOO_MUCH): string | null {
     const { kinds, most, why } = TOO_MUCH[of]
-    const ms = Math.min(WIRES.rowMs, this.#now() - this.#beganAt(turnId))
+    const ms = Math.min(COUNTS_MS, this.#now() - this.#beganAt(turnId))
     return this.#count(kinds, ms, chatId) >= most ? why : null
   }
 
@@ -858,7 +847,7 @@ export class Authority {
     }
   }
 
-  // ---- Its trip wires ----
+  // ---- What stops it ----
 
   /** Since when they count: since the user last let it answer, so that one touch does not follow it for good. */
   #since(): number {
@@ -870,13 +859,10 @@ export class Authority {
     return this.#store.countBotLog(kinds, Math.max(this.#now() - ms, this.#since()), chatId)
   }
 
-  /** The bot tried what is never its own. Three times in an hour, and it answers nothing any more. */
+  /** The bot tried what is never its own. It is refused each time, and the log has it. */
   #refuse(decision: Decision, why: string): never {
     this.#bot.noteAction('refused', `Refused: ${why}`, decision.chatId, decision.id)
-    if (this.#count(['refused'], WIRES.refusedMs) < WIRES.refused) throw new BotRefused(why)
-    const touched = `the gate refused it ${WIRES.refused} times in an hour.`
-    this.#halt(touched)
-    throw new BotRefused(`${why} ${haltedNow(touched)}`)
+    throw new BotRefused(why)
   }
 
   /** A command of one of its tasks would touch what Vecdo keeps to itself, like its key or its database. */
@@ -1088,21 +1074,15 @@ const LEFT = 'Vecdo Bot left it to you.'
 export const DROPPED = 'You took it off your list, so it is not done.'
 export const NOT_THERE = 'Its task came to it, as you let it, and nobody answered within an hour.'
 const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
-const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
 const PLAIN_FIRST = 'Vecdo cannot read first what it runs, so its task does it with plain commands when it can.'
 const NOT_SHOWN = 'Vecdo Bot was not shown all of it in this turn.'
 const FORGOTTEN = 'Vecdo does not know any more what it runs.'
 const OTHERWISE =
   'What it runs, or what Vecdo Bot may answer here, is not the same any more as when it was shown and checked.'
-const MANY =
-  'Vecdo Bot answered a lot within ten minutes, and many small steps may do together what none of them does alone.'
 
 /** Why a question is the user's in a turn that began with Full access as their own. */
 const NO_GUARD =
   'Its agent still works without a guard, with your Full access, because it began before Vecdo Bot led it.'
-
-const haltedNow = (why: string) =>
-  `You answer nothing any more: ${why} The owner was told, and lets you again when they want.`
 
 export const saidOf = ({ says, why }: BotCheck) =>
   `The independent check ${says === 'no' ? 'said no' : 'was not sure'}${why ? `: ${why}` : '.'}`

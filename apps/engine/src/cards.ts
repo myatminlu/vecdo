@@ -42,14 +42,14 @@ import { cardTool } from './vecdo-bot-words.ts'
 //   the kind writes it anew and has to say the same; `apply` gets the kept change, which nothing can alter; settings are
 //   changed here, from the signed words; and no letter that nobody sees is on a card.
 // - It is pressed twice, by two devices, or by a request that comes again. It is open once, and the first press closes it.
-// - An old card is pressed. It is open for a day, only the newest about the same is, and everything is looked at again.
+// - An old card is pressed. It waits as long as the user leaves it, and neither a time nor a number of cards holds the bot
+//   back, as they asked on 2026-12-26. Only the newest about the same is open, and at the press everything is looked at
+//   again: where anything is otherwise than it says, nothing is done.
 // - Something else presses it. It is no question, so neither the bot, the Decider, Talk nor "hand over everything" answers
 //   it, and without the signature of an app of the user nothing is done.
 
-/** How long a card can be pressed. */
-const OPEN_MS = 24 * 60 * 60_000
-/** So many cards one message of the user brings up at most, of all kinds, each about something else. */
-const AT_ONCE = 5
+/** Until when a card can be pressed, for windows that expect a time: the last day that a clock knows. */
+const NO_END = 8_640_000_000_000_000
 /** How long a press waits for its end, before its answer is that the work goes on. */
 const ANSWER_MS = 1_500
 /** How long the end of the engine waits for a card that works. */
@@ -57,7 +57,7 @@ const CLOSE_MS = 5_000
 /** So many of the newest cards clients get, and so many of the last days the bot reads. */
 const LISTED = 200
 const TOLD = 6
-const TOLD_MS = 2 * OPEN_MS
+const TOLD_MS = 48 * 60 * 60_000
 
 /**
  * Does the work with the signature of a press kept beside some of what that press grants, see `Devices.keeping`. While it
@@ -162,7 +162,7 @@ export class Cards {
     const card = {
       ...{ id: randomUUID(), kind: name, chatId: turn.chatId, turnId: turn.id, about, change, words, outside },
       ...{ state: 'open' as const, choice: null, said: null, result: null, tells: null },
-      ...{ at: now, until: now + OPEN_MS, begunAt: null, endedAt: null },
+      ...{ at: now, until: NO_END, begunAt: null, endedAt: null },
     }
     for (const old of this.#store.openCards()) {
       if (old.kind === name && old.about === about && old.state === 'open')
@@ -237,21 +237,17 @@ export class Cards {
   }
 
   /**
-   * Throws unless the user wrote something in this turn for which they have no card yet about this, and not too many.
-   * `card`: `null` while it is not known yet what it is about.
+   * Throws unless the user wrote something in this turn for which they have no card yet about this. `card`: `null` while
+   * it is not known yet what it is about.
    */
   #mayShow(turn: Turn, card: Pick<StoredCard, 'kind' | 'about'> | null): void {
     this.#bot.mayAct()
     if (this.#store.findTurn(turn.id)?.status !== 'running') throw new BotRefused('This turn has ended.')
-    let shown = 0
     afterOwner(this.#store, turn, (event) => {
       if (event.type !== 'card.asked') return false
-      shown++
       const other = this.#store.findCard(event.cardId)
       return card !== null && other?.kind === card.kind && other.about === card.about
     })
-    if (shown >= AT_ONCE)
-      throw new BotRefused(`The owner sees ${AT_ONCE} cards for this message already, which is the most.`)
   }
 
   /** Throws when a card would say what no card says. */
@@ -302,9 +298,7 @@ export class Cards {
     const row = this.#found(id)
     const kind = this.#kinds.get(row.kind)
     if (row.state === 'open' && this.#ends.signal.aborted) throw new RequestError('busy', 'Vecdo is ending')
-    if (row.state === 'open' && row.until <= this.#now()) this.#tooLate(id)
-    else if (row.state === 'open' && !kind)
-      this.#end(id, 'over', { said: 'This version of Vecdo does not know this card.' })
+    if (row.state === 'open' && !kind) this.#end(id, 'over', { said: 'This version of Vecdo does not know this card.' })
     else if (row.state === 'open' && kind) {
       if (canonical(words) !== canonical(row.words))
         throw new RequestError('invalid', 'The card says something else than Vecdo kept. Look at it again.')
@@ -420,11 +414,9 @@ export class Cards {
 
   // ---- The end of a card ----
 
-  /** Ends those whose time is over, and looks at those that began and whose end nobody wrote down. */
+  /** Looks at those that began and whose end nobody wrote down. */
   tick(): void {
-    const now = this.#now()
     for (const row of this.#store.openCards()) {
-      if (row.state === 'open' && row.until <= now) this.#tooLate(row.id)
       if (row.state !== 'doing' || this.#works.has(row.id)) continue
       const ended = this.#ended.get(row.id)
       if (ended) this.#endLate(row.id, ended)
@@ -448,10 +440,6 @@ export class Cards {
       if (state === 'open') this.#end(id, 'over', { said: `${why} Nothing was changed.` })
       this.#stops.get(id)?.abort()
     }
-  }
-
-  #tooLate(id: string): void {
-    this.#end(id, 'over', { said: 'It waited for a day, so it ended. Nothing was changed.' })
   }
 
   #end(id: string, state: CardState, { said, result, tells }: CardDone): void {

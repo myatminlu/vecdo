@@ -1,5 +1,6 @@
-import type { Lined } from '@vecdo/protocol'
+import { computerSays, type Lined } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
+import type { Computer } from './computer.ts'
 
 // Tasks that go on by themselves start one after the other. On 2026-12-26 a Mac was started again, and all of its 20
 // tasks went on in the same second: their tools and tests brought its load to 98 on 18 cores, and it got hot. The same
@@ -9,6 +10,10 @@ import type { Crowded } from './check-queue.ts'
 // same measure as the checks (`check-queue.ts`). Something starts after that longer while whatever the computer does, so
 // nobody waits forever. It holds only what Vecdo starts by itself. What the user starts, with a message or with
 // Continue, never waits here: it starts at once, and the task leaves the line.
+//
+// The agents that Vecdo Bot and other agents start wait in the same line, as the owner asked on 2026-12-26: no number
+// says how many may work at once, only how the computer is. They ask for more room than what goes on (`roomIn`), and
+// longer, because they add to what works already. What goes on is not held up by one that waits for room.
 //
 // It lives in the memory of the engine. A task that waits here when the engine ends was cut off before that, and is in
 // the line again when the engine starts: it has begun nothing, so that counts as no try to go on.
@@ -20,6 +25,11 @@ const PATIENCE_MS = 2 * 60_000
 /** How often it looks whether the computer is less busy, and whether each still wants to go on. */
 const LOOK_MS = 5_000
 
+/** For so long something new waits for room at most, so that a computer that stays busy never holds it for good. */
+const ROOM_MS = 10 * 60_000
+/** How old what was seen of the computer may be to say whether there is room. */
+const SEEN_MS = 30_000
+
 interface Waiting {
   chatId: string
   /** By the clock, for the clients, and by the time of the program, which no change of the clock moves. */
@@ -27,7 +37,34 @@ interface Waiting {
   entered: number
   wanted: () => boolean
   start: () => boolean
+  /** What it asks instead of whether the computer is very busy, and how long it waits for that at most. */
+  room?: Room | undefined
   told: Lined | null
+}
+
+/** What something new waits for. */
+export interface Room {
+  isFull: () => boolean
+  patienceMs: number
+}
+
+/**
+ * Whether this computer has room for one more agent, by all that Vecdo measures of it: how busy the processors are, how
+ * many programs wait for one, whether the memory is short and whether it is so hot that the system slows it down. The
+ * same words tell the user that it is very busy (`computerSays`). What it does not say holds nothing back.
+ */
+export function roomIn(
+  computer: Pick<Computer, 'looks' | 'now' | 'recent'>,
+  crowded: Crowded = () => false,
+  patienceMs = ROOM_MS,
+): Room {
+  const isFull = () => {
+    const seen = computer.recent(SEEN_MS)
+    // Measuring takes a second, so this look asks for the next one, only while something waits.
+    if (computer.looks) computer.now().catch((error) => console.error('The computer could not be looked at', error))
+    return crowded(0) || (seen !== null && computerSays(seen).level === 'over')
+  }
+  return { isFull, patienceMs }
 }
 
 export interface LineTimes {
@@ -75,9 +112,9 @@ export class StartLine {
    * its place. `wanted`: whether it still is to go on, which is asked again and again, so that one that the user paused
    * or put away leaves. `start`: its turn has come. It says whether something began: if not, the next one need not wait.
    */
-  enter(chatId: string, { wanted, start }: Pick<Waiting, 'wanted' | 'start'>): void {
+  enter(chatId: string, { wanted, start, room }: Pick<Waiting, 'wanted' | 'start' | 'room'>): void {
     if (this.#closed || this.has(chatId)) return
-    this.#waiting.push({ chatId, since: Date.now(), entered: performance.now(), wanted, start, told: null })
+    this.#waiting.push({ chatId, since: Date.now(), entered: performance.now(), wanted, start, room, told: null })
     this.look()
   }
 
@@ -114,19 +151,28 @@ export class StartLine {
     this.#looking = true
     try {
       for (const { chatId, wanted } of [...this.#waiting]) if (!wanted()) this.#remove(chatId)
-      if (this.#waiting.length > 0) this.#move(this.#crowded(0))
+      if (this.#waiting.length > 0) this.#move()
     } finally {
       this.#looking = false
       this.#plan()
     }
   }
 
-  #move(busy: boolean): void {
-    const next = () => this.#waiting.find(({ chatId }) => !this.#held.has(chatId))
-    for (let first = next(); first; first = next()) {
+  #move(): void {
+    // Asked once for all that look now.
+    const crowded = this.#crowded(0)
+    const full = new Map(this.#waiting.flatMap(({ room }) => (room ? [[room, room.isFull()]] : [])))
+    const isBusy = ({ room }: Waiting) => (room ? full.get(room) === true : crowded)
+    const next = () => {
       const now = performance.now()
-      if (now - this.#startedAt < this.#gapMs) break
-      if (busy && now - Math.max(this.#startedAt, first.entered) < this.#patienceMs) break
+      if (now - this.#startedAt < this.#gapMs) return undefined
+      return this.#waiting.find((one) => {
+        if (this.#held.has(one.chatId)) return false
+        const waited = now - Math.max(this.#startedAt, one.entered)
+        return !isBusy(one) || waited >= (one.room?.patienceMs ?? this.#patienceMs)
+      })
+    }
+    for (let first = next(); first; first = next()) {
       this.#remove(first.chatId)
       try {
         if (first.start()) this.#startedAt = performance.now()
@@ -134,7 +180,7 @@ export class StartLine {
         console.error(`The chat ${first.chatId} could not go on at its turn`, error) // the line goes on for the others
       }
     }
-    this.#tell(busy ? 'computer' : 'turn')
+    this.#tell((one) => (isBusy(one) ? 'computer' : 'turn'))
   }
 
   #remove(chatId: string): void {
@@ -142,8 +188,9 @@ export class StartLine {
     this.#changed(chatId, null)
   }
 
-  #tell(waitsFor: Lined['waitsFor']): void {
+  #tell(what: (waiting: Waiting) => Lined['waitsFor']): void {
     for (const [before, waiting] of this.#waiting.entries()) {
+      const waitsFor = what(waiting)
       if (waiting.told?.before === before && waiting.told.waitsFor === waitsFor) continue
       waiting.told = { since: waiting.since, before, waitsFor }
       this.#changed(waiting.chatId, waiting.told)

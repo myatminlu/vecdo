@@ -1,6 +1,6 @@
-import type { Lined } from '@vecdo/protocol'
+import type { ComputerNow, Lined } from '@vecdo/protocol'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { type LineTimes, StartLine } from '../src/start-line.ts'
+import { type LineTimes, roomIn, StartLine } from '../src/start-line.ts'
 
 // Tasks that go on by themselves start one after the other. The computer and the clock are pretended: no test makes this
 // one busy. What the engine does with the line is in going-on.test.ts.
@@ -133,4 +133,66 @@ test('one that breaks holds up nobody, and after the end nothing starts any more
   await vi.advanceTimersByTimeAsync(600 * SECOND)
   expect(names()).toEqual(['a', 'b'])
   expect(vi.getTimerCount()).toBe(0)
+})
+
+test('something new waits for room and longer, and holds up nobody who goes on', async () => {
+  let full = true
+  const { line, enter, names, places } = setup()
+  const room = { isFull: () => full, patienceMs: 600 * SECOND }
+  const began: string[] = []
+  const begins = (name: string) => line.enter(name, { wanted: () => true, start: () => began.push(name) > 0, room })
+  begins('new')
+  enter('goes on')
+  expect(names()).toEqual(['goes on'])
+  expect(places.get('new')).toEqual({ before: 0, waitsFor: 'computer' })
+  await vi.advanceTimersByTimeAsync(300 * SECOND)
+  expect(began).toEqual([])
+  full = false
+  await vi.advanceTimersByTimeAsync(5 * SECOND)
+  expect(began).toEqual(['new'])
+  full = true
+  begins('last')
+  await vi.advanceTimersByTimeAsync(595 * SECOND)
+  expect(began).toEqual(['new'])
+  await vi.advanceTimersByTimeAsync(10 * SECOND)
+  expect(began).toEqual(['new', 'last'])
+})
+
+test('there is room by all that Vecdo measures of the computer, and what it cannot see holds nothing back', () => {
+  const calm: ComputerNow = {
+    ...{ at: 0, system: 'macos', disk: null, heat: { level: 'normal', celsius: null } },
+    cpu: { cores: 10, busy: 30, load: 4 },
+    memory: { total: 32e9, used: 16e9, swapped: 0, short: false },
+  }
+  const cpu = (busy: number, load: number): ComputerNow => ({ ...calm, cpu: { cores: 10, busy, load } })
+  let now: ComputerNow | null = null
+  let looked = 0
+  const computer = {
+    looks: true,
+    recent: () => now,
+    now: async () => {
+      looked++
+      return now as ComputerNow
+    },
+  }
+  let crowded = false
+  const room = roomIn(computer, () => crowded)
+  expect(room.isFull()).toBe(false) // nothing is known yet
+  expect(looked).toBe(1) // but it looks, for the next time
+  now = calm
+  expect(room.isFull()).toBe(false)
+  now = cpu(97, 40)
+  expect(room.isFull()).toBe(true)
+  now = cpu(97, 13)
+  expect(room.isFull()).toBe(false) // busy, and nobody waits for a processor
+  now = { ...calm, heat: { level: 'high', celsius: null } }
+  expect(room.isFull()).toBe(true)
+  now = { ...calm, memory: { ...calm.memory, short: true } }
+  expect(room.isFull()).toBe(true)
+  now = calm
+  crowded = true
+  expect(room.isFull()).toBe(true)
+  // Where the system does not say how it is, only how many programs wait counts.
+  crowded = false
+  expect(roomIn({ ...computer, looks: false, recent: () => null }, () => crowded).isFull()).toBe(false)
 })

@@ -1,12 +1,12 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { BotCheck } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { AntigravityAdapter } from '../src/adapters/antigravity.ts'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { CodexAdapter } from '../src/adapters/codex.ts'
-import { CHANGES_RIGHTS, isRight, NAMED, OF_VECDO, Widens } from '../src/widens.ts'
+import { CHANGES_RIGHTS, HARMLESS, isRight, NAMED, Widens } from '../src/widens.ts'
 import { Workspaces } from '../src/workspaces.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -39,18 +39,34 @@ test('what gives agents rights or instructions is known by its name, wherever it
     // Vecdo is built with Vecdo.
     ...['apps/engine/src/guard.ts', 'apps/engine/src/adapters/claude.ts', 'packages/protocol/src/permission.ts'],
     'apps/desktop/src/main/read-script.ts',
+    // Each module of the engine, also one that nobody thought of here, unless it stands among the harmless ones.
+    ...[
+      'store',
+      'powershell',
+      'around-aside',
+      'tried',
+      'steps',
+      'task-tools',
+      'web-requests',
+      'cards/kinds',
+      'new-one',
+    ].map((name) => `apps/engine/src/${name}.ts`),
+    'apps/engine/native/windows/src/guard.rs',
   ])
     expect(isRight(path, SETTINGS), path).toBe(true)
   for (const path of [
     ...['src/login.ts', 'README.md', 'docs/agents.html', 'src/guard.ts', 'claude/settings.json', 'MYAGENTS.md'],
-    ...['apps/engine/test/guard.test.ts', 'apps/engine/src/store.ts', 'package.json'],
+    ...['apps/engine/test/guard.test.ts', 'apps/engine/src/usage.ts', 'package.json'],
   ])
     expect(isRight(path, SETTINGS), path).toBe(false)
 })
 
-test('the files of Vecdo that it names are there, so that one that is renamed is not forgotten', () => {
+test('the files of Vecdo that it names are there, and what it calls harmless decides about nothing', () => {
   const root = join(import.meta.dirname, '..', '..', '..')
-  expect(OF_VECDO.filter((path) => !existsSync(join(root, path)))).toEqual([])
+  expect(HARMLESS.filter((path) => !existsSync(join(root, path)))).toEqual([])
+  // Nothing in it hands out what decides: whoever adds a module that does has to leave it out of the list.
+  const decides = /^export (?:async )?(?:const|function|class) \w*(?:permit|allow|judge|fate|guard|secret|grant)/im
+  expect(HARMLESS.filter((path) => decides.test(readFileSync(join(root, path), 'utf8')))).toEqual([])
   for (const path of ['apps/engine/src/adapters/claude.ts', 'packages/protocol/src/devices.ts'])
     expect(existsSync(join(root, path)), path).toBe(true)
 })
@@ -116,7 +132,8 @@ function setup(
       ...{ base: 'main', signal, step: ({ state, text }) => void steps.push(`${state}: ${text}`) },
     })
   const line = (words: string) => widens.ofLine(TURN, words, 'sh')
-  return { merge, line, looks, steps, github }
+  const tool = (given: string) => widens.ofTool(TURN, given)
+  return { merge, line, tool, looks, steps, github }
 }
 
 test('a change of other files needs no second look, and one of rights goes in only after a clear yes', async () => {
@@ -202,4 +219,29 @@ test('words of the user have to name it, where a line that they asked for brings
   expect(await setup(rights, { pull: { headRefOid: 'd'.repeat(40) } }).line('gh pr merge 13')).toContain(
     'could not see what this brings in',
   )
+})
+
+test('a merge by a tool or by a button on a site is looked at as one of a line is', async () => {
+  const rights = repository({ 'CLAUDE.md': 'a\n' }, { 'CLAUDE.md': 'b\n' })
+  for (const [given, repo, which] of [
+    ['https://github.com/me/shop/pull/12', 'me/shop', '12'],
+    ['https://github.com/me/shop/pull/12/files?w=1', 'me/shop', '12'],
+    ['{"owner":"me","repo":"shop","pullNumber":12}', 'me/shop', '12'],
+    ['{"repo":"me/shop","pull_number":"12","merge_method":"squash"}', 'me/shop', '12'],
+  ] as const) {
+    const { tool, github } = setup(rights, { says: 'no' })
+    expect(await tool(given), given).toMatch(new RegExp(`^${CHANGES_RIGHTS} \\(CLAUDE.md\\).*${NAMED.slice(0, 40)}`))
+    expect(github.pullRequestOf).toHaveBeenCalledWith(repo, which)
+    expect(await setup(rights).tool(given), given).toBeNull()
+  }
+  const other = setup(repository({ a: '1' }, { a: '2' }), { says: 'no' })
+  expect(await other.tool('https://github.com/me/shop/pull/12')).toBeNull()
+  // Where it cannot tell which one for sure, it says so.
+  for (const given of [
+    ...['https://github.com/me/shop', 'https://github.example.com/me/shop/pull/12', '', '[]', '{"id":"PR_x"}'],
+    ...['https://github.com/me/shop/pull/12evil', '{"repo":"shop","number":12}', '{"owner":"me","repo":"shop"}'],
+    '{"owner":"me","repo":"shop","number":12,"pullNumber":13}',
+  ])
+    expect(await setup(rights).tool(given), given).toContain('cannot tell what this merges')
+  expect(await setup(rights).tool('{"owner":')).toContain('could not see what this brings in')
 })

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { ChatEvent, Workspace } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
+import { ONE_WAY } from '../src/to-and-fro.ts'
 import { Workspaces } from '../src/workspaces.ts'
-import { HOUR, PATIENTLY, settled, setup, tool, type World, works } from './vecdo-bot-setup.ts'
+import { does, HOUR, PATIENTLY, settled, setup, tool, uses, type World, works } from './vecdo-bot-setup.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts): the main chat first, or the bot, never both.
 
@@ -104,6 +105,58 @@ test('a task that nobody solves for a while reaches the bot, which may then writ
   plan.bot.push(tool('message_task', { task: free.id.slice(0, 8), message: 'And you' }))
   await world.client().request('bot.manage', { workspaceId: top.workspaceId, who: 'bot' })
   await vi.waitFor(async () => expect((await chatNamed('Fine'))?.lastTurn?.text).toContain('And you'), PATIENTLY)
+})
+
+test('a task that writes to another on and on reaches the bot too, which may then stop it, and the main chat hears of it', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, wakesOf, chat, client, project } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const top = await family(world)
+  plan.tasks.set('Listen', works)
+  const quiet = await top.below('Quiet', 'Listen')
+  await has('Quiet', 'running')
+  const lines = Array.from({ length: ONE_WAY }, () => tool('message_task', { task: quiet.id, message: 'Again' }))
+  plan.tasks.set('Write', async function* (input, stopped) {
+    for await (const event of uses(...lines)(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield* works(input, stopped)
+  })
+  // Without that it may not, because the main chat manages both.
+  plan.bot.push(tool('stop_task', { task: 'Loud', why: 'It only writes' }))
+  const loud = await top.below('Loud', 'Write')
+  await vi.waitFor(() => expect(wakesOf().at(-1)?.tasks).toMatchObject([{ kind: 'task.round' }]), PATIENTLY)
+  expect(wakesOf().at(-1)?.tasks).toMatchObject([
+    { name: 'Loud', chatId: loud.id, detail: `"Loud" wrote to "Quiet" ${ONE_WAY} times` },
+  ])
+  await has('Loud', 'stopped')
+  await vi.waitFor(() => expect(results(chat.events)).toContain('Stopped "Loud"'), PATIENTLY)
+  await vi.waitFor(() => expect(noticesOf(top.events).join('\n')).toContain('Vecdo Bot stopped "Loud"'), PATIENTLY)
+})
+
+test('a main chat that starts its task again each time that it ends is told to the bot, although the task never writes', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, wakesOf, botInputs, client, project, log } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const top = await family(world)
+  const times = ONE_WAY + 2
+  let wrote = 0
+  // Woken with the end of the task, it writes to it once more, which ends again.
+  plan.tasks.set('Vecdo woke you.', (input, stopped) =>
+    wrote++ < times
+      ? does(tool('message_task', { task: below.id, message: 'Again' }))(input, stopped)
+      : does('Enough')(input, stopped),
+  )
+  const below = await top.below('Below', 'Say hello')
+  const rounds = () => wakesOf().flatMap(({ tasks }) => tasks.filter(({ kind }) => kind === 'task.round'))
+  await vi.waitFor(() => expect(rounds()).toHaveLength(1), PATIENTLY)
+  expect(rounds()).toMatchObject([{ name: 'Top', chatId: top.id, detail: `"Top" wrote to "Below" ${ONE_WAY} times` }])
+  expect(botInputs().some(({ text }) => text.includes(`"Below" (${below.id.slice(0, 8)}) ${ONE_WAY} times.`))).toBe(
+    true,
+  )
+  // Nothing was refused: it went on for as long as it wanted to.
+  await vi.waitFor(() => expect(wrote).toBe(times + 1), PATIENTLY)
+  await has('Below', 'finished')
+  expect(results(top.events).match(/Sent\./g)).toHaveLength(times)
+  expect(await log('round')).toHaveLength(1)
 })
 
 test('only one of the two tells a task what to do, and the words of the user go before that', async () => {
@@ -511,18 +564,16 @@ test('the bot starts nothing in a main chat that the user takes back while the f
   expect(noticesOf(top.events).join('\n')).not.toContain('Vecdo Bot started')
 })
 
-test('what the bot does with who manages the tasks has an end, and a paused main chat stays as it is', async () => {
+test('the bot may change who manages the tasks as often as it wants, and a paused main chat stays as it is', async () => {
   const world = await setup({ wakes: { unsolvedMs: HOUR } })
   const { tell, chat, client, plan, log } = world
   const top = await family(world)
   await tell('Take them.', tool('manage_tasks', { task: 'Top', by: 'you', why: 'So' }))
   expect(results(chat.events)).toContain('"Top" has no tasks of its own')
   await top.below('Below')
-  for (const by of ['you', 'main chat', 'you', 'main chat', 'you', 'main chat', 'you'])
+  for (const by of ['you', 'main chat', 'you', 'main chat', 'you', 'main chat', 'you', 'main chat'])
     await tell('Change it.', tool('manage_tasks', { task: 'Top', by, why: 'So' }))
-  expect(await log('manage')).toHaveLength(6)
-  expect(results(chat.events)).toContain('changed 6 times today')
-  world.clock.ahead += 25 * HOUR
+  expect(await log('manage')).toHaveLength(8)
   plan.tasks.set('Long', works)
   await world.start(top.id, 'Long')
   await vi.waitFor(() => expect(world.working.size).toBe(1), PATIENTLY)

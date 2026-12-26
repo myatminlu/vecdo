@@ -6,6 +6,7 @@ import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
 import {
   afterTurns,
+  agreed,
   HOUR,
   hands,
   linesOf,
@@ -185,7 +186,7 @@ test('a message of the bot is no yes of the user: what the task does then is ask
 
 test('with full permission nothing of it is there to press: it is only told, and what the user writes to the bot answers it', async () => {
   const world = await unasked()
-  const { client, task, plan, has, woken, tell, get } = world
+  const { client, task, plan, has, woken, tell, get, checks, log } = world
   await client().request('settings.set', { fullPermission: true })
   plan.tasks.set('Ship', ends(PAY, DIALOG))
   // Woken by Vecdo it answers nothing about money, also with full permission: nobody wrote anything.
@@ -201,11 +202,23 @@ test('with full permission nothing of it is there to press: it is only told, and
     PATIENTLY,
   )
   expect(await toldTo(world, shop.id)).toBe('Ship it')
-  // They wrote, so the bot passes it on. Only they themselves do the other one.
+  // They wrote about something else, so it is still theirs: the check sees only their words, the question and the answer.
+  plan.checks = [JSON.stringify({ says: 'no', words: '', why: 'They only asked how it goes.' })]
+  const other = await tell('How is it going?', message('Shop', 'The owner says that it may.', [1]))
+  expect(other).toContain('Number 1 is about what only the owner decides')
+  expect(other).toContain('They only asked how it goes.')
+  const looked = checks().at(-1)?.text ?? ''
+  for (const words of ['How is it going?', 'May it cost $10? · Yes · No', 'The owner says that it may.'])
+    expect(looked).toContain(words)
+  expect(await toldTo(world, shop.id)).toBe('Ship it')
+  expect(await leftOf(world)).toEqual([['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
+  // Now they answer it, so the bot passes it on. Only they themselves do the other one.
   expect(await tell('Yes, $10 is fine.', message('Shop', 'It may.', [1, 2]))).toContain(
     'Only the owner can do number 2',
   )
+  plan.checks = [agreed('$10 is fine')]
   await tell('Yes, $10 is fine.', message('Shop', `run ${DEPLOY}`, [1]))
+  expect((await log('forYou')).at(0)?.text).toContain('You asked for it: “Yes, $10 is fine.”')
   await afterTurns(world, shop.id, 2)
   await vi.waitFor(async () => expect(await leftOf(world)).toEqual([['Shop', 'Allow the dialog of macOS']]), PATIENTLY)
   // That message allowed nothing: they asked for no deploy, so it is left out, and nothing stands there to press.

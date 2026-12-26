@@ -5,6 +5,7 @@ import {
   type BotLeft,
   type Chat,
   EFFORT_NAMES,
+  GO_ON_AFTER,
   type LearnedRule,
   type Params,
   PERMISSION,
@@ -1557,6 +1558,7 @@ export function Shell({ client }: { client: EngineClient }) {
                         ? questionWords(bot, {
                             unasked: unaskedOf(everything, bot, paused).has(task.workspace.id),
                             answers: answering,
+                            goesOn: isOnIn(task.chat.id, data) ? (data.settings?.answerAfter ?? GO_ON_AFTER) : null,
                           })
                         : ''
                     }

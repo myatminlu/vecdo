@@ -7,6 +7,7 @@ import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { Store } from '../src/store.ts'
 import { isShownWhole } from '../src/vecdo-bot-board.ts'
+import { textOf } from './helpers.ts'
 import {
   does,
   MINUTE,
@@ -118,37 +119,38 @@ test('a restart in the middle of a check allows nothing', async () => {
   expect(all.filter(({ answer }) => answer !== null)).toEqual([])
 })
 
-test('a task that asks and asks stops its answering', async () => {
-  const { plan, led, start, decided, get, has, log, client } = await setup({ answers: true })
+test('a task that asks and asks gets each of its answers, and is asked back why at every fifth', async () => {
+  const { plan, led, start, decided, get, has, log, eventsOf, clock } = await setup({ answers: true })
   const task = await led('Loop')
-  for (let n = 1; n <= 6; n++) {
+  const said = async () => textOf(await eventsOf(task.id)).match(/you asked \d+ questions in the last ten minutes/g)
+  const asks = async (n: number) => {
     plan.answers.push([{ answer: 'Go on', why: 'Fine.' }])
     await start(task.id, `ask Question ${n}? | Go on | Stop`)
-    if (n <= 5) {
-      await decided(`Question ${n}?`, ({ byBot }) => byBot === true)
-      await has('Loop', 'finished')
-    }
+    await decided(`Question ${n}?`, ({ byBot, answer }) => byBot === true && answer === 'Go on')
+    await has('Loop', 'finished')
   }
-  const sixth = await decided('Question 6?', isLeft)
-  expect(sixth.bot?.left).toContain('asked more than 5 times in a row')
-  expect((await get()).halted?.why).toContain('"Loop"')
-  expect(await log('answer')).toHaveLength(5)
-  // It leads the task on: only the answering has ended.
-  expect((await get()).on).toBe(true)
-  expect(await client().request('decision.list', { status: 'waiting' })).toHaveLength(1)
-})
+  for (let n = 1; n <= 4; n++) await asks(n)
+  expect(await said()).toBeNull()
+  for (let n = 5; n <= 7; n++) await asks(n)
+  expect(await said()).toEqual(['you asked 5 questions in the last ten minutes'])
+  expect(await log('answer')).toHaveLength(7)
+  expect(await get()).toMatchObject({ on: true, halted: null })
+  // What it asked long ago says nothing.
+  clock.ahead += 11 * MINUTE
+  for (let n = 8; n <= 10; n++) await asks(n)
+  expect(await said()).toHaveLength(1)
+}, 180_000)
 
-test('it allows at most fifteen things in ten minutes', async () => {
-  // Told of its questions alone, so that how often it may be woken in an hour is not what stops it here.
+test('it allows as much as is its own, each looked at by itself', async () => {
   const { plan, led, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
   // Four things of each of four tasks.
   for (const name of ['One', 'Two', 'Three', 'Four']) {
     for (let n = 0; n < 4; n++) plan.answers.push([{ ...yes, to: `"${name}"` }])
     await led(name, together(OWN_PUSH, OWN_PUSH, OWN_PUSH, OWN_PUSH))
-    if (name !== 'Four') await has(name, 'finished')
+    await has(name, 'finished')
   }
-  await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
-  expect(await log('allow')).toHaveLength(15)
+  expect(await log('allow')).toHaveLength(16)
+  expect((await get()).halted).toBeNull()
   // Sixteen questions one after the other, each with a turn of the bot, for which a busy computer takes about a minute.
 }, 180_000)
 

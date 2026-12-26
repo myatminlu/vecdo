@@ -205,6 +205,9 @@ export function settingInWords(key: string, value: unknown): string[] {
         const logins = Array.isArray(each) ? each.length : 0
         return `let Vecdo Bot use ${logins} ${logins === 1 ? 'login' : 'logins'} that you ticked`
       }
+      if (part === 'agents' && each === null)
+        return 'let as many agents of Vecdo Bot work at once as this computer has room for'
+      if (part === 'tasksADay' && each === null) return 'let Vecdo Bot start as many tasks a day as the work needs'
       if (part === 'agents') return `let ${String(each)} agents of Vecdo Bot work at once at most`
       if (part === 'worksOn')
         return each === null ? 'let Vecdo choose the login of Vecdo Bot' : 'choose the login of Vecdo Bot'

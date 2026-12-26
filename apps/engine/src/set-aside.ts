@@ -1,6 +1,6 @@
 import type { Decision, Turn } from '@vecdo/protocol'
 import { noOf, WaysTold } from './aside.ts'
-import { DROPPED, NOT_THERE, THERE_MS, TOO_MUCH, TRIES_ON, WIRES } from './authority.ts'
+import { COUNTS_MS, DROPPED, NOT_THERE, THERE_MS, TOO_MUCH, TRIES, TRIES_ON } from './authority.ts'
 import type { Decisions } from './decisions.ts'
 import type { IsTheirs } from './full-permission.ts'
 import type { NewDecision, Store } from './store.ts'
@@ -67,8 +67,8 @@ export class SetAside {
    * `null`. The same step counts once, until it is tried too often.
    */
   #tooMuch(turn: Turn, asked: Decision): string | null {
-    if (this.#store.triesAside(asked).here >= WIRES.row) return TRIES_ON
-    const since = Math.max(this.#now() - WIRES.rowMs, turn.createdAt)
+    if (this.#store.triesAside(asked).here >= TRIES) return TRIES_ON
+    const since = Math.max(this.#now() - COUNTS_MS, turn.createdAt)
     const { most, why } = TOO_MUCH.wants
     const stepOf = ({ category, title, detail }: Decision) => JSON.stringify([category, title, detail])
     const steps = new Set(

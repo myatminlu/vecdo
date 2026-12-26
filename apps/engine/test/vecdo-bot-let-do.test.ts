@@ -47,7 +47,9 @@ test('what the user lets a task do from their list it does exactly once, and the
   const shop = await aside(world, 'Shop', DEPLOY)
   expect(shop.row).toMatchObject({ detail: DEPLOY, asks: false, times: 1, also: [], consequence: null, backup: null })
   plan.tasks.set(LET, uses(`run ${DEPLOY}`, `run ${DEPLOY}`, 'The rest.'))
-  expect((await decide(world, shop.row)).aside).toMatchObject({ state: 'allowed', until: expect.any(Number) })
+  const { aside: yes } = await decide(world, shop.row)
+  expect(yes).toMatchObject({ state: 'allowed', letAt: expect.any(Number) })
+  expect(yes).not.toHaveProperty('until')
   const said = await afterTurns(world, shop.id, 2)
   expect(times(said, RAN)).toBe(1)
   expect(times(said, SET_ASIDE)).toBe(2)
@@ -60,7 +62,7 @@ test('what the user lets a task do from their list it does exactly once, and the
   // Its agent hears it from Vecdo, with only its own words quoted, and nothing else with it.
   const told = inputs.findLast(({ text }) => text.includes(LET))?.text ?? ''
   expect(told).toContain(`> ${DEPLOY}`)
-  expect(told).toContain('exactly this, once, within a day')
+  expect(told).toContain('exactly this, once, before you end this answer')
   expect(told).not.toContain('The user writes')
   // For everybody else it is a line of Vecdo, and no word of the user.
   const events = (await eventsOf(shop.id)).map(({ event }) => event)
@@ -192,7 +194,7 @@ test('nothing else goes with it: no other line, folder or task, and not the same
   )
 })
 
-test('what it does not do comes back to the list: when its answer ends, when it is stopped, or after a day', async () => {
+test('what it does not do comes back to the list when its answer ends or is stopped, and no time ends it', async () => {
   const world = await unasked()
   const { plan, clock, client, has, log, decisions } = world
   const shop = await aside(world, 'Shop', DEPLOY)
@@ -214,20 +216,44 @@ test('what it does not do comes back to the list: when its answer ends, when it 
   await client().request('turn.stop', { id: lastTurn.id })
   await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
 
-  // A turn that failed may go on later, but not after a day.
+  // Its signature went with it.
+  await world.start(shop.id, `run ${DEPLOY}`)
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
+
+  // A turn that failed goes on later, and does it then, however long that takes.
+  plan.tasks.set(LET, fails)
+  await decide(world, await rowOf(world, DEPLOY))
+  await has('Shop', 'failed')
+  clock.ahead += 3 * DAY
+  await settled()
+  expect(await listOf(world)).toEqual([])
+  await world.start(shop.id, `run ${DEPLOY}`)
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
+  expect(await listOf(world)).toEqual([])
+  expect(await decisions()).toEqual([])
+})
+
+test('what an older version let for a day stands on the list again after it', async () => {
+  const world = await unasked()
+  const { plan, clock, data, has, restart } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
   plan.tasks.set(LET, fails)
   await decide(world, shop.row)
   await has('Shop', 'failed')
-  await settled()
+  const until = Date.now() + DAY
+  await restart(() =>
+    writeDatabase(data, (db) =>
+      db
+        .prepare("UPDATE decision SET aside = json_set(aside, '$.until', ?) WHERE id = ?")
+        .run(until, shop.row.decisionId),
+    ),
+  )
   expect(await listOf(world)).toEqual([])
   clock.ahead += DAY + MINUTE
   await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
   expect((await listOf(world))[0]?.why).toContain('A day went by')
-  // The signature went with each of them.
-  await world.start(shop.id, `run ${DEPLOY}`)
-  await has('Shop', 'finished')
-  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
-  expect(await decisions()).toEqual([])
 })
 
 test('a step that is not needed any more does not come back again and again, and says why in the log', async () => {
@@ -252,7 +278,7 @@ test('a step that is not needed any more does not come back again and again, and
   await world.start(shop.id, `run ${DEPLOY}`)
   expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(0)
 
-  // One whose agent says nothing of it comes back once, and is closed the second time that it is let do it.
+  // One whose agent says nothing of it comes back each time that they let it, because only they or its task close it.
   const other = await aside(world, 'Other', RELEASE)
   plan.tasks.set(LET, does('Something else is done.'))
   await decide(world, other.row)
@@ -260,10 +286,11 @@ test('a step that is not needed any more does not come back again and again, and
   await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'open' }), PATIENTLY)
   await decide(world, other.row)
   await afterTurns(world, other.id, 3)
-  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'closed' }), PATIENTLY)
-  expect((await stateOf(world, other.row))?.why).toContain('ended its answer without it both times')
+  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'open' }), PATIENTLY)
+  expect((await stateOf(world, other.row))?.why).toContain('ended its answer without doing this')
+  await decide(world, other.row, PERMISSION.no)
   // Nobody can let a closed one go, and it teaches the bot nothing.
-  await expect(decide(world, other.row)).rejects.toThrow('This was already answered')
+  await expect(decide(world, shop.row)).rejects.toThrow('This was already answered')
   expect(await linesOf(world)).toEqual([DEPLOY])
   expect((await client().request('passed.list', { chatId: other.id })).passed).toEqual([])
 })

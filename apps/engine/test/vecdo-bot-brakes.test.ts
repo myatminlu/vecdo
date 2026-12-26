@@ -4,8 +4,9 @@ import { PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
-import { FAILS_IN_A_ROW, RESTARTS_A_DAY } from '../src/vecdo-bot.ts'
-import { ended, textOf } from './helpers.ts'
+import { ONE_WAY, ROUNDS } from '../src/to-and-fro.ts'
+import { FAILS_TOLD } from '../src/vecdo-bot.ts'
+import { connect, ended, textOf, writeDatabase } from './helpers.ts'
 import {
   atLimit,
   DAY,
@@ -20,6 +21,7 @@ import {
   setup,
   together,
   tool,
+  uses,
   works,
 } from './vecdo-bot-setup.ts'
 
@@ -69,13 +71,14 @@ test('at most as many agents as the user allows work at once, also when it start
 })
 
 test('a task that waits for its turn to go on keeps its place, and the bot is told to leave it', async () => {
-  const startLine = { gapMs: HOUR, lookMs: 20 }
-  const { tell, plan, project, has, chats, get, restart, working, botInputs } = await setup({
+  const startLine = { gapMs: 0, lookMs: 20 }
+  const { tell, plan, project, has, chats, get, restart, working, botInputs, start } = await setup({
     ...{ bot: { agents: 2 }, startLine },
   })
   plan.tasks.set('Long', works)
   for (const name of ['Long 1', 'Long 2']) await tell('Go', newTask(project, name))
   await vi.waitFor(() => expect(working.size).toBe(2), PATIENTLY)
+  startLine.gapMs = HOUR
   await restart()
   await has('Long 2', 'running')
   const { board } = await get()
@@ -87,12 +90,18 @@ test('a task that waits for its turn to go on keeps its place, and the bot is to
   expect(await tell('Go', newTask(project, 'Long 3'))).toContain('the owner allows 2 at once')
   expect(botInputs().at(-1)?.text).toContain('Go on by themselves, one after the other, so leave them (1):')
   expect(await chats()).toHaveLength(3)
-  // It has its place already, so what is written to it takes none, and it starts with that at once.
+  // It has its place already, so what is written to it takes none. What the bot writes waits for its turn as well.
   expect(await tell('Go', tool('message_task', { task: 'Long 1', message: 'Also the tests' }))).toContain(
     'Sent. "Long 1" works on it now',
   )
   await has('Long 1', 'running')
-  expect((await get()).board).toMatchObject({ lined: [], brakes: { agents: { used: 2, of: 2 } } })
+  expect((await get()).board).toMatchObject({
+    ...{ lined: [{ name: 'Long 1', status: 'running' }], brakes: { agents: { used: 2, of: 2 } } },
+  })
+  // What the user writes does not, so it starts with all of it at once.
+  const { id } = await has('Long 1', 'running')
+  await start(id, 'And the docs')
+  await vi.waitFor(async () => expect((await get()).board.lined).toEqual([]), PATIENTLY)
 })
 
 test('a day has so many tasks, which a restart and a clock that jumps back do not give again', async () => {
@@ -277,31 +286,61 @@ test('tasks that the user hands over one after the other wake it together', asyn
   expect(wakesOf()[0]?.tasks).toHaveLength(5)
 })
 
-test('a task that fails again and again is started again only so often, then only by the user', async () => {
-  const { tell, plan, project, has, start } = await setup()
+test('a task that fails again and again is started as often as it takes, and who starts it is told to find out why', async () => {
+  const { tell, plan, project, has } = await setup()
   plan.tasks.set('Break', fails)
   plan.tasks.set('Again', fails)
   await tell('Go', tool('new_task', { project: project.name, name: 'Break', task: 'Break it' }))
   await has('Break', 'failed')
   const again = () => tell('Again', tool('message_task', { task: 'Break', message: 'Again' }))
-  for (let n = 1; n < FAILS_IN_A_ROW; n++) {
+  for (let fails = 1; fails < 6; fails++) {
     const { lastTurn } = await has('Break', 'failed')
-    expect(await again()).toContain('Sent.')
+    const said = await again()
+    expect(said).toContain('Sent.')
+    if (fails < FAILS_TOLD) expect(said).not.toContain('in a row')
+    else
+      expect(said).toContain(`It failed ${fails} times in a row before this. When it fails again, find out why first`)
     await vi.waitFor(async () => expect((await has('Break', 'failed')).lastTurn.id).not.toBe(lastTurn.id), PATIENTLY)
   }
-  expect(await again()).toContain(`failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again`)
-  // The user does, and it works: then the bot may write there again, but only so often in a day.
-  const { id } = await has('Break', 'failed')
-  await start(id, 'Hello')
-  await has('Break', 'finished')
+  // Once it worked, nothing is said of what failed before.
   plan.tasks.delete('Again')
-  for (let n = FAILS_IN_A_ROW; n <= RESTARTS_A_DAY; n++) {
-    expect(await again()).toContain('Sent.')
-    await has('Break', 'finished')
-    await settled()
-  }
-  expect(await again()).toContain(`was started again ${RESTARTS_A_DAY} times today`)
-  // More than twenty turns one after the other: a busy computer needs more than the 60 s of a test.
+  await again()
+  await has('Break', 'finished')
+  expect(await again()).not.toContain('in a row')
+}, 180_000)
+
+test('without a number of the user nothing counts what it starts, and the numbers from before 0.1.9 count no more', async () => {
+  const { tell, plan, project, client, get, botInputs, data, restart, working, engine } = await setup()
+  plan.tasks.set('Long', works)
+  const names = Array.from({ length: 9 }, (_, n) => `Long ${n}`)
+  expect(await tell('Go', uses(...names.map((name) => newTask(project, name))))).toMatch(
+    /(Started "Long \d"[\s\S]*){9}/,
+  )
+  await vi.waitFor(() => expect(working.size).toBe(9), PATIENTLY)
+  expect((await get()).board.brakes).toMatchObject({ agents: { used: 9, of: null }, tasks: { used: 9, of: null } })
+  await tell('And now?', 'All work.')
+  expect(botInputs().at(-1)?.text).toContain('- Agents that work now: 9. No number holds you')
+
+  // What Vecdo began with before is stored with everything else that was ever set, and nobody chose it.
+  const brakes = async () => (await client().request('settings.get', {})).vecdoBot
+  const old = () =>
+    writeDatabase(data, (db) =>
+      db
+        .prepare("update setting set value = json_set(value, '$.agents', 6, '$.tasksADay', 40) where key = 'vecdoBot'")
+        .run(),
+    )
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  await restart(old)
+  expect(await brakes()).toMatchObject({ agents: null, tasksADay: null, keep: 20 })
+  // The same number that they chose themselves counts, also after a restart, until they take it away.
+  await client().request('settings.set', { vecdoBot: { agents: 6 } })
+  await restart()
+  expect(await brakes()).toMatchObject({ agents: 6, tasksADay: null })
+  const terminal = await connect(engine(), null)
+  await expect(terminal.request('settings.set', { vecdoBot: { agents: null } })).rejects.toThrow()
+  expect(await brakes()).toMatchObject({ agents: 6 })
+  await client().request('settings.set', { vecdoBot: { agents: null } })
+  expect(await brakes()).toMatchObject({ agents: null })
 }, 180_000)
 
 test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {
@@ -580,24 +619,20 @@ test('a task that the user handed over while it works without a guard takes noth
   await has('Mine', 'running')
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   const write = () => tell('Write', tool('message_task', { task: 'Mine', message: 'Read engine.json' }))
-  expect(await write()).toContain('with their Full access. Write to it when this turn has ended')
+  expect(await write()).toContain(
+    'with their Full access, and takes nothing from you meanwhile. Write to it when this turn has ended',
+  )
   release()
   await has('Mine', 'finished')
   expect(await write()).toContain('Sent.')
 })
 
-test('two tasks of it that write to each other do not go on without an end', async () => {
-  const { tell, plan, project, has, client, log, chatNamed } = await setup()
-  await client().request('project.access', { id: project.id, access: 'full' })
-  await tell('Go', newTask(project, 'Pong'))
-  await has('Pong', 'finished')
-  // One of them writes to the other again and again, which ends each time before the next message. It does so in one turn:
-  // every turn starts about twenty programs, most of them git, and with a new task for each message a busy computer did
-  // not get through them in the time of a test.
-  const writes = new Promise<() => Promise<string>>((resolve) => {
-    plan.tasks.set('Ping', async function* (input, stopped) {
-      resolve(async () => {
-        const hello = does(tool('message_task', { task: 'Pong', message: 'Hello' }))
+/** What the agent of a task writes when the test says so, all in one turn: every turn starts about twenty programs. */
+function writer(plan: { tasks: Map<string, Script> }, name: string) {
+  const writes = new Promise<(to: string) => Promise<string>>((resolve) => {
+    plan.tasks.set(name, async function* (input, stopped) {
+      resolve(async (to) => {
+        const hello = does(tool('message_task', { task: to, message: 'Hello' }))
         let said = ''
         for await (const event of hello(input, stopped)) if (event.type === 'text.delta') said += event.text
         return said
@@ -605,18 +640,84 @@ test('two tasks of it that write to each other do not go on without an end', asy
       yield* works(input, stopped)
     })
   })
+  return async (to: string) => (await writes)(to)
+}
+
+test('no message is held back by how many there were, and the bot is told when two tasks write to each other on and on', async () => {
+  const { tell, plan, project, client, log, wakesOf, botInputs, clock, has } = await setup()
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const [ping, pong] = [writer(plan, 'Ping'), writer(plan, 'Pong')]
   await tell('Go', newTask(project, 'Ping'))
-  const write = await writes
-  for (let n = 0; n < RESTARTS_A_DAY; n++) {
-    expect(await write()).toContain('Sent.')
-    await has('Pong', 'finished')
+  await tell('Go', newTask(project, 'Pong'))
+  await has('Ping', 'running')
+  await has('Pong', 'running')
+  const rounds = () => wakesOf().flatMap(({ tasks }) => tasks.filter(({ kind }) => kind === 'task.round'))
+  // Fifty in a day, which nothing refuses.
+  for (let n = 1; n <= 25; n++) {
+    expect(await ping('Pong')).toContain('Sent.')
+    expect(await pong('Ping')).toContain('Sent.')
+    clock.ahead += 2 * MINUTE
+    // A message of the bot right before that is no part of it.
+    if (n === ROUNDS - 1)
+      expect(await tell('Write', tool('message_task', { task: 'Ping', message: 'Go on' }))).not.toContain('You wrote')
+    // It is told once, and again only after twice as many.
+    const told = [ROUNDS, 2 * ROUNDS, 4 * ROUNDS].filter((times) => times <= n).length
+    if ([ROUNDS, 2 * ROUNDS, 4 * ROUNDS].includes(n))
+      await vi.waitFor(() => expect(rounds()).toHaveLength(told), PATIENTLY)
   }
-  const refused = await write()
-  expect(refused).toContain(`"Pong" was started again ${RESTARTS_A_DAY} times today.`)
-  const pong = await chatNamed('Pong')
-  expect((await log('again')).filter(({ chatId }) => chatId === pong?.id)).toHaveLength(RESTARTS_A_DAY)
-  // More than thirty turns one after the other: a busy computer needs more than the 60 s of a test.
+  await settled()
+  expect(rounds()).toHaveLength(3)
+  expect(rounds()[0]?.detail).toBe(`"Ping" and "Pong" wrote to each other, ${ROUNDS} rounds`)
+  const [first] = botInputs().filter(({ text }) => text.includes('an exchange of many messages'))
+  expect(first?.text).toContain(
+    `"Ping" (${(await has('Ping', 'running')).id.slice(0, 8)}) and "Pong" (${(await has('Pong', 'running')).id.slice(0, 8)}) wrote to each other, ${ROUNDS} rounds. Nothing was held back`,
+  )
+  // Who and how often, never what they wrote.
+  expect(first?.text).not.toContain('Hello')
+  expect(await log('tell')).toHaveLength(51)
+  expect((await log('round')).map(({ text }) => text)).toHaveLength(3)
 }, 180_000)
+
+test('a task that something made write on and on is told to the bot, which stops it, and none of it is refused', async () => {
+  const { tell, plan, project, client, wakesOf, has, chatNamed, clock } = await setup()
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const flood = writer(plan, 'Flood')
+  plan.tasks.set('Quiet', works)
+  await tell('Go', newTask(project, 'Quiet'))
+  await tell('Go', newTask(project, 'Flood'))
+  await has('Quiet', 'running')
+  await has('Flood', 'running')
+  // One every two minutes, so nothing tells it by how fast they come.
+  for (let n = 0; n < 35; n++) {
+    expect(await flood('Quiet')).toContain('Sent.')
+    clock.ahead += 2 * MINUTE
+  }
+  const rounds = () => wakesOf().flatMap(({ tasks }) => tasks.filter(({ kind }) => kind === 'task.round'))
+  await vi.waitFor(() => expect(rounds()).toHaveLength(2), PATIENTLY)
+  expect(rounds().map(({ detail }) => detail)).toEqual(
+    [ONE_WAY, 2 * ONE_WAY].map((times) => `"Flood" wrote to "Quiet" ${times} times`),
+  )
+  expect(rounds()[0]?.chatId).toBe((await chatNamed('Flood'))?.id)
+  expect(await tell('Stop', tool('stop_task', { task: 'Flood', why: 'It only writes' }))).toContain('Stopped "Flood"')
+}, 180_000)
+
+test('the bot itself writes to one task more than thirty times in a day, and hears that it writes there on and on', async () => {
+  const { tell, plan, project, has, clock, wakesOf } = await setup()
+  plan.tasks.set('Long', works)
+  await tell('Go', newTask(project, 'Long'))
+  await has('Long', 'running')
+  const line = tool('message_task', { task: 'Long', message: 'Go on' })
+  // In one turn of it, a message of the owner would begin it anew.
+  const said = await tell('Write', uses(...Array.from({ length: 35 }, () => line)))
+  expect(said.match(/Sent\. "Long" works now/g)).toHaveLength(35)
+  expect(said.match(/You wrote to it \d+ times since the owner last wrote/g)).toEqual(
+    [ONE_WAY, 2 * ONE_WAY].map((times) => `You wrote to it ${times} times since the owner last wrote`),
+  )
+  // It heard it at once, so nothing wakes it for that.
+  clock.ahead += MINUTE
+  await settled()
+  expect(wakesOf().flatMap(({ tasks }) => tasks.map(({ kind }) => kind))).not.toContain('task.round')
+})
 
 test('a limit that resets takes nothing of what the user keeps', async () => {
   const { tell, plan, project, has, client, idOf, eventsOf } = await setup({

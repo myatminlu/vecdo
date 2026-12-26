@@ -895,8 +895,10 @@ export function Conversation({
           }
           return null
         })}
-        {lined && !turn && <Note>{linedWords(lined)}</Note>}
-        {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
+        {lined && <Note>{linedWords(lined, turn !== null)}</Note>}
+        {turn && !lined && (
+          <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />
+        )}
       </div>
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>

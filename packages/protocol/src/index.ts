@@ -539,6 +539,7 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.waits': ['waits for you', 'wait for you'],
   'task.stuck': ['task has not moved', 'tasks have not moved'],
   'task.unsolved': ['task is still not solved', 'tasks are still not solved'],
+  'task.round': ['task writes to others on and on', 'tasks write to others on and on'],
   'task.handed': ['task was handed over', 'tasks were handed over'],
   'task.managed': ['main chat to manage directly', 'main chats to manage directly'],
   'pull.red': ['pull request is red', 'pull requests are red'],
@@ -583,6 +584,7 @@ const WOKE_WORD: Record<string, string> = {
   'task.waits': 'waits for you',
   'task.stuck': 'has not moved',
   'task.unsolved': 'is still not solved',
+  'task.round': 'many messages',
   'task.handed': 'was handed over',
   'task.managed': 'its tasks are for Vecdo Bot to manage',
   'pull.red': 'pull request is red',
@@ -1231,11 +1233,11 @@ export type BotAnswer = z.infer<typeof BotAnswer>
  */
 export const Aside = z.object({
   /**
-   * `open`: it waits for the user, who answers it with `decision.answer`. `allowed`: they let its task do it, once, until
-   * then. `used`: it was done, or what stands in `of` let it pass. `dropped`: they do not want it. `same`: its task
-   * wanted again what stands in `of`. `left`: with full permission, as the owner asked on 2026-12-26: it was left out,
-   * nobody is asked and nothing waits, and it is done when they ask for it in their own words. `closed`: it is not needed
-   * any more, as `why` says, so that nothing of it comes back.
+   * `open`: it waits for the user, who answers it with `decision.answer`. `allowed`: they let its task do it, once.
+   * `used`: it was done, or what stands in `of` let it pass. `dropped`: they do not want it. `same`: its task wanted again
+   * what stands in `of`. `left`: with full permission, as the owner asked on 2026-12-26: it was left out, nobody is asked
+   * and nothing waits, and it is done when they ask for it in their own words. `closed`: it is not needed any more, as
+   * `why` says, so that nothing of it comes back.
    */
   state: z.enum(['open', 'allowed', 'used', 'dropped', 'same', 'left', 'closed']),
   /** When its task wanted it last, or it was decided, how often it did, and why it did not get it then, in the words of the engine. */
@@ -1246,10 +1248,10 @@ export const Aside = z.object({
   of: Id.optional(),
   /** Where its command would run, from the folder of its task. Not there: in that folder itself. */
   folder: z.string().optional(),
-  /** Until when it is allowed, and until when it was, for one that is on the list again. */
+  /** When the user let its task do it last, also of one that is on the list again. Older engines do not say it. */
+  letAt: z.int().optional(),
+  /** Until when it was allowed, only of what an engine before 0.1.9 let, for a day. */
   until: z.int().optional(),
-  /** How often its task ended its answer without doing it, although the user let it: after the second time it is closed. */
-  missed: z.int().optional(),
 })
 export type Aside = z.infer<typeof Aside>
 
@@ -1826,12 +1828,13 @@ export function goesOnAt(until: number | null, now = Date.now()): string {
 /** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */
 export const GOES_ON_SOON = 'Goes on soon'
 
-/** The same in a sentence, for its chat. */
-export function linedWords({ before, waitsFor }: Pick<Lined, 'before' | 'waitsFor'>): string {
+/** The same in a sentence, for its chat. `isNew`: its agent has not begun, because its turn runs and still waits. */
+export function linedWords({ before, waitsFor }: Pick<Lined, 'before' | 'waitsFor'>, isNew = false): string {
+  const does = isNew ? 'Its agent starts' : 'It goes on'
   const busy = waitsFor === 'computer' ? ' This computer is very busy, so that takes longer.' : ''
-  if (before === 0) return busy ? `It goes on by itself in a few minutes.${busy}` : 'It goes on by itself in a moment.'
+  if (before === 0) return `${does} by itself in ${busy ? 'a few minutes' : 'a moment'}.${busy}`
   const first = before === 1 ? 'one other task' : `${before} other tasks`
-  return `It goes on by itself after ${first}.${busy}`
+  return `${does} by itself after ${first}.${busy}`
 }
 
 /** The words of a turn that waits for what its agent runs in the background (`jobs`), the same in every client. */
@@ -2502,12 +2505,15 @@ export const BotSettings = z.object({
    * and its tasks start, and move at a limit, only on these. Never an API key.
    */
   logins: z.array(Id).max(100),
-  /** How many agents of its tasks work at once at most, also those that wait for the user. */
-  agents: z.int().min(1).max(30),
+  /**
+   * How many agents of its tasks work at once at most, also those that wait for the user. `null`, as Vecdo begins: no
+   * number, as the owner asked on 2026-12-26. Each starts when this computer has room for it (`Lined`).
+   */
+  agents: z.int().min(1).max(30).nullable(),
   /** Percent of every login that is kept for the user: below it the bot and its tasks start nothing new there. */
   keep: z.int().min(0).max(90),
-  /** How many tasks it starts in a day at most. */
-  tasksADay: z.int().min(1).max(500),
+  /** How many tasks it starts in a day at most. `null`, as Vecdo begins: no number, as the owner asked on 2026-12-26. */
+  tasksADay: z.int().min(1).max(500).nullable(),
   /**
    * Nothing limits how often it is woken, as the owner decided on 2026-12-23, so the engine always says `null` and reads
    * no number that was saved. Still here for windows and engines from before that, which expect it.
@@ -2540,8 +2546,11 @@ export const botEfforts = ({ efforts }: Pick<Model, 'efforts'>): Effort[] =>
   efforts.filter((effort) => effort !== 'ultracode')
 
 export const BOT_DEFAULTS: BotSettings = {
-  ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
+  ...{ on: false, logins: [], agents: null, keep: 20, tasksADay: null, wakesADay: null },
 }
+
+/** The numbers that Vecdo began with before 0.1.9. Where nobody chose them, they count no more (`BotSettings.agents`). */
+export const OLD_BRAKES = { agents: 6, tasksADay: 40 } as const
 
 export const Settings = z.object({
   /**
@@ -3366,7 +3375,8 @@ export type Rests = z.infer<typeof Rests>
 
 /**
  * A task that goes on by itself, like after a shutdown or when its limit has reset, and waits for its turn: they start
- * one after the other, so that many at once do not slow the computer down. What the user starts never waits.
+ * one after the other, so that many at once do not slow the computer down. So does what Vecdo Bot and other agents start,
+ * which waits until the computer has room for it, while its turn runs already. What the user starts never waits.
  */
 export const Lined = z.object({
   since: z.int(),
@@ -4093,7 +4103,8 @@ export const BotLeftOut = BotAside.pick({
 })
 export type BotLeftOut = z.infer<typeof BotLeftOut>
 
-const Used = z.object({ used: z.int().min(0), of: z.int().min(0) })
+/** `of`: `null` where no number holds it. */
+const Used = z.object({ used: z.int().min(0), of: z.int().min(0).nullable() })
 
 /** What Vecdo Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
 export const BotBoard = z.object({
@@ -4115,7 +4126,7 @@ export const BotBoard = z.object({
   pulls: z.array(BotPull),
   logins: z.array(BotLogin),
   /** `wakes` is only a count and holds nothing: its `of` is always `null`, for windows that expect it. */
-  brakes: z.object({ agents: Used, tasks: Used, wakes: Used.extend({ of: z.int().min(0).nullable() }) }),
+  brakes: z.object({ agents: Used, tasks: Used, wakes: Used }),
   goals: z.array(BotGoal),
   /** What waits for the user on their list, the newest first, at most a hundred. Older engines do not say it. */
   aside: z.array(BotAside).optional(),
@@ -5309,8 +5320,8 @@ export const methods = {
    * Only what the decision named counts.
    *
    * Also for what is set aside for the user (`Decision.aside`), with only two answers: `PERMISSION.once` lets its task do
-   * exactly that, once, within a day, and tells it so, which needs an app; `PERMISSION.no` takes it off their list, and the
-   * same step of that task is not done.
+   * exactly that, once, and tells it so, which needs an app; `PERMISSION.no` takes it off their list, and the same step of
+   * that task is not done.
    */
   'decision.answer': {
     params: z.object({ id: Id, answer: z.string().trim().min(1), grants: z.array(Subject).max(100).optional() }),

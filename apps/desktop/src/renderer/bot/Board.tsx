@@ -15,7 +15,7 @@ import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
-import { Everything } from './everything.ts'
+import { count, Everything } from './everything.ts'
 import { Families } from './Families.tsx'
 import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
@@ -76,7 +76,7 @@ export function Board({
   const { agents, wakes, tasks } = board.brakes
   return (
     <aside className={styles.board} aria-label="Board of Vecdo Bot">
-      <Part title={`BOARD · ${board.tasks} tasks in ${board.projects} projects`} note="now">
+      <Part title={`BOARD · ${count(board.tasks, 'task')} in ${count(board.projects, 'project')}`} note="now">
         {boardRows(bot).map(({ key, name, tasks }) => (
           <div key={key}>
             <button
@@ -181,15 +181,10 @@ export function Board({
         })}
       </Part>
 
-      <Part title="BRAKES TODAY">
-        <Brake name="Agents at once" {...agents} />
+      <Part title="TODAY">
+        <Brake name={agents.of === null ? 'Agents now' : 'Agents at once'} {...agents} />
         <Brake name="Tasks started" {...tasks} />
-        <div className={styles.line} title="Only a count: nothing limits it">
-          <span className={styles.name}>Wake-ups</span>
-          <span className={styles.of}>
-            <b className={styles.word}>{wakes.used}</b>
-          </span>
-        </div>
+        <Brake name="Wake-ups" {...wakes} />
       </Part>
 
       <Part
@@ -334,16 +329,18 @@ function Handed({ row: { kind, id, name, until }, onOpen }: { row: HandedRow; on
   )
 }
 
-function Brake({ name, used, of }: { name: string; used: number; of: number }) {
-  const reached = used >= of
+/** `of` `null`: no number holds it, so it is only a count. */
+function Brake({ name, used, of }: { name: string; used: number; of: number | null }) {
+  const reached = of !== null && used >= of
+  const title = of === null ? 'Only a count: nothing limits it' : reached ? 'This brake holds it now' : undefined
   return (
-    <div className={styles.line} title={reached ? 'This brake holds it now' : undefined}>
+    <div className={styles.line} title={title}>
       <span className={styles.name}>{name}</span>
       <span className={styles.of}>
         <b className={styles.word} data-tone={reached ? 'waiting' : undefined}>
           {used}
         </b>
-        {` / ${of}`}
+        {of !== null && ` / ${of}`}
       </span>
     </div>
   )

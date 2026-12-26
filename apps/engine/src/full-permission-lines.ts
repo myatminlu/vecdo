@@ -1,7 +1,8 @@
 import type { DecisionCategory } from '@vecdo/protocol'
-import { type Concern, concernsOf, HAS_COMMANDS, NOT_READ, runs, SHARED } from './policy.ts'
+import { type Concern, concernsOf, HAS_COMMANDS, MAX_LINE, NOT_READ, runs, SHARED, TOO_LONG } from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
 import { DESTROYS_DATA } from './sql.ts'
+import { type Beside, hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
 
 // What a line does elsewhere that policy.ts does not ask about, read only while full permission is on. Without it, a
 // command of a tool that Vecdo does not know is a script of the project like any other, and the user sees what agents do
@@ -33,6 +34,8 @@ const BY_NAME = 'Run this? By its name it deploys or publishes.'
 export const DELETES_IN_CODE = 'Delete files with code?'
 
 const split = (words: string) => new Set(words.split(/\s+/))
+/** What is looked up by a word of a line, which may be "constructor" too, that every plain object has. */
+const byName = <T>(entries: Record<string, T>): ReadonlyMap<string, T> => new Map(Object.entries(entries))
 
 /** Where a line runs. `held`: the data guard holds it. */
 interface Where {
@@ -46,9 +49,10 @@ const BUDGET_MS = 1_500
 /** Commands run commands. Deeper than this is not followed. */
 const DEEP = 5
 
-/** What `line` does elsewhere besides what policy.ts asks. What takes too long to read counts as not read. */
+/** What `line` does elsewhere besides what policy.ts asks. What is too long, or takes too long, counts as not read. */
 export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Concern[] {
-  const reader = new Reader(where)
+  if (line.length > MAX_LINE) return [{ category: 'data', title: TOO_LONG, rule: line }]
+  const reader = new Reader(where, line)
   try {
     reader.line(withoutShell(line), dialect, 0)
   } catch (error) {
@@ -66,9 +70,12 @@ class Reader {
   readonly #ends = performance.now() + BUDGET_MS
   /** What the line itself calls by another name, like m after alias m='gh pr merge'. */
   readonly #aliases = new Map<string, string>()
+  /** The line itself, in which what a command only names may stand, like the text of a variable. */
+  readonly #whole: string
 
-  constructor(where: Where) {
+  constructor(where: Where, whole: string) {
     this.#where = where
+    this.#whole = whole
   }
 
   line(text: string, dialect: Dialect, depth: number): void {
@@ -130,7 +137,7 @@ class Reader {
       return
     }
     // Another name of a program that policy.ts reads, like k for kubectl.
-    const name = SAME[program]
+    const name = SAME.get(program)
     if (name && HAS_COMMANDS.has(name)) this.#judge(shown([name, ...args]), depth)
     const carried = runBy(program, args)
     if (carried) {
@@ -138,7 +145,8 @@ class Reader {
       if (carried.words.length > 0) this.#judge(shown(carried.words), depth)
       return
     }
-    const kind = kindOf(program, args)
+    const hasInput = call !== null && (call.piped === true || call.stdin !== '' || call.inputs !== undefined)
+    const kind = kindOf(program, args, { hasInput, line: this.#whole })
     if (kind) {
       this.#say(kind, words)
       return
@@ -205,21 +213,21 @@ const shown = (words: readonly string[]): string =>
 const INTERPRETER =
   /^(?:python[\d.]*|pypy3?|node|nodejs|deno|bun|tsx|ts-node|perl|ruby|php|lua|luajit|tclsh|expect|rscript|elixir|swift|osascript|groovy|scala|julia)$/
 /** The options after which a program gets its code. */
-const CODE_AFTER: Record<string, RegExp> = {
+const CODE_AFTER = byName<RegExp>({
   python: /^-[A-Za-z]*c$/,
   node: /^(?:-e|-p|-pe|--eval|--print|--eval=.*|--print=.*)$/,
   perl: /^-[a-zA-Z0-9]*[eE]$/,
   php: /^-r$/,
   expect: /^-c$/,
   other: /^(?:-e|-E|eval)$/,
-}
+})
 const runsNode = split('node nodejs bun tsx ts-node deno')
 
 /** Code that the line itself gives an interpreter, `null` where it gives none. */
 function codeIn(program: string, args: readonly string[], call: Call | null): string | null {
   if (!INTERPRETER.test(program)) return null
   const family = program.startsWith('py') ? 'python' : runsNode.has(program) ? 'node' : program
-  const after = CODE_AFTER[family] ?? CODE_AFTER.other
+  const after = CODE_AFTER.get(family) ?? CODE_AFTER.get('other')
   const n = args.findIndex((arg) => after?.test(arg) || (program === 'deno' && arg === 'eval'))
   if (n >= 0) return [args[n]?.replace(/^--\w+=?/, ''), args[n + 1], call?.stdin].filter(Boolean).join('\n')
   // From a heredoc, or from what a pipe or <<< gives it.
@@ -265,7 +273,7 @@ const REACHES_DATA =
 const HERE_IN_CODE = /localhost|127\.0\.0\.1|\[::1\]|sqlite|:memory:/i
 
 /** Programs that run what stands after `--`, or after some words of their own, with variables or a place of its own. */
-const CARRIES: Record<string, { after: RegExp; skip?: number; secret?: true }> = {
+const CARRIES = byName<{ after: RegExp; skip?: number; secret?: true }>({
   volta: { after: /^run$/ },
   nvm: { after: /^exec$/, skip: 1 },
   fnm: { after: /^exec$/ },
@@ -288,7 +296,7 @@ const CARRIES: Record<string, { after: RegExp; skip?: number; secret?: true }> =
   dotenvx: { after: /^run$/, secret: true },
   railway: { after: /^run$/, secret: true },
   netlify: { after: /^dev:exec$/, secret: true },
-}
+})
 /** What prints all variables of the program that starts it. */
 const PRINTS_ALL = /^(?:env|printenv|export|set|declare)$/
 
@@ -302,7 +310,7 @@ function runBy(program: string, args: readonly string[]): { words: string[]; sho
   // Another tool of the package manager, like yarn np. Its scripts policy.ts reads.
   if (/^(?:yarn|pnpm|bun)$/.test(program) && isService(args[0] ?? '')) return { words: [...args], shows: false }
   const isTool = program === 'uv' && args[0] === 'tool'
-  const known = CARRIES[isTool ? 'uv tool' : program]
+  const known = CARRIES.get(isTool ? 'uv tool' : program)
   if (!known) return null
   const own = isTool ? args.slice(1) : args
   const start = known.after.source === '^$' ? 0 : own.findIndex((arg) => known.after.test(arg)) + 1
@@ -404,7 +412,7 @@ const service = (here?: RegExp, more: Service = {}): Service => ({ ...(here ? { 
 const plain = service()
 
 /** The tools of services, by the names of their programs. What of them is not known to only look is the user's. */
-const SERVICES: Record<string, Service> = {
+const SERVICES = byName<Service>({
   vercel: service(/^(?:git ls|link|bisect|target|project ls|teams? (?:ls|switch)|switch)/, {
     secret: /^(?:env (?:pull|run)|pull)\b/,
     known: /^(?:$|deploy\b|[./~]|build\b|dev\b|redeploy\b|promote\b|rollback\b|alias\b|remove\b|rm\b)/,
@@ -531,9 +539,9 @@ const SERVICES: Record<string, Service> = {
   mailgun: service(undefined, { kind: 'send' }),
   resend: service(undefined, { kind: 'send' }),
   postmark: service(undefined, { kind: 'send' }),
-}
+})
 /** Other names of the same programs. */
-const SAME: Record<string, string> = {
+const SAME = byName<string>({
   k: 'kubectl',
   oc: 'kubectl',
   kubecolor: 'kubectl',
@@ -549,7 +557,7 @@ const SAME: Record<string, string> = {
   'vultr-cli': 'vultr',
   'netlify-cli': 'netlify',
   'firebase-tools': 'firebase',
-}
+})
 
 /** The words of a command that are none of its options, nor what follows one that has a value. */
 function commandOf(args: readonly string[]): string[] {
@@ -588,7 +596,7 @@ const firstOf = (args: readonly string[], says: (words: string[]) => MoreKind | 
 
 /** What a tool of a service does that is the user's, `null` for what only looks or works here. */
 function ofService(name: string, words: readonly string[], args: readonly string[]): MoreKind | null {
-  const known = SERVICES[name]
+  const known = SERVICES.get(name)
   if (!known) return null
   // With its options after it, because some of them say that it works here or elsewhere.
   const text = [...words, ...args.filter((arg) => arg.startsWith('-'))].join(' ')
@@ -729,7 +737,7 @@ const DEPLOYS_TO_CHAIN: Judge = (words, args) => {
 }
 
 /** Other tools, each by what of it is the user's. Those of whose commands only one matters stand in it with that one. */
-const PUBLISHES: Record<string, Judge> = {
+const PUBLISHES: ReadonlyMap<string, Judge> = byName<Judge>({
   git,
   gh: github,
   glab: gitlab,
@@ -876,7 +884,7 @@ const PUBLISHES: Record<string, Judge> = {
         : /^(?:credentials|env:(?:get|list|pull|exec))$/.test(words[0] ?? '')
           ? 'secret'
           : null,
-  'eas-cli': (words, args) => PUBLISHES.eas?.(words, args) ?? null,
+  'eas-cli': (words, args) => PUBLISHES.get('eas')?.(words, args) ?? null,
   expo: when('publish', /^publish$/),
   'wasm-pack': when('publish', /^publish$/),
 
@@ -1090,7 +1098,7 @@ const PUBLISHES: Record<string, Judge> = {
   claude: when('signIn', SIGNS_IN),
   codex: when('signIn', SIGNS_IN),
   'sentry-cli': either(when('signIn', SIGNS_IN), when('publish', /^releases$/)),
-}
+})
 
 const HERE =
   /(?:\/\/|@|^|=)(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|host\.docker\.internal)(?=[:/?]|$)|\bsqlite:|\.(?:db|sqlite3?)$/i
@@ -1108,8 +1116,7 @@ const CLIENTS = split(
   impala-shell sqlplus usql databricks wp ysqlsh`,
 )
 
-/** The options of curl, wget and the like that say how something is sent. */
-const WEB = split('curl wget wget2 http https xh curlie invoke-restmethod irm invoke-webrequest iwr')
+/** Addresses at which more than a plain request happens. */
 const HOSTS: readonly (readonly [RegExp, MoreKind])[] = [
   [
     /(?:^|\.)(?:api\.stripe\.com|api-m\.paypal\.com|api\.paddle\.com|connect\.squareup\.com|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|openrouter\.ai|api\.replicate\.com|fal\.run|api\.coinbase\.com|api\.binance\.com)$/,
@@ -1124,48 +1131,39 @@ const HOSTS: readonly (readonly [RegExp, MoreKind])[] = [
 /** What starts a deploy as soon as somebody opens it. */
 const HOOK = /\/(?:deploy|build_hooks|deploy_hooks|deploy-hooks|integrations\/deploy)\//
 
-function onTheWeb(program: string, args: readonly string[]): MoreKind | null {
-  const text = args.join(' ')
-  const addresses = args.filter(
-    (arg) =>
-      /^[a-z]+:\/\//i.test(arg) ||
-      (/^(?:http|https|xh|curlie)$/.test(program) && /^[\w.-]+(?::\d+)?(?:\/|$)/.test(arg) && /[.:]/.test(arg)),
+/** This computer, also as HTTPie writes it, like :3000/users. */
+const isHere = (host: string): boolean =>
+  /^(?:|[:/].*|localhost|127(?:\.\d+){3}|\[::1\].*|0\.0\.0\.0|host\.docker\.internal|[\w.-]+\.(?:localhost|test))$/.test(
+    host,
   )
-  const hostOf = (address: string) =>
-    address
-      .replace(/^[a-z]+:\/\/(?:[^@/?#]*@)?/i, '')
-      .replace(/(?!^)[:/?#].*$/s, '')
-      .toLowerCase()
-  const isHere = (host: string) =>
-    /^(?:localhost|127(?:\.\d+){3}|\[::1\].*|0\.0\.0\.0|host\.docker\.internal|[\w.-]+\.(?:localhost|test))$/.test(host)
-  const away = addresses.filter((address) => !isHere(hostOf(address)))
-  // Without an address that it says itself, it is a variable: only what changes something counts then.
-  const varies = addresses.length === 0 && args.some((arg) => /^["']?[$`]/.test(arg))
-  if (away.length === 0 && !varies) return null
-  const option = /(?:^|\s)(?:-[a-zA-Z]*X|--request|--method|-[Mm]ethod)[ =:]?["']?([A-Za-z]+)/.exec(text)?.[1]
-  const named = /^(?:http|https|xh)$/.test(program)
-    ? args.find((arg) => /^(?:get|post|put|patch|delete|head)$/i.test(arg))
-    : undefined
-  const sends =
-    /(?:^|\s)(?:-d|-[Bb]ody|-[Ii]nFile|--data\S*|--json|-F|--form\S*|-T|--upload-file|--post-(?:data|file)\S*|--body-(?:data|file)\S*)(?=[\s=@]|$)/.test(
-      text,
-    )
-  const method = (option ?? named ?? (sends ? 'POST' : 'GET')).toUpperCase()
-  const puts = /(?:^|\s)(?:-T|--upload-file)(?=\s|=|$)/.test(text)
-  const hosts = away.map(hostOf)
+/** An address that a variable gives, of which nobody knows where it leads. */
+const VARIES = /^["']?[$`]/
+
+/** What a request over the web does that is the user's: by where it goes, how, and whether as somebody. */
+function onTheWeb(program: string, args: readonly string[], beside: Beside): MoreKind | null {
+  // The most severe of all that one line asks for.
+  const isOfVault = args.some((arg) => /x-vault-token/i.test(arg))
+  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, isOfVault))
+  return kinds.find((kind) => kind !== null && kind !== 'deploy') ?? kinds.find((kind) => kind !== null) ?? null
+}
+
+function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean): MoreKind | null {
+  const known = addresses.filter((address) => !VARIES.test(address))
+  const away = known.filter((address) => !isHere(hostOf(address)))
+  // One that is a variable may be anywhere, also beside one of this computer: only what changes something counts then.
+  if (away.length === 0 && known.length === addresses.length) return null
   if (away.some((address) => HOOK.test(address))) return 'deploy'
-  if (/x-vault-token/i.test(text) && method === 'GET') return 'secret'
-  if (method === 'GET' || method === 'HEAD') return null
-  const [, of] = HOSTS.find(([pattern]) => hosts.some((host) => pattern.test(host))) ?? []
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return isOfVault ? 'secret' : null
+  const [, of] = HOSTS.find(([pattern]) => away.some((address) => pattern.test(hostOf(address)))) ?? []
   if (of) return of
   if (
     method === 'DELETE' ||
     away.some((address) => /\/_delete_by_query|\/(?:delete|purge|destroy)(?:[/?]|$)/i.test(address))
   )
     return 'unkept'
-  if (method === 'PUT' || method === 'PATCH' || puts) return 'deploy'
+  if (method !== 'POST') return 'deploy'
   // A plain POST is also how one searches or tries an API: with a key it is done as the user.
-  return /(?:^|\s)(?:-u|--user)(?=\s|=)|authorization:|api-?key|x-[\w-]*token/i.test(text) ? 'deploy' : null
+  return signed ? 'deploy' : null
 }
 
 /** The commands of PowerShell and of its modules for clouds, which say with their first word what they do. */
@@ -1181,19 +1179,19 @@ function ofPowerShell(name: string): MoreKind | null {
 }
 
 /** What a program does that is the user's, by what Vecdo knows of it. */
-function kindOf(program: string, args: readonly string[]): MoreKind | null {
-  const name = SAME[program] ?? program
-  if (WEB.has(name)) return onTheWeb(name, args)
+function kindOf(program: string, args: readonly string[], beside: Beside = {}): MoreKind | null {
+  const name = SAME.get(program) ?? program
+  if (WEB.has(name)) return onTheWeb(name, args, beside)
   if (CLIENTS.has(name) && args.some((arg) => DESTROYS_DATA.test(arg))) return 'unkept'
   const inPowerShell = ofPowerShell(name)
   if (inPowerShell) return isTry(args) || has(args, /^-whatif$/i) ? null : inPowerShell
-  const judge = PUBLISHES[name]
+  const judge = PUBLISHES.get(name)
   const kind = judge && !isTry(args) ? firstOf(args, (words) => judge(words, args)) : null
   return kind ?? firstOf(args, (words) => ofService(name, words, args))
 }
 
 const isService = (name: string): boolean =>
-  (SAME[name] ?? name) in SERVICES || (name in PUBLISHES && !HAS_COMMANDS.has(name))
+  SERVICES.has(SAME.get(name) ?? name) || (PUBLISHES.has(name) && !HAS_COMMANDS.has(name))
 /** A program with commands of which some are the user's, so that one behind another program is worth a look. */
 const isKnown = (name: string): boolean =>
   HAS_COMMANDS.has(name) || isService(name) || WEB.has(name) || SHELLS.has(name) || RUNS_PACKAGES.has(name)

@@ -211,7 +211,11 @@ export function VecdoBotPage({
           <SettingsRow
             name="Agents at once"
             wrap
-            detail={`More wait in its todo list until one ends. Now ${brakes.agents.used}.`}
+            detail={
+              own.agents === null
+                ? `No number: each starts as soon as this computer has room for it. Now ${brakes.agents.used}.`
+                : `More wait in its todo list until one ends. Now ${brakes.agents.used}. Empty the field for no number.`
+            }
             control={
               <NumberField
                 label="Agents at once"
@@ -219,6 +223,7 @@ export function VecdoBotPage({
                 least={1}
                 most={30}
                 onSet={(agents) => change({ agents })}
+                onNone={() => change({ agents: null })}
               />
             }
           />
@@ -240,7 +245,11 @@ export function VecdoBotPage({
           <SettingsRow
             name="Tasks it starts a day"
             wrap
-            detail={`Today ${brakes.tasks.used}.`}
+            detail={
+              own.tasksADay === null
+                ? `No number: as many as the work needs. Today ${brakes.tasks.used}.`
+                : `Today ${brakes.tasks.used}. Empty the field for no number.`
+            }
             control={
               <NumberField
                 label="Tasks it starts a day"
@@ -248,6 +257,7 @@ export function VecdoBotPage({
                 least={1}
                 most={500}
                 onSet={(tasksADay) => change({ tasksADay })}
+                onNone={() => change({ tasksADay: null })}
               />
             }
           />
@@ -288,7 +298,10 @@ export function VecdoBotPage({
   )
 }
 
-/** A number that the user types. It counts once the field is left or with Return; Esc leaves it as it was. */
+/**
+ * A number that the user types. It counts once the field is left or with Return; Esc leaves it as it was. `onNone`: an
+ * empty field is a choice too, no number at all.
+ */
 function NumberField({
   label,
   value,
@@ -296,28 +309,33 @@ function NumberField({
   most,
   unit,
   onSet,
+  onNone,
 }: {
   label: string
-  value: number
+  value: number | null
   least: number
   most: number
   unit?: string
   onSet: (value: number) => void
+  onNone?: () => void
 }) {
   const [typed, setTyped] = useState<string | null>(null)
   const keep = () => {
     const next = typed === null ? null : typedNumber(typed, least, most)
     setTyped(null)
-    if (next !== null && next !== value) onSet(next)
+    if (onNone && typed?.trim() === '') {
+      if (value !== null) onNone()
+    } else if (next !== null && next !== value) onSet(next)
   }
   return (
     <span className={styles.number}>
       <input
-        className={styles.digits}
+        className={`${styles.digits} ${onNone ? styles.orNone : ''}`}
         inputMode="numeric"
         aria-label={label}
-        title={`${least} to ${most}`}
-        value={typed ?? String(value)}
+        title={`${least} to ${most}${onNone ? ', or empty for no number' : ''}`}
+        placeholder={onNone && 'No limit'}
+        value={typed ?? String(value ?? '')}
         onChange={(event) => setTyped(event.target.value)}
         onFocus={(event) => event.target.select()}
         onBlur={keep}

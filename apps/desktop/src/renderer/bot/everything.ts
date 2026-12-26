@@ -79,7 +79,7 @@ export function allOfIt(projects: readonly Project[], workspaces: readonly Works
   }
 }
 
-const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
+export const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 
 export const TITLE = 'Hand over everything, and stop asking you?'
 /** What the one press says that begins it. */
@@ -271,13 +271,19 @@ export function answersAsked(bot: VecdoBot | null, setting: boolean, paused: boo
   return setting && !bot.stopped && !bot.halted && !paused
 }
 
-/** What the bot does with the questions of a task that it leads, on the page of that task. */
+/**
+ * What the bot does with the questions of a task that it leads, on the page of that task. `goesOn`: with full permission,
+ * after how many minutes without an answer its agent goes on by itself.
+ */
 export function questionWords(
   { halted, problem }: Pick<VecdoBot, 'halted' | 'problem'>,
-  { unasked, answers }: { unasked: boolean; answers: boolean },
+  { unasked, answers, goesOn = null }: { unasked: boolean; answers: boolean; goesOn?: number | null },
 ): string {
   if (unasked && (halted || problem)) return 'You are not asked: Vecdo itself answers what it asks, or leaves it out.'
   if (unasked) return 'You are not asked: it answers what it may, and the rest is left out.'
+  if (answers && goesOn !== null) return 'It answers its questions, and nothing waits for you.'
+  if (goesOn !== null)
+    return `You can answer its questions here. Without you it goes on by itself after ${goesOn} minutes.`
   return answers
     ? 'It answers what can be undone and what you handed over. The rest comes to you.'
     : 'You answer its questions, here or there.'

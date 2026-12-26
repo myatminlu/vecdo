@@ -8,7 +8,7 @@ import { CARD_KINDS } from '../src/cards/kinds.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import { cardTool } from '../src/vecdo-bot-words.ts'
 import { connect, textOf } from './helpers.ts'
-import { DAY, gate, HOUR, PATIENTLY, settled, setup, tool, unasked, uses } from './vecdo-bot-setup.ts'
+import { DAY, gate, PATIENTLY, settled, setup, tool, unasked, uses } from './vecdo-bot-setup.ts'
 
 // The cards that Vecdo Bot prepares and only the user presses (cards.ts), with pretended kinds: a colour, whose card has
 // to say what is so, and boxes, which are put away one after the other and take long.
@@ -234,16 +234,16 @@ test('a card is done once, only by the app of the user, with the words that they
   })
   world.colour = 'red'
   expect(await press(client(), blue)).toMatchObject({ state: 'changed' })
-  // "Not now" ends it, and so does a day.
+  // "Not now" ends it, and no time does.
   const white = await shown('white')
   expect(await client().request('bot.leaveCard', { id: white.cardId })).toMatchObject({ state: 'left' })
   expect(await press(client(), white)).toMatchObject({ state: 'left' })
   const old = await shown('yellow')
-  own.clock.ahead += DAY - HOUR
+  own.clock.ahead += 40 * DAY
+  await settled()
   expect(await stands(client(), old)).toMatchObject({ state: 'open' })
-  own.clock.ahead += HOUR
-  expect(await press(client(), old)).toMatchObject({ state: 'over', said: expect.stringContaining('waited for a day') })
-  expect(world.painted).toEqual(['green'])
+  expect(await press(client(), old)).toMatchObject({ state: 'done', said: 'It is yellow now.' })
+  expect(world.painted).toEqual(['green', 'yellow'])
 
   // What breaks in the middle says so, without what only the log is for.
   const brown = await shown('brown')
@@ -321,19 +321,16 @@ test('what works long says how far it is, is told by all that look, and survives
   const { tell, chat, client, restart } = own
   const shelf = (name: string, ...names: string[]) => card('boxes', { shelf: name, names })
   const asked = () => cardsIn(chat.events)
-  // Cards about different things stand side by side, five for one message at most, and a newer one takes only its own.
+  // Cards about different things stand side by side, as many as the message needs, and a newer one takes only its own.
   const names = ['one', 'two', 'three', 'four', 'five', 'six']
-  const said = await tell('Tidy up all my shelves.', uses(...names.map((name) => shelf(name, 'a', 'b', 'c'))))
-  expect(said).toContain('5 cards for this message already')
-  expect(asked().map(({ words }) => words.title)).toEqual(
-    names.slice(0, 5).map((name) => `Put away 3 boxes of ${name}?`),
-  )
+  await tell('Tidy up all my shelves.', uses(...names.map((name) => shelf(name, 'a', 'b', 'c'))))
+  expect(asked().map(({ words }) => words.title)).toEqual(names.map((name) => `Put away 3 boxes of ${name}?`))
   await tell('The third again, only a.', shelf('three', 'a'))
   const states = async () => (await client().request('bot.cards', {})).map(({ state }) => state).toReversed()
-  expect(await states()).toEqual(['open', 'open', 'over', 'open', 'open', 'open'])
+  expect(await states()).toEqual(['open', 'open', 'over', 'open', 'open', 'open', 'open'])
 
   // What is chosen is read by its kind. What does not fit leaves the card as it is, for another press.
-  const [one, two, , four, five, three] = asked()
+  const [one, two, , four, five, , three] = asked()
   if (!one || !two || !three || !four || !five) throw new Error('No cards')
   await expect(press(client(), one, { keep: ['z'] })).rejects.toThrow('does not fit')
   await expect(press(client(), one, 'all')).rejects.toThrow('does not fit')
