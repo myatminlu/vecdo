@@ -2,12 +2,14 @@
 // of the buttons of the installer that `pnpm win` made (win-install.nsh). It runs only on a runner of GitHub Actions,
 // because it installs and removes Vecdo for the user that runs it, uses ~\vecdo, and makes a user and a small drive.
 //
-// A new installation; one over a Vecdo that is open; one over the releases that are given, like 0.1.7 that is open and
-// still in its setup; the silent way in which electron-updater runs the installer, without any window; a second installer
-// while one works; drives without room, for Vecdo and for the temporary files; one small file that an antivirus took away; and a user whose name has a space and
-// letters that are not English. Pictures of each step go to dist/installer.
+// A new installation; one over a Vecdo that is open; a second installer while one works; drives without room, for Vecdo
+// and for the temporary files; one small file that an antivirus took away; and a user whose name has a space and letters
+// that are not English. With releases, the installer over each of them: the silent way in which electron-updater runs
+// it, without any window, and by hand over the last one, which is open and still in its setup. Pictures of each step go
+// to dist/installer.
 //
-//   node apps/desktop/scripts/win-install-test.mjs [0.1.5 0.1.6 0.1.7]
+//   node apps/desktop/scripts/win-install-test.mjs                      all but the releases
+//   node apps/desktop/scripts/win-install-test.mjs 0.1.5 0.1.6 0.1.7    only over these releases
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -207,7 +209,7 @@ async function finish(name, child, page) {
   shot(`${name}-vecdo-window`, window)
 }
 
-const cases = {
+const always = {
   async 'A new installation, from the double click to the window of Vecdo'() {
     await clean()
     check(entries().length === 0, 'Vecdo is not on this computer')
@@ -318,8 +320,48 @@ const cases = {
     await refused('no-room-for-temporary-files', [], { TEMP: 'V:\\', TMP: 'V:\\' })
     installedOnce()
   },
+
+  async 'A user whose name has a space and letters that are not English'() {
+    await clean()
+    const name = 'မြတ် Ünï Test'
+    const password = `${randomBytes(18).toString('base64')}aA1!`
+    const powershell = (command) =>
+      execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
+        encoding: 'utf8',
+        env: { ...process.env, VECDO_TEST_PASSWORD: password, VECDO_TEST_USER: name },
+      }).trim()
+    powershell(
+      'New-LocalUser -Name $env:VECDO_TEST_USER -Password (ConvertTo-SecureString $env:VECDO_TEST_PASSWORD -AsPlainText -Force) | Out-Null; Add-LocalGroupMember -Group Users -Member $env:VECDO_TEST_USER',
+    )
+    // Where that user may read it.
+    const theirSetup = join('C:\\Users\\Public', setupName)
+    copyFileSync(setup, theirSetup)
+    startAs(name, password, theirSetup)
+    const page = await until('the last page of their installer', () => installerWindow(/is installed/, theirSetup), 400)
+    shot('other-user-end', page)
+    const theirs = join('C:\\Users', name)
+    const theirApp = join(theirs, 'AppData', 'Local', 'Programs', 'vecdo')
+    check(existsSync(join(theirApp, 'Vecdo.exe')), `Vecdo is in ${theirApp}`)
+    check(existsSync(join(theirs, 'Desktop', 'Vecdo.lnk')), 'It is on their desktop')
+    check(!existsSync(vecdo), 'It is not in the folder of the other user of this computer')
+    press(button(page, /^Open Vecdo$/))
+    press(button(page, /^Finish$/))
+    await until('their installer to end', () => !installerWindow(/./, theirSetup), 60)
+    // Opened as they do later. (Finish opens programs through the desktop, which here is that of the user of the runner.)
+    startAs(name, password, join(theirApp, 'Vecdo.exe'))
+    const window = await until('their window of Vecdo', () => vecdoWindow(join(theirApp, 'Vecdo.exe')), 180)
+    await until('their engine', () => existsSync(join(theirs, 'vecdo', 'engine.json')), 120)
+    await sleep(4000)
+    shot('other-user-vecdo', window)
+    // And removed, without their data.
+    startAs(name, password, join(theirApp, 'Uninstall Vecdo.exe'), '/S')
+    await until('it to be removed', () => !existsSync(theirApp), 120)
+    check(existsSync(join(theirs, 'vecdo', 'data.db')), 'Removing it left their data')
+  },
 }
 
+/** With releases only what is about them, because a run without them tests the rest. */
+const cases = released.length > 0 ? {} : always
 for (const before of released) {
   const old = join(tmpdir(), `Vecdo-Setup-${before}.exe`)
   const get = async () => {
@@ -378,44 +420,6 @@ if (released.length > 0) {
     dataStays()
     await finish(`over-${before}`, child, page)
   }
-}
-
-cases['A user whose name has a space and letters that are not English'] = async () => {
-  await clean()
-  const name = 'မြတ် Ünï Test'
-  const password = `${randomBytes(18).toString('base64')}aA1!`
-  const powershell = (command) =>
-    execFileSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', command], {
-      encoding: 'utf8',
-      env: { ...process.env, VECDO_TEST_PASSWORD: password, VECDO_TEST_USER: name },
-    }).trim()
-  powershell(
-    'New-LocalUser -Name $env:VECDO_TEST_USER -Password (ConvertTo-SecureString $env:VECDO_TEST_PASSWORD -AsPlainText -Force) | Out-Null; Add-LocalGroupMember -Group Users -Member $env:VECDO_TEST_USER',
-  )
-  // Where that user may read it.
-  const theirSetup = join('C:\\Users\\Public', setupName)
-  copyFileSync(setup, theirSetup)
-  startAs(name, password, theirSetup)
-  const page = await until('the last page of their installer', () => installerWindow(/is installed/, theirSetup), 400)
-  shot('other-user-end', page)
-  const theirs = join('C:\\Users', name)
-  const theirApp = join(theirs, 'AppData', 'Local', 'Programs', 'vecdo')
-  check(existsSync(join(theirApp, 'Vecdo.exe')), `Vecdo is in ${theirApp}`)
-  check(existsSync(join(theirs, 'Desktop', 'Vecdo.lnk')), 'It is on their desktop')
-  check(!existsSync(vecdo), 'It is not in the folder of the other user of this computer')
-  press(button(page, /^Open Vecdo$/))
-  press(button(page, /^Finish$/))
-  await until('their installer to end', () => !installerWindow(/./, theirSetup), 60)
-  // Opened as they do later. (Finish opens programs through the desktop, which here is that of the user of the runner.)
-  startAs(name, password, join(theirApp, 'Vecdo.exe'))
-  const window = await until('their window of Vecdo', () => vecdoWindow(join(theirApp, 'Vecdo.exe')), 180)
-  await until('their engine', () => existsSync(join(theirs, 'vecdo', 'engine.json')), 120)
-  await sleep(4000)
-  shot('other-user-vecdo', window)
-  // And removed, without their data.
-  startAs(name, password, join(theirApp, 'Uninstall Vecdo.exe'), '/S')
-  await until('it to be removed', () => !existsSync(theirApp), 120)
-  check(existsSync(join(theirs, 'vecdo', 'data.db')), 'Removing it left their data')
 }
 
 const problems = []

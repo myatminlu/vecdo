@@ -71,13 +71,38 @@ jobs:
             apps/desktop/dist/*.blockmap
           retention-days: 14
 
-  # Over earlier releases: by hand and as an update. Then the newest release of Vecdo, and a version built here, update
-  # themselves to this one like from a release, without GitHub: what is built here has VECDO_UPDATE_URL, a setting only for
-  # this test, which a release refuses (src/shared/app-update.ts). Their versions are newer than every release.
+  # The new installer over earlier releases, by hand and as an update.
+  earlier:
+    if: ${{ inputs.update }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm win
+        env:
+          VECDO_VERSION: 99.0.1
+      - run: node apps/desktop/scripts/win-install-test.mjs 0.1.5 0.1.6 0.1.7
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: earlier-pictures
+          path: apps/desktop/dist/installer
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # The newest release of Vecdo, and a version built here, update themselves to a new one like from a release, without
+  # GitHub: what is built here has VECDO_UPDATE_URL, a setting only for this test, which a release refuses
+  # (src/shared/app-update.ts). Their versions are newer than every release.
   update:
     if: ${{ inputs.update }}
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -102,10 +127,7 @@ jobs:
           gh release download --repo "$GITHUB_REPOSITORY" --pattern 'Vecdo-Setup-*.exe' --dir "$RUNNER_TEMP/newest"
       - name: The newest release of Vecdo updates itself
         run: node apps/desktop/scripts/win-update-test.mjs "$env:RUNNER_TEMP\newest" "$env:RUNNER_TEMP\release"
-      # Each test starts without what the one before left, so that one that fails does not keep the others from telling.
-      - name: Over earlier releases
-        if: ${{ !cancelled() }}
-        run: node apps/desktop/scripts/win-install-test.mjs 0.1.5 0.1.6 0.1.7
+      # This test starts without what the one before left, so that one that fails does not keep the other from telling.
       - name: Vecdo 99.0.0, which the test installs
         if: ${{ !cancelled() }}
         env:
@@ -122,8 +144,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: update-pictures
-          path: |
-            apps/desktop/dist/update-test*.png
-            apps/desktop/dist/installer
+          path: apps/desktop/dist/update-test*.png
           if-no-files-found: ignore
           retention-days: 14
