@@ -2811,7 +2811,7 @@ export class Store {
    * after a limit or a shutdown, while the user is away.
    */
   startTurn(
-    { id, chatId, accountId, model, effort = null, text, about = null }: Params<'turn.start'>,
+    { id, chatId, accountId, model, effort = null, text, about = null, again }: Params<'turn.start'>,
     attachments: Attachment[] = [],
     by: TurnBy = 'user',
     folders: SharedFolder[] = [],
@@ -2865,6 +2865,7 @@ export class Store {
         ...(attachments.length > 0 ? { attachments } : {}),
         ...(folders.length > 0 ? { folders } : {}),
         ...(chips.length > 0 ? { chips } : {}),
+        ...(again ? { again } : {}),
       }
       return this.#insertEvent(tx, turn, started)
     })

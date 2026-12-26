@@ -146,10 +146,10 @@ test('what the agent has not taken in when the turn is stopped goes with the nex
   )
 })
 
-test('what no agent had begun with comes again with its files, however many turns ended before that', async () => {
+/** An agent whose CLI does not start while `is.broken`, with all that it was given. */
+function breaks(works = echoAdapter({ delayMs: 1 })) {
   const inputs: TurnInput[] = []
-  const works = echoAdapter({ delayMs: 1 })
-  let broken = true
+  const is = { broken: true }
   const echo: AgentAdapter = {
     ...works,
     run: (input) => {
@@ -157,9 +157,23 @@ test('what no agent had begun with comes again with its files, however many turn
       const events = async function* () {
         yield { type: 'turn.failed' as const, reason: 'invalid' as const, message: 'It did not start' }
       }
-      return broken ? { events: events(), stop: () => {} } : works.run(input)
+      return is.broken ? { events: events(), stop: () => {} } : works.run(input)
     },
   }
+  return { echo, is, inputs }
+}
+
+/** What a text has of these words: all of them, each once and in this order. */
+function hasInOrder(text: string, words: string[]) {
+  const places = words.map((each) => {
+    expect(text.split(each), each).toHaveLength(2)
+    return text.indexOf(each)
+  })
+  expect(places).toEqual(places.toSorted((a, b) => a - b))
+}
+
+test('what no agent had begun with comes again with its files, however many turns ended before that', async () => {
+  const { echo, is, inputs } = breaks()
   const { client, account, chat, events, send } = await setup({ echo })
   const id = await account('echo')
   await send(id, 'Paint the door')
@@ -171,19 +185,12 @@ test('what no agent had begun with comes again with its files, however many turn
   await ended(events, 2)
   await send(id, CONTINUE)
   await ended(events, 3)
-  // Sent once more, like with "Try again": it comes once.
+  is.broken = false
   await send(id, 'And the wall')
   await ended(events, 4)
-  broken = false
-  await send(id, 'And the wall')
-  await ended(events, 5)
 
   const { text = '', attachments = [] } = inputs.at(-1) ?? {}
-  const places = ['Paint the door', 'Like this', 'door.png: ', 'This comes now:', 'And the wall'].map((words) => {
-    expect(text.split(words)).toHaveLength(2)
-    return text.indexOf(words)
-  })
-  expect(places).toEqual(places.toSorted((a, b) => a - b))
+  hasInOrder(text, ['Paint the door', 'Like this', 'door.png: ', 'This comes now:', 'And the wall'])
   expect(text.match(/cut off before any agent had begun with it, by an error: It did not start\./g)).toHaveLength(2)
   // Vecdo's words to go on say nothing of their own.
   expect(text).not.toContain(CONTINUE)
@@ -192,9 +199,124 @@ test('what no agent had begun with comes again with its files, however many turn
 
   // This one took it all up, so nothing of it comes a second time.
   await send(id, 'Thanks')
-  await ended(events, 6)
+  await ended(events, 5)
   expect(inputs.at(-1)?.text).toBe('Thanks')
   expect(inputs.at(-1)?.attachments).toEqual([])
+})
+
+test('the same words about other lines or in reply to another message are another message, and none of them is lost', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const say = (text: string, more: object) =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text, ...more })
+  await say('Fix this', { about: { path: 'door.ts', from: 1, to: 2 } })
+  await ended(events)
+  is.broken = false
+  await say('Fix this', { about: { path: 'wall.ts', from: 5, to: 9 } })
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['door.ts', 'This comes now:', 'wall.ts'])
+  expect(inputs.at(-1)?.text.split('Fix this')).toHaveLength(3)
+
+  await send(id, 'Shall I paint the door?')
+  await ended(events, 3)
+  await send(id, 'Shall I paint the wall?')
+  await ended(events, 4)
+  const seqOf = (words: string) =>
+    events.find(({ event }) => event.type === 'turn.started' && event.text.includes(words))?.seq
+  is.broken = true
+  await say('Yes, do that', { replyTo: { seq: seqOf('the door') } })
+  await ended(events, 5)
+  is.broken = false
+  await say('Yes, do that', { replyTo: { seq: seqOf('the wall') } })
+  await ended(events, 6)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Shall I paint the door?', 'This comes now:', 'Shall I paint the wall?'])
+  expect(inputs.at(-1)?.text.split('Yes, do that')).toHaveLength(3)
+
+  // Nor is one that nobody can tell from the first: only that it says the same is told.
+  is.broken = true
+  await send(id, 'One more row')
+  await ended(events, 7)
+  is.broken = false
+  await send(id, 'One more row')
+  await ended(events, 8)
+  expect(inputs.at(-1)?.text.split('One more row')).toHaveLength(3)
+  expect(inputs.at(-1)?.text).toContain('have the same words')
+})
+
+test('a message that a client says is an earlier one sent once more comes once, but for what only the first one had', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const say = async (text: string, again?: string, more: object = {}) => {
+    const turn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text, ...more }
+    await client.request('turn.start', { ...turn, ...(again ? { again } : {}) })
+    return turn.id
+  }
+  const about = { path: 'door.ts', from: 1, to: 2 }
+  const first = await say('Paint the door', undefined, { about })
+  await ended(events)
+  const second = await say('Paint the door', first, { about })
+  await ended(events, 2)
+  is.broken = false
+  await say('Paint the door', second, { about })
+  await ended(events, 3)
+  expect(inputs.at(-1)?.text.split('Paint the door')).toHaveLength(2)
+  expect(inputs.at(-1)?.text).not.toContain('This comes now:')
+
+  // The one that is sent once more may lack what came with the first, like its picture: then both come.
+  is.broken = true
+  const data = Buffer.from('a picture').toString('base64')
+  const attachments = [{ id: randomUUID(), name: 'wall.png', mediaType: 'image/png', data }]
+  const third = await say('Like this', undefined, { attachments })
+  await ended(events, 4)
+  is.broken = false
+  await say('Like this', third)
+  await ended(events, 5)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['wall.png: ', 'This comes now:'])
+  expect(inputs.at(-1)?.attachments).toEqual([expect.objectContaining({ name: 'wall.png' })])
+
+  // And another message is never left out because one says that it is that one.
+  is.broken = true
+  const fourth = await send(id, 'Paint the fence')
+  await ended(events, 6)
+  is.broken = false
+  await say('Paint the gate', fourth.id)
+  await ended(events, 7)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Paint the fence', 'This comes now:', 'Paint the gate'])
+})
+
+test('to go on says nothing of its own, but the lines that the user had selected with it are not lost', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const goOn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: CONTINUE }
+  await client.request('turn.start', { ...goOn, about: { path: 'door.ts', from: 1, to: 2 } })
+  await ended(events)
+  is.broken = false
+  await send(id, 'And the wall')
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['door.ts', 'This comes now:', 'And the wall'])
+})
+
+test('what the user wrote meanwhile counts as read only once the agent goes on with it, so a run that does not start loses nothing', async () => {
+  const { echo, is, inputs } = breaks(deaf(40))
+  is.broken = false
+  const { account, events, send, seen } = await setup({ echo })
+  const id = await account('echo')
+  await send(id, 'one two three four five six')
+  await seen((event) => event.type === 'text.delta')
+  await send(id, 'Also add a test')
+  is.broken = true
+  await ended(events)
+  expect(inputs.at(-1)?.text).toContain('Also add a test')
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: 'It did not start' })
+  expect(read(events)).toEqual([])
+
+  is.broken = false
+  await send(id, 'Go')
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Also add a test', 'Go'])
 })
 
 test('the notes of the task have what the user wrote while the agent worked', async () => {

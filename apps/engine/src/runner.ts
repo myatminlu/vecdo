@@ -41,6 +41,7 @@ import {
   type TriedInGuard,
   type Turn,
   type TurnEvent,
+  triggerWords,
   type Woke,
   type WordsPlace,
 } from '@vecdo/protocol'
@@ -125,11 +126,14 @@ import {
   reviewLeft,
   reviewRequest,
   rulesChanged,
+  SAME_WORDS,
   STILL_THERE,
   sameAgain,
   secretsNotice,
   sharedFolders,
   spendAside,
+  startedByAutomation,
+  startedByNews,
   TITLE_INSTRUCTIONS,
   TRIED_FIRST,
   TRY_FIRST,
@@ -256,6 +260,8 @@ type Running = {
    * message, instead of a question about money again at once.
    */
   declined: boolean
+  /** The messages in what the run that begins now is told, by their ids, until its CLI has taken that up. */
+  goesAlong: string[]
 }
 
 /** As many passwords and keys of what an agent writes in one go are kept as secrets of the task; see `#attempt`. */
@@ -431,10 +437,8 @@ interface Said {
 /** A message that is stored already and that its agent may not have got. */
 type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 
-/** What makes a message the same as another one: its words, with the files and folders that came with it. */
-type Sent = Pick<Stored, 'text' | 'attachments' | 'folders'>
-const sentAs = ({ text, attachments = [], folders = [] }: Sent): string =>
-  JSON.stringify([text, attachments.map(({ name, size }) => [name, size]), folders.map(({ path }) => path)])
+/** A message that comes now: its words, all that its agent reads of it, and which earlier one it is, when it is one. */
+type Now = { text: string; told: string; again: string | undefined }
 
 /** Who wrote such a message, as far as its agent is told. */
 const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
@@ -980,12 +984,13 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const { before, late } = this.#before(params.chatId, { text: params.text, attachments: files, folders: shared })
+    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
+    const { before, late } = this.#before(params.chatId, { text: params.text, told, again: params.again })
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
-        this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
+        told
     const text = before(session) + words
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
@@ -1057,6 +1062,7 @@ export class Runner {
     const running: Running = {
       ...{ before, words, attachments },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
+      goesAlong: [],
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
@@ -1215,18 +1221,40 @@ export class Runner {
 
   /**
    * The same of a message that is stored already and that its agent did not get. `null`: there is nothing to say again,
-   * like of the words with which Vecdo goes on, or of news of other tasks, which wake the chat anew (wakes.ts). What the
-   * user lets the task do is said again only while they still let it.
+   * like of the words with which a task goes on, when nothing came with them, or of news of other tasks, which wake the
+   * chat anew (wakes.ts). What the user lets the task do is said again only while they still let it.
    */
   #toAgentAgain(chatId: string, event: Stored): string | null {
     const { text, about, quote = null, folders = [], letDo } = event
-    if (text === CONTINUE || (event.type === 'turn.started' && event.woke)) return null
+    const files = this.#filesOf(event)
+    if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
+    if (event.type === 'turn.started' && event.woke) return null
     if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
-    const planned = event.type === 'turn.started' && event.followUp && this.#store.getFollowUp(event.followUp.id)
     return (
-      (planned ? dueFollowUp(planned, Date.now(), this.#store.fullPermissionIn(chatId)) : '') +
-      this.#toAgent(chatId, { text, about, quote, folders, files: this.#filesOf(event), by: byOf(event) })
+      this.#noteAgain(chatId, event) + this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event) })
     )
+  }
+
+  /** What stood before the words of a follow-up or of a run of an automation, as it is now, with what started that run. */
+  #noteAgain(chatId: string, event: Stored): string {
+    if (event.type !== 'turn.started') return ''
+    const { followUp, automationId, news = [] } = event
+    const full = this.#store.fullPermissionIn(chatId)
+    if (followUp) return dueFollowUp(this.#store.getFollowUp(followUp.id), Date.now(), full)
+    const automation = automationId ? this.#store.findAutomation(automationId) : undefined
+    if (!automation) return startedByNews(news)
+    const { name, mode, trigger, schedule } = automation
+    const { branch, projectId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const project = this.#store.getProject(projectId)
+    const from = automation.from ?? project.branch ?? 'main'
+    const hasOwn = mode === 'code' && project.git && automation.branch
+    const own = hasOwn ? { name: branch, from, state: 'unknown' as const } : null
+    const when = triggerWords(trigger, schedule)
+    const byHand = this.#store.runOfChat(chatId)?.dueAt === null
+    return startedByAutomation({
+      ...{ name, mode, branch: own, news, full },
+      when: byHand ? 'the user started it' : when.charAt(0).toLowerCase() + when.slice(1),
+    })
   }
 
   #filesOf({ attachments = [] }: { attachments?: Attachment[] | undefined }): Kept[] {
@@ -1361,14 +1389,23 @@ export class Runner {
     }
   }
 
-  /** What the user wrote that no agent has taken in. It goes into the text of the next run, so it counts as read. */
-  #unread(turn: Turn, running: Running): string[] {
+  /**
+   * What the user wrote that no agent has taken in. It goes into the text of the next run, so that run is not given it
+   * once more, and it counts as read once its CLI has taken that up (`#takenUp`): one that does not start, like at a
+   * limit, loses nothing, because the next message brings it then.
+   */
+  #unread(running: Running): string[] {
     const unread = running.messages.filter(({ read }) => !read)
     for (const message of unread) {
       message.read = true
-      this.#store.append(turn, { type: 'message.read', id: message.id })
+      running.goesAlong.push(message.id)
     }
     return unread.map(({ text }) => text)
+  }
+
+  /** The CLI of a run has taken up what it began with, and so the messages in it. */
+  #takenUp(turn: Turn, running: Running): void {
+    for (const id of running.goesAlong.splice(0)) this.#store.append(turn, { type: 'message.read', id })
   }
 
   /** The checks the user has set for a project, or those found in it. */
@@ -1420,7 +1457,7 @@ export class Runner {
    * was written for turns that ended before any agent had begun with them, and `late`, the files of that. `now`: that
    * message, which may be one of them, sent once more.
    */
-  #before(chatId: string, now: Sent): { before: (session: Session | null) => string; late: Kept[] } {
+  #before(chatId: string, now: Now): { before: (session: Session | null) => string; late: Kept[] } {
     const { lastTurn: newest, workspaceId, continues } = this.#store.getChat(chatId)
     // The agent of a chat of a CLI still thinks it works in the folder of that chat.
     const here = (session: Session | null) =>
@@ -1434,12 +1471,13 @@ export class Runner {
     const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
     const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
-    const again = (said: Stored[]) => said.flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
-    const unread = again(unreadIn(events))
+    const unread = unreadIn(events).flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
     const late = missed.flatMap(({ turn, events, said }) => {
-      const texts = again(said)
+      const texts = said.map(({ told }) => told)
       return texts.length > 0 ? [neverBegan(turn, events, texts)] : []
     })
+    const words = [...missed.flatMap(({ said }) => said.map(({ event }) => event.text)), now.text]
+    const sameWords = new Set(words).size < words.length
     const moves = this.#store.movesOf(chatId).filter(({ did }) => did === 'moved')
     const before = (session: Session | null) => {
       const known = turns.findIndex(({ id }) => id === session?.turnId)
@@ -1461,22 +1499,28 @@ export class Runner {
         (undone ? UNDONE : lastTurn ? cutOff(isBehind ? 'The' : 'Your', lastTurn, events, full) : '') +
         (unread.length > 0 ? notRead(unread) : '') +
         (rules ? rulesChanged(rules) : '') +
-        (late.length > 0 ? late.join('') + COMES_NOW : '')
+        (late.length > 0 ? late.join('') + (sameWords ? SAME_WORDS : '') + COMES_NOW : '')
       )
     }
-    return { before, late: missed.flatMap(({ said }) => said.flatMap((event) => this.#filesOf(event))) }
+    return { before, late: missed.flatMap(({ said }) => said.flatMap(({ event }) => this.#filesOf(event))) }
   }
 
   /**
    * The last turns of a chat, `own`, that ended before any agent had begun with them, like while they waited until the
-   * computer has room (`#untilRoom`), oldest first, with what was written for each: its agent has no word of that. What
-   * was sent again after it, also with `now`, is there only once, in its newest place. Vecdo Bot begins anew each time,
-   * and is told of what it did not get in its own way (vecdo-bot.ts).
+   * computer has room (`#untilRoom`), oldest first, with what was written for each: its agent has no word of that.
+   *
+   * No word of the user may be lost here without a sign, and to read one twice does less harm. So one is left out only
+   * when a later message, also `now`, says itself that it is this one sent once more (`again`), and when the agent reads
+   * exactly the same of both, which is compared as a whole, so that nothing that can come with a message is forgotten:
+   * who wrote it, the lines, the reply, the files, what started it. Messages that only look alike all come.
+   *
+   * Vecdo Bot begins anew each time, and is told of what it did not get in its own way (vecdo-bot.ts).
    */
-  #missed(own: Turn[], now: Sent) {
-    const sent = new Set([sentAs(now)])
-    const isNew = (event: Stored) => !sent.has(sentAs(event)) && sent.add(sentAs(event))
-    const missed: { turn: Turn; events: TurnEvent[]; said: Stored[] }[] = []
+  #missed(own: Turn[], now: Now) {
+    /** What the agent reads of a message that was sent once more, by the id of the one that it says it is. */
+    const sentAgain = new Map<string, string>()
+    if (now.again) sentAgain.set(now.again, now.told)
+    const missed: { turn: Turn; events: TurnEvent[]; said: { event: Stored; told: string }[] }[] = []
     for (const turn of own.toReversed()) {
       if (turn.status === 'finished' || turn.status === 'running' || this.#isBot(turn.chatId)) break
       const events = this.#store.readTurn(turn.id)
@@ -1485,7 +1529,13 @@ export class Runner {
         event.type === 'decision.asked' && this.#store.findDecision(event.decisionId)?.category !== 'spend'
       if (isTakenUp(events) || events.some(asks)) break
       const started = events.filter((event) => event.type === 'turn.started')
-      const said = [...started, ...unreadIn(events)].toReversed().filter(isNew)
+      const said = [...started, ...unreadIn(events)].toReversed().flatMap((event) => {
+        const told = this.#toAgentAgain(turn.chatId, event)
+        if (told === null) return []
+        const comesLater = sentAgain.get(event.type === 'turn.started' ? turn.id : event.id) === told
+        if (event.type === 'turn.started' && event.again) sentAgain.set(event.again, told)
+        return comesLater ? [] : [{ event, told }]
+      })
       missed.unshift({ turn, events, said: said.toReversed() })
     }
     return missed
@@ -1999,7 +2049,7 @@ export class Runner {
         break
       }
       place = { ...place, trees: now }
-      const texts = this.#unread(turn, running)
+      const texts = this.#unread(running)
       const account = this.#store.getAccount(this.#store.findTurn(turn.id)?.accountId ?? ready.account.id)
       const session = this.#sessionOf(turn, account.family)
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
@@ -2960,6 +3010,7 @@ export class Runner {
     const running: Running = {
       ...{ before: () => '', words: '', attachments: [] },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
+      goesAlong: [],
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null },
@@ -3672,6 +3723,7 @@ export class Runner {
         // Nobody waits for it any more, and it writes nothing.
         if (running.left) break
         timer.refresh()
+        if (event.type === 'turn.finished' || isTakenUp([event])) this.#takenUp(turn, running)
         if (event.type === 'thinking') {
           // What it said before goes before it, also what still waited for the end of its line.
           shownAll()

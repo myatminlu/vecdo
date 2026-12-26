@@ -897,6 +897,36 @@ test('stop, retry, copy, clear and the earlier messages', async () => {
   await sees(/─\n❯ \/tasks one/)
 })
 
+test('what /retry sends once more reaches an agent that had not begun once, and never costs it what came before', async () => {
+  const works = echoAdapter()
+  const texts: string[] = []
+  let broken = true
+  const claude: AgentAdapter = {
+    ...works,
+    run: (input) => {
+      texts.push(input.text)
+      const events = async function* () {
+        yield { type: 'turn.failed' as const, reason: 'invalid' as const, message: 'It did not start' }
+      }
+      return broken ? { events: events(), stop: () => {} } : works.run(input)
+    },
+  }
+  const { open, add } = await setup({ accounts: [], claude })
+  await add('claude', 'Painter')
+  const { sees, send } = await open()
+  await send('Paint the door')
+  await sees('It did not start')
+  await send('And the wall')
+  await sees(/It did not start.*And the wall.*It did not start/s)
+  broken = false
+  await send('/retry')
+  await sees('Done in')
+  const last = texts.at(-1) ?? ''
+  expect(last.split('Paint the door')).toHaveLength(2)
+  expect(last.split('And the wall')).toHaveLength(2)
+  expect(last.indexOf('Paint the door')).toBeLessThan(last.indexOf('And the wall'))
+})
+
 test('accounts, models and tasks can be named after the command, with suggestions on tab', async () => {
   const { open, add } = await setup()
   await add('claude', 'Claude 1')
