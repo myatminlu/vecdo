@@ -58,7 +58,7 @@ function setup({
   says = 'yes' as BotCheck['says'],
   /** Which message the check names, of all that it was given. */
   names = (given: { id: string }[]) => given.at(-1)?.id ?? null,
-  passed = [] as { by: string; at: number; title: string; detail: string }[],
+  passed = [] as { at: number; title: string; detail: string; chatId: string; words: string }[],
   /** What happens while the check looks. */
   meanwhile = () => {},
 } = {}) {
@@ -67,8 +67,10 @@ function setup({
     fullPermissionIn: () => now.full,
     getBot: () => ({ chatId: BOT, stopped, halted }),
     ledByBot: () => led,
-    getChat: (id: string) => ({ id, workspaceId: 'w', lastTurn: null }),
-    getWorkspace: () => ({ id: 'w', name: 'Checkout', branch: 'vecdo/checkout', projectId: 'p', leadChatId: MAIN }),
+    getChat: (id: string) => ({ id, workspaceId: id === CHAT ? 'w' : 'other', lastTurn: null }),
+    getWorkspace: (id: string) => ({
+      ...{ id, name: id === 'w' ? 'Checkout' : 'Prices', branch: 'vecdo/checkout', projectId: 'p', leadChatId: MAIN },
+    }),
     getProject: () => ({ name: 'Shop' }),
     ownerWords: (id: string) => words[id] ?? [],
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
@@ -77,7 +79,7 @@ function setup({
     quoteOf: () => null,
     saidBefore: () => [],
     startOf: () => null,
-    listPassed: () => ({ passed, more: false }),
+    passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
     hides: (_chat: string, text: string) => text,
     quoted: (_chat: string, value: unknown) => value,
   }
@@ -198,10 +200,7 @@ test('what they write or turn off while it is looked at counts, and the check he
 
   const done = (count: number, at = NOW - 1) =>
     Array.from({ length: count }, (_, n) => ({
-      by: 'words',
-      at,
-      title: 'Deploy?',
-      detail: `vercel deploy --prod ${n}`,
+      ...{ at, title: 'Deploy?', detail: `vercel deploy --prod ${n}`, chatId: CHAT, words: 'Deploy it.' },
     }))
   const again = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(2) })
   expect(await again.ask()).toHaveProperty('words')
@@ -220,6 +219,48 @@ test('what they write or turn off while it is looked at counts, and the check he
   const old = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(12, NOW - 2 * HOUR) })
   expect(await old.ask()).toHaveProperty('words')
   expect(old.told()?.facts.join('\n')).not.toContain('went on already')
+})
+
+test('words that did their work stay used: when they wrote something else since, and in another task that hears them', async () => {
+  const facts = async (more: Parameters<typeof setup>[0]) => {
+    const { ask, told } = setup(more)
+    await ask()
+    return told()?.facts.join('\n') ?? ''
+  }
+  const row = (at: number, words: string, chatId = 'other-1') => ({
+    ...{ at, title: 'Publish?', detail: 'npm publish', chatId, words },
+  })
+  // They said thanks after it: that asks for nothing anew, and the check hears what the words before it did.
+  const thanked = { [CHAT]: [word('Publish it.', NOW - 3 * HOUR), word('Thanks!')] }
+  const own = await facts({ words: thanked, passed: [row(NOW - 2 * HOUR, 'Publish it.', CHAT)] })
+  expect(own).toContain('Before their newest words this went on already by what they had written until then.')
+  expect(own).toMatch(/\(\d{4}-\d\d-\d\d \d\d:\d\d\) “npm publish”/)
+  expect(own).not.toContain('Since their newest words')
+
+  // What another task did with what they wrote to Vecdo Bot, or in the main chat of both.
+  const long = `Publish it. ${'And look at the prices. '.repeat(60)}`.trim()
+  for (const [where, led] of [
+    [BOT, true],
+    [MAIN, false],
+  ] as const) {
+    const other = await facts({ words: { [where]: [word('Publish it.')] }, led, passed: [row(NOW - 1, 'Publish it.')] })
+    expect(other).toContain('Since their newest words this went on already by what they wrote.')
+    expect(other).toContain('“npm publish” in the task "Prices" of the project "Shop"')
+    // The log has only the beginning of long ones.
+    const kept = `${long.slice(0, 600)}… (${long.length - 600} more letters)`
+    const cut = await facts({ words: { [where]: [word(long)] }, led, passed: [row(NOW - 1, kept)] })
+    expect(cut).toContain('“npm publish” in the task "Prices"')
+    // And nothing of what went on by other words.
+    const none = await facts({
+      words: { [where]: [word('Publish it.')] },
+      led,
+      passed: [row(NOW - 1, 'Publish both.')],
+    })
+    expect(none).not.toContain('went on already')
+  }
+  // What they wrote in the chat of this task alone, no other task has heard, although it had the same letters.
+  const alike = await facts({ words: { [CHAT]: [word('Yes.')] }, passed: [row(NOW - 1, 'Yes.')] })
+  expect(alike).not.toContain('went on already')
 })
 
 // ---- With an engine ----
@@ -263,6 +304,27 @@ test('what they ask for in their app is done without a press, and the log says f
   ])
   expect(checks()[0]?.text).toContain(text)
   expect(await listOf(world)).toEqual([])
+})
+
+test('a later task that hears the same words is looked at with what they let another one do already', async () => {
+  const world = await free()
+  const { plan, checks, task, has } = world
+  plan.checks = [agreed('release it'), REFUSED]
+  const text = 'Fix the login and release it.'
+  const main = await writes(world, 'Main', text, ['Done.'])
+  const under = { leadChatId: main.id }
+  const lines = together(`run ${RELEASE}`, ...Array.from({ length: 3 }, (_, n) => `run node build-${n}.js`))
+  const first = await task('First', lines, under)
+  await has('First', 'finished')
+  expect(await logOf(world, first.id)).toContainEqual(expect.objectContaining({ detail: RELEASE, by: 'words' }))
+  expect(checks()[0]?.text).not.toContain('went on already')
+  // Like one that Vecdo Bot starts by itself, because a step of its list was still open.
+  const second = await task('Second', together(`run ${RELEASE}`), under)
+  await has('Second', 'finished')
+  expect(checks()).toHaveLength(2)
+  expect(checks()[1]?.text).toContain('went on already')
+  expect(checks()[1]?.text).toContain(`“${RELEASE}” in the task "First"`)
+  expect(await logOf(world, second.id)).toEqual([])
 })
 
 test('words from before anybody knew that a merge changes what agents may do are told to the check as that', async () => {

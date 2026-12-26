@@ -3251,6 +3251,17 @@ export class Store {
     else this.#db.insert(passed).values(row).run()
   }
 
+  /** The steps of all tasks that went on because the user had asked for them in their own words, the newest first. */
+  passedByWords(from: number): Passed[] {
+    return this.#db
+      .select()
+      .from(passed)
+      .where(and(gte(passed.at, from), eq(passed.by, 'words')))
+      .orderBy(desc(passed.at), desc(sql`rowid`))
+      .all()
+      .map(({ unread, words, ...row }) => ({ ...row, ...(unread ? { unread } : {}), ...(words ? { words } : {}) }))
+  }
+
   /** What went on without a question between two times, only whose it was and what Undo puts back. */
   passedBetween(from: number, to: number): Pick<Passed, 'chatId' | 'backupId'>[] {
     return this.#db

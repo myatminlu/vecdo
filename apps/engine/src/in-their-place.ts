@@ -463,12 +463,14 @@ export class InTheirPlace {
 
   /** What was done in their place since they wrote that, so that no words are used twice. */
   #doneSince(at: number): string[] {
-    const done = this.#store.listBotLog(DONE, { kinds: ['forYou', 'notDone'], from: at }).toReversed()
+    const all = this.#store.listBotLog(DONE + 1, { kinds: ['forYou', 'notDone'], from: at })
+    const done = all.slice(0, DONE).toReversed()
+    const more = all.length > done.length ? ` These are only the last ${DONE}, there were more.` : ''
     return [
       `It is ${clock(this.#now())} now on their clock.`,
       done.length === 0
         ? 'Nothing was done for these words yet.'
-        : `What was done in their place since then:\n${done.map((one) => `- ${clock(one.at)} ${inLine(one.text, 300)}`).join('\n')}`,
+        : `What was done in their place since then:${more}\n${done.map((one) => `- ${clock(one.at)} ${inLine(one.text, 300)}`).join('\n')}`,
     ]
   }
 
