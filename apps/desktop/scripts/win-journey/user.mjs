@@ -20,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { getPriority, homedir, constants as osConstants, userInfo } from 'node:os'
+import { getPriority, homedir, constants as osConstants, setPriority, userInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -205,6 +205,9 @@ export function environment() {
 // Who gives way to the user: since 0.1.8 the agents and what they start have a lower class of priority on Windows, but a
 // sign-in and the browser that it opens, which stays the user's, do not.
 const { PRIORITY_NORMAL, PRIORITY_BELOW_NORMAL } = osConstants.priority
+// The runner starts everything with the lower one already, and what a program starts inherits that, but a user opens
+// Vecdo with the usual one.
+setPriority(PRIORITY_NORMAL)
 const priorities = []
 /** Writes down the priority of `list` now, and what it has to be. A program that has ended meanwhile says nothing. */
 export function seePriority(see, what, list, lower) {
