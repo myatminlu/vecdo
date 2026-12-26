@@ -661,12 +661,15 @@ export function powerShellRuns(args: readonly string[]): { line?: string; file?:
 
 /**
  * What cmd.exe runs by its arguments: all that comes after /c, /k or /r, also in the same word, like /crd or /d/s/c.
- * `null` where it runs what comes in.
+ * In Git Bash each / is written twice, like cmd //c rd //s, so that it is no path of Git Bash. `null` where it runs what
+ * comes in.
  */
 export function cmdLine(args: readonly string[]): string | null {
   for (const [n, arg] of args.entries()) {
-    const found = /^(?:\/[a-z](?::\w*)?)*?\/[ckr](?!:)(.*)$/is.exec(arg)
-    if (found) return [found[1] ?? '', ...args.slice(n + 1)].filter(Boolean).join(' ')
+    const found = /^(?:\/{1,2}[a-z](?::\w*)?)*?\/{1,2}[ckr](?!:)(.*)$/is.exec(arg)
+    if (!found) continue
+    const words = [found[1] ?? '', ...args.slice(n + 1)].filter(Boolean)
+    return (arg.startsWith('//') ? words.map((word) => word.replace(/^\/\/(?=[a-z?]+(?::|$))/i, '/')) : words).join(' ')
   }
   return null
 }
