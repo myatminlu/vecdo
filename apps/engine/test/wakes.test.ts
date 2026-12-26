@@ -148,7 +148,12 @@ async function setup({
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 60_000 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 60_000,
+          startLine: { gapMs: 0 },
+        },
         wakes: { soonMs: 60, finishedMs: 250, againMs: 30, laterMs: 80, held: () => plan.held, ...delays, ...more },
       },
     )

@@ -400,16 +400,34 @@ export class Workspaces {
   #cameBack: Promise<void> = Promise.resolve()
   /** What of Vecdo's own ends before the folders of a task go, like its shells. */
   #leaving: (workspace: Workspace) => Promise<void> = async () => {}
+  /** Lets nothing go on by itself in tasks whose folders go, until the function that it gives is called. */
+  #holds: (workspaces: Workspace[]) => () => void = () => () => {}
   /** What only the chats of a deleted task had, which goes once its folders have gone. */
   #deleted: (workspace: Workspace) => void = () => {}
 
   /**
    * What ends before the folders of a task go, and what goes with a deleted task besides its folders, once those have
-   * gone: a task whose folder cannot go stays as it was.
+   * gone: a task whose folder cannot go stays as it was. `holds`: what would go on in such tasks by itself, like after a
+   * restart, waits until their folders have gone or stay after all.
    */
-  useLeaving(leaving: (workspace: Workspace) => Promise<void>, deleted: (workspace: Workspace) => void): void {
+  useLeaving(
+    leaving: (workspace: Workspace) => Promise<void>,
+    deleted: (workspace: Workspace) => void,
+    holds: (workspaces: Workspace[]) => () => void,
+  ): void {
     this.#leaving = leaving
     this.#deleted = deleted
+    this.#holds = holds
+  }
+
+  /** Does something that takes the folders of tasks away, while nothing goes on in them by itself. */
+  async #whileHeld<T>(workspaces: Workspace[], take: () => Promise<T>): Promise<T> {
+    const release = this.#holds(workspaces)
+    try {
+      return await take()
+    } finally {
+      release()
+    }
   }
 
   constructor(
@@ -1360,7 +1378,9 @@ export class Workspaces {
    */
   async archive(id: string, how: Archiving = {}): Promise<Workspace> {
     // Not with the removal, which can take a while and is nothing that Restore has to wait for.
-    const { archived, aside } = await this.#oneByOne(id, () => this.#archive(id, how))
+    const { archived, aside } = await this.#oneByOne(id, () =>
+      this.#whileHeld([this.#store.getWorkspace(id)], () => this.#archive(id, how)),
+    )
     if (!(await removeAside(aside))) how.partly?.()
     return archived
   }
@@ -1587,14 +1607,16 @@ export class Workspaces {
     const workspace = this.#store.getWorkspace(id)
     this.#notBot(workspace)
     this.#notBusy(workspace)
-    await this.#leaving(workspace)
-    const aside = await this.#setAside(this.#goingOf(workspace), {
-      what: `"${workspace.name}" cannot be deleted now`,
-      nothing: 'Nothing was deleted.',
+    return this.#whileHeld([workspace], async () => {
+      await this.#leaving(workspace)
+      const aside = await this.#setAside(this.#goingOf(workspace), {
+        what: `"${workspace.name}" cannot be deleted now`,
+        nothing: 'Nothing was deleted.',
+      })
+      const kept = await this.#forgetTask(workspace, aside)
+      await this.#removeAside(aside)
+      return { kept }
     })
-    const kept = await this.#forgetTask(workspace, aside)
-    await this.#removeAside(aside)
-    return { kept }
   }
 
   /**
@@ -1609,22 +1631,24 @@ export class Workspaces {
     }
     const workspaces = this.#store.listWorkspaces(id)
     for (const workspace of workspaces) this.#notBot(workspace)
-    for (const workspace of workspaces) await this.#leaving(workspace)
-    const going: Going[] = [
-      ...workspaces.flatMap((workspace) => this.#goingOf(workspace, `the folder of its task "${workspace.name}"`)),
-      { path: join(this.#folders, `${id}.git`), label: "Vecdo's history of its folder", queue: id },
-      { path: this.#backups.folderOf(id), label: 'the backups of its tasks', queue: id },
-    ]
-    const aside = await this.#setAside(going, {
-      what: `${project.name} cannot be removed now`,
-      nothing: 'Nothing was removed.',
+    return this.#whileHeld(workspaces, async () => {
+      for (const workspace of workspaces) await this.#leaving(workspace)
+      const going: Going[] = [
+        ...workspaces.flatMap((workspace) => this.#goingOf(workspace, `the folder of its task "${workspace.name}"`)),
+        { path: join(this.#folders, `${id}.git`), label: "Vecdo's history of its folder", queue: id },
+        { path: this.#backups.folderOf(id), label: 'the backups of its tasks', queue: id },
+      ]
+      const aside = await this.#setAside(going, {
+        what: `${project.name} cannot be removed now`,
+        nothing: 'Nothing was removed.',
+      })
+      // With its history and backups gone, what git and the backups knew of its tasks there goes with them.
+      const kept: string[] = []
+      for (const workspace of workspaces) kept.push(...(await this.#forgetTask(workspace, aside)))
+      this.#store.removeProject(id)
+      await this.#removeAside(aside)
+      return { kept }
     })
-    // With its history and backups gone, what git and the backups knew of its tasks there goes with them.
-    const kept: string[] = []
-    for (const workspace of workspaces) kept.push(...(await this.#forgetTask(workspace, aside)))
-    this.#store.removeProject(id)
-    await this.#removeAside(aside)
-    return { kept }
   }
 
   /** The chat of Vecdo Bot stays while the user has the bot on, so that it never goes by accident or by itself. */

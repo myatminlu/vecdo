@@ -163,6 +163,8 @@ export async function setup({
   goOnRetryMs = 60_000,
   /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
   online = async () => true,
+  /** How long tasks that go on by themselves wait for each other. Not at all, unless a test wants it. */
+  startLine = { gapMs: 0 } as { gapMs: number; lookMs?: number },
   /** The folder of the project, a temporary one unless a test wants another. */
   repository = undefined as string | undefined,
   /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
@@ -273,6 +275,7 @@ export async function setup({
           secrets: memorySecrets(),
           keeping: { servers },
           goOnRetryMs,
+          startLine,
           online,
           retryWait: () => 1,
         },

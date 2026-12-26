@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Account, Family, Model } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { startingFamilies, startWith } from '../src/tasks.ts'
+import { cutOffTasks, startingFamilies, startWith, type Task } from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -114,4 +114,15 @@ test('what is left counts for the model that new tasks start with', () => {
   expect(startWith([work, home], { lastUsed, defaults: {} }).account).toEqual(work)
   const defaults = { claude: { model: 'opus', effort: null } }
   expect(startWith([work, home], { lastUsed, defaults })).toEqual({ account: home, model: 'opus', effort: null })
+})
+
+test('going on with everything that was cut off leaves out what goes on by itself, one after the other', () => {
+  const task = (status: string, lined?: object) =>
+    ({ workspace: {}, chat: { lastTurn: { status }, ...(lined ? { lined } : {}) } }) as unknown as Task
+  const waits = { since: 0, before: 0, waitsFor: 'turn' }
+  const mine = task('interrupted')
+  expect(cutOffTasks([task('finished'), mine, task('interrupted', waits), task('failed', waits)])).toEqual({
+    ...{ cutOff: [mine], soon: 1 },
+  })
+  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0 })
 })

@@ -160,6 +160,9 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   store.append(limited.turn, { type: 'turn.waits', accountId: limited.turn.accountId, until: BEGAN + 10 * HOUR })
   const late = did('Late', BEGAN + 23 * MINUTE, failed('limit', 'You have hit your limit'))
   store.append(late.turn, { type: 'turn.waits', accountId: late.turn.accountId, until: BEGAN + HOUR })
+  const place = did('Place', BEGAN + 23 * MINUTE + 1, failed('limit', 'You have hit your limit'))
+  for (const more of [{ until: BEGAN + HOUR }, { until: null, waitsFor: 'agents' as const }])
+    store.append(place.turn, { type: 'turn.waits', accountId: place.turn.accountId, ...more })
   did('Stays', BEGAN + 24 * MINUTE, failed('limit', 'The budget of this key is used up'))
   const flood = did('Flood', BEGAN + 25 * MINUTE)
   store.pauseTurn(flood.turn, 'user', false, 'It wanted too much that is yours.')
@@ -206,11 +209,13 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Login: Paused with its login',
     'stands Flood: Paused by Vecdo, until you let it go on',
     'stands Stays: Stopped at a limit, and does not go on by itself',
+    // Its limit has reset, and that is not what it waits for any more.
+    'stands Place: Waits for a place among the agents of Vecdo Bot',
     'stands Late: Still waits at a limit that should have reset',
     'stands Limit: Waits until its limit resets',
   ])
   const found = report(at)
-  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 11, look: 0, yours: 0 } })
+  expect(found).toMatchObject({ finished: 0, working: 1, troubles: { failed: 2, stands: 12, look: 0, yours: 0 } })
   const of = (name: string) => found.trouble.find((one) => one.name === name)
   // In one line, as content, and without what looks like a key.
   expect(of('Broke')?.detail).toContain('<b>No</b> Authorization: Bearer')
@@ -218,6 +223,13 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   expect([of('Stopped')?.detail, of('Stopped by a task')?.detail]).toEqual(['It goes in circles', null])
   expect([of('Asks')?.detail, of('Watches')?.detail]).toEqual(['Which colour?', 'Sign in to the bank'])
   expect([of('Limit')?.until, of('Late')?.until]).toEqual([BEGAN + 10 * HOUR, null])
+
+  // It waits for its turn to go on by itself: nothing is wrong with it for now.
+  store.setLined(broke.chatId, { since: at, before: 0, waitsFor: 'computer' })
+  expect(trouble(at).filter((line) => /Broke/.test(line))).toEqual([])
+  expect(report(at).working).toBe(2)
+  store.setLined(broke.chatId, null)
+  expect(trouble(at).filter((line) => /Broke/.test(line))).toHaveLength(1)
 
   // Somebody went on with it, or put it away: it is not as it was any more.
   turn(broke.chatId, at)

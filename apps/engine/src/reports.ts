@@ -1,6 +1,7 @@
 import type { Aside, Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
 import { answeredItself, CONTINUE, problemsIn } from '@vecdo/protocol'
 import { aboutLines, inReplyTo, isLeftToAgent } from './instructions.ts'
+import { GOES_ON_ITSELF } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
@@ -252,13 +253,13 @@ export function decisionLog(decisions: (Decision & { task: string })[]): string 
 }
 
 /** All tasks of a project, so that nothing is built twice. */
-export function taskList(tasks: { workspace: Workspace; turns: Turn[] }[]): string {
+export function taskList(tasks: { workspace: Workspace; turns: Turn[]; soon?: boolean }[]): string {
   const parts = tasks
-    .flatMap(({ workspace, turns }) => {
+    .flatMap(({ workspace, turns, soon }) => {
       const [first, last] = [turns[0], turns.at(-1)]
       if (!first || !last) return []
       const lines = [
-        `- \`${workspace.branch}\`, ${last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
+        `- \`${workspace.branch}\`, ${soon ? GOES_ON_ITSELF : last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
       ]
       const others = workspace.repositories.map(({ repository, branch }) => `${repository} on \`${branch}\``)
       if (others.length > 0) lines.push(`  Also changes ${others.join(', ')}`)

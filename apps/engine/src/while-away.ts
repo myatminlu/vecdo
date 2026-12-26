@@ -287,6 +287,11 @@ function troubleOf(
       else found.push({ task, is, known: is.at === still ? still + known.stuckMs : is.at })
       continue
     }
+    // It goes on by itself at its turn, so it neither stands still nor needs anyone.
+    if (chat.lined) {
+      working.add(workspace.id)
+      continue
+    }
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue
@@ -351,6 +356,9 @@ function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now
   if (failure?.reason !== 'limit') return { tone: 'failed', what: 'Failed', detail, at }
   const waits = events.findLast((event) => event.type === 'turn.waits')
   if (!waits) return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
+  // Its limit has reset, and it goes on by itself when one of them has ended.
+  if (waits.waitsFor === 'agents')
+    return { tone: 'stands', what: 'Waits for a place among the agents of Vecdo Bot', at }
   const isOver = waits.until !== null && waits.until < now
   const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
   return { tone: 'stands', what, at, until: isOver ? null : waits.until }

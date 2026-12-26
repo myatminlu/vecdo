@@ -1222,8 +1222,9 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
     failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
   }[status]
   // Whoever stopped it did so on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
-  // kept, and said by `keptThen`.
-  const waited = status === 'stopped' || status === 'paused' ? '' : unanswered(events, full)
+  // kept, and said by `keptThen`, unless it was cut off before the pause, while it waited for its turn to go on.
+  const kept = status === 'paused' && !events.some(({ type }) => type === 'turn.stopped' || type === 'turn.failed')
+  const waited = status === 'stopped' || kept ? '' : unanswered(events, full)
   return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
 }
 

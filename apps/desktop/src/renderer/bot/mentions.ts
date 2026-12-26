@@ -91,7 +91,10 @@ export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'
   const tasks = openTasks(data).map(
     ({ workspace, chat }): Suggestion => ({
       ...{ kind: 'task', group: 'Tasks', name: workspace.name },
-      detail: [data.projects.find(({ id }) => id === workspace.projectId)?.name, STATUS[chat.status]]
+      detail: [
+        data.projects.find(({ id }) => id === workspace.projectId)?.name,
+        chat.lined ? 'goes on soon' : STATUS[chat.status],
+      ]
         .filter(Boolean)
         .join(' · '),
       ref: { kind: 'task', id: chat.id },

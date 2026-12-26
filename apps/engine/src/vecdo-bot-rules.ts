@@ -3,6 +3,7 @@ import {
   BOT_DEFAULTS,
   type BotSettings,
   botEfforts,
+  type Chat,
   EFFORT_NAMES,
   type Effort,
   type Family,
@@ -214,12 +215,20 @@ export function keptFrom(store: Store, chatId: string, account: Account, model: 
     : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`
 }
 
-/** The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. */
+/**
+ * The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. One that a shutdown cut off
+ * keeps its place while it waits for its turn to go on, so that nothing new takes it meanwhile.
+ */
 export function workingForBot(store: Store): string[] {
   const led = store.ledChats()
   if (led.size === 0) return []
-  return store.listChats().flatMap(({ id, lastTurn }) => (led.has(id) && lastTurn?.status === 'running' ? [id] : []))
+  const works = ({ status, lined }: Chat) =>
+    status === 'running' || status === 'waiting' || (status === 'interrupted' && lined !== undefined)
+  return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
+
+/** How many more agents work when a message starts a chat: none where it keeps its place already. */
+export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
 
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself

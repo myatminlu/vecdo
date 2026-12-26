@@ -19,6 +19,7 @@ import {
   type FoundProject,
   FULL_PERMISSION,
   hasFullPermission,
+  linedWords,
   newTaskModel,
   type Passed,
   PERMISSION,
@@ -64,6 +65,7 @@ import { copySecret } from './secret.ts'
 import {
   accountWithMostLeft,
   createTask,
+  cutOffTasks,
   defaultModel,
   findTask,
   listTasks,
@@ -429,8 +431,12 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       return run(client, accounts, chat, workspace, turn)
     }
-    const cutOff = (await listTasks(client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-    if (cutOff.length === 0) return console.log('Nothing was cut off. To go on with a task: vecdo continue <task>')
+    // Not those that go on by themselves, one after the other: all of them at once would slow the computer down.
+    const { cutOff, soon } = cutOffTasks(await listTasks(client))
+    if (cutOff.length === 0) {
+      const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
+      return console.log(`${what} To go on with a task now: vecdo continue <task>`)
+    }
     for (const { chat, workspace } of cutOff) {
       const turn = { ...(await sameAgain(client, accounts, chat)), text: CONTINUE }
       await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
@@ -844,12 +850,14 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     detachOnInterrupt(workspace)
     // Also the names of accounts that were removed since.
     await follow(client, chat.id, 0, await client.request('account.list', { removed: true }), taskName(workspace))
+    if (chat.lined) console.log(dim(linedWords(chat.lined)))
     printPlace(workspace)
   },
 
   async stop(client, [name]) {
     const { chat, workspace } = await findTask(client, name)
-    if (chat.lastTurn?.status !== 'running') return console.log(`${taskName(workspace)} is not running.`)
+    if (!chat.lastTurn || (chat.lastTurn.status !== 'running' && !chat.lined))
+      return console.log(`${taskName(workspace)} is not running.`)
     await client.request('turn.stop', { id: chat.lastTurn.id })
     console.log(`Stopped ${taskName(workspace)}.`)
   },
@@ -1102,13 +1110,20 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       for (const workspace of inProject) {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
         const turn = chat?.lastTurn
-        const status = chat && waitsForUser(chat) ? 'waiting' : (chat?.status ?? 'new')
+        const status = chat && waitsForUser(chat) ? 'waiting' : chat?.lined ? 'goes on' : (chat?.status ?? 'new')
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
         console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
       }
     }
-    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
+    const soon = chats.filter(({ lined }) => lined).length
+    if (soon > 0)
+      console.log(
+        dim(
+          `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
+        ),
+      )
+    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
     if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))

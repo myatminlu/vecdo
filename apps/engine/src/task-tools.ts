@@ -28,6 +28,7 @@ import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
+import { goesOnFrom } from './going-on.ts'
 import { fullAccessGuard } from './guard.ts'
 import {
   answeredFor,
@@ -39,7 +40,7 @@ import {
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
-import { notByMain } from './managing.ts'
+import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
@@ -64,7 +65,7 @@ import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import { shortId } from './vecdo-bot-lines.ts'
 import { isOwners } from './vecdo-bot-owner.ts'
-import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -698,7 +699,7 @@ export class TaskTools {
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
-        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
           (woke
@@ -737,7 +738,7 @@ export class TaskTools {
     const others = workspace.repositories.map(
       ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
     )
-    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
+    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
     return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
   }
 
@@ -946,7 +947,7 @@ export class TaskTools {
     const again = turn?.status !== 'running'
     if (led) {
       this.#bot.mayTell(chat.id, workspace.name, again)
-      if (again) this.#bot.mayStart(1, 0)
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -962,7 +963,7 @@ export class TaskTools {
     await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, about)
     this.#gate?.spreads(caller.turn.chatId, chat.id)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
-    const free = led && again ? this.#bot.reserve(1, 0) : null
+    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
@@ -1021,11 +1022,20 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined))
+      return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user', 'task')
+    // Meanwhile it may have ended, or gone on by itself at its turn, which is the same work in a new turn. Nothing else
+    // that began there since is stopped: the yes was for what stood on the card.
+    const now = this.#store.findChat(chat.id)
+    const last = now?.lastTurn
+    if (!last || (last.status !== 'running' && !now?.lined))
+      return `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`
+    if (last.id !== turn.id && !goesOnFrom(this.#store, last, turn.id))
+      return `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`
+    await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 
@@ -1515,6 +1525,9 @@ const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > LINE ? `${line.slice(0, LINE - 1)}…` : line
 }
+
+/** How a task is, for an agent that looks at it. */
+const statusOf = ({ status, lined }: Chat): string => (lined ? GOES_ON_ITSELF : status)
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')
 

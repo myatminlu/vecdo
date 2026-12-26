@@ -193,6 +193,7 @@ test('Windows says nothing of what runs in an open terminal, so there it keeps i
       here.shells = [70]
     },
     () => {},
+    () => () => {},
   )
   expect((await windows.clean(items, [workspace.id])).tasks).toMatchObject([{ state: 'stays', why }])
   expect(there(workspace)).toBe(true)

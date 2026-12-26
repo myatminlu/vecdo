@@ -489,8 +489,10 @@ export class VecdoBot implements BotWakes {
     this.#stops++
     const { pausing } = this.#store.getPause()
     // What the user is pausing themselves stays theirs, also when the bot goes on.
-    const working = this.#working().filter((id) => pausing[id]?.by !== 'user')
-    const chatIds = [...new Set([...before, ...working])]
+    // With those that wait for their turn to go on by themselves.
+    const soon = this.#led().filter((id) => this.#store.findChat(id)?.lined)
+    const now = [...this.#working(), ...soon].filter((id) => pausing[id]?.by !== 'user')
+    const chatIds = [...new Set([...before, ...now])]
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
     this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
@@ -1146,7 +1148,7 @@ export class VecdoBot implements BotWakes {
     this.mayAct()
     const settings = botSettings(this.#store.getSettings())
     const brakes = this.#brakes(settings, this.#now())
-    if (brakes.agents.used + agents > brakes.agents.of) {
+    if (agents > 0 && brakes.agents.used + agents > brakes.agents.of) {
       throw new BotRefused(
         `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
       )
@@ -1540,7 +1542,8 @@ export class VecdoBot implements BotWakes {
     const { board } = bot
     const holding = this.holding()
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
-    const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
+    const { working, lined = [], waiting, failed, paused, finished } = board
+    const all = [...working, ...lined, ...waiting, ...failed, ...paused, ...finished]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({

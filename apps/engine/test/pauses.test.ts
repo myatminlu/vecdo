@@ -86,7 +86,12 @@ async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; st
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 50,
+          startLine: { gapMs: 0 },
+        },
         ...(pauseGraceMs === undefined ? {} : { pauseGraceMs }),
         ...(stopWithinMs === undefined ? {} : { stopWithinMs }),
         online: () => net.looking.then(() => net.online),

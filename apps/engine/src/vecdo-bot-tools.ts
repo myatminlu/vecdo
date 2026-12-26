@@ -33,7 +33,7 @@ import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
-import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -637,7 +637,7 @@ export class BotTools {
       tellMain()
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
     }
-    const free = this.#bot.reserve(1, 0)
+    const free = this.#bot.reserve(agentsMore(this.#store, chat.id), 0)
     try {
       await this.#bot.freshen()
       const { account, model, effort } = this.#goesOnWith(last)
@@ -674,7 +674,8 @@ export class BotTools {
     this.#bot.mayAct()
     const main = this.#mayDirect(caller, { workspace, chat })
     const turn = chat.lastTurn
-    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined))
+      return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
     this.#bot.noteAction('stop', `Stopped "${inLine(workspace.name, 80)}": ${reason}`, chat.id)
     await this.#runner.stop(turn.id, 'user', 'bot')

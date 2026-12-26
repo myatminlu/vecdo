@@ -15,7 +15,7 @@ import {
   RequestError,
 } from '@vecdo/protocol'
 import { asksThen } from './let-do.ts'
-import { managesOf, STOPPED_BY } from './managing.ts'
+import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
@@ -140,12 +140,16 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       project: projects.get(workspace?.projectId ?? '') ?? '',
       ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
       ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
+      ...(chat.lined ? { lined: chat.lined } : {}),
       ...(stops.has(chat.id) ? { stoppedBy: stops.get(chat.id) } : {}),
     }
   }
   const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
   const since = dayStart(now)
-  const of = (...statuses: BotTask['status'][]) => all.filter(({ status }) => statuses.includes(status))
+  // One that waits for its turn to go on by itself stands there alone, and not among those that failed.
+  const goOn = all.filter(({ lined }) => lined)
+  const of = (...statuses: BotTask['status'][]) =>
+    all.filter(({ status, lined }) => !lined && statuses.includes(status))
   const list = (tasks: BotTask[]) => tasks.slice(0, LISTED)
   // The tasks of each main chat, numbered in the order they were made, as `membersOf` has them.
   const chatOf = new Map(chats.map((chat) => [chat.workspaceId, chat]))
@@ -179,6 +183,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     projects: new Set(all.map(({ project }) => project)).size,
     // What only the bot is asked waits for nobody: the user hears of it when it comes to them.
     working: list(all.filter(({ status, asksBot }) => status === 'running' || asksBot)),
+    lined: list(goOn.toSorted((a, b) => (a.lined?.before ?? 0) - (b.lined?.before ?? 0))),
     paused: list(of('paused')),
     waiting: list(of('waiting').filter(({ asksBot }) => !asksBot)),
     finished: list(of('finished').filter(({ at }) => at >= since)),
@@ -228,9 +233,11 @@ const URGENCY: Partial<Record<BotTask['status'], number>> = {
   paused: 4,
   finished: 5,
 }
+const GOES_ON = 3.5
 const FINISHED = 5
 const AT_REST = 6
-const urgencyOf = ({ status, asksBot }: BotTask): number => (asksBot ? 0 : (URGENCY[status] ?? AT_REST))
+const urgencyOf = ({ status, asksBot, lined }: BotTask): number =>
+  asksBot ? 0 : lined ? GOES_ON : (URGENCY[status] ?? AT_REST)
 const familyUrgency = ({ main, tasks }: BotFamily): number => Math.min(...[main, ...tasks].map(urgencyOf))
 
 function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
@@ -333,9 +340,12 @@ function asideLines(board: BotBoard): string[] {
   return [`Set aside for the owner, who decides it when they are back (${aside.length}):`, ...lines, ...more]
 }
 
+/** The heading of the tasks that wait for their turn, which tells the bot that nobody has to go on with them. */
+const LINED = 'Go on by themselves, one after the other, so leave them'
+
 /** The status of a task in words, for the bot. */
-const statusOf = ({ status, asksBot, stoppedBy }: BotTask): string =>
-  asksBot ? ASKS_BOT : stoppedBy ? STOPPED_BY[stoppedBy] : (STATUS_WORDS[status] ?? status)
+const statusOf = ({ status, asksBot, stoppedBy, lined }: BotTask): string =>
+  asksBot ? ASKS_BOT : lined ? GOES_ON_ITSELF : stoppedBy ? STOPPED_BY[stoppedBy] : (STATUS_WORDS[status] ?? status)
 
 /** A main chat with its tasks below it, each with its number and how it stands. */
 function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): string[] {
@@ -368,7 +378,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
       ? []
       : [`${title} (${alone.length + together.length}):`, ...alone.map(line), ...together.flatMap(familyLines)]
   }
-  const { waiting, failed, working, paused, finished, pulls } = board
+  const { waiting, failed, working, lined = [], paused, finished, pulls } = board
   const mine = [
     ...part(
       'Waiting for your answer',
@@ -382,6 +392,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
       working.filter(({ asksBot }) => !asksBot),
       true,
     ),
+    ...part(LINED, lined, true),
     ...part('Paused', paused, true),
     ...part('Finished today', finished, true),
   ]
@@ -389,6 +400,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part('Waiting for the owner', waiting, false),
     ...part('Failed', failed, false),
     ...part('Working', working, false),
+    ...part(LINED, lined, false),
     ...part('Finished today', finished, false),
   ]
   const ofPulls = pulls.map(

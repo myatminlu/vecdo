@@ -178,6 +178,7 @@ test('a folder that another one replaces while it is about to go is not taken fo
       write(join(workspace.path, 'node_modules', 'mine.txt'), 'Mine\n')
     },
     () => {},
+    () => () => {},
   )
   expect((await cleanUp.clean(items, [workspace.id])).tasks).toEqual([
     { workspaceId: workspace.id, state: 'stays', why: 'Something happened in it since the card was made' },
@@ -409,6 +410,7 @@ test('a task that starts again while its folder is about to go keeps it', async 
       if (starts) turn(chat.id, null)
     },
     () => {},
+    () => () => {},
   )
   const { tasks } = await cleanUp.clean(items, [workspace.id])
   expect(tasks).toEqual([
@@ -423,6 +425,7 @@ test('a task that starts again while its folder is about to go keeps it', async 
   workspaces.useLeaving(
     async () => void turn(chat.id),
     () => {},
+    () => () => {},
   )
   expect((await cleanUp.clean(second.items, [workspace.id])).tasks).toEqual([
     { workspaceId: workspace.id, state: 'stays', why: 'Something happened in it since the card was made' },
@@ -434,6 +437,7 @@ test('a task that starts again while its folder is about to go keeps it', async 
   workspaces.useLeaving(
     async () => {},
     () => {},
+    () => () => {},
   )
   const looks = store.listChats.bind(store)
   let began: ReturnType<typeof turn> | undefined
@@ -583,6 +587,7 @@ test('what the user archives in the app keeps its folder too when it starts agai
       started = turn(chat.id, null)
     },
     () => {},
+    () => () => {},
   )
   await expect(workspaces.archive(workspace.id)).rejects.toMatchObject({
     code: 'busy',
@@ -594,6 +599,7 @@ test('what the user archives in the app keeps its folder too when it starts agai
   workspaces.useLeaving(
     async () => {},
     () => {},
+    () => () => {},
   )
   await workspaces.archive(other.workspace.id)
   expect([gone(other.workspace), there(workspace)]).toEqual([true, true])

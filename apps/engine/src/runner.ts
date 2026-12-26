@@ -1329,8 +1329,9 @@ export class Runner {
     }
     const turn = this.#store.findTurn(turnId)
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
-    // Nothing of it runs any more, like after an error of Vecdo: Stop ends it all the same.
-    if (!running && turn.status === 'running') {
+    // Nothing of it runs any more, like after an error of Vecdo: Stop ends it all the same. Nor does one that waits for
+    // its turn to go on by itself, which it then does not.
+    if (!running && (turn.status === 'running' || this.#store.goesOnSoon(turn))) {
       this.#decisions.cancel(turnId)
       this.#store.append(turn, { type: 'turn.stopped', by, ...stopMarks(agent) })
       return this.#store.findTurn(turnId) ?? turn
@@ -1351,12 +1352,9 @@ export class Runner {
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
     const running = this.#running.get(turnId)
     if (!running) {
-      // Nothing of it runs any more, like after an error of Vecdo: it is paused all the same.
-      if (turn.status === 'running') {
-        this.#decisions.cancel(turnId)
-        this.#store.pauseTurn(turn, by, false, why)
-      }
-      return this.#store.findTurn(turnId) ?? turn
+      // Nothing of it runs any more, like after an error of Vecdo, or not yet: it is paused all the same.
+      if (turn.status === 'running' || this.#store.goesOnSoon(turn)) return this.pauseAtRest(turn, by, why)
+      return turn
     }
     // The user's own pause counts more than one of Vecdo, and both more than that of an account, after which the task
     // would go on with another one.
@@ -1372,6 +1370,13 @@ export class Runner {
     }
     await running.over
     return this.#store.findTurn(turnId) ?? turn
+  }
+
+  /** Pauses a turn of which nothing runs now, like one that waited for its turn to go on by itself. */
+  pauseAtRest(turn: Turn, by: 'user' | 'account', why?: string): Turn {
+    this.#decisions.cancel(turn.id)
+    this.#store.pauseTurn(turn, by, false, why)
+    return this.#store.findTurn(turn.id) ?? turn
   }
 
   /**
@@ -1529,7 +1534,8 @@ export class Runner {
     const turn = this.#store.findTurn(turnId)
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
     const chat = this.#store.getChat(turn.chatId)
-    if (chat.lastTurn?.status === 'running') throw new RequestError('busy', 'Stop the task first')
+    // One that goes on by itself in a while would do the same again.
+    if (chat.lastTurn?.status === 'running' || chat.lined) throw new RequestError('busy', 'Stop the task first')
     if (this.hangs(chat.id)) throw new RequestError('busy', STILL_THERE)
     await this.#workspaces.undo(chat.workspaceId, turnId)
     this.#store.append(turn, { type: 'turn.undone' })

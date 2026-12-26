@@ -864,7 +864,13 @@ function ProjectRows({
                           <MarkOrCheck
                             workspaceId={member.workspace.id}
                             chat={member.chat}
-                            mark={<TaskMark status={markStatus(member.chat)} colour={colourOf(member.chat)} />}
+                            mark={
+                              <TaskMark
+                                status={markStatus(member.chat)}
+                                next={!!member.chat.lined}
+                                colour={colourOf(member.chat)}
+                              />
+                            }
                           />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
@@ -945,7 +951,7 @@ function TaskRow({
         <MarkOrCheck
           workspaceId={workspace.id}
           chat={chat}
-          mark={<TaskMark status={markStatus(chat)} colour={colour} />}
+          mark={<TaskMark status={markStatus(chat)} next={!!chat.lined} colour={colour} />}
         />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>

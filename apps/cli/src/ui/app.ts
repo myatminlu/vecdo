@@ -33,10 +33,12 @@ import {
   FAMILY_NAMES,
   type FileChange,
   FULL_PERMISSION,
+  GOES_ON_SOON,
   hasFullPermission,
   isPaused,
   LOW_LEFT,
   leftNow,
+  linedWords,
   modelKey,
   type Project,
   type Turn,
@@ -66,6 +68,7 @@ import {
 import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
+  cutOffTasks,
   defaultModel,
   leftOf,
   listTasks,
@@ -309,12 +312,14 @@ class App {
       return
     }
     const tasks = await listTasks(this.#client)
-    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status).length
+    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
+    const soon = tasks.filter(({ chat }) => chat.lined).length
     const open = count('running')
     const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
+      soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
@@ -621,6 +626,7 @@ class App {
     for (const record of history.slice(from)) this.#add(record)
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
+    if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined))
     history = null
   }
 
@@ -944,7 +950,7 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = waitsForUser(chat) ? 'waiting for you' : chat.status
+      const status = waitsForUser(chat) ? 'waiting for you' : chat.lined ? GOES_ON_SOON.toLowerCase() : chat.status
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,
@@ -1142,7 +1148,8 @@ class App {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      rows.push(['Task', `${taskName(workspace)} · ${chat?.status ?? 'new'}`])
+      const status = chat?.lined ? GOES_ON_SOON.toLowerCase() : (chat?.status ?? 'new')
+      rows.push(['Task', `${taskName(workspace)} · ${status}`])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
       if (project) {
@@ -1301,9 +1308,11 @@ class App {
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const cutOff = (await listTasks(this.#client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-    if (cutOff.length === 0)
-      return this.#transcript.say('Nothing was cut off. Open a task with /tasks to go on with it.')
+    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    if (cutOff.length === 0) {
+      const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
+      return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
+    }
     const [first] = cutOff
     for (const { chat } of cutOff) {
       if (!chat.lastTurn) continue

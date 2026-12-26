@@ -61,6 +61,7 @@ export function setup({
   workspaces.useLeaving(
     ({ id }) => terminals.closeTask(id),
     () => {},
+    () => () => {},
   )
   const storage = new StorageOfData(dataDir, store, workspaces, {
     terminalRuns: async (id) => (real ? terminals.busyTask(id) : here.busy),

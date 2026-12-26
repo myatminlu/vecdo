@@ -9,7 +9,6 @@ import {
   type FailureReason,
   findStatus,
   forUser,
-  goesOnAt,
   type Job,
   type LetDo,
   lastStatusJson,
@@ -28,6 +27,7 @@ import {
   TurnReviews,
   type Woke,
   WorkClock,
+  waitsWords,
   writerOf,
 } from '@vecdo/protocol'
 import type { DoneStep } from '../decisions/done.ts'
@@ -659,7 +659,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'turn.waits':
-        note(key, { kind: 'notice', text: goesOnAt(event.until) })
+        note(key, { kind: 'notice', text: waitsWords(event) })
         break
       case 'turn.failed':
         ended(turnId, key)

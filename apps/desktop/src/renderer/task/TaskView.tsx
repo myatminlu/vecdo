@@ -743,8 +743,11 @@ export function TaskView({
   }
 
   const goOn =
-    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does.
-    chat.status === 'interrupted' || (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
+    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on
+    // by itself in a while, for whoever wants that now.
+    chat.lined ||
+    chat.status === 'interrupted' ||
+    (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
       ? () => {
           setProblem(null)
           say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
@@ -880,6 +883,7 @@ export function TaskView({
                   folder={task.workspace.path}
                   computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
                   onContinue={goOn}
+                  lined={chat.lined ?? null}
                   onRun={runInTerminal}
                   onReply={replyTo}
                   places={places}
