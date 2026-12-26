@@ -16,14 +16,11 @@ import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from
 import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
-import { followPath } from './platform.ts'
 import { hostService } from './service.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
 
 // Before anything else: an engine that a signal could open a debugger in starts again without that.
 startWithoutDebugger()
-// What is installed while it runs, like Node.js, is found too.
-followPath()
 
 // On Windows the guard is there when the helper finds that this Windows has it. Its programs reach the network only
 // through the proxy of the engine, which keeps the hosts of each task, and goes through the user's own proxy where

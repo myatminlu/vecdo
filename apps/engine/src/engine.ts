@@ -73,6 +73,7 @@ import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } f
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
@@ -313,6 +314,8 @@ export async function startEngine(
     else process.env.PSModulePath = modules
     // Its own git, and that of the CLIs, checks and terminals.
     process.env.GIT_CONFIG_PARAMETERS = withLongPaths()
+    // What is installed while the engine of the app runs, like Node.js, is found too.
+    if (options.maintainClis === true) followPath()
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })

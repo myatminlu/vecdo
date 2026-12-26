@@ -57,12 +57,14 @@ export type Guard = ((
   caching?: (task: string) => Guard
 }
 
-/** `guard`, through the proxy of a task when it has one. */
-export const throughProxy = (guard: Guard, proxy: string | null | undefined): Guard =>
-  proxy && guard.through ? guard.through(proxy) : guard
-
-/** `guard` with the caches of what works in `task`, where it needs its own. */
-export const withCaches = (guard: Guard, task: string): Guard => guard.caching?.(task) ?? guard
+/**
+ * `guard`, through the proxy of a task when it has one, and with the caches of what works in the folder `task` where it
+ * needs its own.
+ */
+export const throughProxy = (guard: Guard, proxy: string | null | undefined, task?: string): Guard => {
+  const through = proxy && guard.through ? guard.through(proxy) : guard
+  return (task && through.caching?.(task)) || through
+}
 
 /**
  * `guard`, in which a command also reaches `socket`, the one of Vecdo's filter of Docker for its task

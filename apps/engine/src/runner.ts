@@ -62,7 +62,7 @@ import type { Decider } from './decider.ts'
 import { type Decisions, IN_SHELL, onlyLooking } from './decisions.ts'
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
-import { type Guard, ownBranch, throughProxy, withCaches, withDocker } from './guard.ts'
+import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import {
@@ -2515,7 +2515,7 @@ export class Runner {
     // Those of a task of Vecdo Bot in the minimum guard, like its agent.
     const guard =
       fullGuardOf(this.#store, projectId, turn.chatId) ??
-      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), this.#dockerOf(turn))
+      withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
     for (const { name, command, container, image } of commands) {
       // A stop that came while nothing ran: no command starts any more.
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
@@ -2778,10 +2778,7 @@ export class Runner {
           // Those of a task of Vecdo Bot in the minimum guard, like its agent.
           const guard =
             fullGuardOf(this.#store, projectId, turn.chatId) ??
-            withDocker(
-              withCaches(throughProxy(this.#guard, await this.#proxyOf(workspaceId)), path),
-              this.#dockerOf(turn),
-            )
+            withDocker(throughProxy(this.#guard, await this.#proxyOf(workspaceId), path), this.#dockerOf(turn))
           result = await runCheck(check.command, path, guard, [path, gitCommonDir(path)], running.check.signal)
         } catch (error) {
           // Like on a computer without the data guard.

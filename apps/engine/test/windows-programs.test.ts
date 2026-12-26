@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { downloadsFirst } from '../src/mcp-servers.ts'
-import { foldersIn, registeredPath, SYSTEM_FOLDERS, startable, systemProgram, withNewFolders } from '../src/platform.ts'
+import { SYSTEM_FOLDERS, startable, systemProgram } from '../src/platform.ts'
+import { foldersIn, registeredPath, withNewFolders } from '../src/registered-path.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // How a program that is not an .exe starts on Windows, where the helper starts nothing else: `startable` looks only at

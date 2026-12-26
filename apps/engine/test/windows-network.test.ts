@@ -11,10 +11,10 @@ import { startEngine } from '../src/engine.ts'
 import {
   type Guard,
   networkEnvironment,
+  throughProxy,
   windowsGuard,
   windowsGuardState,
   windowsHasGuard,
-  withCaches,
 } from '../src/guard.ts'
 import { Network, type Reached } from '../src/network.ts'
 import { findPrograms, gitProgram, systemProgram } from '../src/platform.ts'
@@ -199,7 +199,7 @@ test.runIf(guarded)(
       mkdirSync(folder)
       writeFileSync(join(folder, 'package.json'), '{ "name": "x", "version": "1.0.0", "private": true }')
     }
-    const own = withCaches(usual, task)
+    const own = throughProxy(usual, null, task)
     const line = (text: string) => [systemProgram('cmd.exe'), '/d', '/c', text]
     const installed = await inGuard(own, line('npm install left-pad --no-audit --no-fund'), [task], task)
     console.log(`NETWORK npm install: ${JSON.stringify(installed)}`)
@@ -211,7 +211,7 @@ test.runIf(guarded)(
     // What another task or the user runs later is out of its reach.
     const places = [join(home, 'caches', cache, 'npm', 'x'), join(home, 'caches', 'x'), join(homedir(), 'x-of-a-test')]
     const script = `for (const place of ${JSON.stringify(places)}) try { require('node:fs').writeFileSync(place, 'x'); console.log('yes') } catch { console.log('no') }`
-    const tried = await inGuard(withCaches(usual, other), [process.execPath, '-e', script], [other], other)
+    const tried = await inGuard(throughProxy(usual, null, other), [process.execPath, '-e', script], [other], other)
     expect(tried.said.split(/\r?\n/)).toEqual(['no', 'no', 'no'])
   },
   300_000,

@@ -606,7 +606,7 @@ test('in the guard of Windows an agent is told what to do when git cannot start 
 // Windows lets nothing in a container link folders, so every install of pnpm and of the workspaces of npm fails there.
 test('in the guard of Windows an agent is told how to install what links folders', () => {
   const none = { all: '', project: '', style: '' }
-  expect(LINKS_IN_WINDOWS_GUARD).toContain('Run exactly that install with run_outside_guard')
+  expect(LINKS_IN_WINDOWS_GUARD).toContain('Run exactly that command with run_outside_guard')
   expect(instructions(null, none).includes(LINKS_IN_WINDOWS_GUARD)).toBe(process.platform === 'win32')
   expect(instructions(null, none, [], null, [], 'full')).not.toContain(LINKS_IN_WINDOWS_GUARD)
 })

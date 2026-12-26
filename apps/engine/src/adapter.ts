@@ -1,5 +1,5 @@
 import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
-import { fullAccessGuard, type Guard, throughProxy, withCaches, withDocker, withReadable } from './guard.ts'
+import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
 
@@ -339,7 +339,7 @@ export function guardFor(
   }
   const open = input.unguarded
     ? fullAccessGuard(input.led === true)
-    : withDocker(withCaches(throughProxy(guard, input.network), input.cwd), input.docker)
+    : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
 }
 

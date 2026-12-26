@@ -431,10 +431,10 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
 /**
  * What fails in the data guard of Windows because it links folders: Windows lets nothing in a container make a junction,
  * which every other program may, and a symbolic link only in its Developer Mode. Tried in the guard with npm 11 and pnpm
- * 11 on 2026-12-26. What was installed outside works in the guard.
+ * 11 on 2026-12-26: what was installed outside runs in the guard, and an install that finds all of it there is fine.
  */
 export const LINKS_IN_WINDOWS_GUARD =
-  ' Nothing in it can make a junction, and a symbolic link only while the Developer Mode of Windows is on, so an install that links folders fails there with "EPERM: operation not permitted, symlink": pnpm install without Developer Mode, and npm install in a project with workspaces always. Run exactly that install with run_outside_guard, nothing else in the same line, and say why; then go on in the guard, where the build and the tests find what it installed.'
+  ' Nothing in it can make a junction, and a symbolic link only while the Developer Mode of Windows is on, so an install that links folders fails there with "EPERM: operation not permitted, symlink": pnpm install and pnpm add without Developer Mode, and npm install in a project with workspaces always. Run exactly that command with run_outside_guard, nothing else in the same line, and say why, also later when pnpm says ERR_PNPM_UNEXPECTED_STORE because of it; then go on in the guard, where the build and the tests find what it installed.'
 
 /**
  * What the data guard keeps an agent from, and the way out that the user decides, so that an agent is never stuck and

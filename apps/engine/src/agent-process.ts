@@ -4,16 +4,9 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import {
-  cliFolders,
-  endsWithItsProgram,
-  isWindows,
-  killTree,
-  startsInHelper,
-  systemProgram,
-  takeNewFolders,
-} from './platform.ts'
+import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
+import { takeNewFolders } from './registered-path.ts'
 import { jobbed, noteStartFailure } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
