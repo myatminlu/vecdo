@@ -1146,6 +1146,8 @@ dependencies = [
  "mxc-sdk",
  "serde",
  "serde_json",
+ "windows",
+ "windows-core",
  "windows-sys 0.101.0",
 ]
 

@@ -33,6 +33,12 @@
 //!     The programs that hold a folder, which Windows then neither moves nor removes: one line of JSON for each
 //!     (holders.rs). The engine names them when a task or a project cannot go.
 //!
+//! `vecdo-windows trash <path>`
+//!     Moves a file or a folder to the Recycle Bin, never away for good (trash.rs), or says why it did not.
+//!
+//! `vecdo-windows size <path>`
+//!     How many bytes a file or a folder has.
+//!
 //! `vecdo-windows secret get <name>`, `secret set <name>`, `secret delete <name>`
 //!     A secret of the user in the Credential Manager of Windows, as "Vecdo/<name>", or with the prefix that
 //!     `VECDO_SECRETS` names. `set` reads it from stdin, so that no other program sees it in the arguments, and `get`
@@ -45,6 +51,7 @@ mod net;
 mod reparse;
 mod seal;
 mod stop;
+mod trash;
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -105,6 +112,17 @@ fn main() {
         ["secret", "get", name] => secret_get(name),
         ["secret", "set", name] => secret_set(name),
         ["secret", "delete", name] => secret_delete(name),
+        ["trash", _] => match trash::recycle(&arguments[1]) {
+            Ok(()) => exit(0),
+            Err(why) => fail(&why),
+        },
+        ["size", _] => match trash::size(arguments[1].as_ref()) {
+            Ok(bytes) => {
+                println!("{bytes}");
+                exit(0)
+            }
+            Err(why) => fail(&why),
+        },
         ["holders", _] => match holders::print(&arguments[1]) {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
@@ -113,7 +131,7 @@ fn main() {
             Ok(()) => exit(0),
             Err(why) => fail(&why),
         },
-        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | stop <pid> | tunnel <host> <port> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | reparse-tag <path>..."),
+        _ => fail("Usage: vecdo-windows run -- <program> [<argument>...] | run --line <command line> | stop <pid> | tunnel <host> <port> | awake | seal closed|private <path>... | secret get|set|delete <name> | holders <folder> | trash <path> | size <path> | reparse-tag <path>..."),
     }
 }
 

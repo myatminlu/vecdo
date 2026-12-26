@@ -234,3 +234,11 @@ test('the details of a key name the place where Windows keeps it', async () => {
     value: 'The Credential Manager of Windows',
   })
 })
+
+test('what goes to the Trash goes to the Recycle Bin on Windows', async () => {
+  vi.resetModules()
+  vi.stubGlobal('window', { vecdo: { platform: 'win32', home: HOME } })
+  const { theTrash } = await import('../src/renderer/where.ts')
+  expect(theTrash()).toEqual({ trash: 'Recycle Bin', back: 'Windows' })
+  expect(theTrash('darwin')).toEqual({ trash: 'Trash', back: 'the Finder' })
+})

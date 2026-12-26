@@ -49,7 +49,7 @@ import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
-import { bytesInWords, totalOf, trashLines } from './trash.ts'
+import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
 
@@ -961,11 +961,11 @@ export class Decisions {
     const options: DecisionOption[] = [
       {
         label: PERMISSION.once,
-        description: 'They go to the Trash, from where they can be put back until it is emptied.',
+        description: `They go to the ${TRASH}, from where they can be put back until it is emptied.`,
       },
       { label: PERMISSION.no, description: null },
     ]
-    const title = `Move ${count} to the Trash?${total === null ? '' : ` ${bytesInWords(total)}`}`
+    const title = `Move ${count} to the ${TRASH}?${total === null ? '' : ` ${bytesInWords(total)}`}`
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
     const detail = trashLines(largestFirst, home)
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
@@ -974,7 +974,7 @@ export class Decisions {
     const chosen = trashChosen(answer, items)
     if (chosen) return { chosen }
     const after = 'Do not delete them in another way.'
-    return { refused: this.#refusal(id, answer, 'let these go to the Trash', after) }
+    return { refused: this.#refusal(id, answer, `let these go to the ${TRASH}`, after) }
   }
 
   /**

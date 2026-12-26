@@ -30,7 +30,7 @@ import { Viewer } from '../parts/Viewer.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
 import { keysOf } from '../shell/shortcuts.ts'
-import { onMac } from '../where.ts'
+import { onMac, theTrash } from '../where.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
@@ -808,6 +808,7 @@ function TrashCard({
     else next.add(path)
     setKept(next)
   }
+  const { trash, back } = theTrash()
   const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
   return (
     <Card
@@ -822,20 +823,19 @@ function TrashCard({
       onOpenTask={onOpenTask}
       kept={keptNote(kept.size, words, 'unticked')}
     >
-      <span className={styles.kind}>Move to the Trash</span>
+      <span className={styles.kind}>Move to the {trash}</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
       <p className={styles.consequence}>
-        They go to the Trash, from where {onMac ? 'the Finder' : 'the file manager'} puts them back. Their space is free
-        only when the Trash is emptied.
+        They go to the {trash}, from where {back} puts them back. Their space is free only when the {trash} is emptied.
       </p>
-      <ul className={styles.trash} aria-label="What goes to the Trash">
+      <ul className={styles.trash} aria-label={`What goes to the ${trash}`}>
         {items.map(({ path, bytes }, index) => (
           <li key={path}>
             <label className={styles.trashItem} htmlFor={`${decision.id}-${index}`}>
               <CheckBox
                 id={`${decision.id}-${index}`}
                 checked={!kept.has(path)}
-                label={`Move ${path} to the Trash`}
+                label={`Move ${path} to the ${trash}`}
                 onChange={(on) => toggle(path, on)}
               />
               <code className={styles.trashPath} title={path}>
@@ -852,8 +852,8 @@ function TrashCard({
         </Button>
         <Button disabled={going.length === 0} onClick={move}>
           {going.length === 0
-            ? 'Move to the Trash'
-            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
+            ? `Move to the ${trash}`
+            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the ${trash}`}
         </Button>
       </Footer>
       <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />

@@ -158,7 +158,7 @@ export const TASK_TOOLS = {
   forward:
     'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
-    'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
+    'Moves files and folders of this computer to the Trash, on Windows the Recycle Bin, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm, Remove-Item or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   save_secret:
     'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value that you kept, never a secret that the user gave. It gives back the file of the secret, which you use only inside a command, like "$(cat <file>)". Never for the sign-ins of Claude, ChatGPT or Google.',
   show_file:
@@ -447,21 +447,42 @@ Vecdo runs you in a data guard: you can read the files of this computer and make
 const COMPUTER_FULL_ACCESS = `# Full access
 The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. Vecdo still asks the user before you delete something, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
+/** How an agent of This computer looks at it and cleans it up, with the words and the programs of its system. */
+const COMPUTER_WAYS =
+  process.platform === 'win32'
+    ? {
+        look: 'Get-Volume, Get-ChildItem, Get-Process, docker system df or winget list',
+        clean: 'docker builder prune, npm cache clean --force or winget uninstall',
+        trash: 'Recycle Bin',
+        rm: 'use Remove-Item, del or rm on',
+        note: 'What OneDrive keeps is also on the other devices of the user and in the cloud: what goes to the Recycle Bin from its folder goes there too, so say so before they choose.',
+      }
+    : {
+        look: 'df, du, ls, find, mdfind, system_profiler, docker system df or brew list',
+        clean: 'docker builder prune, xcrun simctl delete unavailable or brew cleanup',
+        trash: 'Trash',
+        rm: 'rm',
+        note: 'macOS may ask the user once whether Vecdo may look into folders like Desktop, Documents or Downloads. When such a folder cannot be read, say so and go on with the rest: do not get around it.',
+      }
+
 /**
  * This computer, as the owner asked on 2026-12-10: a chat about no project, about anything and about this computer
  * itself, like why its disk is full. The agent looks first, proposes with sizes, and changes or deletes only what the user
  * chose, in the gentlest way there is, so that the computer stays the user's.
  */
-const aboutComputer = ({ folder, home, data }: ComputerPlace) => `# This computer
+const aboutComputer = ({ folder, home, data }: ComputerPlace) => {
+  const { look, clean, trash, rm, note } = COMPUTER_WAYS
+  return `# This computer
 This chat is about no project: the user talks to you about anything, and about this computer itself, like why its disk is full, what makes it slow, or how to set something up. Their home folder is ${home}. Your own folder, ${folder}, is only a place for your scripts, notes and reports: it has no git of the user, so do not commit. When the user wants a file, like a report or a document, make it where they say, like on their Desktop, and say where it is.
 
-Look before you change anything, with commands that only read, like df, du, ls, find, mdfind, system_profiler, docker system df or brew list. When something takes space or time, say what it is, where, how big, and whether it comes back by itself, like a cache or a build, or is the user's own work, best as a table on a page with show_artifact of ${HUB}. Then ask with your question tool what should go, with the safe options recommended, and change or delete only what the user chose. Their answer is no permission: each command that deletes or changes something is still asked.
+Look before you change anything, with commands that only read, like ${look}. When something takes space or time, say what it is, where, how big, and whether it comes back by itself, like a cache or a build, or is the user's own work, best as a table on a page with show_artifact of ${HUB}. Then ask with your question tool what should go, with the safe options recommended, and change or delete only what the user chose. Their answer is no permission: each command that deletes or changes something is still asked.
 
-Delete in the gentlest way there is: first the way of the app that made it, like docker builder prune, xcrun simctl delete unavailable or brew cleanup, or archiving in that app, like the workspaces of Conductor; files and folders with move_to_trash of ${HUB}, which measures them and asks the user, so that they can be put back from the Trash. Never rm what is outside your own folder, never empty the Trash without asking, and never touch the system, other users or the data of Vecdo in ${data}. Leave what the user did not choose as it is.
+Delete in the gentlest way there is: first the way of the app that made it, like ${clean}, or archiving in that app, like the workspaces of Conductor; files and folders with move_to_trash of ${HUB}, which measures them and asks the user, so that they can be put back from the ${trash}. Never ${rm} what is outside your own folder, never empty the ${trash} without asking, and never touch the system, other users or the data of Vecdo in ${data}. Leave what the user did not choose as it is.
 
-macOS may ask the user once whether Vecdo may look into folders like Desktop, Documents or Downloads. When such a folder cannot be read, say so and go on with the rest: do not get around it.
+${note}
 
 What the next chat should know about this computer, like what takes space or what the user wants to keep, write to learned.md, as the part Notes says.`
+}
 
 /** The same for an agent of a project with Full access, which works without the guard. */
 const FULL_ACCESS_NOTE = `# Full access
