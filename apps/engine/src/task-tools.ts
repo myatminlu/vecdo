@@ -39,7 +39,7 @@ import { notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
-import { inPowerShell, inShell, isWindows, killTree } from './platform.ts'
+import { inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
@@ -1044,9 +1044,12 @@ export class TaskTools {
         `There is no project or repository called ${which}. The other projects: ${names.join(', ') || 'none'}.`,
       )
     }
-    if (resolve(path) === resolve(project.path)) throw new Refused('That is the repository of this task already.')
+    if (samePath(resolve(path), resolve(project.path)))
+      throw new Refused('That is the repository of this task already.')
     const name = other?.name ?? basename(path)
-    const already = this.#store.getWorkspace(workspaceId).repositories.find((r) => r.repository === resolve(path))
+    const already = this.#store
+      .getWorkspace(workspaceId)
+      .repositories.find((r) => samePath(r.repository, resolve(path)))
     if (already) return `This task changes ${name} already, in ${already.path} on the branch ${already.branch}.`
     await this.#allow(
       caller,
@@ -1054,11 +1057,11 @@ export class TaskTools {
       `${path}\nThis task gets a folder of it on a branch of its own, where it can commit, push and open pull requests.`,
       { alsoFull: this.#isLed(caller) },
     )
-    if (!project.repositories.includes(resolve(path))) {
+    if (!sameIn(project.repositories, path)) {
       this.#workspaces.setRepositories(project.id, [...project.repositories, path])
     }
     const workspace = await this.#workspaces.addRepository(workspaceId, path)
-    const folder = workspace.repositories.find((r) => r.repository === resolve(path))
+    const folder = workspace.repositories.find((r) => samePath(r.repository, resolve(path)))
     if (!folder) throw new Refused(`${name} could not get a folder for this task.`)
     this.#runner.goOnAfter(caller.turn.id, repositoryOpened(name, folder.path, folder.branch))
     return repositoryComing(name, folder.path, folder.branch)

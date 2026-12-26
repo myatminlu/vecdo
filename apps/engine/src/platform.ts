@@ -26,6 +26,10 @@ export function samePath(a: string, b: string): boolean {
   return isWindows ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : a === b
 }
 
+/** The one of some folders that is the same as `path`, in the letters that it has there. */
+export const sameIn = (folders: readonly string[], path: string): string | undefined =>
+  folders.find((folder) => samePath(folder, resolve(path)))
+
 /** Whether `path` is `folder` or lies in it, as the file system of this computer compares names. */
 export function isInside(folder: string, path: string): boolean {
   const [inFolder, inPath] = isWindows ? [folder.toLowerCase(), path.toLowerCase()] : [folder, path]

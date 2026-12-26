@@ -1,5 +1,6 @@
 import type { Backup } from '@vecdo/protocol'
 import { createContext } from 'react'
+import { writtenAs } from '../../shared/paths.ts'
 import { formatBytes } from './storage.ts'
 
 // What Vecdo kept before a command took it away, for the line in the chat where it happened and for the list in Storage.
@@ -17,8 +18,9 @@ export const KeptBackups = createContext<{
 
 /** A command with the folder of the user as ~ in its paths, so that it is short enough to read. */
 export function shortCommand(command: string, home: string | null): string {
-  const end = home?.replace(/\/+$/, '')
-  return end ? command.replaceAll(`${end}/`, '~/') : command
+  if (!home?.replace(/[\\/]+$/, '')) return command
+  const { path, slash, flags } = writtenAs(home)
+  return command.replace(new RegExp(`${path}(${slash})`, `g${flags}`), '~$1')
 }
 
 /** A day like "Dec 26". */

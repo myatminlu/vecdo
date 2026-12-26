@@ -39,7 +39,12 @@ const HOW: { key: Exclude<keyof NotePrefs, 'kinds'>; name: string; detail: strin
       'Questions, and permissions to push, merge, deploy or publish. Deleting, passwords and money only in Vecdo.',
   },
   { key: 'sound', name: 'Sound', detail: 'For what needs you, and for money.' },
-  { key: 'badge', name: 'Number on the Dock icon', detail: 'How many decisions wait for you.' },
+  {
+    key: 'badge',
+    ...(onMac
+      ? { name: 'Number on the Dock icon', detail: 'How many decisions wait for you.' }
+      : { name: 'Mark on the icon of the app', detail: 'While decisions wait for you.' }),
+  },
 ]
 
 /** Notifications: what Vecdo tells while it is in the background. The choices stay on this computer. */

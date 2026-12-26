@@ -1,5 +1,6 @@
 import { ago, type Chat, FAMILY_NAMES, type Project, type Workspace } from '@vecdo/protocol'
 import { memo, type ReactNode, useRef, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { Logo } from '../appearance/Brand.tsx'
 import iconArchive from '../assets/icon-archive.svg'
 import iconChart from '../assets/icon-chart.svg'
@@ -61,6 +62,7 @@ import {
   viewOf,
 } from './plan.ts'
 import styles from './Sidebar.module.css'
+import { keysOf } from './shortcuts.ts'
 
 /** The projects whose tasks the user has folded away, kept in this window between starts. */
 const CLOSED_KEY = 'vecdo.sidebar.closed'
@@ -261,7 +263,7 @@ export const Sidebar = memo(function Sidebar({
           type="button"
           className={styles.hide}
           aria-label="Hide the sidebar"
-          title="⌘B"
+          title={keysOf('⌘B', macOS)}
           data-shortcut="⌘B"
           onClick={onHide}
         >
@@ -276,7 +278,7 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           className={styles.search}
-          title={macOS ? 'Search (⌘K)' : 'Search (Ctrl+K)'}
+          title={`Search (${keysOf('⌘K', macOS)})`}
           data-shortcut="⌘K"
           onClick={onSearch}
         >
@@ -810,7 +812,7 @@ function ProjectRows({
         <div className={styles.repositories} title={[project.path, ...project.repositories].join('\n')}>
           {[project.path, ...project.repositories].map((path, index) => (
             <span key={path} className={index === 0 ? styles.mainRepository : styles.repository}>
-              {path.split('/').filter(Boolean).at(-1) ?? path}
+              {lastName(path)}
             </span>
           ))}
         </div>

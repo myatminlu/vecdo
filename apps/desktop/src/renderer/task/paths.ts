@@ -1,4 +1,6 @@
 import { LOCATE_PATHS, type Located } from '@vecdo/protocol'
+import { folderOf, namesIn, wayFrom } from '../../shared/paths.ts'
+import { bridge } from '../engine.ts'
 
 // The files and folders that agents name in a chat, as the owner asked on 2026-12-09: a link, a path in a sentence, or
 // code that is a path. Without React, so that tests can check it. The engine says which are there, and where.
@@ -9,10 +11,13 @@ const BEFORE = /^[([{<"'“‘]+/
 const AFTER = '.,;:!?"\'”’>}။၊'
 /** A line after a path, like :42, :42:7 or #L42-L50, which is not part of the path. */
 const LINE = /(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)$/
-/** What no path of a link has: spaces, quotes, and the signs of the shell and of patterns. */
-const NOT_IN_PATH = /[\s"'`<>|*?\\{}]/
+/** What no path of a link has: spaces, quotes, and the signs of the shell and of patterns. Windows divides folders by `\`. */
+const notInPath = (windows: boolean) => (windows ? /[\s"'`<>|*?{}]/ : /[\s"'`<>|*?\\{}]/)
+/** Where a whole path of Windows starts, like C:\ or C:/, also as Markdown writes it in a link. It is no address. */
+const DRIVE = /^[a-z]:(?:[\\/]|%5C)/i
 /** The start of an address of the web or of another app, like https: or mailto:. */
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i
+const WINDOWS = bridge?.platform === 'win32'
 /** At most this many paths of one answer are looked for. */
 const MOST = 60
 
@@ -23,11 +28,14 @@ export const withoutLine = (path: string) => path.replace(LINE, '')
  * Whether words may be a path of a file or a folder. In a sentence it has a slash, like docs/brand/logo/; in code it
  * may also be a name with its kind, like README.md, or one that starts with a dot, like .env. Never an address.
  */
-function isPath(written: string, where: 'sentence' | 'code'): boolean {
+function isPath(written: string, where: 'sentence' | 'code', windows: boolean): boolean {
   const path = withoutLine(written)
-  if (path.length === 0 || path.length > 500 || NOT_IN_PATH.test(path)) return false
-  if (SCHEME.test(path) || path.startsWith('//') || !/\p{L}/u.test(path)) return false
-  if (path.includes('/')) return true
+  const isWhole = windows && DRIVE.test(path)
+  // The folder of a user of Windows often has a space in its name. In code it is clear where such a path ends.
+  const words = isWhole && where === 'code' ? path.replaceAll(' ', '') : path
+  if (path.length === 0 || path.length > 500 || notInPath(windows).test(words)) return false
+  if ((SCHEME.test(path) && !isWhole) || /^[\\/]{2}/.test(path) || !/\p{L}/u.test(path)) return false
+  if (path.includes('/') || path.includes('\\')) return true
   return where === 'code' && (/^\.[^./]/.test(path) || /[^.]\.[\p{L}\p{N}]{1,12}$/u.test(path))
 }
 
@@ -45,28 +53,28 @@ function trimmed(word: string): string {
 }
 
 /** The words of a sentence that may be paths, with where each starts in it. */
-export function pathsIn(text: string): { at: number; path: string }[] {
+export function pathsIn(text: string, windows = WINDOWS): { at: number; path: string }[] {
   const found: { at: number; path: string }[] = []
   for (const match of text.matchAll(/\S+/g)) {
     const before = BEFORE.exec(match[0])?.[0].length ?? 0
     const path = trimmed(match[0].slice(before))
-    if (isPath(path, 'sentence')) found.push({ at: (match.index ?? 0) + before, path })
+    if (isPath(path, 'sentence', windows)) found.push({ at: (match.index ?? 0) + before, path })
     if (found.length >= MOST) break
   }
   return found
 }
 
 /** The path that code in a sentence is, like `src/login.ts` or `README.md`, `null` for other code. */
-export function pathOfCode(code: string): string | null {
+export function pathOfCode(code: string, windows = WINDOWS): string | null {
   const path = code.trim()
-  return isPath(path, 'code') ? path : null
+  return isPath(path, 'code', windows) ? path : null
 }
 
 /**
  * The path that a link of Markdown goes to, like [the kit](docs/brand/kit.zip) or a file:// address of this computer.
  * `null` for an address of the web, of another app or of another computer, and for a place in the same answer.
  */
-export function pathOfHref(href: string): string | null {
+export function pathOfHref(href: string, windows = WINDOWS): string | null {
   let path = href.trim()
   if (/^file:/i.test(path)) {
     let url: URL
@@ -76,15 +84,15 @@ export function pathOfHref(href: string): string | null {
       return null
     }
     if (url.host && url.host !== 'localhost') return null
-    path = url.pathname
+    path = windows ? url.pathname.replace(/^\/(?=[a-z]:)/i, '') : url.pathname
   } else {
-    if (SCHEME.test(withoutLine(path))) return null
+    if (SCHEME.test(withoutLine(path)) && !(windows && DRIVE.test(path))) return null
     path = path.replace(/[?#].*$/, '')
   }
   try {
     path = decodeURIComponent(path)
   } catch {} // as it was written
-  return path && !NOT_IN_PATH.test(path.replaceAll(' ', '')) ? path : null
+  return path && !notInPath(windows).test(path.replaceAll(' ', '')) ? path : null
 }
 
 /**
@@ -92,13 +100,15 @@ export function pathOfHref(href: string): string | null {
  * in "vecdo › docs › brand", in the home folder as in "~ › Desktop", or else the whole path of its folder.
  */
 export function whereOf(disk: string, places: readonly { name: string; path: string }[], home: string | null): string {
-  const folder = disk.replace(/\/[^/]*$/, '') || '/'
-  const inside = (root: string) => folder === root || folder.startsWith(`${root}/`)
-  const below = (root: string) => folder.slice(root.length).split('/').filter(Boolean)
-  const place = places.toSorted((a, b) => b.path.length - a.path.length).find(({ path }) => inside(path))
-  if (place) return [place.name, ...below(place.path)].join(' › ')
-  const own = home?.replace(/\/$/, '')
-  if (own && inside(own)) return ['~', ...below(own)].join(' › ')
+  const folder = folderOf(disk)
+  const known = [
+    ...places.toSorted((a, b) => b.path.length - a.path.length),
+    ...(home ? [{ name: '~', path: home }] : []),
+  ]
+  for (const { name, path } of known) {
+    const way = wayFrom(path, folder)
+    if (way !== null) return [name, ...namesIn(way)].join(' › ')
+  }
   return folder
 }
 

@@ -1,6 +1,6 @@
 import { type Attachment, DELIVER_TITLE, type Delivered, deliveredLine } from '@vecdo/protocol'
+import { lastName } from '../../shared/paths.ts'
 import { sizeOf } from '../composer/attachments.ts'
-import { lastName } from '../panel/files.ts'
 
 // What an agent handed over at the end of an answer, as the owner asked on 2026-12-10: its files, the addresses to open
 // and its pages in one place of the last message, each with what opens it. No React here, so that tests can check it.
@@ -88,7 +88,7 @@ export function nameOf(item: Delivered): string {
       return item.name
     case 'folder':
       // Also of a path of Windows.
-      return lastName(item.from.replaceAll('\\', '/'))
+      return lastName(item.from)
     case 'link':
       return item.title ?? shortAddress(item.url)
     case 'page':

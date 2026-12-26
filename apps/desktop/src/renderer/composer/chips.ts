@@ -1,4 +1,5 @@
 import { Reference, type SharedFolder, type TextChip } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
 import { type Draft, FILES_ONLY, FOLDERS_ONLY } from './attachments.ts'
 
 // Files and folders in the words of a message, as chips, like in Conductor, as the owner asked on 2026-12-10: added
@@ -327,19 +328,15 @@ export const ownWordsOf = (text: string): string =>
  * from when Vecdo knows it, else its name. The home folder is shown as ~.
  */
 export function plainOf(parts: Part[], fromOf: (id: string) => string | null, home: string | null): string {
-  const short = (path: string) => {
-    const own = home?.replace(/\/$/, '')
-    return own && (path === own || path.startsWith(`${own}/`)) ? `~${path.slice(own.length)}` : path
-  }
   return parts
     .map((part) => {
       if (typeof part === 'string') return part
-      if (part.k === 'folder') return short(part.path)
+      if (part.k === 'folder') return shortPath(part.path, home)
       // Never its value, nor where its file is: its name.
       if (part.k === 'secret') return `🔑 ${part.name}`
       if (part.k === 'ref') return wordOf(part)
       const from = fromOf(part.id)
-      return from ? short(from) : part.name
+      return from ? shortPath(from, home) : part.name
     })
     .join('')
 }

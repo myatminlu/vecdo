@@ -11,7 +11,9 @@ import { Dot, Icon, Tile } from '../parts/parts.tsx'
 import { useSortable } from '../parts/sortable.ts'
 import { AllTabs, TabMenu } from '../parts/TabMenus.tsx'
 import { useTabStrip } from '../parts/tabStrip.ts'
+import { onMac } from '../where.ts'
 import type { TabMark } from './plan.ts'
+import { keysOf } from './shortcuts.ts'
 import styles from './TabBar.module.css'
 
 /** How long chips or files are held over a tab before it opens, so that passing over it on the way opens nothing. */
@@ -244,7 +246,7 @@ export function TabBar({
         type="button"
         className={styles.newTab}
         aria-label="New conversation"
-        title="New conversation, beside this one (⌘N)"
+        title={`New conversation, beside this one (${keysOf('⌘N', onMac)})`}
         data-shortcut="⌘N"
         onClick={onNew}
       >

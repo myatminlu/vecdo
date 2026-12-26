@@ -55,6 +55,7 @@ import { NewConversation } from '../new-conversation/NewConversation.tsx'
 import { type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
+import { isOfShell } from '../panel/terminal-keys.ts'
 import {
   escapeLeavesWhole,
   PANEL_START,
@@ -282,7 +283,7 @@ export function Shell({ client }: { client: EngineClient }) {
     if (!inTask) return
     const keys = (event: KeyboardEvent) => {
       const tool = shortcutTool(event, mac)
-      if (!tool) return
+      if (!tool || isOfShell(event, mac)) return
       event.preventDefault()
       event.stopPropagation()
       // A held key opens or closes the panel once, not on and off while it repeats.
@@ -950,6 +951,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const keys = (event: KeyboardEvent) => {
       const shortcut = shortcutOf(event, mac)
       if (!shortcut || shortcut === 'focus' || shortcut === 'stop' || shortcut === 'latest') return
+      if (isOfShell(event, mac)) return
       if (shortcut === 'files' || shortcut === 'folder') return
       // ⇧⌘↩ elsewhere stays with what has the keys, like a new line in the composer of a new conversation.
       if (shortcut === 'whole' && !latest.current.canWhole) return

@@ -33,6 +33,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { shortPath } from '../../shared/paths.ts'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -2042,8 +2043,7 @@ function AgentFile({
 /** A folder of a message, which its agent read where it is, with what is at its top. */
 function FolderCard({ folder }: { folder: SharedFolder }) {
   const [open, setOpen] = useState(false)
-  const home = (bridge?.home ?? '').replace(/\/$/, '')
-  const path = home && folder.path.startsWith(`${home}/`) ? `~${folder.path.slice(home.length)}` : folder.path
+  const path = shortPath(folder.path, bridge?.home ?? null)
   return (
     <section className={styles.folderCard} aria-label={folder.name} data-copy-text={path}>
       <div className={styles.folderHead}>
