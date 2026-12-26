@@ -202,19 +202,20 @@ export class InTheirPlace {
       if (message) return { how: 'now', because: becauseOf(message) }
     }
     if (!isOn) return { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' }
-    const before = onlyNow ? [] : this.#standing(turn.chatId)
-    const said = now.length > 0 ? now : before
+    const before = onlyNow ? [] : this.#standing(turn.chatId).filter(({ id }) => now.every((one) => one.id !== id))
+    const said = [...before, ...now]
     const written = said.filter(({ byVoice }) => !byVoice)
-    const last = written.at(-1)
-    if (!last) return { how: 'write', why: onlyNow ? NOT_NOW : NOTHING }
+    if (written.length === 0) return { how: 'write', why: onlyNow ? NOT_NOW : NOTHING }
     const check = await this.#checker.asked(turn, {
-      words: written.map(({ at, text }) => ({ at, text: ownWords(text) })),
+      words: written.map(({ id, at, text }) => ({ id, at, text: ownWords(text) })),
       heard: said.filter(({ byVoice }) => byVoice),
+      answered: now.length > 0 ? this.#answered(turn, now) : null,
       what: this.#what(does, params),
       exact: withoutSecrets(canonical(params)),
       facts: this.#facts(turn, row, things),
     })
-    if (check.says === 'yes') return { how: 'now', because: becauseOf(last) }
+    const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
+    if (asks) return { how: 'now', because: becauseOf(asks) }
     return { how: 'write', why: notSure(row, check) }
   }
 
@@ -252,6 +253,16 @@ export class InTheirPlace {
     return this.#store.ownerWords(chatId, 12).filter(({ id, at, text }) => {
       return this.#now() - at < STANDS_MS && this.#isSigned(id, text)
     })
+  }
+
+  /**
+   * What the user had before them when they wrote: the answer that they replied to, or else the last ones of this chat. The
+   * bot is woken often, so the question that they say yes to may not be in the very last one.
+   */
+  #answered(turn: Turn, now: readonly Written[]): string | null {
+    const quoted = now.at(-1)?.quote
+    const said = quoted ? [quoted] : this.#store.saidBefore(turn, ANSWERS.most)
+    return said.map((text) => withoutSecrets(text).trim().slice(-ANSWERS.letters)).join('\n\n') || null
   }
 
   /** Whether an app of theirs signed exactly these words, when they wrote them. */
@@ -356,17 +367,19 @@ export class InTheirPlace {
   }
 }
 
-/** Something that the user wrote. `id`: of the message. */
+/** Something that the user wrote. `id`: of the message. `quote`: what an agent wrote, when they replied to that. */
 interface Written {
   id: string
   at: number
   text: string
   byVoice: boolean
+  quote?: string | null
 }
 
 const wordsOf = (turnId: string, at: number, event: OwnersEvent): Written => ({
   ...{ id: event.type === 'message.added' ? event.id : turnId, at },
   ...{ text: event.text, byVoice: event.byVoice === true },
+  quote: event.quote?.who === 'agent' ? event.quote.text : null,
 })
 
 const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
@@ -385,6 +398,9 @@ const targetOf = (
   ids: [workspace.id, ...chats.flatMap(({ id }) => [id, id.slice(0, 8)])],
   names: [...new Set([workspace.name, ...chats.map(({ title }) => title)])],
 })
+
+/** How many answers before their words the check reads, and how many letters of each: its end, where an agent asks. */
+const ANSWERS = { most: 3, letters: 1_500 }
 
 /** A quote of so many letters is a text of somebody else, and a shorter one may be a name. */
 const QUOTED = 80

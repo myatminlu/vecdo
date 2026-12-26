@@ -59,6 +59,9 @@ interface Written {
   text: string
 }
 
+/** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
+export type AskedCheck = BotCheck & { from: string | null }
+
 interface Job {
   family: Family
   run: AgentRun | null
@@ -126,21 +129,29 @@ export class Checker {
   }
 
   /**
-   * Whether the user asked, in their own words, for exactly what Vecdo Bot would do in their place (in-their-place.ts).
-   * It sees these words and what would be done as the engine says it, and nothing of what the bot read or wants. Never
-   * fails: what goes wrong is unsure.
+   * Whether the user asked, in their own words, for exactly what would be done in their place (in-their-place.ts). It
+   * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
+   * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
+   * Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & { words: Written[]; heard: Written[] },
-  ): Promise<BotCheck> {
+    told: Omit<AskedTold, 'words' | 'heard'> & { words: (Written & { id: string })[]; heard: Written[] },
+  ): Promise<AskedCheck> {
     const { signal } = new AbortController()
     const worker = this.#worker(signal)
-    if ('says' in worker) return worker
+    if ('says' in worker) return { ...worker, from: null }
     const text = (words: Written[]) => wordsIn(words.map((one) => this.#store.quoted(turn.chatId, one)))
     const words = text(told.words)
-    if (!words) return unsure('You wrote nothing that it could be compared with.')
-    return this.#ask(turn, worker, ASKED_INSTRUCTIONS, askedText({ ...told, words, heard: text(told.heard) }), signal)
+    if (!words) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
+    const given = askedText({ ...told, words, heard: text(told.heard) })
+    let said = ''
+    const check = await this.#ask(turn, worker, ASKED_INSTRUCTIONS, given, signal, (answer) => (said = answer))
+    if (check.says !== 'yes') return { ...check, from: null }
+    const asks = plainly(wordsOf(said))
+    const from = told.words.findLast((one) => asks !== '' && plainly(one.text).includes(asks))
+    if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
+    return { ...check, from: from.id }
   }
 
   /** The login that it runs with, or why there is none. */
@@ -155,7 +166,14 @@ export class Checker {
   }
 
   /** Asks it once, in a clean session, for as long as it may take. */
-  async #ask(turn: Turn, worker: Works, instructions: string, text: string, stop: AbortSignal): Promise<BotCheck> {
+  async #ask(
+    turn: Turn,
+    worker: Works,
+    instructions: string,
+    text: string,
+    stop: AbortSignal,
+    hears: (said: string) => void = () => {},
+  ): Promise<BotCheck> {
     const { account, model } = worker
     const { family } = account
     const job: Job = { family, run: null }
@@ -180,7 +198,9 @@ export class Checker {
         job.run?.stop()
         return unsure(stop.aborted ? 'It was stopped.' : 'It took too long.')
       }
-      return said === null ? unsure('The check did not finish.') : readCheck(said)
+      if (said === null) return unsure('The check did not finish.')
+      hears(said)
+      return readCheck(said)
     } catch (error) {
       console.error('The independent check failed', error)
       return unsure('The check failed.')
@@ -301,20 +321,32 @@ function wordsIn(words: readonly Written[]): string {
   return parts.toReversed().join('\n\n')
 }
 
+/** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
+const plainly = (text: string) => text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, '')
+
+/** The words of the user that a check names, or none. */
+function wordsOf(said: string): string {
+  const { words } = (objectIn(said) ?? {}) as { words?: unknown }
+  return typeof words === 'string' ? words : ''
+}
+
+/** The one object that an answer is, or `null`. */
+function objectIn(said: string): Record<string, unknown> | null {
+  const text = said.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, '$1')
+  try {
+    const read: unknown = JSON.parse(text)
+    return typeof read !== 'object' || read === null || Array.isArray(read) ? null : (read as Record<string, unknown>)
+  } catch {
+    return null
+  }
+}
+
 /**
  * What the check says. Only one answer, in the form that was asked for and with nothing around it: whatever else comes,
  * like an answer that was in the command itself, or two of them, is not sure.
  */
 export function readCheck(said: string): BotCheck {
-  const none = unsure('The check gave no clear answer.')
-  const text = said.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, '$1')
-  try {
-    const read: unknown = JSON.parse(text)
-    if (typeof read !== 'object' || read === null || Array.isArray(read)) return none
-    const { says, why } = read as Record<string, unknown>
-    if (says !== 'yes' && says !== 'no' && says !== 'unsure') return none
-    return { says, why: typeof why === 'string' ? withoutSecrets(why).trim().slice(0, 600) : '' }
-  } catch {
-    return none
-  }
+  const { says, why } = objectIn(said) ?? {}
+  if (says !== 'yes' && says !== 'no' && says !== 'unsure') return unsure('The check gave no clear answer.')
+  return { says, why: typeof why === 'string' ? withoutSecrets(why).trim().slice(0, 600) : '' }
 }

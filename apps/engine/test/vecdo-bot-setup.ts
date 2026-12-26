@@ -21,7 +21,7 @@ import { startEngine } from '../src/engine.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
-import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import { ASKED_INSTRUCTIONS, CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -146,6 +146,10 @@ const TOGETHER = 'One after the other:'
  */
 export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
 
+/** Whether an agent was started as the independent check, of a step or of what the owner asked for. */
+const isCheck = ({ instructions }: TurnInput) =>
+  instructions === CHECKER_INSTRUCTIONS || instructions === ASKED_INSTRUCTIONS
+
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
 
@@ -232,8 +236,7 @@ export async function setup({
         : WRITES_NOW.test(input.text)
           ? plan.owner.shift()
           : undefined
-      const checks = input.instructions === CHECKER_INSTRUCTIONS
-      const asked = checks
+      const asked = isCheck(input)
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
         : input.onlyHub
           ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
@@ -372,7 +375,6 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const isCheck = ({ instructions }: TurnInput) => instructions === CHECKER_INSTRUCTIONS
   const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input))
   /** What the independent check was given, each time. */
   const checks = () => inputs.filter(isCheck)

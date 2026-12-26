@@ -20,12 +20,20 @@ const THEIRS = { workspace: id(30), chat: id(31) }
 const NOW = 1_000_000_000
 
 const by = { accountId: LOGIN, model: 'opus' }
+interface Told {
+  words: { id: string; text: string }[]
+  answered: string | null
+  exact: string
+  facts: string[]
+}
 const wrote = (text: string, more: object = {}): TurnEvent => ({ type: 'turn.started', ...by, text, ...more })
 
 function setup({
   events = [] as TurnEvent[],
   /** What they wrote to the bot before this turn. */
   before = [] as { id: string; at: number; text: string; byVoice: boolean }[],
+  /** How the turns before this one ended. */
+  answers = [] as string[],
   signed = true,
   full = true as boolean | null,
   shop = null as boolean | null,
@@ -51,6 +59,7 @@ function setup({
     findTurn: (one: string) => (one === TURN ? { id: TURN, chatId: BOT_CHAT, status: 'running' } : undefined),
     eventsOf: () => events.map((event, seq) => ({ seq, chatId: BOT_CHAT, turnId: TURN, at: NOW + seq, event })),
     ownerWords: () => before,
+    saidBefore: () => answers,
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
     getBot: () => ({ chatId: BOT_CHAT, stopped }),
     getSettings: () => ({ fullPermission: full }),
@@ -68,12 +77,10 @@ function setup({
     findIdea: () => undefined,
     ledByBot: (one: string) => one === OURS.chat,
   }
-  const checked = vi.fn(
-    async (_turn: unknown, _told: { words: { text: string }[]; exact: string; facts: string[] }) => ({
-      says,
-      why: 'They said so.',
-    }),
-  )
+  const checked = vi.fn(async (_turn: unknown, told: Told) => ({
+    ...{ says, why: 'They said so.' },
+    from: says === 'yes' ? (told.words.at(-1)?.id ?? null) : null,
+  }))
   const reads = vi.fn()
   const ran = vi.fn(async (method: string) => `did ${method}`)
   const place = new InTheirPlace({
@@ -218,6 +225,32 @@ test('with their words it needs a clear yes of the check, which sees them, what 
     expect(ran).not.toHaveBeenCalled()
     expect(log).toEqual([])
   }
+})
+
+test('the check sees what they answered, and the message that asks for it is the one that counts', async () => {
+  const answers = ['First.', 'I would give Shop Full access. Shall I?']
+  const { place, turn, checked } = setup({ events: [wrote('ok, do it')], answers })
+  await place.do(turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(checked.mock.calls[0]?.[1].answered).toBe('First.\n\nI would give Shop Full access. Shall I?')
+  // They replied to one answer: only that one.
+  const quote = { chatId: BOT_CHAT, seq: 4, who: 'agent' as const, at: NOW, text: 'Full access for Shop?' }
+  const replied = setup({ events: [wrote('yes', { quote })], answers })
+  await replied.place.do(replied.turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(replied.checked.mock.calls[0]?.[1].answered).toBe('Full access for Shop?')
+  // Their own words that they reply to are no offer of an agent.
+  const own = setup({ events: [wrote('yes', { quote: { ...quote, who: 'user' } })], answers: [] })
+  await own.place.do(own.turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(own.checked.mock.calls[0]?.[1].answered).toBeNull()
+
+  // The check says yes to an earlier message, which is what the log names.
+  const before = [{ id: id(60), at: NOW - 50, text: 'Call Home “House”', byVoice: false }]
+  const earlier = setup({ events: [wrote('How is the weather?')], before })
+  earlier.checked.mockResolvedValue({ says: 'yes', why: 'Asked before.', from: id(60) })
+  const done = await earlier.place.do(earlier.turn, ASKED.method, ASKED.params)
+  expect(done.because).toMatchObject({ messageId: id(60), words: 'Call Home “House”' })
+  // A yes that names none of their messages is none.
+  earlier.checked.mockResolvedValue({ says: 'yes', why: 'Because.', from: null })
+  expect((await refused(earlier.place.do(earlier.turn, ASKED.method, ASKED.params))).how).toBe('write')
 })
 
 test('what they wrote before stands for some days, but not for what gives power', async () => {
