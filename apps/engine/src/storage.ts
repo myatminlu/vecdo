@@ -4,6 +4,7 @@ import { join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { Chat, FinishedTask, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { removeTree } from './own-files.ts'
 import { isWindows, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
@@ -153,8 +154,7 @@ export class StorageOfData {
       for (const folder of this.#foldersOf(workspace)) {
         const built = await builtIn(folder)
         freed += await sizesOf(built)
-        for (const path of built)
-          if (isInside(this.#workspacesRoot(), path)) rmSync(path, { recursive: true, force: true })
+        for (const path of built) if (isInside(this.#workspacesRoot(), path)) await removeTree(path)
       }
     }
     return freed

@@ -1155,6 +1155,7 @@ export class TaskTools {
     if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
     if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
     if (!why) throw new Refused('Say why they can go.')
+    if (this.#trashCan.missing) throw new Refused(`Nothing went to the Trash. ${this.#trashCan.missing}`)
     // Before anything looks at them: a path of another computer would sign the user in to that server.
     if (paths.some(isElsewhere))
       throw new Refused('Nothing went to the Trash. Give files and folders of this computer.')

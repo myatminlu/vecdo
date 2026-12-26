@@ -8,7 +8,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { Store } from '../src/store.ts'
-import { trashRefusal } from '../src/trash.ts'
+import { hostTrash, trashRefusal } from '../src/trash.ts'
 import {
   addAccount,
   collect,
@@ -25,9 +25,10 @@ import {
 
 /**
  * An engine with the echo agent, which also writes a report and a package.json with a failing check into its folder
- * when it is told "write", so that checks and a review would have something to do. Things go to a Trash of the test.
+ * when it is told "write", so that checks and a review would have something to do. Things go to a Trash of the test,
+ * or to none, as on Windows, with `missing`.
  */
-async function setup() {
+async function setup(missing?: string) {
   const data = join(temporaryFolder(), 'data')
   const home = realpathSync(temporaryFolder())
   const inputs: TurnInput[] = []
@@ -60,6 +61,7 @@ async function setup() {
           trashed.push(...paths)
           return []
         },
+        ...(missing ? { missing } : {}),
       },
     },
   )
@@ -224,6 +226,17 @@ test('with Full access, a command outside the data guard is still asked when it 
   expect(free.asked).toBeNull()
   expect(existsSync(marker)).toBe(true)
   expect(free.text).toContain('exit code 0')
+})
+
+test('where Vecdo has no Trash, as on Windows, the agent hears it before the user is asked for nothing', async () => {
+  const { chat, home, trashed } = await setup('It cannot, so tell the user.')
+  writeFileSync(join(home, 'big.zip'), 'x')
+  const disk = await chat('Free up disk space')
+  const said = await disk.say(tool('move_to_trash', { paths: [join(home, 'big.zip')], why: 'Old' }))
+  expect(said.asked).toBeNull()
+  expect(said.text).toContain('Nothing went to the Trash. It cannot, so tell the user.')
+  expect(trashed).toEqual([])
+  expect(typeof hostTrash().missing).toBe(process.platform === 'win32' ? 'string' : 'undefined')
 })
 
 // The Trash of these is the one of macOS and Linux, with their paths; the Recycle Bin of Windows comes later.

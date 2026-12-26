@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { TrashItem } from '@vecdo/protocol'
-import { systemProgram } from './platform.ts'
+import { isWindows, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
@@ -12,9 +12,18 @@ const exec = promisify(execFile)
 export interface Trash {
   home: string
   move: (paths: string[]) => Promise<{ path: string; why: string }[]>
+  /** Why it moves nothing on this computer, which is said before the user is asked. */
+  missing?: string
 }
 
-export const hostTrash = (): Trash => ({ home: homedir(), move: moveToTrash })
+/** Not on Windows yet: each move failed there after the user had said yes. */
+const NOT_ON_WINDOWS =
+  'Vecdo cannot move things to the Recycle Bin of Windows yet. Tell the user the whole paths, how big they are and why they can go, so that they delete them in Explorer themselves.'
+
+export const hostTrash = (): Trash => ({
+  ...{ home: homedir(), move: moveToTrash },
+  ...(isWindows ? { missing: NOT_ON_WINDOWS } : {}),
+})
 
 /** At most this many in one question, so that the user can read them all. */
 export const MOST_IN_TRASH = 50

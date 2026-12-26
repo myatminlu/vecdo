@@ -2,12 +2,15 @@ import { promisify } from 'node:util'
 import { type GithubRepo, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import { program } from './guard.ts'
+import { isWindows } from './platform.ts'
 import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
 /** How long the list is kept: an account with many repositories takes a few seconds. */
 const KEEP_MS = 5 * 60_000
+/** The usual way to install the GitHub CLI on this computer. */
+export const INSTALL_GH = isWindows ? 'winget install GitHub.cli' : 'brew install gh'
 /** Owned, shared and those of the organisations of the user, as GitHub lists them on its own pages. */
 const LIST = 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member&sort=pushed'
 const FIELDS = '.[] | {name: .full_name, private: .private, pushedAt: .pushed_at, url: .clone_url, description}'
@@ -193,7 +196,7 @@ export class GitHub {
       if (code === 'ENOENT') {
         throw new RequestError(
           'not_found',
-          'The GitHub CLI is not installed. Install it, like with "brew install gh", and sign in with "gh auth login".',
+          `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}", and sign in with "gh auth login".`,
         )
       }
       const said = (stderr || stdout || String(error)).trim()

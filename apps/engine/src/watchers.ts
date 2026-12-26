@@ -4,6 +4,7 @@ import { promisify } from 'node:util'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import { INSTALL_GH } from './github.ts'
 import { gitEnv, gitProgram, program, UNGUARDED_GIT } from './guard.ts'
 import type { McpServers } from './mcp-servers.ts'
 import { execFile } from './processes.ts'
@@ -130,10 +131,7 @@ export class GithubWatcher {
       ({ stdout }) => stdout,
       (error: { code?: string; stdout?: string; stderr?: string }) => {
         if (error.code === 'ENOENT') {
-          throw new RequestError(
-            'not_found',
-            'The GitHub CLI is not installed. Install it, like with "brew install gh".',
-          )
+          throw new RequestError('not_found', `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}".`)
         }
         if (/^HTTP\/[\d.]+ 304/.test(error.stdout ?? '')) return error.stdout ?? ''
         const said = (error.stderr ?? '').trim()
