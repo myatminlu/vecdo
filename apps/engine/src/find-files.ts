@@ -3,6 +3,7 @@ import { posix } from 'node:path'
 import { promisify } from 'node:util'
 import type { FoundPath } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
+import { isWindows } from './platform.ts'
 import { execFile } from './processes.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -51,7 +52,8 @@ export function findPaths(files: string[], typed: string, most = MOST_FOUND): Fo
     ...[...folders].map((path) => ({ path, kind: 'folder' as const })),
     ...files.map((path) => ({ path, kind: 'file' as const })),
   ]
-  const query = typed.trim().toLowerCase().replace(/^\.\//, '')
+  const slashes = isWindows ? typed.replaceAll('\\', '/') : typed
+  const query = slashes.trim().toLowerCase().replace(/^\.\//, '')
   if (!query) {
     const depth = (path: string) => path.split('/').length
     return all

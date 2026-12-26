@@ -54,4 +54,5 @@ test('"@" has the MCP servers, then the files and folders, and only those once a
     ['file', 'src/figma.ts'],
   ])
   expect(atRows(['figma'], found, 'src/fig').map(({ name }) => name)).toEqual(['figma-export', 'src/figma.ts'])
+  expect(atRows(['src\\figma'], found, 'src\\fig').map(({ kind }) => kind)).not.toContain('tool')
 })
