@@ -215,8 +215,6 @@ function sentencesOf(words: string, names: readonly string[]): Sentence[] {
     found.push(name)
   }
   const nameOf = (sign: string) => found[(sign.codePointAt(0) ?? 0) - NAMES] ?? ' '
-  // Burmese has no spaces between its words, and everybody puts some where they like.
-  const closed = (text: string) => text.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim()
   return (
     plain
       // A line that goes on in the next one, like "When it is green:", is one sentence with it.
@@ -238,6 +236,9 @@ const plainly = (text: string) =>
     .toLowerCase()
     .replaceAll('’', "'")
     .replace(/[\u200b-\u200f\u2060\ufeff]/g, '')
+
+/** Burmese has no spaces between its words, and everybody puts some where they like. */
+const closed = (text: string) => text.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim()
 
 /** Words that the engine looks for, in every way in which their letters can be written. English in whole words only. */
 export const wordsOf = (english: string, burmese: string): RegExp =>
@@ -293,3 +294,10 @@ const KINDLY = wordsOf('(?:can|could|would|will) you', 'ပေး(?:ပါ|လ�
 const takesBack = (said: string, stops: boolean) => NOT.test(said) || (!stops && WAIT.test(said))
 const doubts = (said: string, stops: boolean) =>
   takesBack(said, stops) || LATER.test(said) || ABOUT.test(said) || (ASKS.test(said) && !KINDLY.test(said))
+
+/**
+ * Whether a sentence of the user asks for nothing by itself, as the gate reads it: it says no, puts it off, asks about it
+ * or ties it to something else. For a tool that reads in their message with what it is to be done: what only such a
+ * sentence names, like Shop in "Not Shop. Switch all to Billing.", they did not ask for. `stops`: as in `Wanted`.
+ */
+export const asksNothing = (sentence: string, stops = false): boolean => doubts(closed(plainly(sentence)), stops)
