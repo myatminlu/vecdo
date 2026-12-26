@@ -482,9 +482,10 @@ class App {
       this.#left.resolve()
       return true
     }
-    if (matchesKey(data, 'escape') && this.#turn && !this.#prompt.isShowingAutocomplete()) {
-      this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
-      return true
+    if (matchesKey(data, 'escape') && this.#task && !this.#prompt.isShowingAutocomplete()) {
+      // Also a task that waits for its turn to go on, which only the engine knows. Nothing is said when nothing runs.
+      this.#stop(true).catch((error) => this.#complain(error))
+      return this.#turn !== null
     }
     if (matchesKey(data, 'ctrl+l')) {
       this.#clear()
@@ -1247,12 +1248,18 @@ class App {
     this.#tui.requestRender()
   }
 
-  #stop(): void {
-    if (!this.#turn) {
-      this.#transcript.say('Nothing is running.')
-      return
-    }
-    this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
+  /** Stops what runs in the open task, or what waits there for its turn to go on by itself, as the engine says it now. */
+  async #stop(quietly = false): Promise<void> {
+    const chatId = this.#task?.chat.id
+    const running = this.#turn?.id
+    const chats = running || !chatId ? [] : await this.#client.request('chat.list', {})
+    const chat = chats.find(({ id }) => id === chatId)
+    const id = running ?? (chat?.lined ? chat.lastTurn?.id : undefined)
+    if (id) {
+      await this.#client.request('turn.stop', { id })
+      if (!running) this.#transcript.say('Stopped. It does not go on by itself.')
+    } else if (!quietly) this.#transcript.say('Nothing is running.')
+    this.#tui.requestRender()
   }
 
   /** Pauses the open task, or with "all" everything that works. */

@@ -54,6 +54,7 @@ async function setup({
   accounts = ['Parrot', 'Magpie'],
   claude = echoAdapter({ delayMs }) as AgentAdapter,
   crowded = (): boolean => false,
+  startLine = {} as { gapMs?: number },
 } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-ui-')))
   const repository = join(folder, 'shop')
@@ -77,7 +78,7 @@ async function setup({
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews a change.\n---\n')
   // Checks run without the data guard here, because it only exists on macOS.
   const checkQueue = { crowded, lookMs: 20 }
-  const options = { secrets, userSkills, checkQueue, guard: (command: string[]) => command }
+  const options = { secrets, userSkills, checkQueue, startLine, guard: (command: string[]) => command }
   const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, options)
   const engines = [await start()]
   onTestFinished(async () => {
@@ -568,6 +569,40 @@ test('work that was cut off is offered, and rules can be changed', async () => {
   terminal.type('?')
   await sees(/\/exit +leave, tasks keep running \(also quit\)/)
   expect(await text(true)).toMatch(/shift\+enter +new line/) // the help is longer than the screen
+})
+
+test('/stop and esc also end the waiting of a task that goes on after others', async () => {
+  const { open, restart, connect } = await setup({ startLine: { gapMs: 60 * 60_000 } })
+  const first = await open()
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    await first.send('/new')
+    await first.sees('❯ What should be done?')
+    await first.send(`ask ${name} | Monday`)
+    await first.sees(new RegExp(`── ask-${name}-monday ─[^]*❯ 1 +Monday`))
+  }
+  await restart()
+  await expect(first.left).rejects.toThrow('The engine was stopped')
+
+  const client = await connect()
+  const lined = async () => {
+    const names = (await client.request('workspace.list', {})).map(({ id, name }) => [id, name] as const)
+    const chats = (await client.request('chat.list', {})).filter((chat) => chat.lined)
+    return chats.map(({ workspaceId }) => new Map(names).get(workspaceId)).sort()
+  }
+  // The newest went on at once.
+  await vi.waitFor(async () => expect(await lined()).toEqual(['ask alpha | Monday', 'ask beta | Monday']))
+  const { terminal, sees, send } = await open()
+  await send('/tasks ask-alpha')
+  await sees(/── ask-alpha-monday ─/)
+  await send('/stop')
+  await sees('Stopped. It does not go on by itself.')
+  expect(await lined()).toEqual(['ask beta | Monday'])
+  await send('/stop')
+  await sees('Nothing is running.')
+  await send('/tasks ask-beta')
+  await sees(/── ask-beta-monday ─/)
+  terminal.type(ESC)
+  await vi.waitFor(async () => expect(await lined()).toEqual([]))
 })
 
 test.each([12, 30, 49, 200])('a terminal that is %i columns wide works', async (columns) => {
