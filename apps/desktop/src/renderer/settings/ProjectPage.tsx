@@ -93,7 +93,7 @@ export function ProjectPage({
   /** Everything at once, with which the project can have come under the bot too. */
   const everything = useContext(Everything)
   const ledTo = ledUntil(project, everything?.handed ?? null)
-  /** Not for a project that was handed over alone: there the user is still asked for a merge. */
+  /** For a project that was handed over alone only where the Decider may merge: else the user is asked there. */
   const merges = mergesNow(everything)
   /** The repository the tasks work in, the folder of the project. */
   const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path

@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { CONVERSATION_LOST } from '../src/adapter.ts'
 import { setup } from './adapters-setup.ts'
-import { ended, isAlive, STOPS_WITHIN_MS, temporaryFolder, textOf } from './helpers.ts'
+import { ended, isAlive, newChat, STOPS_WITHIN_MS, temporaryFolder, textOf } from './helpers.ts'
 
 // A conversation goes on: with another account, another agent, after a stop and after a limit. The rest of what the
 // adapters do is in adapters.test.ts.
@@ -191,6 +191,36 @@ test('an agent that does not react to a stop is killed together with what it sta
   // The kill reaches it at once, but a slow computer takes a moment until it is gone.
   await vi.waitFor(() => expect(isAlive(pid)).toBe(false), { timeout: 20_000 })
 }, 70_000)
+
+test('a task ends and can be stopped, also while a program that its agent left holds the output of the agent', async () => {
+  const { folder, client, account, close } = await setup()
+  // The task whose agent breaks off is tried again by itself. That waits here until long after Stop: on a slow Windows,
+  // where what an agent left ends with it, the next try had finished before Stop came.
+  vi.stubEnv('VECDO_RETRY_MS', '60000')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const accountId = await account('claude', 'one')
+  const left: number[] = []
+  onTestFinished(() => {
+    for (const pid of left) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
+  })
+  const start = async (how: 'answers' | 'breaks') => {
+    const { chat } = await newChat(client)
+    const file = join(folder, how)
+    const id = randomUUID()
+    await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text: `leave ${how} ${file}` })
+    const started = () => (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0)
+    await vi.waitFor(() => expect(started()).toBeGreaterThan(0), { timeout: 30_000 })
+    left.push(started())
+    const status = async () => (await client.request('chat.list', {})).find((one) => one.id === chat.id)?.status
+    return { id, status }
+  }
+  const [answers, breaks] = await Promise.all([start('answers'), start('breaks')])
+  expect((await client.request('turn.stop', { id: breaks.id })).status).toBe('stopped')
+  await vi.waitFor(async () => expect(await answers.status()).toBe('finished'), { timeout: 20_000 })
+  if (process.platform !== 'win32') expect(left.every(isAlive)).toBe(true) // they still hold it
+  // So the engine ends as well, like for an update.
+  await close()
+}, 90_000)
 
 // ---- Going on with another account at the limit ----
 

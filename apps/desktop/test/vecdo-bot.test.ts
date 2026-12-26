@@ -465,13 +465,13 @@ test('a chat that is not read from its beginning begins with a whole turn', () =
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {
-  expect(['start', 'allow', 'left', 'something-new'].map(actionName)).toEqual([
-    ...['Started', 'Allowed once', 'Left to you', 'Did'],
+  expect(['start', 'allow', 'script', 'left', 'something-new'].map(actionName)).toEqual([
+    ...['Started', 'Allowed once', 'Allowed once', 'Left to you', 'Did'],
   ])
   const kinds = ['wake', 'wake', 'start', 'suggest', 'tell'].map((kind) => ({ kind }))
   expect(daySummary(kinds)).toBe('2 wake-ups · 1 task started · 1 answer suggested')
-  const answers = ['answer', 'allow', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
-  expect(daySummary(answers)).toBe('3 answers · 2 left to you · 1 wake-up')
+  const answers = ['answer', 'allow', 'script', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
+  expect(daySummary(answers)).toBe('4 answers · 2 left to you · 1 wake-up')
   expect([noteName('memory'), noteName('todo'), noteName('plans/shop.md')]).toEqual([
     'Memory',
     'Todo list',

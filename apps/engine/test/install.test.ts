@@ -313,6 +313,26 @@ test('updating reuses the native updater, while an external binary is left to it
   expect(asked).toEqual([])
 })
 
+test('an updater is done when it ends, also when a program that it left holds its output', async () => {
+  const { options } = await installing({})
+  const file = join(options.dataDir, 'left')
+  options.adapters.claude.detect = async () => ({ path: join(options.dataDir, 'claude'), version: '1.0.0' })
+  options.adapters.claude.canUpdateCli = () => true
+  const leaves = `
+    const left = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+    })
+    left.unref()
+    require('node:fs').writeFileSync(process.argv[1], String(left.pid))
+    console.log('Updated')`
+  options.adapters.claude.updateCli = () => [process.execPath, '-e', leaves, file]
+  onTestFinished(() => {
+    if (existsSync(file)) process.kill(Number(readFileSync(file, 'utf8')), 'SIGKILL')
+  })
+  expect(await install({ what: 'claude', update: true }, options)).toEqual({ ok: true, output: 'Updated' })
+}, 30_000)
+
 test('the idle updater honors the setting and publishes the models from the updated CLI', async () => {
   const folder = temporaryFolder()
   const marker = join(folder, 'updated')

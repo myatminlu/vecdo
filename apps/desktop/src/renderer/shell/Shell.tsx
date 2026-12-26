@@ -590,6 +590,7 @@ export function Shell({ client }: { client: EngineClient }) {
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
   const bots = useBotActions({
     ...{ client, bot, led, projects: allProjects, workspaces: allWorkspaces, paused, answering },
+    deciderMerges: data.settings?.decider.mode === 'on' && data.settings.decider.merge,
     onProblem: setProblem,
   })
   // Pause all, Pause selected and Resume all: the row of the sidebar, the banner and what they ask first.

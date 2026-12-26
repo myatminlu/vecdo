@@ -8,6 +8,7 @@ import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.t
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { computerIsCrowded } from './check-queue.ts'
+import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
@@ -93,11 +94,13 @@ const engine = await startEngine(dataDir, adapters, {
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false
-/** Stops every task, closes the engine and ends it. */
+/** Stops every task, closes the engine and ends it, also when something in it never ends. */
 async function stop(): Promise<void> {
   if (closing) return
   closing = true
-  await engine.close()
+  if (!(await closesInTime(engine.close()))) {
+    console.error(`The engine still waited for ${engine.closingAt()} after ${ENDS_WITHIN_MS / 1_000} s, so it ended.`)
+  }
   process.exit(0)
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop())

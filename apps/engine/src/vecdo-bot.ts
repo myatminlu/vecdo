@@ -31,7 +31,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { type Authority, triedBefore } from './authority.ts'
+import { type Authority, isScript, triedBefore } from './authority.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
@@ -129,7 +129,10 @@ const SEEN_MS = 5 * 60_000
 /** What it did is kept this long. */
 const LOG_MS = 90 * 24 * HOUR_MS
 /** What it needs of the gate that its answers go through (authority.ts). */
-type GateHere = Pick<Authority, 'isAnswering' | 'switched' | 'release' | 'tick' | 'isBusy' | 'learned' | 'reads'>
+type GateHere = Pick<
+  Authority,
+  'isAnswering' | 'switched' | 'release' | 'tick' | 'isBusy' | 'learned' | 'reads' | 'filesOf' | 'shows'
+>
 
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
@@ -837,7 +840,7 @@ export class VecdoBot implements BotWakes {
       this.#state(ready, account, named, said.text),
     )
     this.#tellInstead(turn, last, worker)
-    this.#gate?.reads(turn.id, said.from)
+    this.#begins(turn.id, said)
     const told = { status: 'sent' as const, turnId: turn.id, endedAt: this.#now() }
     this.#store.changeWakes(
       ready.map(({ wake }) => wake.id),
@@ -1017,7 +1020,7 @@ export class VecdoBot implements BotWakes {
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
     const said = this.#untrusted(ready)
-    this.#gate?.reads(turnId, said.from)
+    this.#begins(turnId, said)
     try {
       this.#runner.start(
         {
@@ -1556,9 +1559,9 @@ export class VecdoBot implements BotWakes {
 
   /**
    * What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content, and
-   * `from` which chats.
+   * `from` which chats. `asks`: the questions among it, which it has to its end.
    */
-  #untrusted(ready: Ready[]): { text: string; from: string[] } {
+  #untrusted(ready: Ready[]): { text: string; from: string[]; asks: string[] } {
     const asked = new Set(ready.flatMap(({ news }) => (news.kind === 'task.asks' ? [news.chatId] : [])))
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
@@ -1575,21 +1578,32 @@ export class VecdoBot implements BotWakes {
     const questions = this.#store
       .listDecisions({ status: 'waiting' })
       .filter(({ chatId }) => asked.has(chatId) || this.leads(chatId))
-      .map((decision) => ({
-        chatId: decision.chatId,
-        text: questionText(decision, this.#nameOf(decision.chatId), {
-          answering: this.#gate?.isAnswering(decision.chatId) === true && this.leads(decision.chatId),
-        }),
-      }))
+      // Those that are the user's by now last, so that they never take the room of one that it can still answer.
+      .sort((one, other) => Number(triedBefore(one)) - Number(triedBefore(other)))
+      .map((decision) => {
+        const answering = this.#gate?.isAnswering(decision.chatId) === true && this.leads(decision.chatId)
+        const files = this.#gate?.filesOf(decision) ?? ''
+        const text = questionText(decision, this.#nameOf(decision.chatId), { answering, files })
+        return { id: decision.id, chatId: decision.chatId, answering, text }
+      })
     const textOf = ({ text }: { text: string }) => text
     const asks = fitting(questions.map(textOf), BOT_LIMITS.questions)
     const says = fitting(told.map(textOf), BOT_LIMITS.untrusted)
     const left = asks.left + says.left
-    const shown = [...questions.slice(0, asks.lines.length), ...told.slice(0, says.lines.length)]
+    const asking = questions.slice(0, asks.lines.length)
+    const shown = [...asking, ...told.slice(0, says.lines.length)]
     return {
       text: [...shown.map(textOf), ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
       from: shown.map(({ chatId }) => chatId),
+      // Without the command and its files where it answered nothing yet, see `questionText`.
+      asks: asking.flatMap(({ id, answering }) => (answering ? [id] : [])),
     }
+  }
+
+  /** What the gate has to know of a turn of the bot: whose words it has before it, and which questions. */
+  #begins(turnId: string, { from, asks }: { from: string[]; asks: string[] }): void {
+    this.#gate?.reads(turnId, from)
+    this.#gate?.shows(turnId, asks)
   }
 
   #nameOf(chatId: string): string {
@@ -1761,9 +1775,13 @@ function wakeWords(ready: Ready[], woke: Woke): string {
 
 /**
  * The question or permission of a task, as content of it, with what the bot can do about it, as the engine knows it.
- * `answering`: whether it answers for the user now, in this task.
+ * `answering`: whether it answers for the user now, in this task. `files`: what the line runs, where it has to read that.
  */
-function questionText(decision: Decision, name: string, { answering }: { answering: boolean }): string {
+function questionText(
+  decision: Decision,
+  name: string,
+  { answering, files }: { answering: boolean; files: string },
+): string {
   const { title, detail, options, category, chatId } = decision
   const permission = category !== 'question'
   const asks = answering
@@ -1779,7 +1797,8 @@ function questionText(decision: Decision, name: string, { answering }: { answeri
     ...(answering && decision.about ? [`what its agent says of it: ${inLine(decision.about, 300)}`] : []),
     ...(permission ? [] : options.map(({ label }) => `- ${inLine(label, 120)}`)),
   ]
-  return `${shortId(chatId)} "${inLine(name, 70)}" ${asks}:\n${untrusted(lines.join('\n'))}`
+  const text = `${shortId(chatId)} "${inLine(name, 70)}" ${asks}:\n${untrusted(lines.join('\n'))}`
+  return answering && files ? `${text}\n${files}` : text
 }
 
 /** What the bot may do about a question of a task that it leads, with the id that it answers it by. */
@@ -1792,6 +1811,8 @@ function mayAnswer(decision: Decision): string {
   if (is === 'C') return `asks for what only the owner decides: prepare it for them with answer_task ${which}. ${why}`
   if (is === 'B')
     return `asks for what you may allow once, or not: Vecdo has it checked and keeps what goes first ${which}. ${why}`
+  if (isScript(decision))
+    return `asks for what you may allow once, or not ${which}. Vecdo cannot read first what it runs, but all of that stands here, and only what it starts besides does not, like tests, modules and settings of the project: read the line and each file to the end, and each file as it is once the line has changed it. Allow it only when you can tell what all of it does, no file gets text that you do not see, it is a step of the work that the owner asked for, it sends nothing out, and it deletes nothing that they would miss. An independent check reads it after you`
   return category === 'question'
     ? `asks a question that you may answer ${which}`
     : `asks for what you may allow once, or not ${which}. ${why}`

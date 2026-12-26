@@ -640,12 +640,16 @@ export class Store {
     return action.chatId ? this.quoted(action.chatId, action) : action
   }
 
-  /** What Vecdo Bot did, the newest first: all, or only what is of these kinds and of this time. */
-  listBotLog(limit: number, { kinds, from, to }: Omit<Params<'bot.log'>, 'limit'> = {}): BotAction[] {
+  /** What Vecdo Bot did, the newest first: all, or only what is of these kinds, of this time and in one chat. */
+  listBotLog(
+    limit: number,
+    { kinds, from, to, chatId }: Omit<Params<'bot.log'>, 'limit'> & { chatId?: string } = {},
+  ): BotAction[] {
     const some = and(
       kinds ? inArray(botLog.kind, kinds) : undefined,
       from === undefined ? undefined : gte(botLog.at, from),
       to === undefined ? undefined : lte(botLog.at, to),
+      chatId ? eq(botLog.chatId, chatId) : undefined,
     )
     return this.#db.select().from(botLog).where(some).orderBy(desc(botLog.at), desc(sql`rowid`)).limit(limit).all()
   }

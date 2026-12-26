@@ -4,17 +4,24 @@
 export const MEANT_MS = 500
 const PRESSES = ['pointerdown', 'mousedown', 'click', 'auxclick', 'dblclick', 'keydown'] as const
 
+/**
+ * When a press began, by the clock of the window: one of before a change can come late, when the window was busy. A
+ * program that presses for the user may give none, which the window tells as 0. That one is of now.
+ */
+export const beganAt = (event: Event): number =>
+  Math.min(performance.now(), event.timeStamp || Number.POSITIVE_INFINITY)
+
 let until = 0
-/** The pointer went down in that time: what comes of it, like its click, is of the same press. */
-let held = false
+/** When the pointer went down last: what comes of it, like its click, is of the same press, however long that is. */
+let down = 0
 let listens = false
 
 function swallow(event: Event): void {
   if (event instanceof KeyboardEvent && event.key !== 'Enter' && event.key !== ' ') return
-  // One of before can come late, when the window was busy with showing the other task.
-  const early = performance.now() < until || event.timeStamp < until
-  if (event.type === 'pointerdown') held = early
-  if (!early && !(held && event instanceof MouseEvent)) return
+  if (event.type === 'pointerdown') down = beganAt(event)
+  // A click that comes of the keys counts none, and is of no press of the pointer.
+  const began = event instanceof MouseEvent && event.detail > 0 ? down : beganAt(event)
+  if (began >= until) return
   event.preventDefault()
   event.stopImmediatePropagation()
 }

@@ -21,14 +21,19 @@ const AFTER_EXIT_MS = 1_000
 /** Folders of tests and snapshots, and of CI. */
 const CHECKING_FOLDER =
   /(^|\/)(tests?|__tests__|__snapshots__|specs?|e2e|cypress|\.github\/workflows|\.circleci|\.buildkite)\//
-/** Tests by their names, and the settings of test runners, linters, type checkers and CI. */
-const CHECKING_NAME = new RegExp(
+/** Tests by their names. */
+const TEST_NAME = new RegExp(
   `^(${[
     '.+\\.(test|spec)\\.[^/]+',
     '.+_(test|spec)\\.(go|py|rb|exs?)',
     'test_.+\\.py',
     '.+Tests?\\.(java|kt|swift|cs)',
     'conftest\\.py',
+  ].join('|')})$`,
+)
+/** The settings of test runners, linters, type checkers and CI by their names. */
+const SETTINGS_NAME = new RegExp(
+  `^(${[
     '(vitest|jest|playwright|cypress|ava)\\.(config|workspace)\\.[^/]+',
     'karma\\.conf\\.[^/]+',
     '\\.mocharc(\\.[^/]+)?',
@@ -66,7 +71,11 @@ const CHECKING_NAME = new RegExp(
  * linter, type checker or CI. Checks that pass say less when such a file has changed. `package.json` counts only with
  * its scripts, see `scriptsOf`.
  */
-export const isChecking = (path: string) => CHECKING_FOLDER.test(path) || CHECKING_NAME.test(basename(path))
+export const isChecking = (path: string) =>
+  CHECKING_FOLDER.test(path) || TEST_NAME.test(basename(path)) || isCheckSetting(path)
+
+/** Whether a file is the settings of a test runner, linter, type checker or CI, by its name. */
+export const isCheckSetting = (path: string) => SETTINGS_NAME.test(basename(path))
 
 /** The scripts of a `package.json`, to tell whether they have changed. A file that cannot be read differs from all. */
 export function scriptsOf(text: string | null): string {
@@ -81,14 +90,32 @@ export function scriptsOf(text: string | null): string {
 /** `npm init` writes this as the test of a project that has none. */
 const NO_TEST = /no test specified/
 
+/** The files by which the checks of a project are found, as they are in a folder or in a commit. */
+export interface Place {
+  has: (name: string) => boolean
+  /** Empty for one that is not there or cannot be read. */
+  text: (name: string) => string
+}
+const inFolder = (root: string): Place => ({
+  has: (name) => existsSync(join(root, name)),
+  text: (name) => read(join(root, name)),
+})
+/** All that `detectChecks` looks at. */
+export const DETECTED_BY = [
+  ...['package.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb'],
+  ...['Cargo.toml', 'go.mod', 'Makefile'],
+]
+
 /**
  * The checks a project seems to have: the scripts of `package.json`, or the usual commands of Rust, Go and make. A script
  * "check" usually runs the others, so it runs alone. Empty when nothing is recognized.
  */
-export function detectChecks(root: string): Check[] {
-  const scripts = packageScripts(root)
+export const detectChecks = (root: string): Check[] => detectChecksIn(inFolder(root))
+
+export function detectChecksIn(place: Place): Check[] {
+  const scripts = packageScripts(place)
   if (scripts) {
-    const run = runScript(root)
+    const run = runScript(place)
     const has = (name: string) => typeof scripts[name] === 'string' && !NO_TEST.test(scripts[name])
     if (has('check')) return [{ name: 'check', command: `${run} check` }]
     const types = ['typecheck', 'type-check', 'types'].find(has)
@@ -96,22 +123,22 @@ export function detectChecks(root: string): Check[] {
       .filter((name): name is string => name !== undefined && has(name))
       .map((name) => ({ name, command: `${run} ${name}` }))
   }
-  if (existsSync(join(root, 'Cargo.toml'))) return [{ name: 'test', command: 'cargo test' }]
-  if (existsSync(join(root, 'go.mod'))) {
+  if (place.has('Cargo.toml')) return [{ name: 'test', command: 'cargo test' }]
+  if (place.has('go.mod')) {
     return [
       { name: 'vet', command: 'go vet ./...' },
       { name: 'test', command: 'go test ./...' },
     ]
   }
-  const make = read(join(root, 'Makefile'))
+  const make = place.text('Makefile')
   const target = ['check', 'test'].find((name) => new RegExp(`^${name}:`, 'm').test(make))
   return target ? [{ name: target, command: `make ${target}` }] : []
 }
 
 /** What has to run before the checks can run at all: the packages of a workspace that has none yet. */
 export function setupFor(root: string): Check | null {
-  if (!packageScripts(root) || existsSync(join(root, 'node_modules'))) return null
-  const manager = packageManager(root)
+  if (!packageScripts(inFolder(root)) || existsSync(join(root, 'node_modules'))) return null
+  const manager = packageManager(inFolder(root))
   const install = {
     pnpm: 'pnpm install --frozen-lockfile',
     yarn: 'yarn install --frozen-lockfile',
@@ -202,24 +229,24 @@ export function runCheck(
   })
 }
 
-function packageScripts(root: string): Record<string, string> | null {
+function packageScripts(place: Place): Record<string, string> | null {
   try {
-    const json = JSON.parse(readOwn(join(root, 'package.json'))) // never through a link, never waiting for a pipe
+    const json = JSON.parse(place.text('package.json'))
     return json && typeof json === 'object' ? (json.scripts ?? {}) : null
   } catch {
     return null // no package.json, or one that cannot be read
   }
 }
 
-function packageManager(root: string): 'pnpm' | 'yarn' | 'bun' | 'npm' {
-  if (existsSync(join(root, 'pnpm-lock.yaml'))) return 'pnpm'
-  if (existsSync(join(root, 'yarn.lock'))) return 'yarn'
-  if (existsSync(join(root, 'bun.lock')) || existsSync(join(root, 'bun.lockb'))) return 'bun'
+function packageManager(place: Place): 'pnpm' | 'yarn' | 'bun' | 'npm' {
+  if (place.has('pnpm-lock.yaml')) return 'pnpm'
+  if (place.has('yarn.lock')) return 'yarn'
+  if (place.has('bun.lock') || place.has('bun.lockb')) return 'bun'
   return 'npm'
 }
 
-function runScript(root: string): string {
-  return { pnpm: 'pnpm run', yarn: 'yarn run', bun: 'bun run', npm: 'npm run' }[packageManager(root)]
+function runScript(place: Place): string {
+  return { pnpm: 'pnpm run', yarn: 'yarn run', bun: 'bun run', npm: 'npm run' }[packageManager(place)]
 }
 
 /** Never through a link that the agent put in the workspace, and never waiting for a pipe. */
