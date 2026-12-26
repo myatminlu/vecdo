@@ -1266,7 +1266,8 @@ export type BotAnswer = z.infer<typeof BotAnswer>
 export const Aside = z.object({
   /**
    * `open`: it waits for the user, who answers it with `decision.answer`. `allowed`: they let its task do it, once.
-   * `used`: it was done, or what stands in `of` let it pass. `dropped`: they do not want it. `same`: its task wanted again
+   * `used`: its task came to it and nothing held it, or what stands in `of` let it pass: `ended` says whether it was
+   * done. `dropped`: they do not want it. `same`: its task wanted again
    * what stands in `of`. `left`: with full permission, as the owner asked on 2026-12-26: it was left out, nobody is asked
    * and nothing waits, and it is done when they ask for it in their own words. `closed`: it is not needed any more, as
    * `why` says, so that nothing of it comes back.
@@ -1282,6 +1283,12 @@ export const Aside = z.object({
   folder: z.string().optional(),
   /** When the user let its task do it last, also of one that is on the list again. Older engines do not say it. */
   letAt: z.int().optional(),
+  /**
+   * How it ended once its task came to it, as the engine saw it itself and never as an agent says it. Not there: it has
+   * not ended yet, nobody saw it end, its line hides how, or an engine before 0.1.10 did not say it. It allows nothing:
+   * one that failed is asked again like any other.
+   */
+  ended: z.enum(['well', 'failed']).optional(),
   /** Until when it was allowed, only of what an engine before 0.1.10 let, for a day. */
   until: z.int().optional(),
 })

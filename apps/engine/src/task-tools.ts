@@ -51,6 +51,7 @@ import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
+import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
@@ -1150,6 +1151,8 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
+    // What stood on the list of the user and is done with it, where how it ended is written down.
+    let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
@@ -1164,6 +1167,7 @@ export class TaskTools {
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
+      used = answer.used
       if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
@@ -1176,6 +1180,7 @@ export class TaskTools {
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
+      used = permission.used ?? []
     }
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
@@ -1183,10 +1188,12 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
-    if (code === 0 && !stopped) {
+    const isWell = code === 0 && !stopped
+    this.#store.endAside(used, endOf(command, isWell))
+    if (isWell) {
       for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
       // Done now, so it waits for the user no more, should it stand on their list.
-      this.#store.settleRun(caller.turn.chatId, command, null, true)
+      this.#store.settleRun(caller.turn.chatId, command, null, true, endOf(command, true))
     }
     // It was not asked, so nobody could tell its agent that this guard is what stopped it.
     const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)

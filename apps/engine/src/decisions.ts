@@ -658,6 +658,7 @@ export class Decisions {
     // It would stop what is not the agent's, and the agent can write it right by itself: nothing to ask the user.
     const stops = stopsTooMuch(command, shell)
     if (stops) return { allowed: false, message: stops }
+    const since = Date.now()
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
@@ -678,7 +679,8 @@ export class Decisions {
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
       const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
-      return allowedWith(databases.tell(told))
+      const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: at }, since, 'guard', true)
+      return allowedWith(databases.tell(told), used)
     }
     if (run === 'report' && worst) {
       return { allowed: false, message: onlyReports(worst.title.replace(/\?$/, '').toLowerCase()) }
@@ -1157,9 +1159,10 @@ export class Decisions {
     workspace: readonly string[],
     noGuard = false,
     tries: (asks: boolean) => string | TriedInGuard | null = () => null,
-  ): Promise<{ ran: 'once' | 'full'; told: string[]; minimum: boolean } | { refused: string }> {
+  ): Promise<{ ran: 'once' | 'full'; told: string[]; used: string[]; minimum: boolean } | { refused: string }> {
     const stops = stopsTooMuch(command)
     if (stops) return { refused: stops }
+    const since = Date.now()
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { unguarded } = accessOf(this.#store, project.id, turn.chatId)
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
@@ -1186,7 +1189,7 @@ export class Decisions {
     if (full && !theirs) {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
       const ran = isDecided ? critical('outside') : await this.#runsOutside(turn, line, { taken, reached })
-      if ('told' in ran) return { ran: 'once', minimum: true, told: ran.told }
+      if ('told' in ran) return { ran: 'once', minimum: true, told: ran.told, used: [] }
       theirs = ran
     }
     // For their list, where the reason does not say it already: the minimum guard is only for what nobody let run.
@@ -1258,7 +1261,8 @@ export class Decisions {
         const databases = await this.#keepDatabases(turn, line.detail, taken, proven ? goes : undefined)
         const backup = proven ?? databases.first
         const told = databases.tell(this.#passed(turn, line, { asked: true, folder: null, backup }))
-        return { ran, told, minimum: byBot }
+        const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
+        return { ran, told, used, minimum: byBot }
       }
       if (proven) await backups?.drop(proven.id)
       const after = 'Do not reach the same in another way, like by skipping or weakening tests.'
@@ -1433,6 +1437,7 @@ export class Decisions {
   ): Promise<Permission & { by?: PassedBy }> {
     const { alsoFull = false, reach, fate, kinds = [], whole, ...asking } = how
     const { category, title, detail } = decision
+    const since = Date.now()
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     // While they are not asked, only the engine merges (own-merges.ts), whatever they let this tool do before.
     const merges = this.#store.withoutAsking(turn.chatId) && mergesByTool(title)
@@ -1464,7 +1469,10 @@ export class Decisions {
       this.#ask(turn, { ...decision, also: [] }, rules, { ...asking, parts, theirs }),
     )
     // Its id is that of the question that was taken back.
-    return permission ?? this.#allow(turn, decision, { ...how, id: undefined })
+    if (!permission) return this.#allow(turn, decision, { ...how, id: undefined })
+    if (!permission.allowed) return permission
+    const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
+    return used.length > 0 ? { ...permission, used } : permission
   }
 
   /**
@@ -2006,7 +2014,11 @@ export function onlyLooking(cwd: string, message: string, began?: number): TurnI
 }
 
 /** Allowed, with what the chat says once the command has run well (`Permission`). */
-const allowedWith = (told: string[]): Permission => (told.length > 0 ? { allowed: true, told } : { allowed: true })
+const allowedWith = (told: string[], used: string[]): Permission => ({
+  allowed: true,
+  ...(told.length > 0 ? { told } : {}),
+  ...(used.length > 0 ? { used } : {}),
+})
 
 /** The words of an agent about its command, as one short line. `null` when it said nothing. */
 export function aboutOf(words: string | null | undefined): string | null {

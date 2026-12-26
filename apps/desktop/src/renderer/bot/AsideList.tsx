@@ -86,11 +86,10 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
             key={aside.decisionId}
             aside={aside}
             folder={here.folderOf(aside.workspaceId)}
-            became={decidedWords(
-              state,
-              aside.asks === true,
-              here.decisionOf(aside.decisionId)?.aside?.why ?? aside.why,
-            )}
+            became={decidedWords(state, aside.asks === true, {
+              why: here.decisionOf(aside.decisionId)?.aside?.why ?? aside.why,
+              ended: here.decisionOf(aside.decisionId)?.aside?.ended,
+            })}
             named
             onDecide={() => {
               setDecided((now) => new Map(now).set(aside.decisionId, aside))

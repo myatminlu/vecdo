@@ -1,6 +1,7 @@
 import { realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, resolve } from 'node:path'
+import type { Aside } from '@vecdo/protocol'
 import { ASSIGNMENT, type Call, callsIn, type Dialect, withoutShell } from './shell.ts'
 
 // Whether two command lines do the same, for what waits for the user (around-aside.ts) and for what was tried in the
@@ -179,6 +180,13 @@ export function endsAsOne(command: string): boolean {
     .replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, '""')
   return !/[;|`(\n]|(?:^|&&)\s*!\s|(?:^|[^&>])&(?![&>])/.test(bare)
 }
+
+/**
+ * What the engine can say of how a line ended that it saw end: nothing where its words hide that one of its programs
+ * failed, or where it seems to have been stopped although it ended well.
+ */
+export const endOf = (command: string, ok: boolean, stopped = false): Aside['ended'] =>
+  !ok ? 'failed' : stopped || !endsAsOne(command) ? undefined : 'well'
 
 /**
  * Where a way leads from a folder. From one that nobody says, only a whole path leads somewhere that is known, and what

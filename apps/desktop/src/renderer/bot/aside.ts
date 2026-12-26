@@ -1,13 +1,16 @@
 import { type BotAside, type BotLeft, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
-import { asksThen, type OfAside } from '../decisions/plan.ts'
+import { asksThen, isWell, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, in words: for their list in the
 // chat of Vecdo Bot and for the chats of its tasks. What comes on it and what "Do it" allows is the engine's
 // (let-do.ts there). No React here but the context, so that tests can check it.
 
-type AsideState = NonNullable<Decision['aside']>['state']
+type AsideNow = NonNullable<Decision['aside']>
+type AsideState = AsideNow['state']
+/** What the engine did not see end, or cannot tell, is never told as done. */
+const NOT_SEEN = 'Vecdo has not seen how it ended.'
 
 /** What is on the list, and how the user decides it. `null`: not where they can. */
 export const SetAside = createContext<{
@@ -127,12 +130,20 @@ export function asideFacts(
 }
 
 /**
- * What the list says of one after it was decided, while its task goes on with it. `why`: of one that is closed. `null`: it
- * still waits for the user.
+ * What the list says of one after it was decided, while its task goes on with it. `why`: of one that is closed. `ended`:
+ * how it went, as the engine saw it. `null`: it still waits for the user.
  */
-export function decidedWords(state: AsideState | null, asks: boolean, why?: string | null): string | null {
+export function decidedWords(
+  state: AsideState | null,
+  asks: boolean,
+  { why, ended }: { why?: string | null | undefined; ended?: AsideNow['ended'] } = {},
+): string | null {
   if (state === 'allowed') return asks ? 'You are asked when its task comes to it.' : 'You let its task do it next.'
-  if (state === 'used') return asks ? 'Its task came to it.' : 'Done, as you let it.'
+  if (state === 'used') {
+    if (ended === 'failed') return 'It failed. It ran once, as you let it, and Vecdo does not try it again.'
+    if (asks) return 'Its task came to it.'
+    return isWell({ ended }) ? 'Done, as you let it.' : `Its task came to it, as you let it. ${NOT_SEEN}`
+  }
   if (state === 'dropped') return 'Dropped. Its task does not do it.'
   if (state === 'same') return 'It is on your list again.'
   if (state === 'left') return 'Left out. Nobody is asked about it.'
@@ -152,6 +163,8 @@ export function insteadWords(
   const state = decision?.aside?.state
   if (state === 'closed' && (answered.instead === 'aside' || answered.instead === 'left'))
     return `Not done, and closed.${decision?.aside?.why ? ` ${decision.aside.why}` : ''}`
+  const failed = state === 'used' && decision?.aside?.ended === 'failed'
+  if (failed && answered.instead === 'let') return 'It ran, as you let it do this from your list, and failed.'
   if (answered.instead !== 'aside' || !decision || !state || state === 'open') return insteadLine(answered)
   if (state === 'left') return insteadLine({ ...answered, instead: 'left' })
   if (state === 'dropped') return 'It was set aside for you, and you dropped it.'
@@ -167,9 +180,11 @@ export function insteadWords(
     return asks
       ? 'It was set aside for you, and you are asked when the task comes to it.'
       : 'It was set aside for you, and you let the task do it once.'
-  return asks
-    ? 'It was set aside for you, and you were asked about it since.'
-    : 'It was set aside for you, and is done since.'
+  if (failed) return 'It was set aside for you. It ran since, and failed.'
+  if (asks) return 'It was set aside for you, and you were asked about it since.'
+  return decision.aside && isWell(decision.aside)
+    ? 'It was set aside for you, and is done since.'
+    : `It was set aside for you, and its task came to it since. ${NOT_SEEN}`
 }
 
 /** What was set aside, as its own decision tells it, for a task whose chat shows it: like the list has it. */

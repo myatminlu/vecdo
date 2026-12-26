@@ -196,7 +196,18 @@ test('what its task could not be told stays open, with why, and what was not don
   expect(said()).not.toContain('You let its task do it next.')
   await press('Do it')
   expect(asked).toHaveLength(3)
-  await change({ known: engine.known.map((each) => ({ ...each, aside: { state: 'used', at: 1, times: 1 } })) })
+  const used = (more: Partial<Aside>) =>
+    change({
+      known: engine.known.map((each) => ({ ...each, aside: { state: 'used' as const, at: 1, times: 1, ...more } })),
+    })
+  // Done is only what the engine saw end well: not what still runs, and not what it did not see end.
+  await used({})
+  expect(said()).toContain('Deploy 1 · Its task came to it, as you let it. Vecdo has not seen how it ended.')
+  expect(said()).not.toContain('Done')
+  await used({ ended: 'failed' })
+  expect(said()).toContain('Deploy 1 · It failed. It ran once, as you let it, and Vecdo does not try it again.')
+  expect(said()).not.toContain('Done')
+  await used({ ended: 'well' })
   expect(said()).toContain('Deploy 1 · Done, as you let it.')
   // One that its task left is closed, and says so in the words of the engine. It is not on the list again.
   const left = 'Its task ended its answer without doing this, although you let it. Its chat says why.'
@@ -375,6 +386,7 @@ test('money, a sign-in and a password say that nothing is done by this alone', a
   await press('Do it')
   expect(said()).toContain('Spend more · You are asked when its task comes to it.')
   expect(decidedWords('used', true)).toBe('Its task came to it.')
+  expect(decidedWords('used', true, { ended: 'failed' })).toContain('It failed.')
 })
 
 test('the user reads what goes before they press, and whether Vecdo keeps it', () => {
@@ -551,7 +563,11 @@ test('a line says who answered in the place of the user, and never the bot where
   })
   const aside = { instead: 'aside', answer: PERMISSION.no }
   expect(insteadWords(aside, at('open'))).toBe('Set aside for you to decide. The task goes on with the rest.')
-  expect(insteadWords(aside, at('used'))).toBe('It was set aside for you, and is done since.')
+  expect(insteadWords(aside, at('used', { ended: 'well' }))).toBe('It was set aside for you, and is done since.')
+  expect(insteadWords(aside, at('used', { ended: 'failed' }))).toBe(
+    'It was set aside for you. It ran since, and failed.',
+  )
+  expect(insteadWords(aside, at('used'))).toContain('its task came to it since. Vecdo has not seen how it ended.')
   expect(insteadWords(aside, { ...at('used'), category: 'signIn' })).toContain('you were asked about it since')
   expect(insteadWords(aside, { ...at('allowed'), category: 'spend' })).toContain('you are asked when the task comes')
   // Also when only a part of its line is one of these, and for files that go to the Trash, as the engine has it.
@@ -566,7 +582,11 @@ test('a line says who answered in the place of the user, and never the bot where
   expect(insteadWords(aside, again, at('closed'))).toBe('Not done, and closed.')
   expect(insteadWords(aside, again, at('dropped'))).toBe('You dropped this before. The task goes on without it.')
   expect(insteadWords({ instead: 'chose', answer: 'Vitest' }, null)).toBe('Vecdo answered for you: Vitest')
-  expect(insteadWords({ instead: 'let', answer: PERMISSION.once }, null)).toContain('as you let it do this')
+  const letIt = { instead: 'let', answer: PERMISSION.once }
+  expect(insteadWords(letIt, null)).toContain('as you let it do this')
+  expect(insteadWords(letIt, at('used', { of: 'd0', ended: 'failed' }))).toMatch(
+    /^It ran, as you let it .* and failed\.$/,
+  )
   // An answer of the user, or of the bot itself, is none of these.
   expect(insteadWords({ answer: 'Vitest' }, null)).toBeNull()
 
@@ -580,7 +600,9 @@ test('a line says who answered in the place of the user, and never the bot where
   expect(asideWords(at('closed'))).toBe('closed, not done')
 
   expect(asideWords(at('open'))).toBe('waits on your list')
-  expect(asideWords(at('used'))).toBe('done, as you let it')
+  expect(asideWords(at('used', { ended: 'well' }))).toBe('done, as you let it')
+  expect(asideWords(at('used', { ended: 'failed' }))).toBe('it ran and failed')
+  expect(asideWords(at('used'))).toBe('its task came to it')
   // The question that came when its task was let to ask: they answer it like every other.
   expect(asideWords(at('allowed', { of: 'd0' }))).toBe('')
   expect(asideWords({ category: 'push' })).toBe('')

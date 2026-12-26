@@ -163,6 +163,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
+import { endOf } from './steps.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
@@ -3664,7 +3665,7 @@ export class Runner {
     const asking = new Set<string>()
     let askingUnnamed = 0
     /** The commands that were let run, by their step, until they end. */
-    const letRun = new Map<string, { command: string; folder: string | null }>()
+    const letRun = new Map<string, { command: string; folder: string | null; used: string[] }>()
     running.makeWay = () => {
       if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
     }
@@ -3721,6 +3722,7 @@ export class Runner {
           const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
           const step = letRun.get(tool)
           letRun.delete(tool)
+          if (step) this.#store.endAside(step.used, endOf(step.command, ok, state === 'blocked'))
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
@@ -3747,7 +3749,8 @@ export class Runner {
           const at = folder === null ? null : resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
-          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at })
+          const used = permission.allowed ? (permission.used ?? []) : []
+          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at, used })
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)

@@ -3851,9 +3851,9 @@ export class Store {
   /**
    * A command goes on now, also without a question, like after the user changed what is asked: it waits no more.
    * `outside`: it ran outside the data guard, and well. One that runs in it says nothing of the same outside of it, which
-   * is what an agent tries first.
+   * is what an agent tries first. `ended`: what is known of its end already.
    */
-  settleRun(chatId: string, line: string, folder: string | null, outside = false): void {
+  settleRun(chatId: string, line: string, folder: string | null, outside = false, ended?: Aside['ended']): void {
     const of = outside ? [] : [ne(decisions.category, 'guard')]
     for (const { id, aside } of this.#asideIn(
       chatId,
@@ -3862,7 +3862,32 @@ export class Store {
       ['open', 'left', 'allowed'],
       of,
     ))
-      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
+      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now(), ...(ended ? { ended } : {}) })
+  }
+
+  /**
+   * What stood on the list of the user, or was let by them, and goes on with this command or tool, which was let pass
+   * since then: their ids, for `endAside` once it ended. `category`: only of this one, or, with `not`, of every other.
+   */
+  usedSince(
+    { chatId, detail, folder }: Pick<Decision, 'chatId' | 'detail'> & { folder: string | null },
+    since: number,
+    category: Decision['category'],
+    not = false,
+  ): string[] {
+    const those = [(not ? ne : eq)(decisions.category, category), gte(ASIDE_AT, since)]
+    return this.#asideIn(chatId, detail === null ? null : this.hides(chatId, detail), folder, ['used'], those).flatMap(
+      ({ id, aside }) => (aside?.ended === undefined ? [id] : []),
+    )
+  }
+
+  /** How that ended, as the engine saw it itself. `undefined`: it cannot tell, and then nothing is written down. */
+  endAside(ids: readonly string[], ended: Aside['ended']): void {
+    if (ended === undefined) return
+    for (const id of ids) {
+      const aside = this.findDecision(id)?.aside
+      if (aside?.state === 'used') this.#setAside(id, { ...aside, ended })
+    }
   }
 
   /** What the user let tasks do from their list and was not done yet, in one chat or in all, the oldest first. */

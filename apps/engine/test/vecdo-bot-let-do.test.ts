@@ -19,6 +19,7 @@ import {
   linesOf,
   listOf,
   MINUTE,
+  outsideGuard,
   PATIENTLY,
   RAN,
   rowOf,
@@ -38,6 +39,8 @@ import {
 // What the user decides of the list of what was set aside for them, as the owner chose on 2026-12-24. "Do it" lets its
 // task do exactly that, once, and "Drop" is their no. And what it must never become: a yes to anything else, to the same
 // a second time, to what changed meanwhile, or from anybody but an app of theirs.
+
+const posix = test.skipIf(process.platform === 'win32')
 
 const RELEASE = 'gh release create v1'
 const DEPLOY = 'vercel deploy --prod'
@@ -80,6 +83,57 @@ test('what the user lets a task do from their list it does exactly once, and the
   // Nobody learns from it, and the bot was never asked.
   expect((await get()).learned?.rules).toEqual([])
   expect(botInputs().filter(({ text }) => text.includes(DEPLOY))).toEqual([])
+})
+
+test('how it ended is what the engine saw, and one that failed is not done again without a new yes', async () => {
+  const world = await unasked()
+  const { plan, client } = world
+  const endsOf = async (line: string) =>
+    (await client().request('decision.list', {}))
+      .filter(({ detail, aside }) => detail === line && aside?.state === 'used')
+      .map(({ aside }) => aside?.ended ?? null)
+  const lets = async (name: string, line: string, ...then: string[]) => {
+    const { row, id } = await aside(world, name, line)
+    plan.tasks.set(LET, uses(...then, 'It is done, all went well.'))
+    await decide(world, row)
+    return { row, said: await afterTurns(world, id, 2) }
+  }
+  // What its agent says of it counts nowhere, and the same line is asked again after it failed.
+  const failed = await lets('Shop', DEPLOY, `run ${DEPLOY} — fails: Error: no such project`, `run ${DEPLOY}`)
+  expect(times(failed.said, RAN)).toBe(1)
+  expect(times(failed.said, SET_ASIDE)).toBe(2)
+  expect(await stateOf(world, failed.row)).toMatchObject({ state: 'used', ended: 'failed' })
+  // That of the list, and the one that its task came to.
+  expect(await endsOf(DEPLOY)).toEqual(['failed', 'failed'])
+  expect(await listOf(world)).toMatchObject([{ detail: DEPLOY, times: 1 }])
+  await settled()
+  expect(times(await wordsOf(world, failed.row.chatId), RAN)).toBe(1)
+
+  const well = await lets('Blog', RELEASE, `run ${RELEASE}`)
+  expect(await stateOf(world, well.row)).toMatchObject({ state: 'used', ended: 'well' })
+  // The end of a line that hides how one of its programs ended says nothing of it.
+  const hides = `${RELEASE} | tail -1`
+  const hidden = await lets('Docs', hides, `run ${hides}`)
+  expect(await stateOf(world, hidden.row)).toMatchObject({ state: 'used' })
+  expect(await endsOf(hides)).toEqual([null, null])
+})
+
+posix('outside the guard, where Vecdo runs it itself, it knows how it ended too', async () => {
+  const world = await unasked()
+  const { plan, has } = world
+  for (const [name, line, ended] of [
+    ['Shop', 'ls ./nothing-of-that-name', 'failed'],
+    ['Blog', 'ls .', 'well'],
+  ] as const) {
+    plan.tasks.set(name, outsideGuard(line))
+    const made = await world.task(name, name)
+    await has(name, 'finished')
+    const row = await rowOf(world, line)
+    plan.tasks.set(LET, outsideGuard(line))
+    await decide(world, row)
+    await afterTurns(world, made.id, 2)
+    expect([line, await stateOf(world, row)]).toMatchObject([line, { state: 'used', ended }])
+  }
 })
 
 test('only an app of the user lets a task do something: not the bot, a terminal, or a line in the database', async () => {

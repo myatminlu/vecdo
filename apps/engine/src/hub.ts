@@ -422,6 +422,9 @@ export class Hub {
         cut,
       })
       if (!permission.allowed) return failure(permission.message)
+      const result = await this.#servers.call(found.server, found.tool.name, args)
+      this.#store.endAside(permission.used ?? [], result.isError ? 'failed' : 'well')
+      return result
     }
     return this.#servers.call(found.server, found.tool.name, args)
   }
