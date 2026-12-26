@@ -81,6 +81,7 @@ interface LockEntry {
 
 export class SkillInstaller {
   readonly #guard: Guard | null
+  readonly #haveGit: () => Promise<void>
   readonly #user: string | null
   readonly #lock: string | null
   readonly #staging: string
@@ -98,14 +99,18 @@ export class SkillInstaller {
     staging,
     store,
     guard = null,
+    haveGit = async () => {},
   }: {
     user: string | null
     staging: string
     store: Store
+    /** Waits until this computer has a git, which Vecdo may have to get first, and fails with why there is none. */
+    haveGit?: () => Promise<void>
     /** The data guard of this computer, in which a folder that an agent named is copied. */
     guard?: Guard | null
   }) {
     this.#guard = guard
+    this.#haveGit = haveGit
     this.#user = user
     this.#lock = user ? join(dirname(user), '.skill-lock.json') : null
     this.#staging = staging
@@ -487,6 +492,7 @@ export class SkillInstaller {
 
   async #clone(id: string, source: string, ref: string | null = null): Promise<Looked> {
     const git = gitSource(source, ref)
+    await this.#haveGit()
     const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     const args = [
