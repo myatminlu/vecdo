@@ -1,9 +1,10 @@
+import type { EngineClient } from '@vecdo/client'
 import type { Family } from '@vecdo/protocol'
-import { useEffect, useState } from 'react'
+import { type FormEvent, useEffect, useState } from 'react'
 import { Button } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './SigningIn.module.css'
-import { NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
+import { codeHelp, NEEDS, type SignIn, WAITING_HELP } from './sign-ins.ts'
 
 /** Since when something runs, like "0:42", which shows that it is alive. Not told to who hears the screen: it never ends. */
 export function Since({ at }: { at: number }) {
@@ -50,35 +51,105 @@ export function SignInButtons({
 
 /** That Vecdo waits, what to do when the browser says no, and what the account has to be. */
 export function WaitingText({ signIn, family }: { signIn: SignIn; family: Family }) {
+  const code = signIn.answer?.by === 'code' && signIn.answer
   return (
     <>
       <strong className={styles.strong}>
-        Waiting for your browser, <Since at={signIn.since} />.
+        Waiting for {code ? 'the code' : 'your browser'}, <Since at={signIn.since} />.
       </strong>{' '}
-      {WAITING_HELP}
+      {code ? codeHelp(code) : WAITING_HELP}
       {NEEDS[family] && ` ${NEEDS[family]}.`}
     </>
   )
 }
 
+/**
+ * For an agent that takes a code of its sign-in page too: the way there while its browser does not come back, and then the
+ * field for the code. It goes to the agent alone, and this forgets it at once.
+ */
+export function SignInCode({ client, signIn }: { client: EngineClient; signIn: SignIn }) {
+  const { answer } = signIn
+  const [code, setCode] = useState('')
+  const [sent, setSent] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const meant = useMeant(answer?.by ?? '')
+  if (!answer) return null
+  const { accountId: id, by } = answer
+  const ask = (request: Promise<unknown>) => {
+    setProblem(null)
+    setSent(true)
+    request
+      .catch((error: unknown) => {
+        setProblem(error instanceof Error ? error.message : String(error))
+        setSent(false)
+      })
+      .finally(() => by === 'browser' && setSent(false))
+  }
+  const give = (event: FormEvent) => {
+    event.preventDefault()
+    if (sent || !code.trim()) return
+    ask(client.request('account.signInCode', { id, code }))
+    setCode('')
+  }
+  return (
+    <div ref={meant} className={styles.code}>
+      {by === 'browser' ? (
+        <>
+          <p className={styles.text}>Does the browser show an error instead of coming back?</p>
+          <Button look="secondary" disabled={sent} onClick={() => ask(client.request('account.signInByCode', { id }))}>
+            Use a code instead
+          </Button>
+        </>
+      ) : (
+        <form className={styles.codeForm} onSubmit={give}>
+          <input
+            className={styles.codeInput}
+            value={code}
+            maxLength={4096}
+            placeholder={sent ? 'Checking the code…' : 'Paste the code'}
+            aria-label="Code of the sign-in page"
+            autoComplete="off"
+            spellCheck={false}
+            disabled={sent}
+            onChange={(event) => setCode(event.target.value)}
+          />
+          <Button type="submit" disabled={sent || !code.trim()}>
+            Continue
+          </Button>
+        </form>
+      )}
+      {problem && (
+        <p className={styles.codeProblem} role="alert">
+          {problem}
+        </p>
+      )}
+    </div>
+  )
+}
+
 /** Below an account that signs in: that Vecdo waits, what to do when the browser says no, and the way out. */
 export function SigningIn({
+  client,
   signIn,
   family,
   onAgain,
   onCancel,
 }: {
+  client: EngineClient
   signIn: SignIn
   family: Family
   onAgain: () => void
   onCancel: () => void
 }) {
   return (
-    <div className={styles.signingIn}>
-      <p className={styles.text}>
-        <WaitingText signIn={signIn} family={family} />
-      </p>
-      <SignInButtons signIn={signIn} onSignIn={onAgain} onCancel={onCancel} />
-    </div>
+    <>
+      <div className={styles.signingIn}>
+        <p className={styles.text}>
+          <WaitingText signIn={signIn} family={family} />
+        </p>
+        <SignInButtons signIn={signIn} onSignIn={onAgain} onCancel={onCancel} />
+      </div>
+      <SignInCode client={client} signIn={signIn} />
+    </>
   )
 }

@@ -136,6 +136,11 @@
   list-style: none;
 }
 
+/* The way to a sign-in with a code, and its field. */
+.code {
+  margin-top: 10px;
+}
+
 .needsName {
   font-weight: 600;
   color: var(--text-main);

@@ -347,6 +347,9 @@ class Connection implements Viewer, Speaker {
         runner.signIns.stop(id)
         return {}
       },
+      'account.signInState': ({ id }) => runner.signInState(id),
+      'account.signInByCode': ({ id }) => runner.signInByCode(id),
+      'account.signInCode': ({ id, code }) => runner.signInCode(id, code),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
         const separate = await separateAccount(params, this)
