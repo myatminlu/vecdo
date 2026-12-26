@@ -3,6 +3,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import styles from './App.module.css'
 import { bridge, connectEngine, OtherVersionError } from './engine.ts'
 import { FirstLaunch } from './first-launch/FirstLaunch.tsx'
+import { needsSetup } from './first-launch/plan.ts'
 import { Button, WindowBar } from './parts/parts.tsx'
 import { Shell } from './shell/Shell.tsx'
 
@@ -21,7 +22,7 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const RETRY_MS = [300, 1_000, 2_000, 4_000, 8_000, 10_000, 10_000, 10_000, 10_000, 10_000]
 
 /**
- * Connects to the engine. Without accounts it is the first launch, else the sidebar and what is open. A lost connection,
+ * Connects to the engine. Before the user started with an account it is the first launch, else the sidebar and what is open. A lost connection,
  * like after the engine cut off a window that fell behind, or after it was started again, is made again by itself while
  * the window stays as it is.
  */
@@ -48,13 +49,13 @@ export function App() {
             timer = setTimeout(() => connect(1), RETRY_MS[0])
           })
           const accounts = await connected.request('account.list', {})
-          const needsSetup = accounts.length === 0 && !(await connected.request('settings.get', {})).cliSetupDone
+          const setup = needsSetup(accounts, await connected.request('settings.get', {}))
           if (gone) return
           // Connected again: what was open stays open.
           setView((now) =>
             now.kind === 'ready' || now.kind === 'first-launch'
               ? { kind: now.kind, client: connected }
-              : { kind: needsSetup ? 'first-launch' : 'ready', client: connected },
+              : { kind: setup ? 'first-launch' : 'ready', client: connected },
           )
         })
         .catch((error: unknown) => {

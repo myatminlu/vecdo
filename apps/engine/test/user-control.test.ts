@@ -5,6 +5,7 @@ import {
   lutimesSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -302,6 +303,33 @@ test('tidy removes only the temporary folders of tasks in which nothing changed 
   age(recent, 0)
   await claude.tidy()
   expect([old, linked, mixed, recent].map((path) => existsSync(path))).toEqual([false, false, true, true])
+  expect(readFileSync(join(kept, 'file'), 'utf8')).toBe('mine')
+})
+
+test('tidy forgets the rules that an engine which was ended in the middle of a run left', async () => {
+  const folder = temporaryFolder()
+  const linkDir = join(folder, 'links')
+  const claude = new ClaudeAdapter({
+    ...{
+      guard: (command) => command,
+      historyDir: folder,
+      linkDir,
+      checkDir: folder,
+      tmpDir: join(folder, 'claude-tmp'),
+    },
+  })
+  await claude.tidy() // none yet
+  const kept = join(folder, 'kept')
+  mkdirSync(kept)
+  writeFileSync(join(kept, 'file'), 'mine')
+  mkdirSync(join(linkDir, 'told'), { recursive: true })
+  mkdirSync(join(linkDir, 'skills-of-a-task'))
+  writeFileSync(join(linkDir, 'told', 'left.md'), 'The rules of the user.')
+  await claude.tidy()
+  expect(readdirSync(linkDir)).toEqual(['skills-of-a-task'])
+  // Nor through a link in its place.
+  symlinkSync(kept, join(linkDir, 'told'))
+  await claude.tidy()
   expect(readFileSync(join(kept, 'file'), 'utf8')).toBe('mine')
 })
 

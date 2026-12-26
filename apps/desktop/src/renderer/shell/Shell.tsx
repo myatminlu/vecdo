@@ -131,6 +131,7 @@ import { shortcutOf } from './shortcuts.ts'
 import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
+import { useCuts } from './use-cuts.ts'
 import { useFinished } from './use-finished.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -1180,7 +1181,8 @@ export function Shell({ client }: { client: EngineClient }) {
   // The same element always: the row draws itself again, and the marks of the tasks read the selection themselves.
   const pauseRow = useMemo(() => <PauseRow />, [])
   const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
-  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} />, [goOnAfterRestart])
+  const cuts = useCuts(client)
+  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} cuts={cuts} />, [goOnAfterRestart, cuts])
   const onStartTask = useStable(startTask)
   const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))

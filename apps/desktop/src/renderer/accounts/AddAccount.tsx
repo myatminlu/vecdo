@@ -1,3 +1,4 @@
+import type { EngineClient } from '@vecdo/client'
 import { type Account, AGENT_NAMES, type Family, type McpServer } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -8,9 +9,12 @@ import choiceKey from '../assets/choice-key.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { MEANT_MS } from '../voice/presses.ts'
 import styles from './AddAccount.module.css'
 import { connectLogin } from './connect.ts'
 import { signInsToOffer } from './plan.ts'
+import { WaitingText } from './SigningIn.tsx'
+import { cancelSignIn, NEEDS, runSignIn, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -29,10 +33,17 @@ const familyOf = (kind: Kind): Family => (kind === 'key' ? 'claude' : kind)
 /** The name of a server at the start of a sentence, like "Figma". */
 const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
 
+/** Ends what a dialog waits for. An account that it made for that is not kept. */
+function endSignIns(client: EngineClient, ids: Partial<Record<Kind, string>>, made: ReadonlySet<string>): void {
+  for (const id of Object.values(ids))
+    if (cancelSignIn(client, id) && made.has(id)) void client.request('account.remove', { id }).catch(() => {})
+}
+
 /**
  * Screen "5 Add account": the agent, the name, and the sign-in page of the CLI in the browser. Vecdo never sees the
  * password. An API key goes to the engine, which keeps it in the keychain of this computer, never in a file. A new login
- * is offered the sign-in to servers like Figma as well, which each login does by itself.
+ * is offered the sign-in to servers like Figma as well, which each login does by itself. Cancel and Esc also end a
+ * sign-in that waits for the browser, and what it had added goes away again: nothing of it was wanted then.
  */
 export function AddAccount({
   state,
@@ -61,14 +72,33 @@ export function AddAccount({
   const ids = useRef<Partial<Record<Kind, string>>>({})
   const idFor = (choice: Kind) => (ids.current[choice] ??= crypto.randomUUID())
   const label = name.trim()
+  const signIn = useSignIns(client).find(({ id }) => Object.values(ids.current).includes(id))
+  /** The accounts that this dialog has made. One whose sign-in the user cancels is not kept. */
+  const made = useRef(new Set<string>())
+  /** Which press of the button counts: another one of them ends the sign-in of the one before. */
+  const press = useRef(0)
   /** The new login, signed in, and the servers like Figma that it can sign in to now as well. */
   const [added, setAdded] = useState<{ account: Account; servers: McpServer[] } | null>(null)
 
+  /** Closes it at once, with the sign-in that it waits for. */
+  const close = () => {
+    press.current++
+    endSignIns(client, ids.current, made.current)
+    onClose()
+  }
+  // Also when the page behind it goes, like after a click on a notification: no other one shows what this one waits for.
+  useEffect(
+    () => () => {
+      press.current++
+      endSignIns(client, ids.current, made.current)
+    },
+    [client],
+  )
   useEffect(() => {
-    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && !busy && !added && onClose()
+    const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && (signIn || !busy) && !added && close()
     document.addEventListener('keydown', onEscape)
     return () => document.removeEventListener('keydown', onEscape)
-  }, [busy, added, onClose])
+  })
 
   const pick = (next: Kind) => {
     if (busy) return
@@ -79,7 +109,9 @@ export function AddAccount({
   const isAdditional = kind !== 'key' && Boolean(reserved?.has(familyOf(kind)))
 
   const add = async () => {
-    if (busy) return
+    // While it waits, the same button asks for a new page: never with the second click of a double one.
+    if (signIn ? Date.now() - signIn.since < MEANT_MS : busy) return
+    const now = ++press.current
     setProblem(null)
     try {
       if (kind === 'key') {
@@ -93,13 +125,14 @@ export function AddAccount({
         })
       } else {
         setBusy('Connecting to the CLI…')
-        const account = await connectLogin(
-          client,
-          idFor(kind),
-          familyOf(kind),
-          '',
-          isAdditional ? 'additional' : 'auto',
+        const id = idFor(kind)
+        if (!(await client.request('account.list', {})).some((known) => known.id === id)) made.current.add(id)
+        if (now !== press.current) return // closed meanwhile
+        const mode = isAdditional ? 'additional' : 'auto'
+        const account = await runSignIn(client, id, 'account.login', (signal) =>
+          connectLogin(client, id, familyOf(kind), '', mode, signal),
         )
+        if (!account) return // cancelled, or another press asked for a new page
         onAdded?.(account)
         const servers = signInsToOffer(await client.request('mcp.list', {}).catch(() => []), account.id)
         if (servers.length > 0) return setAdded({ account, servers })
@@ -108,7 +141,7 @@ export function AddAccount({
     } catch (error) {
       setProblem(messageOf(error))
     } finally {
-      setBusy(null)
+      if (now === press.current) setBusy(null)
     }
   }
 
@@ -131,6 +164,7 @@ export function AddAccount({
               type="button"
               className={choice.kind === kind ? styles.selected : styles.choice}
               aria-pressed={choice.kind === kind}
+              disabled={busy !== null}
               onClick={() => pick(choice.kind)}
             >
               <span className={styles.logo}>
@@ -189,22 +223,29 @@ export function AddAccount({
           </div>
         )}
         <p className={styles.how}>
-          {kind === 'key'
-            ? 'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.'
-            : kind === 'antigravity'
-              ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
-              : isAdditional
-                ? `${agent} will open your browser to sign in to a separate account.`
-                : `Vecdo uses your current ${agent} login for the first account. If you need to sign in, the CLI opens your browser. Additional accounts stay separate.`}
+          {signIn ? (
+            <WaitingText signIn={signIn} family={familyOf(kind)} />
+          ) : kind === 'key' ? (
+            'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.'
+          ) : (
+            <>
+              {kind === 'antigravity'
+                ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
+                : isAdditional
+                  ? `${agent} will open your browser to sign in to a separate account.`
+                  : `Vecdo uses your current ${agent} login for the first account. If you need to sign in, the CLI opens your browser. Additional accounts stay separate.`}{' '}
+              {NEEDS[familyOf(kind)]}.
+            </>
+          )}
         </p>
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
-          <p className={styles.note}>{busy ?? 'Rename the account anytime in Accounts.'}</p>
-          <Button look="ghost" onClick={onClose}>
+          <p className={styles.note}>{signIn ? '' : (busy ?? 'Rename the account anytime in Accounts.')}</p>
+          <Button look="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button disabled={busy !== null} onClick={() => void add()}>
-            {kind === 'key' ? 'Add key' : 'Connect account'}
+          <Button disabled={busy !== null && !signIn} onClick={() => void add()}>
+            {signIn ? 'Try again' : kind === 'key' ? 'Add key' : 'Connect account'}
           </Button>
         </div>
       </div>

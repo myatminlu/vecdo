@@ -11,8 +11,8 @@ import {
   isGoogleSignIn,
   LOGIN_FILE,
   PLUGIN_SECRETS,
-  withoutAddresses,
 } from '../src/adapters/antigravity.ts'
+import { withoutAddresses } from '../src/agent-process.ts'
 import { macGuard, ownBranch } from '../src/guard.ts'
 import { fake, setup } from './adapters-setup.ts'
 import { collect, ended, newChat, temporaryFolder } from './helpers.ts'
@@ -289,7 +289,7 @@ test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long
   const stopped = adapter.login(account, stop.signal)
   await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
   stop.abort()
-  await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+  await expect(stopped).rejects.toThrow('The sign-in of Antigravity was stopped')
   await expect(comeBack(pages[0] ?? '')).rejects.toThrow()
   await expect(adapter.login(account, stop.signal)).rejects.toThrow() // and none starts after the stop
 
