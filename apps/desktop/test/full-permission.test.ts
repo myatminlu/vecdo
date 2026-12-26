@@ -5,6 +5,7 @@ import {
   type Decision,
   doneAnyway,
   FULL_PERMISSION,
+  isOnAtFirst,
   LEAVE_IT,
   namesOf,
   type Project,
@@ -385,9 +386,9 @@ test('a question says what becomes of it without an answer, and never that nothi
 })
 
 test('the first launch has it chosen with the risk under it, and starts only with what the user sees', async () => {
-  const start = async (choose: boolean, settings: Partial<Settings>) => {
+  const start = async (choose: boolean, settings: Partial<Settings>, platform = 'darwin') => {
     const { client, asked } = engine({ 'agent.list': [], 'import.scan': [], 'settings.get': settings })
-    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {} }))
+    const holder = await draw(createElement(app.FirstLaunch, { client, onDone: () => {}, platform }))
     const words = holder.textContent ?? ''
     if (choose) await act(async () => holder.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]?.click())
     const after = holder.textContent ?? ''
@@ -405,6 +406,14 @@ test('the first launch has it chosen with the risk under it, and starts only wit
   expect(ask.after).toContain('Deletes files or data')
   expect(ask.after).not.toContain(RISK.lead)
   expect(ask.sent).toEqual({ askBefore, fullPermission: false, cliSetupDone: true })
+
+  // On Windows not yet: there it asks first until the user chooses otherwise, which they can on the same screen.
+  const windows = await start(false, settingsOf({ cliSetupDone: false, askBefore }), 'win32')
+  expect(windows.words).toContain(FULL_PERMISSION)
+  expect(windows.words).not.toContain(RISK.lead)
+  expect(windows.words).not.toContain('Recommended')
+  expect(windows.sent).toEqual({ askBefore, fullPermission: false, cliSetupDone: true })
+  expect(['darwin', 'linux', undefined, 'win32'].map(isOnAtFirst)).toEqual([true, true, true, false])
 
   const older = await start(false, { askBefore })
   expect(older.words).toContain('Ask me before an agent')

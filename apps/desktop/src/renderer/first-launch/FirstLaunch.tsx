@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { AGENT_NAMES, ago, type Family, type Settings } from '@vecdo/protocol'
+import { AGENT_NAMES, ago, type Family, isOnAtFirst, type Settings } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
 import { Mark } from '../appearance/Brand.tsx'
@@ -41,14 +41,27 @@ const listAgents = (client: EngineClient) => client.request('agent.list', {})
  * The first screen of the app, when the engine has no accounts yet: the agents of this computer, the projects with old
  * chats, and when to ask.
  */
-export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: () => void }) {
+export function FirstLaunch({
+  client,
+  onDone,
+  platform = bridge?.platform,
+}: {
+  client: EngineClient
+  onDone: () => void
+  /** The system of this computer, as Node names it. */
+  platform?: string | undefined
+}) {
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   /** `null` until the engine said them. */
   const [settings, setSettings] = useState<Settings | null>(null)
-  /** Full permission is chosen at first, as the owner decided on 2026-12-25: the user reads its risk under it. */
-  const [way, setWay] = useState<'full' | 'ask'>('full')
+  /**
+   * Full permission is chosen at first, as the owner decided on 2026-12-25: the user reads its risk under it. Where that
+   * is not so yet (`isOnAtFirst`), they can still choose it.
+   */
+  const onAtFirst = isOnAtFirst(platform)
+  const [way, setWay] = useState<'full' | 'ask'>(onAtFirst ? 'full' : 'ask')
   const [adding, setAdding] = useState(false)
   const [showAll, setShowAll] = useState(false)
   /**
@@ -295,7 +308,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       {knows && (
         <>
           <Heading title="Permissions" note="Change it at any time in Settings › When to ask" />
-          <Ways value={way} recommended onChange={setWay} />
+          <Ways value={way} recommended={onAtFirst} onChange={setWay} />
         </>
       )}
       {knows && way === 'full' && (
