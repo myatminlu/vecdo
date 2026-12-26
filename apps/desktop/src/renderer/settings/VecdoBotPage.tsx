@@ -3,7 +3,7 @@ import { useContext, useRef, useState } from 'react'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
 import { Everything } from '../bot/everything.ts'
-import { botLogins, haltedWords, loginDetail, MAY_DO, problemHere, typedNumber } from '../bot/plan.ts'
+import { botLogins, haltedWords, loginDetail, mayDo, problemHere, typedNumber } from '../bot/plan.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
 import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -20,7 +20,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
  * logins that it and its tasks may use, its brakes, the one button that stops all of it, and the notes that it keeps for
- * itself. Only the user changes what is here: the engine gives the bot no tool for it.
+ * itself. Only the user changes what is here, or the bot with full permission when their own words of that turn ask for
+ * it (in-their-place.ts in the engine).
  */
 export function VecdoBotPage({
   state,
@@ -89,6 +90,7 @@ export function VecdoBotPage({
   const { brakes } = bot.board
   /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
   const answers = unasked || (own.answers ?? !bot.on)
+  const full = settings.fullPermission === true
   const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked && !asks) : null
 
   return (
@@ -96,8 +98,10 @@ export function VecdoBotPage({
       <div className={page.content}>
         <h1 className={page.title}>Vecdo Bot</h1>
         <p className={page.intro}>
-          One chat that starts, watches and answers your tasks in every project. Only you change what is on this page:
-          the bot cannot.
+          One chat that starts, watches and answers your tasks in every project.{' '}
+          {full
+            ? 'Only you change what is on this page, here or in your own words to the bot. It never does by itself.'
+            : 'Only you change what is on this page: the bot cannot.'}
         </p>
         <div className={page.gap} />
         <SettingsList label="Vecdo Bot">
@@ -173,16 +177,18 @@ export function VecdoBotPage({
 
         <SettingsHeading
           title="What it may do"
-          note={answers ? 'In the tasks that it leads' : 'Only while it answers'}
+          note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
         />
         <SettingsList label="What it may do">
-          {MAY_DO.map(({ name, detail, how }) => (
+          {mayDo(full).map(({ name, detail, how }) => (
             <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
           ))}
         </SettingsList>
         <p className={page.note}>
-          Vecdo tells from the command itself what it is, never from what an agent says of it. What it cannot tell is
-          yours.
+          Vecdo tells from the command itself what it is, never from what an agent says of it.{' '}
+          {full
+            ? 'What a script hides it does not see. A project that you set to ask first still asks.'
+            : 'What it cannot tell is yours.'}
         </p>
 
         {bot.learned && <BotLearned learned={bot.learned} />}

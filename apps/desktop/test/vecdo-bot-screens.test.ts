@@ -820,6 +820,27 @@ test('its settings have a switch of their own for its answers, which is part of 
   ])
 })
 
+test('its settings say what becomes of each kind of step, with full permission and without it', async () => {
+  const { client } = engine()
+  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const says = async (fullPermission: boolean | null) => {
+    const settings = { vecdoBot: BOT_DEFAULTS, fullPermission } as unknown as Settings
+    return (await draw(createElement(app.VecdoBotPage, { ...props, data: world().data, settings }))).textContent
+  }
+  for (const off of [await says(false), await says(null)]) {
+    expect(off).toContain('Only you change what is on this page: the bot cannot.')
+    expect(off).toContain('Prepared, then you')
+    expect(off).not.toContain('nothing waits for a press')
+  }
+  // Nothing is there to press then, and only their own words let happen what nobody can undo.
+  const on = await says(true)
+  expect(on).toContain('here or in your own words to the bot. It never does by itself.')
+  expect(on).toContain('Only when you write it yourself')
+  expect(on).toContain('Else it is left out, and nothing waits for a press.')
+  expect(on).toContain('Money · passwords, keys and tokens · sign-ins · your devices')
+  for (const old of ['Prepared, then you', 'one click', 'the bot cannot']) expect(on).not.toContain(old)
+})
+
 test('its settings tick only logins, send only what changed, and turn it on with ids of the window', async () => {
   const { data, saya, own } = world({ on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null })
   const { client, of } = engine()

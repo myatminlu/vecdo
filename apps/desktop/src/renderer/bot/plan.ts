@@ -353,8 +353,14 @@ export function botSaid({
 const answeredBy = (answer: string) =>
   answer === PERMISSION.once ? 'allow it once' : answer === PERMISSION.no ? 'not allow it' : `answer “${answer}”`
 
+interface MayDo {
+  name: string
+  detail: string
+  how: string
+}
+
 /** What it may do, for its settings, as the engine has it (authority.ts). Only words: nothing here changes it. */
-export const MAY_DO: { name: string; detail: string; how: string }[] = [
+const MAY_DO: readonly MayDo[] = [
   {
     name: 'Without asking',
     detail:
@@ -379,6 +385,35 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
     how: 'only you',
   },
 ]
+
+/** The same with full permission, where nothing waits for a press (full-permission.ts and in-their-place.ts there). */
+const MAY_DO_IN_FULL: readonly MayDo[] = [
+  {
+    name: 'Without asking',
+    detail:
+      'Start, stop, name and go on with tasks · answer their questions · and in its tasks: commands, scripts and installs in the data guard · push a task’s own branch, with its pull request · tools and sites',
+    how: 'at once',
+  },
+  {
+    name: 'Once Vecdo has kept it',
+    detail: 'Delete files, or empty or change a database on this computer · the git history of a task’s own branch',
+    how: 'Undo for 7 days',
+  },
+  {
+    name: 'Only when you write it yourself',
+    detail:
+      'Production · releases and packages · messages to people · the main branch · data of a database elsewhere · Full access · this page and its brakes. Else it is left out, and nothing waits for a press.',
+    how: 'by your words',
+  },
+  {
+    name: 'Never, and never learned',
+    detail: 'Money · passwords, keys and tokens · sign-ins · your devices',
+    how: 'only you',
+  },
+]
+
+/** What the bot may do, as the settings of the user have it now. */
+export const mayDo = (full: boolean): readonly MayDo[] => (full ? MAY_DO_IN_FULL : MAY_DO)
 
 /** The colour of a state on the board, one of the status colours of the app. */
 export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'
