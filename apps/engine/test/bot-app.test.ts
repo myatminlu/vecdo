@@ -30,6 +30,7 @@ const THEIRS: Does[] = [
   ...(['device.accept', 'device.add', 'device.remove', 'device.startOver', 'device.terminal'] as const),
   ...(['grant.adopt', 'confirmation.answer', 'engine.quit'] as const),
   ...(['account.add', 'account.change', 'account.login', 'account.follow', 'account.separate', 'mcp.login'] as const),
+  ...(['account.signInByCode', 'account.signInCode'] as const),
   ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
   ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
   ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),
