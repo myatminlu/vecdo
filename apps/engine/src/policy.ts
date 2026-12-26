@@ -9923,30 +9923,91 @@ function withoutRepo(args: string[]): string[] {
   return words
 }
 
+/** The options of gh api that take a value, the short ones by their letter. All others stand alone, like -i. */
+const API_SHORT: Record<string, string> = {
+  ...{ X: 'method', H: 'header', f: 'raw-field', F: 'field', q: 'jq', t: 'template', p: 'preview' },
+}
+const API_VALUED = new Set([...Object.values(API_SHORT), 'hostname', 'input', 'cache'])
+const STARTS_QUERY = /^\s*(?:(?:query|mutation|subscription|fragment)\b|[{#])/
+
+/**
+ * What a call of `gh api` is given, as gh reads it: its options with their values, and its places, the endpoint first.
+ * Short options may stand together, like in -iXPUT or -ifevent=APPROVE, where -X and -f would hide behind -i. `rule`: its
+ * words with those taken apart and the method as gh sends it, `null` where they are so already.
+ */
+function apiCall(given: string[]): {
+  options: { name: string; value: string }[]
+  places: string[]
+  rule: string | null
+} {
+  const options: { name: string; value: string }[] = []
+  const places: string[] = []
+  const words: string[] = []
+  let same = true
+  for (let n = 0; n < given.length; n++) {
+    let arg = given[n] ?? ''
+    if (arg === '--') {
+      places.push(...given.slice(n + 1))
+      words.push(...given.slice(n))
+      break
+    }
+    const [, alone, rest] = /^-([ih]+)([^ih=][\s\S]*)$/.exec(arg) ?? []
+    if (alone && rest) {
+      words.push(`-${alone}`)
+      arg = `-${rest}`
+      same = false
+    }
+    const [, long, after] = /^--([\w-]+)(?:=([\s\S]*))?$/.exec(arg) ?? []
+    const [, short = '', joined] = /^-([A-Za-z])(?:=?([\s\S]+))?$/.exec(arg) ?? []
+    const name = long ?? API_SHORT[short]
+    if (name === undefined || !API_VALUED.has(name)) {
+      if (!arg.startsWith('-')) places.push(arg)
+      words.push(arg)
+      continue
+    }
+    const inline = long === undefined ? joined : after
+    const value = inline ?? given[++n] ?? ''
+    options.push({ name, value })
+    if (name === 'method' && value !== value.toUpperCase()) {
+      words.push('-X', value.toUpperCase())
+      same = false
+    } else words.push(arg, ...(inline === undefined ? [value] : []))
+  }
+  return { options, places: places.slice(1), rule: same ? null : ['gh', ...words].join(' ') }
+}
+
 const gh: Rule = (given, at) => {
   const args = withoutRepo(given)
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
   // What gh is given looks for options among all its words, also one after -R, so that it asks rather than miss one.
   const has = (...options: string[]) => given.some((arg) => options.includes(arg))
   if (group === 'api') {
-    const writes = args.some((arg) => /^(-f|-F|--field|--raw-field|--input)/.test(arg))
-    const method = /(?:-X|--method)[ =]?(\w+)/.exec(args.join(' '))?.[1]?.toUpperCase()
-    if (method === 'DELETE') return data('Delete something on GitHub?')
+    const { options, places, rule } = apiCall(given)
+    const valuesOf = (...names: string[]) => options.flatMap(({ name, value }) => (names.includes(name) ? [value] : []))
+    const asked = (concern: Concern): Concern => (rule === null ? concern : { ...concern, rule })
+    // The last one counts for gh, but one that stands before it is there for something.
+    const methods = valuesOf('method').map((method) => method.toUpperCase())
+    if (methods.includes('DELETE')) return asked(data('Delete something on GitHub?'))
     // A query of GraphQL only reads; a mutation changes, and one that deletes is data. One from a file cannot be read.
     // Never by what a field says, like the text of a comment about merging.
-    const isField = (at: number) => /^(-f|-F|--field|--raw-field)$/.test(args[at - 1] ?? '')
-    const graphql = args.some((arg, at) => !isField(at) && /^(https?:\/\/[^/]+\/(api\/)?|\/)?graphql\/?$/i.test(arg))
-    const merges = graphql
-      ? args.some((arg) => MERGING.test(arg))
-      : args.some((arg, at) => !arg.startsWith('-') && !isField(at) && MERGES_AT.test(arg))
-    const changes = push(merges ? 'Merge the pull request?' : 'Change something on GitHub?')
-    if (graphql && method === undefined) {
-      const query = args.map((arg, at) => (isField(at) ? arg : '')).join(' ')
-      if (/\bmutation\b[\s\S]*\bdelete\w*/i.test(query)) return data('Delete something on GitHub?')
-      const unseen = /\bquery=@/.test(query) || args.includes('--input')
-      return unseen || /\bmutation\b/i.test(query) || !/\bquery\s*=/.test(query) ? changes : null
+    const fields = valuesOf('field', 'raw-field')
+    const graphql = places.some((place) => /^(https?:\/\/[^/]+\/(api\/)?|\/)?graphql\/?$/i.test(place))
+    const merges = graphql ? given.some((arg) => MERGING.test(arg)) : places.some((place) => MERGES_AT.test(place))
+    const changes = asked(push(merges ? 'Merge the pull request?' : 'Change something on GitHub?'))
+    const hasInput = valuesOf('input').length > 0
+    // A second place is none that gh takes, so what the shell puts there are options, which nobody sees here.
+    if (places.slice(1).some((place) => /^[$`]/.test(place))) return changes
+    if (graphql && methods.length === 0) {
+      const query = fields.join(' ')
+      if (/\bmutation\b[\s\S]*\bdelete\w*/i.test(query)) return asked(data('Delete something on GitHub?'))
+      const queries = fields.flatMap((field) => (field.startsWith('query=') ? [field.slice('query='.length)] : []))
+      // Like one from a file or a variable, which does not begin as a query does.
+      const unseen = hasInput || queries.length === 0 || !queries.every((one) => STARTS_QUERY.test(one))
+      return unseen || /\bmutation\b/i.test(query) ? changes : null
     }
-    return (method ?? (writes ? 'POST' : 'GET')) === 'GET' ? null : changes
+    // A method that a variable names may be any.
+    const reads = methods.length > 0 ? methods.every((method) => method === 'GET') : fields.length === 0 && !hasInput
+    return reads ? null : changes
   }
   // With --delete-branch, a merge or a close also deletes the branch of the pull request on the server, like
   // git push --delete: asked every time, so that a standing permission to merge, or Full access, never covers it.

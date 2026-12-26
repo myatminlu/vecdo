@@ -28,9 +28,12 @@ const GITHUB = new RegExp(
 )
 /** What a registry of packages says of one: its authors wrote it. */
 const REGISTRY = /(?:^|[\s;&|(`"'/])(?:npm|pnpm|yarn|bun)\s+(?:view|info|show|search|v)\s+[^-\s]/
-/** What git gets from a server, with the words after it. */
+/**
+ * What git gets from a server, with the words after it. Each option of git before it fits in one way only: where one fits
+ * in two, a line of many takes longer with each, up to forever.
+ */
 const GIT_GETS =
-  /(?:^|[\s;&|(`"'/])git\s+(?:-[Cc]\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(clone|fetch|pull|submodule\s+add)\b([^\n;|&]*)/g
+  /(?:^|[\s;&|(`"'/])git\s+(?:-[Cc]\s+\S+\s+|-(?![Cc]\s)[\w-]+(?:=\S+)?\s+)*(clone|fetch|pull|submodule\s+add)\b([^\n;|&]*)/g
 const SERVER = /\b(?:https?|ssh|git|ftps?):\/\/|(?:^|[\s"'])[\w.-]+@[\w.-]+:/
 const JSON_FIELDS = /--json[\s=]+["']?([\w,]+)/i
 const WORDS_OF_OTHERS = /body|comments|reviews|title|text|author/i

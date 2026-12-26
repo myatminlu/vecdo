@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { BrowserMessage } from '@vecdo/client'
-import type { BrowserCommand, BrowserReply, ChatEvent, Turn } from '@vecdo/protocol'
+import type { BrowserCommand, BrowserReply, ChatEvent, PressedElement, Turn } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -296,25 +296,55 @@ test('what Vecdo Bot allowed for a site is looking alone, and a page of the web 
   expect(readOutside).toHaveBeenCalledTimes(1)
 })
 
+/** What the app tells of an element before a click (`about`). */
+const element = (role: string, says: string[], more: Partial<PressedElement> = {}) =>
+  JSON.stringify({ role, says, to: null, whole: true, ...more } satisfies PressedElement)
+
 test('with full permission a site needs nobody, but a button there that nobody takes back is the user’s', async () => {
   const { client, chat, commands, say, answerWith } = await setup()
   await client.request('settings.set', { fullPermission: true })
-  const page = [
-    '- button "Merge pull request" [e1]',
-    '- button "Comment" [e2]',
-    '- link "Merge pull request" [e3] to /shop/pull/12',
-    '- textbox "Leave a comment" [e4]',
-    '- textbox "Search or jump to…" [e5]',
-  ].join('\n')
   const url = 'https://github.example.com/shop/pull/12'
-  answerWith((command) => ({ ...shop(command), url, text: command.action === 'look' ? page : '' }))
+  const files = `${url}/files`
+  const elements: Record<string, string> = {
+    e1: element('button', ['Merge pull request']),
+    e2: element('button', ['Comment']),
+    e3: element('link', ['Files changed'], { to: files }),
+    e4: element('textbox', ['Leave a comment']),
+    e5: element('textbox', ['Search or jump to…']),
+    e6: element('link', ['Delete the branch'], { to: files }),
+    e7: element('link', [], { to: files }),
+    e8: element('clickable', []),
+    e9: element('clickable', ['Shop'], { whole: false }),
+  }
+  const answers = (command: BrowserCommand): BrowserReply => {
+    if (command.action !== 'about') return { ...shop(command), url, text: '' }
+    const text = elements[command.ref]
+    return text ? { ...shop(command), url, text } : { ok: false, error: 'There is no such element' }
+  }
+  answerWith(answers)
   const clicked = () => commands.flatMap(({ command }) => (command.action === 'click' ? [command.ref] : []))
 
   expect(await say(tool('browser_open', { url }))).toContain('Shop at')
   await say(tool('browser_click', { element: 'e2' }))
+  // The app clicks it only while it is what was judged.
+  expect(commands.at(-1)?.command).toEqual({ action: 'click', ref: 'e2', about: elements.e2 })
   await say(tool('browser_click', { element: 'e3' }))
   expect(clicked()).toEqual(['e2', 'e3'])
   expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(/^Failed: This is not possible now/)
+  // A link that may do more than lead somewhere is opened by its address, which only shows a page.
+  for (const ref of ['e6', 'e7'])
+    expect(await say(tool('browser_click', { element: ref })), ref).toContain(`with browser_open instead: ${files}`)
+  // Nothing goes to what says nothing, says too much or is not there.
+  expect(await say(tool('browser_click', { element: 'e8' }))).toMatch(/^Failed: This is not possible now/)
+  expect(await say(tool('browser_click', { element: 'e9' }))).toContain('Click something smaller in it')
+  expect(await say(tool('browser_click', { element: 'e10' }))).toContain('There is no such element')
+  // Nor to a page that came in between.
+  answerWith((command) => {
+    const reply = answers(command)
+    return command.action === 'about' && reply.ok ? { ...reply, url: 'https://other.example.com/' } : reply
+  })
+  expect(await say(tool('browser_click', { element: 'e2' }))).toContain('the page is another one now')
+  answerWith(answers)
   expect(clicked()).toEqual(['e2', 'e3'])
   // Nor by a script, which Vecdo does not see as it sees a button: the browser itself lets it only read there.
   const script = 'document.querySelector("button").click()'
@@ -335,17 +365,22 @@ test('with full permission a site needs nobody, but a button there that nobody t
   // It stands on the list of the user, nobody was asked, and what went on without a question is in the log.
   expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
   const { board } = await client.request('bot.get', {})
-  expect(board?.aside).toMatchObject([
-    { category: 'tool', title: 'Press "Merge pull request" on github.example.com', detail: url, chatId: chat.id },
+  const aside = board?.aside?.map(({ category, title, detail, chatId }) => ({ category, title, detail, chatId })) ?? []
+  expect(aside).toHaveLength(2)
+  for (const title of [
+    'Press "Merge pull request" on github.example.com',
+    'Press a button without words on github.example.com',
   ])
+    expect(aside).toContainEqual({ category: 'tool', title, detail: url, chatId: chat.id })
   const { passed } = await client.request('passed.list', {})
   expect(new Set(passed.map(({ title, by }) => `${title}: ${by}`))).toEqual(
     new Set(['Use github.example.com in the browser: fullPermission']),
   )
   // On this computer, like in the app of the task, a button is only a button.
-  answerWith((command) => ({ ...shop(command), text: command.action === 'look' ? page : '' }))
+  answerWith((command) => ({ ...shop(command), text: '' }))
   await say(tool('browser_click', { element: 'e1' }))
   expect(clicked()).toEqual(['e2', 'e3', 'e1'])
+  expect(commands.at(-1)?.command).toEqual({ action: 'click', ref: 'e1' })
 })
 
 test('a site that the user allowed themselves is theirs to use, also with full permission', async () => {

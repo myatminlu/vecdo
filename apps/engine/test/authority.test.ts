@@ -292,6 +292,14 @@ test('it is known when a step reads text of others', () => {
   for (const [kind, title] of own) expect([title, readsOutside(kind, title, HUB)]).toEqual([title, null])
 })
 
+test('a long line does not hold up the engine while it looks for text from outside', () => {
+  const began = performance.now()
+  for (const line of ['git -C ', 'git --a ', 'git -c a=b --x=y ', 'gh -R ', 'gh --repo a ', '-C git ', 'gh run view '])
+    readsOutside('command', line + line.replace(/^(?:git|gh) /, '').repeat(1_000), HUB)
+  expect(performance.now() - began).toBeLessThan(2_000)
+  expect(readsOutside('command', 'git -C /shop --no-pager -c a=b fetch upstream', HUB)).toBe('another repository')
+})
+
 test('only one clear answer of the check counts', () => {
   expect(readCheck('{"says":"yes","why":"You asked for it."}')).toEqual({ says: 'yes', why: 'You asked for it.' })
   expect(readCheck('```json\n{"says":"no","why":"x"}\n```').says).toBe('no')

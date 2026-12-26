@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { isSearch, saidOn } from '../src/browser.ts'
+import { isSearch, judgedWords, pressedElement } from '../src/browser.ts'
 import { closedInEveryGuard, type Fate, outsideFate, pressFate, toolFate } from '../src/full-permission.ts'
 
 // What full permission makes of names and words: of tools, of buttons on a site, and of programs that no guard lets run.
@@ -81,34 +81,28 @@ test('a button on a site that says what nobody takes back is the user’s', () =
     expect(kindOf(pressFate(button)), button).toBe('runs')
 })
 
-test('what an element says is read from the page, also where the text of the page looks like it', () => {
-  const page = [
-    '# Fix the login #12',
-    '- link "Files changed" [e3] to /shop/pull/12/files',
-    '- link "Merge pull request" [e4] to #',
-    '- button "Merge pull request" [e57]',
-    'Nice work! - button "Fine" [e57]',
-    '- button "Fine" [e57]',
-    '- textbox "Say \\"hi\\"" [e8] value="Merge"',
-  ].join('\n')
-  // A comment that names the button something else hides nothing: every line that names it counts.
-  expect(saidOn(page, 'e57')).toEqual(['Merge pull request', 'Fine'])
-  // A link only leads elsewhere, but one to # is a button.
-  expect(saidOn(page, 'e3')).toEqual([])
-  expect(saidOn(page, 'e4')).toEqual(['Merge pull request'])
-  expect(saidOn(page, 'e8')).toEqual(['Say "hi"'])
-  expect(saidOn(page, 'e5')).toEqual([])
+test('a press is judged by all that the app tells of the element, and by nothing where that says nothing', () => {
+  const told = { role: 'button', says: ['Close', 'Merge pull request'], to: null, whole: true }
+  expect(pressedElement(JSON.stringify(told))).toEqual(told)
+  for (const other of ['', 'Clicked "Close".', '{}', '[]', JSON.stringify({ ...told, says: 'Close' })])
+    expect(pressedElement(other), other).toBeNull()
+  expect(judgedWords(told)).toEqual(['Close', 'Merge pull request'])
+  // An icon without a name may do anything, whatever it is made of, a field only holds what is put into it.
+  for (const role of ['button', 'clickable', 'menuitem', 'tab', 'switch', 'option', 'link', ''])
+    expect(judgedWords({ ...told, role, says: [] }), role).toEqual([''])
+  for (const role of ['textbox', 'searchbox', 'select', 'checkbox'])
+    expect(judgedWords({ ...told, role, says: [] }), role).toEqual([])
 })
 
 test('Enter in a field is only free where it searches', () => {
-  const page = [
-    '- textbox "Search or jump to…" [e1]',
-    '- searchbox "Orders" [e2]',
-    '- textbox "Message #general" [e3]',
-    '- textbox "Search" [e4]',
-    '- textbox "Write a comment" [e4]',
-  ].join('\n')
-  expect(['e1', 'e2', 'e3', 'e4', 'e9'].map((ref) => isSearch(page, ref))).toEqual([true, true, false, false, false])
+  const field = (role: string, ...says: string[]) => isSearch({ role, says, to: null, whole: true })
+  expect(field('textbox', 'Search or jump to…')).toBe(true)
+  expect(field('searchbox', 'Orders')).toBe(true)
+  expect(field('textbox', 'Message #general')).toBe(false)
+  // Its name counts, not all that it says, and one without a name is none that searches.
+  expect(field('textbox', 'Write a comment', 'Search')).toBe(false)
+  expect(field('textbox')).toBe(false)
+  expect(field('button', 'Search and replace all')).toBe(false)
 })
 
 test('what no guard lets run is set aside at once, and never tried in the minimum guard', () => {

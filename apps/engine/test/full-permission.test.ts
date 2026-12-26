@@ -233,6 +233,15 @@ posix('a call of the API of GitHub that hides something in it is the user’s', 
     // What the shell puts there.
     `gh api graphql -f query="mutation { ${easy.replaceAll('"', '\\"')} $MORE }"`,
     'gh api repos/a/b/pulls/3/reviews -f event=$HOW',
+    // Options that hide behind another one, in the ways that gh reads them.
+    'gh api -iXPUT repos/a/b/pulls/3/merge',
+    'gh api repos/a/b/issues/3 -iX PUT',
+    'gh api repos/a/b/issues/3 -Xput',
+    'gh api repos/a/b/issues/3 -X "$HOW"',
+    'gh api repos/a/b/releases -iftag_name=v1',
+    'gh api repos/a/b/pulls/3/reviews -ifevent=APPROVE',
+    'gh api repos/a/b/pulls/3/reviews -iF event=APPROVE',
+    'gh api graphql -f query="$ASKED"',
     'gh api repos/a/b/pulls/3/reviews -f event=approve',
     'gh api repos/a/b/issues/3 -f title=x $MORE',
   ])

@@ -3502,7 +3502,13 @@ export const BrowserCommand = z.discriminatedUnion('action', [
   /** The text of the page with its buttons, links and fields, each with a name like `e12`. */
   z.object({ action: z.literal('look') }),
   z.object({ action: z.literal('screenshot') }),
-  z.object({ action: z.literal('click'), ref: ElementRef }),
+  /**
+   * What an element is and says, as the JSON of `PressedElement`: what Vecdo judges before a click on a site that the user
+   * did not allow themselves.
+   */
+  z.object({ action: z.literal('about'), ref: ElementRef }),
+  /** `about`: what `about` told of the element. Then it is only clicked while that is so, and nothing else gets the click. */
+  z.object({ action: z.literal('click'), ref: ElementRef, about: z.string().max(200_000).optional() }),
   /** Types into a field in place of what it has. Never into a password or a code: the user signs in themselves. */
   z.object({ action: z.literal('type'), ref: ElementRef, text: z.string().max(20_000), submit: z.boolean() }),
   /** A key, like Enter, Escape, Tab or ArrowDown, to the element that has the focus. */
@@ -3519,6 +3525,18 @@ export const BrowserCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('wait'), text: z.string().max(200).nullable(), seconds: z.number().min(0).max(30) }),
 ])
 export type BrowserCommand = z.infer<typeof BrowserCommand>
+
+/** What the app tells of an element before it is clicked, see `about` of `BrowserCommand`. */
+export const PressedElement = z.object({
+  role: z.string(),
+  /** All that it says, the name that `look` gives it first: also what an icon in it is called, and a button around it. */
+  says: z.array(z.string()),
+  /** Where a link leads, `null` for what leads nowhere by itself, like a button or a link to #. */
+  to: z.string().nullable(),
+  /** `false` when it says more than that. */
+  whole: z.boolean(),
+})
+export type PressedElement = z.infer<typeof PressedElement>
 
 /** What the app answers. `picture` is a screenshot, as base64. */
 export const BrowserReply = z.discriminatedUnion('ok', [

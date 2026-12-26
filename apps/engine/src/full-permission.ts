@@ -182,7 +182,7 @@ const EASY_MUTATIONS = new Set(
  * one. `rest` is what comes after it.
  */
 function mutationIn(query: string): { fields: string[]; rest: string } | null {
-  const head = /^\s*mutation\b\s*\w*\s*(?:\([^(){}#]*\)\s*)?\{/.exec(query)
+  const head = /^\s*mutation\b\s*(?:\w+\s*)?(?:\([^(){}#]*\)\s*)?\{/.exec(query)
   if (!head) return null
   const closes: Record<string, string> = { '{': '}', '(': ')', '[': ']' }
   const open = ['}']

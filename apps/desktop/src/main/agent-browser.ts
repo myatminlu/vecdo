@@ -2,7 +2,15 @@ import type { BrowserCommand, BrowserReply } from '@vecdo/protocol'
 import type { WebContents } from 'electron'
 import { opensInBrowser } from '../shared/browser.ts'
 import { type Browsers, devtools } from './browser.ts'
-import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsScript } from './page-scripts.ts'
+import {
+  AGENT_WORLD,
+  aboutScript,
+  fieldScript,
+  lookScript,
+  pointScript,
+  scrollScript,
+  showsScript,
+} from './page-scripts.ts'
 import { type Read, readByScript, readWorld, type Send } from './read-script.ts'
 
 // What an agent does in the page of its task, which the user sees in the panel. It acts through the DevTools protocol of
@@ -73,9 +81,25 @@ async function picture(browsers: Browsers, tab: string): Promise<{ mediaType: st
   return { mediaType: 'image/png', data: image.toPNG().toString('base64') }
 }
 
+/** Where `pointScript` found an element, or why it cannot be clicked. */
+interface Point {
+  missing?: boolean
+  changed?: boolean
+  invisible?: boolean
+  taken?: string
+  x?: number
+  y?: number
+  name?: string
+  covered?: string | null
+}
+
 const failure = (error: string): BrowserReply => ({ ok: false, error })
 
 const GONE = 'There is no such element on the page now. Look at the page again with browser_look.'
+const CHANGED =
+  'Nothing was clicked: this element changed in that moment. Look at the page again with browser_look, and then click it.'
+const takenBy = (other: string) =>
+  `Nothing was clicked: "${other}" would get the click there, and not this element. Click that one, or close what is in the way first.`
 const CLOSED = 'The user closed the browser of this task. Open the page again with browser_open when you need it.'
 
 /** Does what an agent asked in the page of `tab`, and answers with the page after it. */
@@ -121,23 +145,29 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       }
       return { ok: true, url: contents.getURL(), title: contents.getTitle(), text: '', picture: shot }
     }
+    case 'about': {
+      const { about } = (await inWorld(contents, aboutScript(command.ref))) as { about?: string }
+      return about === undefined ? failure(GONE) : reply(about, contents, false)
+    }
     case 'click': {
-      const point = (await inWorld(contents, pointScript(command.ref))) as {
-        missing?: boolean
-        invisible?: boolean
-        x?: number
-        y?: number
-        name?: string
-        covered?: string | null
+      const find = async () => (await inWorld(contents, pointScript(command.ref, command.about))) as Point
+      let point = await find()
+      const tools = await devtools(contents)
+      if (tools && command.about !== undefined && point.x !== undefined && point.y !== undefined) {
+        // What the mouse brings up there by itself, like a card over the button, comes before the click.
+        await tools.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y })
+        await wait(50)
+        point = await find()
       }
       if (point.missing) return failure(GONE)
+      if (point.changed) return failure(CHANGED)
+      if (point.taken !== undefined) return failure(takenBy(point.taken))
       if (point.invisible || point.x === undefined || point.y === undefined) {
         return failure(
           `${point.name ? `"${point.name}"` : 'This element'} cannot be seen on the page, so it cannot be clicked.`,
         )
       }
       const { x, y } = point
-      const tools = await devtools(contents)
       if (tools) {
         await tools.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
         for (const type of ['mousePressed', 'mouseReleased']) {
