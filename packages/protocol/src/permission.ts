@@ -39,7 +39,7 @@ export const FULL_PERMISSION_RISK = {
 
 /** What still holds an agent back, whatever it is talked into, and where that ends. */
 export const STILL_GUARDED =
-  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys. On a Mac, a command that the guard blocks runs outside it, where your files are open to it, but not in a task that read something from outside, like a web page.'
+  'In the data guard its commands still cannot change your other files, nor read the files of your passwords and keys, and what the guard blocks is set aside for you. But Vecdo does not see what a script hides: it could also push, merge or publish with the logins of your tools.'
 
 /** Three names at most, and how many more there are. */
 export function namesOf(projects: readonly Pick<Project, 'name'>[]): string {
@@ -111,10 +111,16 @@ export const doneWords = (count: number): string => `Done without asking · ${co
 /**
  * A command as it really is, for whoever reads what was done or decides about it: what a screen does not show, what moves
  * its cursor and what turns the words around is written out, like `\u{202e}`, so that no command looks like another one.
+ * But what joins or parts the letters of a language like Burmese, or makes a picture of an emoji, after such a letter.
  */
 export const withHiddenShown = (text: string): string =>
   text
     .replaceAll('\r\n', '\n')
-    .replace(/[\p{Cc}\p{Bidi_Control}]/gu, (one) =>
-      one === '\n' || one === '\t' ? one : `\\u{${(one.codePointAt(0) ?? 0).toString(16)}}`,
-    )
+    .replace(/[\p{Cc}\p{Cf}\p{Bidi_Control}\p{Default_Ignorable_Code_Point}]/gu, (one, at: number, whole: string) => {
+      if (one === '\n' || one === '\t') return one
+      if (/\u200b|\u200c|\u200d|\ufe0f/.test(one) && whole.charCodeAt(at - 1) > 0xff) return one
+      return `\\u{${(one.codePointAt(0) ?? 0).toString(16)}}`
+    })
+
+/** The same of a name or a title, which is one line. */
+export const nameWithHiddenShown = (text: string): string => withHiddenShown(text).replace(/\s+/g, ' ')

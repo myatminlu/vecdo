@@ -3513,6 +3513,8 @@ export const BrowserCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('logs') }),
   /** JavaScript in the page, like to read the state of the app. Its result as JSON. */
   z.object({ action: z.literal('run'), script: z.string().min(1).max(20_000) }),
+  /** The same on a site that the user did not allow themselves: the browser stops what would do more than read. */
+  z.object({ action: z.literal('read'), script: z.string().min(1).max(20_000) }),
   /** Until the page shows `text`, or `seconds` pass. */
   z.object({ action: z.literal('wait'), text: z.string().max(200).nullable(), seconds: z.number().min(0).max(30) }),
 ])

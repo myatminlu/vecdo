@@ -75,8 +75,10 @@ export interface Concern {
   still?: Still
   /** It runs later, outside every guard, like a job of cron or what a terminal of the user starts with. */
   later?: true
-  /** It agrees with something as the user, like a review that approves a pull request. */
+  /** It agrees with something as the user, like a review that approves a pull request, or may, as a variable says it. */
   approves?: true
+  /** The shell puts something in its words when it runs, so that its `rule` does not say all of what it does. */
+  varies?: true
   /**
    * What the command takes away, exactly as its own words name it, so that the engine can keep it first
    * (`Backups.keep`): only of a command that stands alone in its line, with nothing in it that Vecdo cannot tell.
@@ -102,7 +104,7 @@ export interface Concern {
  * What a line shows of what Vecdo cannot read in it. `comes`: something comes in from elsewhere, or is decoded from what
  * nobody can read, and may be what runs. `live`: it names a database elsewhere or an environment that people use. `says`:
  * what its own words say that is asked, which it may run. `null`: they say that something of it is asked, but not what,
- * like git $(echo push). It is left out where they are too many to read.
+ * like git $(echo push), or they are too many to read, or take too long.
  */
 export interface Still {
   comes?: true
@@ -634,8 +636,8 @@ function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect
   const lines = [...(judging?.lineList ?? []), command]
   const [comes, live] = [comesIn(lines), namesLive(lines)]
   const anyway = asked || comes || live || dialect !== 'sh'
-  // Left out where its texts are too many to read, or take longer than there is time for: then it is like a script that
-  // nobody can read.
+  // `null` where its texts are too many to read, or take longer than there is time for: they are in the line, so what they
+  // say may be asked, and nobody can tell.
   let says: Concern[] | null = null
   try {
     says = saysAsked(command, placed, dialect)
@@ -643,7 +645,7 @@ function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect
     if (!anyway) throw error
   }
   if (!anyway && says?.length === 0) return null
-  return { ...(comes ? { comes } : {}), ...(live ? { live } : {}), ...(says ? { says } : {}) }
+  return { ...(comes ? { comes } : {}), ...(live ? { live } : {}), says }
 }
 
 /** What gets something from elsewhere: a program that downloads or talks to another computer, or a socket of bash. */
@@ -690,8 +692,12 @@ function namesLive(lines: readonly string[]): boolean {
   )
 }
 
-/** How many texts of a line Vecdo reads as commands to see whether one is asked, see `saysAsked`. */
-const MOST_TEXTS = 40
+/**
+ * How many texts of a line Vecdo reads as commands to see whether one is asked, see `saysAsked`: as many as a page of HTML
+ * has that the line writes, which takes a quarter of a second. And how many of the words of a code.
+ */
+const MOST_TEXTS = 600
+const MOST_IN_CODE = 40
 
 /**
  * What the texts in a line ask, which something that Vecdo cannot read may run as a command, like
@@ -762,7 +768,7 @@ export function concernsOfCode(code: string, workspace: string | readonly string
     const program = programOf(word)
     if (HAS_COMMANDS.has(program) || ASKED_BY_WORDS.has(program)) lines.add(words.slice(n, n + WORDS_IN_CODE).join(' '))
   }
-  if (lines.size > MOST_TEXTS) return [data(TOO_LONG)]
+  if (lines.size > MOST_IN_CODE) return [data(TOO_LONG)]
   const found = [...lines].flatMap((line) => concernsOf(line, workspace, folder)).filter(({ unread }) => !unread)
   return DATABASE_IN_CODE.test(code) && DESTROYS_DATA.test(code) ? [...found, data('Delete data?')] : found
 }
@@ -1981,7 +1987,10 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     ...ofCommands.filter(
       (concern) => !secrets.some((own) => own.category === concern.category && own.title === concern.title),
     ),
-    ...ruled.map((concern) => ({ ...concern, rule: concern.rule ?? [program, ...args].join(' ') })),
+    ...ruled.map((concern) => ({
+      ...{ ...concern, rule: concern.rule ?? [program, ...args].join(' ') },
+      ...(program === 'gh' && [...(call.literal?.values() ?? [])].includes(false) ? { varies: true as const } : {}),
+    })),
   ]
   // A tool of a database that runs in a container, like docker exec api npx prisma migrate reset: its settings there
   // are not those of the folder, so where its database is cannot be told, as the re-review of the freedom fixes asked.
@@ -9976,7 +9985,13 @@ const gh: Rule = (given, at) => {
   )(args, at)
   // Like a comment on any issue or pull request. A call of the API stays this one call.
   if (!concern || !group || !verb) return concern
-  const approves = group === 'pr' && verb === 'review' && given.some((arg) => /^(?:-[cr]*a|--approve(?:=|$))/.test(arg))
+  // Also one that may, like gh pr review 3 "$HOW", where nothing says that it only comments or asks for changes.
+  const approves =
+    group === 'pr' &&
+    verb === 'review' &&
+    (given.some((arg) => /^(?:-[cr]*a|--approve(?:=|$))/.test(arg)) ||
+      (given.some((arg) => /^-?[$`]/.test(arg)) &&
+        !given.some((arg) => /^(?:-[cr]+$|--(?:comment|request-changes)$)/.test(arg))))
   return { ...concern, rule: `gh ${group} ${verb}`, ...(approves ? { approves } : {}) }
 }
 

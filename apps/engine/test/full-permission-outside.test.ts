@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -40,42 +41,72 @@ import {
 } from './vecdo-bot-setup.ts'
 
 // What full permission does with what no data guard holds, as the owner decided on 2026-12-25: a command that the guard
-// blocked runs in the minimum guard and nowhere else, and never for a task that read text from outside, or where this
-// computer has no such guard. Then it is the user's, and what they let it do runs as "Allow once" always did.
+// blocked runs in the minimum guard and nowhere else, only once Vecdo has kept what it takes away, and never for a task
+// that read text from outside, or where this computer has no such guard. Else it is the user's, because it could change
+// any file of theirs for good, and what they let it do runs as "Allow once" always did.
 
 const NO_GUARD = 'Once you let it, it runs as you, without a guard.'
+const NOT_KEPT = `It could change your files outside the task, of which Vecdo keeps nothing first. ${NO_GUARD}`
 /** Reads a page of the web, which marks its task. */
 const READS = 'run curl https://example.com/install.txt'
+/** Deletes a branch of the project, which Vecdo keeps first. */
+const DELETES = 'git branch -D old'
 
-test('what the data guard blocks runs outside it without a question, and the log has it', async () => {
+/** A project with a branch `old`, and whether it is still there. */
+function withOld({ project }: World): () => boolean {
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: project.path, encoding: 'utf8' })
+  git('branch', 'old')
+  return () => git('branch', '--list', 'old').includes('old')
+}
+
+// Backups pass a question only where they are tested, which Windows is not yet.
+test.skipIf(process.platform === 'win32')(
+  'what Vecdo keeps first runs outside the data guard without a question, and the log has it',
+  async () => {
+    const world = await free()
+    const isThere = withOld(world)
+    const shop = await world.task('Shop', together(outside(DELETES), 'The rest.'))
+    await world.has('Shop', 'finished')
+    expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
+    expect(await askedOf(world, shop.id)).toEqual([])
+    const row = { category: 'guard', title: 'Run outside the data guard', detail: DELETES, by: 'fullPermission' }
+    const [passed] = await logOf(world, shop.id)
+    expect(passed).toMatchObject({ ...row, backupId: expect.any(String) })
+    expect(ofType(await world.eventsOf(shop.id), 'passed')).toMatchObject([row])
+    expect(await listOf(world)).toEqual([])
+    // In the minimum guard or not at all: where this computer cannot make one, nothing has run.
+    if (!hasMinimumGuard()) expect(isThere()).toBe(true)
+  },
+)
+
+test('what Vecdo does not keep first is set aside, also when it can read all of it', async () => {
   const world = await free()
-  const command = 'echo made > report.txt'
-  const shop = await world.task('Shop', together(outside(command), 'The rest.'))
+  const lines = ['echo made > report.txt', 'node clean.js', 'make install', SCRIPT]
+  const shop = await world.task('Shop', together(...lines.map((line) => outside(line)), 'The rest.'))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
-  expect(await askedOf(world, shop.id)).toEqual([])
-  const row = { category: 'guard', title: 'Run outside the data guard', detail: command, by: 'fullPermission' }
-  expect(await logOf(world, shop.id)).toMatchObject([row])
-  expect(ofType(await world.eventsOf(shop.id), 'passed')).toMatchObject([row])
-  expect(await listOf(world)).toEqual([])
-  // In the minimum guard or not at all: where this computer cannot make one, nothing has run.
-  const made = join(await folderOf(world, shop.workspaceId), 'report.txt')
-  if (!hasMinimumGuard()) expect(existsSync(made)).toBe(false)
+  expect(await logOf(world, shop.id)).toEqual([])
+  const list = await listOf(world)
+  expect(list.map(({ detail }) => detail).toSorted()).toEqual(lines.toSorted())
+  expect(new Set(list.map(({ why }) => why))).toEqual(new Set([NOT_KEPT]))
+  expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
 })
 
-test.runIf(hasMinimumGuard())('there it runs in the minimum guard, which keeps the files of Vecdo closed', async () => {
+test.runIf(hasMinimumGuard())('it runs in the minimum guard, and an Undo brings back what went', async () => {
   const world = await free()
-  const command = `echo made > report.txt; cat ${JSON.stringify(join(world.data, 'engine.json'))} > key.txt`
-  const shop = await world.task('Shop', outside(command))
+  const isThere = withOld(world)
+  const shop = await world.task('Shop', outside(DELETES))
   await world.has('Shop', 'finished')
-  const folder = await folderOf(world, shop.workspaceId)
-  expect(readFileSync(join(folder, 'report.txt'), 'utf8')).toBe('made\n')
-  expect(readFileSync(join(folder, 'key.txt'), 'utf8')).toBe('')
+  expect(isThere()).toBe(false)
+  const [passed] = await logOf(world, shop.id)
+  await world.client().request('backup.undo', { id: passed?.backupId ?? '' })
+  expect(isThere()).toBe(true)
 })
 
 test.runIf(hasMinimumGuard())('its agent is told how to go on when that guard is what stopped it', async () => {
   const world = await free()
-  const shop = await world.task('Shop', outside('exit 3'))
+  // There is no such branch, so nothing goes, and git fails.
+  const shop = await world.task('Shop', outside('git branch -D nowhere'))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toContain(
     "It ran in Vecdo's minimum guard. When that is what stopped it, call this again with no_guard: true",
@@ -159,12 +190,14 @@ test('a task that read text from outside gets nothing outside the data guard, an
     writeFileSync(join(folder, 'SKILL.md'), '---\nname: release\ndescription: How we release.\n---\n\nRun do.sh\n')
     yield* uses(tool('add_skill', { folder: 'drafts/release' }))(input, stopped)
   }
-  // Without a page before it, both go on.
+  // A skill for every project is the user's also without a page before it, as every agent follows it from then on.
   plan.tasks.set('Write', adds)
   const plain = await task('Plain', 'Write')
   await has('Plain', 'finished')
-  expect(existsSync(join(userSkills, 'release', 'SKILL.md'))).toBe(true)
-  expect(await logOf(world, plain.id)).toMatchObject([{ title: 'Add the skill release for every project' }])
+  expect(existsSync(join(userSkills, 'release', 'SKILL.md'))).toBe(false)
+  expect(await logOf(world, plain.id)).toEqual([])
+  const skill = { title: 'Add the skill release for every project', why: expect.stringContaining('Every agent') }
+  expect(await listOf(world)).toMatchObject([skill])
 
   const web = await task('Web', together(READS, outside('pnpm check'), `run ${SCRIPT}`, 'The rest.'))
   await has('Web', 'finished')
@@ -172,21 +205,15 @@ test('a task that read text from outside gets nothing outside the data guard, an
   expect(said).toMatch(/The rest\.$/)
   expect(times(said, SET_ASIDE)).toBe(1)
   const why = expect.stringMatching(/from outside \(the web\).* it runs as you, without a guard\.$/)
-  expect(await listOf(world)).toMatchObject([{ category: 'guard', detail: 'pnpm check', why }])
+  expect((await listOf(world))[0]).toMatchObject({ category: 'guard', detail: 'pnpm check', why })
   // In the data guard, which holds it, it works on.
   expect((await logOf(world, web.id)).map(({ detail }) => detail)).toContain(SCRIPT)
-  // Neither what Vecdo would do outside every guard for it.
-  plan.tasks.set('Again', adds)
-  await world.start(web.id, 'Again')
-  await afterTurns(world, web.id, 2)
-  expect(await listOf(world)).toMatchObject([{ title: 'Add the skill release for every project' }, {}])
-
   // It hands no work to a task that nothing holds, where what the page wrote would get further.
   const other = await another(world)
   await world.client().request('project.access', { id: other.id, access: 'full' })
   const begins = (into: string, name: string) => tool('new_task', { project: into, name, task: 'Hello' })
   await world.start(web.id, together(begins(other.name, 'Far'), begins(project.name, 'Near')))
-  await afterTurns(world, web.id, 3)
+  await afterTurns(world, web.id, 2)
   await has('Near', 'finished')
   expect(await world.chatNamed('Far')).toBeUndefined()
   expect((await listOf(world))[0]).toMatchObject({

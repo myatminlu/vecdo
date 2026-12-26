@@ -1,4 +1,4 @@
-import { type BotAside, type Decision, withHiddenShown } from '@vecdo/protocol'
+import { type BotAside, type Decision, nameWithHiddenShown, withHiddenShown } from '@vecdo/protocol'
 import { doneTitle } from './done.ts'
 import { bold, dim } from './print.ts'
 
@@ -53,11 +53,11 @@ function one({ project, name, title, detail, cut, folder, why, times }: BotAside
   const more = lines.length - COMMAND_LINES
   const shown = more > 1 ? lines.slice(0, COMMAND_LINES) : lines
   return [
-    `${id}  ${bold(doneTitle(title))}  ${dim([project, name].filter(Boolean).join(' · '))}`,
+    `${id}  ${bold(doneTitle(title))}  ${dim(plain([project, name].filter(Boolean).join(' · ')))}`,
     ...shown.map((line) => `      ${line}`),
     ...(more > 1 || cut ? [dim(`      … all of it: vecdo aside ${id}`)] : []),
-    ...(folder ? [dim(`      It runs in ${folder}.`)] : []),
-    dim(`      ${[times > 1 ? `wanted ${times} times` : '', why].filter(Boolean).join(' · ')}`),
+    ...(folder ? [dim(`      It runs in ${plain(folder)}.`)] : []),
+    dim(`      ${[times > 1 ? `wanted ${times} times` : '', plain(why ?? '')].filter(Boolean).join(' · ')}`),
   ].filter((line) => line.trim() !== '')
 }
 
@@ -65,7 +65,7 @@ function one({ project, name, title, detail, cut, folder, why, times }: BotAside
 export function describeAside(aside: BotAside, decision: Decision | null): string[] {
   const { project, name, title, folder, also = [], consequence, backup, about, asks, why } = aside
   return [
-    `${bold(doneTitle(title))}  ${dim([project, name].filter(Boolean).join(' · '))}`,
+    `${bold(doneTitle(title))}  ${dim(plain([project, name].filter(Boolean).join(' · ')))}`,
     ...linesOf(decision?.detail ?? aside.detail),
     ...[
       why ?? '',
@@ -73,15 +73,17 @@ export function describeAside(aside: BotAside, decision: Decision | null): strin
       also.length > 0 ? `Also in this command: ${also.map((each) => doneTitle(each.title)).join(' · ')}` : '',
       consequence ?? '',
       backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'No backup.'} ${backup.text}`.trim() : '',
-      about ? `Its agent says: ${withHiddenShown(about)}` : '',
+      about ? `Its agent says: ${about}` : '',
       asks ? 'Nothing is done by this alone: you are asked when its task comes to it.' : '',
     ]
       .filter(Boolean)
-      .map(dim),
+      // The words of others among them, like of an agent, never move the cursor or look like another line.
+      .map((line) => dim(withHiddenShown(line))),
   ]
 }
 
 /** One line for `vecdo decisions`, where nothing of it waits. */
 export const asideNote = (count: number): string => `Set aside for you: ${count}. No agent waits for it. vecdo aside`
 
+const plain = nameWithHiddenShown
 const linesOf = (detail: string | null): string[] => (detail ? withHiddenShown(detail).trim().split('\n') : [])

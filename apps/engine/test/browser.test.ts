@@ -303,6 +303,8 @@ test('with full permission a site needs nobody, but a button there that nobody t
     '- button "Merge pull request" [e1]',
     '- button "Comment" [e2]',
     '- link "Merge pull request" [e3] to /shop/pull/12',
+    '- textbox "Leave a comment" [e4]',
+    '- textbox "Search or jump to…" [e5]',
   ].join('\n')
   const url = 'https://github.example.com/shop/pull/12'
   answerWith((command) => ({ ...shop(command), url, text: command.action === 'look' ? page : '' }))
@@ -314,12 +316,21 @@ test('with full permission a site needs nobody, but a button there that nobody t
   expect(clicked()).toEqual(['e2', 'e3'])
   expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(/^Failed: This is not possible now/)
   expect(clicked()).toEqual(['e2', 'e3'])
-  // Nor by a script, which Vecdo does not see as it sees a button. One that only reads runs.
-  expect(await say(tool('browser_run', { script: 'document.querySelector("button").click()' }))).toContain(
-    'do with browser_click and browser_type',
+  // Nor by a script, which Vecdo does not see as it sees a button: the browser itself lets it only read there.
+  const script = 'document.querySelector("button").click()'
+  await say(tool('browser_run', { script }))
+  expect(commands.at(-1)?.command).toEqual({ action: 'read', script })
+  // Nor with a key on what has the focus, or with Enter in a field that sends.
+  expect(await say(tool('browser_press', { key: 'Enter' }))).toContain('Press a button with browser_click')
+  expect(await say(tool('browser_type', { element: 'e4', text: 'LGTM', submit: true }))).toContain(
+    'then press the button with browser_click',
   )
-  expect(await say(tool('browser_run', { script: 'document.title' }))).toContain('Shop at')
-  expect(commands.filter(({ command }) => command.action === 'run')).toHaveLength(1)
+  expect(commands.filter(({ command }) => ['press', 'type'].includes(command.action))).toEqual([])
+  await say(tool('browser_press', { key: 'Shift+Tab' }))
+  await say(tool('browser_type', { element: 'e4', text: 'LGTM' }))
+  await say(tool('browser_type', { element: 'e5', text: 'login', submit: true }))
+  expect(commands.filter(({ command }) => ['press', 'type'].includes(command.action))).toHaveLength(3)
+  expect(commands.filter(({ command }) => command.action === 'run')).toEqual([])
 
   // It stands on the list of the user, nobody was asked, and what went on without a question is in the log.
   expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])

@@ -146,22 +146,27 @@ const unreadOne: Judge = ({ unread, still, later }, held) => {
   }
   return still.comes && !held ? critical('outside', COMES_IN, 'plain') : UNREAD
 }
-/** What is too long or too deep to read is like a script that Vecdo cannot read. */
-const tooMuch: Judge = ({ later }) => (later ? critical('outside', RUNS_LATER) : UNREAD)
+const TOO_MUCH = 'It is longer or deeper than Vecdo reads, so nobody can tell what stands in it.'
+/**
+ * What is too long or too deep to read. Not like a script: a line that only has to be longer than Vecdo reads would hide
+ * what stands in it in clear words, like a merge.
+ */
+const tooMuch: Judge = ({ later }) => (later ? critical('outside', RUNS_LATER) : critical('hidden', TOO_MUCH, 'plain'))
 
 /**
  * What gh changes that is changed back as easily, by the words that Vecdo gives as its rule: issues, pull requests and
- * what is said there, labels, the items of a project, and running a check again.
+ * what is said there, labels and the items of a project. Not a run that starts again, which may deploy or release.
  */
 const EASY_ON_GITHUB =
-  /^gh (?:issue (?:create|comment|edit|close|reopen|develop|pin|unpin)|pr (?:comment|review|close|reopen|update-branch)|label (?:create|edit|clone)|run (?:rerun|cancel)|project (?:item-(?:add|create|edit)|field-create|link|unlink))$/
+  /^gh (?:issue (?:create|comment|edit|close|reopen|develop|pin|unpin)|pr (?:comment|review|close|reopen|update-branch)|label (?:create|edit|clone)|run cancel|project (?:item-(?:add|create|edit)|field-create|link|unlink))$/
 /** The same as a call of its API: what may stand before the endpoint, and the endpoints of the same things. */
 const BEFORE_ENDPOINT =
   /^(?:(?:-X|--method)[ =]?(?:POST|PATCH)|(?:-H|--header)[ =]?(?:Accept|Content-Type|X-GitHub-Api-Version): ?\S+|--silent|--include|-i) /
 const EASY_ENDPOINT =
   /^\/?repos\/[\w.{}:-]+\/[\w.{}:-]+\/(?:issues(?:\/\d+(?:\/(?:comments|labels|assignees))?)?|issues\/comments\/\d+|pulls(?:\/\d+(?:\/(?:comments(?:\/\d+\/replies)?|requested_reviewers))?)?|pulls\/comments\/\d+|labels)$/
-/** A review, which may approve, so all that it says has to be there. */
+/** A review, which may approve: only one that says itself that it is another one, or a draft of it, which says nothing. */
 const REVIEW_ENDPOINT = /^\/?repos\/[\w.{}:-]+\/[\w.{}:-]+\/pulls\/\d+\/reviews(?:\/\d+\/events)?$/
+const REVIEW_EVENT = /\s(?:-f|-F|--field|--raw-field)[ =]?event=(?!(?:COMMENT|REQUEST_CHANGES)(?:\s|$))/i
 const EASY_MUTATIONS = new Set(
   `addComment updateIssueComment createIssue updateIssue closeIssue reopenIssue addReaction removeReaction
   addLabelsToLabelable removeLabelsFromLabelable addAssigneesToAssignable removeAssigneesFromAssignable
@@ -172,30 +177,75 @@ const EASY_MUTATIONS = new Set(
 )
 
 /**
- * Whether a call of the API of GitHub only does what `EASY_ON_GITHUB` does. Its words come without their quotes, so a
- * text in it that reads like an option counts as one.
+ * The fields of a GraphQL mutation, `null` where they cannot all be told: each by its own name, not the one that the query
+ * gives it, and nothing else beside them, like a second operation, a fragment, a directive or a comment, which can hide
+ * one. `rest` is what comes after it.
  */
-function isEasyCall(rule: string): boolean {
+function mutationIn(query: string): { fields: string[]; rest: string } | null {
+  const head = /^\s*mutation\b\s*\w*\s*(?:\([^(){}#]*\)\s*)?\{/.exec(query)
+  if (!head) return null
+  const closes: Record<string, string> = { '{': '}', '(': ')', '[': ']' }
+  const open = ['}']
+  const fields: string[] = []
+  // Texts as a whole, so that what stands in one is no field.
+  const tokens = /"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|\w+|\s+|[\s\S]/g
+  tokens.lastIndex = head[0].length
+  let name: string | null = null
+  const ends = () => {
+    if (name !== null) fields.push(name)
+    name = null
+  }
+  for (let found = tokens.exec(query); found; found = tokens.exec(query)) {
+    const [token] = found
+    if (/^\s+$/.test(token)) continue
+    if (/^["#@`.]$/.test(token)) return null
+    if (token === open.at(-1)) {
+      open.pop()
+      if (open.length > 0) continue
+      ends()
+      return { fields, rest: query.slice(tokens.lastIndex) }
+    }
+    if (closes[token]) open.push(closes[token])
+    else if (/^[})\]]$/.test(token)) return null
+    else if (open.length > 1) continue
+    // The name that the query gives a field, before the field itself.
+    else if (token === ':') name = null
+    else if (/^\w+$/.test(token)) {
+      ends()
+      name = token
+    } else if (token !== ',') return null
+  }
+  return null // it does not end
+}
+
+/**
+ * Whether a call of the API of GitHub only does what `EASY_ON_GITHUB` does. Its words come without their quotes, so a
+ * text in it that reads like an option counts as one. `varies`: the shell puts something in its words when it runs.
+ */
+function isEasyCall(rule: string, varies: boolean): boolean {
   if (!rule.startsWith('gh api ')) return false
   let rest = rule.slice('gh api '.length)
   for (let before = BEFORE_ENDPOINT.exec(rest); before; before = BEFORE_ENDPOINT.exec(rest))
     rest = rest.slice(before[0].length)
   const [endpoint = ''] = rest.split(/\s/, 1)
   const words = rest.slice(endpoint.length).replace(/\s(?:-X|--method)[ =]?(?:POST|PATCH)(?=\s|$)/g, ' ')
-  // Another method, or another server.
-  if (/\s(?:-X|--method|--hostname)(?=[\s=A-Z])/.test(words)) return false
+  // Another method, or another server, or a word that may be either.
+  if (/\s(?:-X|--method|--hostname)(?=[\s=A-Z$`])/.test(words) || (varies && /\s-{0,2}[$`]/.test(words))) return false
   if (EASY_ENDPOINT.test(endpoint)) return true
-  if (/\s--input(?=[\s=])|=@/.test(words)) return false // what nobody sees here
-  if (REVIEW_ENDPOINT.test(endpoint)) return !/\bAPPROVE\b/i.test(words)
+  if (varies || /\s--input(?=[\s=])|=@/.test(words)) return false // what nobody sees here
+  if (REVIEW_ENDPOINT.test(endpoint)) return !REVIEW_EVENT.test(words)
   if (endpoint !== 'graphql') return false
-  // Each of its mutations, which all take an `input`.
-  const names = [...words.matchAll(/(\w+)\s*\(\s*input\b/g)].map(([, name = '']) => name)
-  return names.length > 0 && names.every((name) => EASY_MUTATIONS.has(name))
+  const [, before = '', query = ''] = /^([\s\S]*?)\bquery=([\s\S]*)$/.exec(words) ?? []
+  const asked = mutationIn(query)
+  // Nothing after it but other fields, none of them another query.
+  if (!asked || /\bquery=/.test(before + asked.rest) || !/^\s*(?:-|$)/.test(asked.rest)) return false
+  return asked.fields.length > 0 && asked.fields.every((name) => EASY_MUTATIONS.has(name))
 }
 
-const onGitHub: Judge = ({ rule = '', approves }) => {
+const onGitHub: Judge = ({ rule = '', approves, varies }) => {
   if (approves) return critical('asUser', 'It approves a pull request as you.')
-  if (EASY_ON_GITHUB.test(rule) || isEasyCall(rule)) return RUNS
+  if (EASY_ON_GITHUB.test(rule) || isEasyCall(rule, varies === true)) return RUNS
+  if (/^gh run rerun\b/.test(rule)) return critical('deploy', 'What runs again may deploy or release.')
   if (/^gh workflow\b/.test(rule)) return critical('deploy', 'It starts a workflow, which may deploy or release.')
   if (/^gh (?:release|gist)\b/.test(rule)) return critical('publish')
   return critical('main', 'Vecdo cannot tell that this can be changed back on GitHub.')
@@ -448,14 +498,18 @@ export function closedInEveryGuard(command: string): boolean {
 }
 
 /**
- * What becomes of a command that should run outside the data guard: in the minimum guard, where this computer can make
- * it, and never for a task that read text from outside, which may be what wants it. `unguarded`: its agent works in the
- * minimum guard already, so what it asks for has none. `noGuard`: the minimum guard keeps closed what it needs.
+ * What becomes of a command that should run outside the data guard, where it could change every file of the user: only
+ * what Vecdo keeps first (`kept`) runs there without them, in the minimum guard, where this computer can make it. Not
+ * what Vecdo cannot read, whose harm no Undo takes back, nor what it can, because the data guard lets an agent make new
+ * files anywhere and blocks only changing those that are there. And nothing of a task that read text from outside, which
+ * may be what wants it. `unguarded`: its agent works in the minimum guard already, so what it asks for has none.
+ * `noGuard`: the minimum guard keeps closed what it needs.
  */
 export function outsideFate(where: {
   unguarded: boolean
   minimum: boolean
   outside: string | null
+  kept: boolean
   noGuard?: boolean | undefined
 }): Fate {
   if (where.noGuard)
@@ -470,7 +524,10 @@ export function outsideFate(where: {
     )
   if (!where.minimum)
     return critical('outside', 'This computer has no minimum guard, in which alone something runs outside without you.')
-  return where.outside ? critical('outside', readFromOutside(where.outside)) : RUNS
+  if (where.outside) return critical('outside', readFromOutside(where.outside))
+  return where.kept
+    ? KEPT
+    : critical('outside', 'It could change your files outside the task, of which Vecdo keeps nothing first.')
 }
 
 /**
@@ -495,11 +552,11 @@ type Words = readonly (readonly [Critical, Set<string>])[]
 
 /** Words in the name of a tool that say themselves what nobody takes back. */
 const SAYS: Words = [
-  ['unkept', split('delete remove drop destroy purge truncate erase wipe reset overwrite revoke uninstall')],
-  ['deploy', split('redeploy rollback rollout promote suspend terminate shutdown')],
+  ['unkept', split('delete remove drop destroy purge truncate erase wipe reset overwrite revoke uninstall flush nuke')],
+  ['deploy', split('redeploy rollback rollout promote suspend terminate shutdown reboot kill drain')],
   ['publish', split('publish unpublish tweet')],
   ['main', split('merge automerge')],
-  ['spend', split('pay buy purchase refund charge payout withdraw subscribe')],
+  ['spend', split('pay buy purchase refund charge payout withdraw subscribe checkout transfer deposit topup')],
   ['send', split('send resend invite notify broadcast share')],
   ['asUser', split('approve')],
 ]
@@ -507,12 +564,24 @@ const SAYS: Words = [
 const CHANGES_THESE: Words = [
   ['publish', split('release releases')],
   ['deploy', split('deploy deploys deployment deployments blueprint domain domains dns environment env')],
-  ['spend', split('payment payments invoice invoices subscription subscriptions billing')],
+  [
+    'spend',
+    split(
+      `payment payments invoice invoices subscription subscriptions billing order orders funds money balance credits
+      wallet`,
+    ),
+  ],
+  ['deploy', split('terraform pulumi cloudformation helm kubernetes k8s kubectl infrastructure manifest stack')],
 ]
-/** What costs money and runs elsewhere once it is made or made larger. */
-const MACHINES = split('service services server servers instance cluster droplet vm hosting postgres mysql redis')
+/** What costs money and runs elsewhere once it is made or made larger, and stands still once it is stopped. */
+const MACHINES = split(
+  `service services server servers instance instances cluster clusters droplet vm vms machine machines container
+  containers hosting postgres mysql redis`,
+)
+/** But one of the task itself. */
+const OF_THE_TASK = split('dev local preview test')
 /** What runs elsewhere once it is started, where it may deploy or release, like `gh workflow run`. */
-const STARTS = split('dispatch execute invoke launch run start trigger')
+const STARTS = split('dispatch execute invoke launch rerun retry run start trigger')
 const RUN_ELSEWHERE = split('workflow workflows pipeline pipelines actions job jobs cron flow flows run runs')
 /** What reaches people, or everyone, once it is made and not only drafted. */
 const REACHES: Words = [
@@ -523,13 +592,31 @@ const LOOKS = split(
   `calculate check count describe download estimate explain fetch find get inspect list look lookup preview query read
   search show status validate verify view watch`,
 )
-const MAKES = split('add compose create forward launch make post provision push put reply submit upgrade upsert write')
+const MAKES = split(
+  'add compose create forward launch make place post provision push put reply submit top upgrade upsert write',
+)
 const CHANGES = split(
-  `apply cancel change configure disable dispatch edit enable execute insert invoke move patch rename rerun restart
-  resume run save schedule set start stop trigger update`,
+  `apply cancel change configure disable dispatch edit enable execute insert invoke move patch pause rename rerun resize
+  restart resume retry run save scale schedule set start stop trigger update`,
 )
 
+/** Words of a password, a key or a token: of these also looking is the user's, as it shows them. */
+const SECRETS = split('secret secrets password passwords passphrase credential credentials apikey apikeys')
+const KEY_OF = split('access api deploy encryption private secret service signing ssh')
+const TOKEN_OF_NONE = split('color colors count counts design max spacing style styles theme usage')
+
+/** Whether the name of a tool says that it is about passwords, keys or tokens, also those in variables of a server. */
+const namesSecret = (words: readonly string[]): boolean =>
+  words.some(
+    (word, n) =>
+      SECRETS.has(word) ||
+      (/^keys?$/.test(word) && KEY_OF.has(words[n - 1] ?? '')) ||
+      (/^(?:variables?|vars?)$/.test(word) && /^env(?:ironment)?$/.test(words[n - 1] ?? '')) ||
+      (/^tokens?$/.test(word) && !words.some((other) => TOKEN_OF_NONE.has(other))),
+  )
+
 const BY_NAME: Partial<Record<Critical, string>> = {
+  secret: 'By its name this tool shows or changes a password, a key or a token.',
   unkept: 'By its name this tool takes something away, and Vecdo cannot keep it first.',
   deploy: 'By its name this tool changes what runs elsewhere.',
   publish: 'By its name this tool makes something public.',
@@ -546,14 +633,16 @@ function saidBy(name: string): Critical | null {
   const says = (list: Words, of = words) => list.find(([, set]) => of.some((word) => set.has(word)))?.[0] ?? null
   // Its first verb says whether it only looks, also after the name of a server: get_release, but not get_and_delete.
   const verb = words.find((word) => [LOOKS, MAKES, CHANGES, ...SAYS.map(([, set]) => set)].some((set) => set.has(word)))
+  if (namesSecret(words)) return 'secret'
   if (verb === undefined || (LOOKS.has(verb) && !words.includes('and'))) return null
   const said = says(SAYS) ?? (words.includes('accept') && /merge/i.test(name) ? 'main' : null)
   if (said) return said
   const things = words.filter((word) => word !== verb)
   const makes = MAKES.has(verb)
+  const ofMachine = (makes || CHANGES.has(verb)) && !things.some((word) => OF_THE_TASK.has(word))
   return (
     says(CHANGES_THESE, things) ??
-    (makes && things.some((word) => MACHINES.has(word)) ? 'deploy' : null) ??
+    (ofMachine && things.some((word) => MACHINES.has(word)) ? 'deploy' : null) ??
     (STARTS.has(verb) && things.some((word) => RUN_ELSEWHERE.has(word)) ? 'deploy' : null) ??
     (words.includes('dispatch') ? 'deploy' : null) ??
     (makes && !words.includes('draft') ? says(REACHES, things) : null)
@@ -618,14 +707,17 @@ const PRESSES: readonly (readonly [Critical, RegExp])[] = [
     /\b(?:pay|buy|purchase|donate|(?:proceed to )?check ?out|(?:place|submit|confirm|complete) (?:(?:your|my|the) )?(?:order|payment|purchase)|order now|start (?:(?:your|my|a) )?(?:free )?trial|upgrade (?:to|now|plan)|(?:transfer|withdraw|send) (?:money|funds)|add (?:funds|credits?)|subscribe)\b/,
   ],
   ['main', /\b(?:auto-?)?merge\b(?! (?:requests?|conflicts?|queue|base)\b)/],
-  ['deploy', /\b(?:(?:re)?deploy|roll ?back|promote|go live|run workflow|suspend|terminate|shut ?down)\b/],
+  [
+    'deploy',
+    /\b(?:(?:re)?deploy|roll ?back|promote|go live|(?:re-?)?run (?:all |failed )?(?:workflow|jobs?|pipeline)|re-?run|suspend|terminate|shut ?down|reboot|restart|(?:stop|kill|pause) (?:the )?(?:server|service|instance|machine|vm|container|app))\b/,
+  ],
   [
     'publish',
     /\b(?:publish|unpublish|release(?! notes)|submit (?:app )?for review|make public|tweet)\b|^post(?: now| all)?$/,
   ],
   [
     'unkept',
-    /\b(?:delete|erase|destroy|purge|wipe|permanently|deactivate|revoke|(?:close|cancel) (?:(?:your|my|the) )?(?:account|subscription|plan|membership|order|booking))\b/,
+    /\b(?:delete|erase|destroy|purge|wipe|permanently|deactivate|revoke|uninstall|remove(?! (?:filters?|labels?|from cart|items?)\b)|reset(?! (?:filters?|view|zoom|search)\b)|clear (?:all|data|history|storage|database)|(?:close|cancel) (?:(?:your|my|the) )?(?:account|subscription|plan|membership|order|booking))\b/,
   ],
   ['send', /\b(?:send|invite|broadcast)\b/],
   ['asUser', /\b(?:approve|authori[sz]e|i agree|agree and|accept (?:all )?(?:invitation|terms)|transfer ownership)\b/],
@@ -649,19 +741,16 @@ const BY_BUTTON: Record<Critical, string> = {
   asUser: 'By its words this button agrees to something as you.',
 }
 
+/** Passwords, keys and tokens, that a button shows, makes or changes, before `ONLY_SHOWS`, as showing one is what counts. */
+const SHOWS_SECRET =
+  /\breveal\b|\b(?:(?:re)?generate|create|new|add|show|view|copy|rotate|roll|download|export|change|set|update|reset)\b.*\b(?:tokens?|secrets?|passwords?|passphrases?|credentials?|(?:api|access|private|secret|ssh|signing|deploy|service|recovery) (?:keys?|codes?))\b/
+
 /** What becomes of pressing something on a site in the browser of a task, by what it says itself. */
 export function pressFate(words: string): Fate {
   const said = words.toLowerCase().replace(/\s+/g, ' ').trim()
-  if (ONLY_SHOWS.test(said)) return RUNS
+  if (said === '') return critical('hidden', 'This button has no words, so Vecdo cannot tell what it does.')
+  if (SHOWS_SECRET.test(said)) return critical('secret', BY_BUTTON.secret)
+  if (ONLY_SHOWS.test(said) && !/ (?:and|&|then) /.test(said)) return RUNS
   const [kind] = PRESSES.find(([, pattern]) => pattern.test(said)) ?? []
   return kind ? critical(kind, BY_BUTTON[kind]) : RUNS
 }
-
-/**
- * Whether a script for a page presses or sends something itself, which Vecdo cannot see there as it sees a button. It
- * catches what an agent does in passing, not what one hides.
- */
-export const actsItself = (script: string): boolean =>
-  /\.\s*(?:click|submit|requestSubmit|dispatchEvent|sendBeacon)\s*\(|\bXMLHttpRequest\b|\bmethod\s*:\s*['"`](?!GET\b|HEAD\b)/i.test(
-    script,
-  )

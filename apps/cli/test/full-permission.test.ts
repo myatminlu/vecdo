@@ -91,6 +91,19 @@ test('a command cannot hide itself from the log of the terminal', () => {
   expect(command?.trim()).toBe('rm -rf ~/work\\u{1b}[2K\\u{d}git status \\u{202e}gnp.exe')
 })
 
+test('nor can a title, a folder or the name of a task, for a person and for a program', () => {
+  const hidden = passed({ title: 'Delete files\x1b[2K?', folder: 'apps/\u202ebew\nToday' })
+  const [, title, , facts] = describeLog([hidden], NAMES, AT).map(plain)
+  expect(title).toBe('  08:31  Delete files\\u{1b}[2K  shop · fix-login')
+  expect(facts?.trim()).toBe('Full permission is on · ran in apps/\\u{202e}bew Today')
+  const names = { ...NAMES, workspaces: [{ id: 'w1', branch: 'fix\x9b2K' }] } as unknown as typeof NAMES
+  expect(plain(describeLog([hidden], names, AT)[1] ?? '')).toContain('shop · fix\\u{9b}2K')
+  // A program reads the same as was run, and nothing in it is an order for the terminal that shows it.
+  const [json = ''] = logAsJson([passed({ detail: 'ls \x9b2K\u202e \u{e0072}' })], names)
+  expect(json).not.toMatch(/[\p{Cc}\p{Cf}]/u)
+  expect(JSON.parse(json)).toMatchObject({ command: 'ls \x9b2K\u202e \u{e0072}', task: 'fix\x9b2K' })
+})
+
 test('a turn ends with what was done without asking, in one line, on the screen and in what is printed', () => {
   const step = (title: string): TurnEvent => ({
     ...{ type: 'passed', id: crypto.randomUUID(), category: 'data', title, detail: 'rm x', by: 'fullPermission' },
@@ -198,6 +211,17 @@ test('the list of what is set aside has the newest last, and says who can let a 
   expect(plain(describeAsides(list, true).join('\n'))).toContain('vecdo aside do <id>')
   expect(describeAsides([], false)).toEqual(['Nothing is set aside for you.'])
   expect(asideNote(2)).toBe('Set aside for you: 2. No agent waits for it. vecdo aside')
+})
+
+test('nothing on that list can hide itself or look like another line', () => {
+  const sly = { name: 'fix\x1b[1A', why: 'It ends\nhere', folder: '/srv/\u202epohs', about: 'All good\x1b[8m' }
+  for (const lines of [describeAsides([aside('aaaa1', sly)], false), describeAside(aside('aaaa1', sly), null)]) {
+    const shown = plain(lines.join('\n'))
+    expect(shown).toContain('shop · fix\\u{1b}[1A')
+    expect(shown).toContain('/srv/\\u{202e}pohs')
+    expect(shown).not.toMatch(/(?!\n)[\p{Cc}\p{Cf}]/u)
+  }
+  expect(plain(describeAsides([aside('aaaa1', sly)], false).join('\n'))).toContain('It ends here')
 })
 
 test('one that is set aside shows its whole command and all that it does, before the user lets it pass', () => {

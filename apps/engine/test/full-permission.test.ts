@@ -13,7 +13,7 @@ import {
   toolFate,
   trashFate,
 } from '../src/full-permission.ts'
-import { byVecdo, cloneFate, handsOnFate, switchFate } from '../src/full-permission-own.ts'
+import { byVecdo, cloneFate, handsOnFate, SKILL_FATE, switchFate } from '../src/full-permission-own.ts'
 import { type Concern, concernsOf } from '../src/policy.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -102,9 +102,19 @@ posix('what agents do all day runs, in the data guard and without one', () => {
     'rm -rf build': '-',
     // Pull requests, issues and what is said there.
     ...{ 'gh pr create --fill': 'runs', 'gh pr edit 3 --title x': 'runs', 'gh pr comment 3 -b hi': 'runs' },
-    ...{ 'gh pr review 3 --comment -b hi': 'runs', 'gh issue create -t x': 'runs', 'gh run rerun 1': 'runs' },
+    ...{ 'gh pr review 3 --comment -b hi': 'runs', 'gh issue create -t x': 'runs', 'gh run cancel 1': 'runs' },
     'gh api -X POST repos/a/b/issues -f title=x': 'runs',
     'gh api repos/a/b/pulls/3/comments -f body=x': 'runs',
+    'gh api repos/a/b/issues/3/comments -f body="$SAID"': 'runs',
+    'gh api repos/a/b/pulls/3/reviews -f body=x -f event=COMMENT': 'runs',
+    'gh pr review "$PR" --comment -b "$SAID"': 'runs',
+    "gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' -F id=x":
+      'runs',
+    'gh api graphql -f query=\'mutation { one: addComment(input: {subjectId: "x", body: "a { b }, (c)"}) { clientMutationId } }\'':
+      'runs',
+    // A page that the line writes, with many texts in it that say nothing.
+    [`cat > page.html <<'END'\n${'<p class="some words" title="more of them">\n'.repeat(90)}END\nbash "$F" page.html`]:
+      'unread',
     // A preview, beside what people use.
     ...{ 'vercel deploy': 'runs', 'netlify deploy': 'runs', 'pnpm run deploy:preview': 'runs' },
     // A database of this computer.
@@ -170,12 +180,17 @@ posix('what others use or see, passwords and what decides as the user stay their
     deploy: [
       ...['vercel --prod', 'vercel deploy --prod', 'netlify deploy --prod', 'fly deploy', 'pnpm run deploy'],
       ...['kubectl apply -f x', 'terraform apply', 'aws s3 rm s3://a --recursive', 'scp a prod:b'],
-      ...['ssh prod "systemctl restart x"', 'gh workflow run deploy.yml'],
+      ...['ssh prod "systemctl restart x"', 'gh workflow run deploy.yml', 'gh run rerun 1 --failed'],
     ],
     publish: ['npm publish', 'pnpm publish', 'docker push a/b', 'gh release create v1', 'eas submit'],
     secret: ['gh auth token', 'security find-generic-password -w -s x', 'sed -n p ~/.ssh/id_ed25519', 'cat ~/.netrc'],
-    asUser: ['vecdo answer 3 yes', 'gh pr review 3 --approve'],
-    'hidden plain': ['git $(echo push) origin main'],
+    asUser: ['vecdo answer 3 yes', 'gh pr review 3 --approve', 'gh pr review 3 "$HOW" -b x'],
+    'hidden plain': [
+      'git $(echo push) origin main',
+      // Clear words behind more than Vecdo reads.
+      `echo ${'x'.repeat(70_000)}; gh pr merge 3`,
+      `bash "$F"; ${Array.from({ length: 700 }, (_, n) => `X="some words ${n}"`).join('; ')}`,
+    ],
   }
   for (const [what, all] of Object.entries(lines))
     for (const line of all)
@@ -204,10 +219,31 @@ test('what runs later runs outside every guard, whatever holds the command that 
   expect(inWords(fateOf(deletes, true))).toBe('unkept alone')
 })
 
-test('outside the data guard only the minimum guard runs something without the user, and never for a marked task', () => {
-  const where = { unguarded: false, minimum: true, outside: null }
-  expect(inWords(outsideFate(where))).toBe('runs')
+posix('a call of the API of GitHub that hides something in it is the user’s', () => {
+  const cwd = folder()
+  const easy = 'addComment(input: {subjectId: "x"}) { clientMutationId }'
+  for (const line of [
+    // A field whose input stands in another way, a name that hides the field, a second operation, a fragment, a comment.
+    `gh api graphql -f query='mutation { ${easy} lockLockable(,input: {lockableId: "x"}) { clientMutationId } }'`,
+    `gh api graphql -f query='mutation { ${easy} lockLockable (#x\n input: {lockableId: "x"}) { clientMutationId } }'`,
+    `gh api graphql -f query='mutation { addComment: lockLockable(input: {lockableId: "x"}) { clientMutationId } }'`,
+    `gh api graphql -f query='mutation { ...F } fragment F on Mutation { lockLockable(input: {}) { clientMutationId } }'`,
+    `gh api graphql -f query='mutation A { ${easy} } mutation B { lockLockable(input: {}) { clientMutationId } }' -f operationName=B`,
+    `gh api graphql -f query='mutation { ${easy} }' -f query='mutation { lockLockable(input: {}) { clientMutationId } }'`,
+    // What the shell puts there.
+    `gh api graphql -f query="mutation { ${easy.replaceAll('"', '\\"')} $MORE }"`,
+    'gh api repos/a/b/pulls/3/reviews -f event=$HOW',
+    'gh api repos/a/b/pulls/3/reviews -f event=approve',
+    'gh api repos/a/b/issues/3 -f title=x $MORE',
+  ])
+    expect([line, becomes(line, cwd, true)]).toEqual([line, 'main'])
+})
+
+test('outside the data guard only what Vecdo keeps first runs without the user, and nothing of a marked task', () => {
+  const where = { unguarded: false, minimum: true, outside: null, kept: true }
+  expect(inWords(outsideFate(where))).toBe('kept')
   for (const [more, why] of [
+    [{ kept: false }, /^It could change your files outside the task, of which Vecdo keeps nothing first\.$/],
     [{ outside: 'the web' }, /the web/],
     [{ minimum: false }, /no minimum guard/],
     [{ unguarded: true }, /minimum guard already/],
@@ -216,6 +252,10 @@ test('outside the data guard only the minimum guard runs something without the u
     const fate = outsideFate({ ...where, ...more })
     expect(fate).toMatchObject({ does: 'critical', kind: 'outside', why: expect.stringMatching(why) })
   }
+})
+
+test('a skill for every project is the user’s, because every agent follows it from then on', () => {
+  expect(inWords(SKILL_FATE)).toBe('asUser')
 })
 
 test('the Trash, and what Vecdo does itself outside every guard, needs nobody unless the task read text from outside', () => {
@@ -246,7 +286,15 @@ test('a tool of a server runs, but for one that says itself what nobody takes ba
       ['run_sql', { args: { query: 'select * from users' } }],
       ['do_the_thing', {}],
       ['push_files', { args: { owner: 'a', repo: 'b', branch: 'vecdo/x' } }],
+      ...['start_dev_server', 'count_tokens', 'get_design_tokens', 'create_key_value', 'move_task'].map(
+        (name) => [name, {}] as const,
+      ),
     ],
+    // Also what only looks: it shows them.
+    secret: [
+      ...['get_secret_value', 'reveal_token', 'read_password', 'show_api_key', 'create_access_token'],
+      ...['list_environment_variables', 'getSecret', 'rotate-credentials'],
+    ].map((name) => [name, {}] as const),
     unkept: [
       ['delete_issue', {}],
       ['get_and_delete', {}],
@@ -263,8 +311,11 @@ test('a tool of a server runs, but for one that says itself what nobody takes ba
     ],
     deploy: [
       ['trigger_deploy', {}],
-      ['update_environment_variables', {}],
+      ['update_environment', {}],
       ['create_web_service', {}],
+      ...['stop_server', 'restart_service', 'reboot_vm', 'terraform_apply', 'scale_cluster', 'rerun_failed_jobs'].map(
+        (name) => [name, {}] as const,
+      ),
     ],
     publish: [
       ['create_release', {}],
@@ -279,6 +330,9 @@ test('a tool of a server runs, but for one that says itself what nobody takes ba
     spend: [
       ['create_payment', {}],
       ['buy_credits', {}],
+      ...['place_order', 'create_order', 'transfer_funds', 'top_up_balance', 'add_credits'].map(
+        (name) => [name, {}] as const,
+      ),
     ],
     asUser: [['approve_blueprint', {}]],
   }

@@ -253,6 +253,21 @@ test('it is known when a step reads text of others', () => {
     ['command', 'curl http://localhost.evil.com/x'],
     ['command', 'curl http://localhost@evil.com/x'],
     ['other', 'linear: get_issue'],
+    // What others wrote comes in these ways too, as the review of full permission found.
+    ['command', 'git clone https://github.com/a/b.git'],
+    ['command', 'git clone git@github.com:a/b.git x'],
+    ['command', 'git -C sub fetch origin pull/7/head'],
+    ['command', 'git fetch upstream && git merge upstream/main'],
+    ['command', 'git submodule add https://example.com/a.git'],
+    ['command', 'gh pr checkout 7'],
+    ['command', 'gh repo view a/b'],
+    ['command', 'gh repo clone a/b'],
+    ['command', 'gh run view 12 --log-failed'],
+    ['command', 'gh -R a/b issue view 3'],
+    ['command', 'gh issue --repo a/b view 3'],
+    ['command', 'npm view left-pad readme'],
+    ['command', `node -e 'fetch("https://example.com/x").then((r) => r.text())'`],
+    ['command', `python3 -c 'import requests; print(requests.get("https://example.com").text)'`],
   ]
   for (const [kind, title] of reads) expect([title, readsOutside(kind, title, HUB)]).not.toEqual([title, null])
   const own: [Parameters<typeof readsOutside>[0], string][] = [
@@ -262,6 +277,15 @@ test('it is known when a step reads text of others', () => {
     ['command', 'git commit -m "curling"'],
     ['command', 'gh pr view 12 --json state,mergeable'],
     ['command', 'gh pr create --title "x"'],
+    ['command', 'git fetch origin && git merge origin/main'],
+    ['command', 'git fetch -q --depth 1 origin main 2>/dev/null'],
+    ['command', 'git pull --ff-only'],
+    ['command', 'git clone ../shop copy'],
+    ['command', 'git commit -m "clone the list"'],
+    ['command', 'gh run view 12'],
+    ['command', 'gh run list'],
+    ['command', 'npm run view'],
+    ['command', `node -e 'fetch("http://localhost:3000")'`],
     ['other', `${HUB}: list_tasks`],
     ['read', 'src/web.ts'],
   ]

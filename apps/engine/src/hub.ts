@@ -12,7 +12,7 @@ import { type Authority, BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
 import { toolFate } from './full-permission.ts'
-import { byVecdo } from './full-permission-own.ts'
+import { SKILL_FATE } from './full-permission-own.ts'
 import {
   ADD_SKILL,
   aboutSignIns,
@@ -479,7 +479,7 @@ export class Hub {
         {
           // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
           ...{ alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
-          fate: byVecdo(this.#store.outsideOf(turn.chatId)?.what ?? null),
+          fate: SKILL_FATE,
           // Its words say what it is for, and not what is in it.
           exact: installer.digestOf(id),
         },

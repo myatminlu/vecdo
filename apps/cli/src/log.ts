@@ -1,4 +1,12 @@
-import { PASSED_WHY, type Passed, type Project, taskName, type Workspace, withHiddenShown } from '@vecdo/protocol'
+import {
+  nameWithHiddenShown,
+  PASSED_WHY,
+  type Passed,
+  type Project,
+  taskName,
+  type Workspace,
+  withHiddenShown,
+} from '@vecdo/protocol'
 import { doneTitle } from './done.ts'
 import { bold, dim } from './print.ts'
 
@@ -33,7 +41,7 @@ export function describeLog(passed: readonly Passed[], names: Names, now = Date.
       const { project, task } = nameOf(step, names)
       const facts = [
         PASSED_WHY[step.by],
-        step.folder ? `ran in ${step.folder}` : '',
+        step.folder ? `ran in ${nameWithHiddenShown(step.folder)}` : '',
         step.unread ? 'Vecdo could not read all of it first' : '',
         step.backupId ? 'kept first, Undo is in the app' : '',
       ]
@@ -47,14 +55,17 @@ export function describeLog(passed: readonly Passed[], names: Names, now = Date.
       day = today
       return [
         ...heading,
-        `  ${dim(timeOf(step.at))}  ${bold(doneTitle(step.title))}  ${dim([project, task].filter(Boolean).join(' · '))}`,
+        `  ${dim(timeOf(step.at))}  ${bold(doneTitle(step.title))}  ${dim(nameWithHiddenShown([project, task].filter(Boolean).join(' · ')))}`,
         ...shown.filter((line) => line.trim() !== '').map((line) => `         ${line}`),
         `         ${dim(facts.filter(Boolean).join(' · '))}`,
       ]
     })
 }
 
-/** The log for a program, like `jq` or `grep`: one line of JSON for each step, the newest last, with nothing left out. */
+/**
+ * The log for a program, like `jq` or `grep`: one line of JSON for each step, the newest last, with nothing left out. What
+ * a terminal would take for an order, or not show, is there as JSON writes it, like \u009b.
+ */
 export const logAsJson = (passed: readonly Passed[], names: Names): string[] =>
   passed
     .toSorted((a, b) => a.at - b.at)
@@ -62,7 +73,14 @@ export const logAsJson = (passed: readonly Passed[], names: Names): string[] =>
       const { id, at, chatId, turnId, category, title, detail, folder, by, unread, backupId } = step
       const what = { title: doneTitle(title), category, command: detail, folder, why: by, unread: unread === true }
       const ids = { backupId, id, chatId, turnId }
-      return JSON.stringify({ at: new Date(at).toISOString(), ...nameOf(step, names), ...what, ...ids })
+      return JSON.stringify({ at: new Date(at).toISOString(), ...nameOf(step, names), ...what, ...ids }).replace(
+        /[\p{Cc}\p{Cf}]/gu,
+        (one) =>
+          one
+            .split('')
+            .map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`)
+            .join(''),
+      )
     })
 
 const timeOf = (at: number): string => new Date(at).toTimeString().slice(0, 5)

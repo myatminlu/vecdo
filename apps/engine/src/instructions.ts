@@ -443,14 +443,14 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
 
 /**
  * What becomes of a command that an agent gives to run_outside_guard: the user decides, and with full permission nobody is
- * asked (`Decisions.outsideGuard`). Where a computer has no minimum guard (`hasMinimumGuard`), all of it is set aside
- * then. `where`: what the user can give Full access.
+ * asked (`Decisions.outsideGuard`): what Vecdo keeps first runs, where a computer has a minimum guard for it
+ * (`hasMinimumGuard`), and all else is set aside. `where`: what the user can give Full access.
  */
 function outsideThen(full: boolean, where: string): string {
   if (!full) return `The user decides, and may give ${where} Full access`
   const every = `When the work needs that again and again, say once in your final answer that the user can give ${where} Full access`
   return process.platform === 'darwin'
-    ? `Nobody is asked: it runs at once in Vecdo's minimum guard, where this computer is open but for Vecdo's own files, the logins of other accounts and what starts a program later. What fails there as well, or needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker, goes with no_guard: true: that is set aside for the user, who alone lets something run without any guard, and you go on with the rest. ${every}`
+    ? `Nobody is asked: only a command that deletes files in a folder of the project, alone in its line and with the paths written out, runs at once, in Vecdo's minimum guard, because Vecdo keeps them first. All else is set aside for the user, who alone lets it run, and you go on with the rest. Say with no_guard: true that it needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker. ${every}`
     : `Nobody is asked: it is set aside for the user, who alone lets something run outside the guard here, and you go on with the rest. ${every}`
 }
 

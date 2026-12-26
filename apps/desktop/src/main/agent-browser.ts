@@ -3,6 +3,7 @@ import type { WebContents } from 'electron'
 import { opensInBrowser } from '../shared/browser.ts'
 import { type Browsers, devtools } from './browser.ts'
 import { AGENT_WORLD, fieldScript, lookScript, pointScript, scrollScript, showsScript } from './page-scripts.ts'
+import { type Read, readByScript, readWorld, type Send } from './read-script.ts'
 
 // What an agent does in the page of its task, which the user sees in the panel. It acts through the DevTools protocol of
 // the page, like a user would with the mouse and the keys, so that it works also while the page is hidden and the window
@@ -217,6 +218,10 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
         return failure(`The script failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
+    case 'read': {
+      const read = await readFor(contents, command.script)
+      return read.ok ? reply(read.text.slice(0, 20_000), contents, false) : failure(read.text)
+    }
     case 'wait': {
       const until = Date.now() + command.seconds * 1000
       if (command.text === null) {
@@ -231,6 +236,18 @@ export async function runForAgent(browsers: Browsers, tab: string, command: Brow
       }
       return failure(`The page did not show "${command.text}" within ${command.seconds} seconds.`)
     }
+  }
+}
+
+/** A script that only reads, on a site that the user did not allow themselves. */
+async function readFor(contents: WebContents, script: string): Promise<Read> {
+  const tools = await devtools(contents)
+  if (!tools) return { ok: false, text: 'No script can read the page now. Read it with browser_look.' }
+  const send: Send = (method, params) => tools.sendCommand(method, params)
+  try {
+    return await readByScript(send, script, await readWorld(send))
+  } catch (error) {
+    return { ok: false, text: `The script failed: ${error instanceof Error ? error.message : String(error)}` }
   }
 }
 

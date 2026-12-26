@@ -7,11 +7,17 @@ import { critical, type Fate, OF_VECDO } from './full-permission.ts'
 // where Vecdo itself would do it.
 
 /**
- * What Vecdo does itself for an agent, outside every guard, like adding a skill for every project. For a task that read
- * text from outside, which may be what wants it, that is the user's. `outside`: what it read.
+ * What Vecdo does itself for an agent, outside every guard, like cloning a project. For a task that read text from
+ * outside, which may be what wants it, that is the user's. `outside`: what it read.
  */
 export const byVecdo = (outside: string | null): Fate =>
   outside ? critical('outside', readFromOutside(outside)) : OF_VECDO
+
+/**
+ * A skill for every project. Every agent of every account follows it from then on, also where nobody would look for what
+ * a page or a file talked this one into, so only the user adds one.
+ */
+export const SKILL_FATE = critical('asUser', 'Every agent in every project would follow it from then on.')
 
 /**
  * Work for another task, a new one or one that is there. `key`: with an API key that the agent chose, which only the user

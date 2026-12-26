@@ -13,6 +13,7 @@ import {
   DONT_SPEND,
   dollars,
   FULL_ACCESS,
+  nameWithHiddenShown,
   type PassedBy,
   PERMISSION,
   RequestError,
@@ -1027,10 +1028,16 @@ export class Decisions {
    * Before an agent presses something on a site that only full permission lets it use, where the user is signed in: a
    * button that says itself what nobody takes back, like "Merge pull request", is theirs, as the same is as a command.
    */
-  async allowPress(turn: Turn, site: string, url: string, words: string): Promise<Permission> {
-    const fate = pressFate(words)
+  async allowPress(turn: Turn, site: string, url: string, says: string): Promise<Permission> {
+    const fate = pressFate(says)
+    const words = nameWithHiddenShown(says)
     if (fate.does !== 'critical') return { allowed: true }
-    const decision = { category: 'tool' as const, title: `Press "${words}" on ${site}`, detail: url, about: null }
+    const decision = {
+      category: 'tool' as const,
+      title: words ? `Press "${words}" on ${site}` : `Press a button without words on ${site}`,
+      detail: url,
+      about: null,
+    }
     return this.#allow(turn, decision, { reach: SITE_ACTS, fate })
   }
 
@@ -1038,9 +1045,11 @@ export class Decisions {
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
    * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. The user answers it,
    * like every permission, never the Decider or the time, or Vecdo Bot in their place, after the independent check: then
-   * it runs in the minimum guard (`minimum`). With full permission it runs there without a question. It is set aside
-   * where there is no such guard, where the task read text from outside, and for what that guard keeps closed as well,
-   * like Docker, as its agent says (`noGuard`) or the line itself. What the user lets it do then runs without a guard.
+   * it runs in the minimum guard (`minimum`). With full permission it runs there without a question once Vecdo has kept
+   * what it takes away, and all else is set aside: it could change the user's own files, and no Undo would bring them
+   * back. So is all of it where there is no such guard, where the task read text from outside, and for what that guard
+   * keeps closed as well, like Docker, as its agent says (`noGuard`) or the line itself. What the user lets it do then
+   * runs without a guard.
    */
   async outsideGuard(
     turn: Turn,
@@ -1063,11 +1072,12 @@ export class Decisions {
     })
     const outside = this.#store.outsideOf(turn.chatId)?.what ?? null
     const closed = full && (noGuard || closedInEveryGuard(command))
-    let theirs = full ? theirsOf(outsideFate({ unguarded, minimum: this.#minimum(), outside, noGuard: closed })) : null
-    if (!theirs && line.fate) {
-      const ofLine = theirsOf(line.fate)
-      theirs = ofLine && withReason(ofLine, line.open[0], unmerged)
-    }
+    const ofLine = line.fate && theirsOf(line.fate)
+    const kept = line.fate?.does === 'kept'
+    const ofGuard = outsideFate({ unguarded, minimum: this.#minimum(), outside, kept, noGuard: closed })
+    // What the line itself does says more than where it would run.
+    const ofIt = ofLine ? withReason(ofLine, line.open[0], unmerged) : theirsOf(ofGuard)
+    let theirs = full ? ofIt : null
     if (full && !theirs) {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
       const ran = isDecided ? critical('outside') : await this.#runsOutside(turn, line, { taken, reached })
@@ -1165,28 +1175,25 @@ export class Decisions {
 
   /**
    * With full permission: a command that the data guard blocked runs outside it, in the minimum guard, once what it takes
-   * away is kept. Gives what the chat says after it, or why it stays the user's.
+   * away is kept (`outsideFate`). Gives what the chat says after it, or why it stays the user's.
    */
   async #runsOutside(
     turn: Turn,
     line: Line,
     { taken, reached }: { taken: Taken[]; reached: Reached[] },
   ): Promise<{ told: string[] } | IsTheirs> {
-    const goes = line.fate?.does === 'kept' ? line.open[0]?.goes : undefined
+    const goes = line.open[0]?.goes
     const backups = this.#backups
-    let kept: Backup | null = null
-    if (line.fate?.does === 'kept') {
-      if (!goes || !backups || !PASSES_HERE) return critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE)
-      const made = await this.#keepFirst(turn, backups, goes, this.#taking(turn, null, line.detail))
-      if ('backup' in made) kept = made.backup
-      else if (!('nothing' in made)) return critical('unkept', 'asked' in made ? made.asked : `${sentence(made.why)}.`)
-    }
+    if (!goes || !backups || !PASSES_HERE) return critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE)
+    const made = await this.#keepFirst(turn, backups, goes, this.#taking(turn, null, line.detail))
+    if (!('backup' in made) && !('nothing' in made))
+      return critical('unkept', 'asked' in made ? made.asked : `${sentence(made.why)}.`)
+    const kept = 'backup' in made ? made.backup : null
     await this.#local?.before(turn.chatId, reached, taken)
     const databases = await this.#keepDatabases(turn, line.detail, taken, goes)
     this.#mustRun(turn)
     // One row for the whole line, of the question that it would have been: where it runs.
-    const unread = line.passes.some((pass) => pass.unread) || undefined
-    const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'fullPermission', unread }
+    const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by: 'fullPermission', unread: undefined }
     const about = { asked: false, folder: null, backup: kept ?? databases.first }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, about)
     return { told: databases.tell(toldOf(line.passes)) }

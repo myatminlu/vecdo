@@ -1,10 +1,10 @@
-import { doneWords, type TurnEvent } from '@vecdo/protocol'
+import { doneWords, nameWithHiddenShown, type TurnEvent } from '@vecdo/protocol'
 
 // What an agent did without asking, in one line at the end of its turn, for the terminal and the interactive screen.
 // All of it with every command is in the log (log.ts).
 
 /** What was done, in the words of the question that it would have been, like "Delete files". */
-export const doneTitle = (title: string): string => title.replace(/\?$/, '')
+export const doneTitle = (title: string): string => nameWithHiddenShown(title.replace(/\?$/, ''))
 
 /** What became of a command that nobody was asked about and that did not run. It did not fail. */
 export const notRunWords = (instead: 'aside' | 'way'): string => (instead === 'aside' ? 'set aside for you' : 'not run')

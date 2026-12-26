@@ -4,7 +4,6 @@ import { BrowserCommand, type BrowserReply, isLocalPage, isWebPage, type Turn } 
 import type { Attachments } from './attachments.ts'
 import { type Authority, SITE_ACTS, SITE_LOOKS } from './authority.ts'
 import type { Decisions } from './decisions.ts'
-import { actsItself } from './full-permission.ts'
 import { BROWSER_TOOLS } from './instructions.ts'
 import type { Store } from './store.ts'
 
@@ -256,6 +255,7 @@ function doing(command: BrowserCommand, url: string): string {
     history: 'Go back, forward or reload',
     logs: 'Read the console of',
     run: 'Run JavaScript in',
+    read: 'Read by JavaScript',
     wait: 'Wait for',
   }
   return `${what[command.action]} ${url}`
@@ -269,20 +269,43 @@ const SHOWN = /^- (\S+) ("(?:[^"\\]|\\.)*") \[(e\d+)\](?:.*? to (\S+))?/
  * like a comment there, can look like such a line. Not a link, which only leads to another page.
  */
 export function saidOn(page: string, ref: string): string[] {
+  return shownAs(page, ref).flatMap(({ role, words, to }) =>
+    // A field or a tile without words does nothing by itself, a button does.
+    (role === 'link' && to !== undefined && !to.startsWith('#')) || (words === '' && role !== 'button') ? [] : [words],
+  )
+}
+
+/** Every line of a page that names an element. */
+function shownAs(page: string, ref: string): { role: string; words: string; to: string | undefined }[] {
   return page.split('\n').flatMap((line) => {
-    const [, role, words = '""', name, to] = SHOWN.exec(line) ?? []
-    if (name !== ref || (role === 'link' && to !== undefined && !to.startsWith('#'))) return []
+    const [, role = '', words = '""', name, to] = SHOWN.exec(line) ?? []
+    if (name !== ref) return []
     try {
-      return [String(JSON.parse(words))]
+      return [{ role, words: String(JSON.parse(words)), to }]
     } catch {
-      return [words]
+      return [{ role, words, to }]
     }
   })
 }
 
-/** For a script that presses or sends something on a site that the user did not allow themselves. */
-const PRESS_BY_TOOL =
-  'Nothing of this has run. On a site that is not on this computer, browser_run is there to read the page. What presses or sends something do with browser_click and browser_type, one at a time, so that Vecdo sees what it is.'
+/** Whether Enter in a field only looks for something, by all that the page shows of it. */
+export function isSearch(page: string, ref: string): boolean {
+  const shown = shownAs(page, ref)
+  const looks = (words: string) => /^(?:search|find|filter|look up|go to|jump to)\b|\bsearch\b/i.test(words)
+  return shown.length > 0 && shown.every(({ role, words }) => role === 'searchbox' || looks(words))
+}
+
+// On a site that only full permission lets an agent use, Vecdo judges what is pressed by what the page says of it. What
+// it cannot see that way does not go there: the agent is told how it can. A script there only reads, which the browser
+// itself sees to (`read`).
+
+/** For a key that may press what has the focus, or what the site made of it. */
+const PRESS_BY_CLICK =
+  'Nothing was pressed. On a site that is not on this computer, browser_press only moves around, with Tab, Escape, the arrows, Home, End, PageUp and PageDown. Press a button with browser_click and write with browser_type, so that Vecdo sees what it is.'
+const SEND_BY_CLICK =
+  'Nothing was typed. On a site that is not on this computer, submit only works in a field that searches, because Vecdo does not see what else Enter would send. Type it without submit, and then press the button with browser_click.'
+/** Keys that press nothing, also with Shift. */
+const MOVES = /^(?:Shift\+)?(?:Tab|Escape|Arrow(?:Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/
 
 interface Caller {
   turn: Turn
@@ -359,7 +382,9 @@ export class BrowserTools {
     this.#sees(caller.turn, url)
     const theirs = await this.#presses(caller.turn, tab, url, command)
     if (theirs) return failure(theirs)
-    const reply = await this.#browser.run(tab, command, timeoutOf(command))
+    const reads = command.action === 'run' && this.#isWatched(caller.turn, url)
+    const asked: BrowserCommand = reads ? { action: 'read', script: command.script } : command
+    const reply = await this.#browser.run(tab, asked, timeoutOf(command))
     if (!reply.ok) return failure(reply.error)
     // A page of this computer may lead to one elsewhere.
     this.#sees(caller.turn, reply.url)
@@ -385,19 +410,25 @@ export class BrowserTools {
     if (isWebPage(url) && url !== 'about:blank' && !isLocalPage(url)) this.#gate?.readOutside(chatId, 'the web')
   }
 
+  /** Whether the page is on a site that only full permission lets the agent use, and not the user themselves. */
+  #isWatched(turn: Turn, url: string): boolean {
+    return !isLocalPage(url) && this.#allowed.get(turn.id)?.get(new URL(url).host) === 'watched'
+  }
+
   /**
    * On a site that only full permission lets the agent use: why it may not press this, like "Merge pull request", which
-   * is the user's as the same is as a command. `null` when it may. It goes by what the page shows of it now.
+   * is the user's as the same is as a command, or how it can do it so that Vecdo sees what it is. `null` when it may. It
+   * goes by what the page shows of it now.
    */
   async #presses(turn: Turn, tab: string, url: string, command: BrowserCommand): Promise<string | null> {
-    const site = isLocalPage(url) ? null : new URL(url).host
-    if (site === null || this.#allowed.get(turn.id)?.get(site) !== 'watched') return null
-    if (command.action === 'run') return actsItself(command.script) ? PRESS_BY_TOOL : null
-    if (command.action !== 'click') return null
+    if (!this.#isWatched(turn, url)) return null
+    if (command.action === 'press') return MOVES.test(command.key) ? null : PRESS_BY_CLICK
+    if (command.action !== 'click' && !(command.action === 'type' && command.submit)) return null
     const page = await this.#browser.run(tab, { action: 'look' }, 30_000)
     if (!page.ok) return page.error
+    if (command.action === 'type') return isSearch(page.text, command.ref) ? null : SEND_BY_CLICK
     for (const words of new Set(saidOn(page.text, command.ref))) {
-      const permission = await this.#decisions.allowPress(turn, site, url, words)
+      const permission = await this.#decisions.allowPress(turn, new URL(url).host, url, words)
       if (!permission.allowed) return permission.message
     }
     return null

@@ -131,6 +131,33 @@ async function run() {
     JSON.stringify(shot),
   )
 
+  // On a site that the user did not allow themselves, a script only reads: Chromium stops what would do more.
+  const read = (script) => agent('shop', { action: 'read', script })
+  const rows = await read("[...document.querySelectorAll('button')].map((one) => ({ says: one.innerText }))")
+  check('a script that reads gives what it found', rows.ok && JSON.parse(rows.text)[0].says === 'Counted 1', rows.error)
+  const none = await read('document.querySelector(".none").innerText')
+  check('one that fails says why', !none.ok && none.error.includes('reading'), none.error)
+  const press = "document.querySelector('button').click()"
+  for (const script of [
+    press,
+    `(async () => ({ then() { ${press} } }))()`,
+    `[HTMLElement.prototype.click].map((get) => get.call(document.querySelector('button')))`,
+    `0)) } catch {} return ({ get x() { ${press} } }); try { ((1`,
+    "fetch('/green', { method: 'POST' })",
+    "location.href = '/green'",
+    "document.querySelector('button').textContent = 'Cancel'",
+    'window.count',
+  ]) {
+    const stopped = await read(script)
+    await wait(50)
+    const after = await agent('shop', {
+      action: 'run',
+      script: "document.title + document.querySelector('button').innerText",
+    })
+    const nothing = (!stopped.ok || stopped.text === 'undefined') && after.text === '"RedCounted 1"'
+    check(`only read: ${script}`, nothing, nothing ? '' : JSON.stringify([stopped, after.text]))
+  }
+
   // The user opens the Browser tab: the page takes the size of the panel while they look at it.
   browsers.place('shop', PANEL)
   await wait(400)
