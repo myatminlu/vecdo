@@ -841,6 +841,18 @@ class Reader {
     // Of Scripting.FileSystemObject.
     else if (/^delete(?:file|folder|directory)$/.test(method)) this.#deletes(first)
     else if (/^deletesubkey(?:tree)?$/.test(method)) this.#push(['Remove-ItemProperty', ...this.#final(first)])
+    // A key of the registry that is opened to write in it, or made: what goes in there is not in this call.
+    else if (method === 'createsubkey' || (method === 'opensubkey' && more.length > 0))
+      this.#push(['Set-ItemProperty', ...this.#final(first), '$()', '$()'])
+    // Of WScript.Shell, whose shortcut is written by Save, and of System.Net.WebClient.
+    else if (method === 'createshortcut') this.#push(['Set-Content', ...this.#final(first), '$()'])
+    else if (/^downloadfile(?:async|taskasync)?$/.test(method))
+      this.#push([
+        'Invoke-WebRequest',
+        ...this.#final(first),
+        '-OutFile',
+        ...(more[0] ? this.#final(more[0]) : ['$()']),
+      ])
     else if (method === 'invokeverb' && !/^(?:open|print|edit|properties)$/i.test(first.words[0] ?? ''))
       this.#deletes(value)
     else if (/^(?:invokescript|newscriptblock|addscript|expandstring)$/.test(method)) this.#runs(first)
@@ -872,6 +884,10 @@ class Reader {
       if (isKnown(first)) this.#push([...this.#final(first), ...this.#final(second).flatMap(split)])
       else this.#push(['Invoke-Expression', '$()'])
     } else if (/scriptblock$/.test(type) && method === 'create') this.#runs(first)
+    else if (type === 'microsoft.win32.registry' && method === 'setvalue')
+      this.#push(['Set-ItemProperty', ...given.slice(0, 3).flatMap((each) => this.#final(each))])
+    else if (type === 'environment' && method === 'getfolderpath' && /^(?:common)?startup$/i.test(first.words[0] ?? ''))
+      return { words: ['$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'], kind: 'path' }
     else if (type === 'environment' && method === 'setenvironmentvariable') {
       this.#push(['Set-Item', ...this.#final(first).map((name) => `env:${name}`), ...this.#final(second)])
       if (isKnown(first)) for (const name of first.words) this.#unset(`env:${name}`)
@@ -1349,7 +1365,9 @@ class Reader {
   #fed(pipe: Pipe | null): Partial<Call> {
     if (!pipe) return {}
     if (pipe.call) return { piped: true, producer: pipe.call }
-    return isKnown(pipe.value) ? { piped: true, stdin: this.#final(pipe.value).join('\n') } : { piped: true }
+    if (isKnown(pipe.value)) return { piped: true, stdin: this.#final(pipe.value).join('\n') }
+    // A text with a $ in it, which may be only a letter, like '$x' | Add-Content $PROFILE: as what prints it.
+    return { piped: true, producer: { words: ['Write-Output', ...this.#final(pipe.value)], stdin: '' } }
   }
 
   #deletes(value: Value): void {
