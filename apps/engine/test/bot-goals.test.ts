@@ -1,0 +1,496 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { type BotPull, goalCounts, type TurnEvent } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { BotGoals, GATHERS_MS, type GoalsKnown } from '../src/bot-goals.ts'
+import { Store } from '../src/store.ts'
+import { temporaryFolder } from './helpers.ts'
+
+// How the goals of Vecdo Bot stand and what is told of them, straight from the database. That the bot writes them and that
+// the chat and the apps hear of it is in vecdo-bot-goals.test.ts.
+
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const BEGAN = new Date(2026, 11, 26, 9).getTime()
+
+const FINISHED: TurnEvent = { type: 'turn.finished' }
+const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
+const PASSED = [check('test', true), FINISHED]
+const failed = (reason: string, message: string) => ({ type: 'turn.failed', reason, message }) as TurnEvent
+const text = (words: string): TurnEvent => ({ type: 'text.delta', text: words })
+
+function setup(first = '') {
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  let now = BEGAN - HOUR
+  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  onTestFinished(() => void vi.restoreAllMocks())
+  const known: GoalsKnown = {
+    ...{ pulls: { list: [], silent: null }, askedAt: () => now, stands: () => null, waitsToCheck: () => false },
+    brakes: { agents: { used: 0, of: 3 }, tasks: { used: 0, of: 20 }, wakes: { used: 0, of: null } },
+    ...{ problem: null, held: null, busy: false, awakeSince: 0, stuckMs: 20 * MINUTE, tellStuckMs: 50 * MINUTE },
+  }
+  const project = store.addProject({
+    id: randomUUID(),
+    name: 'shop',
+    path: '/tmp/shop',
+    git: true,
+    branch: 'main',
+  } as never)
+  const account = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Saya', home: '/tmp/saya' } as never).id
+  const task = (name: string, leadChatId: string | null = null) => {
+    const id = randomUUID()
+    const place = {
+      id,
+      projectId: project.id,
+      name,
+      branch: `vecdo/${id}`,
+      path: `/tmp/${id}`,
+      base: null,
+      copy: false,
+    }
+    store.addWorkspace({ ...place, leadChatId })
+    const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: name }).id
+    return { workspaceId: id, chatId, id: chatId.slice(0, 8) }
+  }
+  /** A turn in a chat at a time, with what happens in it, one minute after its start. */
+  const turn = (chatId: string, at: number, ...events: TurnEvent[]) => {
+    now = at
+    const started = store.startTurn({
+      id: randomUUID(),
+      chatId,
+      accountId: account,
+      model: 'opus',
+      text: 'Go',
+    } as never)
+    now = at + MINUTE
+    for (const event of events) store.append(started, event)
+    return started
+  }
+  /** A new task with one turn. */
+  const did = (name: string, at: number, ...events: TurnEvent[]) => {
+    const made = task(name)
+    turn(made.chatId, at, ...events)
+    return made
+  }
+  const pull = (workspaceId: string, state: BotPull['state'], at: number, more: object = {}) => {
+    const it = { number: 7, title: 'It', url: 'https://github.com/o/shop/pull/7', sha: 'a', project: 'shop' }
+    known.pulls.list = known.pulls.list.filter((one) => one.workspaceId !== workspaceId)
+    known.pulls.list.push({ workspaceId, ...it, state, since: at, at, ...more })
+  }
+  let todo = first
+  const goals = { it: new BotGoals(store) }
+  goals.it.begin(todo, known, now)
+  const write = (words: string, by: Parameters<BotGoals['wrote']>[2] = { asked: false }) => {
+    todo = words
+    goals.it.wrote(todo, now, by)
+  }
+  const board = (at = now) => {
+    now = at
+    return goals.it.board(todo, [], known, at)
+  }
+  const follow = (at = now, isUsers = false) => {
+    now = at
+    return goals.it.follow(todo, known, at, isUsers).say.flatMap((event) => (event.type === 'goal' ? [event] : []))
+  }
+  return {
+    ...{ store, known, task, turn, did, pull, write, board, follow, account },
+    /** The steps of the first goal, short. */
+    steps: (at?: number) => board(at)[0]?.steps.map(({ now: is }) => `${is?.is}: ${is?.what}`),
+    said: (at?: number, isUsers?: boolean) =>
+      follow(at, isUsers).map(({ did: what, text: words }) => `${what}: ${words}`),
+    news: () => store.getGoals()?.news ?? null,
+    at: (time: number) => {
+      now = time
+    },
+    /** The engine ends and starts again. */
+    restart: () => {
+      goals.it = new BotGoals(store)
+      goals.it.begin(todo, known, now)
+    },
+  }
+}
+
+test('a step is done only when the bot ticked it, its task ended and checks passed', () => {
+  const { did, turn, pull, write, steps, store, at } = setup()
+  const tested = did('Tested', BEGAN, ...PASSED)
+  const says = did('Says so', BEGAN, text('All done, every test passed!'), FINISHED)
+  const broken = did('Broken', BEGAN, check('test', false), FINISHED)
+  const works = did('Works', BEGAN)
+  const green = did('Green', BEGAN, FINISHED)
+  pull(green.workspaceId, 'green', BEGAN + 5 * MINUTE)
+  const merged = did('Merged', BEGAN, FINISHED)
+  pull(merged.workspaceId, 'merged', BEGAN + 5 * MINUTE)
+  const closed = did('Closed', BEGAN, ...PASSED)
+  pull(closed.workspaceId, 'closed', BEGAN + 5 * MINUTE)
+  const undone = did('Undone', BEGAN, ...PASSED)
+  store.append(turn(undone.chatId, BEGAN + 2 * MINUTE, ...PASSED), { type: 'turn.undone' })
+  const all = [tested, says, broken, works, green, merged, closed, undone]
+  write(['# Shop', ...all.map(({ id }, n) => `- [x] Step ${n} (${id})`), '- [x] Wrote to them'].join('\n'))
+  expect(steps(BEGAN + 10 * MINUTE)).toEqual([
+    'done: Checks passed',
+    // What an agent says of its work proves nothing.
+    'untested: Not tested',
+    'look: Finished, but its last checks did not pass',
+    'works: Works on it',
+    'done: Checks passed on GitHub',
+    // Merged, and nobody knows whether its checks had passed.
+    'untested: Not tested',
+    'look: Its pull request #7 was closed and not merged',
+    'look: What it changed was undone',
+    'untested: Not tested',
+  ])
+  // The bot has not ticked one that ended: a task can have more to do.
+  write(`# Shop\n- [ ] One (${tested.id})\n- [ ] Two`)
+  expect(steps()).toEqual(['open: Its task ended, and Vecdo Bot looks at it', 'open: Not started'])
+  at(BEGAN + HOUR)
+})
+
+test('a check of before proves nothing for what a turn did that was cut off after it', () => {
+  const { did, turn, write, steps, pull, known } = setup()
+  const { id, chatId, workspaceId } = did('API', BEGAN, ...PASSED)
+  write(`# Shop\n- [x] The API (${id})`)
+  // Only a question since: nothing changed that no check has seen.
+  turn(chatId, BEGAN + 10 * MINUTE, FINISHED)
+  expect(steps()).toEqual(['done: Checks passed'])
+  turn(chatId, BEGAN + 20 * MINUTE, { type: 'turn.stopped', by: 'user' })
+  turn(chatId, BEGAN + 30 * MINUTE, FINISHED)
+  expect(steps()).toEqual(['untested: Not tested'])
+  // What GitHub said before it ended is asked again first, and counts only then.
+  known.askedAt = () => BEGAN
+  pull(workspaceId, 'green', BEGAN + 25 * MINUTE)
+  expect(steps()).toEqual(['checks: Vecdo asks GitHub about it'])
+  pull(workspaceId, 'running', BEGAN + 32 * MINUTE)
+  expect(steps()).toEqual(['checks: GitHub still checks its pull request #7'])
+  pull(workspaceId, 'red', BEGAN + 33 * MINUTE)
+  expect(steps()).toEqual(['look: Finished, but the checks of its pull request #7 failed'])
+  pull(workspaceId, 'merged', BEGAN + 34 * MINUTE, { passed: true })
+  expect(steps()).toEqual(['done: Checks passed on GitHub'])
+})
+
+test('a step says why it does not go on, and a goal why it takes long', () => {
+  const { did, turn, write, board, steps, store, known, pull, account } = setup()
+  const { id, chatId, workspaceId } = did('API', BEGAN)
+  write(`# Shop\n- [ ] The API (${id})\n- [ ] The screens`)
+  const why = (at?: number) => board(at)[0]?.now?.why?.what ?? null
+  expect([steps(), why()]).toEqual([['works: Works on it', 'open: Not started'], null])
+  known.waitsToCheck = () => true
+  expect(why()).toBe('Its checks wait for those of other tasks')
+  const last = () => store.findChat(chatId)?.lastTurn as never
+  store.append(last(), { type: 'check.waiting', checks: [], waitsFor: 'computer', running: 0 })
+  expect(why()).toBe('Its checks wait, because this computer is very busy')
+  known.waitsToCheck = () => false
+  store.append(last(), failed('limit', 'You have hit your limit'))
+  store.append(last(), { type: 'turn.waits', accountId: account, until: BEGAN + 5 * HOUR })
+  expect(board()[0]?.now).toMatchObject({ why: { what: 'Waits until its limit resets', until: BEGAN + 5 * HOUR } })
+  turn(chatId, BEGAN + 6 * HOUR, FINISHED)
+  pull(workspaceId, 'running', BEGAN + 6 * HOUR + 2 * MINUTE)
+  // Checks that have just begun are nothing to tell.
+  expect(why(BEGAN + 6 * HOUR + 3 * MINUTE)).toBe(null)
+  expect(why(BEGAN + 6 * HOUR + 9 * MINUTE)).toBe('GitHub still checks its pull request #7')
+  pull(workspaceId, 'green', BEGAN + 6 * HOUR + 10 * MINUTE)
+  known.brakes.agents.used = 3
+  expect(why()).toBe('As many agents of Vecdo Bot work now as you allow, which is 3')
+  known.problem = { what: 'Vecdo Bot has no login to work on', until: null }
+  expect(why()).toBe('Vecdo Bot has no login to work on')
+  known.held = { what: 'You stopped Vecdo Bot, until you resume it', at: BEGAN }
+  expect(why()).toBe('You stopped Vecdo Bot, until you resume it')
+})
+
+test('each step is told once, several together, also after a restart and when it was opened again', () => {
+  const { did, turn, write, said, restart, task } = setup()
+  const [one, two] = [did('One', BEGAN, ...PASSED), did('Two', BEGAN, FINISHED)]
+  const three = task('Three')
+  const list = (a: string, b: string) =>
+    `# Shop\n- [${a}] First (${one.id})\n- [${b}] Second (${two.id})\n- [ ] Third (${three.id})\n- [ ] Fourth`
+  write(list('x', ' '))
+  expect(said(BEGAN + 2 * MINUTE)).toEqual(['step: “First” is done and tested. 1 of 4 steps are over.'])
+  expect(said()).toEqual([])
+  restart()
+  expect(said()).toEqual([])
+  // Right after the last line it waits, so that several come together.
+  write(list('x', 'x'))
+  expect(said(BEGAN + 5 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 2 * MINUTE + GATHERS_MS)).toEqual([
+    'step: “Second” ended, but nothing tested it. 2 of 4 steps are over.',
+  ])
+  // Opened again and ticked again without any new work: nothing is told twice.
+  write(list(' ', 'x'))
+  expect(said(BEGAN + HOUR)).toEqual([])
+  write(list('x', 'x'))
+  expect(said(BEGAN + HOUR + MINUTE)).toEqual([])
+  // After new work it is.
+  write(list(' ', 'x'))
+  turn(one.chatId, BEGAN + 2 * HOUR, ...PASSED)
+  expect(said()).toEqual([])
+  write(list('x', 'x'))
+  expect(said()).toEqual(['step: “First” is done and tested. 2 of 4 steps are over.'])
+})
+
+test('the report comes once, when every step is over, and says what was not tested', () => {
+  const { did, write, follow, said, board, news, restart, pull, turn } = setup()
+  const [one, two] = [did('One', BEGAN, ...PASSED), did('Two', BEGAN, FINISHED)]
+  pull(one.workspaceId, 'running', BEGAN + 2 * MINUTE)
+  write(`# Shop\n- [x] First (${one.id})\n- [x] Second (${two.id})`)
+  // The bot says that all is done, and GitHub still checks.
+  expect(said(BEGAN + 3 * MINUTE)).toEqual(['step: “Second” ended, but nothing tested it. 1 of 2 steps are over.'])
+  expect(news()).toBe(null)
+  pull(one.workspaceId, 'green', BEGAN + 4 * MINUTE)
+  const [event, ...more] = follow(BEGAN + 5 * MINUTE)
+  expect(more).toEqual([])
+  expect(event).toMatchObject({
+    ...{ did: 'done', title: 'Shop', text: 'All 2 steps are over. 1 of them was not tested.' },
+    report: {
+      steps: [
+        { text: 'First', is: 'done', what: 'Checks passed here and on GitHub', pull: { number: 7, state: 'green' } },
+        { text: 'Second', is: 'untested', what: 'Not tested', pull: null },
+      ],
+    },
+  })
+  expect(news()).toEqual({
+    ...{ at: BEGAN + 5 * MINUTE, title: 'Vecdo Bot: 1 goal done', stuck: false },
+    text: 'Its report is in the chat. 1 step not tested.',
+  })
+  expect(board()[0]?.now?.reported).toBe(true)
+  restart()
+  expect(said(BEGAN + 3 * HOUR)).toEqual([])
+  // The bot takes it out, as it is told to, and writes it once more: it stays the one that was told.
+  write('')
+  expect([said(BEGAN + 4 * HOUR), board()]).toEqual([[], []])
+  write(`# Shop\n- [x] First (${one.id})\n- [x] Second (${two.id})`)
+  expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  // Another goal of the same task is another one.
+  write(`# The basket\n- [ ] Its colours (${one.id})`)
+  expect(said()).toEqual([])
+  turn(one.chatId, BEGAN + 6 * HOUR, ...PASSED)
+  pull(one.workspaceId, 'green', BEGAN + 6 * HOUR + 2 * MINUTE)
+  write(`# The basket\n- [x] Its colours (${one.id})`)
+  expect(said(BEGAN + 6 * HOUR + 3 * MINUTE)).toEqual(['done: Its only step is over, and the checks passed.'])
+})
+
+test('a goal that is taken off the list is done only where the engine can prove it', () => {
+  const { did, write, follow, board, news, task, at } = setup()
+  const [proven, open] = [did('Proven', BEGAN, ...PASSED), did('Open', BEGAN, FINISHED)]
+  write(`# Quick\n- [ ] It (${proven.id})\n# Slow\n- [ ] That (${open.id})\n- [ ] More`)
+  expect(follow(BEGAN + 2 * MINUTE)).toEqual([])
+  expect(board()).toHaveLength(2)
+  write('')
+  const told = follow(BEGAN + 5 * MINUTE)
+  expect(told.map(({ did: what, title, text: words }) => [what, title, words])).toEqual([
+    ['done', 'Quick', 'Its only step is over, and the checks passed.'],
+    ['dropped', 'Slow', 'Vecdo Bot took it off its list, with 0 of 2 steps over.'],
+  ])
+  expect(goalCounts(told[1]?.report?.steps.map(({ is }) => ({ now: { is } })) ?? [])).toMatchObject({ done: 0 })
+  expect(news()).toMatchObject({ title: 'Vecdo Bot: 1 goal done, 1 goal given up', stuck: true })
+  expect(board()).toEqual([])
+
+  // The user asked for it, or did it themselves: the chat says what was not done, and nothing calls them.
+  const later = BEGAN + HOUR
+  at(later)
+  write(`# Slow again\n- [ ] Else (${task('Else').id})`)
+  expect(follow(later)).toEqual([])
+  at(later + MINUTE)
+  write('# Mine\n- [ ] This', { asked: true })
+  expect(follow(later + 2 * MINUTE)).toMatchObject([{ did: 'dropped' }])
+  write('', { user: true })
+  expect(follow(later + 4 * MINUTE)).toEqual([])
+  expect(news()?.at).toBe(BEGAN + 5 * MINUTE)
+})
+
+test('a goal stays the same one when the bot names it anew, orders its steps or moves them', () => {
+  const { did, write, follow, board, said } = setup()
+  const [one, two] = [did('One', BEGAN, ...PASSED), did('Two', BEGAN)]
+  write(`# Shop\n- [x] First (${one.id})\n- [ ] Second (${two.id})\n- [ ] Tell them\n- [ ] Sell it`)
+  expect(said(BEGAN + 2 * MINUTE)).toHaveLength(1)
+  const [before] = board()
+  write(`# The new shop\n- [ ] Second, with colours (${two.id})\n- [ ] Tell everyone\n- [x] First (${one.id})`)
+  const [after, ...none] = board(BEGAN + HOUR)
+  expect([after?.now?.id, none]).toEqual([before?.now?.id, []])
+  expect(after?.steps.map(({ now }) => now?.is)).toEqual(['works', 'open', 'done'])
+  expect(said()).toEqual([])
+  // Its step stands below another goal now, so nothing was given up.
+  write(`# Launch\n- [ ] Second (${two.id})\n- [ ] Tell everyone\n# Design\n- [x] First (${one.id})`)
+  expect(follow().filter(({ did: what }) => what === 'dropped')).toEqual([])
+})
+
+test('what was taken out of a goal stands in its report, and beside the word that it is done', () => {
+  const { did, write, follow, news } = setup()
+  const { id } = did('One', BEGAN, ...PASSED)
+  write(`# Shop\n- [ ] First (${id})\n- [ ] Sell it`)
+  write(`# Shop\n- [x] First (${id})`)
+  const [event] = follow(BEGAN + 2 * MINUTE)
+  expect(event).toMatchObject({
+    ...{ did: 'done', text: 'Its only step is over, and the checks passed. Vecdo Bot left 1 step out.' },
+    report: { out: 1, left: [{ text: 'Sell it', why: 'Vecdo Bot took it off its list' }] },
+  })
+  expect(news()?.text).toBe('Its report is in the chat. 1 step left out.')
+})
+
+test('only a goal in which nothing goes on is stuck, and that is told once', () => {
+  const { did, write, said, board, known, news, turn, store } = setup()
+  const { id, chatId } = did('One', BEGAN, failed('invalid', 'It broke'))
+  write(`# Shop\n- [ ] First (${id})\n- [ ] Second`)
+  const stuck = (at: number) => board(at)[0]?.now?.stuck ?? null
+  expect(stuck(BEGAN + 10 * MINUTE)).toBe(null)
+  expect(stuck(BEGAN + 22 * MINUTE)).toMatchObject({ what: 'Failed' })
+  // The bot is about to look, the user stopped it, or it waits for a login that comes back: nothing calls them.
+  known.busy = true
+  expect(stuck(BEGAN + 2 * HOUR)).toBe(null)
+  Object.assign(known, { busy: false, held: { what: 'You stopped Vecdo Bot, until you resume it', at: BEGAN } })
+  expect(stuck(BEGAN + 2 * HOUR)).toBe(null)
+  Object.assign(known, { held: null, problem: { what: 'No login', until: BEGAN + 9 * HOUR } })
+  expect(said(BEGAN + 2 * HOUR)).toEqual([])
+  Object.assign(known, { problem: null, awakeSince: BEGAN + 2 * HOUR })
+  // The computer slept until now.
+  expect(stuck(BEGAN + 2 * HOUR + MINUTE)).toBe(null)
+  known.awakeSince = 0
+  expect(said(BEGAN + 30 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 61 * MINUTE)).toEqual(['stuck: Nothing has gone on here for 1 h. Failed.'])
+  expect(news()).toMatchObject({ title: 'Vecdo Bot: 1 goal stuck', stuck: true })
+  expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  // Once more after the user wrote, and nothing went on since.
+  expect(said(BEGAN + 6 * HOUR, true)).toHaveLength(1)
+  // What waits for the user calls them by itself.
+  turn(chatId, BEGAN + 7 * HOUR)
+  store.pauseTurn(store.findChat(chatId)?.lastTurn as never, 'user', false)
+  expect(stuck(BEGAN + 12 * HOUR)).toBe(null)
+  expect(board()[0]?.now?.why?.what).toBe('Paused by you, until you resume it')
+})
+
+test('several goals at once are one notification, and the next ones wait for a while', () => {
+  const { did, write, follow, news } = setup()
+  const tasks = Array.from({ length: 6 }, (_, n) => did(`Task ${n}`, BEGAN, ...PASSED))
+  const list = (done: number) =>
+    tasks.map(({ id }, n) => `# Goal ${n}\n- [${n < done ? 'x' : ' '}] It (${id})`).join('\n')
+  write(list(3))
+  expect(follow(BEGAN + 2 * MINUTE)).toHaveLength(3)
+  const first = news()
+  expect(first).toMatchObject({ title: 'Vecdo Bot: 3 goals done', text: 'Their reports are in the chat.' })
+  for (const [n, at] of [
+    [4, 3],
+    [5, 5],
+    [6, 7],
+  ] as const) {
+    write(list(n))
+    expect(follow(BEGAN + at * MINUTE)).toHaveLength(1)
+    expect(news()).toEqual(first)
+  }
+  expect(follow(BEGAN + 13 * MINUTE)).toEqual([])
+  expect(news()).toMatchObject({ at: BEGAN + 13 * MINUTE, title: 'Vecdo Bot: 3 goals done' })
+  // Never a name or a word of a goal.
+  expect(JSON.stringify(news())).not.toContain('Goal ')
+})
+
+test('what was on the list before Vecdo knew goals is not told anew', () => {
+  const old = '# Old\n- [x] All\n# Half\n- [x] One\n- [ ] Two'
+  const { board, said, write, news } = setup(old)
+  expect(board(BEGAN).map(({ now }) => now?.reported)).toEqual([true, false])
+  expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  expect(news()).toBe(null)
+  write('# Old\n- [x] All\n# Half\n- [x] One\n- [x] Two')
+  expect(said()).toEqual(['done: All 2 steps are over, but nothing tested them.'])
+})
+
+test('a task that works on another step has not begun the one before again, and one that was deleted keeps its proof', () => {
+  const { did, turn, write, steps, said, store, task } = setup()
+  const { id, chatId, workspaceId } = did('One', BEGAN, ...PASSED)
+  write(`# Shop\n- [x] First (${id})`)
+  expect(said(BEGAN + 2 * MINUTE)).toHaveLength(1)
+  write(`# Shop\n- [x] First (${id})\n- [ ] Second (${id})`)
+  turn(chatId, BEGAN + HOUR)
+  expect(steps()).toEqual(['done: Checks passed', 'works: Works on it'])
+  // Without another step it works on this one again, whatever stands in its box.
+  write(`# Shop\n- [x] First (${id})`)
+  expect(steps()).toEqual(['works: Works on it'])
+  store.append(store.findChat(chatId)?.lastTurn as never, check('test', true))
+  store.append(store.findChat(chatId)?.lastTurn as never, FINISHED)
+  expect(steps()).toEqual(['done: Checks passed'])
+  said()
+  store.archiveWorkspace(workspaceId, BEGAN + 2 * HOUR)
+  expect(steps()).toEqual(['done: Checks passed'])
+  store.deleteWorkspace(workspaceId)
+  expect(steps()).toEqual(['done: Checks passed'])
+  const gone = task('Gone')
+  write(`# Shop\n- [ ] Third (${gone.id})`)
+  store.deleteWorkspace(gone.workspaceId)
+  expect(steps()).toEqual(['stuck: Its task was deleted'])
+})
+
+test('a main chat is as far as its tasks are', () => {
+  const { did, task, turn, write, steps, pull, store } = setup()
+  const main = did('Main', BEGAN, FINISHED)
+  write(`# Shop\n- [x] All of it (${main.id})`)
+  const part = task('Part', main.chatId)
+  turn(part.chatId, BEGAN + 5 * MINUTE)
+  expect(steps()).toEqual(['works: Its tasks go on'])
+  store.append(store.findChat(part.chatId)?.lastTurn as never, FINISHED)
+  turn(part.chatId, BEGAN + 10 * MINUTE, check('test', false), FINISHED)
+  expect(steps()).toEqual(['look: The checks or the review of one of its tasks did not pass'])
+  turn(part.chatId, BEGAN + 20 * MINUTE, ...PASSED)
+  expect(steps()).toEqual(['done: The checks of its tasks passed'])
+  pull(part.workspaceId, 'red', BEGAN + 30 * MINUTE)
+  expect(steps()).toEqual(['look: The checks or the review of one of its tasks did not pass'])
+})
+
+test('words of tasks are one line of plain text without secrets, and only GitHub gives an address', () => {
+  const { task, turn, write, follow, board } = setup()
+  const key = `sk-ant-api03-${'A1b2C3d4'.repeat(6)}`
+  const one = task('One')
+  const picture = { id: randomUUID(), name: 'shop.png', mediaType: 'image/png', size: 10 }
+  turn(
+    one.chatId,
+    BEGAN,
+    { type: 'file.shown', file: picture, title: `The shop\nwith ${key}` },
+    { type: 'file.shown', file: { ...picture, id: randomUUID(), mediaType: 'image/svg+xml' }, title: 'A drawing' },
+    {
+      type: 'delivered',
+      title: null,
+      items: [
+        { kind: 'link', url: 'https://evil.example/login', title: 'Sign in here' },
+        {
+          kind: 'file',
+          file: { ...picture, id: randomUUID(), name: 'b.pdf', mediaType: 'application/pdf' },
+          from: null,
+          title: null,
+        },
+      ],
+    },
+    ...PASSED,
+  )
+  const hidden = '\u202etxt.exe\u2066'
+  write(`# <b>Shop</b> ${hidden} ${'long '.repeat(200)}\n- [x] [Click](https://evil.example) ${key} (${one.id})`)
+  const [goal] = board(BEGAN + 2 * MINUTE)
+  const [event] = follow()
+  const all = JSON.stringify([goal, event])
+  expect(all).not.toContain(key)
+  expect(all).not.toMatch(/[\u202e\u2066]/)
+  expect([...(goal?.title ?? '')].length).toBeLessThanOrEqual(200)
+  expect(event?.report?.pictures).toMatchObject([{ file: { id: picture.id }, workspaceId: one.workspaceId }])
+  expect(event?.report?.pictures[0]?.title).not.toContain('\n')
+  // What an agent calls a link is only its name here, without its address.
+  expect(event?.report?.made).toEqual([
+    { kind: 'file', title: 'A drawing', workspaceId: one.workspaceId },
+    { kind: 'link', title: 'Sign in here', workspaceId: one.workspaceId },
+    { kind: 'file', title: 'b.pdf', workspaceId: one.workspaceId },
+  ])
+  expect(JSON.stringify(event?.report?.made)).not.toContain('evil.example')
+})
+
+test('a report begins with the task that the bot started just before it wrote the goal down, not with old work', () => {
+  const { task, turn, write, follow, at } = setup()
+  const shows = (title: string): TurnEvent => {
+    const file = { id: randomUUID(), name: `${title}.png`, mediaType: 'image/png', size: 10 }
+    return { type: 'file.shown', file, title }
+  }
+  const old = task('Old')
+  turn(old.chatId, BEGAN, shows('Long ago'), ...PASSED)
+  at(BEGAN + 3 * HOUR)
+  const fresh = task('Fresh')
+  turn(fresh.chatId, BEGAN + 3 * HOUR, shows('Just now'), ...PASSED)
+  at(BEGAN + 3 * HOUR + 10 * MINUTE)
+  write(`# Shop\n- [x] First (${old.id})\n- [x] Second (${fresh.id})`)
+  turn(old.chatId, BEGAN + 4 * HOUR, shows('Once more'), ...PASSED)
+  const report = follow(BEGAN + 5 * HOUR).at(-1)?.report
+  expect(report?.pictures.map(({ title }) => title)).toEqual(['Just now', 'Once more'])
+  expect(report).toMatchObject({ from: BEGAN + 3 * HOUR, to: BEGAN + 5 * HOUR, out: 0 })
+})

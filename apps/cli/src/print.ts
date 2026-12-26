@@ -28,6 +28,7 @@ import {
   hasFullPermission,
   insteadLine,
   isPaused,
+  isStepOver,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
@@ -448,6 +449,16 @@ export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { typ
     ? `All tasks of this chat are in ${to.name}${offeredWhy(why)}. Move it there in the app, if you want.`
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
+/** How a goal of Vecdo Bot goes on. What came out of it stands whole in the app, and here what was not done. */
+export function goalLine({ did, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
+  const word = { step: 'Step done', done: 'Goal done', stuck: 'Goal stuck', dropped: 'Goal given up' }[did]
+  const left = report
+    ? [...report.steps.filter(({ is }) => !isStepOver(is)).map((step) => ({ ...step, why: step.what })), ...report.left]
+    : []
+  const lines = left.map((one) => `  Not done: ${one.text} (${one.why})`)
+  return [`${word}: ${title}. ${text}${report ? ' The app has the report.' : ''}`, ...lines].join('\n')
+}
+
 /** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
 export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
   did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
@@ -838,6 +849,9 @@ export class Transcript {
       }
       case 'tasks.switched':
         this.#line(dim(`${[event.text, event.warning].filter(Boolean).join('\n')}\n`))
+        break
+      case 'goal':
+        this.#line(dim(`${goalLine(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))

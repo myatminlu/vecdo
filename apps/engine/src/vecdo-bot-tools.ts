@@ -223,8 +223,8 @@ export class BotTools {
         return 'Kept. You read it at every turn.'
       case 'write_todo':
         this.#bot.notes.write('todo', text('text'))
-        this.#bot.changed()
-        return 'Kept. The owner sees it on the board.'
+        this.#bot.wroteTodo(caller.turn.id)
+        return 'Kept. The owner sees it, with how each step really stands.'
       case 'write_plan':
         this.#bot.notes.write(`plans/${text('name')}`, text('text'))
         return text('text') ? `Kept the plan "${text('name')}".` : `Deleted the plan "${text('name')}".`

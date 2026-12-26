@@ -52,7 +52,9 @@ import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { EverythingBanner, useHanded } from './Everything.tsx'
 import { Everything } from './everything.ts'
+import { GoalCards } from './GoalCards.tsx'
 import { cursorPoint, type Point } from './gaze.ts'
+import { goalsOnCards } from './goals.ts'
 import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
@@ -69,9 +71,11 @@ import {
 } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
+import { lastReportOf, useReportBegins } from './useReport.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
 /** How close to the end the chat must be shown to follow what comes in, like in a task. */
 const FOLLOW_PX = 48
@@ -296,7 +300,7 @@ export function BotPage(props: PageProps) {
                     onOpenTask={onOpenTask}
                     onManage={props.onManage}
                     onOpenProject={onOpenProject}
-                    onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
+                    onOpenLink={openLink}
                   />
                 }
                 computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
@@ -417,6 +421,12 @@ function BotChat({
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
   const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
+  const goals = goalsOnCards(bot.board.goals)
+  /** The cards of the goals are higher or lower now. Who reads further up is not moved. */
+  const goalsGrew = useCallback(() => {
+    const box = scroller.current
+    if (box && following.current) box.scrollTop = box.scrollHeight
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
@@ -435,7 +445,9 @@ function BotChat({
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !listed && !happened.away
+  useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
+  const nothing = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  const empty = nothing && !listed && !happened.away && goals.length === 0
 
   const toLatest = () => {
     const box = scroller.current
@@ -672,6 +684,8 @@ function BotChat({
             />
           )}
           <AsideList onDecide={() => setDecidedHere(true)} />
+          {/* The last, so that how the goals stand is what the end of the chat shows. */}
+          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} onOpenLink={openLink} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

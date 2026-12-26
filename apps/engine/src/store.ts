@@ -78,6 +78,7 @@ import {
   type Rests,
   Settings,
   type SharedFolder,
+  type StepNow,
   type Subject,
   searchWords,
   settingSubjects,
@@ -228,6 +229,8 @@ const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
 const AWAY = 'vecdoBotAway'
 const PULLS = 'vecdoBotPulls'
+/** The key of what the engine knows of the goals of Vecdo Bot and has told of them. */
+const GOALS = 'vecdoBotGoals'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
 
@@ -354,13 +357,57 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
   ...{ from, since, to: null, kept: [], off: [], between, unsaid: null, problem: null },
 })
 
-/** A pull request as GitHub said it at the last look, and since when it is so. */
-export type KnownPull = BotPull & { since: number }
+/**
+ * A pull request as GitHub said it at the last look, and since when it is so. `passed`: its checks were green on this
+ * commit, which its state does not say any more once it is merged.
+ */
+export type KnownPull = BotPull & { since: number; passed?: boolean }
 
 /** The pull requests that the engine looked at, and since when GitHub gives no answer, `null` while it does. */
 export interface KnownPulls {
   list: KnownPull[]
   silent: number | null
+}
+
+/** A step of a goal as the engine saw it last, beside what the bot wrote of it. */
+export interface KnownStep {
+  text: string
+  /** The chat of its task, also after that is deleted. */
+  chatId: string | null
+  ticked: boolean
+  /** When the bot wrote or ticked it, or took the tick away. */
+  moved: number
+  now: StepNow
+  /** The last turn of its task when it was over, so that what was proven then stays proven while nothing goes on there. */
+  turnId: string | null
+  /** The chat said that it is done, which it says once. */
+  told: boolean
+}
+
+/** A goal of Vecdo Bot, which stays the same one when the bot names it anew or changes its steps (bot-goals.ts). */
+export interface KnownGoal {
+  id: string
+  title: string
+  since: number
+  /** When the bot last changed its steps. */
+  moved: number
+  steps: KnownStep[]
+  /** Steps that the bot took out before they were done. */
+  left: string[]
+  /** When its chat last said that a step is done, that it is stuck, and what came out of it. */
+  saidAt: number | null
+  stuckAt: number | null
+  reportedAt: number | null
+  /** The bot took it off its list. `asked`: in a turn in which the user wrote. */
+  gone: { at: number; asked: boolean } | null
+}
+
+/** What the engine keeps of the goals: what it told is written down before it is told. */
+export interface KnownGoals {
+  list: KnownGoal[]
+  news: VecdoBot['goalNews']
+  /** What a notification still has to tell, because the last one was only a moment ago. */
+  untold: { done: number; untested: number; out: number; stuck: number; dropped: number }
 }
 
 /** Events after which a chat looks different: another status, decision, account or fullness of the context window. */
@@ -658,6 +705,16 @@ export class Store {
 
   setPulls(pulls: KnownPulls): void {
     this.#keep(PULLS, pulls)
+  }
+
+  /** The goals of Vecdo Bot as the engine knows them. `null`: it never looked at them yet. */
+  getGoals(): KnownGoals | null {
+    const value = this.#db.select().from(settings).where(eq(settings.key, GOALS)).get()?.value
+    return (value as KnownGoals | undefined) ?? null
+  }
+
+  setGoals(goals: KnownGoals): void {
+    this.#keep(GOALS, goals)
   }
 
   #keep(key: string, value: unknown): void {
@@ -4679,11 +4736,22 @@ export class Store {
     )
   }
 
+  /** The files that the agents of these chats showed since then, and what they handed over, each with its chat. */
+  shownBy(chatIds: readonly string[], since: number): ChatEvent[] {
+    const kinds = ['file.shown', 'delivered'].map((kind) => sql`${events.event} like ${`{"type":"${kind}"%`}`)
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(inArray(events.chatId, [...chatIds]), gte(events.at, since), or(...kinds)))
+      .orderBy(asc(events.at))
+      .all()
+  }
+
   /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */
   endsOf(turnIds: readonly string[]): Map<string, TurnEvent[]> {
     const ends = new Map<string, TurnEvent[]>(turnIds.map((id) => [id, []]))
     // Found by the beginning of their events, which is faster than reading each one, and not too many at once.
-    const kinds = ['check.finished"', 'review.', 'turn.paused"', 'turn.waits"']
+    const kinds = ['check.finished"', 'check.waiting"', 'review.', 'turn.paused"', 'turn.waits"']
     const isEnd = or(...kinds.map((kind) => sql`${events.event} like ${`{"type":"${kind}%`}`))
     for (let first = 0; first < turnIds.length; first += 500) {
       const some = inArray(events.turnId, turnIds.slice(first, first + 500))
@@ -4879,6 +4947,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'app.asked':
     case 'tasks.switched':
     case 'handed':
+    case 'goal':
     case 'review.finished':
     case 'secret.saved':
     case 'merge':

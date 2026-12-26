@@ -58,7 +58,7 @@ const NEARLY_USED = 80
 const TONES: AwayTrouble['tone'][] = ['failed', 'stands', 'look', 'yours']
 
 /** How a task or a part of Vecdo stands, before it is said whose it is. */
-type Stands = Pick<AwayTrouble, 'tone' | 'what' | 'at'> & { detail?: string | null; until?: number | null }
+export type Stands = Pick<AwayTrouble, 'tone' | 'what' | 'at'> & { detail?: string | null; until?: number | null }
 
 /** A task that was not asked about, with the last turn that began in that time. */
 interface Task {
@@ -322,7 +322,7 @@ const said = (store: Store, chatId: string, text: string, most: number) => inLin
  * Why a task that works does not go on, `null` when it does. `asks`: what it asks while it only waits, also where nobody
  * asks them now, because they read this when they are back.
  */
-function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: number | null): Stands | null {
+export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: number | null): Stands | null {
   const { status, waitingFor, updatedAt, rests } = chat
   if (status === 'waiting') {
     return { tone: 'stands', what: 'Waits for your answer', detail: waitingFor?.title ?? null, at: updatedAt }
@@ -342,7 +342,7 @@ function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: number 
 }
 
 /** How a turn ended that is not finished, from what the engine wrote then. */
-function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
+export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
   if (status === 'interrupted') {
     return { tone: 'failed', what: 'Cut off when Vecdo ended, and nobody went on with it', at }
   }
@@ -392,7 +392,7 @@ function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId
  * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
  * `null` for nothing.
  */
-function notFine(
+export function notFine(
   events: TurnEvent[],
   at: number,
   pull: KnownPull | undefined,

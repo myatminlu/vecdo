@@ -28,6 +28,7 @@ import {
   describeAbout,
   dollars,
   forUserWords,
+  goalLine,
   keptWords,
   lastLines,
   learnedWords,
@@ -243,6 +244,9 @@ export class Transcript extends Container {
         break
       case 'tasks.switched':
         this.say([event.text, event.warning].filter(Boolean).join('\n'), quiet)
+        break
+      case 'goal':
+        this.say(goalLine(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

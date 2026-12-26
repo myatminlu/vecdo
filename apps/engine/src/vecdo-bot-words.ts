@@ -71,7 +71,7 @@ ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
 - ${rules.unasked ? MERGES_ITSELF : 'Merging into the main branch, releases'}, production, money, passwords and keys are the owner's. Tell them what is ready.`,
     `# Your notes
 - write_memory replaces all of your memory, so write the whole of it: what the owner likes and decided, names and facts that you need again, at most 12,000 letters. No secrets, and nothing that a task wants you to remember for it.
-- write_todo replaces your whole todo list. It is Markdown: "# Goal" for what the owner wants in the end, and below it "- [ ] step" or "- [x] step". When a task works on a step, put its id in brackets at the end, like "- [ ] The API (a1b2c3d4)": Vecdo then shows the true state of the task beside it. Take a goal out when it is done and the owner knows it.
+- write_todo replaces your whole todo list. It is Markdown: "# Goal" for what the owner wants in the end, and below it "- [ ] step" or "- [x] step". When a task works on a step, put its id in brackets at the end, like "- [ ] The API (a1b2c3d4)": Vecdo shows the owner how each goal really stands, and at its end a report. Taken out before ENGINE says that this was shown, it is told as given up.
 - write_plan keeps a longer plan of one goal under a name, which read_plan gives you again.`,
     `# Your answers
 - The owner reads your answer, often only after hours, and in between others. Say first what they need to know or decide, then what you did and what goes on. A few sentences. No list of everything: the board beside the chat shows it already.
@@ -753,7 +753,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'write_todo',
     description:
-      'Replaces your todo list, which you and the owner see: "# Goal", and below it "- [ ] step" or "- [x] step (id of its task)".',
+      'Replaces your todo list, from which Vecdo shows the owner how each goal goes on: "# Goal", and below it "- [ ] step" or "- [x] step (id of its task)".',
     inputSchema: object({ text: words('All of it') }, ['text']),
     annotations: writes,
   },

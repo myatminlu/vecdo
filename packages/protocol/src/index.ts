@@ -4,6 +4,7 @@ import { BotCard, CardWords } from './cards.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
@@ -931,6 +932,18 @@ export const TurnEvent = z.discriminatedUnion('type', [
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),
     everything: z.literal(true).optional(),
+  }),
+  // In the chat of Vecdo Bot, how a goal of the user goes on (`BotGoal`), as the engine knows it, in its words: `step`,
+  // some of its steps are done; `done`, all of them are over; `stuck`, nothing goes on in it any more; `dropped`, the bot
+  // took it off its list before all of it was done. `title`: that of the goal, in the words of the bot. `report`: what
+  // came out of it, with `done` and `dropped`.
+  z.object({
+    type: z.literal('goal'),
+    did: z.enum(['step', 'done', 'stuck', 'dropped']),
+    goalId: Id,
+    title: z.string(),
+    text: z.string(),
+    report: GoalReport.optional().catch(undefined),
   }),
   // A message of the user while the turn runs. The agent takes it in at its next step, without being stopped, and says
   // so with `message.read`. What it has not read when the turn ends, it gets with the next message.
@@ -3986,10 +3999,14 @@ export const BotLogin = z.object({
 })
 export type BotLogin = z.infer<typeof BotLogin>
 
-/** A goal of the todo list of Vecdo Bot, with the steps that the bot wrote below it. */
+/**
+ * A goal of the todo list of Vecdo Bot, with the steps that the bot wrote below it. `done`: the bot ticked it, which
+ * claims nothing: how the step and the goal stand is in `now`, as the engine knows it. Older engines do not say that.
+ */
 export const BotGoal = z.object({
   title: z.string(),
-  steps: z.array(z.object({ text: z.string(), done: z.boolean(), task: BotTask.nullable() })),
+  steps: z.array(z.object({ text: z.string(), done: z.boolean(), task: BotTask.nullable(), now: StepNow.optional() })),
+  now: GoalNow.optional(),
 })
 export type BotGoal = z.infer<typeof BotGoal>
 
@@ -4150,6 +4167,11 @@ export const VecdoBot = z.object({
   away: z.object({ from: z.int(), to: z.int().nullable() }).nullable().optional(),
   /** The last summary of a day, for clients to tell once. Older engines do not say it. */
   told: BotTold.nullable().optional(),
+  /**
+   * The last time that goals were done or stuck, for clients to tell once, like `told`. `stuck`: one of them needs the
+   * user. Older engines do not say it.
+   */
+  goalNews: BotTold.extend({ stuck: z.boolean() }).nullable().optional(),
 })
 export type VecdoBot = z.infer<typeof VecdoBot>
 
@@ -5432,6 +5454,7 @@ export * from './clean-up.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
