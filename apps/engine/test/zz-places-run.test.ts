@@ -26,6 +26,8 @@ const WRAPS: Record<Dialect, string[]> = {
       '@\ntrue',
       'true &&\n@',
     ],
+    ...['for i in 1 2 3 4 5; do @; done', 'i=0; while [ $((i+=1)) -lt 6 ]; do @; done', 'f() { @; }; f; f; f; f'],
+    ...['for i in 1 2 3; do @; @; done', 'i=0; until [ $((i+=1)) -gt 4 ]; do @; done'],
     ...['while false; do @; done', '{ true; @; } && @', '(@; @)', 'if true; then @; else @; fi', '@ && true || @'],
   ],
   cmd: [
@@ -34,6 +36,8 @@ const WRAPS: Record<Dialect, string[]> = {
     ...['if exist nope (ver>nul) else (@)', 'if not exist nope (ver>nul) else (@)', 'for %i in (1 2) do @'],
     ...[
       'for %i in (1 2) do (@)',
+      'for %i in (1 2 3 4 5) do @',
+      'for /l %i in (1,1,4) do (@ & @)',
       'for %i in (nope*) do @',
       'call @',
       'if a==a @',
@@ -73,6 +77,10 @@ const WRAPS: Record<Dialect, string[]> = {
       'try { @; throw 1; @ } catch { }',
       'try { 1 } finally { @ }',
       'foreach ($i in 1..2) { @ }',
+      'foreach ($i in 1..5) { @ }',
+      '1..4 | % { @; @ }',
+      'function f { @ }; . f; . f; . f; . f',
+      '$n = 0; while ($n++ -lt 5) { @ }',
     ],
     ...[
       'foreach ($i in @()) { @ }',
@@ -91,6 +99,8 @@ const MOVES: Record<Dialect, string[]> = {
     'cd <task>',
     'cd ..',
     'cd web',
+    'cd web/web/web',
+    'pushd web/web',
     'pushd <outside>',
     'pushd web',
     'popd',
@@ -98,6 +108,7 @@ const MOVES: Record<Dialect, string[]> = {
     'pushd',
     'pushd -n <outside>',
     'cd -',
+    'cd ~',
     'popd',
   ],
   cmd: [
@@ -105,6 +116,8 @@ const MOVES: Record<Dialect, string[]> = {
     'cd /d <task>',
     'cd ..',
     'cd web',
+    'cd web/web/web',
+    'pushd web/web',
     'pushd <outside>',
     'pushd web',
     'popd',
@@ -118,6 +131,8 @@ const MOVES: Record<Dialect, string[]> = {
       'Set-Location <task>',
       'cd ..',
       'cd web',
+      'cd web/web/web',
+      'pushd web/web',
       'Push-Location <outside>',
       'pushd web',
       'Pop-Location',
@@ -129,9 +144,45 @@ const MOVES: Record<Dialect, string[]> = {
       'popd -StackName s',
       'cd FileSystem::<outside>',
       'cd HKCU:\\Software',
+      'cd HKCU:\\Nope',
+      'cd ~',
+      'Push-Location ~',
       'popd',
     ],
     ...['New-PSDrive Foo FileSystem <outside> | Out-Null; cd Foo:\\', 'Push-Location -StackName s <outside>'],
+  ],
+}
+/** What may stand around the delete, also where something failed. */
+const ENDS: Record<Dialect, string[]> = {
+  sh: [
+    ...[
+      'if true; then #; fi',
+      '{ #; }',
+      '(#)',
+      '@ || #',
+      'if @; then true; else #; fi',
+      '! @ && #',
+      'if ! @; then #; fi',
+    ],
+    ...[
+      'until @; do #; break; done',
+      '@ && #',
+      'if @; then #; fi',
+      'for i in 1 2; do #; @; done',
+      'case a in a) #;; esac',
+    ],
+  ],
+  cmd: [
+    '(#)',
+    '@ || #',
+    '@ && #',
+    'if exist nope (ver>nul) else (#)',
+    'for %i in (1 2) do (# & @)',
+    'if not exist nope #',
+  ],
+  powershell: [
+    ...['if ($true) { # }', 'try { @ -ErrorAction Stop } catch { # }', 'foreach ($i in 1..2) { #; @ }', '& { # }'],
+    ...['try { 1 } finally { # }', 'do { #; @ } while ($i++ -lt 1)', '1..2 | % { #; @ }'],
   ],
 }
 /** Where a line says where it is, and where a delete stands in its place. */
@@ -155,7 +206,7 @@ function lines(dialect: Dialect, count: number): string[] {
     pick(WRAPS[dialect]).replace(/(?<!@)@(?![@(])|(?<=\{ )@(?= \})/g, () => pick(MOVES[dialect]).replaceAll('$', '$$'))
   return Array.from({ length: count }, () => {
     const parts = Array.from({ length: pick([1, 2, 2, 3, 3, 4]) }, wrapped)
-    const end = pick(['#', '#', '#', dialect === 'cmd' ? '(#)' : '#', dialect === 'sh' ? 'if true; then #; fi' : '#'])
+    const end = pick(['#', '#', '#', ...ENDS[dialect]]).replace('@', () => pick(MOVES[dialect]).replaceAll('$', '$$'))
     // Also something that stands before it and runs after it.
     const later = dialect === 'sh' && pick([1, 2, 3, 4, 5]) === 1
     const all = later ? ['g() { #; }', ...parts, 'g'] : [...parts, end]
@@ -168,7 +219,7 @@ function lines(dialect: Dialect, count: number): string[] {
 // Beside this file, as the temporary folders are free to delete in.
 const root = realpathSync(mkdtempSync(join(import.meta.dirname, '.places-')))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
-for (const folder of ['task/web/web', 'other/web']) mkdirSync(join(root, folder), { recursive: true })
+for (const folder of ['task/web/web/web/web/web', 'other/web']) mkdirSync(join(root, folder), { recursive: true })
 const [task, outside] = [join(root, 'task'), join(root, 'other')]
 
 const asText = (line: string, dialect: Dialect, places: [string, string], end: string) => {
