@@ -193,10 +193,14 @@ export class Cards {
     }
     try {
       const more = [words.warning, `Back: ${words.back}`].filter(Boolean).join(' ')
-      // The check reads what the card would have shown, like which values are only the default of the app.
-      const known = [`The app would tell it to them like this:\n${cutTo(inText(words), 4_000)}`]
+      // What the card would show as it is now, of what changes: the check knows by it what "two more" means.
+      const before = words.rows
+        .flatMap(({ label, now, will, long }) => (now && now !== will && !long ? [`${label}: ${now}`] : []))
+        .join(', ')
+      // And all that it would show, like which values are only the default of the app.
+      const known = [`The app would tell it to them like this:\n${cutTo(shownText(words), 4_000)}`]
       const { result } = await this.#place.do(turn, does, params as never, {
-        ...{ more, known, hasCard: true },
+        ...{ more, known, hasCard: true, ...(before ? { before } : {}) },
         ...(words.settings ? {} : { work }),
       })
       const said = words.settings ? '' : ` ${withoutSecrets(String(result))}`
@@ -558,7 +562,11 @@ function choiceOf(kind: AnyCardKind, choice: unknown): unknown {
 }
 
 /** The card for a client without buttons, like a terminal. */
-const inText = ({ title, warning, rows, notes, back, button }: CardWords): string =>
+const inText = (words: CardWords): string =>
+  `${shownText(words)}\nNothing is changed until you press “${words.button}” in the app.`
+
+/** All that a card shows, but for its button. */
+const shownText = ({ title, warning, rows, notes, back }: CardWords): string =>
   [
     title,
     ...(warning ? [warning] : []),
@@ -574,7 +582,6 @@ const inText = ({ title, warning, rows, notes, back, button }: CardWords): strin
     }),
     ...notes,
     `To go back: ${back}`,
-    `Nothing is changed until you press “${button}” in the app.`,
   ].join('\n')
 
 /** How it ended, in the log of what the bot did, before what was done. */

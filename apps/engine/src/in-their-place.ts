@@ -4,7 +4,6 @@ import {
   type Method,
   type Params,
   type Result,
-  type TextChip,
   type Turn,
   type TurnEvent,
   wordsSubject,
@@ -18,7 +17,7 @@ import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typed } from './vecdo-bot-owner.ts'
+import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -91,6 +90,12 @@ interface Thing {
  */
 export type RunRequest = (method: Method, params: unknown, because: Because, still?: () => void) => Promise<unknown>
 
+/** What the engine knows of it besides the request, for the check. `before`: how it is now. */
+interface Told {
+  before?: string | undefined
+  known?: string[] | undefined
+}
+
 /** How long what the user wrote before stands for what the bot does later, like when a task that they wanted is over. */
 const STANDS_MS = 7 * 24 * 60 * 60_000
 
@@ -150,9 +155,10 @@ export class InTheirPlace {
   /**
    * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
    * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
-   * alone, like the brakes of a new task. `more`: what else the log says, like the values from before. `known`: what the
-   * engine knows besides, for the check, and never what the bot said. `hasCard`: the tool has a card for it, so where full
-   * permission is off the user presses that, also for what the bot leads.
+   * alone, like the brakes of a new task. `before`: how it is now, by the engine and never by the bot, for the log and for
+   * the check, which cannot judge “two more” without it. `known`: what else the engine knows, for the check alone. `more`:
+   * what else the log says, which the check does not see, because the bot may have written it. `hasCard`: the tool has a
+   * card for it, so where full permission is off the user presses that, also for what the bot leads.
    */
   async do<D extends Does>(
     turn: Turn,
@@ -160,11 +166,13 @@ export class InTheirPlace {
     params: ParamsOf<D>,
     {
       work,
+      before,
       more,
-      known = [],
+      known,
       hasCard = false,
     }: {
       work?: (because: Because) => Promise<unknown> | unknown
+      before?: string
       more?: string
       known?: string[]
       hasCard?: boolean
@@ -174,11 +182,11 @@ export class InTheirPlace {
     const row = rowOf(does)
     const wasOn = this.#isOn(this.#thingsIn(params))
     let written = this.#written(turn)
-    let may = await this.may(turn, does, params, known)
+    let may = await this.may(turn, does, params, { before, known })
     // What was looked at took a while, and they may have written something else since.
     if (may.how === 'now' && written !== this.#written(turn)) {
       written = this.#written(turn)
-      may = await this.may(turn, does, params, known)
+      may = await this.may(turn, does, params, { before, known })
     }
     if (may.how !== 'now') throw new NotInTheirPlace(may)
     const { because } = may
@@ -192,7 +200,7 @@ export class InTheirPlace {
     }
     still()
     const [first] = this.#thingsIn(params).filter(({ chatId }) => chatId !== null)
-    this.#bot.noteAction('forYou', this.#line(does, params, because, more), first?.chatId ?? undefined)
+    this.#bot.noteAction('forYou', this.#line(does, params, because, { before, more }), first?.chatId ?? undefined)
     if (row.brings) this.#authority.brought(turn)
     try {
       const result = work ? await work(because) : await this.#request(does as Method, params, because, still)
@@ -204,7 +212,7 @@ export class InTheirPlace {
   }
 
   /** What would become of it now. Nothing is done, and only the independent check costs something. */
-  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>, known: string[] = []): Promise<May> {
+  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>, told: Told = {}): Promise<May> {
     const row = rowOf(does)
     const place = typeof row.place === 'function' ? row.place(params as never) : row.place
     if (place === 'looks') return { how: 'now', because: { by: 'itself' } }
@@ -221,7 +229,7 @@ export class InTheirPlace {
     const isOurs = things.every(({ led }) => led !== false) && row.toAll?.(params as never) !== true
     if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
     if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
-    return this.#asked(turn, does, params, { row, things, known, isOn, onlyNow: place === 'askedNow' })
+    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', told })
   }
 
   /** Whether the user asked for it in their own words. */
@@ -232,10 +240,10 @@ export class InTheirPlace {
     {
       row,
       things,
-      known,
       isOn,
       onlyNow,
-    }: { row: Row<never>; things: Thing[]; known: string[]; isOn: boolean; onlyNow: boolean },
+      told: { before: was, known = [] },
+    }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean; told: Told },
   ): Promise<May> {
     // Only an app does it, so what came from a terminal does not count (levels.ts).
     const onlyApp = does in APP || needOf(does as Method, params as never) !== 'work'
@@ -264,7 +272,7 @@ export class InTheirPlace {
       what: this.#what(does, params),
       exact: withoutSecrets(canonical(params)),
       facts: [
-        ...this.#facts(turn, row, this.#thingsIn(params)),
+        ...this.#facts(turn, row, this.#thingsIn(params), was),
         ...(row.toAll?.(params as never) ? [] : this.#others(things)),
         ...timesIn(params),
         ...known,
@@ -413,13 +421,19 @@ export class InTheirPlace {
   }
 
   /** The line of the log: what, for which words, and how it is taken back. */
-  #line(does: Does, params: unknown, because: Because, more: string | undefined): string {
+  #line(
+    does: Does,
+    params: unknown,
+    because: Because,
+    { before, more }: { before: string | undefined; more: string | undefined },
+  ): string {
     const given = plain(params, does)
     const why = because.by === 'words' ? `You asked for it: “${inLine(because.words, 200)}”.` : 'By itself.'
     const { back } = rowOf(does)
     return [
       `${this.#what(does, params)}${given ? ` (${given})` : ''}.`,
-      ...[why, ...(more ? [more] : []), ...(back ? [`Back: ${back}.`] : [])],
+      ...[why, ...(before ? [`Before: ${shownValue(before)}.`] : []), ...(more ? [more] : [])],
+      ...(back ? [`Back: ${back}.`] : []),
     ].join(' ')
   }
 
@@ -449,7 +463,7 @@ export class InTheirPlace {
 
   /** What was done in their place since they wrote that, so that no words are used twice. */
   #doneSince(at: number): string[] {
-    const done = this.#store.listBotLog(DONE, { kinds: ['forYou'], from: at }).toReversed()
+    const done = this.#store.listBotLog(DONE, { kinds: ['forYou', 'notDone'], from: at }).toReversed()
     return [
       `It is ${clock(this.#now())} now on their clock.`,
       done.length === 0
@@ -459,9 +473,13 @@ export class InTheirPlace {
   }
 
   /** What the engine knows of it, for the check. */
-  #facts(turn: Turn, { back }: Row<never>, things: Thing[]): string[] {
+  #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
     return [
       ...things.map(({ given, kind, name }) => `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
+      // Quoted, because a value of a task can have been written by an agent.
+      ...(before
+        ? [`Until now it is, as a value of Vecdo and no word of theirs: ${JSON.stringify(shownValue(before))}`]
+        : []),
       back ? `It can be taken back: ${back}` : 'Nothing takes it back.',
       this.#authority.carries(turn.id) === null
         ? 'The agent that wants it read no text from outside in this turn, as far as Vecdo knows.'
@@ -494,21 +512,13 @@ const wordsOf = (turnId: string, at: number, event: OwnersEvent): Written => ({
 
 const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
 
-/** What they typed. The name of a task was written by an agent, and that of a file by whoever made it, so these go. */
-const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
-  typed(message, ({ ref, folder, attachment }) => {
-    if (ref) return `[the ${ref.kind} ${ref.id}]`
-    return folder
-      ? '[a folder that they added]'
-      : attachment
-        ? '[a file that they added]'
-        : '[a secret that they named]'
-  })
-
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const rowOf = (does: Does): Row<never> =>
   does in APP ? APP[does as AppThing] : (REQUESTS[does as Method] as Row<never>)
+
+/** How something was before, in one line and without what looks like a secret. */
+const shownValue = (before: string) => inLine(withoutSecrets(before), 400)
 
 const lower = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 

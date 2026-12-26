@@ -330,12 +330,16 @@ test('with full permission a site needs nobody, but a button there that nobody t
   expect(commands.at(-1)?.command).toEqual({ action: 'click', ref: 'e2', about: elements.e2 })
   await say(tool('browser_click', { element: 'e3' }))
   expect(clicked()).toEqual(['e2', 'e3'])
-  expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(/^Failed: This is not possible now/)
+  expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(
+    /^Failed: This has not been done, and it is left out/,
+  )
   // A link that may do more than lead somewhere is opened by its address, which only shows a page.
   for (const ref of ['e6', 'e7'])
     expect(await say(tool('browser_click', { element: ref })), ref).toContain(`with browser_open instead: ${files}`)
   // Nothing goes to what says nothing, says too much or is not there.
-  expect(await say(tool('browser_click', { element: 'e8' }))).toMatch(/^Failed: This is not possible now/)
+  expect(await say(tool('browser_click', { element: 'e8' }))).toMatch(
+    /^Failed: This has not been done, and it is left out/,
+  )
   expect(await say(tool('browser_click', { element: 'e9' }))).toContain('Click something smaller in it')
   expect(await say(tool('browser_click', { element: 'e10' }))).toContain('There is no such element')
   // Nor to a page that came in between.
@@ -362,20 +366,22 @@ test('with full permission a site needs nobody, but a button there that nobody t
   expect(commands.filter(({ command }) => ['press', 'type'].includes(command.action))).toHaveLength(3)
   expect(commands.filter(({ command }) => command.action === 'run')).toEqual([])
 
-  // It stands on the list of the user, nobody was asked, and what went on without a question is in the log.
-  expect(await client.request('decision.list', { status: 'waiting' })).toEqual([])
-  const { board } = await client.request('bot.get', {})
-  const aside = board?.aside?.map(({ category, title, detail, chatId }) => ({ category, title, detail, chatId })) ?? []
-  expect(aside).toHaveLength(2)
-  for (const title of [
-    'Press "Merge pull request" on github.example.com',
-    'Press a button without words on github.example.com',
+  // They are left out and nobody was asked. All that was pressed is in the log, with where, as every other step is.
+  const all = await client.request('decision.list', { chatId: chat.id })
+  expect(all.map(({ category, title, detail, aside }) => [category, title, detail, aside?.state]).toSorted()).toEqual([
+    ['tool', 'Press "Merge pull request" on github.example.com', url, 'left'],
+    ['tool', 'Press a button without words on github.example.com', url, 'left'],
   ])
-    expect(aside).toContainEqual({ category: 'tool', title, detail: url, chatId: chat.id })
+  expect((await client.request('bot.get', {})).board?.aside).toEqual([])
   const { passed } = await client.request('passed.list', {})
-  expect(new Set(passed.map(({ title, by }) => `${title}: ${by}`))).toEqual(
+  const pressed = passed.filter(({ title }) => title.startsWith('Press '))
+  expect(new Set(passed.filter((one) => !pressed.includes(one)).map(({ title, by }) => `${title}: ${by}`))).toEqual(
     new Set(['Use github.example.com in the browser: fullPermission']),
   )
+  expect(pressed.toReversed().map(({ title, detail, by }) => [title, detail, by])).toEqual([
+    ['Press "Comment" on github.example.com', url, 'fullPermission'],
+    ['Press "Files changed" on github.example.com', url, 'fullPermission'],
+  ])
   // On this computer, like in the app of the task, a button is only a button.
   answerWith((command) => ({ ...shop(command), text: '' }))
   await say(tool('browser_click', { element: 'e1' }))

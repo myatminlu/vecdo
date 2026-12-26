@@ -23,6 +23,15 @@ export interface PermissionOfOne {
 export const hasFullPermission = (settings: PermissionOfAll | null, project: PermissionOfOne): boolean =>
   project.fullPermission ?? (!project.computer && settings?.fullPermission === true)
 
+/**
+ * The systems on which a new Vecdo asks first until the user chooses otherwise, by the names that Node has for them.
+ * Windows stays here until what agents run there in its own shells was tried on a real Windows with full permission:
+ * then this one line goes, and the first launch has it chosen there too.
+ */
+const ASKS_AT_FIRST: readonly string[] = ['win32']
+/** Whether full permission is chosen on the first launch of a new Vecdo. An app that does not say its system has it. */
+export const isOnAtFirst = (platform: string | undefined): boolean => !ASKS_AT_FIRST.includes(platform ?? '')
+
 /** The name of it, everywhere the same, and of what it is without it. */
 export const FULL_PERMISSION = 'Full permission'
 export const ASK_ME_FIRST = 'Ask me first'

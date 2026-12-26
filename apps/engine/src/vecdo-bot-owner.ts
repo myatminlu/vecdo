@@ -42,6 +42,17 @@ export const typed = (
     .toSorted((one, other) => other.at - one.at)
     .reduce((rest, chip) => `${rest.slice(0, chip.at)}${gap(chip)}${rest.slice(chip.at + chip.length)}`, text)
 
+/** The same for who has to tell what they asked for: each gap says what stands there, with the id of what was picked. */
+export const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
+  typed(message, ({ ref, folder, attachment }) => {
+    if (ref) return `[the ${ref.kind} ${ref.id}]`
+    return folder
+      ? '[a folder that they added]'
+      : attachment
+        ? '[a file that they added]'
+        : '[a secret that they named]'
+  })
+
 /** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
   const own = events.filter(isOwners)

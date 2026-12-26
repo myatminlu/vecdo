@@ -27,12 +27,22 @@ const GIVES = [
 
 /** The files of Vecdo itself that decide what agents may do, because Vecdo is built with Vecdo. */
 export const OF_VECDO: readonly string[] = [
-  ...['aside', 'authority', 'backups', 'bot-scripts', 'browser', 'checker', 'code', 'confirmations', 'databases'],
+  ...['aside', 'authority', 'backups', 'bot-app', 'bot-scripts', 'browser', 'cards', 'checker', 'code'],
+  ...['confirmations', 'databases'],
   ...['decider', 'decisions', 'device-key', 'devices', 'docker-build', 'docker-filter', 'docker-rules'],
-  ...['full-permission', 'full-permission-own', 'goes-live', 'guard', 'hub', 'in-their-place'],
+  ...['full-permission', 'full-permission-lines', 'full-permission-own', 'goes-live', 'guard', 'hub', 'in-their-place'],
   ...['in-their-place-table', 'instructions', 'learned', 'let-do', 'levels', 'merging', 'outside-text', 'own-merges'],
   ...['policy', 'preferences', 'secret-paths', 'secrets', 'set-aside', 'shell', 'sql', 'their-words'],
-  ...['vecdo-bot-owner', 'vecdo-bot-rules', 'vecdo-bot-tools', 'vecdo-bot-words', 'weakens-checks', 'widens'],
+  ...[
+    'vecdo-bot',
+    'vecdo-bot-owner',
+    'vecdo-bot-rules',
+    'vecdo-bot-switch',
+    'vecdo-bot-tools',
+    'vecdo-bot-words',
+    'weakens-checks',
+    'widens',
+  ],
 ].map((name) => `apps/engine/src/${name}.ts`)
 const PARTS_OF_VECDO =
   /^(apps\/engine\/src\/adapters\/|apps\/desktop\/src\/main\/|packages\/protocol\/src\/(devices|permission|secrets)\.ts$)/

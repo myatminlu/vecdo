@@ -202,7 +202,10 @@ test('a task that read text from outside gets nothing outside the data guard, an
   await has('Near', 'finished')
   expect(await world.chatNamed('Far')).toBeUndefined()
   expect((await leftRows(world)).at(-1)).toMatchObject({
-    ...{ category: 'tool', why: expect.stringContaining('The data guard does not hold the other task.') },
+    ...{
+      category: 'tool',
+      why: expect.stringMatching(/from outside \(the web\).* The data guard holds this task and not the other/),
+    },
   })
 })
 

@@ -668,12 +668,13 @@ function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect
   // `null` where its texts are too many to read, or take longer than there is time for: they are in the line, so what they
   // say may be asked, and nobody can tell.
   let says: Concern[] | null = null
+  const texts = textsIn(command, placed)
   try {
-    says = saysAsked(command, placed, dialect)
+    says = saysAsked(texts, placed, dialect)
   } catch (error) {
     if (!anyway) throw error
   }
-  if (!anyway && says?.length === 0) return null
+  if (!anyway && says?.length === 0 && texts.size <= MANY_TEXTS) return null
   return { ...(comes ? { comes } : {}), ...(live ? { live } : {}), says }
 }
 
@@ -723,18 +724,15 @@ function namesLive(lines: readonly string[]): boolean {
 
 /**
  * How many texts of a line Vecdo reads as commands to see whether one is asked, see `saysAsked`: as many as a page of HTML
- * has that the line writes, which takes a quarter of a second. And how many of the words of a code.
+ * has that the line writes, which takes a quarter of a second. A line with more than `MANY_TEXTS` is asked every time all
+ * the same, and only full permission goes by what they say. `MOST_IN_CODE`: how many of the words of a code.
  */
 const MOST_TEXTS = 600
+const MANY_TEXTS = 40
 const MOST_IN_CODE = 40
 
-/**
- * What the texts in a line ask, which something that Vecdo cannot read may run as a command, like
- * CMD="git push origin main"; eval "$CMD", run git push origin main with a run that Vecdo does not know, or a
- * statement that deletes data, like $PSQL -c 'drop table users'; `null` where they are too many to read. The texts of
- * PowerShell and cmd it reads only for full permission, so that their lines are asked as before (`stillAsked`).
- */
-function saysAsked(command: string, placed: readonly Placed[], dialect: Dialect): Concern[] | null {
+/** The texts of a line that may be commands: words with blanks, what follows the name of a program, and values. */
+function textsIn(command: string, placed: readonly Placed[]): Set<string> {
   const texts = new Set<string>()
   for (const { call } of placed) {
     for (const [n, word] of call.words.entries()) {
@@ -748,6 +746,16 @@ function saysAsked(command: string, placed: readonly Placed[], dialect: Dialect)
     const text = one ?? other ?? ''
     if (/\s/.test(text.trim())) texts.add(text)
   }
+  return texts
+}
+
+/**
+ * What the texts in a line ask, which something that Vecdo cannot read may run as a command, like
+ * CMD="git push origin main"; eval "$CMD", run git push origin main with a run that Vecdo does not know, or a
+ * statement that deletes data, like $PSQL -c 'drop table users'; `null` where they are too many to read. The texts of
+ * PowerShell and cmd it reads only for full permission, so that their lines are asked as before (`stillAsked`).
+ */
+function saysAsked(texts: ReadonlySet<string>, placed: readonly Placed[], dialect: Dialect): Concern[] | null {
   if (texts.size > MOST_TEXTS) return null
   const at = placed[0]?.at
   if (at === undefined) return []
@@ -1609,7 +1617,7 @@ function runnerCommand(
  * `inner`: a command line that a wrapper runs itself, like env -S '…'. The same for every check, as the re-review of
  * the freedom fixes asked, so that none of them is easier to get around than another.
  */
-function runs(words: readonly string[]): {
+export function runs(words: readonly string[]): {
   path: string
   args: string[]
   env: Record<string, string>
@@ -4249,7 +4257,7 @@ function definesFunction(name: string, lines: readonly string[]): boolean {
 }
 
 /** Programs whose command, like push of git push or rm of aws s3 rm, decides what is asked. */
-const HAS_COMMANDS = new Set(
+export const HAS_COMMANDS: ReadonlySet<string> = new Set(
   `git docker podman docker-compose kubectl oc helm npm pnpm yarn bun turbo nx lerna cargo gem gh terraform tofu pulumi
   prisma fly flyctl heroku vercel netlify wrangler firebase railway supabase serverless sls sst cdk eas vsce twine uv
   poetry dart flutter pod brew xcrun diskutil tmutil gio rails rake artisan sequelize knex aws gcloud az op vault
@@ -10198,6 +10206,10 @@ export const SHARED =
 /** Branches from which something may be released or go live by a word of their name, beside the main one of a server. */
 const LIVE = /(^|[^a-z0-9])(main|master|trunk|production|prod|prd|live|stable|releases?|hotfix|gh-pages)([^a-z0-9]|$)/i
 
+/** The same as the whole name of a branch, like production-eu, deploy/prod or eu-live, and not in that of some work. */
+const GOES_LIVE =
+  /^(deploy|live|prod|production|prd|releases?|stable)([-_./]|$)|^[^/]*[-_.](live|prod|production|prd|stable)$/i
+
 /** The branch that a server takes for its main one, as the repository knows it. `null` when it does not say. */
 function mainOf(folder: string, remote: string): string | null {
   const found = gitFolders(folder)
@@ -10235,7 +10247,7 @@ function ownBranch({ workspace, folder }: Place): string | null {
   const pointer = /^gitdir: (.+)$/m.exec(read('.git', task) ?? '')?.[1]?.trim()
   const gitDir = pointer ? resolve(task, pointer) : join(task, '.git')
   const branch = /^ref: refs\/heads\/(.+)$/m.exec(read('HEAD', gitDir) ?? '')?.[1]?.trim()
-  if (!branch || SHARED.test(branch)) return null
+  if (!branch || SHARED.test(branch) || GOES_LIVE.test(branch)) return null
   const common = resolve(gitDir, read('commondir', gitDir)?.trim() ?? '.')
   const defaults = /^ref: refs\/remotes\/[^/]+\/(.+)$/m
     .exec(read('refs/remotes/origin/HEAD', common) ?? '')?.[1]
@@ -10257,6 +10269,8 @@ function pushTargets(args: string[], current: string | null): string[] | null {
   }
   const refspecs = words.slice(1) // after the remote
   if (refspecs.length === 0) return current ? [current] : null
+  // Every branch that the server has too, also the main one.
+  if (refspecs.some((spec) => /^\+?:$/.test(spec))) return null
   const targets = refspecs.map((spec) => {
     const target = spec.includes(':') ? spec.slice(spec.indexOf(':') + 1) : spec
     return target === 'HEAD' || target === '' ? current : target.replace(/^refs\/heads\//, '')

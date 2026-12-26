@@ -125,6 +125,18 @@ posix('what agents do all day runs, in the data guard and without one', () => {
       expect([line, guarded, becomes(line, cwd, guarded)]).toEqual([line, guarded, what])
 })
 
+posix('a line with many texts is asked as before without full permission, whatever its texts say', () => {
+  const cwd = folder()
+  const page = (lines: number) =>
+    `cat > page.html <<'END'\n${Array.from({ length: lines }, (_, n) => `<p class="some words ${n}">`).join('\n')}\nEND\nbash "$F" page.html`
+  const unread = (line: string) => concernsOf(line, cwd).find(({ title }) => title.startsWith('Run a script'))
+  // `still` is what makes it a question also where such scripts are not asked.
+  expect(unread(page(10))).toMatchObject({ unread: true })
+  expect(unread(page(10))?.still).toBeUndefined()
+  expect(unread(page(90))?.still).toEqual({ says: [] })
+  expect(unread(page(90))?.unread).toBeUndefined()
+})
+
 posix('what takes something away goes once it is kept, and only alone in its line', () => {
   const cwd = folder()
   for (const [line, what] of [
@@ -359,9 +371,9 @@ test('a tool of a server runs, but for one that says itself what nobody takes ba
 test('of the tools of Vecdo itself only money, what nothing holds and the own checkout are the user’s', () => {
   const work = { key: false, freer: false, outside: null }
   expect(inWords(handsOnFate(work))).toBe('runs')
-  expect(inWords(handsOnFate({ ...work, freer: true }))).toBe('runs')
   expect(inWords(handsOnFate({ ...work, outside: 'the web' }))).toBe('runs')
-  // What a page wrote would get further there than here.
+  // It would get further there than here, whether a page is known to have written it or not.
+  expect(inWords(handsOnFate({ ...work, freer: true }))).toBe('outside')
   expect(inWords(handsOnFate({ ...work, freer: true, outside: 'the web' }))).toBe('outside')
   expect(inWords(handsOnFate({ ...work, key: true }))).toBe('spend')
 

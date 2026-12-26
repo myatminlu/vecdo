@@ -439,8 +439,16 @@ export function leftToThem(
         ...others.map(({ text }) => ({ text, options: [], recommended: null })),
       ]
       const at = Math.max(...(isListed ? [open.at] : []), ...others.map((one) => one.at))
+      const told = store.fullPermissionIn(chat.id) ? { told: true as const } : {}
       return [
-        { workspaceId: chat.workspaceId, chatId: chat.id, ...named(chat), asks: store.quoted(chat.id, words), at },
+        {
+          workspaceId: chat.workspaceId,
+          chatId: chat.id,
+          ...named(chat),
+          asks: store.quoted(chat.id, words),
+          at,
+          ...told,
+        },
       ]
     })
     .toSorted((a, b) => b.at - a.at)

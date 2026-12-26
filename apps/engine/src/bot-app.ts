@@ -7,10 +7,12 @@ import {
   AppSettings,
   type Chat,
   type Method,
+  memoryDayOfName,
   methods,
   type Params,
   type Project,
   RequestError,
+  type Result,
   SETTINGS_PLACES,
   type SettingsPlace,
   type Turn,
@@ -30,7 +32,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { isOwners } from './vecdo-bot-owner.ts'
-import { ANSWER_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 
 // All of the app for Vecdo Bot, as the owner asked on 2026-12-26: they only say what they want, and the bot knows what
 // there is, reads it and does it. Four tools do that over the one list of requests that the app itself has (`methods` in
@@ -54,6 +56,9 @@ const TEXT_LETTERS = 6_000
 const DID_LETTERS = 1_500
 /** So much of what was there before stands in the log, so that it can be put back. */
 const BEFORE_LETTERS = 4_000
+/** Whole texts that these write over stand there whole, as their way back. */
+const GIVEN_BACK: ReadonlySet<Does> = new Set(['context.write', 'automation.writeNotes', 'idea.save', 'idea.remove'])
+const WHOLE_LETTERS = 60_000
 
 /**
  * What another tool of the bot does, because names, brakes or more than one request belong to it. The general tools say
@@ -69,6 +74,9 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
   'bot.manage': ['manage_tasks'],
   'decision.answer': [ANSWER_TOOL],
   'automation.list': ['list_automations'],
+  // What these look at first belongs to them: what an instruction hides, what a run may do, and what a folder is.
+  'automation.save': [CARD_TOOL],
+  'project.add': [CARD_TOOL],
   'artifact.read': ['read_artifact'],
   'chat.search': ['search_history'],
   'computer.now': [COMPUTER_TOOL],
@@ -79,7 +87,7 @@ export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
 
 /** What these requests make or are gets a new id when the bot gives none, as an app gives them one. */
 const FRESH: ReadonlySet<Method> = new Set([
-  ...(['project.add', 'project.clone', 'project.computer', 'idea.save', 'automation.save', 'automation.run'] as const),
+  ...(['project.clone', 'project.computer', 'idea.save', 'automation.run', 'skill.look'] as const),
   ...(['preference.save', 'pause.start', 'pause.resume', 'bot.stop', 'bot.resume', 'import.open'] as const),
 ])
 
@@ -119,7 +127,17 @@ export class BotApp {
         }
         return state
       },
-      'pause.resume': (_: Turn, params: Params<'pause.resume'>) => parts.pauses.resume(params),
+      'pause.resume': async (_: Turn, params: Params<'pause.resume'>) => {
+        const all = await parts.pauses.resume(params)
+        if (all.keys.length === 0 || params.keys !== undefined) return all
+        // Nothing went on, because some of them cost money. All others do, and these are the user's.
+        const rest = await parts.pauses.resume({ ...params, id: randomUUID(), keys: false })
+        return {
+          ...rest,
+          keys: all.keys,
+          stay: 'Those in keys cost money, so only the owner lets them go on, in the app.',
+        }
+      },
       'bot.stop': (_: Turn, params: Params<'bot.stop'>) => parts.bot.stop(params),
       'chat.rename': (turn: Turn, one: Params<'chat.rename'>) => this.#renames(turn, [one]),
       'chat.renameMany': (turn: Turn, { chats }: Params<'chat.renameMany'>) => this.#renames(turn, chats),
@@ -161,7 +179,7 @@ export class BotApp {
     const given = this.#given(method as Method, params, task)
     this.#noSecretFile(method as Method, given)
     const read = await this.#refusing(() => this.#place.look(turn, method as Method, given as never))
-    const shown = only(read, fields, find)
+    const shown = only(this.#readable(method as Method, given, read), fields, find)
     const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => withoutSecrets(JSON.stringify(cut(one)) ?? ''))
     if (lines.length === 0) return 'There is nothing.'
     return untrusted(withinLetters(lines, READ_LETTERS, 'Use find, fields or narrower params.'))
@@ -182,11 +200,11 @@ export class BotApp {
       ? this.#fits(does, APP_PARAMS[does as keyof typeof APP_PARAMS], asObject(params))
       : this.#given(does as Method, params, task)
     const work = this.#works[does] as ((turn: Turn, params: unknown) => unknown) | undefined
-    const before = this.#before(does, given)
+    const before = await this.#before(turn, does, given)
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
         ...(work ? { work: () => work(turn, given) } : {}),
-        ...(before ? { more: `Before: ${before}.` } : {}),
+        ...(before ? { before } : {}),
       }),
     )
     const said = withoutSecrets(JSON.stringify(cut(result ?? {})) ?? '')
@@ -317,42 +335,118 @@ export class BotApp {
     return which
   }
 
-  /** What was there before, for the log and for the way back. Empty where nothing is written over. */
-  #before(does: Does, given: unknown): string {
+  /**
+   * What was there before, for the check, the log and the way back. Empty where nothing is written over. What cannot be
+   * read, or is too long for the log, could not be given back, so it is not written over either.
+   */
+  async #before(turn: Turn, does: Does, given: unknown): Promise<string> {
     const params = given as Args & { id: string; projectId: string }
     const store = this.#store
-    const now = (): unknown => {
+    const read = <M extends Method>(method: M, of: Params<M>) =>
+      this.#refusing(() => this.#place.look(turn, method, of)) as Promise<Result<M>>
+    const now = async (): Promise<unknown> => {
       if (does === 'settings.set') {
         const settings = Object.entries(store.getSettings())
         return Object.fromEntries(settings.filter(([key]) => Object.hasOwn(params, key)))
       }
       if (does === 'project.rename' || does === 'project.access' || does === 'project.fullPermission') {
-        const project = store.listProjects().find(({ id }) => id === params.id) as (Project & Args) | undefined
+        const which = does === 'project.fullPermission' ? params.project : params.id
+        const project = store.listProjects().find(({ id }) => id === which) as (Project & Args) | undefined
         return project && { name: project.name, access: project.access, fullPermission: project.fullPermission }
       }
-      if (does === 'account.rename' || does === 'account.pause' || does === 'account.change') {
-        const { label, pause, budget } = (store.listAccounts().find(({ id }) => id === params.id) ?? {}) as Args
-        return { label, pause, budget }
+      if (does === 'project.repositories')
+        return { repositories: store.listProjects().find(({ id }) => id === params.projectId)?.repositories }
+      if (does === 'account.rename' || does === 'account.pause') {
+        const { label, pause } = (store.listAccounts().find(({ id }) => id === params.id) ?? {}) as Args
+        return { label, pause }
       }
       if (does === 'chat.rename') return { title: store.findChat(params.id)?.title }
       if (does === 'chat.renameMany')
         return (params as unknown as Params<'chat.renameMany'>).chats.map(({ id }) => store.findChat(id)?.title)
-      if (does === 'automation.save' || does === 'automation.remove') return store.findAutomation(params.id)
-      if (does === 'idea.remove') return { text: store.findIdea(params.id)?.text }
+      if (does === 'automation.remove') return store.findAutomation(params.id)
+      if (does === 'automation.writeNotes') return { notes: (await read('automation.notes', { id: params.id })).notes }
+      if (does === 'idea.remove' || does === 'idea.save') {
+        const idea = store.findIdea(params.id)
+        return idea && { text: idea.text }
+      }
+      if (does === 'checks.set' || does === 'ci.set') {
+        const { projectId } = params
+        if (does === 'ci.set') return await read('ci.get', { projectId })
+        return await read('checks.get', { projectId })
+      }
+      if (does === 'mcp.folders') {
+        const server = (await read('mcp.list', {})).find(({ id }) => id === params.id)
+        return server && { folders: server.folders }
+      }
+      if (does === 'context.write') return await this.#noteNow(given as Params<'context.write'>, read)
+      if (does === 'branch.switch') {
+        const { projectId, workspaceId } = given as Params<'branch.switch'>
+        const project = store.listProjects().find(({ id }) => id === projectId)
+        return { branch: workspaceId ? store.findWorkspace(workspaceId)?.branch : project?.branch }
+      }
       if (does === 'preference.save' || does === 'preference.remove')
         return store.listPreferences().find(({ id }) => id === params.id)
       return undefined
     }
-    const was = now()
-    return was ? inLine(withoutSecrets(JSON.stringify(was)), BEFORE_LETTERS) : ''
+    const was = await now()
+    const said = was ? withoutSecrets(JSON.stringify(was)) : ''
+    if (GIVEN_BACK.has(does) && said.length > WHOLE_LETTERS)
+      throw new BotRefused(
+        `What stands there now is too long for the log (${said.length} letters), so it could not be given back. The owner changes it in the app: open the place for them.`,
+      )
+    return inLine(said, GIVEN_BACK.has(does) ? WHOLE_LETTERS : BEFORE_LETTERS)
+  }
+
+  /** What a file of rules or notes says now. */
+  async #noteNow(
+    { projectId, name }: Params<'context.write'>,
+    read: <M extends Method>(method: M, of: Params<M>) => Promise<Result<M>>,
+  ): Promise<{ text: string }> {
+    const day = projectId ? memoryDayOfName(name) : null
+    if (day && projectId) {
+      const days = await read('context.memoryDays', { projectId })
+      return days.some((one) => one.day === day)
+        ? await read('context.readMemoryDay', { projectId, day })
+        : { text: '' }
+    }
+    const files = await read('context.read', projectId ? { projectId } : {})
+    return { text: files.find((one) => one.name === name)?.text ?? '' }
   }
 
   #noSecretFile(method: Method, given: unknown): void {
     if (method !== 'workspace.read' && method !== 'workspace.diff') return
-    const { id, path } = given as { id: string; path: string }
-    const file = resolve(this.#store.findWorkspace(id)?.path ?? '/', path)
-    if (isEnvFile(file) || isSecretFile(file))
-      throw new BotRefused('This file holds passwords, keys or tokens, which you never read.')
+    const { path, preview } = given as { path?: string; preview?: boolean }
+    if (preview) throw new BotRefused('Leave preview out: the text comes without it.')
+    if (path !== undefined && this.#isSecret(given, path)) throw new BotRefused(SECRET_FILE)
+  }
+
+  /** Whether a file of a task holds passwords, keys or tokens, in its own folder or in that of another repository. */
+  #isSecret(of: unknown, path: string): boolean {
+    const { id, repository } = of as { id: string; repository?: string }
+    const workspace = this.#store.findWorkspace(id)
+    const there = workspace?.repositories?.find((one) => one.repository === repository)?.path ?? workspace?.path
+    const file = resolve(there ?? '/', path)
+    return isEnvFile(file) || isSecretFile(file)
+  }
+
+  /** What was read as the bot can read it: a text as a text, so that a secret in it is seen, and of all else what it is. */
+  #readable(method: Method, given: unknown, read: unknown): unknown {
+    if (method === 'attachment.read') {
+      const { name, mediaType, data } = read as Result<'attachment.read'>
+      if (isEnvFile(name) || isSecretFile(resolve('/', name))) throw new BotRefused(SECRET_FILE)
+      const bytes = Buffer.from(data, 'base64')
+      const isText = !bytes.includes(0) && /^text\/|json|xml|yaml|javascript/.test(mediaType)
+      return { name, mediaType, ...(isText ? { text: bytes.toString('utf8') } : { bytes: bytes.length }) }
+    }
+    if (method === 'workspace.read') {
+      const { text, isCut, picture } = read as Result<'workspace.read'>
+      return { text, isCut, ...(picture ? { picture: picture.mediaType } : {}) }
+    }
+    if (method === 'workspace.diff') {
+      const { patch, isCut } = read as Result<'workspace.diff'>
+      return { patch: withoutFiles(patch, (path) => this.#isSecret(given, path)), isCut }
+    }
+    return read
   }
 
   /** What a request refuses is for the bot to read, like what the app would show. */
@@ -366,6 +460,31 @@ export class BotApp {
       throw error
     }
   }
+}
+
+const SECRET_FILE = 'This file holds passwords, keys or tokens, which you never read.'
+
+/** A patch without the files of which `isLeft` says so, each with a line in its place. */
+export function withoutFiles(patch: string, isLeft: (path: string) => boolean): string {
+  return patch
+    .split(/^(?=diff --git )/m)
+    .map((part) => {
+      const head = part.split(/^@@ /m, 1)[0] ?? ''
+      const both = /^diff --git (.*)$/m.exec(head)?.[1] ?? ''
+      const names = [
+        // Without a rename both halves are the same name.
+        both.slice(0, (both.length - 1) / 2),
+        ...[...head.matchAll(/^(?:---|\+\+\+|rename from|rename to|copy from|copy to) (.*)$/gm)].map(
+          ([, name]) => name,
+        ),
+      ].flatMap((name = '') => {
+        const bare = name.trim().replace(/^"|"$/g, '')
+        return bare ? [bare, bare.replace(/^[a-z]\//, '')] : []
+      })
+      const left = names.find((name) => name !== '/dev/null' && isLeft(name))
+      return left ? `(${inLine(left, 200)} is left out: it holds passwords, keys or tokens)\n` : part
+    })
+    .join('')
 }
 
 /** While full permission is off there. */
@@ -475,8 +594,12 @@ function cut(value: unknown): unknown {
     return value.length > TEXT_LETTERS ? `${value.slice(0, TEXT_LETTERS)}… (${value.length} letters in all)` : value
   if (Array.isArray(value)) return value.map(cut)
   if (value === null || typeof value !== 'object') return value
-  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, cut(each)]))
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, isBase64(key, each) ? '…' : cut(each)]))
 }
+
+/** A file inside an answer, in which nobody would see a password. */
+const isBase64 = (key: string, value: unknown): boolean =>
+  key === 'data' && typeof value === 'string' && /^[\w+/=-]{200,}$/.test(value)
 
 /** As many whole lines as there is room for, and how many more there are. */
 function withinLetters(lines: string[], letters: number, how: string): string {

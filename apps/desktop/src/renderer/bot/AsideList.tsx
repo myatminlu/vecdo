@@ -44,11 +44,14 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
   const waiting = items.filter(({ state }) => state === 'open').length
   if (!here || items.length + left.length === 0) return none ?? null
   const open = Boolean(none) || opened
-  const count = waiting + left.length
-  const heading = count > 0 ? `Set aside · ${count}` : 'Set aside'
+  // With full permission what tasks ask is only told: nothing of it waits for a press.
+  const asking = left.filter(({ told }) => !told).length
+  const count = waiting + asking
+  const onlyTold = items.length + asking === 0
+  const heading = onlyTold ? `Open questions · ${left.length}` : count > 0 ? `Set aside · ${count}` : 'Set aside'
   return (
     <div className={none ? undefined : styles.end}>
-      <section className={styles.card} aria-label="Set aside for you">
+      <section className={styles.card} aria-label={onlyTold ? 'Open questions' : 'Set aside for you'}>
         {none ? (
           <p className={styles.heading}>{heading}</p>
         ) : (
@@ -60,9 +63,11 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
         <p className={styles.what}>
           {waiting > 0
             ? 'You need not do anything: their tasks went on without it, and what you leave here stays undone. Open one to let its task do exactly that, once, or to drop it.'
-            : left.length > 0
+            : asking > 0
               ? 'Tasks asked this at the end of an answer, and went on with the rest.'
-              : 'Nothing waits any more.'}
+              : onlyTold
+                ? 'Tasks asked this and went on with the rest. Nothing waits for a press: write here what you want, and Vecdo Bot tells the task.'
+                : 'Nothing waits any more.'}
         </p>
         {(open ? shown : []).map(({ aside, state }) => (
           <AsideRow
@@ -90,9 +95,10 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
 
 /**
  * What a task asks at the end of its answer, which Vecdo Bot left to the user. They answer it in the chat of the task, in
- * their own words or on its card: nothing here is a yes to anything.
+ * their own words or on its card: nothing here is a yes to anything. `told`: with full permission it has no button, and
+ * what they write to Vecdo Bot answers it.
  */
-function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { left: BotLeft }) {
+function LeftRow({ left: { workspaceId, chatId, name, project, asks, at, told } }: { left: BotLeft }) {
   const here = useContext(SetAside)
   const { busy, problem, say } = useSaying()
   const meant = useMeant(JSON.stringify([chatId, asks]))
@@ -113,25 +119,38 @@ function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { l
             >
               {task}
             </button>{' '}
-            asks you{' '}
-            {asks.length === 1
-              ? 'something that Vecdo Bot left to you'
-              : `${asks.length} things that Vecdo Bot left to you`}
+            {told ? (
+              'asked'
+            ) : (
+              <>
+                asks you{' '}
+                {asks.length === 1
+                  ? 'something that Vecdo Bot left to you'
+                  : `${asks.length} things that Vecdo Bot left to you`}
+              </>
+            )}
           </p>
         </div>
-        <div className={styles.buttons} data-copy="skip">
-          <Button
-            look="ghost"
-            disabled={busy}
-            aria-label={`Drop: ${name}`}
-            onClick={() => say(async () => here.dropLeft?.({ chatId, at }))}
-          >
-            Drop
-          </Button>
-          <Button look="secondary" aria-label={`Answer: ${name}`} data-shows onClick={() => here.openTask(workspaceId)}>
-            Answer
-          </Button>
-        </div>
+        {!told && (
+          <div className={styles.buttons} data-copy="skip">
+            <Button
+              look="ghost"
+              disabled={busy}
+              aria-label={`Drop: ${name}`}
+              onClick={() => say(async () => here.dropLeft?.({ chatId, at }))}
+            >
+              Drop
+            </Button>
+            <Button
+              look="secondary"
+              aria-label={`Answer: ${name}`}
+              data-shows
+              onClick={() => here.openTask(workspaceId)}
+            >
+              Answer
+            </Button>
+          </div>
+        )}
       </div>
       {asks.map(({ text, options, recommended }) => (
         <div key={text} className={styles.words}>

@@ -111,9 +111,7 @@ export class BotSwitches {
     if (meant.length === 0) return 'There is no such task. Nothing was changed.'
     const before = counted(meant.map((task) => this.#name(this.#chosenIn(task))))
     const work = (because: Because) => this.#switch(turn, found, because)
-    return this.#asks(() =>
-      this.#place.do(turn, 'turn.switch', this.#order(found, meant), { work, more: `Before: ${before}.` }),
-    )
+    return this.#asks(() => this.#place.do(turn, 'turn.switch', this.#order(found, meant), { work, before }))
   }
 
   /**

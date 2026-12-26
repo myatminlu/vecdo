@@ -123,8 +123,8 @@ test('a card is prepared only for words of the owner, says what the engine knows
   // What only the user can have said is looked for in their own words.
   expect(await tell('Paint.', card('colour', { colour: 'theirs' }))).toContain('They did not say “mine”.')
   expect(cardsIn(chat.events)).toHaveLength(1)
-  // Its instructions name the tool, and it reads how its cards stand by their kinds alone.
-  expect(botInputs().at(-1)?.instructions).toContain('prepare_card')
+  // Its instructions say that there are cards, and it reads how its own stand by their kinds alone.
+  expect(botInputs().at(-1)?.instructions).toContain('a card that they press once')
   expect(botInputs().at(-1)?.text).toMatch(/Your cards for the owner, the newest first: colour of .* waits for them\./)
 
   // Woken by Vecdo it may not, whatever the news say.

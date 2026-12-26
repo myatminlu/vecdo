@@ -14,6 +14,7 @@ import {
   insteadWords,
   SetAside,
 } from '../src/renderer/bot/aside.ts'
+import { waitingLeft } from '../src/renderer/bot/plan.ts'
 import { asideWords } from '../src/renderer/decisions/plan.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 
@@ -411,6 +412,21 @@ test('what tasks ask at the end of an answer stands there too, with its choices,
   expect(said()).toContain('Tasks asked this at the end of an answer')
   await press('Drop')
   expect(said()).toBe('')
+})
+
+test('with full permission what tasks ask is only told: no button, and nothing counts as waiting', async () => {
+  const left: BotLeft = {
+    ...{ workspaceId: 'w5', chatId: 'c5', name: 'Task 5', project: 'Shop', at: 5, told: true },
+    asks: [{ text: 'May it cost $10?', options: ['Yes', 'No'], recommended: 'No' }],
+  }
+  const { said, buttons, openAll } = await show([], { left: [left] })
+  expect(said()).toContain('Open questions · 1')
+  expect(said()).toContain('Nothing waits for a press: write here what you want')
+  await openAll()
+  expect(said()).toContain('Shop · Task 5 askedMay it cost $10?Yes · No (recommended)')
+  for (const name of ['Drop', 'Answer', 'Do it']) expect(buttons(name)).toEqual([])
+  const { told: _, ...waits } = left
+  expect(waitingLeft([left, waits])).toEqual([waits])
 })
 
 test('a question that the engine did not take off the list stays there, and says why', async () => {

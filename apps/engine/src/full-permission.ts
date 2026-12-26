@@ -1,5 +1,6 @@
 import { dollars, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
+import { DELETES_IN_CODE, MORE, type MoreKind } from './full-permission-lines.ts'
 import {
   CHANGED_GIT,
   type Concern,
@@ -95,6 +96,11 @@ const theirs =
   (kind: Critical, why?: string, way?: Way): Judge =>
   () =>
     critical(kind, why, way)
+/** The user's as well, but where the shell puts words in, it may be something else: written out, Vecdo can tell. */
+const writtenOut =
+  (kind: Critical): Judge =>
+  ({ varies }) =>
+    critical(kind, undefined, varies ? 'plain' : undefined)
 /** What only touches what is outside the task: the data guard refuses it, so that nothing goes. */
 const heldElse =
   (judge: Judge): Judge =>
@@ -413,6 +419,12 @@ const COMMANDS: Record<string, Judge> = {
   'Show a secret of Vault?': theirs('secret'),
   'Show the secrets of Doppler?': theirs('secret'),
   'Answer or decide as you, through vecdo?': theirs('asUser'),
+
+  // What only full permission looks for (full-permission-lines.ts).
+  ...Object.fromEntries((Object.keys(MORE) as MoreKind[]).map((kind) => [MORE[kind].title, writtenOut(kind)])),
+  [DELETES_IN_CODE]: heldElse(
+    theirs('unkept', 'Nothing holds it, and Vecdo cannot tell from the code which files it deletes.', 'plain'),
+  ),
 }
 
 /** The titles that name a place, all of what Vecdo cannot take back there. */
@@ -556,14 +568,30 @@ type Words = readonly (readonly [Critical, Set<string>])[]
 
 /** Words in the name of a tool that say themselves what nobody takes back. */
 const SAYS: Words = [
-  ['unkept', split('delete remove drop destroy purge truncate erase wipe reset overwrite revoke uninstall flush nuke')],
+  [
+    'unkept',
+    split(
+      `delete remove drop destroy purge truncate erase wipe reset overwrite revoke uninstall flush nuke prune deactivate`,
+    ),
+  ],
   ['deploy', split('redeploy rollback rollout promote suspend terminate shutdown reboot kill drain')],
   ['publish', split('publish unpublish tweet')],
   ['main', split('merge automerge')],
   ['spend', split('pay buy purchase refund charge payout withdraw subscribe checkout transfer deposit topup')],
   ['send', split('send resend invite notify broadcast share')],
   ['asUser', split('approve')],
+  ['signIn', split('login logout signin signout signup authenticate')],
 ]
+/** Of a name without a verb, like deploy_to_vercel: what it does itself, unless a word after it only names a thing of it. */
+const ALONE: Words = [
+  ['deploy', split('deploy')],
+  ['publish', split('release ship')],
+]
+const NAMES_ONLY = split(
+  'count details history id info key keys list log logs name notes preview previews state status url urls',
+)
+/** What `empty` empties, and not what is empty. */
+const EMPTIED = split('bin bucket cache collection database folder queue storage table trash')
 /** What a tool changes, where its first verb does not say it: machines and addresses that people use, and money. */
 const CHANGES_THESE: Words = [
   ['publish', split('release releases')],
@@ -572,7 +600,7 @@ const CHANGES_THESE: Words = [
     'spend',
     split(
       `payment payments invoice invoices subscription subscriptions billing order orders funds money balance credits
-      wallet`,
+      wallet trade trades`,
     ),
   ],
   ['deploy', split('terraform pulumi cloudformation helm kubernetes k8s kubectl infrastructure manifest stack')],
@@ -589,7 +617,7 @@ const STARTS = split('dispatch execute invoke launch rerun retry run start trigg
 const RUN_ELSEWHERE = split('workflow workflows pipeline pipelines actions job jobs cron flow flows run runs')
 /** What reaches people, or everyone, once it is made and not only drafted. */
 const REACHES: Words = [
-  ['send', split('message messages email emails mail mails sms dm')],
+  ['send', split('message messages email emails mail mails sms dm call calls')],
   ['publish', split('post posts')],
 ]
 const LOOKS = split(
@@ -605,8 +633,10 @@ const CHANGES = split(
 )
 
 /** Words of a password, a key or a token: of these also looking is the user's, as it shows them. */
-const SECRETS = split('secret secrets password passwords passphrase credential credentials apikey apikeys')
-const KEY_OF = split('access api deploy encryption private secret service signing ssh')
+const SECRETS = split(
+  `secret secrets password passwords passphrase credential credentials apikey apikeys reveal decrypt unmask unseal dsn`,
+)
+const KEY_OF = split('access admin api auth deploy encryption master private role root secret service signing ssh')
 const TOKEN_OF_NONE = split('color colors count counts design max spacing style styles theme usage')
 
 /** Whether the name of a tool says that it is about passwords, keys or tokens, also those in variables of a server. */
@@ -615,6 +645,7 @@ const namesSecret = (words: readonly string[]): boolean =>
     (word, n) =>
       SECRETS.has(word) ||
       (/^keys?$/.test(word) && KEY_OF.has(words[n - 1] ?? '')) ||
+      (/^strings?$/.test(word) && /^(?:connection|conn)$/.test(words[n - 1] ?? '')) ||
       (/^(?:variables?|vars?)$/.test(word) && /^env(?:ironment)?$/.test(words[n - 1] ?? '')) ||
       (/^tokens?$/.test(word) && !words.some((other) => TOKEN_OF_NONE.has(other))),
   )
@@ -628,18 +659,31 @@ const BY_NAME: Partial<Record<Critical, string>> = {
   spend: 'By its name this tool costs or moves money.',
   send: 'By its name this tool reaches people.',
   asUser: 'By its name this tool agrees to something as you.',
+  signIn: 'By its name this tool signs you in or out.',
 }
 
 /** What the name of a tool says that nobody takes back, `null` when it says nothing of it. */
 function saidBy(name: string): Critical | null {
-  // A merge request is what GitLab calls a pull request, and making one merges nothing.
-  const words = wordsOf(name).filter((word, n, all) => word !== 'merge' || !/^requests?$/.test(all[n + 1] ?? ''))
+  // A merge request is what GitLab calls a pull request, and making one merges nothing, but accepting one does.
+  const all = wordsOf(name)
+  if (all.includes('accept') && all.includes('merge')) return 'main'
+  if (all.includes('force') && all.includes('push')) return 'main'
+  if (all.includes('empty') && all.some((word) => EMPTIED.has(word)) && !all.some((word) => LOOKS.has(word)))
+    return 'unkept'
+  if (all.includes('close') && all.includes('account')) return 'unkept'
+  const words = all.filter((word, n, all) => word !== 'merge' || !/^requests?$/.test(all[n + 1] ?? ''))
   const says = (list: Words, of = words) => list.find(([, set]) => of.some((word) => set.has(word)))?.[0] ?? null
   // Its first verb says whether it only looks, also after the name of a server: get_release, but not get_and_delete.
   const verb = words.find((word) => [LOOKS, MAKES, CHANGES, ...SAYS.map(([, set]) => set)].some((set) => set.has(word)))
   if (namesSecret(words)) return 'secret'
-  if (verb === undefined || (LOOKS.has(verb) && !words.includes('and'))) return null
-  const said = says(SAYS) ?? (words.includes('accept') && /merge/i.test(name) ? 'main' : null)
+  if (verb === undefined) {
+    if (words.some((word) => /^(?:register|renew)$/.test(word)) && words.some((word) => /^domains?$/.test(word)))
+      return 'spend'
+    const at = words.findIndex((word) => ALONE.some(([, set]) => set.has(word)))
+    return at < 0 || words.slice(at + 1).some((word) => NAMES_ONLY.has(word)) ? null : says(ALONE)
+  }
+  if (LOOKS.has(verb) && !words.includes('and')) return null
+  const said = says(SAYS)
   if (said) return said
   const things = words.filter((word) => word !== verb)
   const makes = MAKES.has(verb)
@@ -649,7 +693,7 @@ function saidBy(name: string): Critical | null {
     (ofMachine && things.some((word) => MACHINES.has(word)) ? 'deploy' : null) ??
     (STARTS.has(verb) && things.some((word) => RUN_ELSEWHERE.has(word)) ? 'deploy' : null) ??
     (words.includes('dispatch') ? 'deploy' : null) ??
-    (makes && !words.includes('draft') ? says(REACHES, things) : null)
+    ((makes || verb === 'schedule') && !words.includes('draft') ? says(REACHES, things) : null)
   )
 }
 
@@ -707,26 +751,74 @@ function writesToMain(words: readonly string[], args: Record<string, unknown>): 
  */
 const PRESSES: readonly (readonly [Critical, RegExp])[] = [
   [
-    'spend',
-    /\b(?:pay|buy|purchase|donate|(?:proceed to )?check ?out|(?:place|submit|confirm|complete) (?:(?:your|my|the) )?(?:order|payment|purchase)|order now|start (?:(?:your|my|a) )?(?:free )?trial|upgrade (?:to|now|plan)|(?:transfer|withdraw|send) (?:money|funds)|add (?:funds|credits?)|subscribe)\b/,
+    'unkept',
+    /\btransfer (?:(?:the|this|your|my) )?(?:repository|repo|project|domain|app|site|organi[sz]ation|team|workspace)\b/,
   ],
-  ['main', /\b(?:auto-?)?merge\b(?! (?:requests?|conflicts?|queue|base)\b)/],
+  [
+    'spend',
+    /\b(?:pay|buy|purchase|donate|(?:proceed to )?check ?out|(?:place|submit|confirm|complete) (?:(?:your|my|the) )?(?:order|payment|purchase|bid|trade)|order now|book now|start (?:(?:your|my|a) )?(?:free )?trial|upgrade (?:to|now|plan)|(?:transfer|withdraw|send) (?:money|funds)|withdraw|cash ?out|refund|renew|swap|stake|add (?:funds|credits?)|top ?up|subscribe)\b|^(?:upgrade|sell|trade|reserve)$/,
+  ],
+  ['main', /\b(?:auto-?)?merge\b(?! (?:requests?|conflicts?|queue|base)\b)|\bforce[- ]push\b/],
   [
     'deploy',
-    /\b(?:(?:re)?deploy|roll ?back|promote|go live|(?:re-?)?run (?:all |failed )?(?:workflow|jobs?|pipeline)|re-?run|suspend|terminate|shut ?down|reboot|restart|(?:stop|kill|pause) (?:the )?(?:server|service|instance|machine|vm|container|app))\b/,
+    /\b(?:(?:re)?deploy|roll ?(?:back|out)|promote|go live|(?:re-?)?run (?:all |failed )?(?:workflow|jobs?|pipeline)|re-?run|suspend|terminate|shut ?down|reboot|restart|launch (?:instances?|servers?|stack|cluster|vm)|provision|(?:stop|kill|pause) (?:the )?(?:server|service|instance|machine|vm|container|app))\b/,
   ],
   [
     'publish',
-    /\b(?:publish|unpublish|release(?! notes)|submit (?:app )?for review|make public|tweet)\b|^post(?: now| all)?$/,
+    /\b(?:publish|unpublish|release(?! notes)|submit (?:(?:app|build|version|update) )?(?:for review|to (?:the )?(?:app ?store|play ?store|google play|review|marketplace))|make public|distribute|tweet)\b|^post(?: now| all)?$/,
   ],
   [
     'unkept',
-    /\b(?:delete|erase|destroy|purge|wipe|permanently|deactivate|revoke|uninstall|remove(?! (?:filters?|labels?|from cart|items?)\b)|reset(?! (?:filters?|view|zoom|search)\b)|clear (?:all|data|history|storage|database)|(?:close|cancel) (?:(?:your|my|the) )?(?:account|subscription|plan|membership|order|booking))\b/,
+    /\b(?:delete|erase|destroy|purge|wipe|truncate|overwrite|permanently|deactivate|revoke|uninstall|drop (?:(?:the|this) )?(?:table|database|schema|column|index|collection|view|branch)|empty (?:(?:the|this) )?(?:trash|bin|bucket|cache|table|queue)|leave (?:(?:the|this) )?(?:organi[sz]ation|team|project|workspace)|remove(?! (?:filters?|labels?|from cart|items?)\b)|reset(?! (?:filters?|view|zoom|search)\b)|clear (?:all|data|history|storage|database)|(?:close|cancel) (?:(?:your|my|the) )?(?:account|subscription|plan|membership|order|booking))\b/,
   ],
-  ['send', /\b(?:send|invite|broadcast)\b/],
-  ['asUser', /\b(?:approve|authori[sz]e|i agree|agree and|accept (?:all )?(?:invitation|terms)|transfer ownership)\b/],
-  ['signIn', /\b(?:sign ?up|create (?:(?:an?|your|my) )?account|(?:continue|sign ?in|log ?in|sign ?up) with)\b/],
+  ['send', /\b(?:send|invite|broadcast|launch campaign)\b/],
+  [
+    'asUser',
+    /\b(?:approve|authori[sz]e|grant (?:access|permissions?)|i agree|agree and|accept (?:all )?(?:invitation|terms|offer|agreement)|sign (?:(?:the|this) )?(?:document|contract|agreement)|transfer ownership)\b/,
+  ],
+  [
+    'signIn',
+    /\b(?:sign ?up|sign ?out|log ?out|create (?:(?:an?|your|my) )?account|(?:continue|sign ?in|log ?in|sign ?up) with)\b/,
+  ],
 ]
+/**
+ * The same in other languages that are written with these letters: only the main words, as a site rarely has others on
+ * such a button. What is written in other letters counts as not known (`OTHER_LETTERS`), but for what only shows.
+ */
+const PRESSES_ELSEWHERE: readonly (readonly [Critical, RegExp])[] = [
+  [
+    'spend',
+    /(?<!\p{L})(?:kaufen|bezahlen|zahlungspflichtig|bestellen|abonnieren|acheter|payer|commander|s'abonner|rembourser|comprar|pagar|suscribirse|reembolsar|reembolso|assinar|acquista|acquistare|paga|abbonati|kopen|betalen|kup|zapłać|satın al|öde|beli|bayar|mua|thanh toán|köp|betala|kjøp|betal|køb|osta|maksa)(?!\p{L})/u,
+  ],
+  ['main', /(?<!\p{L})(?:zusammenführen|mergen|fusionner|fusionar|mesclar|unisci|samenvoegen)(?!\p{L})/u],
+  ['deploy', /(?<!\p{L})(?:bereitstellen|déployer|desplegar|implantar|distribuisci|uitrollen|wdróż)(?!\p{L})/u],
+  [
+    'publish',
+    /(?<!\p{L})(?:veröffentlichen|publier|publicar|pubblica|pubblicare|publiceren|opublikuj|yayınla|terbitkan|publikasikan|xuất bản|đăng|publicera|publiser|julkaise)(?!\p{L})/u,
+  ],
+  [
+    'unkept',
+    /(?<!\p{L})(?:löschen|entfernen|zurücksetzen|kündigen|supprimer|effacer|réinitialiser|résilier|eliminar|borrar|restablecer|excluir|apagar|remover|redefinir|elimina|eliminare|cancella|ripristina|verwijderen|wissen|usuń|sil|kaldır|hapus|xóa|xoá|gỡ|ta bort|radera|slett|slet|poista|smazat|șterge|törlés)(?!\p{L})/u,
+  ],
+  [
+    'send',
+    /(?<!\p{L})(?:senden|absenden|einladen|envoyer|inviter|enviar|invitar|convidar|invia|invita|verzenden|versturen|uitnodigen|wyślij|zaproś|gönder|davet et|kirim|undang|gửi|mời|skicka|bjud in|send inn|lähetä|kutsu)(?!\p{L})/u,
+  ],
+  [
+    'asUser',
+    /(?<!\p{L})(?:genehmigen|autorisieren|approuver|autoriser|aprobar|autorizar|aprovar|approva|autorizza|goedkeuren|zatwierdź|onayla|setujui|phê duyệt|godkänn|godkjenn|hyväksy)(?!\p{L})/u,
+  ],
+]
+const OTHER_LETTERS = /(?!\p{Script=Latin}|\p{Script=Common}|\p{Script=Inherited})\p{L}/u
+/** What only shows something, takes a step back or looks for something, in the languages with the most sites. */
+const ONLY_SHOWS_ELSEWHERE = new Set(
+  `搜索 搜尋 返回 取消 关闭 關閉 下一页 下一頁 上一页 上一頁 更多 查看 菜单 首页 首頁 检索 検索 戻る キャンセル 閉じる 次へ 前へ
+  もっと見る 表示 メニュー ホーム 검색 뒤로 취소 닫기 다음 이전 더보기 보기 메뉴 홈 поиск найти назад отмена закрыть далее меню
+  ещё показать главная ရှာရန် ရှာဖွေရန် ရှာပါ နောက်သို့ ပယ်ဖျက်ရန် မလုပ်တော့ပါ ပိတ်ရန် ပိတ်ပါ ရှေ့သို့ မီနူး ပိုမိုကြည့်ရန် ကြည့်ရန် ပင်မ ค้นหา ยกเลิก
+  ปิด ถัดไป ย้อนกลับ เมนู بحث إلغاء إغلاق التالي السابق القائمة खोजें`.split(/\s+/),
+)
+/** A sign that only closes, turns a page, opens a menu or counts. */
+const ONLY_SIGNS = /^[\s\d×✕✖✗xX<>‹›«»←→↑↓▲▼◀▶⋯…⋮+\-−–?.,:/|•·*#%()]+$/
 /** The first word of a button that only shows something, or takes a step back. */
 const ONLY_SHOWS =
   /^(?:about|back|(?:cancel|close)(?! (?:(?:your|my|the) )?(?:account|subscription|plan|membership|order|booking)\b)|collapse|compare|copy|download|draft|edit|expand|filter|hide|learn|no|not|open|preview|read|save (?:as )?draft|search|see|show|sort|view)\b/
@@ -747,7 +839,7 @@ const BY_BUTTON: Record<Critical, string> = {
 
 /** Passwords, keys and tokens, that a button shows, makes or changes, before `ONLY_SHOWS`, as showing one is what counts. */
 const SHOWS_SECRET =
-  /\breveal\b|\b(?:(?:re)?generate|create|new|add|show|view|copy|rotate|roll|download|export|change|set|update|reset)\b.*\b(?:tokens?|secrets?|passwords?|passphrases?|credentials?|(?:api|access|private|secret|ssh|signing|deploy|service|recovery) (?:keys?|codes?))\b/
+  /\breveal\b|\b(?:(?:re)?generate|create|new|add|show|view|copy|rotate|roll|download|export|change|set|update|reset)\b.*\b(?:tokens?|secrets?|passwords?|passphrases?|credentials?|(?:api|access|private|secret|ssh|signing|deploy|service|recovery) (?:keys?|codes?))\b|\b(?:(?:re)?generate|create|new|add|rotate|roll|download|copy|show) (?:(?:an?|the|your|new) )*keys?\b/
 
 /** What becomes of pressing something on a site in the browser of a task, by what it says itself. */
 export function pressFate(words: string): Fate {
@@ -755,6 +847,11 @@ export function pressFate(words: string): Fate {
   if (said === '') return critical('hidden', 'This button has no words, so Vecdo cannot tell what it does.')
   if (SHOWS_SECRET.test(said)) return critical('secret', BY_BUTTON.secret)
   if (ONLY_SHOWS.test(said) && !/ (?:and|&|then) /.test(said)) return RUNS
-  const [kind] = PRESSES.find(([, pattern]) => pattern.test(said)) ?? []
-  return kind ? critical(kind, BY_BUTTON[kind]) : RUNS
+  const [kind] = [...PRESSES, ...PRESSES_ELSEWHERE].find(([, pattern]) => pattern.test(said)) ?? []
+  if (kind) return critical(kind, BY_BUTTON[kind])
+  if (ONLY_SIGNS.test(said) || ONLY_SHOWS_ELSEWHERE.has(said)) return RUNS
+  if (OTHER_LETTERS.test(said)) return critical('hidden', 'Vecdo does not know what the words of this button say.')
+  return /\p{L}/u.test(said)
+    ? RUNS
+    : critical('hidden', 'This button has only a sign, so Vecdo cannot tell what it does.')
 }

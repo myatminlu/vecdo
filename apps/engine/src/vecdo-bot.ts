@@ -1264,7 +1264,8 @@ export class VecdoBot implements BotWakes {
    */
   mayTell(chatId: string, name: string, again: boolean): void {
     const today = dayStart(this.#now())
-    const told = this.#store.countBotLog(['tell', 'again'], today, chatId)
+    // Also what it wrote there because the user asked: words of theirs must not go round without an end either.
+    const told = this.#store.countBotLog(['tell', 'again', 'forYou'], today, chatId)
     if (told >= TELLS_A_DAY)
       throw new BotRefused(`"${name}" was written to ${told} times today. Tell the owner what is wrong there.`)
     if (!again) return

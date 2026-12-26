@@ -46,6 +46,7 @@ import {
   spendFate,
   trashFate,
 } from './full-permission.ts'
+import { moreIn } from './full-permission-lines.ts'
 import { hasMinimumGuard } from './guard.ts'
 import {
   asideWords,
@@ -981,7 +982,8 @@ export class Decisions {
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const { judged: concerns, ...databases } = read
+    const { judged, ...databases } = read
+    const concerns = [...judged, ...this.#more(turn, command, workspace, folder, shell, { unguarded, judged })]
     if (inVecdo) this.#gate?.touched(turn.chatId)
     if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
@@ -997,6 +999,30 @@ export class Decisions {
       concerns.map((concern) => worktreeRemoval(concern, { kept, own, computer: computer === true })),
     )
     return { concerns: bySeverity(found.filter((concern) => concern !== null)), ...databases }
+  }
+
+  /**
+   * With full permission nobody sees what a line does, so what the policy does not know, like a tool of a service, is
+   * looked for as well (full-permission-lines.ts).
+   */
+  #more(
+    turn: Turn,
+    command: string,
+    folders: string | readonly string[],
+    folder: string | undefined,
+    shell: Dialect,
+    { unguarded, judged }: { unguarded: boolean; judged: readonly Concern[] },
+  ): Concern[] {
+    if (!this.#store.fullPermissionIn(turn.chatId)) return []
+    const { access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
+    const held = access !== 'full' && !unguarded
+    const asked = judged.filter(({ told }) => !told)
+    // The same command counts once: a rule of the user about `fly deploy` is about all that it does.
+    const theirs = asked.filter((concern) => theirsOf(fateOf(concern, held)))
+    const isAsked = ({ title, category, rule = '' }: Concern) =>
+      asked.some((one) => one.title === title) ||
+      theirs.some((one) => one.category === category && one.rule && `${rule} `.startsWith(`${one.rule} `))
+    return moreIn(command, { folders, folder, held }, shell).filter((concern) => !isAsked(concern))
   }
 
   /** What the policy reads in a command line of a chat, with the databases that it takes and whether it wants files of Vecdo. */
@@ -1071,11 +1097,11 @@ export class Decisions {
   /**
    * Before an agent presses something on a site that only full permission lets it use, where the user is signed in: a
    * button that says itself what nobody takes back, like "Merge pull request", is theirs, as the same is as a command.
+   * What is let through stands in the log as every step does.
    */
   async allowPress(turn: Turn, site: string, url: string, says: string): Promise<Permission> {
     const fate = pressFate(says)
     const words = nameWithHiddenShown(says)
-    if (fate.does !== 'critical') return { allowed: true }
     const decision = {
       category: 'tool' as const,
       title: words ? `Press "${words}" on ${site}` : `Press a button without words on ${site}`,

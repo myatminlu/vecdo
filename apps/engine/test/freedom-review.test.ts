@@ -158,6 +158,9 @@ test('B2: a port of this computer is here only when a server of a database liste
     'redis-cli -p 6380 FLUSHALL',
     'mongosh --port 27018 shop --eval "db.dropDatabase()"',
     'mongosh "mongodb://localhost:27018/shop" --eval "db.dropDatabase()"',
+    // Nobody can tell where it is.
+    'mongosh "$MONGO_URL" --eval "db.dropDatabase()"',
+    'mongo $MONGO_URL --eval "db.dropDatabase()"',
   ]) {
     expect(isAsked(command), command).toBe(true)
   }

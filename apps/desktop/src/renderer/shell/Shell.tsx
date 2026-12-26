@@ -49,6 +49,7 @@ import {
   listedLeft,
   managesTasksOf,
   sideOf,
+  waitingLeft,
   whileBotLooks,
   withoutBot,
 } from '../bot/plan.ts'
@@ -603,7 +604,7 @@ export function Shell({ client }: { client: EngineClient }) {
   /** How it is, for the sidebar and for its character. */
   const keptAnswers = useAllKept()
   const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, left.length)
+  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, waitingLeft(left).length)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)

@@ -205,6 +205,14 @@ test('its own branch is the one its worktree is on, unless others work on it too
   expect(push('git push --tags')?.own).toBeUndefined()
   expect(push('cd /somewhere/else && git push')?.own).toBeUndefined()
   expect(push('git push', worktree('develop'))?.own).toBeUndefined()
+  // Nor all that the server has too, which is the main one as well.
+  for (const all of ['git push origin :', 'git push origin +:', 'git push origin feat/T-1-login :'])
+    expect(push(all)?.own, all).toBeUndefined()
+  // From these something goes live, but not from work on what only has such a word in its name.
+  for (const branch of ['production-eu', 'eu-live', 'live', 'stable', 'deploy/prod', 'release/2.0'])
+    expect(push('git push', worktree(branch))?.own, branch).toBeUndefined()
+  for (const branch of ['task/live-chat', 'task/release-notes', 'fix/production-bug'])
+    expect(push('git push', worktree(branch))?.own, branch).toBe(true)
   // The default branch of the server, whatever its name.
   git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feat/T-2')
   expect(push('git push', worktree('feat/T-2'))?.own).toBeUndefined()

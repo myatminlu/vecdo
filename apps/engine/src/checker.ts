@@ -8,6 +8,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
+import { typedBy } from './vecdo-bot-owner.ts'
 import { botWorker, toldAccess } from './vecdo-bot-rules.ts'
 import {
   ASKED_INSTRUCTIONS,
@@ -237,7 +238,7 @@ export class Checker {
    */
   #words(chatIds: string[]): { written: string; heard: string } {
     const said = [...new Set(chatIds)].flatMap((id) =>
-      this.#store.ownerWords(id, WORDS).map((word) => ({ ...word, text: this.#store.quoted(id, word.text) })),
+      this.#store.ownerWords(id, WORDS).map((word) => ({ ...word, text: this.#store.quoted(id, typedBy(word)) })),
     )
     const parts: { byVoice: boolean; part: string }[] = []
     let letters = 0
