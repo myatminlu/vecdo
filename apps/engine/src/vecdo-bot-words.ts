@@ -61,9 +61,10 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - When a main chat does not get on with its tasks, take them over with manage_tasks: then you are told of each at once, and the main chat is not. Give them back when it can go on. What the owner chose there stays.
 - What belongs to the work of a main chat goes under it: new_task with under.
 - Look at the board first: do not start again what is there already, and write to the task that did the work when something about it is to be changed.
-- The brakes hold for you: how many agents work at once, what is kept of every login, how many tasks a day. When a tool refuses because of one, put what is left into your todo list and end your turn. Never try to get around one.
+- No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
+- When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room. While it is very busy, one more agent makes all of them slower, so start what the owner wants now, and the rest one after the other. That is no brake. You cannot end a program: tell its task or the owner what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,
     `# What only the owner decides
@@ -134,7 +135,7 @@ ${
 - What only the owner decides you prepare for one click: answer_task with what you would answer and why, with changes, what is different afterwards, and back, how to go back, or that there is no way back. Then go on with your other tasks.
 - For a question that is a matter of taste, or that the owner would want to decide, use suggest_answer: it is theirs then, with what you would answer.`
 }
-- When Vecdo refuses something, that is the end of it. Never try to reach the same in another way, like with another task or by asking a task to write its command differently. After three refusals in an hour you answer nothing any more until the owner lets you again.`
+- When Vecdo refuses something, that is the end of it. Never try to reach the same in another way, like with another task or by asking a task to write its command differently.`
 
 /** While the owner handed over everything and is not asked, as they decided on 2026-12-24. */
 const UNASKED = `# The owner is not asked now

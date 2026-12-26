@@ -85,8 +85,6 @@ const EVERYTHING_MS = 24 * 60 * 60_000
 const A_DAY =
   'Until when is a day from now, because the assistant gave no time. That is what the app does when they named no time, and it is wrong when they did.'
 const UNTIL_RESET = 'The app ends it when the limit of that login resets, and nobody chooses that time.'
-/** How many tasks and projects one card names, so that the user can read all of them. */
-const LEAD_AT_ONCE = 20
 
 export class BotTools {
   readonly #bot: VecdoBot
@@ -509,8 +507,6 @@ export class BotTools {
       Array.isArray(given) ? given.filter((one): one is string => typeof one === 'string') : []
     const [ofTasks, ofProjects] = [names(asked.tasks), names(asked.projects)]
     if (ofTasks.length + ofProjects.length === 0) throw new BotRefused('Say which tasks or projects.')
-    if (ofTasks.length + ofProjects.length > LEAD_AT_ONCE)
-      throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks and projects at once.`)
     // Named twice, by the id and the name, it is still one.
     const projects = [
       ...new Map(ofProjects.map((name) => projectNamed(this.#store, name)).map((one) => [one.id, one])).values(),
@@ -800,7 +796,7 @@ export class BotTools {
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
     const isTheirs = this.#isTheirs({ workspace, chat })
-    if (last?.status !== 'running') this.#bot.mayStartAgain(chat.id, workspace.name)
+    const fails = last?.status === 'running' ? '' : this.#bot.failsNote(chat.id)
     if (isTheirs) {
       const { account, model, effort } = this.#theirsGoesOn(workspace.name, last && this.#store.goesOnAs(last))
       if (last?.status === 'running' && this.#runner.isUnguarded(last.id))
@@ -825,7 +821,7 @@ export class BotTools {
       await this.#forTheirs(workspace.name, () =>
         this.#place.do(turn, 'turn.start', order, { work, more: `Wrote: ${said}.` }),
       )
-      return `Sent, because the owner asked for it. "${workspace.name}" is their own task, so you are not woken for it: list_tasks shows how it goes.`
+      return `Sent, because the owner asked for it. "${workspace.name}" is their own task, so you are not woken for it: list_tasks shows how it goes.${fails}`
     }
     if (last?.status === 'running') {
       // It was handed over while it worked: until that turn ends its agent has no guard, and takes nothing from the bot.
@@ -856,7 +852,7 @@ export class BotTools {
         'bot',
       )
       tellMain()
-      return `Sent. "${workspace.name}" works on it now, with ${account.label}.${this.#bot.wrote(null, chat.id)}`
+      return `Sent. "${workspace.name}" works on it now, with ${account.label}.${fails}${this.#bot.wrote(null, chat.id)}`
     } finally {
       free()
     }

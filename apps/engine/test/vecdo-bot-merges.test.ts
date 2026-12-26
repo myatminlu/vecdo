@@ -510,17 +510,20 @@ test('what an agent tells git to leave out is seen all the same', async () => {
   expect(reviews()[0]?.text).toContain(text)
 })
 
-test('a task that comes back with one new commit after the other is told what to do six times in a turn', async () => {
+test('a task that comes back with one new commit after the other is told what to do for each, however many', async () => {
   const world = await shop()
   const { plan, github, push, startOwn, own, has, eventsOf, merged, why } = world
   github({ pr: { mergeable: 'CONFLICTING' } })
   plan.tasks.set('Again', async function* (input) {
     const said: string[] = []
-    for (let n = 0; n < 7; n++) {
+    for (let n = 0; n < 9; n++) {
       push({})
       const one = await input.permit(MERGE)
       said.push(one.allowed ? RAN : one.message)
     }
+    // The same once more, for a commit in which nothing is mended.
+    const same = await input.permit(MERGE)
+    said.push(same.allowed ? RAN : same.message)
     const last = await input.permit(world.whole())
     said.push(last.allowed ? RAN : last.message)
     yield { type: 'text.delta', text: said.join('\n') }
@@ -529,7 +532,7 @@ test('a task that comes back with one new commit after the other is told what to
   await startOwn(own.id, 'Again')
   await has('Shop', 'finished')
   const said = textOf(await eventsOf(own.id))
-  expect(times(said, 'It conflicts with main. Merge origin/main')).toBe(6)
+  expect(times(said, 'It conflicts with main. Merge origin/main')).toBe(9)
   // Then it is the user's, and still not without all of it in its line.
   expect([times(said, WHOLE), times(said, SET_ASIDE), times(said, RAN)]).toEqual([1, 1, 0])
   expect(await listOf(world)).toMatchObject([{ detail: world.whole() }])
@@ -753,9 +756,8 @@ test.each([
   const { plan, github, does, own, whole } = world
   github({ hooks: 1 })
   // Its agent does not do what it is told, so that this stands there in the end, like what older versions put there.
-  const asks = Array.from({ length: 7 }, () => `run ${less}`)
-  const said = await does(...asks)
-  expect([times(said, WHOLE), times(said, SET_ASIDE)]).toEqual([6, 1])
+  const said = await does(`run ${less}`, `run ${less}`)
+  expect([times(said, WHOLE), times(said, SET_ASIDE)]).toEqual([1, 1])
   const row = await rowOf(world, less)
   plan.tasks.set(LET, uses(`run ${less}`, `run ${whole()}`))
   await decide(world, row)
@@ -771,7 +773,7 @@ test.each([
   await world.tell('Go on', again)
   const last = await afterTurns(world, own.id, 3)
   expect(times(last, NOT_WANTED)).toBe(2)
-  expect(times(last, WHOLE)).toBe(6)
+  expect(times(last, WHOLE)).toBe(1)
   expect(await listOf(world)).toEqual([])
 })
 

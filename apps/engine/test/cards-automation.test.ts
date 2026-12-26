@@ -401,16 +401,16 @@ test('no word of a card switches something on in the agent of every run', async 
   })
 })
 
-test('a card brings no schedule that runs all day, and says how often it runs', async () => {
+test('a card may bring as many times a day as the user may set, and says how many runs that are', async () => {
   const { prepare, make, byHand } = world()
-  const hours = Array.from({ length: 11 }, (_, hour) => `${String(hour + 8).padStart(2, '0')}:00`)
-  await expect(make({ times: hours })).rejects.toThrow('Too big')
-  const often = await make({ days: ['saturday', 'sunday'], times: hours.slice(0, 10) })
-  expect(read(often.words)).toContainEqual(expect.stringMatching(/^It runs: .*: 20 runs a week, 10 a day$/))
-  // One of the user that runs more often keeps its times, but only where the bot does not bring them.
-  byHand({ schedule: { days: [1], times: hours } })
-  await prepare({ automation: 'Nightly', login: 'YEC' })
-  await expect(prepare({ automation: 'Nightly', days: ['monday', 'tuesday'] })).rejects.toThrow('At most 10 times')
+  const times = Array.from({ length: 24 }, (_, hour) => `${String(hour).padStart(2, '0')}:00`)
+  const often = await make({ days: ['saturday', 'sunday'], times })
+  expect(read(often.words)).toContainEqual(expect.stringMatching(/^It runs: .*: 48 runs a week, 24 a day$/))
+  // As many as the page Automations takes.
+  await expect(make({ times: [...times, '12:30'] })).rejects.toThrow('Too big')
+  byHand({ schedule: { days: [1], times } })
+  const more = await prepare({ automation: 'Nightly', days: ['monday', 'tuesday'] })
+  expect(read(more.words)).toContainEqual(expect.stringContaining('48 runs a week, 24 a day'))
 
   await expect(make({ days: ['someday' as never] })).rejects.toThrow('Invalid option')
   await expect(make({ days: undefined })).rejects.toThrow('Say on which days and at which times')

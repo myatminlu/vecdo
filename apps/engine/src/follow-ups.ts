@@ -174,7 +174,8 @@ export class FollowUps {
       if (this.#closed || this.#store.getFollowUp(id).status === 'cancelled') return this.#store.getFollowUp(id)
       const params = { id: turnId, chatId, accountId: by.account.id, model: by.model, effort: by.effort, text: prompt }
       const full = this.#store.fullPermissionIn(chatId)
-      this.#runner.start(params, followUp, dueFollowUp(followUp, this.#now(), full))
+      // What the user starts by hand does not wait until the computer has room.
+      this.#runner.start(params, followUp, dueFollowUp(followUp, this.#now(), full), [], null, byHand)
       return this.#store.changeFollowUp(id, { status: 'started', reason: null })
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)

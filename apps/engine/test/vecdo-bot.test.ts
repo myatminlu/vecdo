@@ -16,7 +16,7 @@ test('the bot is off until the user turns it on, and only that makes its chat, o
   const { client, get, turnOn, chats, idOf } = await setup({ on: false })
   expect(await get()).toMatchObject({ on: false, chatId: null, stopped: null, problem: null })
   expect((await client().request('settings.get', {})).vecdoBot).toEqual({
-    ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
+    ...{ on: false, logins: [], agents: null, keep: 20, tasksADay: null, wakesADay: null },
   })
   expect(await chats()).toEqual([])
   // Its settings can be set before, but they never turn it on, whatever a request holds.
@@ -274,7 +274,7 @@ test('a task that stands still wakes it once', async () => {
 })
 
 test('a task whose checks wait for their turn does not stand still', async () => {
-  let busy = true
+  let busy = false
   const { client, tell, project, has, woken, wakesOf, plan, eventsOf, clock, idOf } = await setup({
     delays: { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs: 24 * HOUR },
     checkQueue: { crowded: () => busy, lookMs: 20 },
@@ -282,6 +282,7 @@ test('a task whose checks wait for their turn does not stand still', async () =>
   await client().request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'exit 0' }] })
   plan.tasks.set('Write', async function* ({ cwd }) {
     writeFileSync(join(cwd, 'new.txt'), 'new')
+    busy = true // only now, or its agent would wait for room
     yield { type: 'text.delta', text: 'Written.' }
     yield { type: 'turn.finished' }
   })

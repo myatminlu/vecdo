@@ -152,10 +152,11 @@ type GateHere = Pick<
 
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
-/** How often it may take over the tasks of a main chat and give them back in a day, so that they do not go to and fro. */
-export const MANAGES_A_DAY = 6
-/** After a task failed this often in a row, only the user starts it again. */
-export const FAILS_IN_A_ROW = 3
+/** Whether so many more are more than the user allows. Where they chose no number, nothing is. */
+const isOver = ({ used, of }: { used: number; of: number | null }, more: number): boolean =>
+  of !== null && used + more > of
+/** When a task failed this often in a row, who starts it again is told so. It holds nothing back (`failsNote`). */
+export const FAILS_TOLD = 2
 
 /** Something that the bot can do something about, said to it as the result of its tool. */
 export class BotRefused extends Error {}
@@ -251,7 +252,7 @@ export class VecdoBot implements BotWakes {
     this.#wakes = wakes
   }
 
-  /** What the user let tasks do from their list, which counts for a day (let-do.ts). */
+  /** What the user let tasks do from their list (let-do.ts). */
   useLetDo(letDo: Pick<LetDo, 'tick'>): void {
     this.#letDo = letDo
   }
@@ -867,8 +868,6 @@ export class VecdoBot implements BotWakes {
     const cannot = who === 'main' ? notWoken(this.#store, main) : null
     if (cannot) throw new BotRefused(`${name} cannot manage its tasks: ${cannot}. So you do.`)
     if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(name))
-    if (this.#store.countBotLog(['manage'], dayStart(this.#now()), chat.id) >= MANAGES_A_DAY)
-      throw new BotRefused(`Who manages the tasks of ${name} changed ${MANAGES_A_DAY} times today. Leave it as it is.`)
     this.#log(
       'manage',
       `${who === 'bot' ? `Took over the tasks of ${name}` : `Gave ${name} its tasks back`}: ${why}`,
@@ -1240,12 +1239,12 @@ export class VecdoBot implements BotWakes {
     this.mayAct()
     const settings = botSettings(this.#store.getSettings())
     const brakes = this.#brakes(settings, this.#now())
-    if (agents > 0 && brakes.agents.used + agents > brakes.agents.of) {
+    if (agents > 0 && isOver(brakes.agents, agents)) {
       throw new BotRefused(
         `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
       )
     }
-    if (tasks > 0 && brakes.tasks.used + tasks > brakes.tasks.of) {
+    if (tasks > 0 && isOver(brakes.tasks, tasks)) {
       throw new BotRefused(
         `${brakes.tasks.used} tasks were started today, and the owner allows ${brakes.tasks.of} a day. Put it into the todo list for tomorrow, or write to a task that is there.`,
       )
@@ -1264,16 +1263,17 @@ export class VecdoBot implements BotWakes {
     return holdingOf(this.#store.getPause(), this.#store.getBot())
   }
 
-  /** Throws when a task that has ended failed too often in a row for a message of the bot or of a task to start it again. */
-  mayStartAgain(chatId: string, name: string): void {
+  /**
+   * What the bot or a task hears when it starts one again that failed several times in a row. No number of failures holds
+   * it back, as the owner asked on 2026-12-26, but the same once more would most often fail in the same way. `''`: it
+   * did not.
+   */
+  failsNote(chatId: string): string {
     const { workspaceId } = this.#store.getChat(chatId)
     const turns = this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
-    const last = turns.slice(-FAILS_IN_A_ROW)
-    if (last.length === FAILS_IN_A_ROW && last.every(({ status }) => status === 'failed')) {
-      throw new BotRefused(
-        `"${name}" failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again. Tell them why it fails.`,
-      )
-    }
+    const fails = turns.length - 1 - turns.findLastIndex(({ status }) => status !== 'failed')
+    if (fails < FAILS_TOLD) return ''
+    return ` It failed ${fails} times in a row before this. When it fails again, find out why first, with read_task, and change what it is told, its login or its model. Tell the owner when only they can solve it.`
   }
 
   /**
@@ -1619,8 +1619,9 @@ export class VecdoBot implements BotWakes {
   #stands(turnId: string, now: number): number | null {
     const moved = this.#store.lastEventAt(turnId)
     if (moved === null || now - Math.max(moved, this.#awakeSince) < this.#delays.stuckMs) return null
-    // Its checks wait for those of other tasks, which always goes on by itself (check-queue.ts).
-    return this.#runner.waitsToCheck(turnId) ? null : moved
+    // Its checks wait for those of other tasks (check-queue.ts), or its agent for room (start-line.ts): both always go on
+    // by themselves.
+    return this.#runner.waitsToCheck(turnId) || this.#runner.waitsForRoom(turnId) ? null : moved
   }
 
   /** Nothing ran for a while although work was open: the user is told when they come back, if everything was handed over. */

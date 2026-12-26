@@ -44,7 +44,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
   const engine = await startEngine(
     data,
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard },
+    { secrets: memorySecrets(), guard, startLine: { gapMs: 0 } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -645,9 +645,13 @@ test('an agent splits a job into several tasks with one question, and they work 
     ({ name }) => name === 'Login tests',
   )
   expect(tests?.leadChatId).toBe(here.chat.id)
-  // Too many at once, or without what to do, is refused before anyone is asked.
-  const many = Array.from({ length: 11 }, (_, n) => ({ task: `Step ${n}` }))
-  expect(await here.say(tool('new_tasks', { tasks: many }))).toContain('At most 10 tasks at once')
+  // As many as the work has parts, in one question that has all of them. One without what to do is refused before that.
+  const many = Array.from({ length: 24 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const split = here.say(tool('new_tasks', { tasks: many }))
+  const all = await answerIn(here.chat.id, PERMISSION.no)
+  expect(all.title).toBe(`Start 24 tasks in ${project.name}`)
+  expect(all.detail).toContain('24. "Part 23", Echo Work')
+  await split
   expect(await here.say(tool('new_tasks', { tasks: [{ name: 'Empty' }] }))).toContain(
     'Task 1: Say what the new task should do',
   )

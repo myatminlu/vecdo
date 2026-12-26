@@ -50,6 +50,7 @@ import {
 import { moreIn } from './full-permission-lines.ts'
 import { hasMinimumGuard } from './guard.ts'
 import {
+  answeredFor,
   asideWords,
   DECIDE_NOW,
   DROPPED_WORDS,
@@ -461,6 +462,16 @@ export class Decisions {
       this.#waiting.delete(id)
       waiting.reject(new Error('The turn was stopped'))
     }
+  }
+
+  /**
+   * How the agent of a task reads the answer to its question when it is not the user's (`answeredFor`), else `null`. One
+   * that asks often is asked back why (`Authority.asksBack`).
+   */
+  toldAnswer(id: string, answer: string): string | null {
+    const decision = this.#store.getDecision(id)
+    const told = answeredFor(decision, answer)
+    return told === null ? null : told + (this.#gate?.asksBack(decision) ?? '')
   }
 
   /**
@@ -1711,7 +1722,7 @@ const NOT_KEPT_HERE = 'Vecdo keeps nothing first on this system yet, so no Undo 
 const BEFORE_TURN = 'the agent worked on this message'
 
 /** What this needs of the gate of Vecdo Bot (authority.ts). */
-type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'asked'>
+type Gate = Pick<Authority, 'judge' | 'begins' | 'touched' | 'teaches' | 'answered' | 'asked' | 'asksBack'>
 
 /** The question about a command that the data guard blocked. */
 const OUTSIDE = 'Run outside the data guard'

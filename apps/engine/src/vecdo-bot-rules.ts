@@ -232,10 +232,13 @@ export const agentsMore = (store: Store, chatId: string): number => (workingForB
 
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
- * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead.
+ * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead, and never
+ * where the user chose no number: then only the computer says when there is room (start-line.ts).
  */
-export const isFull = (store: Store, chatId: string): boolean =>
-  store.ledByBot(chatId) && workingForBot(store).length >= botSettings(store.getSettings()).agents
+export function isFull(store: Store, chatId: string): boolean {
+  const { agents } = botSettings(store.getSettings())
+  return agents !== null && store.ledByBot(chatId) && workingForBot(store).length >= agents
+}
 
 /**
  * How the agent and the checks of a chat run in its project. With Full access without a guard, as the user chose, but a

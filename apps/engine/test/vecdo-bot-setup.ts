@@ -202,6 +202,8 @@ export async function setup({
   cards = undefined as readonly AnyCardKind[] | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
+  /** For how long what agents start waits at most until the computer has room for it. */
+  roomMs = undefined as number | undefined,
   /** How long a merge waits for GitHub, and how often it asks. */
   merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
   /** The folder with the skills of the user for every project, where a test adds one. */
@@ -311,6 +313,7 @@ export async function setup({
         ...(local ? { local } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
+        ...(roomMs === undefined ? {} : { roomMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
       },

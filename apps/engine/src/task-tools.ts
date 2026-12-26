@@ -32,7 +32,6 @@ import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { goesOnFrom } from './going-on.ts'
 import { fullAccessGuard } from './guard.ts'
 import {
-  answeredFor,
   HELD_THERE,
   handedArtifacts,
   handedAsides,
@@ -75,8 +74,8 @@ import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
 /** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
 const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
 
-/** At most this many tasks start at once with new_tasks. */
-const MOST_AT_ONCE = 10
+/** After several tasks were started at once (`Runner.useLine`). */
+const INLINE = 'Their agents start one after the other, as fast as this computer has room for them. '
 /** The longest page an agent can show, in letters: a page, not a whole site. */
 const MOST_ARTIFACT = 2_000_000
 /** The most of an artifact that read_artifact gives at once. */
@@ -102,10 +101,7 @@ const notByAgents = ({ label }: Account) =>
 const NOT_THE_BOT =
   'This is Vecdo Bot, to which only the user writes. Say in your answer what it should know: it hears when your task ends.'
 
-type Brakes = Pick<
-  VecdoBot,
-  'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayStartAgain' | 'reserve' | 'noteAction' | 'wrote'
->
+type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'failsNote' | 'reserve' | 'noteAction' | 'wrote'>
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -165,7 +161,6 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
       properties: {
         tasks: {
           type: 'array',
-          maxItems: MOST_AT_ONCE,
           items: {
             type: 'object',
             properties: {
@@ -783,7 +778,6 @@ export class TaskTools {
   /** Several tasks at once, asked once for all of them, which then work beside each other. */
   async #newTasks(caller: Caller, given: unknown, project: string, from: string): Promise<string> {
     if (!Array.isArray(given) || given.length === 0) throw new Refused('Say the tasks, each with what it should do.')
-    if (given.length > MOST_AT_ONCE) throw new Refused(`At most ${MOST_AT_ONCE} tasks at once.`)
     const asked = given.map((one): Asked => {
       const text = (key: string) => {
         const value = (one as Record<string, unknown> | null)?.[key]
@@ -818,7 +812,7 @@ export class TaskTools {
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
-    return `${started.join('\n')}\n\n${this.#tells(caller)}`
+    return `${started.join('\n')}\n\n${INLINE}${this.#tells(caller)}`
   }
 
   /** What a new task would be, before the user is asked: its project, account, model, effort and name. */
@@ -951,10 +945,7 @@ export class TaskTools {
     const led = this.#isLed(caller)
     const again = turn?.status !== 'running'
     if (led) {
-      if (again) {
-        this.#bot.mayStartAgain(chat.id, workspace.name)
-        this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
-      }
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -973,6 +964,7 @@ export class TaskTools {
     const { accountId, model, effort } = chat.lastTurn && !instead ? this.#store.goesOnAs(chat.lastTurn) : by
     const params = { id: randomUUID(), chatId: chat.id, accountId, model, text: message }
     const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
+    const fails = led && again ? this.#bot.failsNote(chat.id) : ''
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
@@ -983,7 +975,7 @@ export class TaskTools {
     }
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
-      : `Sent. "${workspace.name}" works on it now.`
+      : `Sent. "${workspace.name}" works on it now.${fails}`
   }
 
   /**
@@ -1413,7 +1405,7 @@ export class TaskTools {
       if (error instanceof TurnEnded) this.#attachments.forget(kept)
       throw error
     }
-    return answeredFor(this.#store.getDecision(id), answer) ?? `The user answered: ${answer}`
+    return this.#decisions.toldAnswer(id, answer) ?? `The user answered: ${answer}`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */

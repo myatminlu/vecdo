@@ -564,18 +564,16 @@ test('the bot starts nothing in a main chat that the user takes back while the f
   expect(noticesOf(top.events).join('\n')).not.toContain('Vecdo Bot started')
 })
 
-test('what the bot does with who manages the tasks has an end, and a paused main chat stays as it is', async () => {
+test('the bot may change who manages the tasks as often as it wants, and a paused main chat stays as it is', async () => {
   const world = await setup({ wakes: { unsolvedMs: HOUR } })
   const { tell, chat, client, plan, log } = world
   const top = await family(world)
   await tell('Take them.', tool('manage_tasks', { task: 'Top', by: 'you', why: 'So' }))
   expect(results(chat.events)).toContain('"Top" has no tasks of its own')
   await top.below('Below')
-  for (const by of ['you', 'main chat', 'you', 'main chat', 'you', 'main chat', 'you'])
+  for (const by of ['you', 'main chat', 'you', 'main chat', 'you', 'main chat', 'you', 'main chat'])
     await tell('Change it.', tool('manage_tasks', { task: 'Top', by, why: 'So' }))
-  expect(await log('manage')).toHaveLength(6)
-  expect(results(chat.events)).toContain('changed 6 times today')
-  world.clock.ahead += 25 * HOUR
+  expect(await log('manage')).toHaveLength(8)
   plan.tasks.set('Long', works)
   await world.start(top.id, 'Long')
   await vi.waitFor(() => expect(world.working.size).toBe(1), PATIENTLY)

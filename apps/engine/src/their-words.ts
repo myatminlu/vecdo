@@ -23,7 +23,8 @@ import { typedBy } from './vecdo-bot-owner.ts'
 // - They asked for a release, and what is in it is what a page wanted. Once a task has read text from outside, only words
 //   that they wrote after that count: a release of what is on the main branch, by a workflow that is there, is the one
 //   exception, because what is there was merged by its own rules.
-// - The same words again and again. The check sees what went on by them already, and after a few steps they are used up.
+// - The same words again and again. No number uses them up, as the owner asked on 2026-12-26: the check sees each time
+//   what went on by them already, and has to say that they ask for this one too.
 //
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
@@ -35,8 +36,8 @@ const BY_WORDS: ReadonlySet<Critical> = new Set(['deploy', 'publish', 'main', 'u
 const STANDS_MS = 7 * 24 * 60 * 60_000
 /** How many messages of each chat the check reads. */
 const WORDS = 12
-/** How many steps of a task go on by what they wrote, until they write there again. */
-const MOST_STEPS = 12
+/** How many of the steps that went on by their words the check reads. It is told of how many there were. */
+const SHOWN_STEPS = 20
 /** How long a no stands for the same step while they write nothing. */
 const NO_MS = 10 * 60_000
 /** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
@@ -120,8 +121,6 @@ export class TheirWords {
     const after = outside?.at ?? 0
     if (newest.at <= after) return { why: notSince(outside?.what ?? 'text from outside') }
     const steps = this.#doneBy(chatId, newest.at)
-    if (steps.length >= MOST_STEPS)
-      return { why: `${steps.length} steps went on by what you wrote, so Vecdo waits for a new word of yours.` }
     const key = JSON.stringify([chatId, step.line, step.folder ?? null, said.at(-1)?.id])
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
@@ -208,8 +207,8 @@ export class TheirWords {
         : []),
       ...(steps.length > 0
         ? [
-            `Since their newest words this went on already by what they wrote. When it is what they asked for, and once is enough, the answer is not "yes" again unless that did not work: ${steps
-              .slice(0, 5)
+            `Since their newest words ${steps.length === 1 ? 'this' : `${steps.length} steps, the newest first,`} went on already by what they wrote. When it is what they asked for, and once is enough, the answer is not "yes" again unless that did not work: ${steps
+              .slice(0, SHOWN_STEPS)
               .map((line) => `“${inLine(line, 200)}”`)
               .join(', ')}`,
           ]

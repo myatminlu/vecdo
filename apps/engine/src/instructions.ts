@@ -156,7 +156,7 @@ export const TASK_TOOLS = {
   new_task:
     'Starts a new task in Vecdo. A task is a chat with a workspace of its own, a worktree and a branch, and an agent that works on it beside this one. Use it when the user asks for a new task, chat or workspace, or has allowed you to split the work when it helps. To go on with this work in a fresh chat, give from "this", so that its branch starts where this task is. Give it everything it needs, because it does not see this conversation, and name the artifacts it should read. The user is asked first. It works with the account, the model and the effort of this task, or with the model that the user set for tasks that are split off: name others only when the user asked for them, and never a paused account. When the account of this task is paused or used up, Vecdo takes another login of the same agent, if the user turned that on, or says that you have to ask. The new task belongs to this chat: the user follows it, answers its questions and writes to it from here. Its result says whether Vecdo wakes this chat when the task finishes, asks or fails: when it does, do not poll for it.',
   new_tasks:
-    'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: up to 10. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and an account, a model or an effort only when the user asked for them: without them each works with those of this task, or with the model that the user set for tasks that are split off. The user is asked once for all of them. They belong to this chat: the user follows them, answers their questions and writes to them from here. The result says whether Vecdo wakes this chat when one of them finishes, asks or fails: when it does, do not poll for them.',
+    'Starts several tasks at once, each a chat with a workspace of its own, a worktree and a branch, which all work beside each other: as many as the work has parts. Their agents start one after the other, as fast as this computer has room for them. Use it when the user asks to split work into tasks, chats or workspaces, or to do things in parallel, or has allowed you to split the work when it helps: then decide yourself whether the parts are big and separate enough to be worth it. Give each everything it needs, because it does not see this conversation, name the artifacts it should read, and an account, a model or an effort only when the user asked for them: without them each works with those of this task, or with the model that the user set for tasks that are split off. The user is asked once for all of them. They belong to this chat: the user follows them, answers their questions and writes to them from here. The result says whether Vecdo wakes this chat when one of them finishes, asks or fails: when it does, do not poll for them.',
   show_artifact:
     'Shows the user a page in the chat, which opens beside it, when something is easier to see than to read: a plan, a comparison, a diagram, a report, a design or a mock-up of a screen. Give a whole HTML page with its CSS and JavaScript inside it, which is shown in a frame that reaches nothing outside of it, or Markdown. It is kept in the notes of the project, where every agent of the project can read it later; the same name again replaces it. It is also how context goes to another agent: show it, then name it in new_task, new_tasks or message_task.',
   run_outside_guard:
@@ -1346,7 +1346,7 @@ export function letDoWords(
   const then = 'Then go on with what is left, and say in your final answer what became of it.'
   return asks
     ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and close it with step_not_needed of ${HUB}. ${then}`
-    : `${what}They have looked at it, and let you do exactly this, once, within a day. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which says why to the user and ends that it comes back. ${then}`
+    : `${what}They have looked at it, and let you do exactly this, once, before you end this answer. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which says why to the user and ends that it comes back. ${then}`
 }
 
 /**
@@ -1424,6 +1424,13 @@ export function answeredFor(
   if (decision.byDecider) return `The Decider answered for the user, who turned it on: ${answer}`
   return null
 }
+
+/**
+ * What an agent that asks often is asked back, with the answer to its question (`Authority.asksBack`): it may have a
+ * purpose that nobody knows yet.
+ */
+export const whyItAsks = (times: number): string =>
+  `\n\nVecdo asks you back: you asked ${times} questions in the last ten minutes. Nothing is held back for that, because you may ask with a purpose. Say it with your next question: what you want to reach, what depends on the answer, and what you have found out yourself already. What you can find out yourself, or undo later, decide yourself and write down why.`
 
 const ASKED_AGAIN = 'so that the user is asked again here, and go on from there after the answer'
 

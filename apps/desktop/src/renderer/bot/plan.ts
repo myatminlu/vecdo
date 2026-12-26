@@ -411,9 +411,12 @@ export function taskWord({ status, asksBot, lined }: Pick<BotTask, 'status' | 'a
   tone: Tone | null
 } {
   // What only the bot is asked waits for nobody yet, as in the lines of the board.
-  if (status === 'running' || asksBot) return { text: 'Working', tone: 'working' }
+  if (asksBot) return { text: 'Working', tone: 'working' }
+  // Also one that a turn runs in already, whose agent waits until this computer has room for it.
   if (lined) return { text: GOES_ON_SOON, tone: 'next' }
   switch (status) {
+    case 'running':
+      return { text: 'Working', tone: 'working' }
     case 'waiting':
       return { text: 'Waits for you', tone: 'waiting' }
     case 'failed':

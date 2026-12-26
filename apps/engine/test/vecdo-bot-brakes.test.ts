@@ -5,8 +5,8 @@ import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { ONE_WAY, ROUNDS } from '../src/to-and-fro.ts'
-import { FAILS_IN_A_ROW } from '../src/vecdo-bot.ts'
-import { ended, textOf } from './helpers.ts'
+import { FAILS_TOLD } from '../src/vecdo-bot.ts'
+import { connect, ended, textOf, writeDatabase } from './helpers.ts'
 import {
   atLimit,
   DAY,
@@ -71,13 +71,14 @@ test('at most as many agents as the user allows work at once, also when it start
 })
 
 test('a task that waits for its turn to go on keeps its place, and the bot is told to leave it', async () => {
-  const startLine = { gapMs: HOUR, lookMs: 20 }
-  const { tell, plan, project, has, chats, get, restart, working, botInputs } = await setup({
+  const startLine = { gapMs: 0, lookMs: 20 }
+  const { tell, plan, project, has, chats, get, restart, working, botInputs, start } = await setup({
     ...{ bot: { agents: 2 }, startLine },
   })
   plan.tasks.set('Long', works)
   for (const name of ['Long 1', 'Long 2']) await tell('Go', newTask(project, name))
   await vi.waitFor(() => expect(working.size).toBe(2), PATIENTLY)
+  startLine.gapMs = HOUR
   await restart()
   await has('Long 2', 'running')
   const { board } = await get()
@@ -89,12 +90,18 @@ test('a task that waits for its turn to go on keeps its place, and the bot is to
   expect(await tell('Go', newTask(project, 'Long 3'))).toContain('the owner allows 2 at once')
   expect(botInputs().at(-1)?.text).toContain('Go on by themselves, one after the other, so leave them (1):')
   expect(await chats()).toHaveLength(3)
-  // It has its place already, so what is written to it takes none, and it starts with that at once.
+  // It has its place already, so what is written to it takes none. What the bot writes waits for its turn as well.
   expect(await tell('Go', tool('message_task', { task: 'Long 1', message: 'Also the tests' }))).toContain(
     'Sent. "Long 1" works on it now',
   )
   await has('Long 1', 'running')
-  expect((await get()).board).toMatchObject({ lined: [], brakes: { agents: { used: 2, of: 2 } } })
+  expect((await get()).board).toMatchObject({
+    ...{ lined: [{ name: 'Long 1', status: 'running' }], brakes: { agents: { used: 2, of: 2 } } },
+  })
+  // What the user writes does not, so it starts with all of it at once.
+  const { id } = await has('Long 1', 'running')
+  await start(id, 'And the docs')
+  await vi.waitFor(async () => expect((await get()).board.lined).toEqual([]), PATIENTLY)
 })
 
 test('a day has so many tasks, which a restart and a clock that jumps back do not give again', async () => {
@@ -279,30 +286,61 @@ test('tasks that the user hands over one after the other wake it together', asyn
   expect(wakesOf()[0]?.tasks).toHaveLength(5)
 })
 
-test('a task that fails again and again is started again only so often, then only by the user, and one that works always', async () => {
-  const { tell, plan, project, has, start } = await setup()
+test('a task that fails again and again is started as often as it takes, and who starts it is told to find out why', async () => {
+  const { tell, plan, project, has } = await setup()
   plan.tasks.set('Break', fails)
   plan.tasks.set('Again', fails)
   await tell('Go', tool('new_task', { project: project.name, name: 'Break', task: 'Break it' }))
   await has('Break', 'failed')
   const again = () => tell('Again', tool('message_task', { task: 'Break', message: 'Again' }))
-  for (let n = 1; n < FAILS_IN_A_ROW; n++) {
+  for (let fails = 1; fails < 6; fails++) {
     const { lastTurn } = await has('Break', 'failed')
-    expect(await again()).toContain('Sent.')
+    const said = await again()
+    expect(said).toContain('Sent.')
+    if (fails < FAILS_TOLD) expect(said).not.toContain('in a row')
+    else
+      expect(said).toContain(`It failed ${fails} times in a row before this. When it fails again, find out why first`)
     await vi.waitFor(async () => expect((await has('Break', 'failed')).lastTurn.id).not.toBe(lastTurn.id), PATIENTLY)
   }
-  expect(await again()).toContain(`failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again`)
-  // The user does, and it works: then the bot may write there again, as often as it wants to.
-  const { id } = await has('Break', 'failed')
-  await start(id, 'Hello')
-  await has('Break', 'finished')
+  // Once it worked, nothing is said of what failed before.
   plan.tasks.delete('Again')
-  for (let n = 0; n < 12; n++) {
-    expect(await again()).toContain('Sent.')
-    await has('Break', 'finished')
-    await settled()
-  }
-  // More than twenty turns one after the other: a busy computer needs more than the 60 s of a test.
+  await again()
+  await has('Break', 'finished')
+  expect(await again()).not.toContain('in a row')
+}, 180_000)
+
+test('without a number of the user nothing counts what it starts, and the numbers from before 0.1.9 count no more', async () => {
+  const { tell, plan, project, client, get, botInputs, data, restart, working, engine } = await setup()
+  plan.tasks.set('Long', works)
+  const names = Array.from({ length: 9 }, (_, n) => `Long ${n}`)
+  expect(await tell('Go', uses(...names.map((name) => newTask(project, name))))).toMatch(
+    /(Started "Long \d"[\s\S]*){9}/,
+  )
+  await vi.waitFor(() => expect(working.size).toBe(9), PATIENTLY)
+  expect((await get()).board.brakes).toMatchObject({ agents: { used: 9, of: null }, tasks: { used: 9, of: null } })
+  await tell('And now?', 'All work.')
+  expect(botInputs().at(-1)?.text).toContain('- Agents that work now: 9. No number holds you')
+
+  // What Vecdo began with before is stored with everything else that was ever set, and nobody chose it.
+  const brakes = async () => (await client().request('settings.get', {})).vecdoBot
+  const old = () =>
+    writeDatabase(data, (db) =>
+      db
+        .prepare("update setting set value = json_set(value, '$.agents', 6, '$.tasksADay', 40) where key = 'vecdoBot'")
+        .run(),
+    )
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  await restart(old)
+  expect(await brakes()).toMatchObject({ agents: null, tasksADay: null, keep: 20 })
+  // The same number that they chose themselves counts, also after a restart, until they take it away.
+  await client().request('settings.set', { vecdoBot: { agents: 6 } })
+  await restart()
+  expect(await brakes()).toMatchObject({ agents: 6, tasksADay: null })
+  const terminal = await connect(engine(), null)
+  await expect(terminal.request('settings.set', { vecdoBot: { agents: null } })).rejects.toThrow()
+  expect(await brakes()).toMatchObject({ agents: 6 })
+  await client().request('settings.set', { vecdoBot: { agents: null } })
+  expect(await brakes()).toMatchObject({ agents: null })
 }, 180_000)
 
 test('the stop button pauses it and everything that it started, and nothing else, until the user presses Resume', async () => {

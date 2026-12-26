@@ -87,7 +87,7 @@ import type { Service } from './service.ts'
 import { SetAside } from './set-aside.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
-import type { LineTimes } from './start-line.ts'
+import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
@@ -179,6 +179,8 @@ interface Options {
    * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
    */
   startLine?: LineTimes
+  /** For how long what agents start waits at most until this computer has room for it. Shorter in tests. */
+  roomMs?: number
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -535,6 +537,7 @@ export async function startEngine(
       return reached.includes(true)
     },
   })
+  runner.useLine(goingOn, roomIn(computer, options.checkQueue?.crowded, options.roomMs))
   // Vecdo Bot, off until the user turns it on (vecdo-bot.ts).
   const vecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },

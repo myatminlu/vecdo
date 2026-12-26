@@ -66,6 +66,7 @@ import { type Decisions, IN_SHELL, JudgedAgain, onlyLooking } from './decisions.
 import { Delivery } from './delivered.ts'
 import type { DockerFilter } from './docker-filter.ts'
 import { toolFate } from './full-permission.ts'
+import type { GoingOn } from './going-on.ts'
 import { type Guard, ownBranch, throughProxy, withDocker } from './guard.ts'
 import { type Hub, toolDetail } from './hub.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
@@ -146,6 +147,7 @@ import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import type { Skills } from './skills.ts'
+import type { Room } from './start-line.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
@@ -415,6 +417,8 @@ const CHECK_EVERY_MS = 5 * 60_000
 const CHECKED_LATELY_MS = 60_000
 /** How often a turn that waits for an update of its CLI looks whether it is done, and whether it was stopped. */
 const CLI_READY_MS = 250
+/** How often a turn that waits for room looks whether it still does. The line, a stop and the user end that at once. */
+const ROOM_LOOK_MS = 5_000
 
 /** Runs turns and writes what the agents report to the store. */
 export class Runner {
@@ -479,6 +483,10 @@ export class Runner {
   #turnEnded: () => void = () => {}
   /** The turns that wait until Vecdo has installed or updated their CLI (`#cliReady`): they run none of it meanwhile. */
   readonly #awaitingCli = new Set<string>()
+  /** The turns whose agent waits until this computer has room for it (`#untilRoom`), each with what lets it go at once. */
+  readonly #awaitingRoom = new Map<string, () => void>()
+  #line: Pick<GoingOn, 'inTurn' | 'outOfTurn'> | null = null
+  #room: Room | undefined
   /**
    * What is known to be green of the own folder of each task, so that a merge that the Decider decides right after a turn
    * runs nothing again. Lost when the engine stops, which only makes it check once more.
@@ -625,7 +633,7 @@ export class Runner {
     const ofFamily = (accountId: string) => this.#store.getAccount(accountId).family === family
     const own = (one: { family: Family }) => one.family === family
     const turns = [...this.#running.keys()].filter((id) => {
-      const turn = this.#awaitingCli.has(id) ? null : this.#store.findTurn(id)
+      const turn = this.#awaitingCli.has(id) || this.#awaitingRoom.has(id) ? null : this.#store.findTurn(id)
       return !!turn && ofFamily(turn.accountId)
     })
     const other =
@@ -664,6 +672,46 @@ export class Runner {
       await this.#untilCliReady(family, () => running.stoppedBy !== null)
     } finally {
       this.#awaitingCli.delete(turn.id)
+    }
+  }
+
+  /**
+   * What Vecdo Bot and other agents start waits in the line of what goes on by itself, as the owner asked on 2026-12-26:
+   * no number says how many agents work at once, only how much `room` the computer has.
+   */
+  useLine(line: Pick<GoingOn, 'inTurn' | 'outOfTurn'>, room: Room): void {
+    this.#line = line
+    this.#room = room
+  }
+
+  /** Whether the agent of a turn has not begun, because this computer has no room for it yet. */
+  waitsForRoom(turnId: string): boolean {
+    return this.#awaitingRoom.has(turnId)
+  }
+
+  /**
+   * Before the agent of a turn begins that Vecdo Bot, another agent or the time of a follow-up started: until it is its
+   * turn and this computer has room for it. The turn runs already, so that the end of the engine cuts it off like any
+   * other, and it goes on after that. A stop or a pause ends the wait, and so does the user when they write there.
+   */
+  async #untilRoom(turn: Turn, running: Running): Promise<void> {
+    const line = this.#line
+    if (!line) return
+    let mayGo = false
+    const isOver = () => mayGo || running.stoppedBy !== null || this.#closing
+    const go = () => {
+      mayGo = true
+      running.wake?.()
+      return true
+    }
+    line.inTurn(turn.chatId, { wanted: () => !isOver(), start: go, room: this.#room })
+    if (isOver()) return
+    this.#awaitingRoom.set(turn.id, go)
+    try {
+      while (!isOver()) await this.#sleep(running, ROOM_LOOK_MS)
+    } finally {
+      this.#awaitingRoom.delete(turn.id)
+      line.outOfTurn(turn.chatId)
     }
   }
 
@@ -822,6 +870,8 @@ export class Runner {
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
+      // What the user wants never waits for room.
+      if (by === 'user' || by === 'voice') this.#awaitingRoom.get(lastTurn?.id ?? '')?.()
       return added
     }
     const account = this.#mayWork(params, byHand)
@@ -936,7 +986,7 @@ export class Runner {
         if (bot) throw new Error('Ask the owner at the end of your answer.')
         const id = randomUUID()
         const answer = await this.#decisions.ask(turn, question, id)
-        return (inWords && answeredFor(this.#store.getDecision(id), answer)) || answer
+        return (inWords && this.#decisions.toldAnswer(id, answer)) || answer
       },
       permit: async (
         command: string,
@@ -991,7 +1041,9 @@ export class Runner {
       goOnWithout()
       this.#tellEnded()
     }
-    running.done = this.#work(turn, running, turnInput)
+    const inLine = !byHand && (by === 'bot' || by === 'task' || typeof by === 'object')
+    const work = () => this.#work(turn, running, turnInput)
+    running.done = (inLine ? this.#untilRoom(turn, running).then(work) : work())
       .catch((error) => {
         console.error(`Turn ${turn.id} could not be finished`, error)
         // Every turn ends, also when Vecdo itself fails, or its chat could never go on.

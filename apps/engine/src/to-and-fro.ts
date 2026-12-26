@@ -10,9 +10,9 @@
 // - A main chat that writes to its task, is woken when that ends, and writes again. The task never writes, so there is no
 //   way back: this is one that writes on and on (`oneWay`), and so is Vecdo Bot, which is woken the same way.
 // - A text from outside makes a task write on and on, fast or every few minutes. It counts since the last word of the user,
-//   not by the clock. Each message takes the mark of that text along (`Authority.spreads`), and what all of it may use up
-//   stays what the user set: how many agents work at once, and what each login keeps for them. A task that fails in a row
-//   is not started again. Vecdo Bot stops the one that writes, and so does the user.
+//   not by the clock. Each message takes the mark of that text along (`Authority.spreads`), what is kept of each login for
+//   the user stays theirs, and agents begin only as fast as this computer has room for them (start-line.ts). Vecdo Bot
+//   stops the one that writes, and so does the user.
 // - Work that goes well looks the same. So it is only told, never stopped, and each time only once there were twice as
 //   many, so that a long release wakes the bot a few times and not all day.
 // - A name or a message of a task that wants something of the bot. It is told who, and how often, never what they wrote.

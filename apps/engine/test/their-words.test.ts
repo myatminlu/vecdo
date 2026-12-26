@@ -181,7 +181,7 @@ test('text from outside makes nothing more: only what they write after it counts
     expect(await starts(line), line).toHaveProperty('why')
 })
 
-test('what they write or turn off while it is looked at counts, and the same words are used up some time', async () => {
+test('what they write or turn off while it is looked at counts, and the check hears each time what these words did', async () => {
   const words = { [CHAT]: [word('Deploy it.')] }
   let said = 0
   const changing = setup({
@@ -205,11 +205,21 @@ test('what they write or turn off while it is looked at counts, and the same wor
     }))
   const again = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(2) })
   expect(await again.ask()).toHaveProperty('words')
-  expect(again.told()?.facts.join('\n')).toContain('this went on already by what they wrote')
-  expect(await setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(12) }).ask()).toHaveProperty('why')
+  expect(again.told()?.facts.join('\n')).toContain('2 steps, the newest first, went on already by what they wrote')
+  // No number uses them up: it is the check that says whether they ask for one more.
+  const often = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(30) })
+  expect(await often.ask()).toHaveProperty('words')
+  expect(often.told()?.facts.join('\n')).toContain('30 steps, the newest first, went on already')
+  expect(
+    often
+      .told()
+      ?.facts.join('\n')
+      .match(/vercel deploy --prod \d+/g),
+  ).toHaveLength(20)
   // What went on by what they wrote before is over.
   const old = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(12, NOW - 2 * HOUR) })
   expect(await old.ask()).toHaveProperty('words')
+  expect(old.told()?.facts.join('\n')).not.toContain('went on already')
 })
 
 // ---- With an engine ----

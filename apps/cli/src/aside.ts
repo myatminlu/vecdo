@@ -43,7 +43,7 @@ export function describeAsides(list: readonly BotAside[], lets: boolean): string
     ...list.toSorted((a, b) => a.at - b.at).flatMap((aside) => ['', ...one(aside, ids.get(aside.decisionId) ?? '')]),
     '',
     lets
-      ? dim('Let its task do one, once, within a day: vecdo aside do <id>. Your no: vecdo aside drop <id>')
+      ? dim('Let its task do one, once: vecdo aside do <id>. Your no: vecdo aside drop <id>')
       : dim('Let its task do one in the app: Decision Box › Set aside. Your no: vecdo aside drop <id>'),
   ]
 }
