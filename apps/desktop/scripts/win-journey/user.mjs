@@ -24,7 +24,7 @@ import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { DEBUG, windowOf } from './window.mjs'
+import { windowOf } from './window.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const out = join(here, 'out')
@@ -44,11 +44,13 @@ export const packages = join(app, 'resources', 'app', 'apps', 'desktop', 'node_m
 export const data = join(home, 'vecdo')
 export const system = process.env.SystemRoot ?? 'C:\\Windows'
 export const powershell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+/** `login`: the name of its account. `pick`: what a user looks for in the menu of the models to get it. */
 export const AGENTS = [
   {
     family: 'claude',
     name: 'Claude Code',
     login: 'Claude',
+    pick: 'Claude',
     program: join(home, '.local', 'bin', 'claude.exe'),
     page: /^https:\/\/([a-z]+\.)?(claude|anthropic)\.(ai|com)\//,
   },
@@ -56,6 +58,7 @@ export const AGENTS = [
     family: 'codex',
     name: 'Codex',
     login: 'Codex',
+    pick: 'Codex',
     program: join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
     page: /^https:\/\/auth\.openai\.com\//,
   },
@@ -63,6 +66,8 @@ export const AGENTS = [
     family: 'antigravity',
     name: 'Antigravity',
     login: 'Antigravity',
+    // Its fake has nothing left for its models of Claude, and Vecdo then sends nothing.
+    pick: 'Gemini',
     program: join(local, 'agy', 'bin', 'agy.exe'),
     page: /^https:\/\/accounts\.google\.com\//,
   },
@@ -199,11 +204,18 @@ export function environment() {
 // The window of Vecdo.
 export let view = null
 let started = null
+/** Another one for each start: a program that Vecdo left behind can still hold the one before. */
+let port = 9333
 export async function open({ seconds = 120 } = {}) {
   const began = Date.now()
-  started = spawn(vecdo, [DEBUG], { env: environment(), cwd: home, stdio: 'ignore', detached: true })
+  started = spawn(vecdo, [`--remote-debugging-port=${++port}`], {
+    env: environment(),
+    cwd: home,
+    stdio: 'ignore',
+    detached: true,
+  })
   started.unref()
-  view = await windowOf(seconds)
+  view = await windowOf(port, seconds)
   if (!view) throw new Error(`No window of Vecdo came within ${seconds} s`)
   return Date.now() - began
 }
@@ -241,7 +253,15 @@ export const version = () => {
 /** A connection that only reads, as anybody has who finds the key of the engine. */
 export async function reading(fn) {
   const { EngineClient } = await import(pathToFileURL(join(packages, 'client', 'src', 'index.js')).href)
-  const client = await EngineClient.connect(JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')))
+  // The window can be there before the engine, whose file may still be that of the one before.
+  let client
+  for (const last = Date.now() + 60_000; !client; await sleep(500)) {
+    try {
+      client = await EngineClient.connect(JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')))
+    } catch (error) {
+      if (Date.now() > last) throw error
+    }
+  }
   try {
     return await fn(client)
   } finally {
@@ -384,24 +404,29 @@ export async function pickFolder(folder) {
 
 // Conversations.
 export const shown = async () => (await view.text()).replace(/\s*\n\s*/g, ' ⏎ ').slice(0, 1_500)
-/** Starts a task as a user does, and gives its chat. */
+/** Starts a task as a user does, with the login of `agent`, and gives its chat. */
 export async function send(words, { project, agent }) {
   await view.click({ text: 'New conversation' })
-  if (project) {
-    await view.click({ like: '^Folder: ' })
-    await view.click({ selector: '[role="menu"] button', like: `^${project}` })
+  await view.click({ like: '^Folder: ' })
+  await view.click({ selector: '[role="menu"] button', like: `^${project}` })
+  const model = {
+    selector:
+      '[data-composer] ~ * button[aria-haspopup="menu"], section[aria-label="Message"] button[aria-haspopup="menu"]',
+    like: 'Claude|Codex|Antigravity|Choose account',
+    last: true,
   }
-  if (agent) {
-    await view.click({
-      selector:
-        '[data-composer] ~ * button[aria-haspopup="menu"], section[aria-label="Message"] button[aria-haspopup="menu"]',
-      like: 'Claude|Codex|Antigravity|Choose account',
-      last: true,
-    })
-    await view.type(agent)
-    await sleep(500)
-    await view.click({ selector: '[data-model-menu] button[role="menuitem"]', like: `^\\W*\\w?${agent}` })
-  }
+  await view.click(model)
+  await view.type(agent.pick)
+  await sleep(500)
+  // The models stand above the logins, and those of Antigravity can have the name of another agent.
+  await view.click({
+    selector: '[data-model-menu] button[role="menuitem"]',
+    like: `^\\W*\\w?${agent.pick}`,
+    last: agent.pick === agent.login,
+  })
+  const chosen = (await view.find(model))?.words ?? 'nothing'
+  if (!new RegExp(`^\\W*\\w?${agent.login}`).test(chosen))
+    throw new Error(`Not ${agent.login} is chosen, but ${chosen}`)
   await view.click({ selector: '[data-composer]' })
   await view.type(words)
   const before = await reading((client) => client.request('chat.list', {}))
@@ -662,7 +687,7 @@ export const hi = (agent, project, when, id, { browser = false, git = true, told
       if (path && !isOwnGit(path)) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
       see(path ? `Vecdo got a Git of its own: ${path}` : 'There is no Git')
     }
-    const sent = await send('HI', { project: project.name, agent: agent.login })
+    const sent = await send('HI', { project: project.name, agent })
     see('Sent')
     try {
       if (!git) {

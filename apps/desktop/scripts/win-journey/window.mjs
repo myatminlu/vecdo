@@ -3,14 +3,14 @@
 import { writeFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const PORT = 9333
-export const DEBUG = `--remote-debugging-port=${PORT}`
+/** How long a button has to stand in its place before a click, as for a user who first has to see it. */
+const STANDS_MS = 700
 
-/** The window, or `null` when there is none within `seconds`. */
-export async function windowOf(seconds) {
+/** The window whose debugging port is `port`, or `null` when there is none within `seconds`. */
+export async function windowOf(port, seconds) {
   let target
   for (const end = Date.now() + seconds * 1_000; !target && Date.now() < end; await sleep(200)) {
-    const targets = await fetch(`http://127.0.0.1:${PORT}/json/list`).then(
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5_000) }).then(
       (response) => response.json(),
       () => [],
     )
@@ -52,15 +52,27 @@ export async function windowOf(seconds) {
     text: () => run(() => document.body?.innerText ?? ''),
     buttons: () => run(buttonsShown),
     find: (what) => run(findShown, what),
-    /** Clicks what `what` names, as soon as it can be clicked, and says why not when it cannot within `seconds`. */
+    /**
+     * Clicks what `what` names, as soon as it can be clicked and stands still, and says why not when it cannot within
+     * `seconds`. Looking for it scrolls to it, and Vecdo takes no click on a button that has only just come there.
+     */
     async click(what, seconds = 10) {
-      let found
-      for (const end = Date.now() + seconds * 1_000; ; await sleep(250)) {
+      let found = null
+      for (const end = Date.now() + seconds * 1_000; ; await sleep(found ? STANDS_MS : 250)) {
+        const before = found
         found = await run(findShown, what)
-        if (found && !found.disabled && !found.covered) break
+        const stands = before && found && Math.hypot(found.x - before.x, found.y - before.y) < 2
+        if (stands && !found.disabled && !found.covered) break
         if (Date.now() > end) {
-          const why = !found ? 'is not there' : found.disabled ? 'is disabled' : `is covered by ${found.covered}`
-          throw new Error(`"${what.text ?? what.selector}"${what.near ? ` of ${what.near}` : ''} ${why}`)
+          const why = !found
+            ? 'is not there'
+            : found.disabled
+              ? 'is disabled'
+              : found.covered
+                ? `is covered by ${found.covered}`
+                : 'does not stand still'
+          const name = what.text ?? what.like ?? what.selector
+          throw new Error(`"${name}"${what.near ? ` of ${what.near}` : ''} ${why}`)
         }
       }
       await mouse('mouseMoved', found)

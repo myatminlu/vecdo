@@ -14,6 +14,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -89,7 +90,7 @@ execFileSync(
   },
 )
 const fakes = join(repository, 'apps', 'engine', 'test', 'fakes')
-for (const name of ['claude.mjs', 'codex.mjs', 'antigravity.mjs'])
+for (const name of readdirSync(fakes).filter((name) => name.endsWith('.mjs')))
   copyFileSync(join(fakes, name), join(JOURNEY, 'fakes', name))
 copyFileSync(join(here, 'fake.mjs'), join(JOURNEY, 'fakes', 'fake.mjs'))
 // The journey uses no tool of the hub, whose client is a package that is not there.
