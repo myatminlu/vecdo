@@ -116,8 +116,11 @@ function readSh(text: string, outer?: LineParts): Call[] {
     pipe: { producer?: Call } | null
     start: number
     cases?: boolean
-    /** After its then or do, where what it runs begins. */
+    /** After its then or do, where what it runs begins; and one that looks once at what it goes over, like for. */
     branched?: boolean
+    goesOver?: boolean
+    /** It runs until what it looks at goes well. */
+    until?: boolean
   }[] = []
   /**
    * Where the pattern of a case begins in the words of the call, after its in or after ;;, until its ). It names what is
@@ -154,7 +157,7 @@ function readSh(text: string, outer?: LineParts): Call[] {
         const ofLoop = groups.at(-1)?.kind === 'k' && !groups.at(-1)?.branched
         if (first && word === '{') {
           groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
-          parts.open(isBody ? 'later' : ofLoop ? 'maybe' : 'surely')
+          parts.open(isBody ? 'later' : ofLoop ? 'maybe' : 'surely', ofLoop ? { loops: true } : {})
           isBody = false
         }
         // function f { …; }, whose { is not the first word.
@@ -173,13 +176,22 @@ function readSh(text: string, outer?: LineParts): Call[] {
           parts.close()
         }
         if (first && /^(if|while|until|for|case|select)$/.test(word)) {
-          groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length, cases: word === 'case' })
-          parts.open(isBody ? 'later' : 'surely', /^[ic]/.test(word) ? {} : { loops: true })
+          const goesOver = word === 'for' || word === 'select'
+          groups.push({
+            kind: 'k',
+            pipe: pipeOf(),
+            start: calls.length,
+            cases: word === 'case',
+            goesOver,
+            until: word === 'until',
+          })
+          parts.open(isBody ? 'later' : 'surely', /^[wu]/.test(word) ? { loops: true } : {})
           isBody = false
         }
         const around = groups.at(-1)
         if (first && /^(then|elif|else|do)$/.test(word) && around?.kind === 'k') {
-          parts.branch('maybe')
+          const otherwise = word === 'else' || word === 'elif' || (word === 'do' && around.until === true)
+          parts.branch('maybe', around.goesOver ? { loops: true } : otherwise ? { after: '||' } : {})
           around.branched = true
         }
         if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') {
@@ -214,8 +226,11 @@ function readSh(text: string, outer?: LineParts): Call[] {
     pattern = null
     redirect = null
     if (call.words.length > 0) {
-      // A body without { …; }, and what coproc runs beside the line.
-      const alone = isBody ? 'later' : call.words[0] === 'coproc' && files[0] !== true ? 'maybe' : null
+      // A body without { …; }, what coproc runs beside the line, and what counts as well where it failed, after !.
+      const isAside = call.words[0] === 'coproc' && files[0] !== true
+      const program = call.words.findIndex((each) => !RESERVED.has(each))
+      const isNot = call.words.slice(0, Math.max(program, 0)).includes('!')
+      const alone = isBody ? 'later' : isAside || isNot ? 'maybe' : null
       if (alone) parts.open(alone)
       call.part = parts.here
       if (alone) parts.close()
@@ -804,10 +819,12 @@ function callsInCmd(text: string): Call[] {
       if (begins?.toLowerCase() === 'else') endBranches()
       if (begins || (jumps && groups.length === 0)) {
         groups.push(false)
-        parts.open('maybe', /^for$/i.test(begins ?? '') ? { loops: true } : {})
+        parts.open('maybe')
       }
       // Its own command, like popd of if exist x popd, may not run where the rest of its line does.
-      isBranch = begins !== undefined || /^@*do$/i.test(call.words[0] ?? '')
+      const does = /^@*do$/i.test(call.words[0] ?? '')
+      if (does && groups.at(-1) === false) parts.branch('maybe', { loops: true })
+      isBranch = begins !== undefined || does
       if (isBranch) parts.open('maybe')
       call.part = parts.here
       if (isBranch) parts.close()
