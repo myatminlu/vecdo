@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm, windows-latest]
+        os: [windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -28,10 +28,6 @@ jobs:
         run: cargo build --release --locked
       - shell: powershell
         run: irm https://claude.ai/install.ps1 | iex
-      - shell: powershell
-        run: irm https://chatgpt.com/codex/install.ps1 | iex
-        env:
-          CODEX_NON_INTERACTIVE: "1"
       # Not in PowerShell 7, whose folder is taken away meanwhile.
       - shell: cmd
-        run: node apps/desktop/scripts/shell-probe/probe.mjs
+        run: node apps/desktop/scripts/shell-probe/codes.mjs

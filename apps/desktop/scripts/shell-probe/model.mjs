@@ -9,12 +9,12 @@ const events = (response, list) => {
 const usage = { input_tokens: 1, output_tokens: 1 }
 
 /** `command`: what each agent is told to run. `seen`: which tool it offered, when it was told, and what came back. */
-export function fakeModel(command, seen) {
+export function fakeModel(command, seen, wanted = ['PowerShell', 'Bash']) {
   const claude = (body, response) => {
     const tools = (body.tools ?? []).map(({ name }) => name)
     const last = body.messages?.at(-1)?.content
     const result = Array.isArray(last) ? last.find(({ type }) => type === 'tool_result') : null
-    const tool = ['PowerShell', 'Bash'].find((name) => tools.includes(name))
+    const tool = wanted.find((name) => tools.includes(name))
     const message = {
       id: 'msg_1',
       type: 'message',
