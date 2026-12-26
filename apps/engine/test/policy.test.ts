@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { wantsAsked } from '../src/decisions.ts'
 import { concernOf, concernsOf } from '../src/policy.ts'
 import { callsIn, dialectOf, withoutShell, withoutWay } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
@@ -529,6 +530,61 @@ test('a call of the API that merges a pull request is asked as the merge that it
   ]) {
     expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Change something on GitHub?' })
   }
+})
+
+test('what lets a deployment or a release on GitHub go on is asked as that, and not as any change', () => {
+  const titles = (command: string) => concernsOf(command, '/').map(({ category, title }) => [category, title])
+  const asked = [
+    ['deploy', 'Approve or change a deployment on GitHub?'],
+    ['publish', 'Let what waits on GitHub be released?'],
+  ]
+  for (const command of [
+    'gh api -X POST repos/a/b/actions/runs/1/pending_deployments -f state=approved -F "environment_ids[]=1"',
+    'gh api repos/a/b/actions/runs/1/pending_deployments --input answer.json',
+    'gh api -iXPOST "/repos/a/b/actions/runs/$RUN/pending_deployments/"',
+    'gh api repos/a/b/actions/runs/1/pending_deployments -X "$HOW"',
+    'gh api https://api.github.com/repos/a/b/actions/runs/1/pending_deployments -f state=approved',
+    'gh api -X POST repositories/12/actions/runs/1/pending_deployments -f state=approved',
+    'gh api -X POST repos/a/b/actions/runs/1/deployment_protection_rule -f state=approved',
+    'gh api -X POST repos/a/b/actions/runs/1/approve',
+    'gh api repos/a/b/deployments -f ref=main',
+    'gh api repos/a/b/deployments/7/statuses -f state=success',
+    'gh api -X PUT repos/a/b/environments/release',
+    'gh api -X POST repos/a/b/environments/release/deployment-branch-policies -f name=x',
+    "gh api graphql -f query='mutation { approveDeployments(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { rejectDeployments(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { createDeployment(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { updateEnvironment(input: {}) { clientMutationId } }'",
+    'gh run approve 1',
+    'gh run -R a/b approve 1',
+    'echo "gh api -X POST repos/a/b/actions/runs/1/pending_deployments" | sh',
+  ])
+    expect([command, titles(command)]).toEqual([command, asked])
+  // Who wants to be asked before a deployment, or only before a release, is asked here too.
+  const one = 'gh api -X POST repos/a/b/actions/runs/1/pending_deployments -f state=approved'
+  for (const askBefore of [
+    { push: true, publish: false, branch: false },
+    { push: false, publish: true, branch: false },
+  ])
+    expect(concernsOf(one, '/').some((concern) => wantsAsked(concern, askBefore))).toBe(true)
+  // Looking at them needs nobody.
+  for (const command of [
+    'gh api repos/a/b/actions/runs/1/pending_deployments',
+    'gh api -X GET repos/a/b/deployments -f environment=release',
+    'gh api repos/a/b/environments',
+    'gh api repos/a/b/actions/runs/1/approvals',
+    'gh api graphql -f query=\'query { repository(owner: "a", name: "b") { deployments(first: 3) { totalCount } } }\'',
+    'gh run view 1',
+  ])
+    expect([command, titles(command)]).toEqual([command, []])
+  // What takes something away stays that, and words about one approve nothing.
+  expect(titles('gh api -X DELETE repos/a/b/environments/release')).toEqual([['data', 'Delete something on GitHub?']])
+  for (const command of [
+    "gh api repos/a/b/issues/12/comments -f body='The code calls approveDeployments twice'",
+    'gh api repos/a/b/issues/12/comments -f body=repos/a/b/actions/runs/1/pending_deployments',
+    'gh api -X PATCH repos/a/deployments -f name=b',
+  ])
+    expect([command, titles(command)]).toEqual([command, [['push', 'Change something on GitHub?']]])
 })
 
 test('an option of gh api that stands behind another one, or before a last one, counts as gh reads it', () => {
