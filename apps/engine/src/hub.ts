@@ -22,8 +22,10 @@ import {
   onlyReports,
   SEARCH_HISTORY,
   SIGN_IN,
+  STEP_NOT_NEEDED,
   taskBrowserInstead,
 } from './instructions.ts'
+import type { LetDo } from './let-do.ts'
 import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
@@ -31,6 +33,7 @@ import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 /** The name agents see for the hub. */
 export const HUB_NAME = HUB
@@ -102,6 +105,25 @@ const NOTHING: Tool = {
   annotations: { readOnlyHint: true, openWorldHint: false },
 }
 
+/** The tool with which a task closes a step of its own that did not run and is not needed any more (let-do.ts). */
+const NOT_NEEDED: Tool = {
+  name: 'step_not_needed',
+  description: STEP_NOT_NEEDED,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      step: { type: 'string', description: 'The command or the name of the step, exactly as you were told it' },
+      why: {
+        type: 'string',
+        description:
+          'Why it is not needed any more, in a sentence for the user in the language and the way they want to be talked to',
+      },
+    },
+    required: ['step', 'why'],
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}
+
 /** Tools of the browser that only go to a page, which a run that only reports needs to read the web. */
 const GOES_TO_PAGE = new Set(['browser_open', 'browser_history'])
 
@@ -147,6 +169,7 @@ export class Hub {
   /** The tools for the tasks of Vecdo, which need the runner, which is made after the hub. */
   #tasks: TaskTools | null = null
   #gate: Pick<Authority, 'spreads'> | null = null
+  #steps: Pick<LetDo, 'hasOpen' | 'notNeeded'> | null = null
   /** The tools for the browser of a task, which the app hosts. */
   #browser: BrowserTools | null = null
   /** The runner, which is made after the hub. */
@@ -205,6 +228,11 @@ export class Hub {
   /** What marks a task that reads the words of one that read text from outside. */
   useGate(gate: Pick<Authority, 'spreads'>): void {
     this.#gate = gate
+  }
+
+  /** The steps of a task that did not run, which its agent may close when they are not needed any more. */
+  useSteps(steps: Pick<LetDo, 'hasOpen' | 'notNeeded'>): void {
+    this.#steps = steps
   }
 
   useTasks(tools: TaskTools): void {
@@ -303,7 +331,11 @@ export class Hub {
   #serverFor(caller: Caller | null): Server {
     const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
     server.setRequestHandler('tools/list', async () => ({
-      tools: this.#botOf(caller)?.tools ?? [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
+      tools: this.#botOf(caller)?.tools ?? [
+        ...(caller?.runId ? [NOTHING] : []),
+        ...(await this.#tools()),
+        ...(caller && this.#steps?.hasOpen(caller.turn.chatId) ? [NOT_NEEDED] : []),
+      ],
     }))
     server.setRequestHandler('tools/call', async ({ params }) =>
       this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
@@ -354,6 +386,8 @@ export class Hub {
       this.#store.markNothing(caller.runId)
       return text('Noted. When this turn ends, Vecdo puts this run away. End now with one short line.')
     }
+    if (name === NOT_NEEDED.name && this.#steps)
+      return this.#notNeeded(caller, this.#steps, String(args.step ?? '').trim(), String(args.why ?? '').trim())
     const own = [...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])].find((tool) => tool.name === name)
     if (own && caller.onlyReads && own.annotations?.readOnlyHint !== true && !GOES_TO_PAGE.has(name)) {
       return failure(onlyReports(`use ${name}`))
@@ -390,6 +424,17 @@ export class Hub {
       if (!permission.allowed) return failure(permission.message)
     }
     return this.#servers.call(found.server, found.tool.name, args)
+  }
+
+  /** A task closes a step of its own that did not run. It allows nothing, and says what it could have meant. */
+  #notNeeded({ turn }: Caller, steps: Pick<LetDo, 'notNeeded'>, step: string, why: string): CallToolResult {
+    if (!why) return failure('Say in why, for the user, why it is not needed any more.')
+    const done = steps.notNeeded(turn.chatId, step || null, why)
+    if ('closed' in done) return text('Closed. Nobody is asked about it any more, and the user sees your reason.')
+    const open = done.open.map(({ title, detail }) => `- ${inLine(detail ?? title, 300)}`)
+    return failure(
+      open.length === 0 ? 'No step of this task is open.' : `Which one? Give its line as it is:\n${open.join('\n')}`,
+    )
   }
 
   /**

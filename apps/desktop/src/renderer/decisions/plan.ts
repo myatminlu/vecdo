@@ -68,6 +68,8 @@ export function asideWords(decision: OfAside): string {
     used: asks ? 'you were asked about it' : 'done, as you let it',
     dropped: 'you dropped it',
     same: 'wanted again',
+    left: 'left out',
+    closed: 'closed, not needed any more',
   }
   return words[aside.state]
 }

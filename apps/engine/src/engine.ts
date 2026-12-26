@@ -575,6 +575,7 @@ export async function startEngine(
     dropped: (decision) => authority.learned.dropped(decision),
   })
   decisions.useLetDo(letDo)
+  hub.useSteps(letDo)
   vecdoBot.useLetDo({
     tick: () => {
       letDo.tick()

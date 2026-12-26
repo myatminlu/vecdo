@@ -70,6 +70,17 @@ const button = (words: string, within: ParentNode) => {
   return found
 }
 
+/** What is set aside is one line, and each of it another one, which open after a press. */
+const openAside = async (within: ParentNode) => {
+  for (let n = 0; n < 2; n++)
+    await act(async () => {
+      for (const one of within.querySelectorAll<HTMLButtonElement>(
+        'section[aria-label="Set aside for you"] button[aria-expanded="false"]',
+      ))
+        one.click()
+    })
+}
+
 const project = (name: string, computer = false): Project => ({
   ...{ id: crypto.randomUUID(), name, path: `/Users/me/${name}`, git: !computer, branch: 'main', usedAt: 0 },
   ...{ createdAt: 0, repositories: [], hiddenAt: null, access: 'guarded', computer },
@@ -182,12 +193,14 @@ test('the chat of the bot ends with the list, also while the bot is off, and its
       ),
     )
     const card = holder.querySelector('section[aria-label="Set aside for you"]')
-    expect(card?.textContent).toContain('Set aside for you · 1')
+    expect(card?.textContent).toContain('Set aside · 1')
+    expect(card?.textContent).not.toContain(`${DEPLOY} 0`)
+    await openAside(holder)
     expect(card?.textContent).toContain(`${DEPLOY} 0`)
     expect(button('Do it', holder).getAttribute('aria-label')).toBe('Do it: Deploy')
-    const part = holder.querySelector('section[aria-label="SET ASIDE FOR YOU · 1"]')
+    const part = holder.querySelector('section[aria-label="SET ASIDE · 1"]')
     if (!part) throw new Error('The board has no part of it')
-    expect(part.textContent).toContain('DeployShop · Checkout')
+    expect(part.textContent).toContain(`Deploy · ${DEPLOY} 0Shop · Checkout`)
     // From the board nothing is decided: it opens the task, where its whole command stands.
     expect([...part.querySelectorAll('button')]).toHaveLength(1)
     await act(async () => button('Deploy', part).click())
@@ -222,6 +235,7 @@ test('in a chat that nobody wrote to, the last one that the user decides says th
   for (const chat of here.data.chats) chat.lastSeq = 0
   const pressed = async (name: string) => {
     const holder = await draw(createElement(Decides, { world: here }))
+    await openAside(holder)
     // After the time to read it.
     const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000)
     await act(async () => button(name, holder).click())
@@ -364,7 +378,7 @@ test('the log has a name for all that happens while the user is not asked, and s
   expect(kinds.map(actionName)).not.toContain('Did')
   // The column of the names is 96 pixels wide.
   expect(kinds.map(actionName).filter((name) => name.length > 13)).toEqual([])
-  expect(daySummary([{ kind: 'aside' }, { kind: 'unseen' }, { kind: 'allow' }])).toBe('1 answer · 2 set aside')
+  expect(daySummary([{ kind: 'aside' }, { kind: 'unseen' }, { kind: 'allow' }])).toBe('1 answer · 2 not done')
   const { led } = world()
   expect(logDetail(setAside(led.chat), null)).toBe(`${WHY} · waits on your list`)
   expect(logDetail(setAside(led.chat, 'dropped'), null)).toBe(`${WHY} · you dropped it`)

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -21,15 +21,11 @@ import { temporaryFolder } from './helpers.ts'
 import {
   afterTurns,
   another,
-  decide,
-  LET,
-  linesOf,
-  listOf,
+  LEFT_OUT,
+  leftRows,
   PATIENTLY,
   RAN,
-  rowOf,
   type Script,
-  SET_ASIDE,
   settled,
   setup,
   times,
@@ -73,22 +69,22 @@ test.skipIf(process.platform === 'win32')(
     const [passed] = await logOf(world, shop.id)
     expect(passed).toMatchObject({ ...row, backupId: expect.any(String) })
     expect(ofType(await world.eventsOf(shop.id), 'passed')).toMatchObject([row])
-    expect(await listOf(world)).toEqual([])
+    expect(await leftRows(world)).toEqual([])
     // In the minimum guard or not at all: where this computer cannot make one, nothing has run.
     if (!hasMinimumGuard()) expect(isThere()).toBe(true)
   },
 )
 
-test('what Vecdo does not keep first is set aside, also when it can read all of it', async () => {
+test('what Vecdo does not keep first is left out, also when it can read all of it', async () => {
   const world = await free()
   const lines = ['echo made > report.txt', 'node clean.js', 'make install', SCRIPT]
   const shop = await world.task('Shop', together(...lines.map((line) => outside(line)), 'The rest.'))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toEqual([])
-  const list = await listOf(world)
-  expect(list.map(({ detail }) => detail).toSorted()).toEqual(lines.toSorted())
-  expect(new Set(list.map(({ why }) => why))).toEqual(new Set([NOT_KEPT]))
+  const left = await leftRows(world)
+  expect(left.map(({ detail }) => detail)).toEqual(lines)
+  expect(new Set(left.map(({ why }) => why))).toEqual(new Set([NOT_KEPT]))
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
 })
 
@@ -113,41 +109,31 @@ test.runIf(hasMinimumGuard())('its agent is told how to go on when that guard is
   )
 })
 
-test('what every guard keeps closed is set aside at once, and "Do it" runs it without a guard', async () => {
+test('what every guard keeps closed is left out at once, and never runs without a guard', async () => {
   const world = await free()
-  const { plan, task, has, start } = world
+  const { task, has, start } = world
   const command = 'echo made > report.txt'
   const shop = await task('Shop', together(outside('docker ps'), outside(command, { no_guard: true }), 'The rest.'))
   await has('Shop', 'finished')
   const said = await wordsOf(world, shop.id)
-  expect(times(said, SET_ASIDE)).toBe(2)
+  expect(times(said, LEFT_OUT)).toBe(2)
   expect(said).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toEqual([])
   const why = expect.stringMatching(/^Every guard keeps closed what this needs, .* Only you let it run without any\.$/)
-  expect(await listOf(world)).toMatchObject([
-    { category: 'guard', detail: command, own: true, asks: false, why },
-    { category: 'guard', detail: 'docker ps', own: true, asks: false, why },
+  expect(await leftRows(world)).toMatchObject([
+    { category: 'guard', detail: 'docker ps', why },
+    { category: 'guard', detail: command, why },
   ])
   const made = join(await folderOf(world, shop.workspaceId), 'report.txt')
   await settled()
   expect(existsSync(made)).toBe(false)
-
-  // Exactly once, and as "Allow once" does it: nothing holds it, also where this computer has no minimum guard.
-  plan.tasks.set(LET, uses(outside(command, { no_guard: true }), outside(command, { no_guard: true })))
-  await decide(world, await rowOf(world, command))
-  const after = await afterTurns(world, shop.id, 2)
-  expect(times(after, 'It ended with exit code 0.')).toBe(1)
-  expect(times(after, SET_ASIDE)).toBe(3)
-  expect(readFileSync(made, 'utf8').trim()).toBe('made')
-  // Done, it is off the list, and the second one stands there anew.
-  expect((await listOf(world)).map(({ detail, times }) => [detail, times])).toEqual([
-    [command, 1],
-    ['docker ps', 1],
-  ])
   // The agent cannot get it by leaving the argument out: what it is told to say only makes it stricter.
   await start(shop.id, outside('docker ps'))
-  await afterTurns(world, shop.id, 3)
-  expect(await rowOf(world, 'docker ps')).toMatchObject({ times: 2 })
+  await afterTurns(world, shop.id, 2)
+  expect((await leftRows(world)).map(({ detail, times }) => [detail, times])).toEqual([
+    ['docker ps', 2],
+    [command, 1],
+  ])
 })
 
 test('without full permission the argument changes nothing: the user is asked, and what they allow runs without a guard', async () => {
@@ -170,14 +156,9 @@ test('where this computer has no minimum guard, like Linux and Windows, nothing 
   expect(await logOf(world, shop.id)).toEqual([])
   const made = join(await folderOf(world, shop.workspaceId), 'report.txt')
   expect(existsSync(made)).toBe(false)
-  const row = await rowOf(world, command)
-  expect(row.why).toBe(
+  expect((await leftRows(world))[0]?.why).toBe(
     `This computer has no minimum guard, in which alone something runs outside without you. ${NO_GUARD}`,
   )
-  world.plan.tasks.set(LET, uses(outside(command)))
-  await decide(world, row)
-  expect(await afterTurns(world, shop.id, 2)).toContain('It ended with exit code 0.')
-  expect(readFileSync(made, 'utf8').trim()).toBe('made')
 })
 
 test('a task that read text from outside gets nothing outside the data guard, and goes on in it', async () => {
@@ -197,15 +178,15 @@ test('a task that read text from outside gets nothing outside the data guard, an
   expect(existsSync(join(userSkills, 'release', 'SKILL.md'))).toBe(false)
   expect(await logOf(world, plain.id)).toEqual([])
   const skill = { title: 'Add the skill release for every project', why: expect.stringContaining('Every agent') }
-  expect(await listOf(world)).toMatchObject([skill])
+  expect(await leftRows(world)).toMatchObject([skill])
 
   const web = await task('Web', together(READS, outside('pnpm check'), `run ${SCRIPT}`, 'The rest.'))
   await has('Web', 'finished')
   const said = await wordsOf(world, web.id)
   expect(said).toMatch(/The rest\.$/)
-  expect(times(said, SET_ASIDE)).toBe(1)
+  expect(times(said, LEFT_OUT)).toBe(1)
   const why = expect.stringMatching(/from outside \(the web\).* it runs as you, without a guard\.$/)
-  expect((await listOf(world))[0]).toMatchObject({ category: 'guard', detail: 'pnpm check', why })
+  expect((await leftRows(world)).at(-1)).toMatchObject({ category: 'guard', detail: 'pnpm check', why })
   // In the data guard, which holds it, it works on.
   expect((await logOf(world, web.id)).map(({ detail }) => detail)).toContain(SCRIPT)
   // It hands no work to a task that nothing holds, where what the page wrote would get further.
@@ -216,7 +197,7 @@ test('a task that read text from outside gets nothing outside the data guard, an
   await afterTurns(world, web.id, 2)
   await has('Near', 'finished')
   expect(await world.chatNamed('Far')).toBeUndefined()
-  expect((await listOf(world))[0]).toMatchObject({
+  expect((await leftRows(world)).at(-1)).toMatchObject({
     ...{ category: 'tool', why: expect.stringContaining('The data guard does not hold the other task.') },
   })
 })
@@ -228,8 +209,8 @@ test('what else a line outside the guard does counts too', async () => {
   await world.has('Shop', 'finished')
   expect(await logOf(world, shop.id)).toEqual([])
   // Of the push its task was told first how it goes without the user.
-  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'open', 'open'])
-  const whys = Object.fromEntries((await listOf(world)).map(({ detail, why }) => [detail, why]))
+  expect((await askedOf(world, shop.id)).map(({ way, aside }) => way ?? aside?.state)).toEqual(['own', 'left', 'left'])
+  const whys = Object.fromEntries((await leftRows(world)).map(({ detail, why }) => [detail, why]))
   expect(whys).toEqual({
     [RELEASE]: `What is public once cannot be taken back. ${NO_GUARD}`,
     [`pnpm build && ${DEPLOY}`]: `It changes what runs elsewhere, and nothing takes that back. ${NO_GUARD}`,
@@ -266,7 +247,7 @@ test('an automation that asks first asks as before, and so does what its runs sp
   expect(await asked()).toMatchObject([{ chatId: split.id, detail: RELEASE }])
   await answer(PERMISSION.no)
   await world.has('Split', 'finished')
-  expect(await listOf(world)).toEqual([])
+  expect(await leftRows(world)).toEqual([])
   // What the user chose for it counts also when the automation is gone.
   const [automation] = await client().request('automation.list', {})
   await client().request('automation.remove', { id: automation?.id ?? '' })
@@ -281,12 +262,12 @@ test('an automation that changes code works with full permission, and one that r
   expect(await afterTurns(world, code, 1)).toMatch(/The rest\.$/)
   // Its script would go on without it too: the data guard holds it.
   expect(await logOf(world, code)).toMatchObject([{ detail: SCRIPT, by: 'guard' }])
-  expect(await linesOf(world)).toEqual([DEPLOY])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([DEPLOY])
   const report = await runOf(world, 'report', 'Report', together(...lines, 'The rest.'))
   const said = await afterTurns(world, report, 1)
   expect(times(said, RAN)).toBe(0)
-  // Refused by what the user chose for it, so nothing of it is set aside for them.
-  expect(await linesOf(world)).toEqual([DEPLOY])
+  // Refused by what the user chose for it, so nothing of it is left out by Vecdo.
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([DEPLOY])
   expect(await logOf(world, report)).toEqual([])
   expect(await world.decisions()).toEqual([])
 })

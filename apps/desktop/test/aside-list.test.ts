@@ -96,12 +96,19 @@ async function show(
       ),
     )
   await act(async () => draw())
+  /** The list is one line, and each of it another one, which open after a press. */
+  const openAll = async () => {
+    for (let n = 0; n < 2; n++)
+      await act(async () => {
+        for (const one of holder.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) one.click()
+      })
+  }
   const buttons = (name: string) => [...holder.querySelectorAll('button')].filter((one) => one.textContent === name)
   const settle = () => {
     later += MEANT_MS + 1
   }
   return {
-    ...{ holder, asked, opened, engine, buttons, settle },
+    ...{ holder, asked, opened, engine, buttons, settle, openAll },
     said: () => holder.textContent ?? '',
     rows: () => [...holder.querySelectorAll('b')].map((one) => one.textContent),
     /** What the user presses after they had the time to read it. */
@@ -124,9 +131,13 @@ test('each one says whose it is, why nobody did it, and its whole command, and i
     row(1, { times: 3, folder: 'web', also: [{ category: 'push', title: 'Push to a server?' }] }),
     row(2, { detail: 'cd /work/shop/api && vercel deploy' }),
   ]
-  const { said, press, asked, opened, holder } = await show([first, second])
-  expect(said()).toContain('Set aside for you · 2')
-  expect(said()).toContain('Deploy 1Shop · Task 1 · wanted 3 times · It goes live.')
+  const { said, press, asked, opened, holder, openAll } = await show([first, second])
+  // Nothing of it waits for them, so it is one line until they want to look.
+  expect(said()).toContain('Set aside · 2')
+  expect(said()).toContain('You need not do anything')
+  expect(said()).not.toContain(DEPLOY)
+  await openAll()
+  expect(said()).toContain('Shop · Task 1 · wanted 3 times · It goes live.')
   expect(said()).toContain(`${DEPLOY} 1`)
   expect(said()).toContain('It runs in web.')
   expect(said()).toContain('Also in this command: Push to a server?')
@@ -139,17 +150,18 @@ test('each one says whose it is, why nobody did it, and its whole command, and i
   await press('Do it')
   expect(asked).toEqual([['letDo', 'd1']])
   // It stays where it was, and says what became of it. The other one still waits.
-  expect(said()).toContain('Set aside for you · 1')
+  expect(said()).toContain('Set aside · 1')
   expect(said()).toContain('Deploy 1 · You let its task do it next.')
   expect([...holder.querySelectorAll('b')].map((one) => one.textContent)).toEqual(['Deploy 1', 'Deploy 2'])
   await press('Drop')
   expect(asked.slice(1)).toEqual([['drop', 'd2']])
-  expect(said()).toContain('Set aside for you · nothing waits any more')
+  expect(said()).toContain('Nothing waits any more.')
   expect(said()).toContain('Deploy 2 · Dropped. Its task does not do it.')
 })
 
 test('in the first moment nobody has read it, and nothing is pressed (more of that in meant.test.ts)', async () => {
-  const { press, pressNow, asked } = await show([row(1), row(2)])
+  const { press, pressNow, asked, openAll } = await show([row(1), row(2)])
+  await openAll()
   await pressNow('Do it')
   await pressNow('Drop')
   expect(asked).toEqual([])
@@ -159,16 +171,18 @@ test('in the first moment nobody has read it, and nothing is pressed (more of th
 
 test('what its task could not be told stays open, with why, and what was not done stands there again', async () => {
   const one = row(1)
-  const { press, said, asked, change, engine } = await show([one], { fails: () => asked.length === 1 })
+  const { press, said, asked, change, engine, openAll } = await show([one], { fails: () => asked.length === 1 })
+  await openAll()
   await press('Do it')
   expect(said()).toContain('Its task is paused. Let it go on first, in its chat.')
-  expect(said()).toContain('Set aside for you · 1')
+  expect(said()).toContain('Set aside · 1')
   await press('Do it')
   expect(asked).toHaveLength(2)
   expect(said()).toContain('You let its task do it next.')
   const why = 'Its task ended its answer without doing this, although you let it. Its chat may say why.'
   await change({ list: [{ ...one, why }], known: [decision(one)] })
-  expect(said()).toContain(`Set aside for you · 1`)
+  expect(said()).toContain('Set aside · 1')
+  await openAll()
   expect(said()).toContain(why)
   expect(said()).not.toContain('You let its task do it next.')
   await press('Do it')
@@ -180,7 +194,8 @@ test('what its task could not be told stays open, with why, and what was not don
 test('nobody lets a task do a command that they could not read to its end', async () => {
   const lines = Array.from({ length: 9 }, (_, n) => `echo step ${n + 1}`).join('\n')
   const cut = row(1, { detail: 'echo step 1', cut: true })
-  const { said, buttons, change, press, asked, opened } = await show([cut], { known: [] })
+  const { said, buttons, change, press, asked, opened, openAll } = await show([cut], { known: [] })
+  await openAll()
   expect(said()).toContain('Only its beginning is here. Open its task to read all of it and to let it.')
   expect([buttons('Do it').length, buttons('Drop').length]).toEqual([0, 1])
   await press('Shop · Task 1')
@@ -197,7 +212,8 @@ test('nobody lets a task do a command that they could not read to its end', asyn
 
 test('a long list shows a few at first, the newest first, and what was decided keeps its place among them', async () => {
   const rows = Array.from({ length: 8 }, (_, n) => row(n + 1))
-  const { said, rows: titles, press, holder, change, engine } = await show(rows)
+  const { said, rows: titles, press, holder, change, engine, openAll } = await show(rows)
+  await openAll()
   expect(titles()).toEqual([1, 2, 3, 4, 5].map((n) => `Deploy ${n}`))
   expect(said()).toContain('Show all 8')
   await press('Drop', 1)
@@ -233,9 +249,35 @@ test('those that show at first are five that wait, and all that were decided her
   expect(asideItems([second], new Map(), (id) => known.get(id) ?? null)).toMatchObject([{ state: 'dropped' }])
 })
 
+test('what others use stands first, scripts last, and no two of them look the same', async () => {
+  const script = 'Run a script that Vecdo cannot read first?'
+  const many = 'cat > "$W/run/tg.ts" <<EOF\nimport { mail } from "./mail"\nEOF'
+  const rows = [
+    row(1, { category: 'data', title: script, detail: many, about: 'It tries the notice of the evening' }),
+    row(2, { category: 'data', title: script, detail: 'node .data/probe.mjs' }),
+    row(3, { category: 'data', title: 'Change the database?', detail: 'psql -c "$1"' }),
+    row(4, { category: 'push', title: 'Merge the pull request?', detail: 'gh pr merge 339 --merge' }),
+  ]
+  const { holder } = await show(rows)
+  await act(async () => holder.querySelector('button')?.click())
+  const lines = [...holder.querySelectorAll('button[aria-expanded="false"]')].map((one) =>
+    [...one.children].map((part) => part.textContent).filter(Boolean),
+  )
+  expect(lines).toEqual([
+    ['Merge the pull request', 'gh pr merge 339 --merge', 'Task 4'],
+    ['Change the database', 'psql -c "$1"', 'Task 3'],
+    // In quotes, because its agent says it and nobody checked it.
+    ['Run a script', '“It tries the notice of the evening”', 'Task 1'],
+    ['Run a script', 'node .data/probe.mjs', 'Task 2'],
+  ])
+  // The answers come only with all of what they are about.
+  expect(holder.textContent).not.toContain('Do it')
+})
+
 test('money, a sign-in and a password say that nothing is done by this alone', async () => {
   const spend = row(1, { category: 'spend', title: 'Spend more?', detail: 'It has used $2 of its $2.', asks: true })
-  const { said, press, holder } = await show([spend])
+  const { said, press, holder, openAll } = await show([spend])
+  await openAll()
   // No command: only words.
   expect(holder.querySelector('pre')).toBeNull()
   expect(said()).toContain('It has used $2 of its $2.')
@@ -320,6 +362,16 @@ test('a line says who answered in the place of the user, and never the bot where
   expect(insteadWords({ instead: 'let', answer: PERMISSION.once }, null)).toContain('as you let it do this')
   // An answer of the user, or of the bot itself, is none of these.
   expect(insteadWords({ answer: 'Vitest' }, null)).toBeNull()
+
+  // With full permission nothing waits, and what is not needed any more is closed with why.
+  const left = { instead: 'left', answer: PERMISSION.no }
+  expect(insteadWords(left, at('left'))).toBe('Left out, and nobody is asked. The task goes on with the rest.')
+  expect(insteadWords(aside, at('left'))).toBe('Left out, and nobody is asked. The task goes on with the rest.')
+  const why = 'Its task says that it is not needed any more: The preview was enough.'
+  for (const how of [left, aside])
+    expect(insteadWords(how, at('closed', { why }))).toBe(`Not done, and not needed any more. ${why}`)
+  expect(asideWords(at('left'))).toBe('left out')
+  expect(asideWords(at('closed'))).toBe('closed, not needed any more')
 
   expect(asideWords(at('open'))).toBe('waits on your list')
   expect(asideWords(at('used'))).toBe('done, as you let it')

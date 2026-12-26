@@ -526,6 +526,17 @@ export function clientEffect(client: Client, calls: readonly Call[], index: numb
   return onlyReads(all, sqlRules(name)) ? 'read' : 'change'
 }
 
+/**
+ * Whether Vecdo does not see what a client changes, like psql -c "$1" in a function of the shell, or one that gets its
+ * statements in a way that nobody can read first: it counts as changing, and may only read.
+ */
+export function isUnseen(client: Client, calls: readonly Call[], index: number, folder: string | null): boolean {
+  if (client.name === 'dropdb' || client.name === 'pg_restore' || client.name === 'mysqladmin') return false
+  const { texts, unseen } = clientStatements(client, calls, index, folder)
+  return unseen || texts.every((text) => text.trim() === '') || texts.some((text) => ONLY_A_VARIABLE.test(text))
+}
+const ONLY_A_VARIABLE = /^\s*(?:\$\{?\w+\}?|\$[@*])\s*;?\s*$/
+
 /** Statements that change what holds the rows, like a table or an index, but not a database or a user of the server. */
 const SCHEMA =
   /^\s*(create|alter|drop|rename|truncate|comment\s+on)\b(?!\s+(or\s+replace\s+)?(global\s+|local\s+)?(temp|temporary|user|role|group|login|tablespace|server|subscription|publication|event\s+trigger)\b)/i

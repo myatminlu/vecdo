@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto'
 import {
   AT_ONCE,
   type Confirmation,
+  doneAnyway,
   FULL_PERMISSION_RISK,
   isProven,
-  notSetAside,
+  LEFT_OUT_THEN,
   type Proof,
   RequestError,
-  SET_ASIDE_THEN,
   STILL_GUARDED,
 } from '@vecdo/protocol'
 import type { Store } from './store.ts'
@@ -151,7 +151,7 @@ const shown = (value: unknown): string => {
 const riskOf = (store: Store): string =>
   [
     `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
-    ...[STILL_GUARDED, SET_ASIDE_THEN, notSetAside(store.getSettings().askBefore), AT_ONCE],
+    ...[STILL_GUARDED, LEFT_OUT_THEN, doneAnyway(store.getSettings().askBefore), AT_ONCE],
   ]
     .filter(Boolean)
     .join('\n')

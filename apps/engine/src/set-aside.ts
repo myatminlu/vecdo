@@ -7,8 +7,9 @@ import type { NewDecision, Store } from './store.ts'
 
 // What becomes of what only the user decides, in a task that they lead themselves with full permission, as the owner
 // decided on 2026-12-25: it never waits for them. The task is told how to do the same so that nobody has to be asked,
-// once in a turn for each way, else it goes on their list (aside.ts), and the task does all the rest. "Do it" and "Drop"
-// there are the same as for a task of Vecdo Bot (let-do.ts), which does this for its own tasks (authority.ts).
+// once in a turn for each way, else it is left out, as they asked on 2026-12-26: there is no list on which they press
+// something, the task does all the rest and says at its end what is left out, and what they ask for in their own words is
+// done (their-words.ts). Vecdo Bot does the same for its own tasks (authority.ts).
 //
 // It is Vecdo's no and nobody's answer: it allows nothing and teaches nothing. A task that wants too much of it is
 // paused by itself, by the same numbers as one of Vecdo Bot, and only the user lets it go on.
@@ -82,8 +83,12 @@ export class SetAside {
     return steps.size >= most ? why : null
   }
 
-  /** What the user let a task ask from their list, and nobody answered for a while, stands there again. */
+  /**
+   * What the user let a task ask from their list, and nobody answered for a while, stands there again, or is left out with
+   * full permission, where nothing stands on it any more.
+   */
   tick(): void {
+    this.#store.leaveOut()
     for (const { id, chatId, aside, createdAt } of this.#store.listDecisions({ status: 'waiting' }))
       if (aside?.state === 'allowed' && this.takes(chatId) && Math.abs(this.#now() - createdAt) >= THERE_MS)
         this.#decisions.setAsideNow(id, NOT_THERE)

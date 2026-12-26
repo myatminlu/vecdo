@@ -29,7 +29,7 @@ import {
   waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
-import { asideNote, describeAside, describeAsides, findAside } from './aside.ts'
+import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
 import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
@@ -139,12 +139,13 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo git connect                       give the folder without git you are in a git of its own
   vecdo decisions                         what agents wait for, in all tasks
   vecdo answer <task> <answer>            a number, or your own words
-  vecdo aside                             what is set aside for you: only you decide it, and no agent waits for it
+  vecdo aside                             what is set aside for you, and what was left out: no agent waits for it
   vecdo aside <id>                        one of them with its whole command. Your no: vecdo aside drop <id>
   vecdo aside do <id>                     its task does exactly that, once. Only where there is no app, which does it else
   vecdo ask                               when agents ask you first
   vecdo ask full on                       full permission: agents never stop for a permission. What cannot be undone is
-                                          set aside for you, and vecdo log says what they did. It tells the risk first
+                                          left out, unless you asked for it in your own words. vecdo log says what they
+                                          did. It tells the risk first
   vecdo ask full off                      they ask you first again. One project alone: vecdo ask full off --project <path>,
                                           and "settings" instead of "off" makes it as all the others again
   vecdo ask push off                      let them push other branches, merge and deploy without asking. On: vecdo ask push on
@@ -754,7 +755,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       ])
       for (const line of describeServers(servers, accounts)) console.log(line)
       if (servers.length > 0 && settings.fullPermission)
-        console.log(dim('With full permission none of them asks. What deletes, publishes, pays or sends is set aside.'))
+        console.log(dim('With full permission none of them asks. What deletes, publishes, pays or sends is left out.'))
       return
     }
     if (action === 'add') return addServer(client, name, command)
@@ -931,7 +932,7 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       const todo = todoOf(chat)
       return todo ? [{ chat, todo }] : []
     })
-    const aside = await listAside(client).catch(() => [])
+    const { aside, leftOut } = await listAside(client).catch(() => ({ aside: [], leftOut: [] }))
     if (waiting.length + todos.length === 0) console.log('Nobody waits for you.')
     for (const decision of waiting) {
       const chat = chats.find((c) => c.id === decision.chatId)
@@ -946,12 +947,17 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     }
     if (waiting.length > 0) console.log(dim('\nAnswer with: vecdo answer <task> <number or your own words>'))
     if (aside.length > 0) console.log(dim(asideNote(aside.length)))
+    if (leftOut.length > 0) console.log(dim(leftOutNote(leftOut.length)))
   },
 
   /** What only the user decides, which was set aside while their agents went on with the rest. */
   async aside(client, [action, id]) {
-    const list = await listAside(client)
-    if (action === undefined) return console.log(describeAsides(list, client.standsIn).join('\n'))
+    const { aside: list, leftOut } = await listAside(client)
+    if (action === undefined) {
+      const left = describeLeftOut(leftOut, client.standsIn)
+      const parts = list.length > 0 || left.length === 0 ? [describeAsides(list, client.standsIn), left] : [left]
+      return console.log(parts.flatMap((lines) => (lines.length > 0 ? [lines.join('\n')] : [])).join('\n\n'))
+    }
     const says = action === 'do' ? PERMISSION.once : action === 'drop' ? PERMISSION.no : null
     if (says && !id) throw new Error(`Say which, like "vecdo aside ${action} 3f9a". See them: vecdo aside`)
     const one = findAside(list, (says ? id : action) ?? '')
@@ -1115,8 +1121,11 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
   },
 }
 
-/** What is set aside for the user, the newest first. */
-const listAside = async (client: EngineClient) => (await client.request('bot.get', {})).board?.aside ?? []
+/** What is set aside for the user, and what was left out with full permission, the newest first. */
+const listAside = async (client: EngineClient) => {
+  const { board } = await client.request('bot.get', {})
+  return { aside: board?.aside ?? [], leftOut: board?.leftOut ?? [] }
+}
 
 /**
  * Full permission for every project, or with --project for one alone, as the owner decided on 2026-12-25. The risk is
@@ -1362,7 +1371,9 @@ async function run(
 ): Promise<void> {
   detachOnInterrupt(workspace)
   const { lastSeq } = chat
-  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, ...turn })
+  const message = { id: randomUUID(), chatId: chat.id, ...turn }
+  // What the user wrote counts as theirs, where the terminal stands in for an app, and never what Vecdo wrote for them.
+  await (turn.text === CONTINUE ? client.request('turn.start', message) : client.write(message))
   if (!(await follow(client, chat.id, lastSeq, accounts, taskName(workspace)))) process.exitCode = 1
   printPlace(workspace)
 }

@@ -7,7 +7,8 @@ import { doneWords, nameWithHiddenShown, type TurnEvent } from '@vecdo/protocol'
 export const doneTitle = (title: string): string => nameWithHiddenShown(title.replace(/\?$/, ''))
 
 /** What became of a command that nobody was asked about and that did not run. It did not fail. */
-export const notRunWords = (instead: 'aside' | 'way'): string => (instead === 'aside' ? 'set aside for you' : 'not run')
+export const notRunWords = (instead: 'aside' | 'left' | 'way'): string =>
+  instead === 'aside' ? 'set aside for you' : instead === 'left' ? 'left out' : 'not run'
 
 /** What a turn did without asking, counted while it runs. */
 export class DoneCount {

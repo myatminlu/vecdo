@@ -51,7 +51,7 @@
   background: var(--status-done);
 }
 
-.aside {
+.words {
   background: var(--status-running);
 }
 

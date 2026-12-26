@@ -22,17 +22,15 @@ import {
 import {
   afterTurns,
   DAY,
-  decide,
   hands,
   isLeft,
-  LET,
-  linesOf,
+  LEFT_OUT,
+  leftOutOf,
+  leftRows,
   listOf,
   looks,
   PATIENTLY,
   RAN,
-  rowOf,
-  SET_ASIDE,
   says,
   settled,
   setup,
@@ -46,7 +44,7 @@ import {
 
 // Full permission in the tasks that Vecdo Bot leads: as in those of the user (full-permission-tasks.test.ts), nothing
 // that an agent does waits for anybody. What the bot may decide it still decides first, and to what is the user's it
-// never says yes: that is set aside for them, whether the bot answers or not.
+// never says yes: that is left out, whether the bot answers or not.
 
 const OWN_PUSH = 'git push -u origin HEAD'
 /** A world with Vecdo Bot, which answers unless a test says otherwise, whose user gave full permission. */
@@ -73,30 +71,29 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   const shop = await led('Shop', together(...[...goOn, ...theirs].map((line) => `run ${line}`), 'The rest.'))
   await has('Shop', 'finished')
   const said = await wordsOf(world, shop.id)
-  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([goOn.length, theirs.length])
+  expect([times(said, RAN), times(said, LEFT_OUT)]).toEqual([goOn.length, theirs.length])
   expect(said).toMatch(/The rest\.$/)
-  // Its agent hears why, as with full permission, and not that the user handed over everything: they did not.
-  expect(times(said, 'This task works with full permission')).toBe(theirs.length)
+  // Its agent does not hear that the user handed over everything: they did not.
   expect(said).not.toContain('handed')
 
   const log1 = await logOf(world, shop.id)
   expect(log1.map(({ detail, by }) => [detail, by])).toEqual(goOn.map((line) => [line, 'fullPermission']))
-  const list = await listOf(world)
-  expect(Object.fromEntries(list.map(({ detail, why }) => [detail, why]))).toEqual(whys)
-  expect(list.some(({ own }) => own)).toBe(false)
+  expect(await listOf(world)).toEqual([])
+  const left = await leftRows(world)
+  expect(Object.fromEntries(left.map(({ detail, why }) => [detail, why]))).toEqual(whys)
   // The apps hear of each of them, and never as one that waits for the user: for a moment it is the bot's, which no app
   // shows as a card.
   expect(new Set(heard.map(({ detail }) => detail))).toEqual(new Set(theirs))
   expect(heard.filter(({ status, bot }) => status === 'waiting' && bot?.did !== 'looks')).toEqual([])
   expect(await askedOf(world, shop.id)).toMatchObject(
-    theirs.map((detail) => ({ detail, answer: PERMISSION.no, byBot: true, aside: { state: 'open' } })),
+    theirs.map((detail) => ({ detail, answer: PERMISSION.no, byBot: true, aside: { state: 'left' } })),
   )
-  expect((await log('aside')).map(({ text }) => text)).toContain(`Set aside for you, from "Shop": ${DEPLOY}`)
+  expect((await log('aside')).map(({ text }) => text)).toContain(`Left out, from "Shop": ${DEPLOY}`)
   expect([...(await log('allow')), ...(await log('refused'))]).toEqual([])
   await vi.waitFor(() => expect(wokenFor(world)).toEqual(['task.handed', 'task.finished']), PATIENTLY)
-  // It reads that something waits for the user, of which kind, and no word of its agent.
+  // It reads that something was left out, of which kind, and no word of its agent.
   const told = world.botInputs().at(-1)?.text
-  expect(told).toContain(`Set aside for the owner, who decides it when they are back (${theirs.length}):`)
+  expect(told).toMatch(new RegExp(`Left out this week, .* nobody is asked \\(${theirs.length}\\):`))
   expect(told).not.toContain(RELEASE)
 })
 
@@ -104,43 +101,42 @@ test('what the user leads is none of its business: it neither reads of it nor an
   const world = await withBot()
   const own = await world.task('Own', together(`run ${RELEASE}`, 'The rest.'))
   await world.has('Own', 'finished')
-  expect(await listOf(world)).toMatchObject([{ detail: RELEASE, own: true }])
+  expect(await leftRows(world)).toMatchObject([{ detail: RELEASE }])
   const [row] = await askedOf(world, own.id)
   expect(row).toMatchObject({ byVecdo: true, byBot: false, bot: null })
   expect((await world.log()).filter(({ chatId }) => chatId === own.id)).toEqual([])
   const asked = tool('answer_task', { decision: row?.id ?? '', answer: PERMISSION.once, why: 'x' })
   expect(await world.tell('Go', asked)).toContain('You do not lead the task that asks this')
-  expect(world.botInputs().at(-1)?.text).not.toContain('Set aside for the owner')
-  expect(await listOf(world)).toHaveLength(1)
+  // It reads that one was left out there, because the owner asks it about all their tasks, and nothing of what it was.
+  const told = world.botInputs().at(-1)?.text
+  expect(told).toContain('of the kind "publish", in a task of their own')
+  expect(told).not.toContain(RELEASE)
+  expect(await leftRows(world)).toHaveLength(1)
 })
 
-test('it never says yes to what is the user’s, also not later, but "Do it" of the user counts', async () => {
+test('it never says yes to what is the user’s, also not later', async () => {
   const world = await withBot()
-  const { led, has, tell, plan, log } = world
+  const { led, has, tell, log } = world
   const shop = await led('Shop', `run ${DEPLOY}`)
   await has('Shop', 'finished')
-  const row = await rowOf(world, DEPLOY)
+  const [row] = await leftOutOf(world)
   for (const answer of [PERMISSION.once, 'Allow'])
-    expect(await tell('Go', tool('answer_task', { decision: row.decisionId, answer, why: 'x' }))).toContain(
+    expect(await tell('Go', tool('answer_task', { decision: row?.id ?? '', answer, why: 'x' }))).toContain(
       'answered or dropped meanwhile',
     )
   expect(await log('allow')).toEqual([])
-  expect(await linesOf(world)).toEqual([DEPLOY])
-
-  plan.tasks.set(LET, uses(`run ${DEPLOY}`, `run ${DEPLOY}`))
-  await decide(world, row)
-  const said = await afterTurns(world, shop.id, 2)
-  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([1, 2])
+  expect(await leftOutOf(world)).toHaveLength(1)
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
 })
 
-test('what it may decide it decides first, yes or no, and what it leaves is set aside', async () => {
+test('what it may decide it decides first, yes or no, and what it leaves is left out', async () => {
   const world = await withBot()
   const { client, plan, led, has, decided, log } = world
   const command = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
   const id = randomUUID()
   await client().request('mcp.add', { id, name: 'notes', command })
   await client().request('mcp.trust', { id, trusted: true })
-  // A note, which the bot may allow. Vecdo would set it aside for what is in it.
+  // A note, which the bot may allow. Vecdo would leave it out for what is in it.
   const note = tool('notes__add_note', { text: 'Teal.', script: 'DROP TABLE orders' })
   plan.answers.push([{ answer: PERMISSION.once, why: 'It is only a note.' }])
   const first = await led('First', note)
@@ -156,11 +152,13 @@ test('what it may decide it decides first, yes or no, and what it leaves is set 
   const refused = await wordsOf(world, second.id)
   expect(refused).toContain('Vecdo Bot, which leads this task for the user, did not allow this. It said: Nobody asked')
   expect(refused).not.toContain('Done')
-  expect(await listOf(world)).toEqual([])
+  expect(await leftRows(world)).toEqual([])
   // It says nothing about the third, so that is the user's, and does not wait for them.
-  await led('Third', note)
+  const third = await led('Third', note)
   await has('Third', 'finished')
-  expect(await listOf(world)).toMatchObject([{ name: 'Third', category: 'tool', why: 'Vecdo Bot left it to you.' }])
+  expect(await leftRows(world)).toMatchObject([
+    { chatId: third.id, category: 'tool', why: 'Vecdo Bot left it to you.' },
+  ])
   expect(await world.decisions()).toEqual([])
 })
 
@@ -170,14 +168,13 @@ test('nothing waits either while the bot does not answer, or is off', async () =
   const shop = await led('Shop', together(`run ${SCRIPT}`, `run ${RELEASE}`, 'The rest.'))
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
-  expect(await linesOf(world)).toEqual([RELEASE])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([RELEASE])
   // Off, it leads nothing, and the user leads the task themselves.
   const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
   await client().request('bot.switch', { on: false, ...places })
   await start(shop.id, `run ${DEPLOY}`)
   await afterTurns(world, shop.id, 2)
-  const list = await listOf(world)
-  expect(list.map(({ detail }) => detail).toSorted()).toEqual([DEPLOY, RELEASE].toSorted())
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([RELEASE, DEPLOY])
   expect(await world.decisions()).toEqual([])
   expect(idOf('Saya')).toBeTruthy()
 })
@@ -192,7 +189,7 @@ test('a task of its own is told once in a turn how it goes without the user', as
     expect(times(said, way), way).toBe(1)
   expect(said).not.toContain('handed')
   expect((await askedOf(world, shop.id)).map(({ bot, aside }) => bot?.way ?? aside?.state)).toEqual([
-    ...['own', 'open', 'plain', 'open'],
+    ...['own', 'left', 'plain', 'left'],
   ])
   expect(await world.log('way')).toHaveLength(2)
 })
@@ -255,9 +252,7 @@ test('taken back while the bot looks at something, it does not wait for the user
   await hands(world).hand(shop.workspaceId, false)
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
-  expect(await listOf(world)).toMatchObject([
-    { name: 'Shop', own: true, why: 'Vecdo Bot does not lead this task any more.' },
-  ])
+  expect(await leftRows(world)).toMatchObject([{ chatId: shop.id, why: 'Vecdo Bot does not lead this task any more.' }])
   await free()
   expect(await world.decisions()).toEqual([])
 })
@@ -272,12 +267,10 @@ test('in a project with Full access it gets nothing outside the guard that it wo
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'fullAccess' }])
-  const list = await listOf(world)
-  expect(list.map(({ detail }) => detail).toSorted()).toEqual([command, TOKEN].toSorted())
+  const left = await leftRows(world)
+  expect(left.map(({ detail }) => detail)).toEqual([TOKEN, command])
   // On a Mac that is the minimum guard. Elsewhere the data guard, and no guard is there for what that one blocks.
-  expect(list.find(({ detail }) => detail === command)?.why).toContain(
-    hasMinimumGuard() ? 'works in the minimum guard already' : 'has no minimum guard',
-  )
+  expect(left.at(-1)?.why).toContain(hasMinimumGuard() ? 'works in the minimum guard already' : 'has no minimum guard')
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
 })
@@ -319,13 +312,13 @@ test('what the user handed over to the bot for good counts first, and is checked
   await has('Shop', 'finished')
   expect(checks()).toHaveLength(1)
   expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
-  expect(await listOf(world)).toEqual([])
+  expect(await leftRows(world)).toEqual([])
   // Without a clear yes of the check it is the user's, and does not wait for them.
   plan.checks.push(says('unsure', 'Why now?'))
-  await led('Again', `run ${STAGING}`)
+  const again = await led('Again', `run ${STAGING}`)
   await has('Again', 'finished')
-  expect(await listOf(world)).toMatchObject([
-    { name: 'Again', detail: STAGING, why: expect.stringContaining('Why now?') },
+  expect(await leftRows(world)).toMatchObject([
+    { chatId: again.id, detail: STAGING, why: expect.stringContaining('Why now?') },
   ])
   await settled()
   expect(await world.decisions()).toEqual([])

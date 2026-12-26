@@ -280,6 +280,9 @@ function engine(events: Record<string, ChatEvent[]>) {
   const read: number[] = []
   const state = {
     client: {
+      write(params: Record<string, unknown>) {
+        return this.request('turn.start', params)
+      },
       request: async (method: string, params: Record<string, unknown>) => {
         asked.push({ method, params })
         return ['skill.list', 'decision.list', 'files.find'].includes(method)

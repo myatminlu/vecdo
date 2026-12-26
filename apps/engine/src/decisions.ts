@@ -52,6 +52,7 @@ import {
   DROPPED_WORDS,
   isLeftToAgent,
   isOwnQuestion,
+  leftOutWords,
   onlyReports,
   wayWords,
 } from './instructions.ts'
@@ -410,11 +411,12 @@ export class Decisions {
 
   /**
    * What waits already when the user turns full permission on, or changes how long a question waits. No permission waits
-   * for them there any more, so each is taken back and judged as if it came only now: it runs, or is kept first, or is set
-   * aside. What they let a task ask from their list waits on, because they are there. The time of a question about the
+   * for them there any more, so each is taken back and judged as if it came only now: it runs, or is kept first, or is left
+   * out, as is what stands on their list already. What they let a task ask from their list waits on, because they are there. The time of a question about the
    * work begins anew.
    */
   judgeAgain(): void {
+    this.#store.leaveOut()
     for (const [id, waiting] of this.#waiting) {
       const { category, chatId, aside } = this.#store.getDecision(id)
       if (category === 'question') this.#goesOnAfter(id)
@@ -604,7 +606,7 @@ export class Decisions {
    * branch and keeps its pull request without one. `guarded`: the turn runs in the data guard, as its agent was started.
    *
    * With full permission nothing here waits for the user (full-permission.ts): what Vecdo can keep first is kept and
-   * goes on, what only the user decides is set aside for them, and the rest runs.
+   * goes on, what only the user decides is left out, and the rest runs.
    */
   async permit(
     turn: Turn,
@@ -1046,7 +1048,7 @@ export class Decisions {
    * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. The user answers it,
    * like every permission, never the Decider or the time, or Vecdo Bot in their place, after the independent check: then
    * it runs in the minimum guard (`minimum`). With full permission it runs there without a question once Vecdo has kept
-   * what it takes away, and all else is set aside: it could change the user's own files, and no Undo would bring them
+   * what it takes away, and all else is left out: it could change the user's own files, and no Undo would bring them
    * back. So is all of it where there is no such guard, where the task read text from outside, and for what that guard
    * keeps closed as well, like Docker, as its agent says (`noGuard`) or the line itself. What the user lets it do then
    * runs without a guard.
@@ -1264,11 +1266,15 @@ export class Decisions {
     return `The user did not ${what}.${answer === PERMISSION.no ? '' : ` They said: ${answer}`} ${after}${others}`
   }
 
-  /** The refusal of a command. What was set aside, or shall be done in another way, shows as that and not as a failure. */
+  /**
+   * The refusal of a command. What was set aside or left out, or shall be done in another way, shows as that and not as a
+   * failure.
+   */
   #refused(id: string, message: string): Permission {
     const { bot, aside, way } = this.#store.getDecision(id)
     if (bot?.way ?? way) return { allowed: false, message, instead: 'way' }
-    return { allowed: false, message, ...(aside && this.#store.isOnList(id) ? { instead: 'aside' } : {}) }
+    const stands = !aside ? null : this.#store.isOnList(id) ? 'aside' : this.#store.isLeftOut(id) ? 'left' : null
+    return { allowed: false, message, ...(stands ? { instead: stands } : {}) }
   }
 
   /**
@@ -1283,11 +1289,12 @@ export class Decisions {
     const other = bot?.way ?? way
     if (other) return wayWords(other, full)
     // Decided by the user, who was asked when its task came to it once more.
-    if (!aside || (aside.state !== 'open' && aside.state !== 'same')) return null
-    if (!this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
+    if (!aside || (aside.state !== 'open' && aside.state !== 'left' && aside.state !== 'same')) return null
+    const left = this.#store.isLeftOut(id)
+    if (!left && !this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
     // It could have been the bot's, and nobody has decided it: once more, never again and again.
-    const again = aside.state === 'open' && this.#store.ledByBot(chatId) && isUndecided({ bot, authority })
-    return `${asideWords(again, full)}${others}`
+    const again = aside.state !== 'same' && this.#store.ledByBot(chatId) && isUndecided({ bot, authority })
+    return `${left ? leftOutWords(again) : asideWords(again)}${others}`
   }
 
   /**
@@ -1667,8 +1674,9 @@ const toldOf = (passes: readonly Pass[]): string[] => [
 ]
 
 /** How the agent can do something so that nobody has to be asked, as far as Vecdo can tell. `open`: how much is asked. */
-function wayOf({ category, title, notAlone, goes }: Concern, open: number): Way | undefined {
-  if (title === UNREADABLE) return 'plain'
+function wayOf({ category, title, notAlone, goes, varies }: Concern, open: number): Way | undefined {
+  // What it does in a database, too: it may only read there.
+  if (title === UNREADABLE || (varies && category === 'data')) return 'plain'
   if (notAlone || (goes && open > 1)) return 'alone'
   return category === 'push' && title === PUSH_ELSEWHERE ? 'own' : undefined
 }

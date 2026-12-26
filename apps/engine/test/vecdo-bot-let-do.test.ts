@@ -230,6 +230,44 @@ test('what it does not do comes back to the list: when its answer ends, when it 
   expect(await decisions()).toEqual([])
 })
 
+test('a step that is not needed any more does not come back again and again, and says why in the log', async () => {
+  const world = await unasked()
+  const { plan, log, client } = world
+  const NOT_NEEDED = 'Closed. Nobody is asked about it any more'
+
+  // Its agent says so itself, once the user lets it do the step. Before that it has nothing to close.
+  const shop = await aside(world, 'Shop', DEPLOY)
+  const why = 'The preview was enough.'
+  plan.tasks.set(LET, uses(tool('step_not_needed', { why })))
+  await decide(world, shop.row)
+  expect(times(await afterTurns(world, shop.id, 2), NOT_NEEDED)).toBe(1)
+  expect(await listOf(world)).toEqual([])
+  expect(await stateOf(world, shop.row)).toMatchObject({
+    ...{ state: 'closed', why: `Its task says that it is not needed any more: ${why}` },
+  })
+  expect((await log('closed')).map(({ text }) => text)).toEqual([
+    `Closed, from "Shop". Its task says that it is not needed any more: ${why} It was: ${DEPLOY}`,
+  ])
+  // Nothing of what the user let it do is left: the same line is a new question, which nobody answers.
+  await world.start(shop.id, `run ${DEPLOY}`)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(0)
+
+  // One whose agent says nothing of it comes back once, and is closed the second time that it is let do it.
+  const other = await aside(world, 'Other', RELEASE)
+  plan.tasks.set(LET, does('Something else is done.'))
+  await decide(world, other.row)
+  await afterTurns(world, other.id, 2)
+  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'open' }), PATIENTLY)
+  await decide(world, other.row)
+  await afterTurns(world, other.id, 3)
+  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'closed' }), PATIENTLY)
+  expect((await stateOf(world, other.row))?.why).toContain('ended its answer without it both times')
+  // Nobody can let a closed one go, and it teaches the bot nothing.
+  await expect(decide(world, other.row)).rejects.toThrow('This was already answered')
+  expect(await linesOf(world)).toEqual([DEPLOY])
+  expect((await client().request('passed.list', { chatId: other.id })).passed).toEqual([])
+})
+
 test('a restart of the engine keeps it, and a paused task is let go on first', async () => {
   const world = await unasked()
   const { plan, has, restart, client, working } = world

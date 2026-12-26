@@ -5,6 +5,7 @@ import {
   type BotBoard,
   type BotFamily,
   type BotGoal,
+  type BotLeftOut,
   type BotLogin,
   type BotNote,
   type BotPull,
@@ -188,6 +189,19 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     logins: loginsOf(store, now),
     brakes,
     goals: goalsOf(todo, all),
+    leftOut: store.listLeftOut(LISTED, now - LEFT_OUT_MS).flatMap((decision): BotLeftOut[] => {
+      const { id: decisionId, chatId, category, title, aside, bot } = decision
+      const chat = chats.find(({ id }) => id === chatId)
+      if (!chat || !aside) return []
+      const { workspaceId, name, project } = taskOf(chat)
+      return [
+        {
+          ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
+          ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
+          ...(led.has(chatId) ? {} : { own: true }),
+        },
+      ]
+    }),
     aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
       const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, bot, aside } = decision
       const chat = chats.find(({ id }) => id === chatId)
@@ -312,8 +326,26 @@ export function todoText(todo: string, tasks: BotTask[]): string {
     .join('\n')
 }
 
-/** How many of what is set aside for the owner the bot reads. The others stand on their list. */
+/** For how long what was left out is told. */
+const LEFT_OUT_MS = 7 * 24 * 60 * 60_000
+/** How many of what is set aside for the owner, or left out, the bot reads. The others stand in the log. */
 const ASIDE_READ = 10
+
+/** The same of what was left out with full permission, where nobody is asked and the words of the owner decide. */
+function leftOutLines(board: BotBoard): string[] {
+  const left = board.leftOut ?? []
+  if (left.length === 0) return []
+  const more = left.length > ASIDE_READ ? [`… and ${left.length - ASIDE_READ} more.`] : []
+  const lines = left.slice(0, ASIDE_READ).map(({ chatId, name, project, category, times, own }) => {
+    const often = times > 1 ? `, wanted ${times} times` : ''
+    return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: of the kind "${category}"${often}${own ? ', in a task of their own' : ''}`
+  })
+  return [
+    `Left out this week, because no words of the owner ask for it, and nobody is asked (${left.length}):`,
+    ...lines,
+    ...more,
+  ]
+}
 
 /**
  * What is set aside for the owner in the tasks that the bot leads, as it reads it: whose it is and of which kind, without
@@ -397,6 +429,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
     ...asideLines(board),
+    ...leftOutLines(board),
     "## The owner's own, which you only see",
     ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
   ]

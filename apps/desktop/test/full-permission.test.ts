@@ -3,10 +3,10 @@ import type { EngineClient } from '@vecdo/client'
 import {
   ASK_ME_FIRST,
   type Decision,
+  doneAnyway,
   FULL_PERMISSION,
   LEAVE_IT,
   namesOf,
-  notSetAside,
   type Project,
   FULL_PERMISSION_RISK as RISK,
   type Settings,
@@ -216,18 +216,18 @@ test('what the user does not want to be asked about is done then too, and every 
     askBefore: { push: false, publish: true, branch: false, backedUp: false, unread: false },
   })
   const words = 'You turned off being asked before pushing to main, merging and deploying, so agents do that too.'
-  expect(notSetAside(settings.askBefore)).toBe(words)
-  expect(notSetAside({ push: false, publish: false })).toBe(
+  expect(doneAnyway(settings.askBefore)).toBe(words)
+  expect(doneAnyway({ push: false, publish: false })).toBe(
     'You turned off being asked before pushing to main, merging and deploying and before publishing, so agents do that too.',
   )
-  expect(notSetAside({ push: true, publish: true })).toBe('')
+  expect(doneAnyway({ push: true, publish: true })).toBe('')
   await draw(createElement(app.FullPermissionNotice, { client, settings, projects: [] }))
   expect(document.body.textContent).toContain(words)
   const page = await draw(here(settings, createElement(app.WhenToAskPage, { state, settings, projects: [] })).node)
   // Not on the list of what is set aside, but with the switch that puts it there again.
   expect(page.textContent).not.toContain('What reaches the main branch')
   expect(page.textContent).toContain('Publishing and releasing.')
-  const push = page.querySelector<HTMLElement>('[aria-label="Set aside pushing to main, merging and deploying"]')
+  const push = page.querySelector<HTMLElement>('[aria-label="Push to main, merge and deploy only when I ask for it"]')
   await act(async () => push?.click())
   expect(asked).toEqual([['settings.set', { askBefore: { ...settings.askBefore, push: true } }]])
 })

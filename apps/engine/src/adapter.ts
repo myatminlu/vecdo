@@ -11,7 +11,7 @@ export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple
  */
 export type Permission =
   | { allowed: true; told?: string[] }
-  | { allowed: false; message: string; instead?: 'aside' | 'way' }
+  | { allowed: false; message: string; instead?: 'aside' | 'left' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =

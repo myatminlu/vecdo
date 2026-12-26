@@ -16,6 +16,7 @@ import {
   type DeciderRun,
   type DeciderSettings,
   type Decision,
+  doneAnyway,
   FAMILY_NAMES,
   type FoundChat,
   type FoundProject,
@@ -28,6 +29,7 @@ import {
   hasFullPermission,
   insteadLine,
   isPaused,
+  LEFT_OUT_THEN,
   LEFT_TITLE,
   type LeftToYou,
   type LimitWindow,
@@ -40,7 +42,6 @@ import {
   type McpServer,
   namesOf,
   nextDue,
-  notSetAside,
   OLD_LEFT,
   offeredWhy,
   type Project,
@@ -57,7 +58,6 @@ import {
   retriesOf,
   retryLine,
   runsOutAt,
-  SET_ASIDE_THEN,
   type Settings,
   type Skill,
   STILL_GUARDED,
@@ -468,11 +468,11 @@ export function botWords({ bot }: Pick<Decision, 'bot'>): string[] {
 /** The risk of full permission, told before it takes effect and as long as it is on. `projects`: those without a guard. */
 export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, projects: readonly Project[]): string[] {
   const open = unguardedWords(projects)
-  const done = notSetAside(askBefore)
+  const done = doneAnyway(askBefore)
   return [
     `${bold(FULL_PERMISSION_RISK.lead)} ${FULL_PERMISSION_RISK.text}`,
     `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
-    `${SET_ASIDE_THEN}${done ? ` ${bold(done)}` : ''}`,
+    `${LEFT_OUT_THEN}${done ? ` ${bold(done)}` : ''}`,
   ]
 }
 

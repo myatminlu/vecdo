@@ -261,9 +261,7 @@ export function haltedWords(
   { at, why }: NonNullable<VecdoBot['halted']>,
   unasked = false,
 ): { strong: string; rest: string } {
-  const asks = unasked
-    ? 'Vecdo itself answers what its tasks ask, or sets it aside for you'
-    : 'what its tasks ask comes to you'
+  const asks = unasked ? 'Vecdo itself answers what its tasks ask, or leaves it out' : 'what its tasks ask comes to you'
   return {
     strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
     rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
@@ -284,7 +282,13 @@ export const BY_THE_BOT = 'by the bot'
  * do something another way or answers its question, and what is set aside for them nobody answered.
  */
 export const whoAnswered = (decision: Decision): string =>
-  decision.aside ? 'set aside' : decision.bot?.way || answeredItself(decision) ? 'by Vecdo' : BY_THE_BOT
+  decision.aside
+    ? decision.aside.state === 'left'
+      ? 'left out'
+      : 'set aside'
+    : decision.bot?.way || answeredItself(decision)
+      ? 'by Vecdo'
+      : BY_THE_BOT
 
 /** An answer of it as the chat says it: a permission in words, a question as it was answered. */
 export const answeredWords = (answer: string): string =>
@@ -610,8 +614,8 @@ const ACTIONS: Record<string, string> = {
   // While the user handed over everything and is not asked: what Vecdo did instead, and what they decided on their list.
   chose: 'Vecdo chose',
   way: 'Another way',
-  aside: 'Set aside',
-  unseen: 'Set aside',
+  aside: 'Not done',
+  unseen: 'Not done',
   unwanted: 'Not wanted',
   flood: 'Paused a task',
   letDo: 'You let it',
@@ -621,7 +625,7 @@ const ACTIONS: Record<string, string> = {
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 
-/** What the log says of a day: what it answered, left to the user and set aside, its wake-ups, and what it started. */
+/** What the log says of a day: what it answered, left to the user and did not do, its wake-ups, and what it started. */
 export function daySummary(actions: readonly { kind: string }[]): string {
   const of = (...kinds: string[]) => actions.filter(({ kind }) => kinds.includes(kind)).length
   const answers = of('answer', 'allow', 'script', 'deny')
@@ -630,7 +634,7 @@ export function daySummary(actions: readonly { kind: string }[]): string {
   return [
     answers > 0 ? count(answers, 'answer') : '',
     left > 0 ? `${left} left to you` : '',
-    aside > 0 ? `${aside} set aside` : '',
+    aside > 0 ? `${aside} not done` : '',
     of('wake') > 0 ? count(of('wake'), 'wake-up') : '',
     of('start') > 0 ? `${count(of('start'), 'task')} started` : '',
     of('suggest') > 0 ? `${count(of('suggest'), 'answer')} suggested` : '',

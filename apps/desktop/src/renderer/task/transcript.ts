@@ -46,7 +46,7 @@ export interface ToolStep {
   /** `null` while it runs. */
   ok: boolean | null
   /** It did not run, because nobody was asked about it, which is no failure. */
-  instead?: 'aside' | 'way'
+  instead?: 'aside' | 'left' | 'way'
 }
 
 /** What the agent thought at one time, as its CLI sums it up. */
@@ -884,16 +884,18 @@ export function list(parts: string[]): string {
   return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 }
 
-/** Whether a step went wrong. What was set aside, or shall be done in another way, only did not run. */
+/** Whether a step went wrong. What was set aside or left out, or shall be done in another way, only did not run. */
 export const hasFailed = ({ ok, instead }: ToolStep): boolean => ok === false && !instead
 
 /** Why a step did not run, for its mark. `null` for the others. */
 export const notRunNote = ({ instead }: ToolStep): string | null =>
   instead === 'aside'
     ? 'Not run: it is set aside for you'
-    : instead
-      ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
-      : null
+    : instead === 'left'
+      ? 'Not run: it is left out, and nobody is asked'
+      : instead
+        ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
+        : null
 
 /**
  * The one line of an activity, like "Read 14 files and ran 3 commands (1 failed), then test passes". `name` gives the name
@@ -915,6 +917,7 @@ export function activityLine(
   // What did not run is none of what it did.
   const left = [
     [count(({ instead }) => instead === 'aside'), 'set aside'] as const,
+    [count(({ instead }) => instead === 'left'), 'left out'] as const,
     [count(({ instead }) => instead === 'way'), 'not run'] as const,
   ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
   const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
@@ -1032,9 +1035,9 @@ const VERBS: Record<ToolKind, string> = {
   other: 'Used',
 }
 
-/** What became of a step, like "Ran", or "Set aside" for one that did not run because nobody was asked about it. */
+/** What became of a step, like "Ran", or "Left out" for one that did not run because nobody was asked about it. */
 export const stepVerb = ({ kind, instead }: ToolStep): string =>
-  instead === 'aside' ? 'Set aside' : instead ? 'Not run' : VERBS[kind]
+  instead === 'aside' ? 'Set aside' : instead === 'left' ? 'Left out' : instead ? 'Not run' : VERBS[kind]
 
 /** What a step of an activity was, for its list when it is opened. */
 export const stepLine = (tool: ToolStep): string => `${stepVerb(tool)} ${tool.title.split('\n')[0]}`

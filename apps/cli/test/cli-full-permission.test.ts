@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest'
 import { SLOW_MS, setup } from './cli-setup.ts'
 
 // Full permission from the command line, with an engine of its own: the risk comes first, then nothing waits, what is the
-// user's is set aside for them, and what was done can be read afterwards. How each of them is written is in
+// user's is left out, and what was done can be read afterwards. How each of them is written is in
 // full-permission.test.ts.
 
 test('the risk is told before full permission is on, and one project can keep asking', async () => {
@@ -41,7 +41,7 @@ test('the risk is told before full permission is on, and one project can keep as
   )
 }, 150_000)
 
-test('nothing waits, what is the user’s is set aside for them, and what was done can be read', async () => {
+test('nothing waits or can be pressed, what is the user’s is left out, and what was done can be read', async () => {
   const { vecdo } = setup()
   await vecdo('accounts', 'add', 'echo', 'Parrot', '--default')
   await vecdo('ask', 'full', 'on', '--anyway')
@@ -51,28 +51,23 @@ test('nothing waits, what is the user’s is set aside for them, and what was do
   expect(ran).toContain('I would run it now: ./build.sh')
   expect(ran).toContain('Done without asking · 1: Run a script that Vecdo cannot read first. See them: vecdo log')
   const merges = (await vecdo('new', 'run gh pr merge 12 --squash')).output
-  expect(merges).toContain('This is not possible now, so it has not been done.')
+  expect(merges).toContain('This has not been done, and it is left out')
   expect(merges).not.toContain('Waiting for you')
   await vecdo('new', 'run gh release create v1.0')
 
-  // No agent waits, and what they did not do is one step for the user.
+  // No agent waits, and what they did not do is told, with nothing to answer.
   expect((await vecdo('decisions')).output).toBe(
-    'Nobody waits for you.\nSet aside for you: 2. No agent waits for it. vecdo aside\n',
+    'Nobody waits for you.\nLeft out this week: 2. Nobody waits for it. vecdo aside\n',
   )
   const { output } = await vecdo('aside')
-  expect(output).toContain('Set aside for you · 2')
-  const idOf = (title: string) => new RegExp(`^(\\S{4,}) {2}${title} `, 'm').exec(output)?.[1] ?? ''
-  const merge = idOf('Merge the pull request')
-  expect((await vecdo('aside', merge)).output).toContain('gh pr merge 12 --squash\nIt merges into what others use.')
-  expect((await vecdo('aside', 'drop', merge)).output).toContain('Dropped. Its task does not do it.')
-  expect((await vecdo('aside')).output).toContain('Set aside for you · 1')
-  // Where no app is known, like on a server, the terminal lets a task do one.
-  const release = await vecdo('aside', 'do', idOf('Publish a release'))
-  expect(release.output).toContain('gh release create v1.0')
-  expect(release.output).toContain('You let its task do it, once.')
+  expect(output).not.toContain('Set aside for you')
+  expect(output).toContain('Left out this week · 2')
+  expect(output).toMatch(/Merge the pull request {2}shop · .*\n {6}It merges into what others use\./)
+  expect(output).toContain('Publish a release')
+  expect(output).not.toContain('vecdo aside do')
   expect((await vecdo('aside', 'do')).output).toContain('Say which, like "vecdo aside do 3f9a".')
 
-  // The log has what was done and not what was set aside, for a person and for a program.
+  // The log has what was done and not what was left out, for a person and for a program.
   const log = (await vecdo('log')).output
   expect(log).toContain('Run a script that Vecdo cannot read first')
   expect(log).toContain('./build.sh')

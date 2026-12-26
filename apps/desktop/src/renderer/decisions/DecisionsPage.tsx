@@ -88,7 +88,8 @@ export function DecisionsPage({
   const accountOf = (id: string) => data.allAccounts.find((account) => account.id === id)
   const projectOf = (id: string) => data.projects.find((project) => project.id === id)
   const tabs: { id: Tab; name: string }[] = [
-    ...(knows || aside.length > 0
+    // With full permission nothing is put on that list: what was left out stands with what was decided.
+    ...((knows && data.settings?.fullPermission !== true) || aside.length > 0
       ? [{ id: 'aside' as const, name: aside.length > 0 ? `Set aside ${aside.length}` : 'Set aside' }]
       : []),
     { id: 'decided', name: decided ? `Decided ${decided.length}` : 'Decided' },
@@ -104,7 +105,7 @@ export function DecisionsPage({
         <h1 className={styles.title}>Decision Box</h1>
         <p className={styles.intro}>
           {data.settings?.fullPermission
-            ? 'Agents work until they are done. What nobody was asked about is written down here, and what only you can do is set aside for you. A question about the work waits in the sidebar, and you answer it in its chat.'
+            ? 'Agents work until they are done. What nobody was asked about is written down here, and so is what they left out, with why. A question about the work waits in the sidebar, and you answer it in its chat.'
             : 'Agents work without asking. They stop only when something could lose data, go public or cost money. A chat that waits moves to the Decision Box in the sidebar, and you answer it in the chat.'}
         </p>
         <div className={styles.filter} role="tablist">

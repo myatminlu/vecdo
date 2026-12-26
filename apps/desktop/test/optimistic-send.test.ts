@@ -137,6 +137,7 @@ function mockEngine(
     watchEngine: async (fn: (change: Change) => void) => {
       changeListener = fn
     },
+    write: (params: Record<string, unknown>): unknown => client.request('turn.start', params as never),
     request: async (method: string, params: Record<string, unknown>) => {
       requests.push({ method, params })
       if (method === 'settings.get') return settings

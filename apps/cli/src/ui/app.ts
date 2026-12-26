@@ -543,7 +543,7 @@ class App {
         text,
         about,
       }
-      await this.#client.request('turn.start', turn)
+      await this.#client.write(turn)
     } catch (error) {
       this.#complain(error)
       if (!this.#prompt.getText()) this.#prompt.setText(text) // so that nothing has to be written again

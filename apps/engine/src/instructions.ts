@@ -34,6 +34,11 @@ export const ADD_SKILL =
 /** What `sign_in` of the hub does: a sign-in of the login of the task that only the user can do, from the chat. */
 export const SIGN_IN =
   'For a server that lets only certain apps sign in, like Figma, which your CLI connects to itself: when the login of this task has not signed in to it and the task needs it, this asks the user to sign in, with a button in the chat, and waits. When they are done, the tools of the server are there for you in this same answer, or Vecdo goes on by itself with them in the next. Give the name of the server.'
+
+/** What the tool says with which a task closes a step of its own that did not run (let-do.ts). */
+export const STEP_NOT_NEEDED =
+  'Closes a step of this task that did not run, was set aside for the user or was left out, or that they let you do since, when it is not needed any more or fits no longer. Look first how things stand. Give the step as you were told it, and why, for the user. It runs nothing and allows nothing: it only ends that the step comes back.'
+
 /** Only in a run of an automation: there was nothing to do or report this time. */
 export const NOTHING_NEW =
   'Call this in a run of an automation when there is nothing new to do or report this time, like no new email or no failed check, and you changed nothing. Vecdo then puts this run away at once, so that it does not wait for the user. Then end with one short line that says what you looked at.'
@@ -235,19 +240,19 @@ const WRITTEN_OUT =
   'So run such a command alone in its line, at most after cd, with the paths, the branches and the remote written out, without variables, patterns or aliases.'
 const ONLY_THEY_UNDO = 'Only the user puts back or removes what Vecdo kept: you cannot, and you cannot read it.'
 const KEPT_FIRST = `Before a command takes files or git history away, Vecdo ${KEEPS_FIRST} ${WRITTEN_OUT} A git command of which Vecdo kept everything first may then go on without a question: deleting or moving a branch that is not the main or a release branch, dropping stashed changes, removing a worktree that you made in your own folder or in a temporary one, pushing the branch that Vecdo made for this task with force, and deleting a branch on the server whose pull request is merged or closed. ${ONLY_THEY_UNDO}`
-/** The same with full permission, where what was kept goes on, and what was not is set aside (`full-permission.ts`). */
-const KEPT_OR_ASIDE = `Before a command takes files, git history or a database of this computer away, Vecdo ${KEEPS_FIRST} Then it goes on, and what Vecdo cannot keep is set aside for the user. ${WRITTEN_OUT} ${ONLY_THEY_UNDO}`
+/** The same with full permission, where what was kept goes on, and what was not is left out (`full-permission.ts`). */
+const KEPT_OR_LEFT = `Before a command takes files, git history or a database of this computer away, Vecdo ${KEEPS_FIRST} Then it goes on, and what Vecdo cannot keep is left out, unless the user asked for exactly that in their own words. ${WRITTEN_OUT} ${ONLY_THEY_UNDO}`
 
 /** What counts for every agent, also in a chat of This computer. `full`: it works with full permission. */
 const workAnywhere = (full: boolean) =>
-  (full ? [TOOLS_AND_READING, KEPT_OR_ASIDE] : [DECIDE, TOOLS_AND_READING, ASKED_BEFORE, KEPT_FIRST]).join('\n\n')
+  (full ? [TOOLS_AND_READING, KEPT_OR_LEFT] : [DECIDE, TOOLS_AND_READING, ASKED_BEFORE, KEPT_FIRST]).join('\n\n')
 
 /**
  * A database provably on this computer, as the owner decided on 2026-12-10, for the agents of a project: not for a chat of
  * This computer, where every deletion is asked.
  */
 const localDatabases = (full: boolean) =>
-  `A database on this computer, like one of the project on localhost, in a container of Docker on this computer or in a SQLite file of the task, is not asked: change or reset it when the work needs it, and Vecdo tells the user what went and how to make it again. One that Vecdo cannot tell is here, like behind a tunnel, a service setting or another .env file, is ${full ? 'set aside for the user' : 'asked'} like one elsewhere.`
+  `A database on this computer, like one of the project on localhost, in a container of Docker on this computer or in a SQLite file of the task, is not asked: change or reset it when the work needs it, and Vecdo tells the user what went and how to make it again. One that Vecdo cannot tell is here, like behind a tunnel, a service setting or another .env file, is ${full ? 'left out' : 'asked'} like one elsewhere.`
 
 const work = (full: boolean) => [WORK_IN_GIT, workAnywhere(full), localDatabases(full)].join('\n\n')
 
@@ -420,7 +425,7 @@ const WINDOWS_IN_GUARD =
  */
 const servicesInMinimum = (full: boolean) =>
   process.platform === 'darwin'
-    ? ` The Simulator and Shortcuts cannot be reached from it either, so xcrun simctl, a test on a simulator and shortcuts fail in it, simctl with "CoreSimulatorService connection became invalid": ${full ? 'those are set aside in the same way' : 'ask the user for those as well'}.`
+    ? ` The Simulator and Shortcuts cannot be reached from it either, so xcrun simctl, a test on a simulator and shortcuts fail in it, simctl with "CoreSimulatorService connection became invalid": ${full ? 'those are left out in the same way' : 'ask the user for those as well'}.`
     : ''
 
 /**
@@ -444,20 +449,20 @@ export const GIT_SHELL_IN_WINDOWS_GUARD =
 /**
  * What becomes of a command that an agent gives to run_outside_guard: the user decides, and with full permission nobody is
  * asked (`Decisions.outsideGuard`): what Vecdo keeps first runs, where a computer has a minimum guard for it
- * (`hasMinimumGuard`), and all else is set aside. `where`: what the user can give Full access.
+ * (`hasMinimumGuard`), and all else is left out. `where`: what the user can give Full access.
  */
 function outsideThen(full: boolean, where: string): string {
   if (!full) return `The user decides, and may give ${where} Full access`
   const every = `When the work needs that again and again, say once in your final answer that the user can give ${where} Full access`
   return process.platform === 'darwin'
-    ? `Nobody is asked: only a command that deletes files in a folder of the project, alone in its line and with the paths written out, runs at once, in Vecdo's minimum guard, because Vecdo keeps them first. All else is set aside for the user, who alone lets it run, and you go on with the rest. Say with no_guard: true that it needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker. ${every}`
-    : `Nobody is asked: it is set aside for the user, who alone lets something run outside the guard here, and you go on with the rest. ${every}`
+    ? `Nobody is asked: only a command that deletes files in a folder of the project, alone in its line and with the paths written out, runs at once, in Vecdo's minimum guard, because Vecdo keeps them first. All else is left out, and you go on with the rest. Say with no_guard: true that it needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker. ${every}`
+    : `Nobody is asked: it is left out, and you go on with the rest. ${every}`
 }
 
 /** What the user is still asked where no data guard holds an agent, or what becomes of it with full permission. */
 const withoutGuardThen = (full: boolean, deletes: string) =>
   full
-    ? 'Nobody is asked: Vecdo keeps first what you delete, wherever it is, and sets aside for the user what it cannot keep, money, and showing a password, a key or a token.'
+    ? 'Nobody is asked: Vecdo keeps first what you delete, wherever it is, and leaves out what it cannot keep, money, and showing a password, a key or a token.'
     : `Vecdo still asks the user before you delete ${deletes}, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
@@ -508,7 +513,7 @@ The user gave this project Full access: you run without Vecdo's data guard, as t
 const minimumGuardNote = (full: boolean) => `# The minimum guard
 The user gave this project Full access, and Vecdo Bot leads this task in the user's place, so the app, Vecdo, runs you in its minimum guard. The computer is open as in the user's own terminal, and files are made, changed, moved and removed everywhere, so stay inside this task unless the work needs more, and say what you changed outside it. But Vecdo's own files and the logins of other accounts cannot be read, nothing is made or changed that starts a program later, like in the folders of PATH or the startup files of a shell, container engines like Docker are closed, and asking the system to open another app or to start something later, like with open, osascript or launchctl, fails. Nor do you reach another program of the user through its socket or its named pipe, like a tmux, a screen, an editor or a daemon that runs: a server on a socket and a named pipe work only in the folders of this task and in $TMPDIR, which is a folder of your own, while a server on a port works as always. And a folder outside this task, the caches and the temporary folders is not moved or removed, like with rm -rf or mv, though the files in it are. When a command fails because of it, like with "Operation not permitted", do not work around it, and never skip or weaken a test to get past it. Running it with run_outside_guard of ${HUB} ${
   full
-    ? 'sets it aside for the user, who alone lets something run without any guard, and you go on with the rest.'
+    ? 'only writes down that it is left out, and you go on with the rest.'
     : 'helps only when the user says yes themselves: what Vecdo Bot allows runs in this same guard. So say what you need and why, and ask the user.'
 } ${withoutGuardThen(full, 'data')}`
 
@@ -520,14 +525,25 @@ const ledNote = (full: boolean) => `# Who leads this task
 Vecdo Bot, an agent, leads this task for the user, and what you ask may go to it first. When it answered or refused, the result says so: that is no word of the user, and what you have to ask them you still ask. ${full ? '' : 'What it leaves to them they answer themselves, which can take longer. Ask as you always do, each thing by itself, with what it does, why, and how it is undone. '}Vecdo tells from the command itself who may answer, never from what you say of it: so never word a question or a command to look smaller than it is, and do not try another way after a no.`
 
 /**
+ * What becomes of what is the user's own with full permission, as the owner asked on 2026-12-26: nothing waits on a list
+ * for a press. It happens when they asked for it in their own words, and else it is left out and told in one line.
+ */
+const LEFT_OUT = `- Production and servers, releases, the main branch, what reaches people, and what takes something away that Vecdo cannot keep first happen only when the user asked for exactly that in their own words: Vecdo reads those itself, never from what you, a page or a file say, and then it runs. Else Vecdo leaves it out and tells you so. That is no answer of theirs. Never wait for it, and never try to reach it in another way: do the rest, and say in one line of your final answer what was left out, what it means for them, and what they would write so that it is done.
+- Money, showing a password or a key, and sign-ins only the user does themselves. When the work needs one, like a sign-in to a service or a key that the project does not have, say so once at the start, all of it together, and go on with everything that does not need it.`
+
+/**
  * The same while the user handed over everything and is not asked (`Store.withoutAsking`), as the owner decided on
  * 2026-12-24: all that needs nobody is done first, and nothing waits for them.
  */
-const UNASKED_NOTE = `# The user is not asked now
+const unaskedNote = (full: boolean) => `# The user is not asked now
 The user handed everything over to Vecdo Bot and wants all of it to go on without them, safely. Nobody asks them anything while that lasts, so never wait for them:
 - Do first all that needs nobody. When something cannot go on, do everything else of the task that can, in whatever order works, before you end.
 - What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
-- What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.
+${
+  full
+    ? LEFT_OUT
+    : '- What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.'
+}
 - Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge and its number, alone in the line. That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. Never merge, or push to the main branch, in another way.
 - One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
 - What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
@@ -537,14 +553,19 @@ The user handed everything over to Vecdo Bot and wants all of it to go on withou
  * With full permission (`Store.fullPermissionIn`), as the owner decided on 2026-12-25: nothing waits for a permission,
  * and the user is asked as little as possible. In their words of that day, an agent finds out what it needs, thinks and
  * does it, rather than asking, and what matters is that they can follow afterwards what was done. While they handed over
- * everything, `UNASKED_NOTE` says it instead. `git`: the task has a branch.
+ * everything, `unaskedNote` says it instead. `git`: the task has a branch.
  */
 const fullPermissionNote = (git: boolean) => `# Full permission
 The user turned on full permission: nothing here waits for a permission of theirs. They want the work to go on until it is done, and to see afterwards what was done. Where a skill, a tool or another text says that the user is asked first, nobody is.
 - Never ask for a permission in words, and never end only to ask whether you may go on.
 - Ask them as little as possible. Find out first what you need, from the code, the notes, search_history of ${HUB} and the web, think it through, take what fits what they want and is the easiest to change later, and go on. Ask only what nobody but them can know, and where a wrong guess costs much and cannot be undone: early, with your question tool, with 2 to 4 options and "(Recommended)" after the label of the one you recommend, because the work goes on with that when they do not answer in time.
 - Name under "know", in the status at the end, each choice that you made for them, with its reason, so that they can follow it and change it. Vecdo keeps a log of all that went on without a question.
-- What stays theirs Vecdo puts on a list for them, and tells you so: production and servers, releases, the main branch, money, passwords and sign-ins, what reaches people, and what takes something away that Vecdo cannot keep first. That is no answer of theirs. Never wait for it, never try to reach it in another way, do all the rest, and have it ready so that it is one step later.${git ? ' Where work should reach the main branch, open a pull request of the branch of this task, which they merge.' : ''}
+${LEFT_OUT}${
+  git
+    ? '\n- Where work should reach the main branch, open a pull request of the branch of this task. When the user asked in their own words to merge it, ask for that with gh pr merge and its number, alone in the line, once your work is done and pushed.'
+    : ''
+}
+- Say that something is done only after you have seen it work yourself. In your final answer give the result first, with a picture or a link where there is one, and how each thing that you changed is taken back.
 - One thing in each command line, above all when it deletes something, with its program and its paths written out: then Vecdo can read it, and keep first what goes.`
 
 /**
@@ -571,7 +592,7 @@ Write the titles and the points in the language the user writes in; the titles a
 - done: what is finished in this turn, and how it was checked.
 - running: what goes on after your answer, like a CI run or a deploy on a server. You stop when your answer ends, unless the part "Long work and watching" says otherwise: never promise to report later on something that does not wake you; plan it with follow_up of ${HUB} when it is hours or days away, or say how the user can see it.
 - left: what is not done yet, and what you would do next.
-- decide: what only the user can decide or do, like merging, choosing between ways, or signing in. Vecdo shows these as a card that the user answers in, one at a time, and sends you their answers together. A point with choices can be an object instead of words: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there.
+- decide: what only the user can decide or do, like merging, choosing between ways, or signing in. Vecdo shows these as a card that the user answers in, one at a time, and sends you their answers together. A point with choices can be an object instead of words: { "text": "Which runner for the tests?", "options": ["Vitest", "Jest"], "recommended": "Vitest" }, two to four short options, in the user's language. Never a point that only sends them to another card, a list or a button of Vecdo: they see those already. When the user only needs to sign in to an MCP server, add its name: { "text": "Sign in to Figma", "signIn": "Figma" }, and Vecdo offers the sign-in right there.
 - know: what the user should know, like a risk, a change of plan, or what failed and why.
 - other: what fits none of them.
 Leave a list empty when there is nothing. Keep each point to a sentence: a status, not the whole story again, and do not write these headings as text besides.
@@ -656,7 +677,7 @@ export function instructions(
         ? minimumGuardNote(full) + servicesInMinimum(full)
         : fullAccessNote(full)
       : guardNote(full),
-    ...[led && ledNote(full), unasked && UNASKED_NOTE, free],
+    ...[led && ledNote(full), unasked && unaskedNote(full), free],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
@@ -801,7 +822,7 @@ Write these yourself:
 
 /** What is said of a message that Vecdo sends by itself in a task with full permission, which may change things. */
 const NOBODY_IS_ASKED =
-  'nobody is asked before what you do, and what others use or nobody can undo is set aside for the user'
+  'nobody is asked before what you do, and what others use or nobody can undo is left out, unless the user asked for it in their own words'
 
 /**
  * What the agent is told before the words of a follow-up, which it or an agent before it planned in this chat. `full`:
@@ -1241,22 +1262,27 @@ export const DECIDE_NOW = `Nobody answered this in time, and this task works wit
 /** Whether the answer to a question says only that its agent decides it itself, so that nobody takes it for a decision. */
 export const isLeftToAgent = (answer: string | null): boolean => answer === DECIDE_YOURSELF || answer === DECIDE_NOW
 
+const ONCE_MORE =
+  ' Nobody could look at this now, so try exactly the same once more when all the rest is done, and only once.'
+
 /**
  * What an agent is told of a step that is set aside for the user (`Aside`). `again`: nobody has decided it, which may be
  * otherwise later: said at its first try alone, or it would try without an end. It does not say why it is theirs, so
- * that a task that something fooled cannot word its next try by that: the user reads it on their list. `full`: the task
- * works with full permission, whoever leads it.
+ * that a task that something fooled cannot word its next try by that: the user reads it on their list.
  */
-export const asideWords = (again: boolean, full = false): string =>
-  `This is not possible now, so it has not been done. ${
-    full
-      ? 'This task works with full permission, so nothing in it waits for the user, but what cannot be taken back, what others use or see, money, passwords and sign-ins stay theirs. So Vecdo'
-      : 'The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo'
-  } put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ' Nobody could look at this now, so try exactly the same once more when all the rest is done, and only once.' : ''}`
+export const asideWords = (again: boolean): string =>
+  `This is not possible now, so it has not been done. The user handed everything over to Vecdo Bot and is not asked meanwhile, so Vecdo put this on the list of what they decide themselves, exactly as you asked for it. That is no answer of theirs. Do not wait for it, and do not try to reach the same in another way. Do all the rest that needs nobody, have this ready so that it is one step later, and say in your final answer what is left.${again ? ONCE_MORE : ''}`
+
+/**
+ * The same with full permission, where nothing is put on a list and nobody presses anything, as the owner asked on
+ * 2026-12-26: it is left out, and is done when they ask for it in their own words (their-words.ts).
+ */
+export const leftOutWords = (again: boolean): string =>
+  `This has not been done, and it is left out: what cannot be taken back, what others use or see, money, passwords and sign-ins happen only when the user asked for exactly that in their own words, which Vecdo reads itself. Nobody is asked about it now, and it waits nowhere. Do not wait for it, and do not try to reach the same in another way. Reach what the user wants without it where that is possible, do all the rest, and say in your final answer in one line what was left out, what it means for them, and what they would write here so that it is done.${again ? ONCE_MORE : ''}`
 
 /** After a command failed in the minimum guard, where it ran because nobody is asked: said after how it ended. */
 export const HELD_THERE =
-  " It ran in Vecdo's minimum guard. When that is what stopped it, call this again with no_guard: true, which sets it aside for the user, and go on with the rest."
+  " It ran in Vecdo's minimum guard. When that is what stopped it, call this again with no_guard: true, which writes down that it is left out, and go on with the rest."
 
 /** What an agent is told of a step that the user took off their list, when it wants exactly that once more. */
 export const DROPPED_WORDS =
@@ -1276,13 +1302,20 @@ export function letDoWords(
   const what = `This is from Vecdo, the app: the user wrote nothing. You wanted to do this step, and it was set aside for them:\n\n> ${quoted}\n${where}\n`
   const then = 'Then go on with what is left, and say in your final answer what became of it.'
   return asks
-    ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and say why. ${then}`
-    : `${what}They have looked at it, and let you do exactly this, once, within a day. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, leave it, and say why. ${then}`
+    ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and close it with step_not_needed of ${HUB}. ${then}`
+    : `${what}They have looked at it, and let you do exactly this, once, within a day. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which says why to the user and ends that it comes back. ${then}`
 }
 
-/** Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. */
-export const spendAside = (label: string): string =>
-  `It works with "${label}", which costs money, and only you decide how much more it may spend. That is on your list.`
+/**
+ * Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. `listed`: it stands
+ * on their list, where they decide it, and else with full permission, where the budget that they set decides.
+ */
+export const spendAside = (label: string, listed: boolean): string =>
+  `It works with "${label}", which costs money, and only you decide how much more it may spend. ${
+    listed
+      ? 'That is on your list.'
+      : 'It goes on when you give it another account, or set a higher budget for a month in Settings › Accounts.'
+  }`
 
 /** Why nothing of a line has run, before how the same is done in another way: with full permission, and else. */
 const NOT_THIS_WAY: Record<Way, { full: string; else: string }> = {
@@ -1301,13 +1334,13 @@ const NOT_THIS_WAY: Record<Way, { full: string; else: string }> = {
 }
 const THIS_WAY: Record<Way, string> = {
   plain:
-    'Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
+    'Do the same with plain commands, one after the other, each with its program and its paths written out, so that Vecdo can read each of them first: no script that is made or fetched on the way, no eval, and no variable in the place of a command or of the statements for a database. Each is looked at by itself. What does not go that way, leave out, go on with the rest, and say so in your final answer.',
   alone:
     'Do each thing in a line of its own, with nothing else in it but cd, and with its paths or names written out. What one command takes away at once, like several files that one rm names, is one thing. Then Vecdo keeps first what goes, where it can, and each is looked at by itself.',
-  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use only the user changes, so say in your final answer what waits for them.',
+  own: 'Push only the branch of this task, by its name, to the remote that the repository had before, and open a pull request for it. What others use changes only when the user asked for it, so say in your final answer what was left out.',
 }
 
-/** How an agent is told to do something in another way first, so that nobody has to be asked. `full`: as `asideWords`. */
+/** How an agent is told to do something in another way first, so that nobody has to be asked. `full`: with full permission. */
 export const wayWords = (way: Way, full = false): string =>
   `Nothing of this has run: ${NOT_THIS_WAY[way][full ? 'full' : 'else']}. ${THIS_WAY[way]}`
 

@@ -33,6 +33,35 @@ export interface AsideItem {
   state: AsideState
 }
 
+/** Which of them matter first, by what comes of them: what others use, then data, and scripts last. */
+const WEIGHT: Record<Decision['category'], number> = {
+  ...{ push: 0, deploy: 0, publish: 0, data: 1, history: 1, secret: 2, signIn: 2, spend: 2, tool: 3, guard: 4 },
+  question: 5,
+}
+const UNREAD = 'Run a script that Vecdo cannot read first'
+const weightOf = ({ category, title }: Pick<BotAside, 'category' | 'title'>): number =>
+  asideTitle(title) === UNREAD ? 5 : (WEIGHT[category] ?? 5)
+
+/** Those that matter most first, and of the same the newest. */
+export const byWeight = (list: readonly BotAside[]): BotAside[] =>
+  list.toSorted((a, b) => weightOf(a) - weightOf(b) || b.at - a.at)
+
+/**
+ * One of them in a line, so that no two look the same, as the owner asked on 2026-12-26: what it is, and what tells it
+ * from the others: a short command as it stands, else what its agent says that it is for, in quotes, as nobody checked it.
+ */
+export function asideName({ title, detail, about }: Pick<BotAside, 'title' | 'detail' | 'about'>): {
+  name: string
+  which: string
+} {
+  const name = asideTitle(title) === UNREAD ? 'Run a script' : asideTitle(title)
+  const lines = (detail ?? '').trim().split('\n')
+  const [first = ''] = lines
+  if (lines.length === 1 && first.length > 0 && first.length <= SHORT) return { name, which: first }
+  return { name, which: about ? `“${about}”` : first }
+}
+const SHORT = 90
+
 /**
  * The list as the chat of the bot shows it. One that the user decided here stays in its place, so that nothing else
  * comes under the pointer and they see what became of it, until they leave the chat.
@@ -45,7 +74,7 @@ export function asideItems(
   const listed = new Set(list.map(({ decisionId }) => decisionId))
   const gone = [...decided.values()].filter(({ decisionId }) => !listed.has(decisionId))
   return [...list, ...gone]
-    .toSorted((a, b) => b.at - a.at)
+    .toSorted((a, b) => weightOf(a) - weightOf(b) || b.at - a.at)
     .flatMap((aside) => {
       const state = decisionOf(aside.decisionId)?.aside?.state ?? (listed.has(aside.decisionId) ? 'open' : null)
       return state ? [{ aside, state }] : []
@@ -97,6 +126,8 @@ export function decidedWords(state: AsideState | null, asks: boolean): string | 
   if (state === 'used') return asks ? 'Its task came to it.' : 'Done, as you let it.'
   if (state === 'dropped') return 'Dropped. Its task does not do it.'
   if (state === 'same') return 'It is on your list again.'
+  if (state === 'left') return 'Left out. Nobody is asked about it.'
+  if (state === 'closed') return 'Closed. Its task does not need it any more.'
   return null
 }
 
@@ -110,7 +141,10 @@ export function insteadWords(
   first: Pick<Decision, 'aside'> | null = null,
 ): string | null {
   const state = decision?.aside?.state
+  if (state === 'closed' && (answered.instead === 'aside' || answered.instead === 'left'))
+    return `Not done, and not needed any more.${decision?.aside?.why ? ` ${decision.aside.why}` : ''}`
   if (answered.instead !== 'aside' || !decision || !state || state === 'open') return insteadLine(answered)
+  if (state === 'left') return insteadLine({ ...answered, instead: 'left' })
   if (state === 'dropped') return 'It was set aside for you, and you dropped it.'
   if (state === 'same') {
     if (first?.aside?.state === 'dropped') return 'You dropped this before. The task goes on without it.'

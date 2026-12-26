@@ -86,7 +86,7 @@ export interface AwayRow {
 
 /** The rest in numbers, a row for each. What finished is always told, also that nothing did. */
 export function awayRows(away: BotAway, now: number): AwayRow[] {
-  const { finished, runs, pulls, working, allowed, done: passed, answered, off, spent, aside, to } = away
+  const { finished, runs, pulls, working, allowed, done: passed, answered, off, spent, aside, leftOut = 0, to } = away
   const tasks = [
     finished > 0 ? count(finished, 'task') : '',
     runs > 0 ? count(runs, 'run of automations', 'runs of automations') : '',
@@ -102,7 +102,8 @@ export function awayRows(away: BotAway, now: number): AwayRow[] {
     ...row('Decided', questionWords(answered), answered.bot + answered.itself > 0 ? 'answered' : null),
     ...row('Nothing ran', offWords(off, now)),
     ...row('Spent', spent > 0 ? `$${spent.toFixed(2)} with API keys` : ''),
-    ...row('Set aside', aside > 0 ? `${aside} for you to decide` : ''),
+    ...row('Set aside', aside > 0 ? `${count(aside, 'step')} not done` : ''),
+    ...row('Left out', leftOut > 0 ? `${count(leftOut, 'step')} that you did not ask for` : ''),
   ]
 }
 

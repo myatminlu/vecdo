@@ -171,7 +171,8 @@ export const letDoIn = ({ letDo }: Pick<Extract<TurnEvent, { type: 'message.adde
 function answeredBy({ byBot, instead }: Extract<TurnEvent, { type: 'decision.answered' }>): string {
   if (instead === 'let') return 'Vecdo, as the user let it do this before, from their list'
   // Also in a task that the user leads, with full permission.
-  if (instead) return `Vecdo, not the user${instead === 'aside' ? ', who has not decided it' : ''}`
+  if (instead)
+    return `Vecdo, not the user${instead === 'aside' || instead === 'left' ? ', who has not decided it' : ''}`
   return byBot ? 'Vecdo Bot, not the user' : 'User'
 }
 
@@ -192,7 +193,15 @@ function reviewed({ ok, findings, unseen = '' }: Extract<TurnEvent, { type: 'rev
 /** The last commands with what became of them. A turn can have hundreds. */
 function commandsIn(events: TurnEvent[]): string[] {
   const became = ({ ok, instead }: Extract<TurnEvent, { type: 'tool.finished' }>) =>
-    instead === 'aside' ? 'set aside for the user' : instead ? 'not run' : ok ? 'ok' : 'failed'
+    instead === 'aside'
+      ? 'set aside for the user'
+      : instead === 'left'
+        ? 'left out'
+        : instead
+          ? 'not run'
+          : ok
+            ? 'ok'
+            : 'failed'
   const results = new Map(events.flatMap((e) => (e.type === 'tool.finished' ? [[e.id, became(e)]] : [])))
   return events
     .filter((event) => event.type === 'tool.started')
@@ -215,6 +224,8 @@ const ASIDE_NOW: Record<Aside['state'], string> = {
   allowed: 'who lets its task do it once',
   used: 'who let its task do it',
   dropped: 'who does not want it',
+  left: 'who is not asked',
+  closed: 'and not needed any more',
 }
 
 /** After an answer that Vecdo Bot or Vecdo itself gave, so that nobody takes it for a decision of the user. */
@@ -223,6 +234,7 @@ export function notTheirs(
 ): string {
   // That its agent decides it itself says who says it.
   if (!(decision.byBot || decision.byVecdo) || isLeftToAgent(decision.answer)) return ''
+  if (decision.aside?.state === 'left') return ' (left out with full permission: nobody asked the user)'
   if (decision.aside) return ` (set aside for the user, ${ASIDE_NOW[decision.aside.state]})`
   if (decision.bot?.way || decision.way) return ' (told to do it in another way first: the user has not decided it)'
   if (!decision.byBot) return ''

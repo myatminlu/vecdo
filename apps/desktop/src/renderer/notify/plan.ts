@@ -260,7 +260,7 @@ export function botNotes(
   const more = { actions: [], reply: false, group: 'bot', whenIdle: true }
   if (halted && prefs.kinds.bot && isNews(halted.at, last.halted)) {
     const asks = bot?.everything
-      ? 'Its tasks go on, and you are still not asked: Vecdo itself answers what they ask, or sets it aside for you.'
+      ? 'Its tasks go on, and you are still not asked: Vecdo itself answers what they ask, or leaves it out.'
       : 'It leads its tasks on, and what they ask comes to you.'
     show.push({
       ...{ id: `bot:halted:${halted.at}`, title: `${BOT_NAME} answers nothing for you any more` },

@@ -3174,7 +3174,7 @@ export class Runner {
       (text) => known().hide(text),
     )
     /** The commands that nobody was asked about and that did not run, by the id of their step. */
-    const notRun = new Map<string, 'aside' | 'way'>()
+    const notRun = new Map<string, 'aside' | 'left' | 'way'>()
     /** Commands take as long as they take, and so do answers of the user. */
     const wait = async <T>(work: Promise<T>): Promise<T> => {
       const id = randomUUID()
@@ -3345,9 +3345,10 @@ export class Runner {
       .catch((error) => (error instanceof JudgedAgain ? ('again' as const) : null))
     running?.own.delete(id)
     if (usd === 'again') return this.#allowSpending(turn, accountId)
-    // Set aside for the user, who is not asked now: nothing of this task can go on without it, so the task waits for
-    // them, and only it. They did not say that it may not spend more.
-    if (usd === null && this.#store.isOnList(id)) void this.pause(turn.id, 'user', spendAside(label))
+    // Set aside for the user, who is not asked now, or left out: nothing of this task can go on without it, so the task
+    // waits for them, and only it. They did not say that it may not spend more.
+    if (usd === null && (this.#store.isOnList(id) || this.#store.isLeftOut(id)))
+      void this.pause(turn.id, 'user', spendAside(label, this.#store.isOnList(id)))
     if (usd === null || left === 0) return false
     const granted = Math.min(usd, left)
     this.#store.allowSpending({ id, chatId: turn.chatId, accountId, usd: granted })

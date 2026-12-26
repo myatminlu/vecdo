@@ -28,8 +28,12 @@
   background: var(--status-waiting);
 }
 
-.aside {
+.words {
   background: var(--status-running);
+}
+
+.left {
+  background: var(--text-quiet);
 }
 
 .never {
