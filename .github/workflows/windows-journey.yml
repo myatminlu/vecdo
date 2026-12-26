@@ -1,0 +1,140 @@
+name: Windows journey
+
+# The whole way of a user of Vecdo on Windows, with the real installer (apps/desktop/scripts/win-journey): a new user,
+# from a double click on the installer over the setup, the agents that it installs, their sign-ins up to the page in the
+# browser, projects and the first answers from fakes in the guard, until Vecdo is removed; and a user who is in the
+# middle of the setup of an older version and opens the newer installer over it. Only by hand:
+#
+#   gh workflow run windows-journey.yml                        the installer that main makes now, before it is released
+#   gh workflow run windows-journey.yml -f commit=<sha>        the one that this commit makes
+#   gh workflow run windows-journey.yml --ref <branch>         the one that a branch makes
+#   gh workflow run windows-journey.yml -f version=0.1.7       one that is published
+#
+# The runners are not like the computer of a user: windows-11-arm is a Windows 11 with the guard of Vecdo, but with an ARM
+# processor, on which the app of x64 runs translated. windows-latest is a Windows Server of x64 without the guard, like a
+# Windows 10: there Vecdo has to say so, and the rest of the way is that of a user who gives their projects Full access.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: A version that is published, like 0.1.7. Empty for the installer that this branch makes
+        type: string
+        default: ""
+      commit:
+        description: The commit whose installer is made, when no version is given, like one of main. Empty for the newest
+        type: string
+        default: ""
+      before:
+        description: The published version whose setup the user left in the middle before they open this installer
+        type: string
+        default: "0.1.7"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-journey
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  BEFORE: ${{ inputs.before || '0.1.7' }}
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      ways: ${{ steps.ways.outputs.ways }}
+    steps:
+      # Its own version is no newer one.
+      - id: ways
+        shell: bash
+        run: |
+          if [ "$VERSION" = "$BEFORE" ]; then ways='["new"]'; else ways='["new", "over"]'; fi
+          echo "ways=$ways" >> "$GITHUB_OUTPUT"
+      - if: env.VERSION == ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+      - if: env.VERSION == ''
+        uses: pnpm/action-setup@v6
+      - if: env.VERSION == ''
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - if: env.VERSION == ''
+        run: pnpm install --frozen-lockfile
+      # Not in bash, whose tar takes the C: of a path for a server. The number is one that no release has, so that this
+      # Vecdo neither finds a newer one while it is tried, nor is taken for one.
+      - if: env.VERSION == ''
+        run: pnpm win
+        env:
+          VECDO_VERSION: 99.0.0
+      - if: env.VERSION == ''
+        shell: bash
+        run: |
+          git log -1 --format='The installer of %H, %s' >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/installer"
+          cp apps/desktop/dist/Vecdo-Setup-*.exe "$RUNNER_TEMP/installer/"
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          get() { gh release download "v$1" --repo "$GITHUB_REPOSITORY" --dir "$2" --pattern "Vecdo-Setup-$1.exe"; }
+          mkdir -p "$RUNNER_TEMP/installer" "$RUNNER_TEMP/before"
+          if [ -n "$VERSION" ]; then get "$VERSION" "$RUNNER_TEMP/installer"; fi
+          get "$BEFORE" "$RUNNER_TEMP/before"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: journey-installer
+          path: ${{ runner.temp }}/installer/*.exe
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@v7
+        with:
+          name: journey-before
+          path: ${{ runner.temp }}/before/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  journey:
+    needs: installer
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-11-arm, windows-latest]
+        way: ${{ fromJSON(needs.installer.outputs.ways) }}
+    name: ${{ matrix.way }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v7
+        with:
+          name: journey-installer
+          path: installer
+      - if: matrix.way == 'over'
+        uses: actions/download-artifact@v7
+        with:
+          name: journey-before
+          path: before
+      - name: The journey
+        shell: pwsh
+        env:
+          WAY: ${{ matrix.way }}
+          JOURNEY_GUARD: ${{ matrix.os == 'windows-11-arm' && 'here' || 'none' }}
+        run: |
+          if ($env:WAY -eq 'over') { $env:JOURNEY_BEFORE = (Get-Item before/*.exe).FullName }
+          node apps/desktop/scripts/win-journey/run.mjs (Get-Item installer/*.exe).FullName
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: journey-${{ matrix.way }}-${{ matrix.os }}
+          path: C:\journey\out
+          if-no-files-found: warn
+          retention-days: 14
