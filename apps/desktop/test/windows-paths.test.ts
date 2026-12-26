@@ -102,6 +102,44 @@ test('a command is shown without the folder of its task, however an agent writes
   expect(fromFolder('type \\\\server\\share\\task\\a.ts', '\\\\server\\share\\task')).toBe('type a.ts')
 })
 
+test('what a command does with the folder of its task itself is always seen, also in quotes in quotes', () => {
+  const folder = 'C:\\Users\\Myat Min\\vecdo\\fix (1)'
+  const inBash = '/c/Users/Myat Min/vecdo/fix (1)'
+  const short = (command: string) => withoutFolder(command, folder)
+  expect(short(`pwsh -Command "Remove-Item -Recurse \\"${folder}\\""`)).toBe(
+    'pwsh -Command "Remove-Item -Recurse \\".\\""',
+  )
+  expect(short(`pwsh -c "rm \\"${folder}\\\\\\" -Recurse"`)).toBe('pwsh -c "rm \\".\\" -Recurse"')
+  expect(short(`pwsh -c "rm \\"${folder}\\src\\""`)).toBe('pwsh -c "rm \\"src\\""')
+  expect(short(`powershell -Command "Remove-Item -Recurse '${folder}'"`)).toBe(
+    'powershell -Command "Remove-Item -Recurse ."',
+  )
+  // With a slash at its end.
+  expect(short(`Remove-Item -Recurse ${folder}\\`)).toBe('Remove-Item -Recurse .')
+  expect(short(`git -C "${folder}\\" clean -fdx`)).toBe('git -C . clean -fdx')
+  expect(short(`rm -rf '${inBash}/' x`)).toBe('rm -rf . x')
+  expect(short(`cd ${folder}\\ && rm -rf *`)).toBe('rm -rf *')
+  expect(short(`rmdir /s /q ${folder}\\ & del ${folder}`)).toBe('rmdir /s /q . & del .')
+  // A name that a command would read as something else stays whole.
+  expect(short(`rm ${folder}\\-rf`)).toBe(`rm ${folder}\\-rf`)
+  expect(short(`rm ${folder}\\~`)).toBe(`rm ${folder}\\~`)
+  expect(short(`& { rm ${folder}\\}`)).toBe(`& { rm ${folder}\\}`)
+  expect(short(`cmd /c rd ^"${folder}\\^"`)).toBe(`cmd /c rd ^"${folder}\\^"`)
+  // In the middle of a longer path it is another folder.
+  for (const other of [`rm -rf ~${inBash}/src`, `rm -rf "$OUT"${inBash}/src`, `rm -rf \\\\?\\${folder}\\src`]) {
+    expect(short(other)).toBe(other)
+  }
+  expect(short(`tool --in=${inBash}/a.ts > "${inBash}/b.ts"`)).toBe('tool --in=a.ts > "b.ts"')
+  // The same elsewhere.
+  const there = (command: string) => withoutFolder(command, '/work/task')
+  expect(there('rm -rf /work/task/')).toBe('rm -rf .')
+  expect(there('git -C "/work/task/" clean -fdx')).toBe('git -C . clean -fdx')
+  expect(there('cd /work/task/ && rm -rf /work/task/*')).toBe('rm -rf *')
+  expect(there('sh -c "rm -rf \\"/work/task\\""')).toBe('sh -c "rm -rf \\".\\""')
+  expect(there('sh -c "rm -rf \\"/work/task/src\\""')).toBe('sh -c "rm -rf \\"src\\""')
+  expect(fromFolder('rm -rf /work/task/ /work/task/a', '/work/task')).toBe('rm -rf /work/task/ a')
+})
+
 test('the way from a folder is written as git writes it, and Windows tells no capitals from small letters', () => {
   expect(wayFrom('C:\\Task', 'c:\\task\\src\\app.ts')).toBe('src/app.ts')
   expect(wayFrom('C:\\Task', 'C:\\Task')).toBe('')
@@ -180,6 +218,10 @@ test('a path in the home folder is short on Windows too, on every screen', () =>
   expect(shortPath('Users/me/shop', '/Users/me')).toBe('Users/me/shop')
   expect(plainOf([{ k: 'folder', path: `${HOME}\\shop` }], () => null, HOME)).toBe('~\\shop')
   expect(shortCommand(`del ${HOME}\\shop\\a.txt ${HOME}/b.txt`, HOME)).toBe('del ~\\shop\\a.txt ~/b.txt')
+  expect(shortCommand('rm "/c/users/myat min/a.txt" "c:/Users/Myat Min/b.txt"', HOME)).toBe('rm "~/a.txt" "~/b.txt"')
+  expect(shortCommand(`rd ${HOME}-2\\shop D:/c/Users/Myat Min/x`, HOME)).toBe(
+    `rd ${HOME}-2\\shop D:/c/Users/Myat Min/x`,
+  )
 })
 
 test('the details of a key name the place where Windows keeps it', async () => {

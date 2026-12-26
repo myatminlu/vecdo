@@ -30,7 +30,7 @@ import {
   WorkClock,
   writerOf,
 } from '@vecdo/protocol'
-import { isOfWindows, namesIn } from '../../shared/paths.ts'
+import { isOfWindows, writtenAs } from '../../shared/paths.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
@@ -1020,42 +1020,33 @@ export function workedFor(ms: number): string {
 
 /**
  * A command without the folder of the task, which agents put in front of almost every command: "cd <folder>; npm test"
- * is "npm test", and "<folder>/apps/web" is "apps/web".
+ * is "npm test", and "<folder>/apps/web" is "apps/web". What a command does with the folder itself always names it, as
+ * ".", also with a slash at its end or in quotes in quotes, because the user reads here what they allow.
  */
 export function withoutFolder(command: string, folder: string | null): string {
   if (!folder) return command
-  const { itself, goes, any } = folderIn(folder)
-  return fromFolder(command.replace(new RegExp(`^${goes} ${itself}\\s*(?:;|&&)\\s*`, any), ''), folder).replace(
-    new RegExp(`(^|[\\s"'=])${itself}(?=[\\s"';]|$)`, `g${any}`),
-    '$1.',
+  const { path, slash, flags } = writtenAs(folder)
+  const goes = isOfWindows(folder) ? '(?:cd(?: /d)?|Set-Location)' : 'cd'
+  const itself = `(^|[\\s=]|(?<!\\\\)["'])${inQuotes(path, `${slash}*`)}(?=[\\s"';]|$)`
+  return fromFolder(
+    command.replace(new RegExp(`^${goes} ${inQuotes(path, `${slash}*`)}\\s*(?:;|&&)\\s*`, flags), ''),
+    folder,
   )
-}
-
-/** A command with the paths in a folder as they are named from there: "<folder>/apps/web" is "apps/web". */
-export function fromFolder(command: string, folder: string): string {
-  const { itself, divider, any } = folderIn(folder)
-  return command.replace(new RegExp(`${itself}${divider}`, `g${any}`), '')
+    .replace(new RegExp(itself, `g${flags}`), '$1.')
+    .replace(new RegExp(`(\\\\["'])${path}${slash}*?(?=\\\\["'])`, `g${flags}`), '$1.')
 }
 
 /**
- * How a folder is written in a command, as patterns: `itself`, also in quotes, what divides it from what lies in it, and
- * what goes there. On Windows agents write it with `\` or `/`, in capitals or not, and like /c/Code in Git Bash.
+ * A command with the paths in a folder as they are named from there: "<folder>/apps/web" is "apps/web". Only where a
+ * name follows, so that the folder itself is never left out.
  */
-function folderIn(folder: string) {
-  const windows = isOfWindows(folder)
-  const [first = '', ...names] = namesIn(folder)
-  const drive = /^([a-z]):$/i.exec(first)?.[1]
-  const top = drive ? `(?<![\\w:.])(?:${drive}:|/${drive})` : `[\\\\/]{2}${escaped(first)}`
-  const path = windows ? [top, ...names.map(escaped)].join('[\\\\/]+') : escaped(folder.replace(/\/+$/, ''))
-  return {
-    itself: `(?:"${path}"|'${path}'|${path})`,
-    divider: windows ? '[\\\\/]+' : '/',
-    goes: windows ? '(?:cd(?: /d)?|Set-Location)' : 'cd',
-    any: windows ? 'i' : '',
-  }
+export function fromFolder(command: string, folder: string): string {
+  const { path, slash, flags } = writtenAs(folder)
+  return command.replace(new RegExp(`${inQuotes(path)}${slash}+(?=[^\\s"'\`\\\\/;&|<>),}\\]^~#-])`, `g${flags}`), '')
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/** A pattern of a path, also in quotes, with what may stand at its end. A quote after `\` is one of a text in quotes. */
+const inQuotes = (path: string, end = '') => `(?:(?<!\\\\)"${path}${end}"|(?<!\\\\)'${path}${end}'|${path}${end})`
 
 /** A merge that its task asked for, and whose turn ended before it did. */
 const cutOff = (merge: DeciderMerge): DeciderMerge => ({

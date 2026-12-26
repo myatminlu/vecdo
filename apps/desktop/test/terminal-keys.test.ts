@@ -40,4 +40,8 @@ test('Ctrl+C copies what is selected in the terminal of Windows, and else stops 
   expect(clipboardKey(press('V', { shiftKey: true }), true, 'linux')).toBe('paste')
   expect(clipboardKey(press('c'), true, 'darwin')).toBeNull()
   expect(clipboardKey(press('x'), true, 'win32')).toBeNull()
+  // The letter counts and not its place, as on Dvorak, where K is on the key of V, but for keys without Latin letters.
+  expect(clipboardKey(press('k', { code: 'KeyV' }), true, 'win32')).toBeNull()
+  expect(clipboardKey(press('v', { code: 'Period' }), true, 'win32')).toBe('paste')
+  expect(clipboardKey(press('ဗ', { code: 'KeyV' }), true, 'win32')).toBe('paste')
 })

@@ -53,3 +53,21 @@ export function shortPath(path: string, home: string | null): string {
   if (way === '') return '~'
   return isOfWindows(path) ? `~\\${way.replaceAll('/', '\\')}` : `~/${way}`
 }
+
+/** Text as the source of a pattern that means exactly it. */
+export const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * How a folder is written in a command, as the source of a pattern: `path` without a slash at its end, and `slash` for
+ * what divides names there. On Windows agents write it with `\` or `/`, in capitals or not, and like /c/Code in Git
+ * Bash. What only has it in the middle, like `D:/c/Code` or `"$OUT"/c/Code`, is another place.
+ */
+export function writtenAs(folder: string): { path: string; slash: string; flags: '' | 'i' } {
+  if (!isOfWindows(folder)) return { path: escaped(folder.replace(/\/+$/, '')), slash: '/', flags: '' }
+  const slash = '[\\\\/]'
+  const [first = '', ...names] = namesIn(folder)
+  const drive = /^([a-z]):$/i.exec(first)?.[1]
+  const inBash = `(?<=(?:^|[\\s=(<>,;|&])\\\\?["'\`]?)/${drive}`
+  const top = `(?:(?<![\\w:.\\\\/])${drive ? `${drive}:|${inBash}` : `${slash}{2,}${escaped(first)}`})`
+  return { path: [top, ...names.map(escaped)].join(`${slash}+`), slash, flags: 'i' }
+}

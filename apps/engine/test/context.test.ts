@@ -482,7 +482,10 @@ test('agents hear about the other repositories of the product, which they may re
   const backend = temporaryRepository()
   const web = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
   const set = (paths: string[]) => client.request('project.repositories', { projectId: project.id, paths })
-  expect((await set([backend, web.path, backend])).repositories).toEqual([backend, web.path])
+  // Windows tells no capitals from small letters: the same folder comes in once, and stays as the project has it.
+  const again = (path: string) => (process.platform === 'win32' ? path.toUpperCase() : path)
+  expect((await set([backend, web.path, again(backend)])).repositories).toEqual([backend, web.path])
+  expect((await set([again(backend), web.path])).repositories).toEqual([backend, web.path])
   expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.repositories).toEqual([
     backend,
     web.path,
@@ -498,6 +501,7 @@ test('agents hear about the other repositories of the product, which they may re
   await expect(set(['backend'])).rejects.toMatchObject({ code: 'invalid', message: 'Give the whole path of backend' })
   await expect(set([join(backend, 'missing')])).rejects.toMatchObject({ code: 'not_found' })
   await expect(set([project.path])).rejects.toMatchObject({ code: 'invalid' })
+  await expect(set([again(project.path)])).rejects.toMatchObject({ code: 'invalid' })
   mkdirSync(join(project.path, 'inside'))
   await expect(set([join(project.path, 'inside')])).rejects.toMatchObject({ code: 'invalid' })
   expect((await set([])).repositories).toEqual([])

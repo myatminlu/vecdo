@@ -2,8 +2,9 @@ import type { KeyPress } from './tools.ts'
 
 // Outside a Mac, Ctrl is the key of the app and that of the shell. Without React, so that tests can check it.
 
+/** Where the keys write no Latin letters, like Burmese, the place of the key says which one it is, and nowhere else. */
 const isLetter = (event: KeyPress, letter: string) =>
-  event.key.toLowerCase() === letter || event.code === `Key${letter.toUpperCase()}`
+  /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() === letter : event.code === `Key${letter.toUpperCase()}`
 
 /**
  * Whether a key belongs to the shell of the terminal that has the keys, before the app: outside a Mac Ctrl with a letter
