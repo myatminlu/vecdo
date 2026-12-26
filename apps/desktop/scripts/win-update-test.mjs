@@ -61,6 +61,14 @@ const userData = join(process.env.APPDATA, 'Vecdo')
 const data = join(homedir(), 'vecdo')
 const marker = join(data, 'update-test-marker.txt')
 const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+/** Where the installers of the agents put their programs. The test takes them away, so that Vecdo installs them anew. */
+const agentPrograms = [
+  join(homedir(), '.local', 'bin', 'claude.exe'),
+  join(homedir(), '.local', 'share', 'claude'),
+  join(homedir(), '.codex', 'packages'),
+  join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex'),
+  join(process.env.LOCALAPPDATA, 'agy', 'bin'),
+]
 const step = (text) => console.log(`\n▸ ${text}`)
 const at = () => new Date().toISOString().slice(11, 23)
 
@@ -440,12 +448,14 @@ try {
   const earlier = join(installed, 'Uninstall Vecdo.exe')
   if (existsSync(earlier)) execFileSync(earlier, ['/S'])
   await until('an earlier Vecdo of a test to go', () => !existsSync(installed), 120)
-  for (const folder of [data, userData, pendingFolder]) rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  for (const path of [data, userData, pendingFolder, ...agentPrograms])
+    rmSync(path, { recursive: true, force: true, maxRetries: 5 })
   execFileSync(join(beforeFolder, `Vecdo-Setup-${BEFORE}.exe`), ['/S'], { stdio: 'inherit' })
   await until('the install', () => versionOf() === BEFORE, 120)
   console.log(`  installed: ${versionOf()} in ${installed}`)
   const updateConfig = join(installed, 'resources', 'app-update.yml')
-  if (/^provider: github$/m.test(readFileSync(updateConfig, 'utf8'))) {
+  const isRelease = /^provider: github$/m.test(readFileSync(updateConfig, 'utf8'))
+  if (isRelease) {
     console.log(`  ${BEFORE} is a real release: only where it looks for updates is changed`)
     writeFileSync(updateConfig, `provider: generic\nurl: ${FEED}\nupdaterCacheDirName: vecdo-updater\n`)
   }
@@ -522,8 +532,15 @@ try {
   const engine = programs.now(engineNumber())
   const vecdo = programs.now(app.pid)
   if (!engine || !vecdo) throw new Error('The engine and the app are not among the programs')
+  // The programs themselves tell what a restart cuts off: 0.1.7 stops them without a question.
+  let running = installersOf(programs.of(engine))
   if (!(await window.run(clickRestart))) throw new Error('The card has no Restart')
   let asked = await question()
+  if (!asked && running.size > 0) {
+    const stopped = `Vecdo ${BEFORE} asks nothing before it stops the installers of ${[...running.keys()].join(', ')}`
+    if (!isRelease) throw new Error(stopped)
+    console.log(`  ${at()} ${stopped}`)
+  }
   if (asked) {
     console.log(`  ${at()} it asks first: "${asked}"`)
     await window.shot(join(dist, 'update-test-asks.png'))
@@ -534,17 +551,18 @@ try {
     await sleep(1500)
     if (ended() || !programs.now(vecdo.id) || programs.now(engineNumber())?.key !== engine.key)
       throw new Error('"Not now" stopped Vecdo')
+    // One may have finished by itself meanwhile, but not all at once.
+    running = installersOf(programs.of(engine))
+    const goOn = [...before].filter(([agent, one]) => running.get(agent)?.key === one.key).map(([agent]) => agent)
     if (!(await window.run(clickRestart))) throw new Error('After "Not now" the card has no Restart')
     asked = await question()
-    // One may have finished by itself meanwhile, but not all at once.
-    const now = installersOf(programs.of(engine))
-    const goOn = [...before].filter(([agent, one]) => now.get(agent)?.key === one.key).map(([agent]) => agent)
     console.log(`  ${at()} "Not now": Vecdo goes on, and so do the installers of ${goOn.join(', ') || 'no agent'}`)
     if (asked && before.size > 0 && goOn.length === 0) throw new Error('"Not now" stopped the installers')
     if (asked) console.log(`  It asks again: "${asked}"`)
   }
-  const cut = Object.values(AGENTS).filter((agent) => asked?.includes(agent))
-  console.log(`  ${at()} Restart, while ${cut.join(', ') || 'no agent'} is being installed`)
+  // Vecdo also names one whose installer is still being fetched, and has no program yet.
+  const cut = Object.values(AGENTS).filter((agent) => running.has(agent) || asked?.includes(agent))
+  console.log(`  ${at()} Restart. Installers that ran just before: ${[...running.keys()].join(', ') || 'none'}`)
   await until(
     'the app to quit',
     async () => {
@@ -633,37 +651,46 @@ try {
   if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
   await until('Settings', () => window.run(pressWords, 'nav[aria-label="Sidebar"]', 'Settings'), 30)
   await until('Accounts in Settings', () => window.run(pressWords, 'nav[aria-label="Settings"]', 'Accounts'), 30)
-  /** The row of an agent, once Vecdo has looked for it. */
-  const rowOf = async (agent) => {
-    await window.run(pressWords, '[role=tablist]', agent)
-    const row = await window.run(programRow, agent)
-    return row && !row.words.includes('Looking for it') ? row : null
+  /** The row of an agent once `check` holds, which is looked for in its tab. */
+  const rowOnce = async (agent, what, check, seconds) => {
+    let said = 'nothing'
+    const look = async () => {
+      await window.run(pressWords, '[role=tablist]', agent)
+      const row = await window.run(programRow, agent)
+      if (row) said = `"${row.words}" [${row.buttons.join('] [')}]`
+      if (row?.words.includes('failed')) throw new Error(`${agent} was not installed`)
+      return row && check(row) ? said : null
+    }
+    return until(`${agent} ${what}`, look, seconds).catch((error) => {
+      throw new Error(`${error.message}. Settings say of ${agent}: ${said}`)
+    })
   }
-  const isThere = (row) => !row.words.includes('Not found') && !row.buttons.some((words) => words.startsWith('Install'))
+  // Only a program that runs says its version. One that an installer left broken has a path, and no Install.
+  const runs = (row) => row.words.includes(', version ')
   const again = []
   for (const agent of cut) {
-    const row = await until(`${agent} in Settings`, () => rowOf(agent), 60)
-    console.log(`  ${agent}: "${row.words}" [${row.buttons.join('] [')}]`)
-    // Its installer had done all just before the restart.
-    if (isThere(row)) continue
-    if (!(await window.run(pressWords, 'body', 'Install'))) throw new Error(`${agent} was cut off, and has no Install`)
-    again.push(agent)
+    const here = await rowOnce(
+      agent,
+      'to say its version, or to have Install',
+      (row) => runs(row) || row.buttons.includes('Install'),
+      60,
+    )
+    console.log(`  ${agent}: ${here}`)
+    if (await window.run(pressWords, 'body', 'Install')) again.push(agent)
+    else console.log(`  ${agent} runs: its installer had done all before the restart stopped it.`)
   }
   await window.shot(join(dist, 'update-test-again.png'))
   for (const agent of again) {
-    const row = await until(
-      `${agent} to be installed again`,
-      async () => {
-        const row = await rowOf(agent)
-        if (row?.words.includes('failed')) throw new Error(`${agent} was not installed again: ${row.words}`)
-        return row && isThere(row) ? row : null
-      },
-      600,
-    )
-    console.log(`  ${at()} ${agent} is installed again: "${row.words}"`)
+    const here = await rowOnce(agent, 'to be installed again', runs, 600)
+    console.log(`  ${at()} ${agent} is installed again: ${here}`)
   }
   await window.shot(join(dist, 'update-test-installed.png'))
-  if (cut.length === 0) console.log('  No agent was being installed at the restart: there is nothing to install again.')
+  if (again.length === 0) {
+    const nothing = 'No agent was cut off by the restart, so this run proves nothing about installing one again'
+    // A release may be faster with its agents. What is built here has to prove it.
+    if (!isRelease) throw new Error(nothing)
+    console.log(`  ${nothing}.`)
+  }
   ok = true
   console.log(`\n✓ Vecdo ${BEFORE} updated itself to ${AFTER} from latest.yml, checked its sha512, and started again.`)
 } catch (error) {
