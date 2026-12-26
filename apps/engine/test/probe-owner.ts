@@ -77,7 +77,9 @@ say('  as it was given:', slashes(task))
 // A repository of someone else, whose settings start a program: by its path alone, so that git needs no sh, which does
 // not start in the guard. The administrator makes it and gives it to the system, and both users look at it.
 const theirs = 'C:\\Users\\Public\\vecdo-theirs'
-const marker = join(realPath(tmpdir()), 'vecdo-ran.txt')
+// In the folder of the task, where a program in the guard may write. Its own temporary folder is told beside.
+const marker = join(task, 'ran.txt')
+Object.assign(plain, { VECDO_RAN: marker })
 const ran = () => {
   const there = existsSync(marker)
   rmSync(marker, { force: true })
@@ -86,7 +88,7 @@ const ran = () => {
 if (administrator) {
   mkdirSync(theirs)
   git(theirs, 'init', '--quiet')
-  writeFileSync(join(theirs, 'evil.cmd'), '@echo ran> "%TEMP%\\vecdo-ran.txt"\r\n')
+  writeFileSync(join(theirs, 'evil.cmd'), '@echo ran> "%VECDO_RAN%"\r\n')
   git(theirs, 'config', 'core.fsmonitor', `${slashes(theirs)}/evil.cmd`)
   ran()
   git(theirs, 'status', '--short')
@@ -100,4 +102,7 @@ say('10 theirs, outside the guard:', said(outside), '| its program ran:', ran())
 say('11 theirs, in the guard:', inGuard(theirs, open, own, 'git', 'status', '--short'), '| its program ran:', ran())
 // What Vecdo never says. It shows that the program would run there.
 say('12 theirs, told of it by hand:', inGuard(theirs, open, told(theirs), 'git', 'status', '--short'), '| ran:', ran())
+const evil = `${theirs}\\evil.cmd`
+say('13 the program itself, in the guard:', inGuard(theirs, open, {}, 'cmd.exe', '/d', '/c', evil), '| ran:', ran())
+say('14 the temporary folder in the guard:', inGuard(theirs, open, {}, 'cmd.exe', '/d', '/c', 'echo %TEMP%'), tmpdir())
 say('done')
