@@ -14,6 +14,9 @@ name: Windows journey
 # processor, on which the app of x64 runs translated. windows-latest is a Windows Server of x64 without the guard, like a
 # Windows 10: there Vecdo has to say so, and the rest of the way is that of a user who gives their projects Full access.
 on:
+  # Only on this branch, which is never merged: the workflow is not on main yet, so nobody can start it by hand.
+  push:
+    branches: [vecdo/windows-install-together]
   workflow_dispatch:
     inputs:
       version:
