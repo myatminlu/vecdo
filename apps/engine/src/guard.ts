@@ -658,10 +658,12 @@ const WINDOWS_SECRET_READS = [
   'AppData/Roaming/terraform.d/credentials.tfrc.json',
   'AppData/Roaming/gnupg/private-keys-v1.d',
   '_netrc',
-  // The passwords and cookies of the browsers, and Local State with the key of their cookies.
+  // The passwords and cookies of the browsers, and Local State with the key of their cookies. The cookies by their folder
+  // Network and never by their file: a browser that runs shares it with nobody, and Windows then starts nothing in the
+  // guard whose policy names it (0x80070020), while a folder stays closed with all in it, also once the browser ended.
   ...WINDOWS_CHROMIUM.flatMap((data) => [
     `${data}/Local State`,
-    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network/Cookies*'].flatMap((file) => [
+    ...['Login Data*', 'Web Data*', 'Cookies*', 'Network'].flatMap((file) => [
       `${data}/${file}`,
       `${data}/*/${file}`,
       `${data}/Partitions/*/${file}`,
