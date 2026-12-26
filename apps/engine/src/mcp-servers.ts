@@ -35,6 +35,7 @@ import { cliMaintenance, ensureCliReady } from './install.ts'
 import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
+import { cachesIn } from './task-caches.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -871,8 +872,10 @@ export class McpServers {
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
+      // npx keeps its packages there too on Windows, where the guard closes the user's own cache (task-caches.ts).
+      const caches = isWindows ? cachesIn(join(folder, 'caches')) : {}
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({ ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
+        Object.entries(cleanEnv({ ...caches, ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )

@@ -21,6 +21,7 @@ on:
       - apps/engine/src/engine.ts
       - apps/engine/test/windows-antigravity.test.ts
       - apps/engine/test/powershell-modules.test.ts
+      - apps/engine/src/task-caches.ts
       - apps/engine/src/no-debugger.ts
       - apps/engine/test/no-debugger.test.ts
       - apps/engine/test/guard-history.test.ts
