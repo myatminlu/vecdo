@@ -8,7 +8,7 @@ import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, logoColour, Toggle } from '../parts/parts.tsx'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
-import { updateRow } from '../shell/update-plan.ts'
+import { pageVersion, updateRow } from '../shell/update-plan.ts'
 import { useCuts } from '../shell/use-cuts.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
@@ -401,7 +401,6 @@ function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; go
     now,
   )
   const { button } = row
-  const shown = status.state.kind === 'ready' ? status.state.version : status.version
   return (
     <>
       <SettingsHeading title="Updates" />
@@ -412,7 +411,7 @@ function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; go
           detail={
             row.whatsNew ? (
               <>
-                {row.detail} <WhatsNew version={shown}>What's new</WhatsNew>
+                {row.detail} <WhatsNew version={pageVersion(status)}>{row.link ?? "What's new"}</WhatsNew>
               </>
             ) : row.done !== undefined ? (
               <>

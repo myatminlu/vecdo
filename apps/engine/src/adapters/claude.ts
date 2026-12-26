@@ -340,7 +340,7 @@ export class ClaudeAdapter implements AgentAdapter {
       if (answers.size === questions.length) await process.finish(2_000)
     }
     clearTimeout(timer)
-    if (!answers.get('initialize')) throw new Error(process.stderr.trim() || 'Claude did not answer')
+    if (!answers.get('initialize')) throw process.ended('Claude did not answer')
     return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
@@ -372,7 +372,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const inbox = new Inbox()
     const reading = (async () => {
       for await (const line of process.lines) inbox.answered(line)
-      inbox.ended(process.stderr.trim() || 'Claude ended')
+      inbox.ended(process.ended('Claude ended').message)
     })()
     let late = false
     const timer = setTimeout(() => {
@@ -1188,7 +1188,7 @@ async function* follow(
     }
   }
   if (gaveUp && answered) return yield* end(answered)
-  throw new Error(process.stderr.trim() || 'Claude ended without a result')
+  throw process.ended('Claude ended without a result')
 }
 
 /** Turns the running total of the CLI into what was added each time. */

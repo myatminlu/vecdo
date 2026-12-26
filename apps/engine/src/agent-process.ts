@@ -6,10 +6,11 @@ import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
 import { withoutSecrets } from './masking.ts'
+import { type NotStarted, notStarted } from './not-started.ts'
 import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
 import { takeNewFolders } from './registered-path.ts'
-import { jobbed, noteStartFailure } from './windows-helper.ts'
+import { jobbed, noteStartFailure, programIn } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -54,6 +55,7 @@ export class AgentProcess {
   /** The end of what the CLI wrote to stderr. */
   stderr = ''
   readonly lines: AsyncIterable<string>
+  readonly #program: string
   readonly #child: ChildProcessWithoutNullStreams
   readonly #closed: Promise<void>
 
@@ -62,6 +64,7 @@ export class AgentProcess {
     command: string[],
     { cwd, env, givesWay = true }: { cwd: string; env: Record<string, string | undefined>; givesWay?: boolean },
   ) {
+    this.#program = programIn(command)
     // On Windows the helper keeps the CLI and what it starts in a job, which ends with the helper: when it is stopped,
     // and when the engine ends, which ends the helper. Windows has no sh for the watcher below.
     const [file = '', ...args] = isWindows ? jobbed(command) : command
@@ -114,6 +117,16 @@ export class AgentProcess {
     return this.#child.exitCode
   }
 
+  /** Why Windows did not start the CLI, `null` when nothing says so. */
+  get notStarted(): NotStarted | null {
+    return notStarted(this.stderr, this.#program)
+  }
+
+  /** Why it ended before its work was done: that it never started, else the last that it said, else `otherwise`. */
+  ended(otherwise: string): Error {
+    return this.notStarted ?? new Error(this.stderr.trim() || otherwise)
+  }
+
   /** Tells the CLI that nothing more will come, and ends it if it does not finish by itself. */
   async finish(graceMs = 10_000): Promise<void> {
     this.#child.stdin.end()
@@ -140,6 +153,8 @@ export interface LoginEnd {
   said: string
   /** How long it had waited for the browser when Vecdo ended it because of that, `null` when it ended otherwise. */
   waited: number | null
+  /** Windows did not start it: `said` says why, and what the user does about it. */
+  notStarted?: boolean
 }
 
 /**
@@ -172,14 +187,17 @@ export async function runLogin(
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
   }
-  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n'), waited }
+  const { exitCode: code, notStarted } = login
+  if (notStarted) return { code, said: notStarted.message, waited, notStarted: true }
+  return { code, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n'), waited }
 }
 
 /**
  * Fails in plain words when the sign-in command of `name` did not come to its end by itself. Whether the login is signed
  * in is asked afterwards: a CLI can also end well without it.
  */
-export function finishedLogin(name: string, { code, said, waited }: LoginEnd): void {
+export function finishedLogin(name: string, { code, said, waited, notStarted }: LoginEnd): void {
+  if (notStarted) throw new RequestError('invalid', said)
   if (waited !== null) throw new RequestError('unauthorized', waitedInVain(name, waited))
   if (code !== 0) throw new RequestError('unauthorized', didNotFinish(name, said))
 }

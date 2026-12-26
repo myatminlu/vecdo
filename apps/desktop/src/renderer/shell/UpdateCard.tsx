@@ -6,7 +6,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { useUpdates } from '../state/updates.ts'
 import styles from './UpdateCard.module.css'
-import { restartQuestion, updateCard } from './update-plan.ts'
+import { pageVersion, restartQuestion, updateCard } from './update-plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -78,26 +78,29 @@ export function WhatsNew({ version, children }: { version: string; children: Rea
 
 /**
  * The card above Settings in the sidebar, and in the setup: a new version is ready, with Restart; the app cannot update itself where it is,
- * with Move; or the note after an update. Nothing while there is nothing to say.
+ * with Move; or the note after an update, also one that did not work. Nothing while there is nothing to say.
  */
 export function UpdateCard({ goOnAfterRestart, cuts = null }: { goOnAfterRestart: boolean; cuts?: string | null }) {
   const { status, restart, dialog } = useUpdateRestart(goOnAfterRestart, cuts)
   const card = updateCard(status)
   if (!card || !status) return null
-  const version = status.state.kind === 'ready' ? status.state.version : status.version
   return (
     <>
       <div className={styles.card} role="status">
         <span className={styles.text}>
           <span className={styles.title}>{card.title}</span>
           {card.whatsNew ? (
-            <WhatsNew version={version}>{card.detail}</WhatsNew>
+            <WhatsNew version={pageVersion(status)}>{card.detail}</WhatsNew>
           ) : (
             <span className={styles.detail}>{card.detail}</span>
           )}
         </span>
         {card.button && (
-          <button type="button" className={styles.action} onClick={() => restart(status.waitingFor ? 'now' : 'ask')}>
+          <button
+            type="button"
+            className={styles.action}
+            onClick={() => (card.again ? bridge?.updates.check() : restart(status.waitingFor ? 'now' : 'ask'))}
+          >
             {card.button}
           </button>
         )}

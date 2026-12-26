@@ -542,7 +542,7 @@ async function* follow(
       return
     }
     if (event) yield event
-    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Codex ended without a result')
+    else if (ended) throw problem ?? server.process.ended('Codex ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
 }

@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
-import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { EngineNotStarted, OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { execFile, execFileSync } from '@vecdo/engine/processes'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
@@ -24,6 +24,7 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
+import type { Bridge } from '../shared/bridge.ts'
 import { boundsOf, isAppKey, isBrowserAction, isBrowserTab, isEscapeKey } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
@@ -35,6 +36,7 @@ import { ComesBack } from '../shared/window-back.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
+import { engineGate } from './engine-gate.ts'
 import { endIdeaWindow, isIdeaWindow, serveIdeaWindow } from './idea-window.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
@@ -118,13 +120,14 @@ const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleIns
 if (SECOND) app.exit(0)
 
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
-async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
+async function engine(restart = false): ReturnType<Bridge['engine']> {
   try {
     // With the key of this app, so that stopping an engine of another version is its own request.
-    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
+    const client = await engineGate.through(() => openEngine({ node: NODE, restart, device: ownSigner() }))
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
+    if (error instanceof EngineNotStarted) return { notStarted: { why: error.why, log: error.log } }
     throw error
   }
   const info = readInfo()

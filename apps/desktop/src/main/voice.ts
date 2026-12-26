@@ -6,6 +6,7 @@ import { RequestError, type VoiceKeyState } from '@vecdo/protocol'
 import { app, BrowserWindow, ipcMain, powerMonitor, session, shell, systemPreferences } from 'electron'
 import type { Lent, MicrophoneAccess, VoiceKey } from '../shared/voice.ts'
 import { keeper, ownSigner } from './device.ts'
+import { engineGate } from './engine-gate.ts'
 import { isIdeaWindow } from './idea-window.ts'
 import { KeptKey } from './voice-key.ts'
 
@@ -18,7 +19,7 @@ const kept = new KeptKey(() => appKeyFile(dataDir, `${basename(app.getPath('user
 
 /** Tells the engine, as a request of this app. It starts the engine when it does not run. */
 async function tellEngine(node: string, value: string | null, check: boolean): Promise<VoiceKeyState> {
-  const client = await openEngine({ node, device: ownSigner() })
+  const client = await engineGate.through(() => openEngine({ node, device: ownSigner() }))
   try {
     return await client.request('voice.key', { key: value, check })
   } finally {
