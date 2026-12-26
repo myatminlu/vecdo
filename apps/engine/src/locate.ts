@@ -9,9 +9,9 @@ import { isWindows, realPath } from './platform.ts'
 // user gave Vecdo or that are theirs on this computer, and never touches a path of another computer, which a click on a
 // link must not reach.
 
-/** `/c/Code` of Git Bash as Windows has it. */
-const ofGitBash = (path: string) =>
-  path.replace(/^\/([a-z])(?=\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`)
+/** On Windows `/c/Code` of Git Bash as Windows has it. */
+export const ofGitBash = (path: string) =>
+  isWindows ? path.replace(/^\/([a-z])(?=\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`) : path
 
 /**
  * The whole path of a path as written in a chat: relative to `from`, the task's own folder, or whole, or in the home
@@ -20,7 +20,7 @@ const ofGitBash = (path: string) =>
  * in which agents run commands there, like `/c/Code`.
  */
 export function wholePath(written: string, from: string, home = homedir()): string | null {
-  const path = isWindows ? ofGitBash(written.trim()) : written.trim()
+  const path = ofGitBash(written.trim())
   if (!path || path.includes('\0') || /^[\\/]{2}/.test(path)) return null
   if (path === '~') return home
   if (path.startsWith('~/') || (isWindows && path.startsWith('~\\'))) return join(home, path.slice(2))

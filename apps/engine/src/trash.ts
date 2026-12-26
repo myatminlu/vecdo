@@ -1,12 +1,17 @@
 import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import type { TrashItem } from '@vecdo/protocol'
-import { systemProgram } from './platform.ts'
+import { ofGitBash } from './locate.ts'
+import { isInside, isWindows, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
+import { windowsHelper } from './windows-helper.ts'
 
 const exec = promisify(execFile)
+
+/** What the Trash is called on this computer. */
+export const TRASH = isWindows ? 'Recycle Bin' : 'Trash'
 
 /** How Vecdo moves things to the Trash: the home folder they have to be in, and the move itself. Another in tests. */
 export interface Trash {
@@ -25,23 +30,57 @@ const AT_ONCE = 4
 
 /** Folders of the home folder that hold the user's own things, which never go to the Trash as a whole. */
 const WHOLE_IN_HOME = [
-  '',
-  'Library',
-  'Library/Application Support',
-  'Library/Containers',
-  'Library/Group Containers',
-  'Library/Mobile Documents',
-  'Desktop',
-  'Documents',
-  'Downloads',
-  'Pictures',
-  'Movies',
-  'Music',
-  'Applications',
-  'Public',
+  ...['', 'Desktop', 'Documents', 'Downloads', 'Pictures', 'Music'],
+  ...(isWindows
+    ? [
+        ...['Videos', 'Contacts', 'Favorites', 'Links', 'Searches', 'Saved Games', '3D Objects'],
+        ...['AppData', 'AppData/Local', 'AppData/LocalLow', 'AppData/Roaming'],
+        ...['Microsoft', 'Packages', 'Programs', 'Temp'].map((name) => `AppData/Local/${name}`),
+        'AppData/Roaming/Microsoft',
+        // Links that Windows itself put there for old programs.
+        ...['Application Data', 'Cookies', 'Local Settings', 'My Documents', 'NetHood', 'PrintHood', 'Recent'],
+        ...['SendTo', 'Start Menu', 'Templates'],
+      ]
+    : [
+        ...['Library', 'Library/Application Support', 'Library/Containers', 'Library/Group Containers'],
+        ...['Library/Mobile Documents', 'Movies', 'Applications', 'Public'],
+      ]),
 ]
+/** OneDrive on Windows, also that of a company, and the folders of the user that it keeps in it. */
+const ONE_DRIVE = /^OneDrive( - [^\\]+)?(\\(Desktop|Documents|Music|Pictures|Videos))?$/i
 /** Places of the home folder where nothing goes to the Trash: logins, keys, and the Trash itself. */
-const NEVER_IN_HOME = ['.ssh', '.gnupg', 'Library/Keychains', '.Trash']
+const NEVER_IN_HOME = [
+  ...['.ssh', '.gnupg'],
+  ...(isWindows
+    ? [
+        ...['Credentials', 'Crypto', 'Protect', 'SystemCertificates', 'Vault'].map(
+          (name) => `AppData/Roaming/Microsoft/${name}`,
+        ),
+        ...['AppData/Local/Microsoft/Credentials', 'AppData/Local/Microsoft/Vault', 'AppData/Roaming/gnupg'],
+      ]
+    : ['Library/Keychains', '.Trash']),
+]
+
+/**
+ * The whole path of what an agent names for the Trash, with ~ for the home folder and on Windows also as Git Bash writes
+ * it, or `null` when it is none. What is judged, measured, shown and moved is always this one.
+ */
+export function trashPath(given: string, home = homedir()): string | null {
+  const path = ofGitBash(given).replace(isWindows ? /^~(?=[\\/]|$)/ : /^~(?=\/|$)/, () => home)
+  return isAbsolute(path) ? resolve(path) : null
+}
+
+/**
+ * Where something really is, with the capitals and the long names that it has there, so that ~/documents is Documents. A
+ * link counts by itself, and not what it points to.
+ */
+function realPlace(path: string): string {
+  const { native } = realpathSync
+  return lstatSync(path).isSymbolicLink() ? join(native(dirname(path)), basename(path)) : native(path)
+}
+
+/** For comparing: only Linux tells capitals from small letters. */
+const folded = (path: string) => (process.platform === 'linux' ? path : path.toLowerCase())
 
 /**
  * Why a path cannot go to the Trash, or `null` when it can: something that is there, in the home folder of the user, or an
@@ -52,32 +91,31 @@ export function trashRefusal(
   given: string,
   { dataDir, projects, home = homedir() }: { dataDir: string; projects: string[]; home?: string },
 ): string | null {
-  const expanded = given.replace(/^~(?=\/|$)/, home)
-  if (!isAbsolute(expanded)) return `${given} is not a whole path`
-  const path = normalize(expanded).replace(/\/+$/, '') || '/'
-  // A link counts by itself, also one whose target is gone.
+  const path = trashPath(given, home)
+  if (path === null) return `${given} is not a whole path`
+  // Also a link whose target is gone is there.
   if (!lstatSync(path, { throwIfNoEntry: false })) return `${given} is not there`
-  // A link goes, not what it points to; the folder it is in counts.
-  const real = join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1))
-  const realHome = realpathSync(home)
-  const inside = (parent: string) => real === parent || real.startsWith(`${parent}${sep}`)
-  const app = /^\/Applications\/[^/]+\.app$/.test(real)
+  const real = realPlace(path)
+  const realHome = realpathSync.native(home)
+  const inside = (parent: string) => isInside(folded(parent), folded(real))
+  const holds = (child: string) => isInside(folded(real), folded(child))
+  const app = !isWindows && /^\/Applications\/[^/]+\.app$/.test(real)
   if (!app && !inside(realHome)) return `${given} is outside your home folder`
-  if (WHOLE_IN_HOME.some((folder) => real === join(realHome, folder).replace(/\/$/, ''))) {
+  if (
+    WHOLE_IN_HOME.some((folder) => folded(real) === folded(join(realHome, folder))) ||
+    (isWindows && ONE_DRIVE.test(relative(realHome, real)))
+  ) {
     return `${given} holds your own things as a whole`
   }
   if (NEVER_IN_HOME.some((folder) => inside(join(realHome, folder))))
-    return `${given} is kept: logins, keys or the Trash`
-  const data = existsSync(dataDir) ? realpathSync(dataDir) : dataDir
-  if (inside(data) || `${data}${sep}`.startsWith(`${real}${sep}`)) return `${given} holds the data of Vecdo`
-  for (const project of projects) {
-    const folder = existsSync(project) ? realpathSync(project) : project
-    if (real === folder || `${folder}${sep}`.startsWith(`${real}${sep}`)) return `${given} is a project of Vecdo`
-  }
+    return `${given} is kept: logins, keys or the ${TRASH}`
+  const where = (folder: string) => (existsSync(folder) ? realpathSync.native(folder) : folder)
+  if (inside(where(dataDir)) || holds(where(dataDir))) return `${given} holds the data of Vecdo`
+  if (projects.some((project) => holds(where(project)))) return `${given} is a project of Vecdo`
   return null
 }
 
-/** The size of each, as `du` measures it, a few at a time. */
+/** The size of each, as `du` or the helper for Windows measures it, a few at a time. */
 export async function measure(paths: string[]): Promise<TrashItem[]> {
   const items: TrashItem[] = paths.map((path) => ({ path, bytes: null }))
   let next = 0
@@ -93,6 +131,15 @@ export async function measure(paths: string[]): Promise<TrashItem[]> {
 
 async function sizeOf(path: string): Promise<number | null> {
   if (lstatSync(path).isSymbolicLink()) return lstatSync(path).size
+  if (isWindows) {
+    const helper = windowsHelper()
+    if (!helper) return null
+    const { stdout } = await exec(helper, ['size', path], { timeout: MEASURE_MS, windowsHide: true }).catch(() => ({
+      stdout: '',
+    }))
+    const bytes = Number.parseInt(stdout, 10)
+    return Number.isFinite(bytes) ? bytes : null
+  }
   // du says what it could read when it cannot read everything, like a folder that macOS keeps private, and exits with 1.
   const { stdout } = await exec(systemProgram('du'), ['-sk', '--', path], {
     timeout: MEASURE_MS,
@@ -122,7 +169,8 @@ export function totalOf(items: TrashItem[]): number | null {
 
 /** The list of a question, one line each, in their order. */
 export function trashLines(items: TrashItem[], home = homedir()): string {
-  const shown = (path: string) => (path === home || path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path)
+  const shown = (path: string) =>
+    path === home || path.startsWith(`${home}${sep}`) ? `~${path.slice(home.length)}` : path
   return items
     .map(({ path, bytes }) => `${(bytes === null ? '?' : bytesInWords(bytes)).padStart(8)}  ${shown(path)}`)
     .join('\n')
@@ -130,8 +178,8 @@ export function trashLines(items: TrashItem[], home = homedir()): string {
 
 /**
  * Moves them to the Trash of the user, from where the Finder can put them back until it is emptied: with the `trash` of
- * macOS 15 and later, else with the Finder's own way through Foundation, and on Linux with `gio trash`. Gives what could
- * not be moved, with why.
+ * macOS 15 and later, else with the Finder's own way through Foundation, on Linux with `gio trash`, and on Windows with
+ * the helper, which leaves what the Recycle Bin does not take where it is. Gives what could not be moved, with why.
  */
 export async function moveToTrash(paths: string[]): Promise<{ path: string; why: string }[]> {
   const failed: { path: string; why: string }[] = []
@@ -149,7 +197,12 @@ export async function moveToTrash(paths: string[]): Promise<{ path: string; why:
   return failed
 }
 
-function trashOne(path: string): Promise<unknown> {
+async function trashOne(path: string): Promise<unknown> {
+  if (isWindows) {
+    const helper = windowsHelper()
+    if (!helper) throw new Error('the helper of Vecdo for Windows is not there')
+    return exec(helper, ['trash', path], { windowsHide: true })
+  }
   if (process.platform === 'darwin') {
     // It takes no "--", but every path here is a whole one.
     if (existsSync('/usr/bin/trash')) return exec('/usr/bin/trash', ['-s', path])

@@ -1,14 +1,17 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { type ChatEvent, FULL_ACCESS, PERMISSION, trashChosen, trashOnly } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { windowsPowerShell } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
-import { trashRefusal } from '../src/trash.ts'
+import { moveToTrash, TRASH, trashRefusal } from '../src/trash.ts'
+import { windowsHelper } from '../src/windows-helper.ts'
 import {
   addAccount,
   collect,
@@ -29,7 +32,7 @@ import {
  */
 async function setup() {
   const data = join(temporaryFolder(), 'data')
-  const home = realpathSync(temporaryFolder())
+  const home = realpathSync.native(temporaryFolder())
   const inputs: TurnInput[] = []
   const echo = echoAdapter({ delayMs: 0 })
   const agent: AgentAdapter = {
@@ -226,8 +229,14 @@ test('with Full access, a command outside the data guard is still asked when it 
   expect(free.text).toContain('exit code 0')
 })
 
-// The Trash of these is the one of macOS and Linux, with their paths; the Recycle Bin of Windows comes later.
-notOnWindowsYet('move_to_trash measures what goes, asks with the list, and moves only after a yes', async () => {
+/** A path in the home folder as Vecdo shows it here. */
+const atHome = (...names: string[]) => ['~', ...names].join(sep)
+const escaped = (text: string) => text.replace(/[\\~/.]/g, '\\$&')
+const isWindows = process.platform === 'win32'
+/** On Windows the helper measures and moves, so there these need it. */
+const withTrash = test.skipIf(isWindows && !windowsHelper())
+
+withTrash('move_to_trash measures what goes, asks with the list, and moves only after a yes', async () => {
   const { chat, home, trashed } = await setup()
   const caches = join(home, 'Library', 'Caches', 'big')
   mkdirSync(caches, { recursive: true })
@@ -235,32 +244,34 @@ notOnWindowsYet('move_to_trash measures what goes, asks with the list, and moves
   mkdirSync(join(home, 'Documents'))
   const disk = await chat('Free up disk space')
   const why = 'A cache that comes back by itself'
+  const shown = escaped(atHome('Library', 'Caches', 'big'))
 
   const refused = await disk.say(tool('move_to_trash', { paths: ['~/Library/Caches/big'], why }), PERMISSION.no)
   expect(refused.asked).toMatchObject({ category: 'data', about: why })
-  expect(refused.asked?.title).toMatch(/^Move one item to the Trash\? 2\.\d MB$/)
-  expect(refused.asked?.detail).toMatch(/^ +2\.\d MB {2}~\/Library\/Caches\/big$/)
+  expect(refused.asked?.title).toMatch(new RegExp(`^Move one item to the ${TRASH}\\? 2\\.\\d MB$`))
+  expect(refused.asked?.detail).toMatch(new RegExp(`^ +2\\.\\d MB {2}${shown}$`))
   expect(refused.asked?.options.map(({ label }) => label)).toEqual([PERMISSION.once, PERMISSION.no])
-  expect(refused.text).toContain('The user did not let these go to the Trash')
+  expect(refused.text).toContain(`The user did not let these go to the ${TRASH}`)
   expect(trashed).toEqual([])
 
   const moved = await disk.say(tool('move_to_trash', { paths: [caches], why }), PERMISSION.once)
   expect(trashed).toEqual([caches])
-  expect(moved.text).toMatch(/Moved to the Trash, 2\.\d MB together:/)
+  expect(moved.text).toMatch(new RegExp(`Moved to the ${TRASH}, 2\\.\\d MB together:`))
   expect(moved.events.filter(isType('notice')).map(({ event }) => event.type === 'notice' && event.text)).toEqual([
-    expect.stringMatching(/^Moved to the Trash, 2\.\d MB:\n +2\.\d MB {2}~\/Library\/Caches\/big$/),
+    expect.stringMatching(new RegExp(`^Moved to the ${TRASH}, 2\\.\\d MB:\\n +2\\.\\d MB {2}${shown}$`)),
   ])
 
   // What it may never ask for is refused before anyone is asked.
-  const never = await disk.say(tool('move_to_trash', { paths: ['~/Documents', '/etc/hosts', '~/gone'], why }))
+  const hosts = isWindows ? 'C:\\Windows\\System32\\drivers\\etc\\hosts' : '/etc/hosts'
+  const never = await disk.say(tool('move_to_trash', { paths: ['~/Documents', hosts, '~/gone'], why }))
   expect(never.asked).toBeNull()
   expect(never.text).toContain('~/Documents holds your own things as a whole')
-  expect(never.text).toContain('/etc/hosts is outside your home folder')
+  expect(never.text).toContain(`${hosts} is outside your home folder`)
   expect(never.text).toContain('~/gone is not there')
   expect(trashed).toEqual([caches])
 })
 
-notOnWindowsYet('the user can keep some of what an agent wants to move to the Trash', async () => {
+withTrash('the user can keep some of what an agent wants to move to the Trash', async () => {
   const { chat, home, trashed } = await setup()
   const big = join(home, 'Movies', 'big.mov')
   const small = join(home, 'Downloads', 'old.zip')
@@ -288,7 +299,7 @@ notOnWindowsYet('the user can keep some of what an agent wants to move to the Tr
   const { text } = await turn
   expect(trashed).toEqual([big])
   expect(text).toContain('The user kept these, so leave them as they are:')
-  expect(text).toContain('~/Downloads/old.zip')
+  expect(text).toContain(atHome('Downloads', 'old.zip'))
   expect(trashChosen(trashOnly([small, '/not/asked']), asked.trash ?? [])).toEqual([small])
   expect(trashChosen('Only the movie', asked.trash ?? [])).toBeNull()
 })
@@ -317,8 +328,90 @@ notOnWindowsYet(
     expect(refusal('~/Dev')).toContain('a project of Vecdo')
     expect(refusal('/usr/bin')).toContain('outside your home folder')
     expect(refusal('Library/Caches/x')).toContain('not a whole path')
+    // macOS does not tell capitals from small letters, so neither does this.
+    if (process.platform === 'darwin') {
+      expect(refusal('~/documents')).toContain('holds your own things as a whole')
+      expect(refusal('~/dev/SHOP')).toContain('a project of Vecdo')
+      expect(refusal('~/.SSH')).toContain('logins, keys or the Trash')
+    }
   },
 )
+
+test.runIf(isWindows)(
+  'the Recycle Bin never takes the system, the folders of the user as a whole, keys, Vecdo or its projects',
+  () => {
+    const home = realpathSync.native(temporaryFolder())
+    const dataDir = join(home, 'vecdo')
+    const project = join(home, 'Dev', 'shop')
+    const roaming = 'AppData/Roaming/Microsoft'
+    for (const folder of [
+      ...['AppData/Local/npm-cache', 'Documents/old', '.ssh', `${roaming}/Protect`, 'Dev/shop/node_modules', 'vecdo'],
+      ...['OneDrive/Documents/old', 'OneDrive - Shop/Desktop', 'AppData/Local/Packages'],
+    ]) {
+      mkdirSync(join(home, folder), { recursive: true })
+    }
+    const refusal = (path: string) => trashRefusal(path, { dataDir, projects: [project], home })
+    const inBash = home.replaceAll('\\', '/').replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    for (const path of [
+      ...['~\\AppData\\Local\\npm-cache', '~/Documents/old', '~\\OneDrive\\Documents\\old'],
+      ...[join(home, 'dev', 'SHOP', 'node_modules'), `${inBash}/Documents/old`],
+    ]) {
+      expect(refusal(path), path).toBeNull()
+    }
+    for (const path of [
+      ...[
+        '~',
+        '~\\Documents',
+        '~/DOCUMENTS',
+        '~\\Documents\\',
+        `${inBash}/Documents`,
+        '~\\AppData',
+        '~\\AppData\\Local',
+      ],
+      ...['~\\AppData\\Local\\Packages', `~/${roaming}`, '~\\OneDrive', '~\\OneDrive\\documents'],
+      ...['~\\OneDrive - Shop', '~\\OneDrive - Shop\\Desktop'],
+    ]) {
+      expect(refusal(path), path).toContain('holds your own things as a whole')
+    }
+    for (const path of ['~\\.ssh', `~/${roaming}/Protect`]) {
+      expect(refusal(path), path).toContain('logins, keys or the Recycle Bin')
+    }
+    expect(refusal('~\\vecdo')).toContain('the data of Vecdo')
+    for (const path of ['~\\Dev\\shop', '~\\dev\\SHOP', '~\\Dev'])
+      expect(refusal(path), path).toContain('a project of Vecdo')
+    expect(refusal('C:\\Windows\\System32')).toContain('outside your home folder')
+    expect(refusal('AppData\\Local\\npm-cache')).toContain('not a whole path')
+    // The short name that Windows may give a folder, where it gives one.
+    if (existsSync(join(home, 'DOCUME~1'))) {
+      expect(refusal('~\\DOCUME~1')).toContain('holds your own things as a whole')
+    }
+  },
+)
+
+test.runIf(isWindows && windowsHelper())('on Windows things go to the Recycle Bin, and come back from it', async () => {
+  const folder = realpathSync.native(temporaryFolder())
+  // A name that nothing else in the Recycle Bin has.
+  const name = `vecdo ${randomUUID()}`
+  const path = join(folder, name)
+  mkdirSync(join(path, 'deep'), { recursive: true })
+  writeFileSync(join(path, 'deep', 'notes.txt'), 'mine')
+  expect(await moveToTrash([path, join(folder, 'gone')])).toEqual([
+    { path: join(folder, 'gone'), why: expect.stringContaining('not there') },
+  ])
+  expect(existsSync(path)).toBe(false)
+  // Where Windows says that it is now, as the user sees it there.
+  const items = '(New-Object -ComObject Shell.Application).NameSpace(10).Items()'
+  const kept = execFileSync(
+    windowsPowerShell(),
+    ['-NoProfile', '-Command', `${items} | Where-Object { $_.Name -eq '${name}' } | ForEach-Object { $_.Path }`],
+    { encoding: 'utf8' },
+  ).trim()
+  expect(kept).toMatch(/\\\$Recycle\.Bin\\/i)
+  expect(readFileSync(join(kept, 'deep', 'notes.txt'), 'utf8')).toBe('mine')
+  // Taken out of there again, with the note of Windows on where it was.
+  rmSync(kept, { recursive: true })
+  rmSync(join(dirname(kept), basename(kept).replace(/^\$R/, '$I')), { force: true })
+})
 
 test('Full access for This computer is asked like for any project', async () => {
   const { client, computer, chat, data } = await setup()
