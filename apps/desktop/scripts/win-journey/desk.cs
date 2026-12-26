@@ -94,6 +94,41 @@ public static class Desk {
     return found;
   }
 
+  [StructLayout(LayoutKind.Sequential)] struct Words { public ushort Length, Most; public IntPtr Text; }
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int what, IntPtr into, int size, out int needed);
+  const int COMMAND_LINE = 60, LINE_SIZE = 1 << 17;
+
+  static string LineOf(Process process) {
+    var into = Marshal.AllocHGlobal(LINE_SIZE);
+    try {
+      int needed;
+      if (NtQueryInformationProcess(process.Handle, COMMAND_LINE, into, LINE_SIZE, out needed) != 0) return "";
+      var words = (Words)Marshal.PtrToStructure(into, typeof(Words));
+      return Marshal.PtrToStringUni(words.Text, words.Length / 2);
+    } catch (Exception) { // over already, or a part of the browser that nobody may look into
+      return "";
+    } finally {
+      Marshal.FreeHGlobal(into);
+    }
+  }
+
+  // The browsers that start within these milliseconds. A second one only hands its page to the first and ends at once, so
+  // this looks all the time.
+  static object Browsers(long ms) {
+    var known = new List<int>();
+    var found = new List<object>();
+    var watch = Stopwatch.StartNew();
+    for (var first = true; watch.ElapsedMilliseconds < ms; first = false, Thread.Sleep(10))
+      foreach (var name in new[] { "msedge", "chrome", "firefox" })
+        foreach (var process in Process.GetProcessesByName(name))
+          using (process) {
+            if (known.Contains(process.Id)) continue;
+            known.Add(process.Id);
+            if (!first) found.Add(new { pid = process.Id, name = name + ".exe", line = LineOf(process), at = watch.ElapsedMilliseconds });
+          }
+    return found;
+  }
+
   // A program as another user, with their profile and the environment that Windows gives them, on this desktop. The
   // password comes in a variable of the environment, never on the command line.
   static int RunAs(string[] args) {
@@ -122,6 +157,7 @@ public static class Desk {
     switch (args[0]) {
       case "windows": said = Windows(); break;
       case "programs": said = Programs(); break;
+      case "browsers": said = Browsers(long.Parse(args[1])); break;
       case "click": PostMessage(window, BM_CLICK, IntPtr.Zero, IntPtr.Zero); break;
       case "text": SendMessageTimeout(window, WM_SETTEXT, IntPtr.Zero, args[2], ABORT_IF_HUNG, 5000, out result); break;
       case "close": PostMessage(window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); break;

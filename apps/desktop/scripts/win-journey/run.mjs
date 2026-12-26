@@ -2,11 +2,11 @@
 // is in the middle of the setup of an older Vecdo, when JOURNEY_BEFORE is its installer (over.mjs). It runs only on a
 // runner of GitHub Actions (windows-journey.yml), because it takes Git away from the computer and makes a new user on it.
 //
-//   node run.mjs <Vecdo-Setup-x.y.z.exe> [steps, with commas]
+//   node run.mjs <Vecdo-Setup-x.y.z.exe>
 //
 // The runner is an administrator, which most people are not while they work. So this makes a new user without those
 // rights, whose folders and settings are as new as on a new computer, and starts the walk as them.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import {
   appendFileSync,
@@ -26,8 +26,11 @@ import { fileURLToPath } from 'node:url'
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   throw new Error('The journey makes a user and takes Git away: it runs only on a runner of GitHub Actions')
 }
-const [setup = '', only = ''] = process.argv.slice(2)
+const [setup = ''] = process.argv.slice(2)
 const before = process.env.JOURNEY_BEFORE || null
+// Said by who knows the computer, never found out here: a guard that is missing where it should be is what breaks.
+const guard = { here: true, none: false }[process.env.JOURNEY_GUARD]
+if (guard === undefined) throw new Error('JOURNEY_GUARD says whether this Windows can have the guard: here or none')
 for (const file of [setup, before])
   if (file !== null && !existsSync(file)) throw new Error(`There is no installer at ${file}`)
 const nameOf = (file) => file.split(/[\\/]/).at(-1)
@@ -71,7 +74,7 @@ const inJourney = (file) => {
 }
 writeFileSync(
   join(JOURNEY, 'journey-settings.json'),
-  JSON.stringify({ setup: inJourney(setup), before: inJourney(before), onlySteps: only ? only.split(',') : null }),
+  JSON.stringify({ setup: inJourney(setup), before: inJourney(before), guard }),
 )
 shell(
   'Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 $env:SOURCE) -OutputAssembly $env:TARGET -OutputType ConsoleApplication -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Management, System.Web.Extensions',
@@ -157,15 +160,8 @@ while (code === null && Date.now() < last) {
 }
 tell()
 if (code === null) console.log(`The walk did not end within ${MOST_MS / 60_000} minutes`)
-execFileSync(join(system, 'System32', 'taskkill.exe'), ['/F', '/T', '/FI', `USERNAME eq ${USER}`], { stdio: 'ignore' })
-if (existsSync(hidden)) renameSync(hidden, git)
-
-// What the engine and the app wrote down, for the one who looks for a cause. The user is new and signed in nowhere, but a
-// file with the key of the engine or a login of a fake stays here.
-const theirs = join('C:\\Users', USER, 'vecdo')
-for (const name of ['engine.log', 'logs']) {
-  if (existsSync(join(theirs, name))) cpSync(join(theirs, name), join(out, 'vecdo', name), { recursive: true })
-}
+// Some of them end by themselves meanwhile, which taskkill calls an error.
+spawnSync(join(system, 'System32', 'taskkill.exe'), ['/F', '/T', '/FI', `USERNAME eq ${USER}`], { stdio: 'ignore' })
 
 const { steps = [] } = existsSync(join(out, 'journey.json'))
   ? JSON.parse(readFileSync(join(out, 'journey.json'), 'utf8'))
@@ -182,4 +178,16 @@ const table = [
 ].join('\n')
 console.log(`\n${table}`)
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${table}\n`)
+
+// What the engine and the app wrote down, for the one who looks for a cause. The user is new and signed in nowhere, but a
+// file with the key of the engine or a login of a fake stays here.
+const theirs = join('C:\\Users', USER, 'vecdo')
+for (const name of ['engine.log', 'logs']) {
+  try {
+    if (existsSync(join(theirs, name))) cpSync(join(theirs, name), join(out, 'vecdo', name), { recursive: true })
+  } catch (error) {
+    console.log(`${name} stays there: ${error}`)
+  }
+}
+if (existsSync(hidden) && !existsSync(git)) renameSync(hidden, git)
 process.exit(code === 0 ? 0 : 1)

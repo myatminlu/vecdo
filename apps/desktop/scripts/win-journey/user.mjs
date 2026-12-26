@@ -4,13 +4,15 @@
 //
 // Nobody signs in anywhere: the real agents get as far as the page of the browser, whose address is never written down
 // whole, and the first answers come from the fakes of the tests of the engine, in the guard of Vecdo.
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   appendFileSync,
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -21,14 +23,17 @@ import { homedir, userInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { DEBUG, windowOf } from './window.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 export const out = join(here, 'out')
 export const {
   setup,
+  // Whether this Windows can have the guard of Vecdo (windows-journey.yml). Where it cannot, agents run only with Full
+  // access, and Vecdo has to say so.
+  guard: GUARD,
   before = null,
-  onlySteps = null,
 } = JSON.parse(readFileSync(join(here, 'journey-settings.json'), 'utf8'))
 export const home = homedir()
 export const local = join(home, 'AppData', 'Local')
@@ -40,14 +45,24 @@ export const data = join(home, 'vecdo')
 export const system = process.env.SystemRoot ?? 'C:\\Windows'
 export const powershell = join(system, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
 export const AGENTS = [
-  { family: 'claude', name: 'Claude Code', program: join(home, '.local', 'bin', 'claude.exe'), cli: 'claude' },
+  {
+    family: 'claude',
+    name: 'Claude Code',
+    program: join(home, '.local', 'bin', 'claude.exe'),
+    page: /^https:\/\/([a-z]+\.)?(claude|anthropic)\.(ai|com)\//,
+  },
   {
     family: 'codex',
     name: 'Codex',
     program: join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
-    cli: 'codex',
+    page: /^https:\/\/auth\.openai\.com\//,
   },
-  { family: 'antigravity', name: 'Antigravity', program: join(local, 'agy', 'bin', 'agy.exe'), cli: 'agy' },
+  {
+    family: 'antigravity',
+    name: 'Antigravity',
+    program: join(local, 'agy', 'bin', 'agy.exe'),
+    page: /^https:\/\/accounts\.google\.com\//,
+  },
 ]
 export const GIT = 'Git for Windows'
 export const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
@@ -69,7 +84,6 @@ let pictures = 0
  * `screen`, one of the whole screen. `blocks`: a user cannot go on when it does not work.
  */
 export async function step(id, title, fn, { blocks = true } = {}) {
-  if (onlySteps && !onlySteps.includes(id)) return
   const one = { id, title, blocks, ok: false, seconds: 0, seen: [], pictures: [], error: null }
   steps.push(one)
   log(`▸ ${title}`)
@@ -268,6 +282,39 @@ export const pagesSince = (known) =>
       !known.has(pid) && /^(msedge|chrome|firefox|iexplore)\.exe$/i.test(name) && /https?:\/\/[^\s"]+/.exec(line ?? '')
     return url && !/--type=/.test(line) ? [{ pid, name, url: url[0] }] : []
   })
+/** The pages that open within `seconds`, also those that a browser which runs already takes over. */
+export async function pagesWithin(seconds) {
+  const { stdout } = await promisify(execFile)(join(here, 'bin', 'desk.exe'), ['browsers', String(seconds * 1_000)], {
+    maxBuffer: 64 * 1024 * 1024,
+  })
+  return JSON.parse(stdout).flatMap(({ name, line, at }) => {
+    const url = /https?:\/\/[^\s"]+/.exec(line)?.[0]
+    return url && !/--type=/.test(line) ? [{ name, url, at }] : []
+  })
+}
+/** The browsers of the user that run now, by their first program. */
+const openNow = () =>
+  programs().filter(({ name, line }) => /^(msedge|chrome)\.exe$/i.test(name) && line && !/--type=/.test(line))
+/** The files with cookies that a browser holds, so that nobody else can open them: the guard has to start all the same. */
+const heldCookies = () =>
+  [join('Microsoft', 'Edge'), join('Google', 'Chrome')]
+    .map((browser) => join(local, browser, 'User Data', 'Default', 'Network', 'Cookies'))
+    .filter((file) => {
+      if (!existsSync(file)) return false
+      try {
+        closeSync(openSync(file, 'r'))
+        return false
+      } catch {
+        return true
+      }
+    })
+/** What has to be so before a step that is about an open browser, or else it shows nothing. */
+function needBrowser(see) {
+  const held = heldCookies()
+  see(`Open: ${named(openNow())}. Cookies that it holds: ${held.join(', ') || 'none'}`)
+  if (openNow().length === 0) throw new Error('No browser is open, so this step shows nothing')
+  if (held.length === 0) throw new Error('The browser holds no cookies, so this step shows nothing')
+}
 export const closeBrowsers = () => {
   for (const name of ['msedge.exe', 'chrome.exe', 'firefox.exe']) end('/IM', name, '/T')
 }
@@ -393,17 +440,23 @@ export const computer = () =>
   step('computer', 'A new user on a new computer', async ({ see, screen }) => {
     const { username } = userInfo()
     const script =
-      '$v = Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"; "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion) $($v.CurrentBuildNumber).$($v.UBR) $env:PROCESSOR_ARCHITECTURE"; "administrator: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544))"; whoami /groups | Select-String "Mandatory Label"; "antivirus of Windows: $((Get-Service WinDefend -ErrorAction SilentlyContinue).Status)"; Get-Command git, node, npm, claude, codex, agy, gh, pwsh, winget -ErrorAction SilentlyContinue | ForEach-Object { "FOUND $($_.Name) $($_.Source)" }'
+      '$v = Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"; "$((Get-CimInstance Win32_OperatingSystem).Caption) $($v.DisplayVersion) $($v.CurrentBuildNumber).$($v.UBR) $env:PROCESSOR_ARCHITECTURE"; "administrator: $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(544))"; whoami /groups | Select-String "Mandatory Label"; "antivirus of Windows: $((Get-Service WinDefend -ErrorAction SilentlyContinue).Status)"; Get-Command git, node, npm, claude, codex, agy, gh, pwsh, winget -ErrorAction SilentlyContinue | ForEach-Object { "FOUND $($_.Name) $($_.Source)" }; "LOOKED"'
     const env = environment()
     see(`The user "${username}" in ${home}`)
     const said = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', env })
-    for (const line of `${said.stdout}${said.stderr}`.split(/\r?\n/).filter((line) => line.trim())) see(line.trim())
+    const lines = `${said.stdout}${said.stderr}`.split(/\r?\n/).flatMap((line) => line.trim() || [])
+    for (const line of lines) see(line)
     see(`PATH: ${env.PATH}`)
     for (const { name, program } of AGENTS)
       if (existsSync(program)) throw new Error(`${name} is there already: ${program}`)
     if (existsSync(join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'cmd', 'git.exe')))
       throw new Error('Git is there already')
     screen('desktop')
+    // Every Windows 11 brings winget. Nothing else of these is on a new computer.
+    const there = lines.filter((line) => /^FOUND (?!winget)/i.test(line))
+    if (!lines.includes('LOOKED')) throw new Error('Windows did not say what is on this computer')
+    if (!lines.includes('administrator: False')) throw new Error('The user is an administrator')
+    if (there.length > 0) throw new Error(`This is no new computer: ${there.join(', ')}`)
   })
 
 /** Opens the installer `file` as a user does, until it is over and Vecdo shows. */
@@ -460,9 +513,13 @@ export const install = (id, title, file) =>
     )
   })
 
-/** The programs of the agents that Vecdo installed, in its guard. */
-export const inGuard = (id, title) =>
+/**
+ * The programs of the agents that Vecdo installed, in its guard. `browser`: while one is open. On a Windows that has no
+ * guard there is nothing to start, but Vecdo has to know it.
+ */
+export const inGuard = (id, title, { browser = false } = {}) =>
   step(id, title, async ({ see }) => {
+    if (browser) needBrowser(see)
     const cwd = join(home, 'Documents', 'guard-try')
     const temporary = join(local, 'Temp')
     const line = (message) => `${JSON.stringify(message)}\n`
@@ -505,7 +562,7 @@ export const inGuard = (id, title) =>
         command: [agy, 'models'],
         until: 'sign in',
       },
-    ].filter(({ command }) => existsSync(command[0]))
+    ].filter(({ command }) => GUARD && existsSync(command[0]))
     mkdirSync(join(home, '.claude'), { recursive: true })
     mkdirSync(join(home, '.codex'), { recursive: true })
     mkdirSync(join(home, '.gemini'), { recursive: true })
@@ -526,8 +583,12 @@ export const inGuard = (id, title) =>
       see(
         `${ok ? 'yes' : 'NO'} ${name} (${ms} ms${code ? `, ${code}` : ''}): ${words.replace(/\s+/g, ' ').slice(-300)}`,
       )
-    const failed = said.filter(({ ok }) => !ok).map(({ name }) => name)
     if (said.length === 0) throw new Error('Nothing was tried')
+    if (!GUARD) {
+      if (said[0].ok) throw new Error('This Windows has the guard: windows-journey.yml says that it has none')
+      return see('As expected: this Windows has no guard')
+    }
+    const failed = said.filter(({ ok }) => !ok).map(({ name }) => name)
     if (failed.length > 0) throw new Error(`Not in the guard: ${failed.join(', ')}`)
   })
 
@@ -553,9 +614,17 @@ export async function signIn(see, { name }, known) {
   return page
 }
 
-/** "HI" to an agent: until its answer, or what the user is told instead. */
-export const hi = (agent, project, when, id) =>
+/**
+ * "HI" to an agent: until its answer. `browser`: while one is open. `git: false`: on a computer without Git. `told`: what
+ * the user may be told instead of an answer, when it says what to do.
+ */
+export const hi = (agent, project, when, id, { browser = false, git = true, told = null } = {}) =>
   step(`hi-${id}-${agent.family}`, `HI to ${agent.name} in "${project.name}"${when}`, async ({ see, shot }) => {
+    if (browser) needBrowser(see)
+    if (!git) {
+      const { path } = await reading((client) => client.request('git.find', {}))
+      if (path) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
+    }
     const sent = await send('HI', { project: project.name, agent: agent.name })
     see('Sent')
     try {
@@ -565,11 +634,31 @@ export const hi = (agent, project, when, id) =>
       )
       await sleep(1_000)
       await shot('answer')
-      if (chat.status !== 'finished')
-        throw new Error(`The task ${chat.status}: ${chat.lastTurn?.failure?.message ?? ''}`)
+      const why = chat.lastTurn?.failure?.message ?? ''
+      if (chat.status !== 'finished' && !told?.test(why)) throw new Error(`The task ${chat.status}: ${why}`)
     } finally {
       see(`The window says: ${await shown()}`)
     }
+  })
+
+/** Full access for `projects`, as a user of a Windows without the guard gives it: agents run there in no other way. */
+export const fullAccess = (projects) =>
+  step('full-access', 'Full access for the projects, as this Windows has no guard', async ({ see, shot }) => {
+    for (const { name } of projects) {
+      await view.click({ selector: 'nav[aria-label="Sidebar"] button', like: `^${name}` })
+      await view.click({ text: 'Settings', last: true })
+      await view.click({ selector: 'button[role="switch"]', text: 'Full access' })
+      await until(
+        `Full access of ${name}`,
+        () =>
+          reading((client) => client.request('project.list', {})).then((all) =>
+            all.some((project) => project.name === name && project.access === 'full'),
+          ),
+        10,
+      )
+      see(`${name} has it`)
+    }
+    await shot('full-access')
   })
 
 /** Edge and Chrome, as far as they are there, with a page. */
@@ -586,8 +675,12 @@ export const openBrowsers = (id = 'browser') =>
           detached: true,
         }).unref()
     }
-    await sleep(15_000)
+    await until('The cookies that a browser holds', () => heldCookies().length > 0, 60).catch((error) =>
+      see(error.message),
+    )
+    await sleep(5_000)
     screen('browsers')
+    needBrowser(see)
   })
 
 export const uninstall = () =>
@@ -630,9 +723,9 @@ export const uninstall = () =>
     { blocks: false },
   )
 
-/** The end of the walk: 1 when a user could not go on at some step. */
+/** The end of the walk: 1 when a user could not go on at some step, or when there was none. */
 export function over() {
   keep()
   log(`Over: ${steps.filter(({ ok }) => ok).length} of ${steps.length} steps worked`)
-  process.exit(steps.some(({ ok, blocks }) => blocks && !ok) ? 1 : 0)
+  process.exit(steps.length === 0 || steps.some(({ ok, blocks }) => blocks && !ok) ? 1 : 0)
 }

@@ -13,6 +13,8 @@ import {
   data,
   follow,
   forget,
+  fullAccess,
+  GUARD,
   hi,
   inSetup,
   install,
@@ -101,8 +103,10 @@ await step('out-of-setup', 'The user comes out of the setup, with what they had'
   if ((await accounts()).length === 0) throw new Error('No account is there')
 })
 
+if (!GUARD) await fullAccess([PROJECTS[0]])
 await openBrowsers()
-for (const agent of AGENTS.slice(0, 2)) await hi(agent, PROJECTS[0], ' after the newer installer', 'newer')
+for (const agent of AGENTS.slice(0, 2))
+  await hi(agent, PROJECTS[0], ' after the newer installer, while a browser is open', 'newer', { browser: true })
 closeBrowsers()
 
 await uninstall()

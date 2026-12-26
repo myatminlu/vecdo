@@ -9,8 +9,9 @@ name: Windows journey
 #   gh workflow run windows-journey.yml --ref <branch>         the one that a branch makes
 #   gh workflow run windows-journey.yml -f version=0.1.7       one that is published
 #
-# The runners are not like the computer of a user: windows-latest is a Windows Server without the guard of Vecdo, and
-# windows-11-arm is a Windows 11 with it, but with an ARM processor, on which the app of x64 runs translated.
+# The runners are not like the computer of a user: windows-11-arm is a Windows 11 with the guard of Vecdo, but with an ARM
+# processor, on which the app of x64 runs translated. windows-latest is a Windows Server of x64 without the guard, like a
+# Windows 10: there Vecdo has to say so, and the rest of the way is that of a user who gives their projects Full access.
 on:
   workflow_dispatch:
     inputs:
@@ -22,10 +23,6 @@ on:
         description: The published version whose setup the user left in the middle before they open this installer
         type: string
         default: "0.1.7"
-      steps:
-        description: Only these steps, by their ids in walk.mjs and over.mjs, with commas. Empty for all
-        type: string
-        default: ""
   # Only while the journey is made: a workflow that is not on main cannot be started by hand.
   push:
     branches: [vecdo/windows-install]
@@ -122,11 +119,11 @@ jobs:
       - name: The journey
         shell: pwsh
         env:
-          STEPS: ${{ inputs.steps }}
           WAY: ${{ matrix.way }}
+          JOURNEY_GUARD: ${{ matrix.os == 'windows-11-arm' && 'here' || 'none' }}
         run: |
           if ($env:WAY -eq 'over') { $env:JOURNEY_BEFORE = (Get-Item before/*.exe).FullName }
-          node apps/desktop/scripts/win-journey/run.mjs (Get-Item installer/*.exe).FullName $env:STEPS
+          node apps/desktop/scripts/win-journey/run.mjs (Get-Item installer/*.exe).FullName
       - if: always()
         uses: actions/upload-artifact@v7
         with:

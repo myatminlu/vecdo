@@ -1,7 +1,8 @@
 // The way of a new user of Vecdo on Windows, from the installer to the first answer of each agent, and until Vecdo is
 // removed. Each step says how long it took, what the user saw and whether it worked, and the walk goes on when one
 // before it did not, so that one run finds as much as it can.
-import { existsSync } from 'node:fs'
+import { existsSync, renameSync } from 'node:fs'
+import { dirname } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   AGENTS,
@@ -15,10 +16,13 @@ import {
   ending,
   follow,
   forget,
+  fullAccess,
   GIT,
+  GUARD,
   hi,
   inGuard,
   install,
+  local,
   log,
   named,
   open,
@@ -27,7 +31,7 @@ import {
   ours,
   over,
   PROJECTS,
-  pagesSince,
+  pagesWithin,
   programs,
   putFakes,
   quit,
@@ -78,7 +82,7 @@ await step('agents', 'The agents install by themselves', async ({ see, shot }) =
 
 await inGuard('guard', 'The real agents start in the guard of Vecdo')
 await openBrowsers('browser-early')
-await inGuard('guard-browser', 'The real agents start in the guard while a browser is open')
+await inGuard('guard-browser', 'The real agents start in the guard while a browser is open', { browser: true })
 
 for (const agent of AGENTS) {
   await step(
@@ -125,12 +129,15 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   await open()
   await setupShows()
   await follow(see, 60, ({ rows }) => rows.every(({ says }) => /Sign in/.test(says)))
-  const known = new Set(programs().map(({ pid }) => pid))
+  const opening = pagesWithin(40)
+  const wrong = []
   for (const { name } of AGENTS)
-    await view.click({ like: '^Sign in$', near: name, apart: others(name) }).catch((error) => see(error.message))
+    await view.click({ like: '^Sign in$', near: name, apart: others(name) }).catch((error) => wrong.push(error.message))
   see('Pressed all three')
-  await sleep(20_000)
-  for (const { name, url } of pagesSince(known)) see(`${name} opened ${url}`)
+  const pages = await opening
+  for (const { name, url, at } of pages) see(`${name} opened ${url} after ${at} ms`)
+  for (const { name, page } of AGENTS)
+    if (!pages.some(({ url }) => page.test(url))) wrong.push(`The page of ${name} did not open`)
   await setUp().then(({ rows, start }) => see(`${rows.map(({ says }) => says).join(' | ')} | Start: ${start}`))
   await shot('all')
   screen('all-screen')
@@ -138,9 +145,18 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   see('The user closed the browser. Now they wait')
   const all = await follow(see, 7 * 60, ({ rows }) => rows.every(({ says }) => !/Signing in|Waiting/i.test(says)))
   await shot('all-over')
+  if (wrong.length > 0) throw new Error(wrong.join('. '))
   if (!all) throw new Error('After 7 minutes a sign-in still waits')
 })
 
+/** The steps after this one are those of a user without Git, wherever its installer put it. */
+async function takeGitAway(path) {
+  const folder = dirname(dirname(path))
+  if (folder.startsWith(local)) renameSync(folder, `${folder}.again`)
+  else await ask('no-git')
+  const { path: left } = await reading((client) => client.request('git.find', {}))
+  if (left) throw new Error(`Git is still there: ${left}`)
+}
 await step('git-install', 'Git, with the button of the setup', async ({ see, shot, screen }) => {
   await view.click({ text: 'Install', near: GIT, apart: AGENTS.map(({ name }) => name) })
   await sleep(15_000)
@@ -150,8 +166,7 @@ await step('git-install', 'Git, with the button of the setup', async ({ see, sho
   screen('git-screen')
   const { path } = await reading((client) => client.request('git.find', {}))
   see(`Git: ${path}`)
-  // The next steps are those of a user who has none.
-  if (path) await ask('no-git')
+  if (path) await takeGitAway(path)
   if (!over || !path) throw new Error('Git is not installed')
 })
 
@@ -244,8 +259,14 @@ await step(
   },
 )
 
-await hi(AGENTS[1], PROJECTS[0], ', without Git on the computer', 'no-git')
-await hi(AGENTS[1], PROJECTS[1], ', without Git on the computer', 'no-git-folder')
+if (!GUARD) {
+  await hi(AGENTS[1], PROJECTS[1], ', on a Windows without the guard', 'no-guard', { told: /Full access/ })
+  await fullAccess(PROJECTS)
+}
+// Without Git an agent may not answer, but then Vecdo has to say that Git is missing, and what to do.
+const noGit = { git: false, told: /install git/i }
+await hi(AGENTS[1], PROJECTS[0], ', without Git on the computer', 'no-git', noGit)
+await hi(AGENTS[1], PROJECTS[1], ', without Git on the computer', 'no-git-folder', noGit)
 await step('git', 'Git is installed, and Vecdo is opened again', async ({ see }) => {
   await ask('git')
   await endAll()
@@ -258,7 +279,7 @@ await hi(AGENTS[0], PROJECTS[1], '', 'folder')
 await hi(AGENTS[1], PROJECTS[2], '', 'burmese')
 
 await openBrowsers()
-for (const agent of AGENTS) await hi(agent, PROJECTS[0], ' while a browser is open', 'browser')
+for (const agent of AGENTS) await hi(agent, PROJECTS[0], ' while a browser is open', 'browser', { browser: true })
 closeBrowsers()
 
 await step('stop', 'Stop while an agent works, and going on', async ({ see, shot }) => {
