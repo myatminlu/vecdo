@@ -800,7 +800,7 @@ export class BotTools {
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
     const isTheirs = this.#isTheirs({ workspace, chat })
-    this.#bot.mayTell(chat.id, workspace.name, last?.status !== 'running')
+    if (last?.status !== 'running') this.#bot.mayStartAgain(chat.id, workspace.name)
     if (isTheirs) {
       const { account, model, effort } = this.#theirsGoesOn(workspace.name, last && this.#store.goesOnAs(last))
       if (last?.status === 'running' && this.#runner.isUnguarded(last.id))
@@ -841,7 +841,7 @@ export class BotTools {
         'bot',
       )
       tellMain()
-      return `Sent. "${workspace.name}" works now and takes it in at its next step.`
+      return `Sent. "${workspace.name}" works now and takes it in at its next step.${this.#bot.wrote(null, chat.id)}`
     }
     const free = this.#bot.reserve(agentsMore(this.#store, chat.id), 0)
     try {
@@ -856,7 +856,7 @@ export class BotTools {
         'bot',
       )
       tellMain()
-      return `Sent. "${workspace.name}" works on it now, with ${account.label}.`
+      return `Sent. "${workspace.name}" works on it now, with ${account.label}.${this.#bot.wrote(null, chat.id)}`
     } finally {
       free()
     }

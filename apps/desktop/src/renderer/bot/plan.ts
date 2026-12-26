@@ -609,6 +609,7 @@ const ACTIONS: Record<string, string> = {
   tell: 'Wrote',
   again: 'Went on',
   stop: 'Stopped a task',
+  round: 'Many messages',
   suggest: 'Suggested',
   switch: 'Switched tasks',
   manage: 'Who manages',

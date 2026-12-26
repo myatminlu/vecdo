@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto'
 import type { ChatEvent, Workspace } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
+import { FLOOD } from '../src/to-and-fro.ts'
 import { Workspaces } from '../src/workspaces.ts'
-import { HOUR, PATIENTLY, settled, setup, tool, type World, works } from './vecdo-bot-setup.ts'
+import { HOUR, PATIENTLY, settled, setup, tool, uses, type World, works } from './vecdo-bot-setup.ts'
 
 // Who manages the tasks of a main chat that Vecdo Bot leads (managing.ts): the main chat first, or the bot, never both.
 
@@ -104,6 +105,31 @@ test('a task that nobody solves for a while reaches the bot, which may then writ
   plan.bot.push(tool('message_task', { task: free.id.slice(0, 8), message: 'And you' }))
   await world.client().request('bot.manage', { workspaceId: top.workspaceId, who: 'bot' })
   await vi.waitFor(async () => expect((await chatNamed('Fine'))?.lastTurn?.text).toContain('And you'), PATIENTLY)
+})
+
+test('a task that writes to another on and on reaches the bot too, which may then stop it, and the main chat hears of it', async () => {
+  const world = await setup({ wakes: { unsolvedMs: 60_000 } })
+  const { plan, has, wakesOf, chat, client, project } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const top = await family(world)
+  plan.tasks.set('Listen', works)
+  const quiet = await top.below('Quiet', 'Listen')
+  await has('Quiet', 'running')
+  const lines = Array.from({ length: FLOOD }, () => tool('message_task', { task: quiet.id, message: 'Again' }))
+  plan.tasks.set('Write', async function* (input, stopped) {
+    for await (const event of uses(...lines)(input, stopped)) if (event.type !== 'turn.finished') yield event
+    yield* works(input, stopped)
+  })
+  // Without that it may not, because the main chat manages both.
+  plan.bot.push(tool('stop_task', { task: 'Loud', why: 'It only writes' }))
+  const loud = await top.below('Loud', 'Write')
+  await vi.waitFor(() => expect(wakesOf().at(-1)?.tasks).toMatchObject([{ kind: 'task.round' }]), PATIENTLY)
+  expect(wakesOf().at(-1)?.tasks).toMatchObject([
+    { name: 'Loud', chatId: loud.id, detail: `"Loud" wrote to "Quiet" ${FLOOD} times in 10 minutes` },
+  ])
+  await has('Loud', 'stopped')
+  await vi.waitFor(() => expect(results(chat.events)).toContain('Stopped "Loud"'), PATIENTLY)
+  await vi.waitFor(() => expect(noticesOf(top.events).join('\n')).toContain('Vecdo Bot stopped "Loud"'), PATIENTLY)
 })
 
 test('only one of the two tells a task what to do, and the words of the user go before that', async () => {

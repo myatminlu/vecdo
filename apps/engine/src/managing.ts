@@ -158,14 +158,16 @@ export function isUnderWay(store: Store, main: Main): boolean {
 
 /**
  * Why Vecdo Bot tells a task nothing itself: its main chat manages it. `null`: it may, because it manages the tasks
- * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task, or
- * that nothing moves in it. Then the main chat is told that it did.
+ * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task,
+ * that nothing moves in it, or in this turn that it writes to others on and on. Then the main chat is told that it did.
  */
 export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): string | null {
   const main = mainOf(store, task.workspace)
   if (!main || managesOf(store, main) === 'bot' || store.userWroteIn(turn.id) !== null) return null
   const last = task.chat.lastTurn?.id
   if (last && ['task.unsolved', 'task.stuck'].some((kind) => store.countWakes(kind, last) > 0)) return null
+  const told = store.listWakes({ turnId: turn.id })
+  if (told.some(({ about }) => about.round?.chatIds.includes(task.chat.id))) return null
   const name = `"${inLine(main.workspace.name, 70)}" (${shortId(main.chat.id)})`
   return `"${inLine(task.workspace.name, 70)}" is a task of the main chat ${name}, which manages its tasks itself. Write to the main chat, or take its tasks over with manage_tasks when it does not get on with them.`
 }

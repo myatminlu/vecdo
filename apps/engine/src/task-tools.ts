@@ -102,7 +102,10 @@ const notByAgents = ({ label }: Account) =>
 const NOT_THE_BOT =
   'This is Vecdo Bot, to which only the user writes. Say in your answer what it should know: it hears when your task ends.'
 
-type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayTell' | 'reserve' | 'noteAction'>
+type Brakes = Pick<
+  VecdoBot,
+  'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayStartAgain' | 'reserve' | 'noteAction' | 'wrote'
+>
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
@@ -948,8 +951,10 @@ export class TaskTools {
     const led = this.#isLed(caller)
     const again = turn?.status !== 'running'
     if (led) {
-      this.#bot.mayTell(chat.id, workspace.name, again)
-      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
+      if (again) {
+        this.#bot.mayStartAgain(chat.id, workspace.name)
+        this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
+      }
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -972,6 +977,7 @@ export class TaskTools {
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
       started = this.#runner.start({ ...params, effort }, 'task')
+      this.#bot.wrote(caller.turn.chatId, chat.id)
     } finally {
       free?.()
     }

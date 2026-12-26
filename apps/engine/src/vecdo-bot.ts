@@ -51,6 +51,7 @@ import { loginName, type Named, namedIn, namedShort, namedText } from './referen
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
 import type { Store, Wake } from './store.ts'
+import { BOT, FLOOD_MS, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -90,6 +91,7 @@ import {
   heldNote,
   NOBODY_WRITES,
   pausedNote,
+  ROUND_NOTE,
   stateText,
   untrusted,
 } from './vecdo-bot-words.ts'
@@ -150,9 +152,6 @@ type GateHere = Pick<
 
 /** How old what a login has left may be, before its CLI is asked again for a new task. */
 const FRESH_MS = 5 * 60_000
-/** How often it may write to one task in a day, and how often that may start the task again. */
-export const TELLS_A_DAY = 30
-export const RESTARTS_A_DAY = 10
 /** How often it may take over the tasks of a main chat and give them back in a day, so that they do not go to and fro. */
 export const MANAGES_A_DAY = 6
 /** After a task failed this often in a row, only the user starts it again. */
@@ -210,6 +209,8 @@ export class VecdoBot implements BotWakes {
   #heldAt = 0
   /** Agents that are being started, whose chats the database does not have yet. */
   #starting = 0
+  /** Who writes to whom, so that it is told when tasks write to each other on and on. */
+  readonly #toAndFro = new ToAndFro()
   /** The wake-up that is due waited for the look at the computer already. */
   #measured = false
   /** The messages of the user in the turn that runs now which came from a terminal while an app of theirs is known. */
@@ -1061,7 +1062,7 @@ export class VecdoBot implements BotWakes {
 
   /** What is so now of a row of its own kinds, see `Wakes`. `null`: one that the queue itself knows. */
   look(wake: Wake, now: number): Looked | null {
-    const { chatId, turnId, away, pull, decisionId } = wake.about
+    const { chatId, turnId, away, pull, decisionId, round } = wake.about
     // The engine answers it by a rule of the user, and only checks it first: the bot is told when that did not let it go.
     if (wake.kind === 'task.asks' && decisionId && this.#gate?.isBusy(decisionId)) return { later: true }
     // It read every question that waited when its last turn began, so it may have prepared this one before it was told.
@@ -1102,10 +1103,10 @@ export class VecdoBot implements BotWakes {
     if (!chat || !task || task.archivedAt !== null) return { gone: 'Its task is gone or put away.' }
     // Taken back by the user since: it is told nothing more of it.
     if (!this.leads(chatId)) return { gone: 'Vecdo Bot does not lead it any more.' }
-    const ready = (detail: string | null) => ({
+    const ready = (detail: string | null, note?: string) => ({
       ready: {
         ...{ kind: wake.kind, name: task.name, chatId, workspaceId: task.id, branch: task.branch },
-        ...{ detail, said: null },
+        ...{ detail, said: null, ...(note ? { note } : {}) },
       },
     })
     if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
@@ -1124,6 +1125,13 @@ export class VecdoBot implements BotWakes {
     if (wake.kind === 'task.stuck') {
       const stands = chat.lastTurn?.id === turnId && chat.status === 'running' && this.#standstill(turnId, now)
       return stands === wake.id ? ready(null) : { gone: 'It moved.' }
+    }
+    if (wake.kind === 'task.round') {
+      const chats = round?.chatIds.flatMap((id) => (id === BOT ? [] : (this.#store.findChat(id) ?? []))) ?? []
+      if (!round || !chats.some(({ status }) => status === 'running')) return { gone: 'They stopped by themselves.' }
+      if (chats.some(({ id }) => (this.#store.userWroteTo(id) ?? 0) > wake.createdAt))
+        return { gone: 'The user wrote there since.' }
+      return ready(this.#roundWords(round), `${this.#roundWords(round, true)}. ${ROUND_NOTE}`)
     }
     if (wake.kind === 'pull.red' || wake.kind === 'pull.green') {
       return ready(pull ? `#${pull.number} ${pull.url}` : null)
@@ -1257,21 +1265,8 @@ export class VecdoBot implements BotWakes {
     return holdingOf(this.#store.getPause(), this.#store.getBot())
   }
 
-  /**
-   * Throws when a task was written to or started again too often today, or failed too often in a row: by the bot or by
-   * another task of it, so that two tasks that write to each other never go on without an end. `again`: it has ended,
-   * so the message starts it again.
-   */
-  mayTell(chatId: string, name: string, again: boolean): void {
-    const today = dayStart(this.#now())
-    // Also what it wrote there because the user asked: words of theirs must not go round without an end either.
-    const told = this.#store.countBotLog(['tell', 'again', 'forYou'], today, chatId)
-    if (told >= TELLS_A_DAY)
-      throw new BotRefused(`"${name}" was written to ${told} times today. Tell the owner what is wrong there.`)
-    if (!again) return
-    const times = this.#store.countBotLog(['again'], today, chatId)
-    if (times >= RESTARTS_A_DAY)
-      throw new BotRefused(`"${name}" was started again ${times} times today. Tell the owner what is wrong there.`)
+  /** Throws when a task that has ended failed too often in a row for a message of the bot or of a task to start it again. */
+  mayStartAgain(chatId: string, name: string): void {
     const { workspaceId } = this.#store.getChat(chatId)
     const turns = this.#store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId)
     const last = turns.slice(-FAILS_IN_A_ROW)
@@ -1280,6 +1275,37 @@ export class VecdoBot implements BotWakes {
         `"${name}" failed ${FAILS_IN_A_ROW} times in a row, so only the owner starts it again. Tell them why it fails.`,
       )
     }
+  }
+
+  /**
+   * One task wrote to another, or the bot did (`from: null`). No message is held back by how many there were, as the
+   * owner decided on 2026-12-26. When they go round and round, the bot is told, which looks and decides (to-and-fro.ts):
+   * it is woken, or where it wrote itself, this returns what it hears of it at once.
+   */
+  wrote(from: string | null, to: string): string {
+    const now = this.#now()
+    const { chatId: botId } = this.#store.getBot()
+    const wroteTo = (id: string) => this.#store.userWroteTo(id === BOT ? (botId ?? id) : id)
+    const round = this.#toAndFro.wrote(from ?? BOT, to, now, wroteTo)
+    // Of a task that the user leads it is not told, but where one of its own is in it.
+    const chatId = round && [from ?? to, ...round.chatIds].find((id) => id !== BOT && this.leads(id))
+    if (!round || !chatId) return ''
+    this.#log('round', `${this.#roundWords(round)}. Nothing was held back.`, chatId)
+    if (from !== null) {
+      this.#wake('task.round', `round:${randomUUID()}`, chatId, { round }, now + this.#delays.soonMs)
+      return ''
+    }
+    return ` You wrote to it ${count(round.times, 'time')} since the owner last wrote to one of you. Nothing is held back for that. When it does not get on, do not write the same again: change the plan, or tell the owner what is wrong there.`
+  }
+
+  /** Who writes to whom on and on, and how often. `ids`: with the ids that its tools take. */
+  #roundWords({ is, times, chatIds }: Round, ids = false): string {
+    const names = chatIds.map((id) => {
+      const name = id === BOT ? 'Vecdo Bot' : `"${inLine(this.#nameOf(id), 70)}"`
+      return ids && id !== BOT ? `${name} (${shortId(id)})` : name
+    })
+    if (is === 'flood') return `${names[0]} wrote to ${names[1]} ${times} times in ${FLOOD_MS / 60_000} minutes`
+    return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} wrote to each other, ${times} rounds`
   }
 
   #brakes(settings: BotSettings, now: number): VecdoBotState['board']['brakes'] {
@@ -1767,7 +1793,8 @@ export class VecdoBot implements BotWakes {
         const chat = kind === 'task.asks' ? undefined : this.#store.findChat(chatId)
         const open = chat && this.#store.withoutAsking(chatId) ? openAsks(this.#store, chat) : null
         const parts = [
-          ...(kind === 'task.asks' ? [] : [detail]),
+          // Who writes to whom the engine says itself, in what happened.
+          ...(kind === 'task.asks' || kind === 'task.round' ? [] : [detail]),
           ...(open ? [`It asks the owner, at the end of its answer:\n${asksText(open)}`] : []),
           ...(command ? [`The command: ${inLine(command, 400)}`] : []),
           ...(said ? [end(said, 900)] : []),

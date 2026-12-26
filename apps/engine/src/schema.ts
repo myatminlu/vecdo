@@ -928,6 +928,8 @@ export interface WakeAbout {
   projectId?: string
   /** For Vecdo Bot: the card that the user pressed, after which it goes on with something (`bot.card`). */
   cardId?: string
+  /** For Vecdo Bot: the tasks that write to each other on and on (`task.round`, to-and-fro.ts). */
+  round?: { is: 'round' | 'flood'; times: number; chatIds: string[] }
 }
 
 /**
@@ -962,8 +964,8 @@ export const wakes = sqliteTable(
 
 /**
  * What Vecdo Bot did by itself and what was done with it, written down before it happens (vecdo-bot.ts). The brakes
- * count from here, so that they hold when the engine restarts in the middle: how often it was woken, also when that
- * failed, how many tasks it started, and how often it started a task again.
+ * count from here, so that they hold when the engine restarts in the middle: how many tasks it started, and how often it
+ * took over the tasks of a main chat.
  */
 export const botLog = sqliteTable(
   'bot_log',

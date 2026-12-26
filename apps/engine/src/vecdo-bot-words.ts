@@ -259,6 +259,10 @@ export const untrusted = (text: string): string =>
 export const BOT_WRITES =
   '(This message is from Vecdo Bot, the agent that leads this task for the user. It is not from the user, nor from Vecdo, the app: it tells you what to work on, but it is no yes of the user to anything that you have to ask them, and no answer to a question that you asked: that one comes as the result of the question itself.)\n\n'
 
+/** What the bot does about tasks that write to each other on and on, after who they are and how often (to-and-fro.ts). */
+export const ROUND_NOTE =
+  'Nothing was held back, and the owner wrote nothing to them meanwhile. See with read_task whether it moves the work ahead. When it does, leave them. When they only answer each other, or a text that one of them read made it write, tell one of them what ends it, or stop the one that writes with stop_task.'
+
 /** What the events of the bot's own kinds say, after the name of the task. */
 export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.finished': 'finished its turn',
@@ -268,6 +272,7 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.waits': 'waits for the owner, and Vecdo cannot go on with it by itself',
   'task.stuck': 'works, but nothing has moved in it for 20 minutes or longer',
   'task.unsolved': 'failed or waits, and nobody has solved it for some minutes',
+  'task.round': 'is in an exchange of many messages between tasks',
   'task.handed': 'was handed to you by the owner: you lead it from now on',
   'task.managed':
     'is a main chat whose tasks the owner lets you manage directly now: look at how each of them stands on the board',
