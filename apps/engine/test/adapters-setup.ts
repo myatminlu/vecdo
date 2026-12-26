@@ -82,7 +82,7 @@ export async function setup({
         command: fake('claude'),
         open: async (url) => void opened.push(url),
       }),
-      codex: new CodexAdapter({ guard, command: fake('codex') }),
+      codex: new CodexAdapter({ guard, command: fake('codex'), open: async (url) => void opened.push(url) }),
       antigravity: new AntigravityAdapter({
         ...{ guard, rootDir: join(folder, 'data/antigravity'), command: fake('antigravity') },
         home: join(folder, 'gemini'), // not the one of this computer

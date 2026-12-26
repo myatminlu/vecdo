@@ -329,7 +329,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         {waiting.length > 0 && (
           // One for all rows, below them, so that no button moves away under a user who clicks one after the other.
           <div className={styles.help} role="status">
-            {waiting.some((agent) => signInOf(agent)?.answer?.by !== 'code') && <p>{WAITING_HELP}</p>}
+            {waiting.some((agent) => (signInOf(agent)?.answer?.by ?? 'browser') === 'browser') && <p>{WAITING_HELP}</p>}
             <ul className={styles.needs}>
               {waiting.map(({ family }) => (
                 <li key={family}>
@@ -342,7 +342,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
               if (!signIn?.answer) return null
               return (
                 <div key={agent.family} className={styles.code}>
-                  {signIn.answer.by === 'code' && (
+                  {signIn.answer.by !== 'browser' && (
                     <p>
                       <span className={styles.needsName}>{AGENT_NAMES[agent.family]}</span> {codeHelp(signIn.answer)}
                     </p>
@@ -521,7 +521,9 @@ function Agent({
           <p className={styles.agentName}>{name}</p>
           <p className={styles.agentDetail}>
             {signIn && agent.state === 'sign-in' ? (
-              signIn.answer?.by === 'code' ? (
+              signIn.answer?.by === 'device' ? (
+                'Enter the code below in your browser.'
+              ) : signIn.answer?.by === 'code' ? (
                 <>
                   Waiting for the code, <Since at={signIn.since} />. Paste it below.
                 </>

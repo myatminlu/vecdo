@@ -246,7 +246,7 @@ export function AddAccount({
             Cancel
           </Button>
           <Button
-            look={signIn?.answer?.by === 'code' ? 'secondary' : 'primary'}
+            look={signIn?.answer && signIn.answer.by !== 'browser' ? 'secondary' : 'primary'}
             disabled={busy !== null && !signIn}
             onClick={() => void add()}
           >
