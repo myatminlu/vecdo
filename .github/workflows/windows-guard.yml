@@ -25,12 +25,13 @@ jobs:
         env:
           VECDO_EXPECT_GUARD: "1"
       - if: always()
-        run: pnpm vitest run apps/engine/test/zz-powershell-oracle.test.ts --reporter=verbose
+        run: pnpm vitest run apps/engine/test/zz-places-run.test.ts --reporter=verbose
       - if: always()
         run: >-
           pnpm vitest run apps/engine/test/powershell-lines.test.ts apps/engine/test/policy.test.ts
           apps/engine/test/policy-gaps.test.ts apps/engine/test/full-permission-lines.test.ts
-          apps/engine/test/unread.test.ts apps/engine/test/bot-scripts.test.ts --reporter=verbose
+          apps/engine/test/unread.test.ts apps/engine/test/bot-scripts.test.ts
+          apps/engine/test/places.test.ts --reporter=verbose
       - if: always()
         shell: pwsh
         run: Get-Content probe-log.txt -Encoding utf8
