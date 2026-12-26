@@ -9,7 +9,11 @@
 // is still in its setup, opened again, and "Start using Vecdo" ends the setup, so that the window shows the sidebar. Then
 // Vecdo has to find the new version and to download it, and the sha512 has to match. The card in the sidebar must say
 // that it is ready. Its Restart stops the engine and runs the installer, of which nothing may show, and the new version
-// starts by itself, with the data kept.
+// starts by itself, with the data kept and exactly the files of the release in its folder.
+//
+// On a new computer the agents are still being installed then, and Vecdo asks before the restart that stops them. "Not
+// now" has to let them go on. After "Restart now" nothing of them may run any more or have held the folder of Vecdo, and
+// in the new version Settings › Accounts has to install again what was cut off.
 //
 //   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-<earlier>.exe> <folder of the new release>
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
@@ -18,6 +22,7 @@ import {
   createReadStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -25,8 +30,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer } from 'node:http'
-import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join, relative } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { picture, quit, watch, windows } from './win-windows.mjs'
@@ -56,6 +61,14 @@ const userData = join(process.env.APPDATA, 'Vecdo')
 const data = join(homedir(), 'vecdo')
 const marker = join(data, 'update-test-marker.txt')
 const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
+/** Where the installers of the agents put their programs. The test takes them away, so that Vecdo installs them anew. */
+const agentPrograms = [
+  join(homedir(), '.local', 'bin', 'claude.exe'),
+  join(homedir(), '.local', 'share', 'claude'),
+  join(homedir(), '.codex', 'packages'),
+  join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex'),
+  join(process.env.LOCALAPPDATA, 'agy', 'bin'),
+]
 const step = (text) => console.log(`\n▸ ${text}`)
 const at = () => new Date().toISOString().slice(11, 23)
 
@@ -89,11 +102,13 @@ async function until(what, check, seconds) {
 
 const start = () => spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${++debugPort}`], { stdio: 'ignore' })
 
+const engineNumber = () => JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')).pid
+
 /** Who still has the port of the window after Vecdo was closed: its engine goes on, and may have got it from the app. */
 function whoListens(closed) {
   const said = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'utf8' })
   const line = said.split(/\r?\n/).find((one) => one.includes(`:${debugPort} `) && one.includes('LISTENING'))
-  const engine = JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')).pid
+  const engine = engineNumber()
   console.log(`  Port ${debugPort}: ${line?.trim() ?? 'nobody listens'}`)
   console.log(`  Vecdo was process ${closed}, and its engine, which goes on, is process ${engine}`)
 }
@@ -144,6 +159,197 @@ async function windowOf() {
   }
 }
 
+/**
+ * Every program that starts and ends from now on, with its folder, which Windows tells only in the memory of the program
+ * (the PEB, as it is in 64 bits). C# 5, which is what the compiler of Windows knows.
+ */
+const PROGRAMS = `
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+static class Programs {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Entry {
+    public uint Size, Usage, Id; public IntPtr Heap; public uint Module, Threads, Parent; public int Priority; public uint Flags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr CreateToolhelp32Snapshot(uint what, uint process);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32FirstW")] static extern bool First(IntPtr all, ref Entry entry);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "Process32NextW")] static extern bool Next(IntPtr all, ref Entry entry);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint rights, bool inherit, uint process);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+  [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr process, out long started, out long ended, out long kernel, out long user);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
+  [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr process, IntPtr at, byte[] into, IntPtr size, out IntPtr read);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int what, byte[] into, int size, out int got);
+
+  static byte[] Read(IntPtr process, long at, int size) {
+    var bytes = new byte[size];
+    IntPtr read;
+    return at != 0 && ReadProcessMemory(process, new IntPtr(at), bytes, new IntPtr(size), out read) ? bytes : null;
+  }
+  /** A UNICODE_STRING of another program. */
+  static string Words(IntPtr process, long at) {
+    var head = Read(process, at, 16);
+    if (head == null) return null;
+    var words = Read(process, BitConverter.ToInt64(head, 8), BitConverter.ToUInt16(head, 0));
+    return words == null ? null : Encoding.Unicode.GetString(words);
+  }
+  static long Now() { return (DateTime.UtcNow.ToFileTimeUtc() / 10000) - 11644473600000L; }
+
+  static void Main(string[] args) {
+    var json = new JavaScriptSerializer();
+    var known = new Dictionary<string, string>();
+    using (var log = new StreamWriter(new FileStream(args[0], FileMode.Create, FileAccess.Write, FileShare.ReadWrite))) {
+      log.AutoFlush = true;
+      for (var stop = false; !stop; Thread.Sleep(100)) {
+        stop = File.Exists(args[0] + ".stop");
+        var there = new Dictionary<string, bool>();
+        var all = CreateToolhelp32Snapshot(2, 0);
+        var entry = new Entry();
+        entry.Size = (uint)Marshal.SizeOf(typeof(Entry));
+        for (var more = First(all, ref entry); more; more = Next(all, ref entry)) {
+          // Its memory too, where Windows lets this user.
+          var process = OpenProcess(0x0410, false, entry.Id);
+          var readable = process != IntPtr.Zero;
+          if (!readable) process = OpenProcess(0x1000, false, entry.Id);
+          uint code = 259;
+          long started = 0, ended, kernel, user;
+          if (process != IntPtr.Zero) {
+            GetExitCodeProcess(process, out code);
+            GetProcessTimes(process, out started, out ended, out kernel, out user);
+          }
+          if (code == 259) {
+            long parameters = 0;
+            var basic = new byte[48];
+            int got;
+            if (readable && NtQueryInformationProcess(process, 0, basic, basic.Length, out got) == 0) {
+              var pointer = Read(process, BitConverter.ToInt64(basic, 8) + 0x20, 8);
+              if (pointer != null) parameters = BitConverter.ToInt64(pointer, 0);
+            }
+            var folder = parameters == 0 ? null : Words(process, parameters + 0x38);
+            var line = parameters == 0 ? null : Words(process, parameters + 0x70);
+            var key = entry.Id + "-" + started;
+            there[key] = true;
+            string before;
+            var isNew = !known.TryGetValue(key, out before);
+            if (isNew || (folder != null && line != null && folder + line != before)) {
+              known[key] = folder + line;
+              var one = new Dictionary<string, object> { { "key", key }, { "folder", folder }, { "line", line } };
+              if (isNew) {
+                var path = new StringBuilder(1024);
+                var size = path.Capacity;
+                if (process == IntPtr.Zero || !QueryFullProcessImageName(process, 0, path, ref size)) path.Clear();
+                one["from"] = Now();
+                one["id"] = entry.Id;
+                one["parent"] = entry.Parent;
+                one["name"] = entry.Name;
+                one["path"] = path.ToString();
+              }
+              log.WriteLine(json.Serialize(one));
+            }
+          }
+          if (process != IntPtr.Zero) CloseHandle(process);
+        }
+        CloseHandle(all);
+        foreach (var key in new List<string>(known.Keys)) {
+          if (there.ContainsKey(key)) continue;
+          known.Remove(key);
+          log.WriteLine(json.Serialize(new Dictionary<string, object> { { "key", key }, { "to", Now() } }));
+        }
+      }
+    }
+  }
+}`
+
+/** Notes the programs of this computer until `stop`. `of` gives those that a program started, and what these started. */
+async function watchPrograms() {
+  const folder = mkdtempSync(join(tmpdir(), 'vecdo-programs-'))
+  const [program, source, log] = ['programs.exe', 'programs.cs', 'programs.txt'].map((name) => join(folder, name))
+  writeFileSync(source, PROGRAMS)
+  execFileSync(
+    join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    ['/nologo', '/target:exe', '/platform:x64', `/out:${program}`, '/r:System.Web.Extensions.dll', source],
+    { stdio: 'inherit' },
+  )
+  spawn(program, [log], { stdio: 'inherit', windowsHide: true })
+  const all = () => {
+    const found = new Map()
+    const text = existsSync(log) ? readFileSync(log, 'utf8') : ''
+    for (const line of text.slice(0, text.lastIndexOf('\n') + 1).split(/\r?\n/)) {
+      if (!line) continue
+      const { folder, ...one } = JSON.parse(line)
+      if (one.line === null) delete one.line
+      const before = found.get(one.key) ?? { folders: [] }
+      found.set(one.key, { ...before, ...one, folders: folder ? [...before.folders, folder] : before.folders })
+    }
+    return [...found.values()]
+  }
+  await until('the first look at the programs', () => all().length > 0, 30)
+  return {
+    all,
+    /** The program with this number that runs now. A number can be used again later. */
+    now: (id) => all().findLast((one) => one.id === id && !one.to),
+    /** That program, also when it has ended, and all that came from it. */
+    of({ key }) {
+      const every = all()
+      const family = new Set(every.filter((one) => one.key === key))
+      for (let size = -1; size !== family.size; ) {
+        size = family.size
+        for (const one of every) {
+          const parents = [...family].filter((parent) => parent.id === one.parent && parent !== one)
+          // Two that one look found are in no order.
+          if (parents.some((parent) => parent.from <= one.from + 200 && one.from <= (parent.to ?? Infinity) + 1000))
+            family.add(one)
+        }
+      }
+      return [...family]
+    },
+    stop() {
+      writeFileSync(`${log}.stop`, '')
+    },
+  }
+}
+
+const AGENTS = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' }
+/** The installers of agents that run now, of those that the engine started: the name of the agent, and its program. */
+const installersOf = (family) =>
+  new Map(
+    family.flatMap((one) => {
+      const agent = /\\installers\\(claude|codex|antigravity)-[^\\]*\.ps1/i.exec(one.line ?? '')?.[1]
+      return agent && !one.to ? [[AGENTS[agent.toLowerCase()], one]] : []
+    }),
+  )
+const inVecdo = (path) => `${path ?? ''}\\`.toLowerCase().includes(`${installed}\\`.toLowerCase())
+/** Whether a program holds the folder of Vecdo: with itself, with where it works, or with what it was started with. */
+const holdsVecdo = (one) =>
+  [one.path, ...one.folders].some(inVecdo) || (one.line ?? '').toLowerCase().includes(installed.toLowerCase())
+
+/** The files of a folder, each with its sha256. */
+const filesOf = (folder) =>
+  new Map(
+    readdirSync(folder, { recursive: true, withFileTypes: true })
+      .filter((one) => one.isFile())
+      .map((one) => join(one.parentPath, one.name))
+      .map((file) => [relative(folder, file), createHash('sha256').update(readFileSync(file)).digest('hex')]),
+  )
+/** What is in the installer of the new version, as 7-Zip of the runner unpacks it. */
+function filesOfRelease() {
+  const folder = mkdtempSync(join(tmpdir(), 'vecdo-release-'))
+  const unpack = (...args) =>
+    execFileSync(join(process.env.ProgramFiles, '7-Zip', '7z.exe'), args, { stdio: ['ignore', 'ignore', 'inherit'] })
+  unpack('e', '-y', `-o${folder}`, join(releaseFolder, `Vecdo-Setup-${AFTER}.exe`), '-r', 'app-64.7z')
+  unpack('x', '-y', `-o${join(folder, 'files')}`, join(folder, 'app-64.7z'))
+  const files = filesOf(join(folder, 'files'))
+  rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  return files
+}
+
 // What runs in the window.
 const updateStatus = () => window.vecdo.updates.status()
 const sidebarShown = () => document.querySelector('nav[aria-label="Sidebar"]') !== null
@@ -173,6 +379,32 @@ function clickRestart() {
   button?.click()
   return Boolean(button)
 }
+/** What Vecdo asks before the restart, or null. `answer`: the button that is pressed then. */
+function beforeRestart(answer) {
+  const buttons = [...document.querySelectorAll('[role=alertdialog] button')]
+  if (!buttons.some((one) => one.textContent.trim() === 'Restart now')) return null
+  buttons.find((one) => one.textContent.trim() === answer)?.click()
+  return buttons[0].closest('[role=alertdialog]').textContent
+}
+/** Presses the button with exactly these words, in the part of the window that `where` names. */
+function pressWords(where, words) {
+  const button = [...document.querySelectorAll(`${where} button`)].find((one) => one.textContent.trim() === words)
+  if (!button || button.disabled) return false
+  button.click()
+  return true
+}
+/** The row of Settings › Accounts that says where the program of an agent is, with its buttons. */
+function programRow(agent) {
+  const name = [...document.querySelectorAll('span')].find(
+    (one) => one.children.length === 0 && one.textContent.endsWith(' on this computer'),
+  )
+  if (!name?.textContent.startsWith(agent.split(' ')[0])) return null
+  const row = name.parentElement.parentElement
+  return {
+    words: name.parentElement.textContent.slice(name.textContent.length),
+    buttons: [...row.querySelectorAll('button')].map((one) => one.textContent.trim()),
+  }
+}
 
 const wanted = /^sha512: (\S+)$/m.exec(latest)?.[1]
 console.log(`The release of ${AFTER}: ${readdirSync(releaseFolder).join(', ')}`)
@@ -192,18 +424,38 @@ const server = createServer((request, response) => {
 
 let app = null
 let window = null
+let programs = null
+
+const ended = () => app.exitCode !== null || app.signalCode !== null
+
+/** What Vecdo asks before the restart, or null when it quits without a question. */
+async function question() {
+  const said = await until(
+    'Vecdo to ask, or to quit',
+    async () => {
+      if (ended()) return { asked: null }
+      const asked = await Promise.race([window.run(beforeRestart, null), sleep(1000)])
+      return asked && { asked }
+    },
+    90,
+  )
+  return said.asked
+}
+
 let ok = false
 try {
   step(`Vecdo ${BEFORE}, installed as a user does`)
   const earlier = join(installed, 'Uninstall Vecdo.exe')
   if (existsSync(earlier)) execFileSync(earlier, ['/S'])
   await until('an earlier Vecdo of a test to go', () => !existsSync(installed), 120)
-  for (const folder of [data, userData, pendingFolder]) rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
+  for (const path of [data, userData, pendingFolder, ...agentPrograms])
+    rmSync(path, { recursive: true, force: true, maxRetries: 5 })
   execFileSync(join(beforeFolder, `Vecdo-Setup-${BEFORE}.exe`), ['/S'], { stdio: 'inherit' })
   await until('the install', () => versionOf() === BEFORE, 120)
   console.log(`  installed: ${versionOf()} in ${installed}`)
   const updateConfig = join(installed, 'resources', 'app-update.yml')
-  if (/^provider: github$/m.test(readFileSync(updateConfig, 'utf8'))) {
+  const isRelease = /^provider: github$/m.test(readFileSync(updateConfig, 'utf8'))
+  if (isRelease) {
     console.log(`  ${BEFORE} is a real release: only where it looks for updates is changed`)
     writeFileSync(updateConfig, `provider: generic\nurl: ${FEED}\nupdaterCacheDirName: vecdo-updater\n`)
   }
@@ -217,6 +469,7 @@ try {
   // What a user is told who is stuck in the setup of an old version: quit Vecdo, open it again, "Start using Vecdo", and
   // then Restart in the card. The server is not there yet, so this start finds nothing to download.
   step('The first start: Ctrl+Q while the setup is still there')
+  programs = await watchPrograms()
   app = start()
   window = await windowOf()
   await until('the setup', () => window.run(setupShown), 180)
@@ -276,8 +529,48 @@ try {
 
   step('Restart in the card: the engine stops, the installer runs, and Vecdo starts again')
   const watching = await watch()
+  const engine = programs.now(engineNumber())
+  const vecdo = programs.now(app.pid)
+  if (!engine || !vecdo) throw new Error('The engine and the app are not among the programs')
+  // The programs themselves tell what a restart cuts off: 0.1.7 stops them without a question.
+  let running = installersOf(programs.of(engine))
   if (!(await window.run(clickRestart))) throw new Error('The card has no Restart')
-  await until('the app to quit', () => app.exitCode !== null || app.signalCode !== null, 90)
+  let asked = await question()
+  if (!asked && running.size > 0) {
+    const stopped = `Vecdo ${BEFORE} asks nothing before it stops the installers of ${[...running.keys()].join(', ')}`
+    if (!isRelease) throw new Error(stopped)
+    console.log(`  ${at()} ${stopped}`)
+  }
+  if (asked) {
+    console.log(`  ${at()} it asks first: "${asked}"`)
+    await window.shot(join(dist, 'update-test-asks.png'))
+    const before = installersOf(programs.of(engine))
+    console.log(`  Installers that run: ${[...before.keys()].join(', ') || 'none yet'}`)
+    await window.run(beforeRestart, 'Not now')
+    await until('the question to go', async () => (await window.run(beforeRestart, null)) === null, 10)
+    await sleep(1500)
+    if (ended() || !programs.now(vecdo.id) || programs.now(engineNumber())?.key !== engine.key)
+      throw new Error('"Not now" stopped Vecdo')
+    // One may have finished by itself meanwhile, but not all at once.
+    running = installersOf(programs.of(engine))
+    const goOn = [...before].filter(([agent, one]) => running.get(agent)?.key === one.key).map(([agent]) => agent)
+    if (!(await window.run(clickRestart))) throw new Error('After "Not now" the card has no Restart')
+    asked = await question()
+    console.log(`  ${at()} "Not now": Vecdo goes on, and so do the installers of ${goOn.join(', ') || 'no agent'}`)
+    if (asked && before.size > 0 && goOn.length === 0) throw new Error('"Not now" stopped the installers')
+    if (asked) console.log(`  It asks again: "${asked}"`)
+  }
+  // Vecdo also names one whose installer is still being fetched, and has no program yet.
+  const cut = Object.values(AGENTS).filter((agent) => running.has(agent) || asked?.includes(agent))
+  console.log(`  ${at()} Restart. Installers that ran just before: ${[...running.keys()].join(', ') || 'none'}`)
+  await until(
+    'the app to quit',
+    async () => {
+      if (!ended()) await Promise.race([window.run(beforeRestart, 'Restart now'), sleep(1000)])
+      return ended()
+    },
+    90,
+  )
   console.log(`  ${at()} the app quit (${app.exitCode ?? app.signalCode})`)
   await until(`${AFTER} to be installed`, () => versionOf() === AFTER, 300)
   console.log(`  ${at()} installed: ${versionOf()}`)
@@ -297,6 +590,107 @@ try {
   console.log(`  In ${looks.length} looks no window but Vecdo's own, which is there again`)
   console.log(`  The data in ~\\vecdo kept: ${existsSync(marker)}`)
   if (!existsSync(marker)) throw new Error('The data in ~\\vecdo is gone')
+
+  step('What the engine of before had started, like the installers of agents')
+  const family = programs.of(engine)
+  const quitAt = programs.of(vecdo).find((one) => one.key === vecdo.key).to
+  for (const one of family) {
+    // Of the many short ones only those that lived until the restart, or held the folder of Vecdo.
+    if (one.to && one.to < quitAt - 15_000 && !holdsVecdo(one)) continue
+    const end = one.to ? `ended ${((one.to - quitAt) / 1000).toFixed(1)} s from when the app quit` : 'STILL RUNS'
+    const where = one.folders.join(' and ') || 'a folder that nobody told'
+    console.log(`  ${one.name} ${one.id}, ${end}: ${one.path}, in ${where}`)
+  }
+  console.log(`  It had started ${family.length - 1} programs`)
+  // Also what lost the one that started it before the watch saw that one.
+  const newEngine = await until(
+    'the engine of the new version',
+    () => existsSync(join(data, 'engine.json')) && programs.now(engineNumber()),
+    60,
+  )
+  const anew = new Set(programs.of(newEngine).map((one) => one.key))
+  const ofAgents = (one) => /claude|codex|antigravity|\\installers\\/i.test(`${one.path} ${one.line}`)
+  const left = [...family, ...programs.all().filter((one) => ofAgents(one) && !anew.has(one.key))].filter(
+    (one) => !one.to,
+  )
+  if (left.length > 0) throw new Error(`Still runs: ${left.map((one) => `${one.name} (${one.line})`).join('; ')}`)
+  // Vecdo ends before its installer replaces anything. Half a second is for the look that saw it.
+  const held = family.filter((one) => holdsVecdo(one) && one.to > quitAt + 500)
+  if (held.length > 0)
+    throw new Error(`Held the folder of Vecdo: ${held.map((one) => one.line ?? one.name).join('; ')}`)
+  console.log('  None of them runs any more, and none held the folder of Vecdo after Vecdo had quit.')
+
+  step(`The files in ${installed} are those of ${AFTER}`)
+  const [release, here] = [filesOfRelease(), filesOf(installed)]
+  const missing = [...release.keys()].filter((file) => !here.has(file))
+  const different = [...release]
+    .filter(([file, hash]) => here.has(file) && here.get(file) !== hash)
+    .map(([file]) => file)
+  const more = [...here.keys()].filter((file) => !release.has(file))
+  console.log(
+    `  ${release.size} files in the installer, ${here.size} in the folder, more there: ${more.join(', ') || 'none'}`,
+  )
+  if (
+    missing.length + different.length > 0 ||
+    more.some((file) => !['Uninstall Vecdo.exe', 'uninstallerIcon.ico'].includes(file))
+  ) {
+    const said = [`missing ${missing}`, `different ${different}`, `more ${more}`]
+    throw new Error(`Not the files of the release: ${said.join('; ').slice(0, 2000)}`)
+  }
+
+  step(`${AFTER} closed and opened again: its window, and Settings › Accounts`)
+  window.close()
+  window = null
+  quit(await until('the window of the new version', () => windows().find(isWindow), 60))
+  await until('the new version to end by itself', () => vecdos() === 0, 60)
+  app = start()
+  window = await windowOf()
+  await until('the sidebar of the new version, without the setup', () => window.run(sidebarShown), 90)
+  const opened = (await window.run(updateStatus))?.version
+  console.log(`  ${at()} the window of ${opened} shows the sidebar, without the setup`)
+  if (opened !== AFTER) throw new Error(`The window is of ${opened}`)
+  await until('Settings', () => window.run(pressWords, 'nav[aria-label="Sidebar"]', 'Settings'), 30)
+  await until('Accounts in Settings', () => window.run(pressWords, 'nav[aria-label="Settings"]', 'Accounts'), 30)
+  /** The row of an agent once `check` holds, which is looked for in its tab. */
+  const rowOnce = async (agent, what, check, seconds) => {
+    let said = 'nothing'
+    const look = async () => {
+      await window.run(pressWords, '[role=tablist]', agent)
+      const row = await window.run(programRow, agent)
+      if (row) said = `"${row.words}" [${row.buttons.join('] [')}]`
+      if (row?.words.includes('failed')) throw new Error(`${agent} was not installed`)
+      return row && check(row) ? said : null
+    }
+    return until(`${agent} ${what}`, look, seconds).catch((error) => {
+      throw new Error(`${error.message}. Settings say of ${agent}: ${said}`)
+    })
+  }
+  // Only a program that runs says its version. One that an installer left broken has a path, and no Install.
+  const runs = (row) => row.words.includes(', version ')
+  const again = []
+  for (const agent of cut) {
+    const here = await rowOnce(
+      agent,
+      'to say its version, or to have Install',
+      (row) => runs(row) || row.buttons.includes('Install'),
+      60,
+    )
+    console.log(`  ${agent}: ${here}`)
+    if (await window.run(pressWords, 'body', 'Install')) again.push(agent)
+    else console.log(`  ${agent} runs: its installer had done all before the restart stopped it.`)
+  }
+  await window.shot(join(dist, 'update-test-again.png'))
+  for (const agent of again) {
+    const here = await rowOnce(agent, 'to be installed again', runs, 600)
+    console.log(`  ${at()} ${agent} is installed again: ${here}`)
+  }
+  await window.shot(join(dist, 'update-test-installed.png'))
+  if (again.length === 0) {
+    const nothing = 'No agent was cut off by the restart, so this run proves nothing about installing one again'
+    // A release may be faster with its agents. What is built here has to prove it.
+    if (!isRelease) throw new Error(nothing)
+    console.log(`  ${nothing}.`)
+  }
   ok = true
   console.log(`\n✓ Vecdo ${BEFORE} updated itself to ${AFTER} from latest.yml, checked its sha512, and started again.`)
 } catch (error) {
@@ -310,6 +704,7 @@ try {
   }
   throw error
 } finally {
+  programs?.stop()
   app?.kill()
   spawnSync('taskkill.exe', ['/IM', 'Vecdo.exe', '/T', '/F'], { stdio: 'ignore' })
   const info = join(data, 'engine.json')
