@@ -149,6 +149,8 @@ const pick = <T>(list: T[]): T => {
 }
 
 function lines(dialect: Dialect, count: number): string[] {
+  // The same lines for each shell of a dialect, so that a number says which one.
+  seed = Number(process.env.PLACES_SEED ?? 20261226) + dialect.length
   const wrapped = () =>
     pick(WRAPS[dialect]).replace(/(?<!@)@(?![@(])|(?<=\{ )@(?= \})/g, () => pick(MOVES[dialect]).replaceAll('$', '$$'))
   return Array.from({ length: count }, () => {
@@ -174,8 +176,8 @@ const asText = (line: string, dialect: Dialect, places: [string, string], end: s
   return line.replaceAll('<task>', slashes(places[0])).replaceAll('<outside>', slashes(places[1])).replaceAll('#', end)
 }
 
-/** Lines whose delete stands outside of the task, and which nothing asks. */
-function missed(dialect: Dialect, all: string[], said: string[][]): string[] {
+/** The numbers of the lines whose delete stands outside of the task, and which nothing asks. */
+function missed(dialect: Dialect, all: string[], said: string[][]): number[] {
   let away = 0
   const found = all.filter((line, n) => {
     const inTask = (place: string) => place.toLowerCase().startsWith(task.toLowerCase())
@@ -197,7 +199,8 @@ function missed(dialect: Dialect, all: string[], said: string[][]): string[] {
   console.log(
     `${dialect}: ${all.length} lines, ${away} outside of the task, ${quiet.length} that ask nothing, ${found.length} missed`,
   )
-  return found
+  if (process.platform !== 'win32') console.log(found.join('\n'))
+  return found.map((line) => all.indexOf(line))
 }
 const places = (text: string) => [...text.matchAll(/^@@(.*?)\r?$/gm)].map(([, place = '']) => place)
 
