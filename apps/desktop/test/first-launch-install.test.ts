@@ -37,8 +37,8 @@ const agent = (family: Agent['family'], installed: boolean): Agent => ({
 })
 
 /** An engine whose installs end when the test ends them, and with the CLIs that are installed by then. */
-function engine(automatic = false) {
-  const installed = new Set<Agent['family']>()
+function engine(automatic = false, git: string | null = 'C:\\Program Files\\Git\\cmd\\git.exe') {
+  const installed = new Set<Params<'agent.install'>['what'] | 'echo'>()
   const installs = new Map<string, (result: Result<'agent.install'>) => void>()
   const started: string[] = []
   const answers = () => ({
@@ -47,7 +47,7 @@ function engine(automatic = false) {
       ...(automatic ? { installable: !installed.has(family) } : {}),
     })),
     'settings.get': { askBefore: { push: true, publish: true, branch: false } },
-    'git.find': { path: 'C:\\Program Files\\Git\\cmd\\git.exe' },
+    'git.find': { path: installed.has('git') ? 'C:\\Users\\me\\vecdo\\git\\cmd\\git.exe' : git },
     'import.scan': [],
     'account.list': [],
   })
@@ -59,7 +59,7 @@ function engine(automatic = false) {
     },
   } as unknown as EngineClient
   /** Ends the install of `family`, as the engine answers it. */
-  const end = (family: Agent['family'], result: Result<'agent.install'>) =>
+  const end = (family: Params<'agent.install'>['what'], result: Result<'agent.install'>) =>
     act(async () => {
       if (result.ok) installed.add(family)
       installs.get(family)?.(result)
@@ -136,6 +136,32 @@ test('first launch installs all missing supported agents and offers sign-in as e
   await end('claude', { ok: false, output: 'Download failed' })
   expect(button('Claude Code')).toMatchObject({ text: 'Retry', disabled: false })
   expect(holder.textContent).toContain('Claude Code did not install. Download failed')
+})
+
+test('a Windows without git gets it at once, nobody has to wait for it, and its row goes when it is there', async () => {
+  const { client, started, end } = engine(false, null)
+  const { holder, button } = await firstLaunch(client)
+  const start = () => [...holder.querySelectorAll('button')].find((one) => one.textContent === 'Start using Vecdo')
+  expect(started).toEqual(['git'])
+  expect(button('Git for Windows')).toMatchObject({ text: 'Installing…', disabled: true })
+  expect(holder.textContent).toContain('Vecdo gets it now. You need not wait for it.')
+  // The first task waits for it by itself.
+  expect(start()?.disabled).toBe(false)
+
+  const help = 'Or install Git for Windows yourself, from https://git-scm.com/downloads/win.'
+  await end('git', {
+    ok: false,
+    output: 'Vecdo could not download Git: this computer does not reach github.com.',
+    help,
+  })
+  expect(button('Git for Windows')).toMatchObject({ text: 'Retry', disabled: false })
+  expect(holder.textContent).toContain(`this computer does not reach github.com. ${help}`)
+  expect(start()?.disabled).toBe(false)
+
+  await button('Git for Windows').click()
+  expect(started).toEqual(['git', 'git'])
+  await end('git', { ok: true, output: 'git version 2.56.1.windows.2' })
+  expect(holder.textContent).not.toContain('Git for Windows')
 })
 
 test('what went wrong with a row stays under it while another row installs, until that row is started again', async () => {

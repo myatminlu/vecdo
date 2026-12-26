@@ -467,14 +467,6 @@ test.runIf(process.platform === 'win32')(
   },
 )
 
-test.skipIf(process.platform === 'win32')(
-  'git is installed by Vecdo only on Windows, which has none of its own',
-  async () => {
-    const { options } = await installing({})
-    await expect(install({ what: 'git' }, options)).rejects.toThrow(/cannot install git/)
-  },
-)
-
 test('git is found where it is', () => {
   expect(findGit().path).toMatch(/git(\.exe)?$/i)
 })

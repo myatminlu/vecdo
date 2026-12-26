@@ -96,8 +96,11 @@ test('agents do not see variables that would change the account, only the key fo
   onTestFinished(() => void vi.unstubAllEnvs())
   const { account, say } = await setup()
   const names = JSON.parse((await say(await account('claude', 'one'), 'environment')).text)
-  // On Windows also its PowerShell tool, since Git Bash does not run in the guard there.
-  const windows = process.platform === 'win32' ? ['CLAUDE_CODE_USE_POWERSHELL_TOOL'] : []
+  // On Windows also its PowerShell tool, since Git Bash does not run in the guard there, and that without its cmd.exe.
+  const windows =
+    process.platform === 'win32'
+      ? ['CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER', 'CLAUDE_CODE_USE_POWERSHELL_TOOL']
+      : []
   expect(names.sort()).toEqual(
     [
       'CLAUDE_CODE_DISABLE_AUTO_MEMORY',

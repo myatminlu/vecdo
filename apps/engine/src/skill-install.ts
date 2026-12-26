@@ -17,7 +17,7 @@ import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import { type Guard, gitProgram } from './guard.ts'
-import { renameOver } from './own-files.ts'
+import { renameInto, renameOver } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath, sshCommand } from './platform.ts'
 import { execFile } from './processes.ts'
 import { frontMatter } from './skills.ts'
@@ -79,6 +79,7 @@ interface LockEntry {
 
 export class SkillInstaller {
   readonly #guard: Guard | null
+  readonly #haveGit: () => Promise<void>
   readonly #user: string | null
   readonly #lock: string | null
   readonly #staging: string
@@ -96,14 +97,18 @@ export class SkillInstaller {
     staging,
     store,
     guard = null,
+    haveGit = async () => {},
   }: {
     user: string | null
     staging: string
     store: Store
+    /** Waits until this computer has a git, which Vecdo may have to get first, and fails with why there is none. */
+    haveGit?: () => Promise<void>
     /** The data guard of this computer, in which a folder that an agent named is copied. */
     guard?: Guard | null
   }) {
     this.#guard = guard
+    this.#haveGit = haveGit
     this.#user = user
     this.#lock = user ? join(dirname(user), '.skill-lock.json') : null
     this.#staging = staging
@@ -397,10 +402,10 @@ export class SkillInstaller {
       let moved = false
       try {
         if (replace) {
-          renameOver(target, aside)
+          renameInto(target, aside)
           moved = true
         }
-        renameOver(fresh, target)
+        renameInto(fresh, target)
       } catch (error) {
         console.error(`The skill ${name} could not be moved to ${target}`, error)
         // The skill that was there comes back. Only when something took its place in that moment, it cannot: then it
@@ -408,7 +413,7 @@ export class SkillInstaller {
         let back = true
         if (moved) {
           try {
-            renameOver(aside, target)
+            renameInto(aside, target)
           } catch (again) {
             back = false
             console.error(`The skill ${name} that was there is kept in ${aside}: it could not come back`, again)
@@ -485,6 +490,7 @@ export class SkillInstaller {
 
   async #clone(id: string, source: string, ref: string | null = null): Promise<Looked> {
     const git = gitSource(source, ref)
+    await this.#haveGit()
     const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     const args = [
