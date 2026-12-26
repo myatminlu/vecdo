@@ -1,6 +1,6 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Project } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { type Account, FULL_PERMISSION, hasFullPermission, type Project } from '@vecdo/protocol'
+import { useContext, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
@@ -8,6 +8,7 @@ import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
@@ -51,6 +52,7 @@ export function ProjectHome({
   onNew: () => void
   onSettings: () => void
 }) {
+  const permission = useContext(PermissionHere)
   const active = tasks.filter(({ workspace }) => workspace.archivedAt === null)
   const archived = tasks
     .filter(({ workspace }) => workspace.archivedAt !== null)
@@ -92,6 +94,7 @@ export function ProjectHome({
           {project.computer
             ? 'Chats about anything and about this computer, without a folder'
             : [project.path, ...project.repositories].map(shortPath).join(' · ')}
+          {hasFullPermission(permission?.settings ?? null, project) && ` · ${FULL_PERMISSION}`}
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>

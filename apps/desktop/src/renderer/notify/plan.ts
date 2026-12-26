@@ -10,6 +10,7 @@ import {
   type VecdoBot,
 } from '@vecdo/protocol'
 import type { Note, NoteResponse } from '../../shared/notes.ts'
+import { asideTitle } from '../bot/aside.ts'
 import { BOT_NAME, botLooks, type Unasked } from '../bot/plan.ts'
 
 // Which notifications the app shows, without React or Electron, so that tests can check them.
@@ -277,7 +278,8 @@ export const waitingFor = (decisions: Decision[]) =>
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
- * recommended, because nobody answered in time. None for a task that is `unasked`.
+ * recommended, because nobody answered in time. What Vecdo set aside for them says so once and without a sound, because
+ * its task goes on meanwhile: what Vecdo Bot leads tells its chat instead. None for a task that is `unasked`.
  */
 export function decidedNote(
   decision: Decision,
@@ -285,9 +287,21 @@ export function decidedNote(
   prefs: NotePrefs,
   unasked: Unasked | null = null,
 ): Note | null {
+  if (unasked?.chats.has(decision.chatId)) return null
+  const { aside } = decision
+  if (aside) {
+    if (decision.byBot || !prefs.kinds.needs || aside.state !== 'open' || aside.times > 1) return null
+    return {
+      id: `aside:${decision.chatId}:${decision.id}`,
+      title: `${taskOf(chats, decision.chatId)} set something aside for you`,
+      body: short(`${asideTitle(decision.title)}. It goes on with the rest.`),
+      ...{ sound: false, actions: [], reply: false, group: decision.chatId },
+    }
+  }
+  // Vecdo told the task another way to do it, for which nobody has to be asked.
+  if (decision.way) return null
   const forUser = decision.byVecdo || decision.byDecider
   if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
-  if (unasked?.chats.has(decision.chatId)) return null
   return {
     id: `decided:${decision.chatId}:${decision.id}`,
     title: decision.byDecider ? 'The Decider answered for you' : 'Vecdo answered for you',
@@ -337,13 +351,14 @@ export function placeOf(
   chats: Chat[],
 ):
   | { kind: 'task'; workspaceId: string }
-  | { kind: 'decisions' }
+  | { kind: 'decisions'; tab?: 'aside' }
   | { kind: 'accounts' }
   | { kind: 'automation'; id: string }
   | { kind: 'bot' }
   | null {
   const [kind, chatId] = id.split(':')
   if (kind === 'waiting') return { kind: 'decisions' }
+  if (kind === 'aside') return { kind: 'decisions', tab: 'aside' }
   if (kind === 'budget') return { kind: 'accounts' }
   if (kind === 'bot') return { kind: 'bot' }
   if (kind === 'automation' && chatId) return { kind: 'automation', id: chatId }

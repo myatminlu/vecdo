@@ -168,7 +168,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsList>
               <SettingsRow
                 name="Ask before a task uses a key"
-                detail="Keys cost money, so a task never moves to one by itself."
+                detail="Keys cost money, so a task never moves to one by itself. With full permission, one that you gave a key spends up to its monthly limit without asking again."
                 control={<FixedValue>Always on</FixedValue>}
               />
             </SettingsList>

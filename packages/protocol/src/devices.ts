@@ -103,6 +103,7 @@ export const requestText = (deviceId: string, at: number, method: string, params
  */
 export const PROVEN = [
   'project.access',
+  'project.fullPermission',
   'settings.set',
   'decision.answer',
   'grant.adopt',
@@ -125,6 +126,7 @@ export const isProven = (method: string): method is Proven => (PROVEN as readonl
  * of the model menu, are only how the app looks.
  */
 export const GOVERNING = [
+  'fullPermission',
   'autoSwitch',
   'review',
   'goOnAtReset',
@@ -175,6 +177,15 @@ export const botAnswersSubject = (answers: boolean): Subject => ({
 
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
+
+/**
+ * Full permission of one project: on, off, or as in the settings (`null`), so that the newest of them is what a device
+ * of the user said. Only `true` grants something by itself.
+ */
+export const fullPermissionSubject = (projectId: string, on: boolean | null): Subject => ({
+  what: `full permission ${projectId}`,
+  value: canonical(on),
+})
 
 /** A command or a tool that is always allowed in a project. */
 export const allowedSubject = (
@@ -258,6 +269,11 @@ export function covers(method: string, params: unknown): Subject[] {
   const subjects = (list: unknown): Subject[] => z.array(Subject).catch([]).parse(list)
   if (method === 'project.access') {
     return given.access === 'full' && typeof given.id === 'string' ? [accessSubject(given.id)] : []
+  }
+  if (method === 'project.fullPermission') {
+    const { project, on } = given
+    const says = on === null || typeof on === 'boolean'
+    return says && typeof project === 'string' ? [fullPermissionSubject(project, on)] : []
   }
   if (method === 'settings.set') {
     return Object.entries(given)

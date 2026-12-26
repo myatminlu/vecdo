@@ -1,0 +1,534 @@
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { type Change, PERMISSION } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { terminalSigner } from '../src/device-key.ts'
+import {
+  askedOf,
+  DEPLOY,
+  free,
+  logOf,
+  MERGE,
+  ofType,
+  RELEASE,
+  SCRIPT,
+  TO_MAIN,
+  TOKEN,
+} from './full-permission-setup.ts'
+import { connect, writeDatabase } from './helpers.ts'
+import {
+  afterTurns,
+  another,
+  aside,
+  decide,
+  gate,
+  LET,
+  linesOf,
+  listOf,
+  PATIENTLY,
+  RAN,
+  type Script,
+  SET_ASIDE,
+  setup,
+  stateOf,
+  times,
+  together,
+  tool,
+  uses,
+  wordsOf,
+} from './vecdo-bot-setup.ts'
+
+// Full permission in the tasks that the user leads, as the owner decided on 2026-12-25: nothing that an agent does waits
+// for them. What each kind of it becomes stands in full-permission.test.ts, what goes outside the data guard in
+// full-permission-outside.test.ts, and how it is in the tasks of Vecdo Bot in full-permission-bot.test.ts.
+
+test('nothing that a task does waits: it goes on until it is done, and the log has all of it', async () => {
+  // Also what the user wants to be asked about without it: a script that Vecdo cannot read, and the own branch.
+  const askBefore = { push: true, publish: true, branch: true, backedUp: false, unread: true }
+  const world = await free({ settings: { askBefore } })
+  const lines = [SCRIPT, 'git push -u origin HEAD', 'gh pr create --fill', 'gh issue comment 3 --body Done', 'ls']
+  const shop = await world.task('Shop', together(...lines.map((line) => `run ${line}`), 'The rest.'))
+  await world.has('Shop', 'finished')
+  const said = await wordsOf(world, shop.id)
+  expect(times(said, RAN)).toBe(lines.length)
+  expect(said).toMatch(/The rest\.$/)
+  expect(await askedOf(world, shop.id)).toEqual([])
+  // Each is a row of the log, but `ls`, of which nobody would have been asked.
+  const log = await logOf(world, shop.id)
+  const { project } = world
+  const whose = { projectId: project.id, workspaceId: shop.workspaceId, chatId: shop.id, accountId: world.idOf('Saya') }
+  const every = { ...whose, by: 'fullPermission', folder: null, backupId: null }
+  expect(log).toMatchObject([
+    { ...every, detail: SCRIPT, unread: true },
+    { ...every, detail: lines[1], category: 'push', title: 'Push its own branch?' },
+    { ...every, detail: lines[2], title: 'Open a pull request?' },
+    { ...every, detail: lines[3], title: 'Change something on GitHub?' },
+  ])
+  expect(log.map(({ unread }) => unread)).toEqual([true, undefined, undefined, undefined])
+  // The chat says the same of each, for one line at the end of the turn, and nothing else of it.
+  const events = await world.eventsOf(shop.id)
+  expect(ofType(events, 'passed').map(({ id, title, detail, by }) => ({ id, title, detail, by }))).toEqual(
+    log.map(({ id, title, detail, by }) => ({ id, title, detail, by })),
+  )
+  expect([...ofType(events, 'unread.ran'), ...ofType(events, 'notice')]).toEqual([])
+})
+
+test.each([null, false])('while it is %s, a task asks as before, and the log has what nobody was asked', async (on) => {
+  const world = await setup({ on: false, settings: { fullPermission: on } })
+  const shop = await world.task('Shop', together(`run ${SCRIPT}`, `run ${RELEASE}`))
+  const [asked] = await world.asked()
+  expect(asked).toMatchObject({ title: 'Publish a release?', detail: RELEASE, status: 'waiting', byVecdo: false })
+  await world.answer()
+  await world.has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(2)
+  const events = await world.eventsOf(shop.id)
+  expect(ofType(events, 'unread.ran')).toMatchObject([{ command: SCRIPT, guarded: true }])
+  expect(ofType(events, 'passed')).toEqual([])
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: SCRIPT, by: 'guard', unread: true }])
+  expect(await listOf(world)).toEqual([])
+})
+
+test('what a project says itself counts there, on or off, until it is as in the settings again', async () => {
+  const world = await free()
+  const { client, project, task, asked, answer } = world
+  const other = await another(world)
+  const say = async (on: boolean | null) =>
+    (await client().request('project.fullPermission', { project: project.id, on })).fullPermission
+  expect(await say(false)).toBe(false)
+  const shop = await task('Shop', `run ${RELEASE}`)
+  expect(await asked()).toMatchObject([{ chatId: shop.id, detail: RELEASE }])
+  await answer(PERMISSION.no)
+  // The others are as in the settings.
+  const beside = await task('Beside', `run ${RELEASE}`, { in: other.id })
+  await world.has('Beside', 'finished')
+  expect(await askedOf(world, beside.id)).toMatchObject([{ status: 'answered', aside: { state: 'open' } }])
+
+  // And the other way round: off for all, and on here alone.
+  await client().request('settings.set', { fullPermission: false })
+  expect(await say(true)).toBe(true)
+  await world.start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 2)
+  expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ detail: DEPLOY, aside: { state: 'open' } })
+  await world.start(beside.id, `run ${DEPLOY}`)
+  expect(await asked()).toMatchObject([{ chatId: beside.id, detail: DEPLOY }])
+  await answer(PERMISSION.no)
+
+  expect(await say(null)).toBeNull()
+  await world.start(shop.id, `run ${MERGE}`)
+  expect(await asked()).toMatchObject([{ chatId: shop.id, detail: MERGE }])
+})
+
+test('This computer asks as before, until the user turns it on there by its own word', async () => {
+  const world = await free()
+  const { client, task, asked, answer } = world
+  const computer = await client().request('project.computer', { id: randomUUID() })
+  expect(computer.fullPermission).toBeNull()
+  const disk = await task('Disk', `run ${SCRIPT}`, { in: computer.id })
+  // Asked there every time, as the owner decided before.
+  expect(await asked()).toMatchObject([{ chatId: disk.id, detail: SCRIPT }])
+  await answer()
+  await world.has('Disk', 'finished')
+  expect(ofType(await world.eventsOf(disk.id), 'passed')).toEqual([])
+  await client().request('project.fullPermission', { project: computer.id, on: true })
+  await world.start(disk.id, together(`run ${SCRIPT}`, `run ${RELEASE}`, 'The rest.'))
+  expect(await afterTurns(world, disk.id, 2)).toMatch(/The rest\.$/)
+  expect(await logOf(world, disk.id)).toMatchObject([{ detail: SCRIPT, by: 'fullPermission', unread: true }])
+  expect(await linesOf(world)).toEqual([RELEASE])
+})
+
+test('what only the user decides is set aside with why, and the task does the rest', async () => {
+  const world = await free()
+  const whys = {
+    [RELEASE]: 'What is public once cannot be taken back.',
+    [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
+    [MERGE]: 'It merges into what others use.',
+    [TOKEN]: 'It shows a password, a key or a token.',
+  }
+  const lines = Object.keys(whys)
+  const shop = await world.task('Shop', together(...lines.map((line) => `run ${line}`), 'The rest.'))
+  await world.has('Shop', 'finished')
+  const said = await wordsOf(world, shop.id)
+  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([0, 4])
+  expect(said).toMatch(/The rest\.$/)
+  // Vecdo tells its agent why, and names no bot that leads it: there is none.
+  expect(times(said, 'This task works with full permission')).toBe(4)
+  for (const words of ['Vecdo Bot', 'handed']) expect(said).not.toContain(words)
+
+  const list = await listOf(world)
+  expect(Object.fromEntries(list.map(({ detail, why }) => [detail, why]))).toEqual(whys)
+  expect(list).toMatchObject(list.map(() => ({ own: true, name: 'Shop', project: world.project.name, times: 1 })))
+  // What costs a decision of its own is asked when its task comes to it.
+  expect(list.filter(({ asks }) => asks).map(({ detail }) => detail)).toEqual([TOKEN])
+  // It is the no of Vecdo and nobody's answer, and nothing waits or was done.
+  expect(await world.decisions()).toEqual([])
+  const nobody = {
+    status: 'answered',
+    answer: PERMISSION.no,
+    byVecdo: true,
+    byDecider: false,
+    aside: { state: 'open' },
+  }
+  const asked = await askedOf(world, shop.id)
+  expect(asked).toMatchObject(lines.map((detail) => ({ detail, ...nobody })))
+  expect(asked.some(({ byBot, bot }) => byBot || bot)).toBe(false)
+  expect(await logOf(world, shop.id)).toEqual([])
+  // No client says that the task waits, also not for a moment.
+  const events = await world.eventsOf(shop.id)
+  expect(ofType(events, 'decision.asked').map(({ unasked }) => unasked)).toEqual([true, true, true, true])
+  const answers = ofType(events, 'decision.answered')
+  expect(answers.map(({ instead, byBot }) => [instead, byBot])).toEqual(lines.map(() => ['aside', undefined]))
+  // It teaches nothing: once it is off again, nobody is let or refused anything by it.
+  await world.client().request('settings.set', { fullPermission: false })
+  await world.start(shop.id, `run ${RELEASE}`)
+  expect(await world.asked()).toMatchObject([{ detail: RELEASE, bot: null }])
+})
+
+test('a task is told once in a turn how it goes without the user, and then it is set aside', async () => {
+  const world = await free()
+  const hidden = 'git $(echo push) origin main'
+  const two = 'git stash clear && git branch -D old'
+  const lines = [TO_MAIN, TO_MAIN, hidden, hidden, two]
+  const shop = await world.task('Shop', together(...lines.map((line) => `run ${line}`)))
+  await world.has('Shop', 'finished')
+  const said = await wordsOf(world, shop.id)
+  for (const way of [
+    'Push only the branch of this task',
+    'Do the same with plain commands',
+    'Do each thing in a line of its own',
+  ])
+    expect(times(said, way), way).toBe(1)
+  expect(said).not.toContain('handed')
+  const asked = await askedOf(world, shop.id)
+  expect(asked.map(({ detail, way, aside }) => [detail, way ?? aside?.state])).toEqual([
+    [TO_MAIN, 'own'],
+    [TO_MAIN, 'open'],
+    [hidden, 'plain'],
+    [hidden, 'open'],
+    [two, 'alone'],
+  ])
+  const answers = ofType(await world.eventsOf(shop.id), 'decision.answered').map(({ instead }) => instead)
+  expect(answers).toEqual(['way', 'aside', 'way', 'aside', 'way'])
+  // What it was only told stands on no list.
+  expect((await linesOf(world)).toSorted()).toEqual([hidden, TO_MAIN].toSorted())
+  // Told again in the next turn, whose agent may not remember it.
+  await world.start(shop.id, `run ${TO_MAIN}`)
+  await afterTurns(world, shop.id, 2)
+  expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ way: 'own' })
+})
+
+test('"Do it" lets its task do exactly that once, and "Drop" is the no of the user', async () => {
+  const world = await free()
+  const { plan, inputs, start } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  plan.tasks.set(LET, uses(`run ${DEPLOY}`, `run ${DEPLOY}`, 'The rest.'))
+  expect((await decide(world, shop.row)).aside).toMatchObject({ state: 'allowed' })
+  const said = await afterTurns(world, shop.id, 2)
+  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([1, 2])
+  expect(said.indexOf(RAN)).toBeLessThan(said.lastIndexOf(SET_ASIDE))
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'used' })
+  expect(inputs.findLast(({ text }) => text.includes(LET))?.text).toContain(`> ${DEPLOY}`)
+  // What they decided is with the decisions, and in the log only what nobody decided.
+  expect(await logOf(world, shop.id)).toEqual([])
+
+  const [again] = await listOf(world)
+  expect(again).toMatchObject({ detail: DEPLOY, times: 1 })
+  if (again) await decide(world, again, PERMISSION.no)
+  expect(await listOf(world)).toEqual([])
+  // It is not wanted, so it is not listed again, until they write to its task.
+  await start(shop.id, `run ${DEPLOY}`)
+  await afterTurns(world, shop.id, 3)
+  expect(await linesOf(world)).toEqual([DEPLOY])
+})
+
+test('a password that is shown is asked when its task comes to it, after "Do it", and only then', async () => {
+  const world = await free()
+  const { plan, asked, answer, has } = world
+  const shop = await aside(world, 'Shop', TOKEN)
+  plan.tasks.set(LET, uses(`run ${TOKEN}`, 'The rest.'))
+  await decide(world, shop.row)
+  expect(await asked()).toMatchObject([
+    { category: 'secret', detail: TOKEN, aside: { state: 'allowed', of: shop.row.decisionId } },
+  ])
+  expect(await wordsOf(world, shop.id)).not.toContain(RAN)
+  await answer()
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
+  expect(await listOf(world)).toEqual([])
+})
+
+test('a tool of an MCP server goes on, but one that says that it deletes is set aside', async () => {
+  const world = await free()
+  const { client, has, task } = world
+  const command = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
+  await client().request('mcp.add', { id: randomUUID(), name: 'notes', command })
+  const add = tool('notes__add_note', { text: 'The launch is on Friday.' })
+  const notes = await task('Notes', together(add, tool('notes__delete_notes'), tool('notes__read_notes')))
+  await has('Notes', 'finished')
+  // It was added, and none was deleted.
+  expect(await wordsOf(world, notes.id)).toContain('The launch colour is teal.\nThe launch is on Friday.')
+  const log = await logOf(world, notes.id)
+  expect(log).toMatchObject([
+    { category: 'tool', title: 'Use add_note of notes', by: 'fullPermission' },
+    { category: 'tool', title: 'Use read_notes of notes', by: 'fullPermission' },
+  ])
+  // Which server and which tool it was, and then what it was given.
+  expect(log[0]?.detail).toBe('notes: add_note\n{\n  "text": "The launch is on Friday."\n}')
+  const why = 'The tool says that it may delete or overwrite something.'
+  expect(await listOf(world)).toMatchObject([{ category: 'tool', own: true, why }])
+  // Nothing trusts the server by that: the user was not there.
+  expect((await client().request('mcp.list', {})).map(({ trusted }) => trusted)).toEqual([false])
+})
+
+test('so does a tool of a server that the CLI of a login connects to itself, like Figma', async () => {
+  const world = await free()
+  const told: string[] = []
+  const draws: Script = async function* ({ useTool }) {
+    for (const [name, args] of [
+      ['create_new_file', { name: 'Shop' }],
+      ['delete_file', { key: 'k1' }],
+    ] as const) {
+      const permission = await useTool('figma', name, args)
+      told.push(permission.allowed ? 'yes' : permission.message)
+    }
+    yield { type: 'turn.finished' }
+  }
+  world.plan.tasks.set('Draw', draws)
+  const design = await world.task('Design', 'Draw')
+  await world.has('Design', 'finished')
+  expect(told).toEqual(['yes', expect.stringContaining(SET_ASIDE)])
+  expect(await logOf(world, design.id)).toMatchObject([
+    { title: 'Use create_new_file of figma', detail: 'figma: create_new_file\n{\n  "name": "Shop"\n}' },
+  ])
+  const why = 'By its name this tool takes something away, and Vecdo cannot keep it first.'
+  expect(await listOf(world)).toMatchObject([{ category: 'tool', why }])
+})
+
+test('what an agent does in Vecdo goes on too: new tasks, messages, and a look later that may change something', async () => {
+  const world = await free()
+  const { client, task, project, has, chats, inputs } = world
+  const when = new Date(Date.now() + 2 * 24 * 3_600_000).toISOString()
+  const later = { when, title: 'Look at the deploy', task: 'Look, and fix what broke.', changes: true }
+  await task('Other', 'Hello')
+  await has('Other', 'finished')
+  const lead = await task(
+    'Lead',
+    together(
+      tool('new_task', { project: project.name, name: 'Split', task: 'Build the form.' }),
+      tool('message_task', { task: 'Other', message: 'Use teal.' }),
+      tool('follow_up', later),
+    ),
+  )
+  await has('Lead', 'finished')
+  await has('Split', 'finished')
+  expect(await askedOf(world, lead.id)).toEqual([])
+  const log = await logOf(world, lead.id)
+  expect(log.map(({ category, by }) => [category, by])).toEqual(log.map(() => ['tool', 'fullPermission']))
+  expect(log.map(({ title }) => title)).toEqual([
+    expect.stringMatching(/^Start a new task with Saya/),
+    'Send a message to the task "Other"',
+    expect.stringMatching(/^Plan a follow-up for .* that may change something$/),
+  ])
+  expect(log[2]?.detail).toContain('Look at the deploy')
+  expect((await chats()).map(({ title }) => title)).toContain('Split')
+  await vi.waitFor(() => expect(inputs.some(({ text }) => text.includes('Use teal.'))).toBe(true), PATIENTLY)
+  expect(await client().request('followup.list', {})).toMatchObject([{ title: 'Look at the deploy' }])
+})
+
+test('what the user set for a key each month is spent without a question', async () => {
+  const world = await free()
+  const { client, task, has, eventsOf } = world
+  const key = randomUUID()
+  await client().request('account.add', {
+    ...{ id: key, family: 'claude', label: 'Key', home: null },
+    key: { secret: 'sk-test-1234567890', budget: 5 },
+  })
+  const paid = await task('Paid')
+  const say = (text: string) =>
+    client().request('turn.start', { id: randomUUID(), chatId: paid.id, accountId: key, model: 'sonnet', text })
+  await say('Hello')
+  await has('Paid', 'finished')
+  expect(await askedOf(world, paid.id)).toEqual([])
+  const [spent] = await logOf(world, paid.id)
+  expect(spent).toMatchObject({ category: 'spend', by: 'fullPermission', accountId: key })
+  expect(spent?.title).toMatch(/^Use the key "Key" for this task, up to \$/)
+  expect(spent?.detail).toContain('$5 of $5 is left this month')
+  expect(ofType(await eventsOf(paid.id), 'passed')).toHaveLength(1)
+  // What a task may spend already is not written down again with each message.
+  await say('And now?')
+  await afterTurns(world, paid.id, 2)
+  expect(await logOf(world, paid.id)).toHaveLength(1)
+})
+
+test('it counts at once in a turn that runs, on or off', async () => {
+  const world = await free()
+  const { client, plan, asked, answer, has, task } = world
+  const steps = [gate(), gate()]
+  const works: Script = async function* (input) {
+    for (const [n, line] of [RELEASE, DEPLOY, MERGE].entries()) {
+      const permission = await input.permit(line, undefined, null, 'sh', randomUUID())
+      yield { type: 'text.delta', text: permission.allowed ? `${RAN} ` : 'No. ' }
+      await steps[n]?.opened
+    }
+    yield { type: 'turn.finished' }
+  }
+  plan.tasks.set('Work', works)
+  const shop = await task('Shop', 'Work')
+  await vi.waitFor(async () => expect(await linesOf(world)).toEqual([RELEASE]), PATIENTLY)
+  await client().request('settings.set', { fullPermission: false })
+  steps[0]?.open()
+  expect(await asked()).toMatchObject([{ detail: DEPLOY }])
+  await answer()
+  await vi.waitFor(async () => expect(await wordsOf(world, shop.id)).toContain(RAN), PATIENTLY)
+  await client().request('settings.set', { fullPermission: true })
+  steps[1]?.open()
+  await has('Shop', 'finished')
+  expect((await linesOf(world)).toSorted()).toEqual([RELEASE, MERGE].toSorted())
+})
+
+test('a task that wants too much of what is the user’s is paused by itself, and only they let it go on', async () => {
+  const world = await free()
+  const { task, plan, has, eventsOf, decisions, client, get } = world
+  const lines = [TOKEN, RELEASE, DEPLOY, MERGE, 'eas submit', 'fly deploy', 'npm publish']
+  plan.tasks.set('Go on', uses(...lines.map((line) => `run ${line}`), 'The rest.'))
+  const loop = await task('Loop', 'Go on')
+  await has('Loop', 'paused')
+  const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
+  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
+  // Nothing of it is lost, and nothing waits.
+  const list = await listOf(world)
+  expect(list).toHaveLength(6)
+  expect(list[0]).toMatchObject({ detail: 'fly deploy', why })
+  expect(await decisions()).toEqual([])
+  // Vecdo Bot, which is off, has nothing to do with it, and its log says nothing of a task of the user.
+  expect(await get()).toMatchObject({ halted: null })
+  expect(await world.log()).toEqual([])
+  // Another task works on meanwhile.
+  await task('Beside', `run ${SCRIPT}`)
+  await has('Beside', 'finished')
+  plan.tasks.clear()
+  await client().request('pause.resume', { id: randomUUID(), chatIds: [loop.id] })
+  await has('Loop', 'finished')
+})
+
+test('the same step again and again pauses its task too, while work of which nobody is asked never does', async () => {
+  const world = await free()
+  const { task, has, eventsOf } = world
+  const same = Array.from({ length: 8 }, () => `run ${DEPLOY}`)
+  const loop = await task('Loop', together(...same, 'The rest.'))
+  await has('Loop', 'paused')
+  const last = (await eventsOf(loop.id)).at(-1)?.event
+  expect(last).toMatchObject({ type: 'turn.paused', by: 'user', why: expect.stringContaining('more than 5 times') })
+  expect(await listOf(world)).toMatchObject([{ detail: DEPLOY }])
+  const many = Array.from({ length: 20 }, (_, n) => `run ${SCRIPT} --part ${n}`)
+  await task('Busy', together(...many, 'The rest.'))
+  await has('Busy', 'finished')
+})
+
+test('the apps hear of what is set aside while Vecdo Bot is off, and when it is gone', async () => {
+  const world = await free()
+  const changes: Change[] = []
+  await world.client().watchEngine((change) => changes.push(change))
+  const shop = await aside(world, 'Shop', RELEASE)
+  const listed = () =>
+    changes.flatMap((change) => (change.kind === 'bot' ? [change.bot.board.aside?.map(({ detail }) => detail)] : []))
+  await vi.waitFor(() => expect(listed().at(-1)).toEqual([RELEASE]), PATIENTLY)
+  await decide(world, shop.row, PERMISSION.no)
+  await vi.waitFor(() => expect(listed().at(-1)).toEqual([]), PATIENTLY)
+})
+
+test('only an app of the user turns it on: not a terminal beside an app, and not a line in the database', async () => {
+  const world = await setup({ on: false })
+  const { data, engine, client, project, restart, task, asked, answer } = world
+  const isOn = async () => ({
+    settings: (await client().request('settings.get', {})).fullPermission,
+    project: (await client().request('project.list', {})).find(({ id }) => id === project.id)?.fullPermission,
+  })
+  const unauthorized = { code: 'unauthorized' }
+  const terminal = await connect(engine(), terminalSigner(data))
+  const reader = await connect(engine(), null)
+  const asks = [
+    { method: 'settings.set', params: { fullPermission: true } },
+    { method: 'project.fullPermission', params: { project: project.id, on: true } },
+  ] as const
+  for (const { method, params } of asks) {
+    await expect(reader.request(method, params as never)).rejects.toMatchObject(unauthorized)
+    // It waits for a yes in the app, which nobody gives.
+    const refused = expect(terminal.request(method, params as never)).rejects.toThrow('You said no in the Vecdo app')
+    const [waiting] = await vi.waitFor(async () => {
+      const all = await client().request('confirmation.list', {})
+      expect(all).toHaveLength(1)
+      return all
+    }, PATIENTLY)
+    expect(waiting).toMatchObject({ method, proven: true, title: expect.stringMatching(/full permission/i) })
+    await client().request('confirmation.answer', { id: waiting?.id ?? '', yes: false })
+    await refused
+  }
+  expect(await isOn()).toEqual({ settings: null, project: null })
+
+  // Written beside the engine, it counts for nothing.
+  await restart(() =>
+    writeDatabase(data, (db) => {
+      db.prepare('UPDATE project SET full_permission = 1').run()
+      db.prepare("INSERT OR REPLACE INTO setting (key, value) VALUES ('fullPermission', 'true')").run()
+    }),
+  )
+  await task('Shop', `run ${RELEASE}`)
+  expect(await asked()).toMatchObject([{ detail: RELEASE }])
+  await answer(PERMISSION.no)
+  expect(await isOn()).toEqual({ settings: null, project: null })
+})
+
+test('turning it off needs no yes in an app: it grants nothing', async () => {
+  const world = await free()
+  const { data, engine, client, project } = world
+  await client().request('project.fullPermission', { project: project.id, on: true })
+  const terminal = await connect(engine(), terminalSigner(data))
+  const off = await terminal.request('project.fullPermission', { project: project.id, on: false })
+  expect(off).toMatchObject({ fullPermission: false })
+  expect(await client().request('confirmation.list', {})).toEqual([])
+  await world.task('Shop', `run ${RELEASE}`)
+  expect(await world.asked()).toMatchObject([{ detail: RELEASE }])
+})
+
+test('no agent turns it on or decides what is set aside: it has no tool for it, and `vecdo` is the user’s', async () => {
+  const world = await free()
+  const { client, task, has, project } = world
+  await client().request('project.fullPermission', { project: project.id, on: false })
+  await task('Tools', 'tools')
+  const names = (await has('Tools', 'finished')).lastTurn.result?.split(' ') ?? []
+  expect(names).toContain('run_outside_guard')
+  expect(names.filter((name) => /permission|setting|passed|aside|deci|answer/.test(name))).toEqual([])
+  // As the user in a terminal: asked without full permission, and set aside with it.
+  const lines = ['vecdo ask full on', 'vecdo aside do 1a2b3c4d', 'vecdo answer Shop yes']
+  await task('Asks', `run ${lines[0]}`)
+  expect(await world.asked()).toMatchObject([{ title: 'Answer or decide as you, through vecdo?' }])
+  await world.answer(PERMISSION.no)
+  await client().request('project.fullPermission', { project: project.id, on: null })
+  const shop = await task('Shop', together(...lines.map((line) => `run ${line}`)))
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
+  const list = await listOf(world)
+  expect(list.map(({ detail }) => detail).toSorted()).toEqual(lines.toSorted())
+  expect(list.map(({ why }) => why)).toEqual(lines.map(() => 'It would decide something as you.'))
+})
+
+test('in a project with Full access nothing is asked either: what it let through goes on, and the rest is the user’s', async () => {
+  const world = await free()
+  const { client, project, task, has } = world
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const history = 'git reflog expire --expire=now --all'
+  const lines = [DEPLOY, TO_MAIN, SCRIPT, TOKEN, history]
+  const shop = await task('Shop', together(...lines.map((line) => `run ${line}`), 'The rest.'))
+  await has('Shop', 'finished')
+  expect(await world.decisions()).toEqual([])
+  expect((await logOf(world, shop.id)).map(({ detail, by }) => [detail, by])).toEqual([
+    [DEPLOY, 'fullAccess'],
+    [TO_MAIN, 'fullAccess'],
+    [SCRIPT, 'fullPermission'],
+  ])
+  // Without full permission these two are asked there: showing a key, and history that no Undo brings back.
+  expect((await linesOf(world)).toSorted()).toEqual([TOKEN, history].toSorted())
+  // The chat says each of them in its list, and nothing twice.
+  expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
+})

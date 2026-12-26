@@ -21,6 +21,7 @@ import {
   type About,
   type Account,
   APP,
+  ASK_ME_FIRST,
   ago,
   type ChatEvent,
   type ChatStatus,
@@ -31,6 +32,8 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  FULL_PERMISSION,
+  hasFullPermission,
   isPaused,
   LOW_LEFT,
   leftNow,
@@ -42,6 +45,7 @@ import {
   waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
+import { asideNote } from '../aside.ts'
 import { editText } from '../edit.ts'
 import {
   botLooks,
@@ -556,8 +560,12 @@ class App {
     try {
       this.#project = await projectAt(this.#client, this.#folder)
       if (this.#project.computer) {
+        const settings = await this.#client.request('settings.get', {})
+        const asks = hasFullPermission(settings, this.#project)
+          ? 'has full permission here, so it changes and deletes without asking'
+          : 'asks before it changes or deletes something'
         this.#transcript.say(
-          'This computer: talk about anything, and about this computer itself. The agent reads everything, keeps its own files in a folder of Vecdo, and asks before it changes or deletes something.',
+          `This computer: talk about anything, and about this computer itself. The agent reads everything, keeps its own files in a folder of Vecdo, and ${asks}.`,
         )
       } else if (!this.#project.git) {
         const where = this.#project.path.replace(homedir(), '~')
@@ -980,7 +988,11 @@ class App {
       const todo = todoOf(chat)
       if (todo) items.push({ value: chat.id, label: taskName(workspace), description: todo.text })
     }
-    if (items.length === 0) return this.#transcript.say('Nobody waits for you.')
+    if (items.length === 0) {
+      const bot = await this.#client.request('bot.get', {}).catch(() => null)
+      const aside = bot?.board?.aside ?? []
+      return this.#transcript.say(`Nobody waits for you.${aside.length > 0 ? ` ${asideNote(aside.length)}` : ''}`)
+    }
     const id = await this.#pick('Waiting for you', items)
     const task = tasks.find(({ chat }) => chat.id === id)
     if (task && task.chat.id !== this.#task?.chat.id) await this.#open(task)
@@ -1123,7 +1135,8 @@ class App {
 
   async #showStatus(): Promise<void> {
     const task = this.#task
-    const { autoSwitch } = await this.#client.request('settings.get', {})
+    const settings = await this.#client.request('settings.get', {})
+    const { autoSwitch } = settings
     const rows: [string, string][] = []
     if (task) {
       const { workspace } = task
@@ -1132,7 +1145,11 @@ class App {
       rows.push(['Task', `${taskName(workspace)} · ${chat?.status ?? 'new'}`])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
-      if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
+      if (project) {
+        rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
+        const asks = hasFullPermission(settings, project) ? `${FULL_PERMISSION} · vecdo log` : ASK_ME_FIRST
+        rows.push(['Permissions', `${asks} · vecdo ask`])
+      }
       const { files } = await this.#client.request('workspace.changes', { id: workspace.id })
       rows.push(['Changed', files.length ? `${files.length} files, ${lineCount(files)} · /diff` : 'nothing yet'])
       if (chat?.context) rows.push(['Context', describeContext(chat.context)])

@@ -7,9 +7,11 @@ export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple
 /**
  * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
  * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
- * the data guard blocks, claims nothing.
+ * the data guard blocks, claims nothing. `instead`: nobody was asked, so what does not run did not fail either.
  */
-export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
+export type Permission =
+  | { allowed: true; told?: string[] }
+  | { allowed: false; message: string; instead?: 'aside' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =

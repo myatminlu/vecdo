@@ -238,15 +238,20 @@ export function accessOf(store: Store, projectId: string, chatId: string): { ung
   return { unguarded: store.getProject(projectId).access === 'full' && (!led || hasMinimumGuard()), led }
 }
 
-/** The same as the agent of a chat is told (instructions.ts): `full` only where it does not run in the data guard. */
+/**
+ * The same as the agent of a chat is told (instructions.ts): the access is `full` only where it does not run in the data
+ * guard. `free`: it works with full permission, which one that only reads (`readOnly`) has no use for.
+ */
 export function toldAccess(
   store: Store,
   projectId: string,
   chatId: string | null,
-): { access: ProjectAccess; led: boolean; unasked: boolean } {
-  if (chatId === null) return { access: store.getProject(projectId).access, led: false, unasked: false }
+  readOnly = false,
+): { access: ProjectAccess; led: boolean; unasked: boolean; free: boolean } {
+  if (chatId === null) return { access: store.getProject(projectId).access, led: false, unasked: false, free: false }
   const { unguarded, led } = accessOf(store, projectId, chatId)
-  return { access: unguarded ? 'full' : 'guarded', led, unasked: store.withoutAsking(chatId) }
+  const free = !readOnly && store.fullPermissionIn(chatId)
+  return { access: unguarded ? 'full' : 'guarded', led, unasked: store.withoutAsking(chatId), free }
 }
 
 /** The guard that Full access leaves the checks of a chat, `null` where they run in the data guard, see `accessOf`. */

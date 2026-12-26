@@ -1,0 +1,46 @@
+import { PASSED_WHY, type Passed, withHiddenShown } from '@vecdo/protocol'
+import { asideTitle } from '../bot/aside.ts'
+import { withoutFolder } from '../task/transcript.ts'
+import { dayLabel } from './plan.ts'
+
+// The log of what agents did without asking the user, in words, as the owner asked on 2026-12-25: what matters to them is
+// that they can follow afterwards what was done. The engine writes it (`Passed`), also without full permission. No React
+// here, so that tests can check it.
+
+/** What the chat and the log both know of one step. */
+export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread'> & {
+  folder?: string | null | undefined
+  backupId?: string | null | undefined
+}
+
+/** What was done, in the words of the question that it would have been, like "Delete files". */
+export const doneTitle = asideTitle
+
+/** Why nobody was asked, where it ran when that is not the folder of its task, and what Vecdo could not see. */
+export const doneFacts = ({ by, unread, folder }: Pick<DoneStep, 'by' | 'unread' | 'folder'>): string =>
+  [PASSED_WHY[by], folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
+    .filter(Boolean)
+    .join(' · ')
+
+/** The command without the folder of its task, and its first line, which a row shows. */
+export function doneCommand(detail: string | null, folder: string | null): { whole: string; first: string } | null {
+  if (!detail?.trim()) return null
+  const whole = withHiddenShown(withoutFolder(detail, folder))
+  return { whole, first: whole.trimStart().split('\n')[0] ?? '' }
+}
+
+/** The rows of the log by day, the newest first. */
+export function doneByDay(passed: readonly Passed[], now = Date.now()): { day: string; steps: Passed[] }[] {
+  const days: { day: string; steps: Passed[] }[] = []
+  for (const step of passed) {
+    const day = dayLabel(step.at, now)
+    const last = days.at(-1)
+    if (last?.day === day) last.steps.push(step)
+    else days.push({ day, steps: [step] })
+  }
+  return days
+}
+
+/** The log with rows that came since, or with older ones: each once, the newest first. */
+export const withMore = (have: readonly Passed[], more: readonly Passed[]): Passed[] =>
+  [...new Map([...have, ...more].map((step) => [step.id, step])).values()].toSorted((a, b) => b.at - a.at)

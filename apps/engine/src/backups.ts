@@ -1384,7 +1384,7 @@ export class Backups {
       ({ path }, n) =>
         !named.some((other, m) => m !== n && isInside(other.path, path) && (other.path !== path || m < n)),
     )
-    if (tops.length === 0) throw new NotKept('nothing of it is there')
+    if (tops.length === 0) throw new NothingThere('nothing of it is there')
     let bytes = 0
     let entries = 0
     let folders = 0
@@ -1500,7 +1500,7 @@ export class Backups {
       if (!sha) throw new NotKept(`there is no branch ${goes.renamed}`)
       renamed = { name: goes.renamed, sha, to: names[0] ?? '', ...(await upstreamOf(folder, goes.renamed)) }
     }
-    if (branches.length === 0 && !renamed) throw new NotKept('there is no such branch')
+    if (branches.length === 0 && !renamed) throw new NothingThere('there is no such branch')
     const shas = [...branches, ...(renamed ? [renamed] : [])].map(({ sha }) => sha)
     const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder))
     // What is on no other branch here and on no server: only that would be lost.
@@ -1590,10 +1590,10 @@ export class Backups {
     const { folder } = goes
     const repository = await this.#repositoryOf(folder, taking)
     const list = await stashOf(folder)
-    if (list.length === 0) throw new NotKept('nothing is stashed')
+    if (list.length === 0) throw new NothingThere('nothing is stashed')
     const taken = goes.entries === 'all' ? list.map((_, n) => n) : goes.entries
     const missing = taken.find((n) => !list[n])
-    if (missing !== undefined) throw new NotKept(`there is no stash entry ${missing}`)
+    if (missing !== undefined) throw new NothingThere(`there is no stash entry ${missing}`)
     // All of them are kept, not only the one that is named: its number is another's when one was added or dropped
     // between this look and the command.
     const shas = list.map(({ sha }) => sha)

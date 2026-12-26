@@ -324,6 +324,7 @@ class Connection implements Viewer, Speaker {
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => {
         const settings = store.changeSettings(params)
+        if (params.fullPermission || params.answerAfter !== undefined) decisions.judgeAgain()
         const answers = params.vecdoBot?.answers
         // At once, also what it looks at or checks now.
         if (answers !== undefined) vecdoBot.answersSwitched(answers)
@@ -370,6 +371,11 @@ class Connection implements Viewer, Speaker {
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
+      'project.fullPermission': ({ project, on }) => {
+        const changed = store.setFullPermission(project, on)
+        decisions.judgeAgain()
+        return changed
+      },
       'project.remove': ({ id }) => workspaces.removeProject(id),
       'workspace.archive': ({ id }) => workspaces.archive(id),
       'workspace.restore': ({ id }) => workspaces.restore(id),
@@ -561,6 +567,7 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
+      'passed.list': (params) => store.listPassed(params),
       'decision.answer': ({ id, answer }) => {
         // From a terminal, while an app is known, an answer counts once, whatever was picked.
         const fromTerminal = this.#level() === 'terminal'

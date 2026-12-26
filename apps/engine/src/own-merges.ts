@@ -474,7 +474,7 @@ export class OwnMerges {
       return answer
     }
     // From here on GitHub merges, whatever is stopped: it is written down first, also when the engine ends.
-    const going = this.#merging.putIn(found, card).then(async (refused): Promise<Answer> => {
+    const going = this.#merging.putIn(turn, found, card).then(async (refused): Promise<Answer> => {
       if (refused === null) return { told: await this.#record(turn, found, card) }
       card.end('left', refused)
       return not({ why: refused })

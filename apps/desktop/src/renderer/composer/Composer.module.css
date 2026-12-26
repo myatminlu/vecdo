@@ -114,7 +114,9 @@
   pointer-events: none;
 }
 
+/* What stands in it goes by its width, like the name of a chip that only its icon says where there is little room. */
 .controls {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 6px;

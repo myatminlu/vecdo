@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { type DeciderMerge, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
+import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder, textOf } from './helpers.ts'
 import {
   afterTurns,
@@ -789,4 +790,35 @@ test('GitHub that cannot be reached is not green', async () => {
   expect(await does(`run ${MERGE}`)).toContain(SET_ASIDE)
   expect(await why()).toContain('Vecdo could not check it: ')
   expect(merged()).toEqual([])
+})
+
+test('with full permission too only the engine merges then, and the log of what was done has it', async () => {
+  const world = await shop({ settings: { review: true, fullPermission: true } })
+  const { client, own, project, plan, does, head, merged, cards } = world
+  const command = [process.execPath, NOTES, 'stdio', join(temporaryFolder(), 'kept.txt')]
+  await client().request('mcp.add', { id: crypto.randomUUID(), name: 'hub', command, env: { NOTES_PULLS: '1' } })
+  // Both let agents merge as they like while the user leads the task.
+  await client().request('project.access', { id: project.id, access: 'full' })
+  const others = [`run ${MERGE} --admin`, `run ${MERGE} --auto`, tool('hub__merge_pull_request', { pullNumber: 12 })]
+  const said = await does(...others)
+  expect([said.split(FIRST).length, said.split(SET_ASIDE).length]).toEqual([2, 3])
+  const whys = Object.fromEntries((await listOf(world)).map(({ title, why }) => [title, why]))
+  expect(whys['Merge the pull request?']).toBe('Its line is more than one plain merge.')
+  expect(whys['Use merge_pull_request of hub']).toContain('merges into what others use')
+  expect(await logOf(world, own.id)).toEqual([])
+  expect(merged()).toEqual([])
+
+  // Its checks would run in the minimum guard there, which only macOS has.
+  await client().request('project.access', { id: project.id, access: 'guarded' })
+  plan.checks.push(says('yes'))
+  expect(await does(`run ${MERGE} --merge`)).toContain(DONE)
+  expect(merged()).toHaveLength(1)
+  const detail = `gh pr merge 12 --repo ${REPO} --merge --match-head-commit ${head}`
+  expect(await logOf(world, own.id)).toMatchObject([
+    { category: 'push', title: 'Merge the pull request?', detail, by: 'green', chatId: own.id },
+  ])
+  // What the agent was told in the place of its line did not fail.
+  expect((await cards()).at(-1)?.state).toBe('merged')
+  const lines = (await world.eventsOf(own.id)).flatMap(({ event }) => (event.type === 'tool.finished' ? [event] : []))
+  expect(lines.filter(({ ok, instead }) => !ok && !instead)).toEqual([])
 })

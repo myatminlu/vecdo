@@ -601,11 +601,21 @@ test('what the bot allowed and answered is counted from its answers, and Undo on
   expect(report(BEGAN + 9 * HOUR)).toMatchObject({
     ...{ allowed: { all: 5, kept: 3, undo: 1 }, answered: { bot: 1, itself: 1, late: 1, decider: 2 }, aside: 2 },
   })
+  // What nobody was asked about, not even the bot, is counted from its own log.
+  const pass = (more: { backupId?: string } = {}) =>
+    store.pass(
+      turn,
+      { category: 'data', title: 'Delete files?', detail: 'rm old', by: 'fullPermission', ...more },
+      'passed',
+    )
+  at(BEGAN + 2 * HOUR)
+  for (const more of [{}, { backupId: there }, { backupId: gone }]) pass(more)
+  expect(report(BEGAN + 9 * HOUR)?.done).toEqual({ all: 3, kept: 2, undo: 1 })
   // What was decided before they looked last is not told again, but what is set aside waits for them all the same.
   const seen = BEGAN + 9 * HOUR
   putAway(seen)
   const answered = { bot: 0, itself: 0, late: 0, decider: 0 }
-  expect(report(seen + HOUR)).toMatchObject({ allowed: { all: 0 }, answered, aside: 2 })
+  expect(report(seen + HOUR)).toMatchObject({ allowed: { all: 0 }, done: { all: 0 }, answered, aside: 2 })
 })
 
 test('what makes no news of its own is looked for: automations, follow-ups and money', () => {

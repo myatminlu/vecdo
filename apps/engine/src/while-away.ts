@@ -137,6 +137,8 @@ export function whileAway(
   const questions = decided.filter(({ category }) => category === 'question')
   const byBot = questions.filter((decision) => decision.byBot)
   const chatIds = new Set(tasks.map(({ chat }) => chat.id))
+  const passed = store.passedBetween(from, to).filter(({ chatId }) => chatIds.has(chatId))
+  const keptFirst = passed.flatMap(({ backupId }) => backupId ?? [])
   const others = questions.filter((decision) => !decision.byBot && chatIds.has(decision.chatId))
 
   const aside = store.listAside(Number.MAX_SAFE_INTEGER)
@@ -161,6 +163,7 @@ export function whileAway(
       silent: known.pulls.silent,
     },
     allowed: { all: allowed.length, kept: backedUp.length, undo: backedUp.filter(canUndo).length },
+    done: { all: passed.length, kept: keptFirst.length, undo: keptFirst.filter(canUndo).length },
     answered: {
       bot: byBot.filter((decision) => !answeredItself(decision)).length,
       itself: byBot.filter(answeredItself).length,
@@ -169,7 +172,8 @@ export function whileAway(
     },
     ...{ aside: aside.length, spent },
   }
-  // A time in which nothing ran is no news by itself, nor a run that found nothing, so that a quiet day stays quiet.
+  // A time in which nothing ran is no news by itself, nor a run that found nothing, nor what was done without asking on the
+  // way there, so that a quiet day stays quiet.
   const quiet = store.quietRuns()
   const news =
     finished.size + pulls.length + allowed.length + byBot.length + others.length > 0 ||

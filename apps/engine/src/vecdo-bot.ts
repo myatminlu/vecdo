@@ -185,6 +185,8 @@ export class VecdoBot implements BotWakes {
   #telling: NodeJS.Timeout | null = null
   /** The last state that clients were told, without its time, so that they are told only what changed. */
   #told = ''
+  /** Whether the list of the user has something, also of tasks of their own: told also while the bot has no chat. */
+  #lists = false
   #last = 0
   #lookedAtPulls = 0
   /** Since when the computer is awake, so that a task is not taken for stuck because all of it slept. */
@@ -251,6 +253,12 @@ export class VecdoBot implements BotWakes {
     this.#awakeSince = now
     this.#store.forgetBotLog(now - LOG_MS)
     this.#store.onChange((change) => this.#heardChange(change))
+    this.#lists = this.#store.listAside(1).length > 0
+    this.#store.onDecision(({ aside }) => {
+      if (!aside) return
+      this.#lists = true
+      this.#touch()
+    })
     const { chatId, seenAt, stopped } = this.#store.getBot()
     // An engine before 2026-12-23 stopped it itself when it was woken often. What the user stopped stays stopped.
     if (stopped?.by === 'vecdo') this.#store.changeBot({ stopped: null })
@@ -1739,7 +1747,7 @@ export class VecdoBot implements BotWakes {
 
   /** Clients hear how it is now, once for all that changed in a moment, and only when something did. */
   #touch(): void {
-    if (this.#closed || this.#telling || !this.#store.getBot().chatId) return
+    if (this.#closed || this.#telling || !(this.#lists || this.#store.getBot().chatId)) return
     this.#telling = setTimeout(() => {
       this.#telling = null
       this.#tell()
@@ -1751,6 +1759,7 @@ export class VecdoBot implements BotWakes {
   #tell(): void {
     if (this.#closed) return
     const bot = this.get()
+    this.#lists = (bot.board.aside?.length ?? 0) > 0
     const now = JSON.stringify({ ...bot, board: { ...bot.board, at: 0 } })
     if (now === this.#told) return
     this.#told = now

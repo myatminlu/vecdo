@@ -332,7 +332,14 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // follow along: never part of an answer, of a copy, or of what other agents read.
   z.object({ type: z.literal('thinking'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
-  z.object({ type: z.literal('tool.finished'), id: z.string(), ok: z.boolean() }),
+  // `instead`: a command that did not run, and did not fail either, because nobody was asked about it: it was set aside for
+  // the user, or its agent was told to do it in another way.
+  z.object({
+    type: z.literal('tool.finished'),
+    id: z.string(),
+    ok: z.boolean(),
+    instead: z.enum(['aside', 'way']).optional(),
+  }),
   // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by
   // reading the SKILL.md of a skill it was given. The chat shows it on a line of its own. It ends with `tool.finished`
   // of the same `id`, which says whether it worked.
@@ -611,8 +618,56 @@ export function insteadLine({ instead, answer }: { instead?: string | undefined;
   if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
   if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
   if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
+  if (instead === 'late') return 'Nobody answered in time, so the agent decides this itself.'
   return `Vecdo answered for you: ${answer}`
 }
+
+/**
+ * `question`: the agent wants to know something. `tool`: it wants to use a tool of an MCP server that may change or
+ * delete something. The others: it wants to run a command that cannot be undone.
+ */
+/** `spend`: how much a task may spend with an API key. */
+export const DecisionCategory = z.enum([
+  'question',
+  'push',
+  'publish',
+  'deploy',
+  'data',
+  'history',
+  'secret',
+  'tool',
+  'spend',
+  /** A command that the data guard blocked, which would run outside it. */
+  'guard',
+  /**
+   * A login has to sign in to a server that its CLI connects to itself, like Figma, which only the user can do in the
+   * browser. Never answered by the Decider or by waiting.
+   */
+  'signIn',
+])
+export type DecisionCategory = z.infer<typeof DecisionCategory>
+
+/**
+ * What let something go on without a question, in the log of what was done (`Passed`). `fullPermission`: full permission
+ * (`Settings.fullPermission`). `fullAccess`: the project has Full access. `always`: the user always allows it in the
+ * project. `task`: they allowed it for this task. `bypass`: they allowed everything in this task. `guard`: Vecdo could
+ * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
+ * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
+ * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
+ */
+export const PassedBy = z.enum([
+  'fullPermission',
+  'fullAccess',
+  'always',
+  'task',
+  'bypass',
+  'guard',
+  'settings',
+  'kept',
+  'here',
+  'green',
+])
+export type PassedBy = z.infer<typeof PassedBy>
 
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
@@ -723,9 +778,25 @@ export const TurnEvent = z.discriminatedUnion('type', [
   /**
    * A command ran without a question although Vecdo could not read a script or a program of it first, as the owner
    * decided on 2026-12-23, so that clients list all of them at the end of the turn. `guarded`: in the data guard, which
-   * held it. Else the user had allowed such commands for this task.
+   * held it. Else the user had allowed such commands for this task. With full permission `passed` says it instead.
    */
   z.object({ type: z.literal('unread.ran'), command: z.string(), guarded: z.boolean() }),
+  /**
+   * With full permission: something went on without a question, whatever let it, as the owner decided on 2026-12-25, so
+   * that clients list all of it at the end of the turn instead of a line for each. It is the row of the log with this
+   * `id` (`Passed`), which has more of a very long command. What Vecdo kept first has an event of its own as always
+   * (`backup`), and is named here by its id.
+   */
+  z.object({
+    type: z.literal('passed'),
+    id: Id,
+    category: DecisionCategory,
+    title: z.string(),
+    detail: z.string().nullable(),
+    by: PassedBy,
+    unread: z.literal(true).optional(),
+    backupId: Id.nullable().optional(),
+  }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
    * card for them. It hands nothing over: only `bot.hand` and `bot.handProject` do, with the signature of the app in
@@ -858,7 +929,16 @@ export const TurnEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
-  z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
+  z.object({
+    type: z.literal('decision.asked'),
+    decisionId: Id,
+    title: z.string(),
+    /**
+     * Nobody is asked: what `decision.answered` says of it right after this is all that becomes of it, like that it is set
+     * aside. So no client says that the task waits.
+     */
+    unasked: z.literal(true).optional(),
+  }),
   z.object({
     type: z.literal('decision.answered'),
     decisionId: Id,
@@ -868,10 +948,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /**
      * With `byBot`: Vecdo Bot did not answer it either, and the user is not asked meanwhile. Of a question, `chose`: Vecdo
      * took what the agent recommends, and `decides`: the agent decides it itself. Of a permission, `way`: the task is
-     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it.
+     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. Both also
+     * without `byBot`, in a task that the user leads with full permission (`Settings.fullPermission`).
      *
      * Without `byBot`, `let`: the user let the task do it before, from their list (`Aside`), so nobody was asked again.
-     * More of them may come.
+     * And `late`: nobody answered a question in time, and its agent recommends nothing, so it decides it itself. More of
+     * them may come.
      */
     instead: z.string().optional(),
   }),
@@ -946,31 +1028,6 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 
 // ---- Decisions ----
 
-/**
- * `question`: the agent wants to know something. `tool`: it wants to use a tool of an MCP server that may change or
- * delete something. The others: it wants to run a command that cannot be undone.
- */
-/** `spend`: how much a task may spend with an API key. */
-export const DecisionCategory = z.enum([
-  'question',
-  'push',
-  'publish',
-  'deploy',
-  'data',
-  'history',
-  'secret',
-  'tool',
-  'spend',
-  /** A command that the data guard blocked, which would run outside it. */
-  'guard',
-  /**
-   * A login has to sign in to a server that its CLI connects to itself, like Figma, which only the user can do in the
-   * browser. Never answered by the Decider or by waiting.
-   */
-  'signIn',
-])
-export type DecisionCategory = z.infer<typeof DecisionCategory>
-
 export const DecisionOption = z.object({
   label: z.string(),
   description: z.string().nullable(),
@@ -1044,7 +1101,8 @@ export type BotAnswer = z.infer<typeof BotAnswer>
 
 /**
  * A permission that is set aside for the user, who handed over everything and is not asked meanwhile
- * (`VecdoBot.everything`), as the owner decided on 2026-12-24. Its task was told that it is not possible now, which is no
+ * (`VecdoBot.everything`), as the owner decided on 2026-12-24, or gave the task full permission
+ * (`Settings.fullPermission`), as they decided on 2026-12-25. Its task was told that it is not possible now, which is no
  * answer of theirs, and goes on with the rest.
  */
 export const Aside = z.object({
@@ -1156,7 +1214,10 @@ export const Decision = z.object({
   answer: z.string().nullable(),
   createdAt: z.int(),
   answeredAt: z.int().nullable(),
-  /** Answered by Vecdo with the option the agent recommended, because nobody answered in time (`answerAfter`). */
+  /**
+   * Answered by Vecdo with the option the agent recommended, because nobody answered in time (`answerAfter`). Of a
+   * permission, only with full permission: Vecdo set it aside (`aside`) or told the task another way (`way`).
+   */
   byVecdo: z.boolean(),
   /** Answered by the Decider, the way it has learned the user would. */
   byDecider: z.boolean(),
@@ -1211,6 +1272,11 @@ export const Decision = z.object({
   bot: BotAnswer.nullable().optional(),
   /** Set aside for the user, who is not asked now, and how that stands. Older engines do not say it. */
   aside: Aside.nullable().optional(),
+  /**
+   * With full permission, in a task that the user leads: Vecdo told the task to do it in another way first, for which
+   * nobody has to be asked (`BotAnswer.way` says it for one that Vecdo Bot leads). Older engines do not say it.
+   */
+  way: Way.nullable().optional(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -1260,6 +1326,39 @@ export const Backup = z.object({
   undoneAt: z.int().nullable(),
 })
 export type Backup = z.infer<typeof Backup>
+
+/**
+ * Something that went on without a question, in the log of what was done, as the owner asked on 2026-12-25: a command, a
+ * tool, a site or what a task spends, of which Vecdo would ask otherwise. The engine writes each of them, whatever let it
+ * and also without full permission, in the same moment as its event in the chat. What was asked or set aside is in the
+ * decisions (`Decision`). It goes with its task.
+ */
+export const Passed = z.object({
+  id: Id,
+  at: z.int(),
+  projectId: Id,
+  workspaceId: Id.nullable(),
+  chatId: Id,
+  turnId: Id,
+  /** The account whose agent did it. */
+  accountId: Id,
+  category: DecisionCategory,
+  /** What would have been asked, like "Delete files?". */
+  title: z.string(),
+  /**
+   * The whole command, or of a tool its name and what it was given, with secrets hidden. A very long one is cut, and says
+   * so at its end.
+   */
+  detail: z.string().nullable(),
+  /** Where its command ran, from the folder of its task. `null`: in that folder itself. */
+  folder: z.string().nullable(),
+  by: PassedBy,
+  /** Vecdo could not read all of it first. */
+  unread: z.literal(true).optional(),
+  /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
+  backupId: Id.nullable(),
+})
+export type Passed = z.infer<typeof Passed>
 
 /** For how many days nobody has to use a database that a task made before Vecdo Bot removes it. */
 export const LOCAL_IDLE_DAYS = 7
@@ -2265,6 +2364,15 @@ export const BOT_DEFAULTS: BotSettings = {
 }
 
 export const Settings = z.object({
+  /**
+   * Full permission, as the owner decided on 2026-12-25: agents work until they are done and no permission holds them up.
+   * What Vecdo can keep first is kept and goes on with Undo, what nothing undoes is set aside for the user (`Aside`), and
+   * the guards stay as they are. In every project but one that says otherwise (`Project.fullPermission`), and never in
+   * This computer, where only its own word counts. `true` counts only with the signature of an app. `null`: the user was
+   * not told the risk yet, so agents ask as before. Questions about the work are no permissions, and stay. Older engines
+   * do not say it.
+   */
+  fullPermission: z.boolean().nullable().optional(),
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
@@ -2391,6 +2499,11 @@ export const Project = z.object({
   hiddenAt: z.int().nullable(),
   /** How freely its agents work, see `ProjectAccess`. `guarded` at first. */
   access: ProjectAccess,
+  /**
+   * Full permission in this project alone (`project.fullPermission`). `null`: as in the settings
+   * (`Settings.fullPermission`), but off in This computer. Older engines do not say it.
+   */
+  fullPermission: z.boolean().nullable().optional(),
   /**
    * This computer (`project.computer`), as the owner asked on 2026-12-10: the place for chats about no folder, about
    * anything and about this computer itself. Its folder is Vecdo's own, without git, and each chat works in a copy of it,
@@ -3445,7 +3558,13 @@ export const BrowserCommand = z.discriminatedUnion('action', [
   /** The text of the page with its buttons, links and fields, each with a name like `e12`. */
   z.object({ action: z.literal('look') }),
   z.object({ action: z.literal('screenshot') }),
-  z.object({ action: z.literal('click'), ref: ElementRef }),
+  /**
+   * What an element is and says, as the JSON of `PressedElement`: what Vecdo judges before a click on a site that the user
+   * did not allow themselves.
+   */
+  z.object({ action: z.literal('about'), ref: ElementRef }),
+  /** `about`: what `about` told of the element. Then it is only clicked while that is so, and nothing else gets the click. */
+  z.object({ action: z.literal('click'), ref: ElementRef, about: z.string().max(200_000).optional() }),
   /** Types into a field in place of what it has. Never into a password or a code: the user signs in themselves. */
   z.object({ action: z.literal('type'), ref: ElementRef, text: z.string().max(20_000), submit: z.boolean() }),
   /** A key, like Enter, Escape, Tab or ArrowDown, to the element that has the focus. */
@@ -3456,10 +3575,32 @@ export const BrowserCommand = z.discriminatedUnion('action', [
   z.object({ action: z.literal('logs') }),
   /** JavaScript in the page, like to read the state of the app. Its result as JSON. */
   z.object({ action: z.literal('run'), script: z.string().min(1).max(20_000) }),
+  /** The same on a site that the user did not allow themselves: the browser stops what would do more than read. */
+  z.object({ action: z.literal('read'), script: z.string().min(1).max(20_000) }),
   /** Until the page shows `text`, or `seconds` pass. */
   z.object({ action: z.literal('wait'), text: z.string().max(200).nullable(), seconds: z.number().min(0).max(30) }),
 ])
 export type BrowserCommand = z.infer<typeof BrowserCommand>
+
+/** What the app tells of an element before it is clicked, see `about` of `BrowserCommand`. */
+export const PressedElement = z.object({
+  role: z.string(),
+  /**
+   * Whether it only holds what is put into it, like a text or a tick, and does nothing by itself. By what the element is,
+   * never by the role that its page gives it.
+   */
+  field: z.boolean(),
+  /**
+   * All that it says, its name first: also what an icon in it is called, and a button around it. Of a field only its
+   * names, not what is in it.
+   */
+  says: z.array(z.string()),
+  /** Where a link leads, `null` for what leads nowhere by itself, like a button or a link to #. */
+  to: z.string().nullable(),
+  /** `false` when it says more than that. */
+  whole: z.boolean(),
+})
+export type PressedElement = z.infer<typeof PressedElement>
 
 /** What the app answers. `picture` is a screenshot, as base64. */
 export const BrowserReply = z.discriminatedUnion('ok', [
@@ -3680,6 +3821,8 @@ export const BotAside = z.object({
   backup: z.object({ kept: z.boolean(), text: z.string() }).nullable().optional(),
   /** They are asked when its task comes to it, so letting it do that allows nothing yet, see `LetDo`. */
   asks: z.boolean().optional(),
+  /** Its task is the user's own, which works with full permission, and none that Vecdo Bot leads. */
+  own: z.boolean().optional(),
   /** Why it is the user's, in the words of the engine. */
   why: z.string().nullable(),
   /** How often its task wanted it, and when last. */
@@ -4104,6 +4247,12 @@ export const methods = {
    * message.
    */
   'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
+  /**
+   * Turns full permission on or off in one project (`Settings.fullPermission`), or takes it from the settings again with
+   * `null`. It counts at once, also in a turn that runs: the next permission goes by it. A question that waits already
+   * stays, until someone answers it. Turning it off grants nothing, so a terminal may do it without a yes in an app.
+   */
+  'project.fullPermission': { params: z.object({ project: Id, on: z.boolean().nullable() }), result: Project },
   /** Leaves a project out of the sidebar, or shows it again. Its tasks go on, and their questions still come. */
   'project.hide': { params: z.object({ id: Id, hidden: z.boolean() }), result: Project },
   /**
@@ -4804,6 +4953,22 @@ export const methods = {
     params: z.object({ status: Decision.shape.status.optional(), chatId: Id.optional() }),
     result: z.array(Decision),
   },
+  /**
+   * What went on without a question, the newest first: in one project, in one chat or in all. `before`: only what was done
+   * before that time, which is the `at` of the last one that the client has. `search`: only what has all of these words,
+   * in its title, its command or its folder. What was done in the same moment is never torn apart, so there can be a few
+   * more than `limit` (100 at first).
+   */
+  'passed.list': {
+    params: z.object({
+      projectId: Id.optional(),
+      chatId: Id.optional(),
+      before: z.int().optional(),
+      search: z.string().trim().max(200).optional(),
+      limit: z.int().min(1).max(500).optional(),
+    }),
+    result: z.object({ passed: z.array(Passed), more: z.boolean() }),
+  },
   /** What the Decider thought, the newest first. */
   'decider.list': {
     params: z.object({ chatId: Id.optional(), decisionId: Id.optional(), limit: z.int().min(1).max(500).optional() }),
@@ -5033,6 +5198,7 @@ export * from './devices.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
+export * from './permission.ts'
 export * from './replies.ts'
 export * from './review.ts'
 export * from './schedule.ts'

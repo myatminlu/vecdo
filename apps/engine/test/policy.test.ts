@@ -523,6 +523,30 @@ test('a call of the API that merges a pull request is asked as the merge that it
   }
 })
 
+test('an option of gh api that stands behind another one, or before a last one, counts as gh reads it', () => {
+  for (const [command, category, title] of [
+    ['gh api repos/a/b -iXDELETE', 'data', 'Delete something on GitHub?'],
+    ['gh api -X GET repos/a/b -X DELETE', 'data', 'Delete something on GitHub?'],
+    ['gh api -iXPUT repos/a/b/pulls/3/merge', 'push', 'Merge the pull request?'],
+    ['gh api -H "x: -X GET" -X PUT repos/a/b/pulls/3/merge', 'push', 'Merge the pull request?'],
+    ['gh api repos/a/b/releases -iftag_name=v1', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3/reviews -ifevent=APPROVE', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3 -X "$HOW"', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3 $MORE', 'push', 'Change something on GitHub?'],
+    ['gh api graphql -f query="$ASKED"', 'push', 'Change something on GitHub?'],
+  ] as const)
+    expect(concernOf(command, '/'), command).toMatchObject({ category, title })
+  // What only reads still does, also where its words look like an option.
+  for (const command of [
+    'gh api -i repos/a/b/pulls',
+    'gh api -iq .[0].title repos/a/b/pulls',
+    'gh api -X GET search/issues -f q=repo:a/b',
+    'gh api "repos/a/b/pulls?page=$PAGE" --paginate -H "Accept: application/vnd.github+json"',
+    'gh api graphql -F owner=a -f query=\'query($owner: String!) { repository(owner: $owner, name: "b") { id } }\'',
+  ])
+    expect(concernsOf(command, '/'), command).toEqual([])
+})
+
 test('the repository that -R names before the verb of gh hides neither the verb nor what it deletes', () => {
   // The review of #248: with the repository as the second plain word, a merge that deletes the branch was asked like
   // any change on GitHub, which a setting can turn off.

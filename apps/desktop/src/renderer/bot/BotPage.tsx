@@ -114,7 +114,7 @@ interface PageProps {
   onOpenProject: (projectId: string) => void
   onSettings: () => void
   /** Shows a part of what the bot did, one by one. */
-  onSeeLog?: (part: LogPart) => void
+  onSeeLog?: (part: LogPart | 'done') => void
 }
 
 /**

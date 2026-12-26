@@ -35,6 +35,7 @@ import { answeredSince, setAside, useAllKept } from '../task/left-answers.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import { MarkOrCheck } from './Pause.tsx'
 import {
+  boxCount,
   DEFAULT_VIEW,
   filteredTasks,
   type Grouping,
@@ -114,6 +115,7 @@ export const Sidebar = memo(function Sidebar({
   projectActions,
   onShowProject,
   finished = 0,
+  aside = 0,
   onCleanUp,
   notice,
   pause,
@@ -142,6 +144,8 @@ export const Sidebar = memo(function Sidebar({
   onShowProject: (projectId: string) => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
+  /** How much is set aside for the user, which waits in the Decision Box while its tasks go on. */
+  aside?: number
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
@@ -343,10 +347,16 @@ export const Sidebar = memo(function Sidebar({
           <span className={styles.boxTitle}>Decision Box</span>
           <span
             className={styles.boxCount}
-            title={leftCount > 0 ? `${leftCount} left to you by finished tasks` : undefined}
+            title={
+              [
+                leftCount > 0 ? `${leftCount} left to you by finished tasks` : '',
+                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+              ]
+                .filter(Boolean)
+                .join('\n') || undefined
+            }
           >
-            {waiting.length - leftCount}
-            {leftCount > 0 && ` · ${leftCount} left`}
+            {boxCount({ waiting: waiting.length - leftCount, left: leftCount, aside })}
           </span>
           <button
             type="button"

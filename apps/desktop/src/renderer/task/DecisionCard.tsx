@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -27,6 +28,7 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
 import { copySelection } from './copying.ts'
@@ -44,6 +46,7 @@ import {
   SCOPES,
   scopeNote,
   startingScope,
+  unansweredNote,
 } from './decisions.ts'
 import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
@@ -152,11 +155,15 @@ export function DecisionCard({
   const consequence = permission
     ? (decision.consequence ?? (keptFirst ? undefined : CONSEQUENCES[decision.category]))
     : undefined
+  const here = useContext(PermissionHere)
+  const unanswered = unansweredNote(decision, {
+    ...{ minutes: here?.settings?.answerAfter, full: here?.isOn(decision.chatId) === true },
+  })
   const note =
     look === 'question'
       ? decision.options.length > 0
-        ? pickedNote(decision, picked, words)
-        : null
+        ? pickedNote(decision, picked, words, unanswered)
+        : unanswered
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
         : look === 'once'

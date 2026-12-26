@@ -1,0 +1,79 @@
+/* Above the log: the search, and of which project or chat it shows. */
+.filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.search:focus-within {
+  border-color: var(--line-focus);
+}
+
+.input {
+  composes: ui main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+}
+
+.only {
+  composes: ui soft from "../type.module.css";
+  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 50%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line-focus);
+  border-radius: 14px;
+  background: var(--bg-control);
+}
+
+/* Burmese letters reach above and below the line, which what is cut at its sides must not cut. */
+.onlyName {
+  min-width: 0;
+  margin-block: -4px;
+  padding-block: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.older {
+  composes: meta quiet from "../type.module.css";
+  align-self: center;
+  padding: 10px 8px;
+  border: none;
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.older:hover {
+  color: var(--text-main);
+}
+
+.only:focus-visible,
+.older:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}

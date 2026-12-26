@@ -80,13 +80,13 @@ export const troubleRows = (trouble: readonly AwayTrouble[], now: number): Troub
 export interface AwayRow {
   name: string
   text: string
-  /** The part of the log of Vecdo Bot that shows it one by one, `null` for none. */
-  see: LogPart['what'] | null
+  /** What shows it one by one: a part of the log of Vecdo Bot, or the log of what was done without asking. */
+  see: LogPart['what'] | 'done' | null
 }
 
 /** The rest in numbers, a row for each. What finished is always told, also that nothing did. */
 export function awayRows(away: BotAway, now: number): AwayRow[] {
-  const { finished, runs, pulls, working, allowed, answered, off, spent, aside, to } = away
+  const { finished, runs, pulls, working, allowed, done: passed, answered, off, spent, aside, to } = away
   const tasks = [
     finished > 0 ? count(finished, 'task') : '',
     runs > 0 ? count(runs, 'run of automations', 'runs of automations') : '',
@@ -96,7 +96,8 @@ export function awayRows(away: BotAway, now: number): AwayRow[] {
   return [
     ...row('Finished', done.join(' · ')),
     ...row('Still works', working > 0 ? count(working, 'task') : ''),
-    ...row('Allowed', allowedWords(allowed), 'allowed'),
+    ...row('Allowed', allowed.all > 0 ? `${allowed.all} by Vecdo Bot${keptWords(allowed)}` : '', 'allowed'),
+    ...row('Not asked', passed?.all ? `${count(passed.all, 'thing')} done${keptWords(passed)}` : '', 'done'),
     // What Vecdo answers after the time that the user set, and what the Decider answers, is not in the log of the bot.
     ...row('Decided', questionWords(answered), answered.bot + answered.itself > 0 ? 'answered' : null),
     ...row('Nothing ran', offWords(off, now)),
@@ -111,16 +112,11 @@ function saidWhen({ at, silent }: BotAway['pulls'], to: number, now: number): st
   return at !== null && to - at > OLD_WORD_MS ? `as GitHub said at ${untilWord(at, now)}` : ''
 }
 
-/** Only what can still be put back says Undo. */
-function allowedWords({ all, kept, undo }: BotAway['allowed']): string {
-  if (all === 0) return ''
-  const backup =
-    kept === 0
-      ? ''
-      : undo === kept
-        ? ` · ${kept} with a backup, ${kept === 1 ? 'which has Undo' : 'Undo in each'}`
-        : ` · ${kept} had a backup, ${undo === 0 ? 'none' : `only ${undo}`} can still be undone`
-  return `${all} by Vecdo Bot${backup}`
+/** How much of it had a backup first. Only what can still be put back says Undo. */
+function keptWords({ kept, undo }: BotAway['allowed']): string {
+  if (kept === 0) return ''
+  if (undo === kept) return ` · ${kept} with a backup, ${kept === 1 ? 'which has Undo' : 'Undo in each'}`
+  return ` · ${kept} had a backup, ${undo === 0 ? 'none' : `only ${undo}`} can still be undone`
 }
 
 /** Who answered, because an answer of Vecdo itself is what the agent recommended, and nobody thought about it. */

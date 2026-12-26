@@ -40,8 +40,8 @@ export function AwayCard({
   onFold: (folded: boolean) => void
   onGotIt: () => Promise<void>
   onOpenTask: (workspaceId: string) => void
-  /** Shows a part of the log of Vecdo Bot, one by one. */
-  onSee?: ((part: LogPart) => void) | undefined
+  /** Shows a part of the log of Vecdo Bot, one by one, or what was done without asking. */
+  onSee?: ((part: LogPart | 'done') => void) | undefined
   ref?: Ref<HTMLElement>
 }) {
   const { busy, problem, say } = useSaying()
@@ -109,7 +109,7 @@ export function AwayCard({
                     className={styles.link}
                     data-copy="skip"
                     data-shows
-                    onClick={() => onSee({ what: see, from, to: open ? null : to })}
+                    onClick={() => onSee(see === 'done' ? see : { what: see, from, to: open ? null : to })}
                   >
                     See them
                   </button>

@@ -58,7 +58,7 @@ export class LetDo {
   readonly #store: Store
   readonly #runner: Pick<Runner, 'start'>
   readonly #pauses: Pick<Pauses, 'resume'>
-  readonly #bot: Pick<GateOfBot, 'noteAction' | 'changed'>
+  readonly #bot: Pick<GateOfBot, 'noteAction'>
   readonly #dropped: (decision: Decision) => void
   readonly #now: () => number
 
@@ -66,7 +66,7 @@ export class LetDo {
     store: Store
     runner: Pick<Runner, 'start'>
     pauses: Pick<Pauses, 'resume'>
-    bot: Pick<GateOfBot, 'noteAction' | 'changed'>
+    bot: Pick<GateOfBot, 'noteAction'>
     /** They do not want what was set aside, which ends what Vecdo Bot learned of it (learned.ts). */
     dropped: (decision: Decision) => void
     now?: (() => number) | undefined
@@ -102,7 +102,7 @@ export class LetDo {
     if (fromTerminal || !this.#isLet(id))
       throw new RequestError(
         'unauthorized',
-        'Only an app of yours lets a task do this. Open the list of Vecdo Bot there.',
+        'Only an app of yours lets a task do this. Open the list of what is set aside for you there.',
       )
     const until = this.#now() + LET_MS
     this.#store.changeAside(id, { state: 'allowed', until })
@@ -236,10 +236,13 @@ export class LetDo {
     }
   }
 
-  /** A line in what Vecdo Bot and the user did, with the name of the task in quotes. */
-  #note(kind: string, words: (name: string) => string, { id, chatId, title, detail }: Decision): void {
+  /**
+   * A line in what Vecdo Bot and the user did, with the name of the task in quotes. Not of a task that is the user's own
+   * from the start, of which the bot has nothing to say: its chat tells what became of it.
+   */
+  #note(kind: string, words: (name: string) => string, { id, chatId, title, detail, bot }: Decision): void {
+    if (!bot && !this.#store.ledByBot(chatId)) return
     const { name } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     this.#bot.noteAction(kind, `${words(`"${inLine(name, 80)}"`)}: ${inLine(detail ?? title, 200)}`, chatId, id)
-    this.#bot.changed()
   }
 }

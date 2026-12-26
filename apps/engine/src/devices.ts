@@ -10,6 +10,7 @@ import {
   covers,
   type Device,
   deviceSubject,
+  fullPermissionSubject,
   introductionText,
   isGoverning,
   type Level,
@@ -332,6 +333,10 @@ export class Devices {
     for (const { id, name } of store.storedFullAccess()) {
       const subject = accessSubject(id)
       if (!this.granted(subject)) found.push({ ...subject, kind: 'access', label: `Full access for ${name}` })
+    }
+    for (const { id, name } of store.storedFullPermission()) {
+      const subject = fullPermissionSubject(id, true)
+      if (!this.granted(subject)) found.push({ ...subject, kind: 'setting', label: `Full permission in ${name}` })
     }
     const names = new Map(store.listProjects().map(({ id, name }) => [id, name]))
     const seen = new Set<string>()

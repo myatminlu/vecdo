@@ -82,6 +82,7 @@ import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import { SetAside } from './set-aside.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
@@ -413,6 +414,7 @@ export async function startEngine(
   const decisions = new Decisions(store, {
     minuteMs: options.minuteMs,
     secretsOf: (chatId) => taskSecrets.folderOf(chatId),
+    minimum: options.vecdoBot?.minimum,
   })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
@@ -550,22 +552,31 @@ export async function startEngine(
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
+  // A task that wants too much of what is the user's: only they let it go on.
+  const pause = (turnId: string, why: string) => {
+    runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
+  }
   const authority = new Authority({
-    ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId) },
-    pause: (turnId, why) => {
-      runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
-    },
+    ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId), pause },
     ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
   })
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
+  // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
+  const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
+  decisions.useSetAside(setAside)
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
     dropped: (decision) => authority.learned.dropped(decision),
   })
   decisions.useLetDo(letDo)
-  vecdoBot.useLetDo(letDo)
+  vecdoBot.useLetDo({
+    tick: () => {
+      letDo.tick()
+      setAside.tick()
+    },
+  })
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },

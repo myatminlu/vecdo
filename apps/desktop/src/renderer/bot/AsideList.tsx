@@ -1,5 +1,5 @@
 import type { BotAside, Decision } from '@vecdo/protocol'
-import { useContext, useState } from 'react'
+import { type ReactNode, useContext, useState } from 'react'
 import { isPermission } from '../decisions/plan.ts'
 import { Button } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
@@ -22,12 +22,13 @@ import { useSaying } from './LearnedLine.tsx'
 const NONE: ReadonlyMap<string, BotAside> = new Map()
 
 /**
- * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what was set aside for them while they handed
- * over everything and are not asked, each with its whole command and why nobody did it. "Do it" lets its task do exactly
- * that, once, and "Drop" is their no. `onDecide`: the user decided one here, whose words then stand here also when
- * nothing waits any more.
+ * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24, and in the Decision Box: what was set aside for
+ * them while they handed over everything or gave full permission, and are not asked, each with its whole command and why
+ * nobody did it. "Do it" lets its task do exactly that, once, and "Drop" is their no. `onDecide`: the user decided one
+ * here, whose words then stand here also when nothing waits any more. `none`: what stands there instead when there is
+ * nothing, on a page of its own.
  */
-export function AsideList({ onDecide }: { onDecide?: () => void }) {
+export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: ReactNode }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
@@ -35,9 +36,9 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  if (!here || items.length === 0) return null
+  if (!here || items.length === 0) return none ?? null
   return (
-    <div className={styles.end}>
+    <div className={none ? undefined : styles.end}>
       <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you · {waiting > 0 ? waiting : 'nothing waits any more'}</p>
         {waiting > 0 && (

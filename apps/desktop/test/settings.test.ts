@@ -215,6 +215,8 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
+  // With full permission none asks, so it says what they may do.
+  expect(toolsNote(server({ tools }), true)).toBe('2 tools, 1 may change something')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
   // A sign-in again only for a server elsewhere: the Figma app's has none, unless it asks for one.

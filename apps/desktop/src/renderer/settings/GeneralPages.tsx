@@ -1,11 +1,14 @@
-import { type Account, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { type Account, FAMILY_NAMES, type Project, type Settings, turningOn } from '@vecdo/protocol'
+import { useContext, useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
 import { base64Of } from '../composer/attachments.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, logoColour, Toggle } from '../parts/parts.tsx'
+import { PermissionHere, Risk, TurnOn, Ways } from '../permission/FullPermission.tsx'
+import { OwnWordRow } from '../permission/OwnWordRow.tsx'
+import { knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
 import type { EngineState } from '../state/engine-state.ts'
@@ -499,10 +502,15 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
   },
 ]
 
-function RiskGroups() {
+/** What agents do, in groups, each with a dot of its colour. */
+function Groups({
+  groups,
+}: {
+  groups: readonly { look: 'done' | 'asked' | 'aside' | 'never'; title: string; items: string[] }[]
+}) {
   return (
     <>
-      {RISK.map(({ look, title, items }) => (
+      {groups.map(({ look, title, items }) => (
         <div key={look} className={page.gapBelow}>
           <SettingsList label={title}>
             <div className={risk.group}>
@@ -521,19 +529,188 @@ function RiskGroups() {
           </SettingsList>
         </div>
       ))}
+    </>
+  )
+}
+
+/** What agents stop for while they ask the user first. */
+function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (changes: Partial<Settings>) => void }) {
+  return (
+    <>
+      <SettingsHeading title="What agents may do" />
+      <Groups groups={RISK} />
       <p className={page.note}>
         A project with Full access has no data guard: like in your own terminal, only deleting data, rewriting git
         history that Vecdo could not keep first, spending money, showing passwords, keys or tokens, and once for each
         task a script that Vecdo cannot read first are asked.
       </p>
+      <SettingsHeading title="Ask before" />
+      <SettingsList>
+        <SettingsRow
+          name="Pushing its own branch and opening its pull request"
+          detail="It can be deleted or closed again, so this is off at first."
+          control={
+            <Toggle
+              on={ask.branch}
+              label="Ask before pushing its own branch and opening its pull request"
+              onChange={(on) => change({ askBefore: { ...ask, branch: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Pushing other branches, merging and deploying"
+          detail="Before an agent pushes to a branch like main or to another server, merges a pull request or deploys."
+          control={
+            <Toggle
+              on={ask.push}
+              label="Ask before pushing other branches, merging and deploying"
+              onChange={(on) => change({ askBefore: { ...ask, push: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Publishing"
+          detail="Before an agent publishes something, like a package."
+          control={
+            <Toggle
+              on={ask.publish}
+              label="Ask before publishing"
+              onChange={(on) => change({ askBefore: { ...ask, publish: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Git history that Vecdo kept first"
+          detail="Deleting or moving a branch, dropping a stash, removing a worktree of the task, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
+          wrap
+          control={
+            <Toggle
+              on={ask.backedUp ?? false}
+              label="Ask before git history that Vecdo kept first goes"
+              onChange={(on) => change({ askBefore: { ...ask, backedUp: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Scripts that Vecdo cannot read first"
+          detail="Like a script that a variable names. Off: in the data guard they run without asking, and the chat lists them when the work is done. With Full access Vecdo asks once for each task. A push or a change of a database elsewhere that such a script hides shows only in that list. Always asked: what the command itself shows, like a push to main, and scripts from the internet, like curl … | sh."
+          wrap
+          control={
+            <Toggle
+              on={ask.unread ?? false}
+              label="Ask before scripts that Vecdo cannot read first"
+              onChange={(on) => change({ askBefore: { ...ask, unread: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Deleting files or data, and git history that Vecdo could not keep"
+          detail="It cannot be undone, so it is always asked. Not a database on this computer: Vecdo tells you what went and how to make it again."
+          wrap
+          control={<FixedValue>Always on</FixedValue>}
+        />
+        <SettingsRow
+          name="Spending money"
+          detail="API keys and AI credits are only used when you allow it."
+          control={<FixedValue>Always on</FixedValue>}
+        />
+      </SettingsList>
     </>
   )
 }
 
-/** When to ask: what agents stop for. Losing data and spending money are always asked. */
-export function WhenToAskPage({ state, settings }: { state: EngineState; settings: Settings }) {
+/** What agents do while nothing of it is asked: the risk first, then what is done, set aside and never done. */
+function WithFullPermission({
+  ask,
+  projects,
+  change,
+}: {
+  ask: Settings['askBefore']
+  projects: readonly Project[]
+  change: (changes: Partial<Settings>) => void
+}) {
+  const here = useContext(PermissionHere)
+  return (
+    <>
+      <SettingsHeading title="The risk" />
+      <Risk projects={projects} />
+      <SettingsHeading title="What happens" />
+      <Groups groups={withFullPermission(ask)} />
+      <SettingsList>
+        <SettingsRow
+          name="Set aside pushing to main, merging and deploying"
+          detail="Off: agents do that too, also what goes live, and nothing takes it back."
+          wrap
+          control={
+            <Toggle
+              on={ask.push}
+              label="Set aside pushing to main, merging and deploying"
+              onChange={(on) => change({ askBefore: { ...ask, push: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="Set aside publishing"
+          detail="Off: agents publish too, like a package or a release, and nothing takes it back."
+          wrap
+          control={
+            <Toggle
+              on={ask.publish}
+              label="Set aside publishing"
+              onChange={(on) => change({ askBefore: { ...ask, publish: on } })}
+            />
+          }
+        />
+        <SettingsRow
+          name="What was done without asking"
+          detail="Every step that no one was asked about: when, by which task, the whole command, and Undo where Vecdo kept something first."
+          wrap
+          control={
+            <Button look="secondary" onClick={() => here?.openLog(null)}>
+              Open
+            </Button>
+          }
+        />
+      </SettingsList>
+    </>
+  )
+}
+
+/** Where it is another way than in all other projects. Each project has the same choice on its own page. */
+function InOneProject({ settings, projects }: { settings: Settings; projects: readonly Project[] }) {
+  const own = withOwnWord(projects)
+  if (own.length === 0) return null
+  return (
+    <>
+      <SettingsHeading title="Another way in" note="Every other project is on its page in Settings" />
+      <SettingsList label="Another way in">
+        {own.map((project) => (
+          <OwnWordRow key={project.id} settings={settings} project={project} name={project.name} />
+        ))}
+      </SettingsList>
+    </>
+  )
+}
+
+/**
+ * When to ask: whether agents stop for the user at all, as the owner decided on 2026-12-25, and what they stop for when
+ * they do. Losing data and spending money are always asked then.
+ */
+export function WhenToAskPage({
+  state,
+  settings,
+  projects,
+}: {
+  state: EngineState
+  settings: Settings
+  projects: readonly Project[]
+}) {
   const { problem, change } = useChange(state)
   const ask = settings.askBefore
+  const knows = knowsFullPermission(settings)
+  const full = settings.fullPermission === true
+  /** The risk is told before it is turned on. */
+  const [turning, setTurning] = useState(false)
   const [choosing, setChoosing] = useState(false)
   const afterChoice = useRef<HTMLButtonElement>(null)
   const afterSections: MenuSection[] = [
@@ -554,87 +731,41 @@ export function WhenToAskPage({ state, settings }: { state: EngineState; setting
       <div className={page.content}>
         <h1 className={page.title}>When to ask</h1>
         <p className={page.intro}>
-          Agents get room to work, so that you are asked seldom. They stop only for what is critical and cannot be
-          undone.
+          {knows
+            ? 'Whether agents stop for you on the way, or work until they are done.'
+            : 'Agents get room to work, so that you are asked seldom. They stop only for what is critical and cannot be undone.'}
         </p>
-        <SettingsHeading title="What agents may do" />
-        <RiskGroups />
-        <SettingsHeading title="Ask before" />
-        <SettingsList>
-          <SettingsRow
-            name="Pushing its own branch and opening its pull request"
-            detail="It can be deleted or closed again, so this is off at first."
-            control={
-              <Toggle
-                on={ask.branch}
-                label="Ask before pushing its own branch and opening its pull request"
-                onChange={(on) => change({ askBefore: { ...ask, branch: on } })}
-              />
-            }
+        {knows && (
+          <>
+            <div className={page.gap} />
+            <Ways
+              value={full ? 'full' : 'ask'}
+              onChange={(way) => (way === 'full' ? setTurning(true) : change({ fullPermission: false }))}
+            />
+          </>
+        )}
+        {turning && (
+          <TurnOn
+            title="Let agents work without asking you?"
+            settings={settings}
+            projects={projects}
+            cancel="Cancel"
+            onConfirm={() => state.client.request('settings.set', turningOn(settings))}
+            onClose={() => setTurning(false)}
           />
-          <SettingsRow
-            name="Pushing other branches, merging and deploying"
-            detail="Before an agent pushes to a branch like main or to another server, merges a pull request or deploys."
-            control={
-              <Toggle
-                on={ask.push}
-                label="Ask before pushing other branches, merging and deploying"
-                onChange={(on) => change({ askBefore: { ...ask, push: on } })}
-              />
-            }
-          />
-          <SettingsRow
-            name="Publishing"
-            detail="Before an agent publishes something, like a package."
-            control={
-              <Toggle
-                on={ask.publish}
-                label="Ask before publishing"
-                onChange={(on) => change({ askBefore: { ...ask, publish: on } })}
-              />
-            }
-          />
-          <SettingsRow
-            name="Git history that Vecdo kept first"
-            detail="Deleting or moving a branch, dropping a stash, removing a worktree of the task, a forced push of a task's own branch and deleting a merged branch on the server. Off: Vecdo keeps what goes, checks that it can be put back, and goes on without asking. Undo for 7 days. Never the main branch, release branches or tags."
-            wrap
-            control={
-              <Toggle
-                on={ask.backedUp ?? false}
-                label="Ask before git history that Vecdo kept first goes"
-                onChange={(on) => change({ askBefore: { ...ask, backedUp: on } })}
-              />
-            }
-          />
-          <SettingsRow
-            name="Scripts that Vecdo cannot read first"
-            detail="Like a script that a variable names. Off: in the data guard they run without asking, and the chat lists them when the work is done. With Full access Vecdo asks once for each task. A push or a change of a database elsewhere that such a script hides shows only in that list. Always asked: what the command itself shows, like a push to main, and scripts from the internet, like curl … | sh."
-            wrap
-            control={
-              <Toggle
-                on={ask.unread ?? false}
-                label="Ask before scripts that Vecdo cannot read first"
-                onChange={(on) => change({ askBefore: { ...ask, unread: on } })}
-              />
-            }
-          />
-          <SettingsRow
-            name="Deleting files or data, and git history that Vecdo could not keep"
-            detail="It cannot be undone, so it is always asked. Not a database on this computer: Vecdo tells you what went and how to make it again."
-            wrap
-            control={<FixedValue>Always on</FixedValue>}
-          />
-          <SettingsRow
-            name="Spending money"
-            detail="API keys and AI credits are only used when you allow it."
-            control={<FixedValue>Always on</FixedValue>}
-          />
-        </SettingsList>
-        <SettingsHeading title="Questions" />
+        )}
+        {full ? (
+          <WithFullPermission ask={ask} projects={projects} change={change} />
+        ) : (
+          <AskMeFirst ask={ask} change={change} />
+        )}
+        {knows && <InOneProject settings={settings} projects={projects} />}
+        <SettingsHeading title="Questions about the work" />
         <SettingsList>
           <SettingsRow
             name="Go on with what the agent recommends after"
-            detail="When you do not answer a question of an agent in time. Never for a permission."
+            detail={`When you do not answer a question of an agent in time.${full ? ' Where it recommends nothing, it decides that itself.' : ''} A question is no permission: this never allows anything.`}
+            wrap
             control={
               <Choice
                 ref={afterChoice}

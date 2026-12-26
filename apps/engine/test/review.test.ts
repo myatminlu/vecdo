@@ -347,6 +347,8 @@ test('reviews are on at first, and only a login can review', async () => {
   const worker = agent(() => ({ say: 'Done.' }))
   const { client, reviewerId } = await setup(worker)
   expect(await client.request('settings.get', {})).toEqual({
+    // Not on before the user was told the risk, also after an update.
+    fullPermission: null,
     ...{ autoSwitch: false, review: true, reviewer: null, cliPaths: {} },
     ...{ cliAutoUpdate: true, cliSetupDone: false },
     ...{ goOnAtReset: true, goOnAfterRestart: true, keepAwake: true, learnPreferences: true, wakeLeads: true },

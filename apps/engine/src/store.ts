@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { accessSync, constants } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -43,9 +44,11 @@ import {
   type FollowUp,
   type FoundChat,
   followReset,
+  fullPermissionSubject,
   handedEverythingSubject,
   handedProjectSubject,
   handedSubject,
+  hasFullPermission,
   type Idea,
   isGoverning,
   isPaused,
@@ -61,6 +64,7 @@ import {
   type NetworkHost,
   type News,
   type Params,
+  type Passed,
   type Pause,
   type PauseState,
   PERMISSION,
@@ -85,6 +89,7 @@ import {
   unaskedTasks,
   type VecdoBot,
   VOICE_DEFAULTS,
+  type Way,
   type Woke,
   type Workspace,
   weekResetsAt,
@@ -116,7 +121,7 @@ import {
 } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
-import { DECIDE_YOURSELF } from './instructions.ts'
+import { isLeftToAgent } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notTheirs } from './reports.ts'
 import {
@@ -147,6 +152,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  passed,
   pauseRequests,
   preferences,
   projects,
@@ -196,6 +202,13 @@ type NewAccount = Pick<Account, 'id' | 'family' | 'label' | 'home'> & {
 /** Agents ask before they push, merge, deploy or publish, until the user turns it off. */
 /** Its own branch can be deleted and a pull request closed, so they are not asked at first. */
 export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: false, unread: false }
+
+/**
+ * How much of a command or of what a tool was given the log of what went without a question keeps (`Passed`), so that it
+ * can be read later what was done: nearly always all of it. The chat, where it is listed, says less of a very long one.
+ */
+const PASSED_DETAIL = 64_000
+const PASSED_IN_CHAT = 8_000
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -262,6 +275,17 @@ const ASIDE_CHANGED =
 
 /** The user let the task do this before, from their list, so it goes on without a new question. */
 const wasLet = ({ aside }: Decision): boolean => aside?.state === 'used'
+
+/** A new question, or a permission that a task needs, as `addDecision` and `addUnasked` keep it. */
+export type NewDecision = Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
+  Partial<
+    Pick<Decision, 'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot' | 'aside'>
+  > & { teaches?: Teaches | null }
+
+/** How a permission stands that Vecdo answered itself, with what allows nothing: nobody has decided it. */
+const unasked = (answer: string) => ({
+  ...{ status: 'answered' as const, answer, answeredAt: Date.now(), byVecdo: true },
+})
 
 const NO_BOT: BotState = {
   ...{
@@ -521,6 +545,8 @@ export class Store {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
     const defaults = {
+      // Until the user was told the risk, agents ask as before.
+      fullPermission: null,
       autoSwitch: false,
       review: true,
       // The owner asked for work that goes on day and night. All with the same login, and none of it costs money.
@@ -961,7 +987,8 @@ export class Store {
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(stored)) {
-      if (!isGoverning(key)) {
+      // Off grants nothing, so that it counts as it is, also from a terminal.
+      if (!isGoverning(key) || (key === 'fullPermission' && value === false)) {
         kept[key] = value
         continue
       }
@@ -1153,6 +1180,11 @@ export class Store {
           .values({ key, value })
           .onConflictDoUpdate({ target: settings.key, set: { value } })
           .run()
+    }
+    // What turned full permission on before grants nothing once it was turned off without a signature (levels.ts).
+    if (changes.fullPermission === false) {
+      const [off] = settingSubjects('fullPermission', false)
+      if (off && !this.isGranted(off)) this.removeGranted(off.what)
     }
     const now = this.getSettings()
     this.#changed({ kind: 'settings', settings: now })
@@ -1622,17 +1654,31 @@ export class Store {
 
   /**
    * Full access counts only as a device of the user granted it: else the project is in the guard. The same for one that
-   * is handed to Vecdo Bot, until its time is over.
+   * is handed to Vecdo Bot, until its time is over, and for full permission.
    */
   #provenProject(project: Project, now = Date.now()): Project {
     const isOpen = project.access !== 'full' || this.isGranted(accessSubject(project.id))
     const isHanded = !project.handedAt || this.#isProjectHanded(project, now)
-    if (isOpen && isHanded) return project
+    const fullPermission = this.#provenPermission(project)
+    if (isOpen && isHanded && fullPermission === project.fullPermission) return project
     return {
       ...project,
       ...(isOpen ? {} : { access: 'guarded' as const }),
       ...(isHanded ? {} : { handedAt: null, handedUntil: null }),
+      fullPermission,
     }
+  }
+
+  /**
+   * What a project says itself about full permission. Off counts as it is, because it grants nothing. On counts only with
+   * the signature of a device. A row that says neither is as in the settings, unless what a device signed last turned it
+   * off here.
+   */
+  #provenPermission({ id, fullPermission = null }: Pick<Project, 'id' | 'fullPermission'>): boolean | null {
+    if (fullPermission === false) return false
+    if (fullPermission && this.isGranted(fullPermissionSubject(id, true))) return true
+    const off = fullPermissionSubject(id, false)
+    return this.findGranted(off.what)?.value === off.value ? false : null
   }
 
   /** The projects that have Full access in their row, also where no device granted it. */
@@ -1642,14 +1688,21 @@ export class Store {
       .map(({ id, name }) => ({ id, name }))
   }
 
+  /** The projects in whose row full permission is on, the same. */
+  storedFullPermission(): Pick<Project, 'id' | 'name'>[] {
+    return this.#projects(eq(projects.fullPermission, true))
+      .all()
+      .map(({ id, name }) => ({ id, name }))
+  }
+
   /** The projects Vecdo knows, without those it has forgotten. */
   #projects(where?: SQL) {
     const { id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer } = projects
-    const { handedAt, handedUntil } = projects
+    const { handedAt, handedUntil, fullPermission } = projects
     return this.#db
       .select({
         ...{ id, name, path, git, branch, usedAt, createdAt, repositories, hiddenAt, access, computer },
-        ...{ handedAt, handedUntil },
+        ...{ handedAt, handedUntil, fullPermission },
       })
       .from(projects)
       .where(and(isNull(projects.removedAt), where))
@@ -1662,6 +1715,58 @@ export class Store {
     // What granted Full access before grants nothing once it was taken back.
     if (access !== 'full') this.removeGranted(accessSubject(id).what)
     return this.#projectChanged(id)
+  }
+
+  /** Full permission in one project: on, off, or with `null` as in the settings. */
+  setFullPermission(id: string, on: boolean | null): Project {
+    this.getProject(id)
+    this.#db.update(projects).set({ fullPermission: on }).where(eq(projects.id, id)).run()
+    // What a device signed before counts no more once it was turned off without a signature (levels.ts).
+    const subject = fullPermissionSubject(id, on)
+    if (!this.isGranted(subject)) this.removeGranted(subject.what)
+    return this.#projectChanged(id)
+  }
+
+  /**
+   * Whether the agent of a chat works with full permission now, as the owner decided on 2026-12-25: nothing that it does
+   * waits for a permission of the user (full-permission.ts). The one place that says so, asked at each permission, so that
+   * turning it on or off counts at once. Never the chat of Vecdo Bot, which has no permissions. An automation that the
+   * user made with "Ask first" keeps asking in the tasks of its runs, and in those that they split off: what the user
+   * said of that one thing counts before what they said of all.
+   */
+  fullPermissionIn(chatId: string): boolean {
+    const task = this.#taskOf(chatId)
+    if (!task || chatId === this.getBot().chatId || this.#asksFirst(task)) return false
+    return hasFullPermission(this.getSettings(), this.getProject(task.projectId))
+  }
+
+  #taskOf(chatId: string): Workspace | undefined {
+    const chat = this.#db.select({ workspaceId: chats.workspaceId }).from(chats).where(eq(chats.id, chatId)).get()
+    return chat && this.findWorkspace(chat.workspaceId)
+  }
+
+  /** Whether a task is of an automation with "Ask first", itself or as one that a run of it split off. */
+  #asksFirst(task: Workspace): boolean {
+    const seen = new Set<string>()
+    for (let at: Workspace | undefined = task; at && !seen.has(at.id); ) {
+      seen.add(at.id)
+      // Also of one that was removed since: what the user chose for it still counts for its runs.
+      const mode = at.automationId
+        ? this.#db.select({ mode: automations.mode }).from(automations).where(eq(automations.id, at.automationId)).get()
+        : undefined
+      if (mode?.mode === 'ask') return true
+      at = at.leadChatId ? this.#taskOf(at.leadChatId) : undefined
+    }
+    return false
+  }
+
+  /**
+   * Whether no permission waits for the user in the task of a chat now: it works with full permission, or they handed
+   * over everything (`withoutAsking`). What only they decide is set aside for them there. Not while the task pauses: then
+   * it is asked as always, and kept for them. Questions of an agent about its work are no permissions.
+   */
+  setsAside(chatId: string, now = Date.now()): boolean {
+    return this.withoutAsking(chatId, now) || (!this.held(chatId) && this.fullPermissionIn(chatId))
   }
 
   /** Leaves a project out of the sidebar, or shows it again. */
@@ -2095,6 +2200,7 @@ export class Store {
       tx.update(workspaces).set({ deletedAt: Date.now() }).where(eq(workspaces.id, id)).run()
       tx.delete(events).where(inArray(events.chatId, ofTask)).run()
       tx.delete(networkHosts).where(eq(networkHosts.workspaceId, id)).run()
+      tx.delete(passed).where(inArray(passed.chatId, ofTask)).run()
       // Nobody is told any more what waited for its chats.
       tx.delete(wakes).where(inArray(wakes.chatId, ofTask)).run()
       tx.update(turns).set({ text: '', result: null }).where(inArray(turns.chatId, ofTask)).run()
@@ -2550,9 +2656,9 @@ export class Store {
 
   /**
    * Adds an event to the log. An event that ends the turn also sets its status. Its words go through `hides` first,
-   * but for those of the user.
+   * but for those of the user. `row`: what went on without a question (`pass`), kept in the same moment.
    */
-  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, said: TurnEvent): void {
+  append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, said: TurnEvent, row?: typeof passed.$inferInsert): void {
     const event = withoutValues(said, (text) => this.hides(turn.chatId, text))
     const dropped: string[] = []
     let charged: string | null = null
@@ -2612,6 +2718,7 @@ export class Store {
           .onConflictDoUpdate({ target: [nativeSessions.chatId, nativeSessions.family], set: session })
           .run()
       }
+      if (row) tx.insert(passed).values(row).run()
       return this.#insertEvent(tx, turn, event)
     })
     const rests = !afterEnd && this.#restsAfter(turn, event, record.seq)
@@ -2620,6 +2727,82 @@ export class Store {
     if (charged) this.#accountChanged(charged)
     if (CHANGES_CHAT.has(event.type) || afterEnd || rests) this.#chatChanged(turn.chatId)
     if (event.type === 'turn.paused' || dropped.length > 0) this.pauseChanged()
+  }
+
+  /**
+   * Something goes on without a question: it is written into the log of what was done (`Passed`), whatever let it, in the
+   * same moment as what the chat says of it. `said`: `passed` for the event that is the row itself, another event, or
+   * `null` where the chat says nothing.
+   */
+  pass(
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
+    what: Pick<Passed, 'category' | 'title' | 'detail' | 'by' | 'unread'> &
+      Partial<Pick<Passed, 'folder' | 'backupId'>>,
+    said: 'passed' | TurnEvent | null,
+  ): void {
+    const task = this.#taskOf(turn.chatId)
+    if (!task) return
+    const { category, by, unread, backupId = null } = what
+    // Without the values that the task keeps as secrets, before it is cut: half of one would no longer be found.
+    const { title, detail, folder } = this.quoted(turn.chatId, {
+      ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
+    })
+    const row = {
+      ...{ id: randomUUID(), at: Date.now(), projectId: task.projectId, workspaceId: task.id, chatId: turn.chatId },
+      ...{ turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId, category, title, folder },
+      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId },
+    }
+    const itself = {
+      ...{
+        type: 'passed' as const,
+        id: row.id,
+        category,
+        title,
+        detail: detail && shortened(detail, PASSED_IN_CHAT),
+        by,
+      },
+      ...(unread ? { unread } : {}),
+      ...(backupId ? { backupId } : {}),
+    }
+    if (said) this.append(turn, said === 'passed' ? itself : said, row)
+    else this.#db.insert(passed).values(row).run()
+  }
+
+  /** What went on without a question between two times, only whose it was and what Undo puts back. */
+  passedBetween(from: number, to: number): Pick<Passed, 'chatId' | 'backupId'>[] {
+    return this.#db
+      .select({ chatId: passed.chatId, backupId: passed.backupId })
+      .from(passed)
+      .where(and(gte(passed.at, from), lte(passed.at, to)))
+      .all()
+  }
+
+  /** What went on without a question, the newest first. A page never ends between two of the same moment. */
+  listPassed({ projectId, chatId, before, search = '', limit = 100 }: Params<'passed.list'>): {
+    passed: Passed[]
+    more: boolean
+  } {
+    const has = (word: string) => {
+      const pattern = `%${word.replace(/[\\%_]/g, '\\$&')}%`
+      const parts = [passed.title, passed.detail, passed.folder]
+      return or(...parts.map((column) => sql`${column} like ${pattern} escape '\\'`))
+    }
+    const wanted = [
+      projectId === undefined ? undefined : eq(passed.projectId, projectId),
+      chatId === undefined ? undefined : eq(passed.chatId, chatId),
+      ...searchWords(search).map(has),
+    ]
+    const rows = (...of: (SQL | undefined)[]) =>
+      this.#db
+        .select()
+        .from(passed)
+        .where(and(...wanted, before === undefined ? undefined : lt(passed.at, before), ...of))
+        .orderBy(desc(passed.at), desc(sql`rowid`))
+    const first = rows().limit(limit).all()
+    const end = first.length < limit ? undefined : first.at(-1)?.at
+    const page = end === undefined ? first : rows(gte(passed.at, end)).all()
+    const more = end !== undefined && rows(lt(passed.at, end)).limit(1).all().length > 0
+    return { passed: page.map(({ unread, ...row }) => ({ ...row, ...(unread ? { unread } : {}) })), more }
   }
 
   /**
@@ -2692,17 +2875,70 @@ export class Store {
   }
 
   /** Clients hear about the decision before anything that names it. */
-  addDecision(
+  addDecision(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, decision: NewDecision): void {
+    this.#insertDecision(turn, decision, { status: 'waiting' })
+    this.#publishDecision(decision.id)
+    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
+  }
+
+  /**
+   * A permission that nobody is asked, because nothing waits for the user in a task of theirs with full permission
+   * (`setsAside`): Vecdo answers it at once, with what allows nothing, so that no app shows a card for it. `settle` says
+   * what becomes of it once it can be compared with the list of the user: why it is theirs, and in which way its task
+   * does it first. Without a way it is set aside for them, on that list.
+   */
+  addUnasked(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
-    decision: Pick<Decision, 'id' | 'category' | 'title' | 'detail' | 'options' | 'multiple'> &
-      Partial<
-        Pick<
-          Decision,
-          'about' | 'trash' | 'also' | 'backup' | 'consequence' | 'lasting' | 'authority' | 'bot' | 'aside'
-        >
-      > & {
-        teaches?: Teaches | null
-      },
+    decision: NewDecision,
+    answer: string,
+    settle: (decision: Decision) => { why: string; way: Way | null },
+  ): void {
+    const { id, title } = decision
+    this.#insertDecision(turn, decision, unasked(answer))
+    const { why, way } = settle(this.getDecision(id))
+    if (way) {
+      this.#db.update(decisions).set({ way }).where(eq(decisions.id, id)).run()
+      this.#publishDecision(id)
+    } else this.#putAside(id, Date.now(), why)
+    this.append(turn, { type: 'decision.asked', decisionId: id, title, unasked: true })
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: way ? 'way' : 'aside' })
+  }
+
+  /**
+   * Takes back a permission that waits, because what counts has changed, and it is judged by that as if it came only now
+   * (`Decisions.judgeAgain`). Nobody has answered it. Whether it still waited.
+   */
+  withdrawDecision(id: string): boolean {
+    const { changes } = this.#db
+      .update(decisions)
+      .set({ status: 'dropped', deciding: false })
+      .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+      .run()
+    if (changes === 0) return false
+    this.#publishDecision(id)
+    this.#chatChanged(this.getDecision(id).chatId)
+    return true
+  }
+
+  /** Sets one aside that waits, like when nobody was there who had let its task ask it. Whether it still waited. */
+  setAsideNow(id: string, answer: string, why: string): boolean {
+    const { changes } = this.#db
+      .update(decisions)
+      .set({ ...unasked(answer), deciding: false, bot: null })
+      .where(and(eq(decisions.id, id), eq(decisions.status, 'waiting')))
+      .run()
+    if (changes === 0) return false
+    this.#putAside(id, Date.now(), why)
+    const { turnId } = this.getDecision(id)
+    const turn = found('turn', turnId, this.findTurn(turnId))
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: 'aside' })
+    return true
+  }
+
+  #insertDecision(
+    turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
+    decision: NewDecision,
+    now: { status: 'waiting' } | ReturnType<typeof unasked>,
   ): void {
     // At a limit, another account may have gone on with the turn.
     const accountId = this.findTurn(turn.id)?.accountId ?? turn.accountId
@@ -2712,15 +2948,13 @@ export class Store {
     const { about = null, trash = null, also = [], consequence = null } = decision
     const row = {
       ...{ ...decision, about, trash, also, consequence, backup: decision.backup ?? null },
-      ...{ chatId: turn.chatId, turnId: turn.id, accountId, status: 'waiting' as const },
+      ...{ chatId: turn.chatId, turnId: turn.id, accountId, ...now },
       ...{ lasting: decision.lasting ?? {}, authority: decision.authority ?? null, bot: decision.bot ?? null },
     }
     this.#db
       .insert(decisions)
       .values({ ...row, createdAt: Date.now() })
       .run()
-    this.#publishDecision(decision.id)
-    this.append(turn, { type: 'decision.asked', decisionId: decision.id, title: decision.title })
   }
 
   getDecision(id: string): Decision {
@@ -2883,13 +3117,15 @@ export class Store {
     const decided = this.getDecision(id)
     const turn = found('turn', decided.turnId, this.findTurn(decided.turnId))
     this.#publishDecision(id)
-    const itself = answeredItself(decided) ? (answer === DECIDE_YOURSELF ? 'decides' : 'chose') : null
+    const itself = answeredItself(decided) ? (isLeftToAgent(answer) ? 'decides' : 'chose') : null
     const instead = bot?.aside ? 'aside' : bot?.said.way ? 'way' : itself
     const who = bot
       ? { byBot: true as const, ...(instead ? { instead } : {}) }
       : wasLet(decided)
         ? { instead: 'let' }
-        : {}
+        : by === 'vecdo' && isLeftToAgent(answer)
+          ? { instead: 'late' }
+          : {}
     this.append(turn, { type: 'decision.answered', decisionId: id, answer, ...who })
     return true
   }
@@ -2897,11 +3133,12 @@ export class Store {
   /**
    * Puts a permission on the list of the user, once for each step, however often its task wants that. When more than its
    * words is the same as before, the row that is there stays, so that what they answer is what they read; else this one
-   * takes its place. A step that they do not want is not put there again.
+   * takes its place. A step that they do not want is not put there again. `itsWhy`: why it is theirs, where Vecdo Bot
+   * does not say it with the question itself.
    */
-  #putAside(id: string, at: number): void {
+  #putAside(id: string, at: number, itsWhy?: string): void {
     const decision = this.getDecision(id)
-    const why = decision.bot?.left ?? null
+    const why = itsWhy ?? decision.bot?.left ?? null
     const folder = this.teachesOf(id)?.folder
     const row = { at, times: 1, ...(folder ? { folder } : {}) }
     const dropped = this.droppedAside(decision)
@@ -2922,7 +3159,7 @@ export class Store {
     const isChanged = first?.aside?.until !== undefined
     this.#setAside(id, {
       ...{ state: 'open', ...row, times: (first?.aside?.times ?? 0) + 1 },
-      ...(isChanged ? { why: `${ASIDE_CHANGED} ${why ?? ''}`.trim() } : {}),
+      ...(isChanged ? { why: `${ASIDE_CHANGED} ${why ?? ''}`.trim() } : itsWhy ? { why: itsWhy } : {}),
     })
   }
 
@@ -2985,8 +3222,23 @@ export class Store {
    */
   droppedAside(decision: Decision): Decision | undefined {
     const dropped = this.#sameAside(decision, 'dropped')
-    const [last] = dropped ? this.ownerWords(decision.chatId, 1) : []
-    return dropped?.aside && (last?.at ?? 0) <= dropped.aside.at ? dropped : undefined
+    return dropped && this.#isDropped(dropped) ? dropped : undefined
+  }
+
+  /** Whether what they dropped still counts: they wrote nothing there since. */
+  #isDropped({ chatId, aside }: Decision): boolean {
+    const [last] = this.ownerWords(chatId, 1)
+    return aside?.state === 'dropped' && (last?.at ?? 0) <= aside.at
+  }
+
+  /**
+   * Whether the user decided on their list that this command runs outside the data guard once, or not at all. That
+   * counts before what its agent says this time of where it has to run.
+   */
+  isOutsideDecided(chatId: string, command: string): boolean {
+    const of = [eq(decisions.category, 'guard')]
+    const last = this.#asideIn(chatId, this.hides(chatId, command), null, ['allowed', 'dropped'], of).at(-1)
+    return last !== undefined && (last.aside?.state === 'allowed' || this.#isDropped(last))
   }
 
   /** How often a task has wanted a step that is on the list of the user: in all, and in the turn that wants it now. */
@@ -3044,9 +3296,14 @@ export class Store {
     }
   }
 
-  /** A command goes on now, also without a question, like after the user changed what is asked: it waits no more. */
-  settleRun(chatId: string, line: string, folder: string | null): void {
-    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder, ['open', 'allowed']))
+  /**
+   * A command goes on now, also without a question, like after the user changed what is asked: it waits no more.
+   * `outside`: it ran outside the data guard, and well. One that runs in it says nothing of the same outside of it, which
+   * is what an agent tries first.
+   */
+  settleRun(chatId: string, line: string, folder: string | null, outside = false): void {
+    const of = outside ? [] : [ne(decisions.category, 'guard')]
+    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder, ['open', 'allowed'], of))
       if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
   }
 
@@ -4291,7 +4548,14 @@ const switched = (
 const NO_WORDS = new Set([
   ...['type', 'kind', 'artifactKind', 'mediaType', 'category', 'status', 'state', 'mode', 'topic', 'method', 'by'],
   ...['id', 'name', 'chatId', 'turnId', 'accountId', 'decisionId', 'runId', 'workspaceId', 'projectId', 'model'],
+  ...['backupId'],
 ])
+
+/** The first `most` letters of a text, which then says how much of it is missing. */
+function shortened(text: string, most: number): string {
+  if (text.length <= most) return text
+  return `${text.slice(0, most)}… (${(text.length - most).toLocaleString('en-US')} more letters)`
+}
 
 /** `value` with `change` over every text in it, also of what it holds, but for `NO_WORDS`. */
 export function eachText<T>(value: T, change: (text: string) => string): T {
@@ -4323,6 +4587,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'backup':
     case 'learned':
     case 'unread.ran':
+    case 'passed':
     case 'lead.asked':
     case 'lend.asked':
     case 'card.asked':

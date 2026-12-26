@@ -256,7 +256,8 @@ export class Wakes {
     }
     // Asked again when its task goes on after a pause, with the same id: one that was told is not told twice, and one
     // that was dropped while it was kept, because nobody could answer it then, is told now.
-    if (event.type === 'decision.asked') return this.#asks(event.decisionId)
+    // What nobody is asked, like with full permission, waits for nobody: the end of the turn says what is left.
+    if (event.type === 'decision.asked') return event.unasked ? null : this.#asks(event.decisionId)
     // Vecdo said that a task waits for the user, after it could not go on with it by itself: at a limit or after a
     // shutdown, also long after the turn has ended.
     if (event.type === 'notice' && event.needsYou) {

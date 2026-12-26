@@ -11,6 +11,7 @@ import type {
   VecdoBot,
   Workspace,
 } from '@vecdo/protocol'
+import { awayWords } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -74,6 +75,20 @@ test('a good night is a few numbers, each with its own row and only what there i
   ])
   const over = { ...GOOD, open: false, to: NOW - HOUR }
   expect(awaySpan(over, NOW)).toBe('Dec 23, 10:50 pm – 6:50 am. Since then you are asked again.')
+})
+
+test('what nobody was asked about, not even the bot, stands there too, with the way to its log', async () => {
+  const done = { all: 124, kept: 4, undo: 4 }
+  expect(awayRows({ ...GOOD, done }, NOW).find(({ see }) => see === 'done')).toEqual({
+    ...{ name: 'Not asked', text: '124 things done · 4 with a backup, Undo in each', see: 'done' },
+  })
+  expect(rowsOf({ ...NOTHING, done: { all: 1, kept: 0, undo: 0 } })['Not asked']).toBe('1 thing done')
+  expect(rowsOf({ ...NOTHING, done: { all: 0, kept: 0, undo: 0 } })).not.toHaveProperty('Not asked')
+  expect(awayWords({ ...NOTHING, done })).toEqual(['124 things done without asking'])
+  const seen: unknown[] = []
+  const holder = await draw(cardOf({ ...NOTHING, done }, { onSee: (part: unknown) => seen.push(part) }))
+  await click(button('See them', holder))
+  expect(seen).toEqual(['done'])
 })
 
 test('nothing of it sounds better than it is', () => {

@@ -293,13 +293,14 @@ export const signInProblem = (login: McpLogin, cli: string): string | null =>
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
-/** Like "5 tools, 2 ask first". */
-export function toolsNote(server: McpServer): string {
+/** Like "5 tools, 2 ask first", or with full permission, when none asks, "5 tools, 2 may change something". */
+export function toolsNote(server: McpServer, fullPermission = false): string {
   const count = server.tools.length
   const asking = server.tools.filter((tool) => tool.asks).length
   const tools = count === 1 ? '1 tool' : `${count} tools`
   if (asking === 0) return tools
-  return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
+  const what = fullPermission ? 'may change something' : 'ask first'
+  return `${tools}, ${asking === count && count > 1 ? 'all' : asking} ${what}`
 }
 
 /**

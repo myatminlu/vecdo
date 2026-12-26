@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { type Confirmation, isProven, type Proof, RequestError } from '@vecdo/protocol'
+import {
+  AT_ONCE,
+  type Confirmation,
+  FULL_PERMISSION_RISK,
+  isProven,
+  notSetAside,
+  type Proof,
+  RequestError,
+  SET_ASIDE_THEN,
+  STILL_GUARDED,
+} from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 
@@ -122,8 +132,21 @@ const shown = (value: unknown): string => {
   return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX - 1)}…` : text
 }
 
+/** The risk of full permission, told before the user turns it on, in the words that the app says it in everywhere. */
+const riskOf = (store: Store): string =>
+  [
+    `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
+    ...[STILL_GUARDED, SET_ASIDE_THEN, notSetAside(store.getSettings().askBefore), AT_ONCE],
+  ]
+    .filter(Boolean)
+    .join('\n')
+
 /** How a switch is called after "From the terminal:", for the switches the user knows by name. */
 const SWITCHES: Record<string, [on: string, off: string]> = {
+  fullPermission: [
+    'turn full permission on, so that agents work without asking you first',
+    'turn full permission off, so that agents ask you first',
+  ],
   autoSwitch: ['go on with another account at a limit', 'stop going on with another account at a limit'],
   review: ['review the work of agents', 'stop reviewing the work of agents'],
   goOnAtReset: ['go on when a limit resets', 'stop going on when a limit resets'],
@@ -183,6 +206,7 @@ export function settingInWords(key: string, value: unknown): string[] {
   }
   const words = SWITCHES[key]
   if (words && typeof value === 'boolean') return [value ? words[0] : words[1]]
+  if (key === 'fullPermission') return ['let agents ask you first until you choose about full permission']
   if (key === 'answerAfter') {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
   }
@@ -228,7 +252,22 @@ export function describe(store: Store, method: string, params: unknown): { title
         const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
         return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
       })
-    return { title: words.join(', ') || 'keep the settings as they are', detail }
+    const risks = given.fullPermission === true && now.fullPermission !== true
+    return {
+      title: words.join(', ') || 'keep the settings as they are',
+      detail: risks ? `${riskOf(store)}\n${detail}` : detail,
+    }
+  }
+  if (method === 'project.fullPermission') {
+    const name = named('project', given.project)
+    const isOn = given.on === true || (given.on === null && store.getSettings().fullPermission === true)
+    return {
+      title:
+        given.on === null
+          ? `take full permission in ${name} from the settings, where it is ${isOn ? 'on' : 'off'}`
+          : `turn full permission ${given.on ? 'on' : 'off'} in ${name}`,
+      detail: isOn ? riskOf(store) : null,
+    }
   }
   if (method === 'project.access') {
     const name = named('project', given.id)

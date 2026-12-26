@@ -217,6 +217,7 @@ test('what is not done stands on the list again, but not while they are asked ab
         },
         getWorkspace: () => ({ name: 'Shop' }),
         getChat: () => ({ workspaceId: 'shop' }),
+        ledByBot: () => true,
       },
       bot: { noteAction: () => {}, changed: () => {} },
       now: () => now,

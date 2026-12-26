@@ -395,6 +395,7 @@ export class Automations {
         mode: automation.mode,
         branch: branch ? { name: branch, from: automation.from ?? project.branch ?? 'main', state } : null,
         news: run.news,
+        full: this.#store.fullPermissionIn(chatId),
       }
       this.#runner.start(
         {
