@@ -3771,7 +3771,8 @@ export const BotAction = z.object({
   kind: z.string(),
   /**
    * In words. Of what a task asks at the end of an answer there is a row for each question that the bot answered
-   * (`replied`) and each that it left to the user (`stays`), and one when it left none any more (`settled`).
+   * (`replied`), each that it left to the user (`stays`) and each that they dropped (`passed`), and one when it left none
+   * any more (`settled`).
    */
   text: z.string(),
   /** The chat that it is about. */
@@ -4551,6 +4552,11 @@ export const methods = {
   'bot.away': { params: z.object({}), result: BotAway.nullable() },
   /** "Got it": the user has seen what happened until `to`, so that the next one begins there. */
   'bot.awaySeen': { params: z.object({ to: z.int() }), result: VecdoBot },
+  /**
+   * The user does not want what a task asks them on their list (`BotBoard.left`). `at`: that of the entry as they saw it,
+   * so that nothing goes that came there since. Not listed again until they write in that chat.
+   */
+  'bot.dropLeft': { params: z.object({ chatId: Id, at: z.int() }), result: VecdoBot },
   /** The notes that Vecdo Bot wrote for itself, which the user can read, change and empty. */
   'bot.notes': { params: z.object({}), result: z.array(BotNote) },
   /** Changes a note. An empty `text` deletes it. */

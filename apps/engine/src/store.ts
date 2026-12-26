@@ -741,8 +741,24 @@ export class Store {
   unaskedChats(now = Date.now()): Set<string> {
     const { chatId: botId, stopped, everything } = this.getBot()
     if (!everything || !botId || stopped || !this.botIsOn()) return new Set()
+    return this.#unaskedBy(botId, now)
+  }
+
+  /**
+   * The chats of all that the user handed over at once, by what its row says: also while the bot is stopped, and when its
+   * time is over, until the engine has ended it. Only so that nothing gets lost meanwhile of what these ask (asks.ts): it
+   * says nothing of what anybody may do there.
+   */
+  handedChats(now = Date.now()): Set<string> {
+    const { chatId: botId, everything } = this.getBot()
+    if (!everything || !botId) return new Set()
+    const { until } = everything
+    return this.#unaskedBy(botId, until === null ? now : Math.min(now, until - 1), everything)
+  }
+
+  #unaskedBy(botId: string, now: number, everything = this.handedEverything(now)): Set<string> {
     const places = this.#places()
-    const tasks = unaskedTasks(...this.#leadingBy(botId, places, now))
+    const tasks = unaskedTasks(...this.#leadingBy(botId, places, now, everything))
     return new Set([...places].flatMap(([id, workspaceId]) => (tasks.has(workspaceId) ? [id] : [])))
   }
 
@@ -751,14 +767,18 @@ export class Store {
   }
 
   /** All that says who leads which task, as far as it counts now. */
-  #leadingBy(botId: string, places: ReadonlyMap<string, string>, now: number): [Leading[], LeadingBy] {
+  #leadingBy(
+    botId: string,
+    places: ReadonlyMap<string, string>,
+    now: number,
+    everything = this.handedEverything(now),
+  ): [Leading[], LeadingBy] {
     const { id, projectId, leadChatId, handedAt, handedUntil, keptAt } = workspaces
     const tasks = this.#db
       .select({ id, projectId, leadChatId, handedAt, handedUntil, keptAt })
       .from(workspaces)
       .all()
       .map((task) => (task.handedAt === null || this.#isHanded(task, now) ? task : { ...task, handedAt: null }))
-    const everything = this.handedEverything(now)
     const projects = everything ? this.listProjects() : this.handedProjects(now)
     return [tasks, { botId, projects, placeOf: (chatId) => places.get(chatId), everything }]
   }

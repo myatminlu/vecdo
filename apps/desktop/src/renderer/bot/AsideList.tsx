@@ -77,8 +77,9 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
  * What a task asks at the end of its answer, which Vecdo Bot left to the user. They answer it in the chat of the task, in
  * their own words or on its card: nothing here is a yes to anything.
  */
-function LeftRow({ left: { workspaceId, chatId, name, project, asks } }: { left: BotLeft }) {
+function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { left: BotLeft }) {
   const here = useContext(SetAside)
+  const { busy, problem, say } = useSaying()
   const meant = useMeant(JSON.stringify([chatId, asks]))
   if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
@@ -104,7 +105,12 @@ function LeftRow({ left: { workspaceId, chatId, name, project, asks } }: { left:
           </p>
         </div>
         <div className={styles.buttons} data-copy="skip">
-          <Button look="ghost" aria-label={`Drop: ${name}`} onClick={() => here.dropLeft?.(chatId)}>
+          <Button
+            look="ghost"
+            disabled={busy}
+            aria-label={`Drop: ${name}`}
+            onClick={() => say(async () => here.dropLeft?.({ chatId, at }))}
+          >
             Drop
           </Button>
           <Button look="secondary" aria-label={`Answer: ${name}`} data-shows onClick={() => here.openTask(workspaceId)}>
@@ -120,6 +126,11 @@ function LeftRow({ left: { workspaceId, chatId, name, project, asks } }: { left:
           )}
         </div>
       ))}
+      {problem && (
+        <p role="alert" className={styles.problem}>
+          {problem}
+        </p>
+      )}
     </div>
   )
 }

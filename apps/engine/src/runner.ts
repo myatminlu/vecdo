@@ -42,6 +42,7 @@ import {
   type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
@@ -745,10 +746,13 @@ export class Runner {
     if (lastTurn?.status === 'running' && !working) this.#endLeftBehind(lastTurn)
     // Which message the user replies to, found before anything is kept.
     const quote = by === 'user' && params.replyTo ? quoteFor(this.#store, params.chatId, params.replyTo) : null
+    // What the chat asks the user closes with this message, and what that does not answer stays theirs (asks.ts).
+    const leaves = asksBefore(this.#store, this.#store.getChat(params.chatId), by)
     // Words of another task that they quote carry what that one read from outside, once the message is taken and before
     // an agent does anything with it: one that is refused brings nothing here.
     const carries = () => {
       if (quote && quote.chatId !== params.chatId) this.#authority?.spreads(quote.chatId, params.chatId)
+      leaves()
     }
     // The folders are looked at and the files kept before the message is stored.
     const shared = (params.folders ?? []).map((path) => this.describeFolder(path))

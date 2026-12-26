@@ -35,9 +35,9 @@ function read(): Record<string, Kept> {
 }
 
 /** Keeps a change of the answers of a card, and tells the cards. */
-export function keep(id: string, change: Partial<Omit<Kept, 'at'>>): void {
+export function keep(id: string, change: Partial<Omit<Kept, 'at'>>, at = Date.now()): void {
   const before = kept[id] ?? { answers: [], message: null, sent: false, at: 0 }
-  const all = { ...kept, [id]: { ...before, ...change, at: Date.now() } }
+  const all = { ...kept, [id]: { ...before, ...change, at } }
   kept = Object.fromEntries(
     Object.entries(all)
       .sort(([, a], [, b]) => b.at - a.at)
@@ -74,8 +74,12 @@ export const useAllKept = (): Readonly<Record<string, Kept>> => useSyncExternalS
 export const answeredSince = (all: Readonly<Record<string, Kept>>, chatId: string, endedAt: number): boolean =>
   Object.entries(all).some(([id, { sent, at }]) => sent && at >= endedAt && id.startsWith(`${chatId}:`))
 
-/** Takes what a chat left to the user out of the Decision Box. Its card stays in the chat, where it can be answered. */
-export const setAside = (chatId: string, turnId: string): void => keep(`${chatId}:${turnId}:aside`, { sent: true })
+/**
+ * Takes what a chat left to the user until a time out of the Decision Box. Its card stays in the chat, where it can be
+ * answered.
+ */
+export const setAside = (chatId: string, turnId: string, at?: number): void =>
+  keep(`${chatId}:${turnId}:aside`, { sent: true }, at)
 
 /** The cards whose answers are on their way now: one message at a time for each. */
 const sending = new Set<string>()

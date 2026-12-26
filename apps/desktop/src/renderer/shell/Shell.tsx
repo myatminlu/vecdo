@@ -1,5 +1,13 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
+import {
+  BOT_DEFAULTS,
+  type BotLeft,
+  type Chat,
+  type LearnedRule,
+  type Params,
+  PERMISSION,
+  type Project,
+} from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -1153,7 +1161,11 @@ export function Shell({ client }: { client: EngineClient }) {
   const setAside = {
     list: listedAside(bot),
     left,
-    dropLeft: (chatId: string) => dropLeft(chatId, 'list'),
+    // By the engine, so that it is gone on every device, and kept here for the Decision Box of this one.
+    dropLeft: async ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => {
+      await client.request('bot.dropLeft', { chatId, at })
+      dropLeft(chatId, 'list', at)
+    },
     decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),

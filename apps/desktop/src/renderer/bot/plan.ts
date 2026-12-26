@@ -631,10 +631,11 @@ const ACTIONS: Record<string, string> = {
   done: 'Done once',
   notDone: 'Not done',
   dropped: 'You dropped',
-  // What a task asked at the end of its answer: what the bot answered, what it left to the user, and that it left nothing
-  // any more.
+  // What a task asked at the end of its answer: what the bot answered, what it left to the user, what they dropped of it,
+  // and that it left nothing any more.
   replied: 'Answered for you',
   stays: 'Left to you',
+  passed: 'You dropped',
   settled: 'Answered',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'

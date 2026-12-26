@@ -87,8 +87,9 @@ async function show(
           value: {
             list: engine.list,
             left: engine.left,
-            dropLeft: (id) => {
-              asked.push(['dropLeft', id])
+            dropLeft: async ({ chatId: id, at }) => {
+              asked.push(['dropLeft', id, String(at)])
+              if (fails(id)) throw new Error('Its task asks you something else by now. Look at it again.')
               engine.left = engine.left.filter(({ chatId }) => chatId !== id)
               draw()
             },
@@ -325,7 +326,8 @@ test('what tasks ask at the end of an answer stands there too, with its choices,
   await press('Answer')
   expect(opened).toEqual(['w5'])
   await press('Drop', 1)
-  expect(asked).toEqual([['dropLeft', 'c5']])
+  // With the time of what they saw, so that nothing goes that came there since.
+  expect(asked).toEqual([['dropLeft', 'c5', '5']])
   expect(said()).toContain('Set aside for you · 2')
   expect(said()).not.toContain('Task 5')
   // Another one came under the pointer: what was meant for the one before takes nothing off.
@@ -338,6 +340,19 @@ test('what tasks ask at the end of an answer stands there too, with its choices,
   expect(said()).toContain('Set aside for you · 1')
   await press('Drop')
   expect(said()).toBe('')
+})
+
+test('a question that the engine did not take off the list stays there, and says why', async () => {
+  const left: BotLeft[] = [
+    {
+      ...{ workspaceId: 'w5', chatId: 'c5', name: 'Task 5', project: 'Shop', at: 5 },
+      asks: [{ text: 'Which one?', options: [], recommended: null }],
+    },
+  ]
+  const { said, press } = await show([], { left, fails: () => true })
+  await press('Drop')
+  expect(said()).toContain('Which one?')
+  expect(said()).toContain('Its task asks you something else by now. Look at it again.')
 })
 
 test('a line says who answered in the place of the user, and never the bot where it was Vecdo or nobody', () => {

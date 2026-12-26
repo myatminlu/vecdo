@@ -1,6 +1,8 @@
-import { type Ask, asksIn, type BotLeft, type Chat } from '@vecdo/protocol'
-import type { Store } from './store.ts'
-import { inLine } from './vecdo-bot-lines.ts'
+import { randomUUID } from 'node:crypto'
+import { type Ask, asksIn, type BotLeft, type Chat, lastStatusJson, type Turn, type TurnEvent } from '@vecdo/protocol'
+import { withoutSecrets } from './masking.ts'
+import type { Store, TurnBy } from './store.ts'
+import { inLine, UNSEEN } from './vecdo-bot-lines.ts'
 
 // What tasks ask the user at the end of an answer, while they handed over everything and are not asked, as the owner said
 // on 2026-12-26: nothing of it stands in their Decision Box meanwhile. Vecdo Bot has it first, and what it leaves stands on
@@ -8,9 +10,9 @@ import { inLine } from './vecdo-bot-lines.ts'
 //
 // A question must never get lost on that way, so none of this goes by what the bot or an agent claims. The list is made
 // from the database each time: what the last answer of a task asks, once the bot had it, and what the bot said that its
-// messages leave open (`stays` in its log), until the user writes in that chat. Where the engine cannot tell, it stands on
-// the list. When the user takes everything back, the same question waits in their Decision Box again, because that goes by
-// the same answer.
+// messages leave open (`stays` in its log), until the user writes in that chat or drops it. Where the engine cannot tell,
+// it stands on the list. When the user takes everything back, the same question waits in their Decision Box again, because
+// that goes by the same answer, and what does not stand there stays on the list (`handedBack`).
 //
 // The message with which the bot answers is only that, a message of an agent: it allows nothing. What the task does then
 // is asked by itself, like money, a password, production or a release, by the gate in authority.ts.
@@ -27,46 +29,128 @@ export interface OpenAsks {
   turnId: string
   at: number
   asks: Ask[]
+  /** The numbers of those that the user dropped: they count along, so that no number ever means another question. */
+  dropped: ReadonlySet<number>
 }
 
-/** What each finished answer asks, once: a finished answer does not change. By the id of its turn. */
-const finished = new Map<string, Ask[]>()
+/** What each ended turn asks, once: it does not change any more. By its id. */
+const ended = new Map<string, Ask[]>()
 
-function asksOfFinished(turnId: string, result: string | null): Ask[] {
-  const known = finished.get(turnId)
+function asksOfEnded(store: Store, { id, status, result }: Turn): Ask[] {
+  const known = ended.get(id)
   if (known) return known
-  const asks = asksIn(result)
-  if (finished.size >= 1_000) finished.delete(finished.keys().next().value ?? '')
-  finished.set(turnId, asks)
+  const asks = status === 'finished' ? asksIn(result) : asksOfCutOff(store.readTurn(id))
+  if (ended.size >= 1_000) ended.delete(ended.keys().next().value ?? '')
+  ended.set(id, asks)
   return asks
+}
+
+/** Between two of these an agent writes one answer. */
+const WORKS = new Set<TurnEvent['type']>(['tool.started', 'skill.used', 'check.finished', 'review.finished'])
+
+/**
+ * What a turn asked that was cut off, like by a restart, a limit or a pause while its agent only waited for its commands.
+ * Nobody has answered that, also where the agent went on with something else before the end: its last status counts, unless
+ * somebody wrote to it after that.
+ */
+function asksOfCutOff(events: TurnEvent[]): Ask[] {
+  let words: string[] = []
+  const asked = () => {
+    const answer = words.toReversed().join('')
+    words = []
+    return lastStatusJson(answer) === null ? null : asksIn(answer)
+  }
+  for (const event of events.toReversed()) {
+    if (event.type === 'message.added') break
+    if (event.type === 'text.delta') words.push(event.text)
+    else if (WORKS.has(event.type)) {
+      const asks = asked()
+      if (asks) return asks
+    }
+  }
+  return asked() ?? []
+}
+
+/** What the last answer of a chat asks the user, also what they dropped since. */
+function askedLast(store: Store, { id, status, lastTurn }: Chat): Omit<OpenAsks, 'dropped'> | null {
+  if (status === 'running') return store.asksAtRest(id)
+  if (!lastTurn || lastTurn.status === 'running' || lastTurn.endedAt === null) return null
+  const asks = asksOfEnded(store, lastTurn)
+  return asks.length > 0 ? { turnId: lastTurn.id, at: lastTurn.endedAt, asks } : null
 }
 
 /**
  * What the last answer of a chat asks the user and nobody answered: its agent only waits for its commands, or its turn has
- * finished. `null`: nothing, also while it works on.
+ * ended, also when it was cut off. `null`: nothing, also while it works on.
  */
-export function openAsks(store: Store, { id, status, lastTurn }: Chat): OpenAsks | null {
-  if (status === 'running') return store.asksAtRest(id)
-  if (status !== 'finished' || !lastTurn || lastTurn.endedAt === null) return null
-  const asks = asksOfFinished(lastTurn.id, lastTurn.result)
-  return asks.length > 0 ? { turnId: lastTurn.id, at: lastTurn.endedAt, asks } : null
+export function openAsks(store: Store, chat: Chat): OpenAsks | null {
+  const last = askedLast(store, chat)
+  if (!last) return null
+  const words = standing(store, Date.now(), chat.id).get(chat.id)?.dropped ?? []
+  const dropped = new Set(last.asks.flatMap((ask, n) => (words.some(({ text }) => isSame(text, ask)) ? [n + 1] : [])))
+  return dropped.size < last.asks.length ? { ...last, dropped } : null
 }
 
 /** Something that only the user can do themselves, so no message of the bot answers it. */
 export const needsHands = ({ signIn, waits }: Ask): boolean => signIn !== null || waits === true
 
+/** Words of what is always the user's, whole and in any case: money, passwords and accounts, what others use, data. */
+const THEIRS = [
+  ...['money', 'pay', 'pays', 'paying', 'payments?', 'paid', 'purchas\\w+', 'buy', 'buys', 'buying', 'bought'],
+  ...['billing', 'invoices?', 'subscri\\w+', 'prices?', 'pricing', 'costs?', 'spend', 'spends', 'spending', 'spent'],
+  ...['refunds?', 'donat\\w+', 'budgets?', 'credits', 'credit cards?', 'dollars?', 'euros?', 'kyats?'],
+  ...['usd', 'eur', 'gbp', 'jpy', 'thb', 'sgd', 'mmk', '(?:upgrade|paid|pro|premium|bigger|larger) [^?]{0,30}plan'],
+  ...['passwords?', 'passphrases?', 'passcodes?', 'credentials?', 'secrets?', '2fa', 'otp', 'log-?ins?', 'log in'],
+  ...['sign-?ins?', 'sign in', '(?:api|private|access|ssh|signing|licen[cs]e)[ -]?keys?', '(?<!design )tokens?'],
+  ...[
+    'your [^?]{0,30}accounts?',
+    'production',
+    'prod',
+    'go(?:es|ing)? live',
+    'deploy\\w*',
+    'roll ?outs?',
+    'releas\\w+',
+    'publish\\w*',
+  ],
+  'live (?:sites?|servers?|apps?|databases?|data|systems?|users?|customers?)',
+  ...['app ?store', 'play ?store', 'testflight', '(?:merg|push)\\w* [^?]{0,60}(?:main|master)', 'force[ -]?push\\w*'],
+  '(?:delet|drop|wip|eras|remov|empt|reset)\\w* [^?]{0,60}(?:data|databases?|tables?|backups?|volumes?|history)',
+]
+const IS_THEIRS = new RegExp(`(?<![a-z0-9])(?:${THEIRS.join('|')})(?![a-z0-9])`, 'i')
+/** The same in Burmese, which has no spaces between its words, and an amount with its sign. */
+const IS_THEIRS_TOO = /ငွေ|ကျပ်|ဒေါ်လာ|ဝယ်|ပေးချေ|ကုန်ကျ|စျေး|ဈေး|စကားဝှက်|လျှို့ဝှက်|ဖြန့်ချိ|ထုတ်ဝေ|\p{Sc}\s?\p{Nd}|\p{Nd}\s?\p{Sc}/u
+
+/** Letters without a shape that `UNSEEN` leaves alone, which would part a word that nobody sees parted. */
+const JOINERS = /\u200b|\u200c|\u200d|\ufe0f/g
+
+/**
+ * Whether a question is about what is always the user's, like money, a password, production or a release, so that no
+ * message of an agent counts as the answer. Its words count only in this one direction: they give a question to the user,
+ * rather once too often. A question without them is no permission either: what its task does then is asked by itself.
+ */
+export function isTheirs({ text, options }: Pick<Ask, 'text' | 'options'>): boolean {
+  const words = [text, ...options].join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
+  return IS_THEIRS.test(words) || IS_THEIRS_TOO.test(words)
+}
+
+/** What the bot reads beside a question that is not its own to answer. */
+const notItsOwn = (ask: Ask): string =>
+  needsHands(ask) ? ' (only the owner can do this)' : isTheirs(ask) ? ' (only the owner answers this)' : ''
+
 /** Questions with their numbers and choices, as the bot reads them: words of a task. */
-export function asksText(asks: readonly Ask[]): string {
+export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>): string {
   const lines = asks.map((ask, n) => {
     const choices = ask.options.length > 0 ? ` — ${ask.options.map((option) => inLine(option, 120)).join(' · ')}` : ''
     const best = ask.recommended ? ` (it recommends: ${inLine(ask.recommended, 120)})` : ''
-    return `${n + 1}. ${inLine(ask.text, ASK_LETTERS)}${choices}${best}${needsHands(ask) ? ' (only the owner can do this)' : ''}`
+    const whose = dropped.has(n + 1) ? ' (the owner dropped this)' : notItsOwn(ask)
+    return `${n + 1}. ${inLine(ask.text, ASK_LETTERS)}${choices}${best}${whose}`
   })
   return lines.join('\n')
 }
 
-/** What stands before a question that the bot left to the user, in the row of its log. */
+/** What stands before a question in the log of the bot: one that it left to the user, and one that they dropped. */
 const STAYS = 'Left to you: '
+const DROPPED = 'You dropped: '
 
 const wordsOf = ({ text, options }: Pick<Ask, 'text' | 'options'>): string =>
   inLine(options.length > 0 ? `${text} (${options.join(' · ')})` : text, ASK_LETTERS)
@@ -75,50 +159,141 @@ const plain = (text: string) =>
     .normalize('NFKC')
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
-/** Whether a task asks again what was left before. In other words it is another question: rather twice than never. */
+/**
+ * Whether a task asks again what was left or dropped before. In other words it is another question: rather twice than
+ * never.
+ */
 const isSame = (left: string, ask: Ask): boolean =>
   [ask.text, wordsOf(ask)].some((text) => plain(inLine(text, ASK_LETTERS)) === plain(left))
 
-/** The rows of the log of the bot that say what its messages left to the user, by their chat, the newest group of each. */
-function staying(store: Store, now: number): Map<string, { text: string; at: number }[]> {
-  const rows = store.listBotLog(MOST_STAYS, { kinds: ['stays', 'settled'], from: now - LISTED_MS })
+/** A question in the log of the bot, and since when it stands there. */
+interface Logged {
+  text: string
+  at: number
+}
+interface Standing {
+  /** What the messages of the bot left to the user, as the newest of them left it. */
+  stays: Logged[]
+  /** What the user dropped. */
+  dropped: Logged[]
+}
+
+/** What the log of the bot says of what chats ask, until the user wrote there, which answers it. By chat, or of one. */
+function standing(store: Store, now: number, chatId?: string): Map<string, Standing> {
+  const kinds = ['stays', 'settled', 'passed']
+  const rows = store.listBotLog(MOST_STAYS, { kinds, from: now - LISTED_MS, ...(chatId ? { chatId } : {}) })
   const newest = new Map<string, number>()
-  const stays = new Map<string, { text: string; at: number }[]>()
+  const all = new Map<string, Standing>()
   for (const { chatId, kind, text, at } of rows) {
-    if (!chatId || (newest.get(chatId) ?? at) !== at) continue
+    if (!chatId) continue
+    const one = all.get(chatId) ?? { stays: [], dropped: [] }
+    all.set(chatId, one)
+    if (kind === 'passed') one.dropped.push({ text: text.slice(DROPPED.length), at })
+    if ((newest.get(chatId) ?? at) !== at) continue
     newest.set(chatId, at)
     // The log gives the last one first, and they were written in the order in which the task asks them.
-    if (kind === 'stays') stays.set(chatId, [{ text: text.slice(STAYS.length), at }, ...(stays.get(chatId) ?? [])])
+    if (kind === 'stays') one.stays.unshift({ text: text.slice(STAYS.length), at })
   }
-  // What the user wrote there since is their answer.
-  for (const [chatId, [first]] of stays) {
-    if (first && store.userWroteSince(chatId, first.at)) stays.delete(chatId)
+  for (const [id, one] of all) {
+    const isOpen = ({ at }: Logged) => !store.userWroteSince(id, at)
+    if (one.stays[0] && !isOpen(one.stays[0])) one.stays = []
+    one.dropped = one.dropped.filter(isOpen)
   }
-  return stays
+  return all
+}
+
+/** What a message to a task that asks something answers of it, by the numbers of its questions. */
+export interface Answered {
+  asks: readonly Ask[]
+  answered: ReadonlySet<number>
 }
 
 /**
  * The bot has written to a task that asks something: what its message does not answer stays the user's, with what an
  * earlier one left to them there. Gives the rows for its log, none when nothing changed. What it says that it answered
- * leaves the list, so the log says that too: the user finds there what was decided for them.
+ * leaves the list, so the log says that too: the user finds there what was decided for them. What they dropped does not
+ * come back.
  */
 export function staysAfter(
   store: Store,
   chatId: string,
-  { asks, answered }: { asks: readonly Ask[]; answered: ReadonlySet<number> },
+  { asks, answered }: Answered,
   now: number,
 ): { kind: 'stays' | 'settled' | 'replied'; text: string }[] {
-  const before = (staying(store, now).get(chatId) ?? []).map(({ text }) => text)
+  const { stays: kept, dropped } = standing(store, now, chatId).get(chatId) ?? { stays: [], dropped: [] }
+  const before = kept.map(({ text }) => text)
+  const isDropped = (ask: Ask) => dropped.some(({ text }) => isSame(text, ask))
   const others = before.filter((text) => !asks.some((ask) => isSame(text, ask)))
   const replied = asks.flatMap((ask, n) =>
-    answered.has(n + 1)
+    answered.has(n + 1) && !isDropped(ask)
       ? [{ kind: 'replied' as const, text: `Answered for you, in a message to its task: ${wordsOf(ask)}` }]
       : [],
   )
-  const stays = [...others, ...asks.filter((_, n) => !answered.has(n + 1)).map(wordsOf)]
+  const stays = [...others, ...asks.filter((ask, n) => !answered.has(n + 1) && !isDropped(ask)).map(wordsOf)]
+  const known = new Set(before.map(plain))
+  // It stands there already, like when its task is woken again and again and asks the same each time.
+  if (stays.length === before.length && stays.every((text) => known.has(plain(text)))) return replied
   if (stays.length > 0)
     return [...replied, ...stays.map((text) => ({ kind: 'stays' as const, text: `${STAYS}${text}` }))]
-  return before.length > 0 ? [...replied, { kind: 'settled', text: 'Answered what it had left to you.' }] : replied
+  return [...replied, { kind: 'settled', text: 'Answered what it had left to you.' }]
+}
+
+/** Writes that down in the log of the bot, all at one time. */
+export function noteAsks(store: Store, chatId: string, asked: Answered, now: number): void {
+  for (const { kind, text } of staysAfter(store, chatId, asked, now))
+    store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at: now })
+}
+
+const NOTHING: ReadonlySet<number> = new Set()
+/** Who answers what a chat asks with a message: the user, and Vecdo Bot, which says itself what (`#asked` of its tools). */
+const ANSWERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['user', 'voice', 'correction', 'bot'])
+
+/**
+ * A message closes in the chat all that its last answer asks, also one with which Vecdo only goes on, like after a restart
+ * or a pause. While the user handed over everything, what such a message does not answer goes on their list. One of the
+ * agent of another task or of the Decider may answer the rest, as always, but not what is only the user's. Asked before the
+ * message is stored; what it gives writes it down once it is.
+ */
+export function asksBefore(store: Store, chat: Chat, by: TurnBy): () => void {
+  const open = typeof by === 'string' && ANSWERS.has(by) ? null : openAsks(store, chat)
+  if (!open || !store.handedChats().has(chat.id)) return () => {}
+  const mayAnswer = by === 'task' || by === 'decider'
+  const asks = mayAnswer ? open.asks.filter((ask) => needsHands(ask) || isTheirs(ask)) : open.asks
+  return () => {
+    if (asks.length > 0) noteAsks(store, chat.id, { asks, answered: NOTHING }, Date.now())
+  }
+}
+
+/**
+ * Whether what a chat asks stands in the Decision Box of the user, where they are asked. That has what still runs, and what
+ * finished in a task that Vecdo Bot does not lead (`decisionBoxOf` in the app): not a turn that was cut off.
+ */
+const isInBox = ({ status }: Chat, isLed: boolean): boolean =>
+  status === 'running' || status === 'waiting' || (status === 'finished' && !isLed)
+
+/** What was asked so long ago is only in its chat, and is not looked for any more. */
+const isOld = ({ status, lastTurn }: Chat, now: number): boolean =>
+  status !== 'running' && now - (lastTurn?.endedAt ?? 0) >= LISTED_MS
+
+/**
+ * Tasks become the user's again, by what `ends` does, like when they take everything back or its time is over. What these
+ * ask waits in their Decision Box again. What does not stand there stays on their list, of a task that Vecdo Bot still
+ * leads and of one that was cut off, so it is written down here.
+ */
+export function handedBack<T>(store: Store, now: number, ends: () => T): T {
+  const handed = store.handedChats(now)
+  const asked = store.listChats().flatMap((chat) => {
+    const open = handed.has(chat.id) && !isOld(chat, now) ? openAsks(store, chat) : null
+    return open ? [{ chat, asks: open.asks }] : []
+  })
+  const done = ends()
+  const still = store.handedChats(now)
+  const led = store.ledChats(now)
+  for (const { chat, asks } of asked) {
+    if (still.has(chat.id) || isInBox(chat, led.has(chat.id))) continue
+    noteAsks(store, chat.id, { asks, answered: NOTHING }, now)
+  }
+  return done
 }
 
 /** What Vecdo adds to a message of the bot, for the agent of the task: what of its questions that does not answer. */
@@ -137,7 +312,11 @@ function isLooked(store: Store, turnId: string): boolean {
     )
 }
 
-/** What the tasks of these chats ask, and Vecdo Bot left to the user, the newest first. */
+/**
+ * What the tasks of these chats ask and is left to the user, the newest first. While they are not asked, all that the bot
+ * had and did not answer, and also what it did not look at in time. While it is stopped it looks at nothing, so then at
+ * once all that does not stand in their Decision Box.
+ */
 export function leftToThem(
   store: Store,
   chats: readonly Chat[],
@@ -145,30 +324,48 @@ export function leftToThem(
   now: number,
 ): BotLeft[] {
   const unasked = store.unaskedChats(now)
-  const stays = staying(store, now)
+  const handed = store.handedChats(now)
+  const led = store.ledChats(now)
+  const all = standing(store, now)
   return chats
     .flatMap((chat): BotLeft[] => {
-      const kept = stays.get(chat.id) ?? []
+      const kept = all.get(chat.id)?.stays ?? []
       const isUnasked = unasked.has(chat.id)
-      if (kept.length === 0 && !isUnasked) return []
-      const open = openAsks(store, chat)
+      if (kept.length === 0 && !isUnasked && !handed.has(chat.id)) return []
+      const open = isOld(chat, now) ? null : openAsks(store, chat)
+      const inBox = !isUnasked && isInBox(chat, led.has(chat.id))
       const isListed =
-        isUnasked &&
         open !== null &&
-        now - open.at < LISTED_MS &&
-        (now - open.at > LOOKS_MS || !isLooked(store, open.turnId))
-      const asks = isListed ? open.asks : []
+        !inBox &&
+        (isUnasked ? now - open.at > LOOKS_MS || !isLooked(store, open.turnId) : handed.has(chat.id))
+      const asks = isListed ? open.asks.filter((_, n) => !open.dropped.has(n + 1)) : []
       // Asked again by its task, it stands there once: here with its choices, or in the Decision Box.
-      const others = kept.filter(
-        ({ text }) => !(isListed || !isUnasked) || !open?.asks.some((ask) => isSame(text, ask)),
-      )
+      const others = kept.filter(({ text }) => !(isListed || inBox) || !open?.asks.some((ask) => isSame(text, ask)))
       if (asks.length + others.length === 0) return []
-      const all = [
+      const words = [
         ...asks.map(({ text, options, recommended }) => ({ text: inLine(text, ASK_LETTERS), options, recommended })),
         ...others.map(({ text }) => ({ text, options: [], recommended: null })),
       ]
       const at = Math.max(...(isListed ? [open.at] : []), ...others.map((one) => one.at))
-      return [{ workspaceId: chat.workspaceId, chatId: chat.id, ...named(chat), asks: store.quoted(chat.id, all), at }]
+      return [
+        { workspaceId: chat.workspaceId, chatId: chat.id, ...named(chat), asks: store.quoted(chat.id, words), at },
+      ]
     })
     .toSorted((a, b) => b.at - a.at)
+}
+
+/**
+ * "Drop": the user does not want what a chat asks them on their list, as they saw it then. It is their no to these
+ * questions, on every device: they are not listed again, nor when the bot writes there or their task asks them once more,
+ * until the user writes in that chat. Whether something else stands there now, which they have not seen: then nothing goes.
+ */
+export function dropLeft(store: Store, chat: Chat, seen: number, now: number): boolean {
+  const [left] = leftToThem(store, [chat], () => ({ name: '', project: '' }), now)
+  if (!left) return true
+  if (left.at > seen) return false
+  for (const ask of left.asks) {
+    const text = withoutSecrets(`${DROPPED}${wordsOf(ask)}`)
+    store.logBot({ id: randomUUID(), kind: 'passed', text, chatId: chat.id, decisionId: null, at: now })
+  }
+  return true
 }

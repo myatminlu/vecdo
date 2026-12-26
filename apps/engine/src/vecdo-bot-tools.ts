@@ -15,7 +15,7 @@ import {
   type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
-import { asksText, needsHands, openAsks, staysNote } from './asks.ts'
+import { asksText, isTheirs, needsHands, type OpenAsks, openAsks, staysNote } from './asks.ts'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import type { Computer } from './computer.ts'
@@ -603,13 +603,14 @@ export class BotTools {
   /**
    * What a task asks the owner at the end of its answer, while they are not asked, and which of it this message answers.
    * Any message closes all of it in the chat, so the bot has to say so: what it does not answer stays the owner's, on their
-   * list and in the next answer of the task, and so does what only they can do. `null`: the task asks nothing.
+   * list and in the next answer of the task, and so does what only they can do, and what is always theirs, like money.
+   * `null`: the task asks nothing.
    */
-  #asked({ workspace, chat }: Task, answers: number[] | null): { asks: Ask[]; answered: Set<number> } | null {
+  #asked({ workspace, chat }: Task, answers: number[] | null): (OpenAsks & { answered: Set<number> }) | null {
     const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
     if (!open) return null
     const { asks } = open
-    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(asks)))}\n`
+    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(open)))}\n`
     if (answers === null)
       throw new BotRefused(
         `"${workspace.name}" asks the owner this at the end of its answer:${which}Say in answers the numbers of what your message answers, [] for none of it. The rest stays the owner's, on their list. What is about money, passwords, sign-ins, production or a release is always theirs.`,
@@ -620,9 +621,14 @@ export class BotTools {
       throw new BotRefused(
         `Only the owner can do number ${hands.join(' and ')} themselves, so leave it out of answers.`,
       )
+    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask))
+    if (theirs.length > 0)
+      throw new BotRefused(
+        `Number ${theirs.join(' and ')} is about what only the owner decides, like money, a password, production or a release, so leave it out of answers, and tell the task nothing that stands for their answer.`,
+      )
     if (answers.length > 0 && !this.#gate.isAnswering(chat.id))
       throw new BotRefused('You answer nothing for the owner now, so answers has to be [].')
-    return { asks, answered: new Set(answers) }
+    return { ...open, answered: new Set(answers) }
   }
 
   async #message(
@@ -652,7 +658,8 @@ export class BotTools {
         this.#bot.tellMain(main, `Vecdo Bot wrote to "${inLine(workspace.name, 80)}", a task of this chat, itself.`)
     }
     const asked = this.#asked({ workspace, chat }, answers)
-    const message = told + (asked ? staysNote(asked.asks.filter((_, n) => !asked.answered.has(n + 1))) : '')
+    const isOpen = (n: number) => !asked?.answered.has(n) && !asked?.dropped.has(n)
+    const message = told + (asked ? staysNote(asked.asks.filter((_, n) => isOpen(n + 1))) : '')
     const last = chat.lastTurn
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)

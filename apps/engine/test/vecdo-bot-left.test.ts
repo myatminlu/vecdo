@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { STATUS_FENCE, todoOf, waitsForUser } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
+import { isTheirs } from '../src/asks.ts'
 import {
   afterTurns,
   HOUR,
@@ -78,7 +80,7 @@ test('a task that only waits for its CI asks Vecdo Bot first, and what that leav
   expect(told).toContain(
     [
       ...['It asks the owner, at the end of its answer:', '1. Which runner? — Vitest · Jest (it recommends: Vitest)'],
-      '2. May it cost $10? — Yes · No\n',
+      '2. May it cost $10? — Yes · No (only the owner answers this)\n',
     ].join('\n> '),
   )
   // The task hears what is not answered, and that nobody allowed it.
@@ -134,6 +136,9 @@ test('to a task that asks, the bot says what it answers, and never what only the
   expect(without).toContain('3. Allow the dialog of macOS (only the owner can do this)')
   expect(await tell('Go', message('Shop', 'Go on.', [4]))).toContain('only numbers of these')
   expect(await tell('Go', message('Shop', 'It is allowed.', [1, 3]))).toContain('Only the owner can do number 3')
+  expect(await tell('Go', message('Shop', 'It may.', [1, 2]))).toContain(
+    'Number 2 is about what only the owner decides',
+  )
   // None of these reached the task, nor took anything off the list.
   expect(await toldTo(world, shop.id)).toBe('Ship it')
   expect(await leftOf(world)).toEqual(all)
@@ -156,7 +161,8 @@ test('to a task that asks, the bot says what it answers, and never what only the
 test('a message of the bot is no yes of the user: what the task does then is asked by itself', async () => {
   const world = await unasked()
   const { task, plan, has, tell } = world
-  plan.tasks.set('Ship', ends({ text: 'May it go live?', options: ['Yes', 'No'] }))
+  // Words that say nothing of what the task is about: they change only who may answer, never what may run.
+  plan.tasks.set('Ship', ends({ text: 'Shall I do the last step?', options: ['Yes', 'No'] }))
   const shop = await task('Shop', 'Ship it')
   await has('Shop', 'finished')
   await tell('Go', message('Shop', `run ${DEPLOY}`, [1]))
@@ -179,7 +185,7 @@ test('the list holds through a stop and a restart, and is over once the user wri
   await has('Tests', 'finished')
   const both = [
     ['Tests', 'Which runner?'],
-    ['Shop', 'May it cost $10? (Yes · No)'],
+    ['Shop', 'May it cost $10?'],
   ]
   await vi.waitFor(async () => expect(await leftOf(world)).toEqual(both), PATIENTLY)
   await restart()
@@ -258,4 +264,148 @@ test('while the user is asked, everything is as before: their question waits for
   expect(kindsOf(world)).not.toContain('task.left')
   expect(await leftOf(world)).toEqual([])
   expect(await tell('Go', message('Tests', 'Go on.'))).not.toContain('asks the owner')
+})
+
+/** A task that the bot started itself, which it leads also after the user took everything back. */
+const starts = (world: World, name: string, task: string) =>
+  world.tell('Go', tool('new_task', { project: world.project.name, name, task }))
+const eventually = (world: World, left: string[][]) =>
+  vi.waitFor(async () => expect(await leftOf(world)).toEqual(left), PATIENTLY)
+
+test('what a task asked that the bot still leads stays on the list, taken back or when the time is over', async () => {
+  const world = await unasked()
+  const { plan, has, clock, get, tell } = world
+  const { handEverything, led } = hands(world)
+  plan.tasks.set('Ship', ends(RUNNER, PAY))
+  await starts(world, 'Shop', 'Ship it')
+  const { id } = await has('Shop', 'finished')
+  await eventually(world, [['Shop', 'Which runner?', 'May it cost $10?']])
+  await handEverything(false)
+  // As the engine wrote it down when it became theirs again.
+  const asked = [['Shop', 'Which runner? (Vitest · Jest)', 'May it cost $10? (Yes · No)']]
+  // The Decision Box shows nothing of a finished task that the bot leads, so without the list it would be nowhere.
+  expect(await led()).toEqual(['Shop'])
+  await eventually(world, asked)
+
+  // Until a time: when that is over it is the same, and it stands there once.
+  await handEverything(true, Date.now() + HOUR)
+  clock.ahead += HOUR + 1_000
+  await vi.waitFor(async () => expect((await get()).everything).toBeNull(), PATIENTLY)
+  await eventually(world, asked)
+  // The bot goes on with it, and its task asks one of them once more, which the Decision Box does not show either.
+  plan.tasks.set('Again', ends(PAY))
+  await tell('Go', message('Shop', 'Again'))
+  await afterTurns(world, id, 2)
+  await settled()
+  expect(await leftOf(world)).toEqual(asked)
+})
+
+test('while the bot is stopped it looks at nothing, so all that its tasks asked is on the list at once', async () => {
+  const world = await unasked()
+  const { task, plan, has, client } = world
+  plan.tasks.set('Ship', ends(RUNNER))
+  await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  await client().request('bot.stop', { id: randomUUID() })
+  await eventually(world, [['Shop', 'Which runner?']])
+})
+
+test('what a task asked before it was cut off is not lost, also when nobody had looked at it', async () => {
+  const world = await unasked()
+  const { task, plan, has, restart } = world
+  const { handEverything } = hands(world)
+  plan.tasks.set('Ship', rests(PAY))
+  // It asked, went on with something else, and broke: nobody has answered it.
+  plan.tasks.set('Build', async function* () {
+    yield { type: 'text.delta', text: answers(DIALOG) }
+    yield { type: 'jobs', jobs: [{ id: 'ci', title: 'CI', since: 1 }], waiting: true }
+    yield { type: 'tool.started', id: 'one', kind: 'command', title: 'ls' }
+    yield { type: 'turn.failed', reason: 'invalid', message: 'It broke' }
+  })
+  await task('Shop', 'Ship it')
+  await restsNow(world, 'Shop')
+  await restart()
+  // Whether Vecdo went on with it by then or not, which answers nothing.
+  const now = async () => (await leftOf(world)).map((texts) => texts.map((text) => text.replace(' (Yes · No)', '')))
+  const soon = (all: string[][]) =>
+    vi.waitFor(async () => expect((await now()).toSorted()).toEqual(all.toSorted()), PATIENTLY)
+  await soon([['Shop', 'May it cost $10?']])
+  await task('Tests', 'Build it')
+  await has('Tests', 'failed')
+  const both = [
+    ['Tests', 'Allow the dialog of macOS'],
+    ['Shop', 'May it cost $10?'],
+  ]
+  await soon(both)
+  // The Decision Box has nothing of a turn that was cut off, so taken back it stays on the list too.
+  await handEverything(false)
+  await settled()
+  await soon(both)
+})
+
+test('what the user dropped is gone for every device, and nothing that the bot writes brings it back', async () => {
+  const world = await unasked()
+  const { task, plan, has, tell, client, get, log, start } = world
+  plan.tasks.set('Ship', ends(RUNNER, PAY))
+  const shop = await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  await eventually(world, [['Shop', 'Which runner?', 'May it cost $10?']])
+  const [left] = (await get()).board.left ?? []
+  if (!left) throw new Error('Nothing is left')
+  const drop = (at: number) => client().request('bot.dropLeft', { chatId: shop.id, at })
+  // As it stood before they saw this one: nothing goes.
+  await expect(drop(left.at - 1)).rejects.toThrow('asks you something else')
+  expect(await leftOf(world)).toHaveLength(1)
+  expect((await drop(left.at)).board.left).toEqual([])
+  // Asked again it does nothing more.
+  await drop(left.at)
+  expect((await log('passed')).map(({ text }) => text).toSorted()).toEqual([
+    'You dropped: May it cost $10? (Yes · No)',
+    'You dropped: Which runner? (Vitest · Jest)',
+  ])
+
+  // The bot needs to say nothing of it, and its task asks one of them once more, with a new one.
+  plan.tasks.set('Again', ends(PAY, DIALOG))
+  await tell('Go', message('Shop', 'Again'))
+  await afterTurns(world, shop.id, 2)
+  await eventually(world, [['Shop', 'Allow the dialog of macOS']])
+  const told = await tell('Go', message('Shop', 'Go on.'))
+  expect(told).toContain('1. May it cost $10? — Yes · No (the owner dropped this)')
+  await tell('Go', message('Shop', 'Hello', []))
+  expect(await toldTo(world, shop.id)).not.toContain('May it cost')
+  await afterTurns(world, shop.id, 3)
+  await eventually(world, [['Shop', 'Allow the dialog of macOS']])
+  // Once the user writes there, what its task asks is a new question.
+  await start(shop.id, 'Again')
+  await afterTurns(world, shop.id, 4)
+  await eventually(world, [['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
+})
+
+test('what is about money, passwords, production or a release is the user’s to answer, in whatever words around it', () => {
+  const ask = (text: string, ...options: string[]) => isTheirs({ text, options })
+  for (const text of [
+    'May it cost 10 dollars?',
+    'Which plan? $8 a month is enough',
+    'Shall I use the API key of the shop?',
+    'Which pass\u200bword does the test take?',
+    'May I ＤＥＰＬＯＹ it?',
+    'Does it go live today?',
+    'Release 1.2 now?',
+    'Merge it into main?',
+    'Delete the old tables of the database?',
+    'ငွေ ၁၀,၀၀၀ ကျပ် သုံးလို့ ရမလား',
+    'productionမှာ စမ်းလို့ ရမလား',
+    'စကားဝှက် ဘယ်ဟာ သုံးရမလဲ',
+  ])
+    expect([text, ask(text)]).toEqual([text, true])
+  expect(ask('Which one?', 'The free one', 'The one for €5')).toBe(true)
+  for (const text of [
+    'Which runner?',
+    'Which colour has the new button?',
+    'Where does this file live?',
+    'In which order do they stand?',
+    'Which design tokens?',
+    'ဘယ်အရောင် သုံးရမလဲ',
+  ])
+    expect([text, ask(text, 'One', 'The other')]).toEqual([text, false])
 })

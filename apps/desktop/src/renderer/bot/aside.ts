@@ -18,7 +18,7 @@ export const SetAside = createContext<{
    * them do, so they answer it in the chat of the task, or take it off the list.
    */
   left?: readonly BotLeft[]
-  dropLeft?: (chatId: string) => void
+  dropLeft?: (left: Pick<BotLeft, 'chatId' | 'at'>) => Promise<unknown>
   /** All of one, with its whole command and how it stands now, once the window has it. */
   decisionOf: (decisionId: string) => Decision | null
   /** The folder of a task, without which its commands show. */

@@ -20,7 +20,6 @@ const FINISHED: TurnEvent = { type: 'turn.finished' }
 const failed = (reason: 'limit' | 'checks' | 'invalid', message: string): TurnEvent =>
   ({ type: 'turn.failed', reason, message }) as TurnEvent
 const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
-/** Words that end with what only the user can decide. */
 /** An answer that asks the user these things, each of which only they can do. */
 const leaves = (...things: string[]): TurnEvent => {
   const items = things.map((text) => ({ text, waits: true }))

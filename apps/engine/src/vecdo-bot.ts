@@ -31,7 +31,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { asksText, openAsks, staysAfter } from './asks.ts'
+import { type Answered, asksText, dropLeft, handedBack, noteAsks, openAsks } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
@@ -339,6 +339,18 @@ export class VecdoBot implements BotWakes {
     return this.get()
   }
 
+  /**
+   * "Drop" on the list of what tasks asked and the user has not answered, as they saw it there at that time (asks.ts).
+   * Asked again it does nothing.
+   */
+  dropLeft({ chatId, at }: Params<'bot.dropLeft'>): VecdoBotState {
+    const chat = this.#store.findChat(chatId)
+    if (chat && !dropLeft(this.#store, chat, at, this.#now()))
+      throw new RequestError('invalid', 'Its task asks you something else by now. Look at it again.')
+    this.#touch()
+    return this.get()
+  }
+
   /** The user hands over what they allowed again and again, which their app signed (learned.ts). */
   handOver(params: Params<'bot.handOver'>): VecdoBotState {
     this.#gate?.learned.handOver(params)
@@ -405,7 +417,7 @@ export class VecdoBot implements BotWakes {
     // at once: the most that it can have never comes back with a switch that does not say it.
     for (const id of this.#store.lentLogins().keys()) this.#store.setLent(id, null)
     const everything = this.#store.handedEverything(this.#now())
-    this.#endForUser(this.#now())
+    this.#givesBack(() => this.#endForUser(this.#now()))
     this.#log('off', everything ? 'You turned it off, and took everything back with that.' : 'You turned it off.')
     this.#gate?.release()
     const { chatId } = this.#store.getBot()
@@ -433,7 +445,7 @@ export class VecdoBot implements BotWakes {
     this.catchUp()
     // With everything handed over they are not asked, because it answers. Who takes that away wants to be asked again.
     if (!answers && this.#store.handedEverything(this.#now())) {
-      this.#endForUser(this.#now())
+      this.#givesBack(() => this.#endForUser(this.#now()))
       const text = 'You took the answering away, so everything that you handed over is yours again, and asks you again.'
       this.#log('ended', text)
       this.#sayOfAll('ended', text)
@@ -521,7 +533,7 @@ export class VecdoBot implements BotWakes {
   #takeBack(workspace: Workspace, botId: string): Workspace {
     if (!this.#store.handedOver(this.#now()).has(workspace.id)) return workspace
     this.#log('taken', `You took back "${inLine(workspace.name, 80)}".`)
-    this.#release([workspace], botId)
+    this.#givesBack(() => this.#release([workspace], botId))
     return this.#store.getWorkspace(workspace.id)
   }
 
@@ -565,10 +577,12 @@ export class VecdoBot implements BotWakes {
       const its = tasks.filter(({ id }) => led.has(id))
       if (!this.#store.leadsProject(project) && its.length === 0) return project
       this.#log('taken', `You took back the project "${name}", with all its tasks.`)
-      const taken = project.handedAt ? this.#store.setProjectHanded(projectId, null) : project
-      this.#store.keepOfEverything(projectId, true)
-      this.#release(its, botId)
-      return taken
+      return this.#givesBack(() => {
+        const taken = project.handedAt ? this.#store.setProjectHanded(projectId, null) : project
+        this.#store.keepOfEverything(projectId, true)
+        this.#release(its, botId)
+        return taken
+      })
     }
     this.#mayBeHanded(until)
     if (project.handedAt && (project.handedUntil ?? null) === until) return project
@@ -609,9 +623,11 @@ export class VecdoBot implements BotWakes {
       const tasks = this.#store.listWorkspaces().filter(({ handedAt }) => handedAt)
       if (!before && projects.length + tasks.length === 0) return
       this.#log('taken', 'You took everything back.')
-      this.#endForUser(now)
-      for (const { id } of projects) this.#store.setProjectHanded(id, null)
-      for (const { id } of tasks) this.#store.setHanded(id, null)
+      this.#givesBack(() => {
+        this.#endForUser(now)
+        for (const { id } of projects) this.#store.setProjectHanded(id, null)
+        for (const { id } of tasks) this.#store.setHanded(id, null)
+      })
       this.#settle()
       // What it looked at there is the user's again, now.
       this.#gate?.tick()
@@ -951,7 +967,7 @@ export class VecdoBot implements BotWakes {
     })
     if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
     if (wake.kind === 'task.left') {
-      const asked = this.#store.withoutAsking(chatId) ? this.#store.asksAtRest(chatId) : null
+      const asked = this.#store.withoutAsking(chatId) && chat.status === 'running' ? openAsks(this.#store, chat) : null
       const isSo = asked !== null && wake.id.endsWith(`left:${turnId}:${asked.at}`)
       return isSo ? ready(null) : { gone: 'It was answered, its task went on, or the user is asked again.' }
     }
@@ -1144,10 +1160,8 @@ export class VecdoBot implements BotWakes {
   }
 
   /** What its message to a task leaves to the user of what the task asks them, all at one time (asks.ts). */
-  noteAsks(chatId: string, asked: Parameters<typeof staysAfter>[2]): void {
-    const at = this.#now()
-    for (const { kind, text } of staysAfter(this.#store, chatId, asked, at))
-      this.#store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at })
+  noteAsks(chatId: string, asked: Answered): void {
+    noteAsks(this.#store, chatId, asked, this.#now())
     this.#touch()
   }
 
@@ -1222,7 +1236,7 @@ export class VecdoBot implements BotWakes {
     // By its signature for that time, which goes with the row. One that no longer counts, like that of an app that was
     // removed, ends it too: they are asked since, so that is not a time of which they are told when they come back.
     if (!this.#store.isGranted(handedEverythingSubject(until))) {
-      this.#endForUser(now)
+      this.#givesBack(() => this.#endForUser(now))
       this.#settle()
       return false
     }
@@ -1235,7 +1249,7 @@ export class VecdoBot implements BotWakes {
       if (this.#sayOfAll('soon', text)) this.#log('soon', text)
       return false
     }
-    this.#store.setEverything(null, now, { problem: this.#noLogin(now) })
+    this.#givesBack(() => this.#store.setEverything(null, now, { problem: this.#noLogin(now) }))
     const left = this.#led().length
     const rest = left > 0 ? ` It still leads ${count(left, 'task')} that it started or that came one by one.` : ''
     const text = `The time is over for which you handed everything to Vecdo Bot. All of it is yours again, and asks you again.${rest}`
@@ -1325,6 +1339,11 @@ export class VecdoBot implements BotWakes {
   #endForUser(now: number): void {
     const sum = this.#store.getBot().everything ? this.#summary(now) : null
     this.#store.setEverything(null, now, { unsaid: sum?.news ? sum.line() : null, problem: this.#noLogin(now) })
+  }
+
+  /** Does what makes tasks the user's again, so that nothing of what these ask gets lost with it (asks.ts). */
+  #givesBack<T>(ends: () => T): T {
+    return handedBack(this.#store, this.#now(), ends)
   }
 
   /** What was handed over until a time that has come is the user's again, also while the bot is off, and its chat says so. */
@@ -1558,12 +1577,13 @@ export class VecdoBot implements BotWakes {
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
       .flatMap(({ news: { kind, chatId, name, detail, command, said } }) => {
-        // All that it asks at the end of its answer, with the numbers that message_task takes, before how that ended.
-        const chat = kind === 'task.finished' || kind === 'task.left' ? this.#store.findChat(chatId) : undefined
+        // All that it asks at the end of its answer, with the numbers that message_task takes, before how that ended. Also
+        // when it was cut off after that.
+        const chat = kind === 'task.asks' ? undefined : this.#store.findChat(chatId)
         const open = chat && this.#store.withoutAsking(chatId) ? openAsks(this.#store, chat) : null
         const parts = [
           ...(kind === 'task.asks' ? [] : [detail]),
-          ...(open ? [`It asks the owner, at the end of its answer:\n${asksText(open.asks)}`] : []),
+          ...(open ? [`It asks the owner, at the end of its answer:\n${asksText(open)}`] : []),
           ...(command ? [`The command: ${inLine(command, 400)}`] : []),
           ...(said ? [end(said, 900)] : []),
         ].filter((text): text is string => Boolean(text))
