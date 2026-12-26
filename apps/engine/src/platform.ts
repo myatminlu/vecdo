@@ -140,7 +140,7 @@ export function sshCommand(): string {
  * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
  * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
  */
-const SYSTEM_FOLDERS = isWindows
+export const SYSTEM_FOLDERS = isWindows
   ? [join(process.env.SystemRoot || 'C:\\Windows', 'System32')]
   : ['/usr/bin', '/bin', '/usr/sbin', '/sbin', '/run/current-system/sw/bin']
 
@@ -234,6 +234,24 @@ export function inShell(command: string): string[] {
 }
 
 export { SHELL_OPTIONS }
+
+/** How long what a program left running may still write into its output, once the program itself has ended. */
+const LEFT_OUTPUT_MS = 6_000
+
+/**
+ * Closes the output of a program a moment after the program has ended, so that its `close` always comes. A program that it
+ * started in a session of its own, like a server with `setsid`, is not in its group: `killTree` does not reach it, and
+ * it holds that output for as long as it runs. Whoever waits for the end of the output would wait for ever, like a
+ * task, its Stop and the end of the engine.
+ */
+export function endsWithItsProgram(child: ChildProcess): void {
+  child.once('exit', () => {
+    setTimeout(() => {
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+    }, LEFT_OUTPUT_MS).unref()
+  })
+}
 
 /** How long after the helper should have ended its job `killTree` ends it itself. */
 const FOR_SURE_MS = 1_000

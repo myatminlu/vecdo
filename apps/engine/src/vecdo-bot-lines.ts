@@ -16,3 +16,10 @@ export const upperFirst = (text: string): string => `${text.charAt(0).toUpperCas
 
 /** How the bot names a task: the start of the id of its chat, which is enough to find it and costs few tokens. */
 export const shortId = (id: string): string => id.slice(0, 8)
+
+/**
+ * What nobody sees on the screen, but an agent reads: letters without a shape, and those that turn the others around. Some
+ * scripts and emoji need the joiners between their letters, one or two at a time: more of them only hide something.
+ */
+export const UNSEEN =
+  /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu

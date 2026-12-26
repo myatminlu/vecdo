@@ -43,6 +43,11 @@ export function refusedByBot(why: string | null): string {
 export class WaysTold {
   readonly #told = new Map<string, Set<Way>>()
 
+  /** Whether a task was told so already in this turn, which this only looks at. */
+  has(turnId: string, way: Way): boolean {
+    return this.#told.get(turnId)?.has(way) === true
+  }
+
   /** Whether a task was not told so yet in this turn. It is from now on. */
   isNew(turnId: string, way: Way | null): boolean {
     if (!way) return false

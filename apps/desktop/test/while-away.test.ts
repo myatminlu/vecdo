@@ -611,7 +611,7 @@ test('the Decision Box opens with only that part of the log, says so, and shows 
   const row = (kind: string, text: string): BotAction => ({
     ...{ id: crypto.randomUUID(), kind, text, chatId: null, at: NOW - HOUR },
   })
-  const all = [row('allow', 'pnpm install'), row('wake', 'A task finished')]
+  const all = [row('allow', 'pnpm install'), row('script', 'sh build.sh'), row('wake', 'A task finished')]
   const { client, of } = engine({
     'decision.list': () => [],
     'allowed.list': () => [],
@@ -621,9 +621,10 @@ test('the Decision Box opens with only that part of the log, says so, and shows 
   const holder = await draw(
     createElement(app.DecisionsPage, { state: new EngineState(client), data: world(), part, onOpen: () => {} }),
   )
-  expect(of('bot.log')).toEqual([{ limit: 300, kinds: ['allow'], from: GOOD.from, to: undefined }])
+  expect(of('bot.log')).toEqual([{ limit: 300, kinds: ['allow', 'script'], from: GOOD.from, to: undefined }])
   expect(holder.querySelector('[role="status"]')?.textContent).toContain('Allowed by Vecdo BotDec 23, 10:50 pm – now')
   expect(holder.textContent).toContain('pnpm install')
+  expect(holder.textContent).toContain('sh build.sh')
   expect(holder.textContent).not.toContain('A task finished')
   await click(button('Show all', holder))
   expect(of('bot.log').at(-1)).toEqual({ limit: 300 })

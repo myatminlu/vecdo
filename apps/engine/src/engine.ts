@@ -102,6 +102,8 @@ export interface Engine extends EngineInfo {
   /** Where it keeps everything, with the key of the terminal among its own files. */
   dataDir: string
   close(): Promise<void>
+  /** What its end waits for now, for the log of one that does not end. `null` before it closes. */
+  closingAt(): string | null
   /**
    * Pauses every task that an account works on, each at a safe point like "Pause all", and gives their turns when all
    * have ended as paused: for an account that is paused at a time, whose tasks then go on with another one.
@@ -1133,12 +1135,18 @@ export async function startEngine(
   createOwn(part, JSON.stringify(info), 0o600, 0, () => sealClosed([part]))
   renameOver(part, file) // tried again on Windows while something has it open for a moment
 
+  let closingAt: string | null = null
   engine = {
     ...info,
     dataDir,
     pauseAccount: (accountId) => pauses.pauseAccount(accountId),
+    closingAt: () => closingAt,
     async close() {
-      await options.network?.closeAll()
+      const end = (what: string, ended: unknown) => {
+        closingAt = what
+        return ended
+      }
+      await end('the proxies of the tasks', options.network?.closeAll())
       if (importing) clearInterval(importing)
       limitWatch?.close()
       if (cliUpdates) clearInterval(cliUpdates)
@@ -1157,17 +1165,17 @@ export async function startEngine(
       moves.close()
       authority.close()
       // Before the independent check, which it may wait for, and long before the database.
-      await ownMerges.close()
-      await checker.close()
-      await decider.close()
-      await runner.close()
-      await Promise.allSettled(installing.values())
+      await end('a merge', ownMerges.close())
+      await end('the independent check', checker.close())
+      await end('the Decider', decider.close())
+      await end('the agents', runner.close())
+      await end('an installer', Promise.allSettled(installing.values()))
       docker?.closeAll()
       goingOn.close()
-      await server.close()
-      await mcp.close()
-      await hub.stop()
-      await shells
+      await end('the clients', server.close())
+      await end('the MCP servers', mcp.close())
+      await end('the hub', hub.stop())
+      await end('the terminals', shells)
       store.close()
     },
   }

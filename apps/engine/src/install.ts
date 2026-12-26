@@ -7,6 +7,7 @@ import { cleanEnv } from './agent-process.ts'
 import { findPrograms } from './guard.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
 import {
+  endsWithItsProgram,
   findOnPath,
   foundProgram,
   isWindows,
@@ -349,6 +350,7 @@ function run(
     }
     child.stdout.on('data', keep)
     child.stderr.on('data', keep)
+    endsWithItsProgram(child)
     child.on('error', (error) => {
       done()
       resolve({ ok: false, output: error.message })

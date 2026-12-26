@@ -289,6 +289,8 @@ const COMMANDS: Record<string, Judge> = {
   // Databases.
   'Delete database data?': ofDatabase,
   'Change the database?': ofDatabase,
+  // Found in the words of code, for what Vecdo Bot may allow (bot-scripts.ts): they do not say which data.
+  'Delete data?': cannotKeep,
   'Change a database elsewhere?': theirs(
     'unkept',
     'The database is not on this computer, so Vecdo keeps nothing first.',

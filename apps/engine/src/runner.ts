@@ -47,7 +47,9 @@ import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
 import {
   type CheckResult,
+  DETECTED_BY,
   detectChecks,
+  detectChecksIn,
   dockerRuns,
   isChecking,
   runCheck,
@@ -246,9 +248,13 @@ export type LocalCiResult = { ok: true } | { ok: false; why: string }
 
 /**
  * What is known to be green of the task's own folder, by the trees of its files: where its checks passed last, and the
- * last review that found nothing, from which files to which.
+ * last review that found nothing, from which files to which. `checked` says which checks these were too (`checkedAs`), so
+ * that one which was added or changed since is never taken for one that passed.
  */
 type Green = { checked?: string; reviewed?: { from: string; to: string } }
+
+const checkedAs = (tree: string, checks: readonly Check[]) =>
+  JSON.stringify([tree, ...checks.map(({ name, command }) => [name, command])])
 
 /** What the chat keeps of a file: not where it is. */
 const meta = ({ id, name, mediaType, size }: Kept) => ({ id, name, mediaType, size })
@@ -1098,6 +1104,21 @@ export class Runner {
       const owner = folder.repository ? projects.find(({ path }) => path === folder.repository)?.id : projectId
       return { ...folder, checks: (owner && this.#store.getChecks(owner)) || detectChecks(folder.path) }
     })
+  }
+
+  /** The checks of the task's own folder before a merge. `parted`: see `greenForMerge`. */
+  async #checksForMerge(workspaceId: string, parted: string | undefined): Promise<Checked | undefined> {
+    const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
+    const { projectId } = this.#store.getWorkspace(workspaceId)
+    if (!own || parted === undefined || this.#store.getChecks(projectId)) return own
+    if (this.#store.getProject(projectId).computer) return own
+    const there = new Map<string, string>()
+    for (const name of DETECTED_BY) {
+      const text = await this.#workspaces.fileAt(workspaceId, parted, name)
+      if (text !== null) there.set(name, text)
+    }
+    const place = { has: (name: string) => there.has(name), text: (name: string) => there.get(name) ?? '' }
+    return { ...own, checks: detectChecksIn(place) }
   }
 
   /**
@@ -2268,12 +2289,13 @@ export class Runner {
 
   /** Keeps whether the checks of the task's own folder passed on the files it has now, for a merge of the Decider. */
   async #noteChecks(workspaceId: string, checked: Checked[], failed: (Check & CheckResult)[] | null): Promise<void> {
-    if (!checked.some(({ repository, checks }) => repository === null && checks.length > 0)) return
+    const own = checked.find(({ repository }) => repository === null)
+    if (!own || own.checks.length === 0) return
     const green = this.#greenOf(workspaceId)
     delete green.checked
     if (failed?.length !== 0) return
     const tree = await this.#workspaces.tree(workspaceId).catch(() => null)
-    if (tree) green.checked = tree
+    if (tree) green.checked = checkedAs(tree, own.checks)
   }
 
   /**
@@ -2282,7 +2304,8 @@ export class Runner {
    * yet runs now, in the chat of `turn`: the checks of the task, in the data guard unless the project has Full access,
    * and a review of all that the pull request brings into `base`, in a clean session that may only look. `from`: the
    * files where the branch parted from `base`, as GitHub knows them, else as the git of the task does. With it nobody is
-   * asked about the merge: then every file is read again, and nothing counts that was green before. `step` hears how
+   * asked about the merge: then every file is read again, nothing counts that was green before, and checks that the user
+   * did not set are those that the project had there, never what the task made of them. `step` hears how
    * each goes. `signal` stops them.
    */
   async greenForMerge(
@@ -2296,7 +2319,7 @@ export class Runner {
   ): Promise<GreenForMerge> {
     const { workspaceId } = this.#store.getChat(turn.chatId)
     const stopped = { ok: false, fix: false, why: 'Vecdo stopped before it had checked everything.' } as const
-    const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
+    const own = await this.#checksForMerge(workspaceId, parted)
     if (!own || own.checks.length === 0) {
       step({ kind: 'checks', state: 'failed', text: 'none for this project' })
       return {
@@ -2312,7 +2335,7 @@ export class Runner {
     const treeNow = () =>
       parted === undefined ? this.#workspaces.tree(workspaceId) : this.#workspaces.treeAfresh(workspaceId)
     const tree = await treeNow()
-    if (green.checked === tree) step({ kind: 'checks', state: 'ok', text: pass })
+    if (green.checked === checkedAs(tree, own.checks)) step({ kind: 'checks', state: 'ok', text: pass })
     else {
       step({ kind: 'checks', state: 'waiting', text: '' })
       const leave = await this.#turnToCheck(turn, running, checksOf(own))
@@ -2344,7 +2367,7 @@ export class Runner {
         step({ kind: 'checks', state: 'failed', text: 'changed files' })
         return { ok: false, fix: true, why: 'The checks changed files.', work: CHECKS_CHANGED }
       }
-      green.checked = tree
+      green.checked = checkedAs(tree, own.checks)
       step({ kind: 'checks', state: 'ok', text: pass })
     }
     const { review } = this.#store.getSettings()
@@ -2447,7 +2470,8 @@ export class Runner {
     }
     const commands = this.#store.getCi(projectId) ?? []
     if (commands.length === 0) {
-      if (this.#greenOf(workspaceId).checked === tree) {
+      const own = this.#checksIn(workspaceId).find(({ repository }) => repository === null)
+      if (own && this.#greenOf(workspaceId).checked === checkedAs(tree, own.checks)) {
         step({ kind: 'local', state: 'ok', text: `Vecdo's checks passed on ${short}` })
         return { ok: true }
       }
