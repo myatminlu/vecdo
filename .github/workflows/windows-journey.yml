@@ -84,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm]
+        os: [windows-11-arm, windows-latest]
         way: [new]
     name: ${{ matrix.way }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
