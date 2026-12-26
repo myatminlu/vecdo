@@ -116,6 +116,8 @@ export async function step(id, title, fn, { blocks = true } = {}) {
     one.error = bare(error instanceof Error ? error.message : String(error))
     log(`  ✗ ${one.error}`)
     try {
+      const open = windows().map(({ name, title, kind }) => `${name} "${title || kind}"`)
+      log(`  The windows, from the front: ${bare(open.join(', '))}`)
       if (view) await view.picture(picture('failed'))
       desk('screen', picture('failed-screen'))
     } catch {}
@@ -301,25 +303,33 @@ export async function pagesWithin(seconds) {
 /** The browsers of the user that run now, by their first program. */
 const openNow = () =>
   programs().filter(({ name, line }) => /^(msedge|chrome)\.exe$/i.test(name) && line && !/--type=/.test(line))
-/** The files with cookies that a browser holds, so that nobody else can open them: the guard has to start all the same. */
-const heldCookies = () =>
-  [join('Microsoft', 'Edge'), join('Google', 'Chrome')]
-    .map((browser) => join(local, browser, 'User Data', 'Default', 'Network', 'Cookies'))
-    .filter((file) => {
-      if (!existsSync(file)) return false
-      try {
-        closeSync(openSync(file, 'r'))
-        return false
-      } catch {
-        return true
-      }
-    })
+/**
+ * Who holds their file with cookies, so that nobody else can open it: the browsers, and the window of Vecdo itself. The
+ * guard has to start all the same (0x80070020).
+ */
+const COOKIES = {
+  Edge: join(local, 'Microsoft', 'Edge', 'User Data', 'Default', 'Network', 'Cookies'),
+  Chrome: join(local, 'Google', 'Chrome', 'User Data', 'Default', 'Network', 'Cookies'),
+  Vecdo: join(home, 'AppData', 'Roaming', 'Vecdo', 'Network', 'Cookies'),
+}
+const holdsCookies = () =>
+  Object.keys(COOKIES).filter((name) => {
+    if (!existsSync(COOKIES[name])) return false
+    try {
+      closeSync(openSync(COOKIES[name], 'r'))
+      return false
+    } catch {
+      return true
+    }
+  })
+const browserHoldsCookies = () => holdsCookies().some((name) => name !== 'Vecdo')
+const seeOpen = (see) =>
+  see(`Browsers open: ${named(openNow())}. Their cookies hold: ${holdsCookies().join(', ') || 'nobody'}`)
 /** What has to be so before a step that is about an open browser, or else it shows nothing. */
 function needBrowser(see) {
-  const held = heldCookies()
-  see(`Open: ${named(openNow())}. Cookies that it holds: ${held.join(', ') || 'none'}`)
+  seeOpen(see)
   if (openNow().length === 0) throw new Error('No browser is open, so this step shows nothing')
-  if (held.length === 0) throw new Error('The browser holds no cookies, so this step shows nothing')
+  if (!browserHoldsCookies()) throw new Error('The browser holds no cookies, so this step shows nothing')
 }
 export const closeBrowsers = () => {
   for (const name of ['msedge.exe', 'chrome.exe', 'firefox.exe']) end('/IM', name, '/T')
@@ -398,6 +408,12 @@ export async function ending({ before }, seconds, done = ({ status }) => !['new'
     const chats = await reading((client) => client.request('chat.list', {}))
     const chat = chats.find(({ id }) => !before.has(id))
     if (chat && done(chat)) return chat
+    // One error may pass. The second is what the user gets, with longer and longer waits.
+    const again = /[^\n]*try 2 of \d+/.exec(await view.text())?.[0]
+    if (again) {
+      await view.click({ text: 'Stop' }).catch(() => {})
+      throw new Error(`It does not start, and is tried again and again: ${again}`)
+    }
     // biome-ignore lint/performance/useDomNodeTextContent: only the words that show
     const alert = await view.run(() => document.querySelector('[role="alert"]')?.innerText ?? null)
     if (!chat && alert) throw new Error(`Vecdo says: ${alert}`)
@@ -465,6 +481,8 @@ export const computer = () =>
     if (there.length > 0) throw new Error(`This is no new computer: ${there.join(', ')}`)
   })
 
+/** Longer than anybody waits, but the runner with an ARM processor needs more than five minutes. */
+const INSTALL_MS = 20 * 60_000
 /** Opens the installer `file` as a user does, until it is over and Vecdo shows. */
 export const install = (id, title, file) =>
   step(id, title, async ({ see, screen, of }) => {
@@ -476,7 +494,7 @@ export const install = (id, title, file) =>
     child.on('error', (error) => see(`It did not start: ${error.message}`))
     const known = new Map()
     const clicked = new Set()
-    for (const last = Date.now() + 300_000; exit === null && Date.now() < last; await sleep(150)) {
+    for (const last = Date.now() + INSTALL_MS; exit === null && Date.now() < last; await sleep(150)) {
       for (const { handle, name, title, parts } of windows().filter(({ name }) =>
         /^(Vecdo-Setup|Un_|Au_)/i.test(name ?? ''),
       )) {
@@ -526,6 +544,7 @@ export const install = (id, title, file) =>
 export const inGuard = (id, title, { browser = false } = {}) =>
   step(id, title, async ({ see }) => {
     if (browser) needBrowser(see)
+    else seeOpen(see)
     const cwd = join(home, 'Documents', 'guard-try')
     const temporary = join(local, 'Temp')
     const line = (message) => `${JSON.stringify(message)}\n`
@@ -627,6 +646,7 @@ export async function signIn(see, { name }, known) {
 export const hi = (agent, project, when, id, { browser = false, git = true, told = null } = {}) =>
   step(`hi-${id}-${agent.family}`, `HI to ${agent.name} in "${project.name}"${when}`, async ({ see, shot }) => {
     if (browser) needBrowser(see)
+    else seeOpen(see)
     if (!git) {
       const { path } = await reading((client) => client.request('git.find', {}))
       if (path) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
@@ -681,9 +701,7 @@ export const openBrowsers = (id = 'browser') =>
           detached: true,
         }).unref()
     }
-    await until('The cookies that a browser holds', () => heldCookies().length > 0, 60).catch((error) =>
-      see(error.message),
-    )
+    await until('The cookies that a browser holds', browserHoldsCookies, 60).catch((error) => see(error.message))
     await sleep(5_000)
     screen('browsers')
     needBrowser(see)

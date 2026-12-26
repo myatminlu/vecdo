@@ -6,6 +6,7 @@ name: Windows journey
 # middle of the setup of an older version and opens the newer installer over it. Only by hand:
 #
 #   gh workflow run windows-journey.yml                        the installer that main makes now, before it is released
+#   gh workflow run windows-journey.yml -f commit=<sha>        the one that this commit makes
 #   gh workflow run windows-journey.yml --ref <branch>         the one that a branch makes
 #   gh workflow run windows-journey.yml -f version=0.1.7       one that is published
 #
@@ -19,21 +20,21 @@ on:
         description: A version that is published, like 0.1.7. Empty for the installer that this branch makes
         type: string
         default: ""
+      commit:
+        description: The commit whose installer is made, when no version is given, like one of main. Empty for the newest
+        type: string
+        default: ""
       before:
         description: The published version whose setup the user left in the middle before they open this installer
         type: string
         default: "0.1.7"
-  # Only while the journey is made: a workflow that is not on main cannot be started by hand.
-  push:
-    branches: [vecdo/windows-install]
-    paths: [apps/desktop/scripts/win-journey/**, .github/workflows/windows-journey.yml]
 
 permissions:
   contents: read
 
 concurrency:
   group: windows-journey
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   VERSION: ${{ inputs.version }}
@@ -54,6 +55,8 @@ jobs:
           echo "ways=$ways" >> "$GITHUB_OUTPUT"
       - if: env.VERSION == ''
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.commit || github.sha }}
       - if: env.VERSION == ''
         uses: pnpm/action-setup@v6
       - if: env.VERSION == ''
@@ -67,6 +70,7 @@ jobs:
         env:
           VECDO_VERSION: 99.0.0
         run: |
+          git log -1 --format='The installer of %H, %s' >> "$GITHUB_STEP_SUMMARY"
           pnpm install --frozen-lockfile
           pnpm win
           mkdir -p "$RUNNER_TEMP/installer"

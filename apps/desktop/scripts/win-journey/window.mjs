@@ -49,7 +49,7 @@ export async function windowOf(seconds) {
   return {
     run,
     // biome-ignore lint/performance/useDomNodeTextContent: only the words that show
-    text: () => run(() => document.body.innerText),
+    text: () => run(() => document.body?.innerText ?? ''),
     buttons: () => run(buttonsShown),
     find: (what) => run(findShown, what),
     /** Clicks what `what` names, as soon as it can be clicked, and says why not when it cannot within `seconds`. */
