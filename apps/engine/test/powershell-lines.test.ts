@@ -211,6 +211,14 @@ const DELETES = [
   ':all foreach ($f in gci ~\\Documents) { rm $f; continue all }',
   'rm @()',
   '$h = "$HOME\\Documents" ; $k = $h ; rm $k',
+  'New-PSDrive -Name temp -PSProvider FileSystem -Root $HOME; Remove-Item temp:\\Documents -Recurse',
+  '[Environment]::CurrentDirectory = $HOME; [IO.Directory]::Delete("Documents", $true)',
+  '[IO.Directory]::SetCurrentDirectory($HOME); [IO.File]::Delete("a.txt")',
+  'forfiles /p %USERPROFILE%\\Documents /s /m *.log /d -30 /c "cmd /c del @path"',
+  'forfiles /P ..\\other /C "cmd /c rd /s /q @file"',
+  'cmd /c forfiles /p %USERPROFILE%\\Documents /c "cmd /c del @path"',
+  'wmic process call create "cmd /c rd /s /q %USERPROFILE%\\Documents"',
+  'conhost cmd /c rd /s /q %USERPROFILE%\\Documents',
 ]
 
 /** The same with whole paths, which only Windows reads as such. */
@@ -389,6 +397,8 @@ const PUSHES = [
   'git $verb origin main',
   'npm $verb',
   '& (Get-Command g*) push',
+  'wmic process call create "git push"',
+  'conhost git push',
 ]
 
 /** What agents do all day, which nobody has to be asked about. */
@@ -567,6 +577,9 @@ const PLAIN = [
   'Get-CimInstance Win32_Process -Filter "Name = \'node.exe\'" | Select-Object ProcessId, CommandLine',
   "$p = Start-Process node -ArgumentList 'server.js' -PassThru; Start-Sleep 2; Stop-Process -Id $p.Id",
   '#!/usr/bin/env pwsh\n<# notes #>\n$x = 1 # one\n$x',
+  'forfiles /p logs /s /m *.log /d -30 /c "cmd /c del @path"',
+  'forfiles /p src /c "cmd /c echo @file"',
+  'wmic cpu get name',
 ]
 
 const concerns = (line: string, full = false): Concern[] =>

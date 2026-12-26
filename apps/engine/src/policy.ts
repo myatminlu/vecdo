@@ -191,6 +191,23 @@ function callsOf(command: string, dialect: Dialect): Call[] {
 }
 
 /**
+ * The words of the command that a program of Windows runs by an argument of its own: forfiles for each file of a folder,
+ * whose names, like @path, stand for all that is in it, and wmic process call create.
+ */
+function namedIn(name: 'forfiles' | 'wmic', args: string[]): string[] {
+  const place = (word: RegExp) => args.findIndex((arg) => word.test(arg))
+  const [runs, folder] = [place(name === 'wmic' ? /^create$/i : /^[/-]c$/i), place(/^[/-]p$/i)]
+  if (runs < 0) return []
+  const each = `"${(folder < 0 ? '.' : (args[folder + 1] ?? '')).replace(/[\\/]+$/, '')}\\*"`
+  // All that comes after it, as cmd /c gives its words without the quotes that they had.
+  const line = args.slice(runs + 1).join(' ')
+  return line
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => (name === 'forfiles' ? word.replace(/"?@(?:path|file|relpath|fname)"?/gi, () => each) : word))
+}
+
+/**
  * The calls that a launcher of cmd or PowerShell runs, in its place: call, start, if and else of cmd, and Start-Process,
  * which ran what they name without a question before, also for reviewers, as found after the re-review of cc88d93.
  * Where Vecdo cannot tell a title, a condition or the value of an option from the program, like start "x" git push of
@@ -202,6 +219,8 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   const [first = '', ...rest] = call.words
   const name = nameOfProgram(first, dialect)
   const as = (words: string[]): Call[] => (words.length > 0 ? launchedBy({ ...call, words }, dialect, depth + 1) : [])
+  if (name === 'conhost') return as(rest)
+  if (name === 'forfiles' || name === 'wmic') return [call, ...as(namedIn(name, rest))]
   // Every rest of the words as a call of its own, not followed further, so that a long line stays fast: a launcher in it
   // is judged by the rests after it too.
   const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))

@@ -162,7 +162,7 @@ const CHANGES_FOLDER = new Set(['set-location', 'push-location', 'pop-location']
 /** What has the names of files and folders as they are, of a file that PowerShell found. */
 const NAMES_ITSELF = /^(fullname|pspath|path|providerpath|literalpath|resolvedpath)$/i
 /** The drives of PowerShell that have no files, and nothing that stays after the line. */
-const HARMLESS_DRIVE = /^(?:env|variable|function|alias|temp):/i
+const HARMLESS_DRIVE = /^(?:env|variable|function|alias):/i
 const OTHER_DRIVE = /^(?:(?:microsoft\.powershell\.\w+\\)?(?!filesystem)\w+::|[a-z]\w+:)/i
 /** The types that a value stays the same in. */
 const SAME_AS =
@@ -178,6 +178,8 @@ export function readPowerShell(text: string): Call[] {
   if (PLACES.test(text)) throw new UnreadableLine('The line has letters that Vecdo uses itself.')
   const none = (): Names => ({ sets: new Map(), aliases: new Map(), moves: false, unsure: Number.POSITIVE_INFINITY })
   const names = none()
+  // The folder of .NET, which is another than that of PowerShell.
+  if (/\bcurrentdirectory\s*=|\bsetcurrentdirectory\b/i.test(text)) names.moves = true
   const other = SETS_OTHERWISE.exec(text)
   // After the command that does it, or anywhere where a script block may run after it.
   if (other) names.unsure = text.includes('{') ? 0 : other.index + text.slice(other.index).search(/[;\n|&]|$/)
