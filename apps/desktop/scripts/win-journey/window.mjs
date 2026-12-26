@@ -5,6 +5,9 @@ import { setTimeout as sleep } from 'node:timers/promises'
 
 /** How long a button has to stand in its place before a click, as for a user who first has to see it. */
 const STANDS_MS = 700
+/** How long Vecdo may stay under another window although the user brings it forward, and how often they do. */
+const COVERED_MS = 60_000
+const FORWARD_MS = 4_000
 
 /**
  * The window whose debugging port is `port`, or `null` when there is none within `seconds`. `forward` brings it before all
@@ -61,11 +64,21 @@ export async function windowOf(port, seconds, forward) {
      */
     async click(what, seconds = 10) {
       let found = null
-      for (const end = Date.now() + seconds * 1_000; ; await sleep(found ? STANDS_MS : 250)) {
+      let end = Date.now() + seconds * 1_000
+      const most = end + COVERED_MS
+      let brought = 0
+      for (; ; await sleep(found ? STANDS_MS : 250)) {
         // Under the browser that a sign-in opened, a user first brings Vecdo forward. It takes no click meanwhile, because
-        // nobody sees what they would click there.
+        // nobody sees what they would click there. The runner with an ARM processor needs many seconds until the window
+        // knows that it shows again, so only the time from then on counts.
         const hidden = await run(() => document.hidden)
-        if (hidden) forward()
+        if (hidden) {
+          if (Date.now() - brought > FORWARD_MS) {
+            forward()
+            brought = Date.now()
+          }
+          end = Math.min(most, Date.now() + seconds * 1_000)
+        }
         const before = hidden ? null : found
         found = await run(findShown, what)
         const stands = before && found && Math.hypot(found.x - before.x, found.y - before.y) < 2
