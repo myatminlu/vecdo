@@ -126,6 +126,15 @@ if (group === 'api' && verb === 'graphql') {
   }
   say(plan.pr)
 } else if (group === 'pr' && verb === 'merge') {
+  // As the real one does where nobody is at a terminal, whom it could ask how.
+  const ways = ['merge', 'squash', 'rebase'].filter((way) => args.includes(`--${way}`))
+  if (ways.length === 0) fail('--merge, --rebase, or --squash required when not running interactively')
+  if (ways.length > 1) fail('only one of --merge, --rebase, or --squash can be enabled')
+  if (ways[0] === 'merge' && plan.mergeCommitAllowed === false)
+    fail('Merge commits are not allowed on this repository.')
+  const pinned = args[args.indexOf('--match-head-commit') + 1]
+  if (args.includes('--match-head-commit') && pinned !== plan.pr.headRefOid)
+    fail('Head branch was modified. Review and try the merge again.')
   if (plan.mergeError) fail(plan.mergeError)
   // It merges in the end, and says so only after some looks at it.
   if (plan.mergesAfter) plan.pr.mergesAfter = plan.mergesAfter

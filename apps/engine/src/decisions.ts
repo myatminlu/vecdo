@@ -144,7 +144,7 @@ export class Decisions {
   #letDo: Pick<LetDo, 'take' | 'hasLet'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
-  #merges: Pick<OwnMerges, 'instead' | 'cancel'> | null = null
+  #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -175,7 +175,7 @@ export class Decisions {
   }
 
   /** While the user handed over everything, the engine merges the pull request of a task itself, or nobody does. */
-  useMerges(merges: Pick<OwnMerges, 'instead' | 'cancel'>): void {
+  useMerges(merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'>): void {
     this.#merges = merges
   }
 
@@ -673,8 +673,9 @@ export class Decisions {
     if (!this.#merges || !concerns.some(({ title }) => MERGES.has(title))) return null
     const line = withoutShell(command)
     // What they let the task do from their list is their own answer, once (let-do.ts), and of nothing else.
-    if (this.#letDo?.hasLet(turn.chatId, line, folder)) return { aside: 'It is no merge that Vecdo does itself.' }
-    return this.#merges.instead(turn, line, { folder, dialect: dialectOf(command, shell) })
+    const dialect = dialectOf(command, shell)
+    if (this.#letDo?.hasLet(turn.chatId, line, folder)) return this.#merges.asLet(line, dialect)
+    return this.#merges.instead(turn, line, { folder, dialect })
   }
 
   /**
