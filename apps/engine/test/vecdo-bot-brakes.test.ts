@@ -130,7 +130,7 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
     ...{ id: key, family: 'claude', label: 'Key', home: null },
     key: { secret: 'sk-test-1234567890', budget: 5 },
   })
-  const uses = (label: string) => tell('Go', newTask(project, 'New', { login: label }))
+  const uses = (label: string, name = `For ${label}`) => tell('Go', newTask(project, name, { login: label }))
   expect(await uses('Spare')).toContain('Spare (Claude) is not ticked in Settings › Vecdo Bot. You may use: ')
   expect(await uses('Key')).toContain('Key (Claude) is an API key, which Vecdo Bot never uses')
   await expect(client().request('settings.set', { vecdoBot: { logins: [key] } })).rejects.toThrow('is an API key')
@@ -140,10 +140,10 @@ test('it uses only ticked logins that have more than the user keeps, never a pau
   }
   // 20% are kept: exactly that much may still be used, less not.
   await left('YEC', 80)
-  expect(await uses('YEC')).toMatch(/^Started "New"/)
-  await has('New', 'finished')
+  expect(await uses('YEC')).toMatch(/^Started "For YEC"/)
+  await has('For YEC', 'finished')
   await left('YEC', 81)
-  expect(await uses('YEC')).toContain('YEC (Claude) has 19% left, and 20% are kept for the owner')
+  expect(await uses('YEC', 'Later')).toContain('YEC (Claude) has 19% left, and 20% are kept for the owner')
   // One whose CLI has never said how much is left may have nothing left.
   plan.used.set('Quiet', null)
   await client().request('settings.set', {
@@ -538,8 +538,10 @@ test('a task that it started in a project with Full access gets no further than 
   await login('Spare')
   await task('Theirs', 'Hello')
   await has('Theirs', 'finished')
+  // What the agents of this test are told looks alike, and is something else each time.
+  const besides = ['Theirs']
   const run = async (name: string, line: string) => {
-    await tell('Go', tool('new_task', { project: project.name, name, task: line }))
+    await tell('Go', tool('new_task', { project: project.name, name, task: line, besides }))
     const { id } = await has(name, 'finished')
     // What it said to that: a task that it started may have woken it again by now.
     const events = await eventsOf(id)
@@ -566,7 +568,7 @@ test('a task that it started in a project with Full access gets no further than 
     ['Writes', tool('message_task', { task: 'Theirs', message: 'Go' }), 'Send a message to the task "Theirs"'],
     ['Adds', tool('add_project', { path: dirname(project.path) }), 'Add the folder'],
   ] as const) {
-    await tell('Go', tool('new_task', { project: project.name, name, task: line }))
+    await tell('Go', tool('new_task', { project: project.name, name, task: line, besides }))
     const [question] = await asked()
     expect(question?.title).toContain(title)
     await answer(PERMISSION.no)

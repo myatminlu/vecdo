@@ -31,7 +31,7 @@ import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts
 import { withoutSecrets } from './masking.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
-import { sameWork, type Work } from './same-work.ts'
+import { numbersOther, sameWork, type Work } from './same-work.ts'
 import type { Skills } from './skills.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
@@ -488,7 +488,8 @@ export class BotTools {
       .map(({ name, text }) => ({ name, text, line: `- "${inLine(name, 80)}", which you are starting right now` }))
     // The parts of something larger that it starts in one turn share much of what they are told, and it knows them.
     const together = [...making, ...known.filter(({ isNow }) => isNow)].filter(
-      ({ name, text }) => alike(name) === alike(work.name) || alike(text) === alike(work.text),
+      ({ name, text }) =>
+        !numbersOther(name, work.name) && (alike(name) === alike(work.name) || alike(text) === alike(work.text)),
     )
     const same = [
       ...together,

@@ -61,6 +61,15 @@ function wordsOf(text: string): Map<string, number> {
   return words
 }
 
+/** The numbers in what a task is called, like of a part, a pull request or a version. */
+const numbersIn = (name: string): string[] => name.normalize('NFKC').match(/\p{N}+(?:[.]\p{N}+)*/gu) ?? []
+
+/** Whether two names give other numbers: "Part 1" and "Part 2" are two pieces of work, however alike they are told. */
+export function numbersOther(one: string, other: string): boolean {
+  const [numbers, theirs] = [numbersIn(one), numbersIn(other)]
+  return numbers.length > 0 && theirs.length > 0 && !numbers.some((number) => theirs.includes(number))
+}
+
 /** How alike two texts are, from 0 to 1, where a word counts by its `weight`. */
 function alike(one: Map<string, number>, other: Map<string, number>, weight: (word: string) => number): number {
   const size = (words: Map<string, number>) =>
@@ -103,7 +112,7 @@ export function sameWork<T extends Work>(work: Work, others: readonly T[], most 
   return others
     .map((one, at) => {
       const its = theirs[at]
-      if (!its) return { one, is: 0 }
+      if (!its || numbersOther(work.name, one.name)) return { one, is: 0 }
       const text = alike(mine.text, its.text, weight)
       const name = text >= TEXT_NEAR ? alike(mine.name, its.name, weight) : 0
       const isShort = mine.text.size <= SHORT && its.text.size <= SHORT

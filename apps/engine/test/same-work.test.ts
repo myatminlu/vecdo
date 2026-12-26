@@ -42,6 +42,11 @@ test('other work of the same project is not, also where all of it begins in the 
       'Count sales by category with a chart, compared to the year before, and export a table.',
     ],
   ]
+  // Parts that are only told apart by their number, a pull request or a version.
+  const numbered = (name: string) => ({ name, text: `Look at ${name} and fix what the review found.` })
+  expect(sameWork(numbered('Part 2'), [numbered('Part 1'), numbered('Part 3')])).toEqual([])
+  expect(sameWork(numbered('PR #350'), [numbered('PR #341'), numbered('PR #350')])).toEqual([numbered('PR #350')])
+  expect(sameWork(numbered('Shop 0.1.10'), [numbered('Shop 0.1.9')])).toEqual([])
   const [first, ...others] = parts.map(([name, part]) => ({ name, text: `${same}\n\n${part}` }))
   expect(first && sameWork(first, others)).toEqual([])
 })
