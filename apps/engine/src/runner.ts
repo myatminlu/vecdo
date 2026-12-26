@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
@@ -43,7 +43,7 @@ import {
   type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
-import { asidesOfTask, isAsideOutside, waitsElsewhere, waitsOutside } from './around-aside.ts'
+import { asidesOfTask, isAsideOutside, settleRan, waitsElsewhere, waitsOutside } from './around-aside.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { CheckQueue } from './check-queue.ts'
@@ -88,6 +88,7 @@ import {
   cutFindings,
   cutOff,
   cutOffBy,
+  DROPPED_WORDS,
   fixesReviewRequest,
   gaveUp,
   gaveUpInAll,
@@ -1052,14 +1053,15 @@ export class Runner {
   }
 
   /**
-   * What an agent hears in place of its command, which waits for the user: in another task that wanted it, or in this one
-   * to run outside the guard, where it did not try it first (around-aside.ts). `null`: it is asked about as any other.
+   * What an agent hears in place of its command, which waits for the user, or which they do not want: in another task
+   * that wanted it, or in this one to run outside the guard (around-aside.ts). `null`: it is asked about as any other.
    * `outside`: it is asked to run outside the guard now, which says itself how it stands.
    */
   waitsForUser(turn: Turn, command: string, folder?: string, outside = false): string | null {
     const { id, chatId } = turn
-    const waits = !outside && !this.isUnguarded(id) && waitsOutside(this.#store, chatId, command, folder)
-    return waits ? asideWords(false) : waitsElsewhere(this.#store, turn, command, folder)
+    const waits = outside || this.isUnguarded(id) ? null : waitsOutside(this.#store, chatId, command, folder)
+    if (waits) return waits === 'dropped' ? DROPPED_WORDS : asideWords(false)
+    return waitsElsewhere(this.#store, turn, command, folder)
   }
 
   /** What another agent that writes to a task cannot change: its steps that wait for the user. */
@@ -1076,10 +1078,12 @@ export class Runner {
   tries({ id, chatId }: Turn, command: string, shell: Dialect, asks: boolean): string | TriedInGuard | null {
     const running = this.#running.get(id)
     if (!running || this.isUnguarded(id) || skipsTrial(command, { docker: running.docker, dialect: shell })) return null
-    const tried = this.#tried.of(chatId, command, shell)
+    // Where it would run outside of it too (`run_outside_guard`).
+    const { path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const tried = this.#tried.of(chatId, command, path, shell)
     if (tried.state === 'refused') return null
     if (tried.state === 'blocked' || (asks && !this.#store.withoutAsking(chatId))) return tried
-    if (isAsideOutside(this.#store, chatId, command) || !this.#tried.isNew(id, command, shell)) return tried
+    if (isAsideOutside(this.#store, chatId, command) || !this.#tried.isNew(id, command, path, shell)) return tried
     const turn = this.#store.findTurn(id)
     if (turn) this.#notice(turn, `${TRIED_FIRST[tried.state]}: ${inLine(this.#store.hides(chatId, command), 300)}`)
     return TRY_FIRST[tried.state]
@@ -3186,6 +3190,8 @@ export class Runner {
     /** The steps that wait for a permission of the user, so they have not run, and those whose step is not known. */
     const asking = new Set<string>()
     let askingUnnamed = 0
+    /** The commands that were let run, by their step, until they end. */
+    const letRun = new Map<string, { command: string; folder: string }>()
     running.makeWay = () => {
       if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
     }
@@ -3237,7 +3243,11 @@ export class Runner {
         ended: (tool, ok, printed) => {
           // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
           const hide = (line: string) => hideInChat(line, { fence: null }, () => null, 0, known())
-          this.#tried.ended(turn.chatId, tool, ok, printed, hide)
+          const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
+          const step = letRun.get(tool)
+          letRun.delete(tool)
+          if (step && ok && state !== 'blocked')
+            settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
         ask: (question, inWords) => {
           const asked = wait(input.ask(question, inWords))
@@ -3258,8 +3268,11 @@ export class Runner {
             if (tool) asking.delete(tool)
             else askingUnnamed--
           }
+          const refused = !permission.allowed || running.stoppedBy !== null
+          const at = resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
-            this.#tried.begins(turn.chatId, tool, command, shell, !permission.allowed || running.stoppedBy !== null)
+            this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
+          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at })
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed || !permission.told) return permission

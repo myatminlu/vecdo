@@ -1,5 +1,6 @@
 import type { TriedInGuard } from '@vecdo/protocol'
 import { ASSIGNMENT, type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
+import { isTryOf, type Step, stepsOf } from './steps.ts'
 
 // What the agent of a task ran in the guard, and how it ended, as the engine saw it itself: before somebody is asked to
 // let a command run outside the guard, it was tried in it, as the owner asked on 2026-12-26. An agent often takes the
@@ -16,9 +17,8 @@ export const MOST_TOLD = 5
 const MOST_PRINTED = 64_000
 const MOST_SAID = 300
 
-interface Step {
-  /** Its programs with their arguments, each as one text. */
-  calls: string[]
+interface Ran {
+  steps: Step[]
   /** `refused`: it did not run, because somebody or a rule said no when it was about to. */
   state: 'runs' | 'refused' | 'blocked' | 'failed' | 'ran'
   said: string | null
@@ -28,29 +28,45 @@ interface Step {
 export type Trial = TriedInGuard | { state: 'refused' }
 
 export class Tried {
-  /** The steps of each chat by the id of their tool, the newest last. */
-  readonly #chats = new Map<string, Map<string, Step>>()
+  /** The commands of each chat by the id of their tool, the newest last. */
+  readonly #chats = new Map<string, Map<string, Ran>>()
   /** The commands that agents were told to try first, by turn. */
   readonly #told = new Map<string, Set<string>>()
 
-  /** A command is about to run in the guard, or `refused`. `tool`: the id of its step, by which its end is found. */
-  begins(chatId: string, tool: string, command: string, dialect: Dialect = 'sh', refused = false): void {
-    const steps = newest(this.#chats, chatId, () => new Map<string, Step>(), MOST_CHATS)
-    steps.delete(tool)
-    steps.set(tool, { calls: callsOf(command, dialect), state: refused ? 'refused' : 'runs', said: null })
-    for (const old of steps.keys()) {
-      if (steps.size <= MOST_STEPS) break
-      steps.delete(old)
+  /**
+   * A command is about to run in the guard, in this folder, or `refused`. `tool`: the id of its step, by which its end is
+   * found.
+   */
+  begins(
+    chatId: string,
+    tool: string,
+    command: string,
+    folder: string,
+    dialect: Dialect = 'sh',
+    refused = false,
+  ): void {
+    const all = newest(this.#chats, chatId, () => new Map<string, Ran>(), MOST_CHATS)
+    all.delete(tool)
+    all.set(tool, { steps: stepsOf(command, folder, dialect), state: refused ? 'refused' : 'runs', said: null })
+    for (const old of all.keys()) {
+      if (all.size <= MOST_STEPS) break
+      all.delete(old)
     }
   }
 
   /**
    * How a command ended, with what it printed. One that did not begin here did not run in the guard. `hide`: takes
-   * passwords and keys out of a line, before it is cut, so that no half of one is left.
+   * passwords and keys out of a line, before it is cut, so that no half of one is left. Gives how it ended there.
    */
-  ended(chatId: string, tool: string, ok: boolean, printed: string, hide = (line: string) => line): void {
+  ended(
+    chatId: string,
+    tool: string,
+    ok: boolean,
+    printed: string,
+    hide = (line: string) => line,
+  ): Ran['state'] | null {
     const step = this.#chats.get(chatId)?.get(tool)
-    if (step?.state !== 'runs') return
+    if (step?.state !== 'runs') return null
     // Not the line that the cut goes through.
     const end = printed.length > MOST_PRINTED ? printed.slice(-MOST_PRINTED).replace(/^[^\n]*/, '') : printed
     const lines = plain(end)
@@ -59,15 +75,13 @@ export class Tried {
     const byGuard = lines.findLast((line) => STOPPED.test(line) || (!ok && MAY_BE_STOPPED.test(line)))
     step.state = byGuard ? 'blocked' : ok ? 'ran' : 'failed'
     step.said = short(hide(byGuard ?? lines.findLast(Boolean) ?? ''))
+    return step.state
   }
 
-  /** What is known of a command, by the last time that all of its programs ran in one line there. */
-  of(chatId: string, command: string, dialect: Dialect = 'sh'): Trial {
-    const asked = callsOf(command, dialect)
-    const own = asked.filter((call) => !isAround(call))
-    const isIn = (calls: string[]) =>
-      own.length > 0 ? own.every((call) => calls.includes(call)) : calls.join('\n') === asked.join('\n')
-    const step = [...(this.#chats.get(chatId)?.values() ?? [])].findLast(({ calls }) => isIn(calls))
+  /** What is known of a command in this folder, by the last time that all of its programs ran in one line there. */
+  of(chatId: string, command: string, folder: string, dialect: Dialect = 'sh'): Trial {
+    const asked = stepsOf(command, folder, dialect)
+    const step = [...(this.#chats.get(chatId)?.values() ?? [])].findLast(({ steps }) => isTryOf(steps, asked))
     if (!step) return { state: 'untried', said: null }
     return step.state === 'refused' ? { state: 'refused' } : { state: step.state, said: step.said }
   }
@@ -76,9 +90,9 @@ export class Tried {
    * Whether an agent is told now to try a command in the guard, or to look at how it ended there: once for each command
    * of a turn, and a few times in all, so that it never goes around in circles. After that it is asked as it is.
    */
-  isNew(turnId: string, command: string, dialect: Dialect = 'sh'): boolean {
+  isNew(turnId: string, command: string, folder: string, dialect: Dialect = 'sh'): boolean {
     const told = newest(this.#told, turnId, () => new Set<string>(), MOST_CHATS)
-    const line = callsOf(command, dialect).join('\n')
+    const line = JSON.stringify(stepsOf(command, folder, dialect))
     if (told.has(line) || told.size >= MOST_TOLD) return false
     told.add(line)
     return true
@@ -95,29 +109,6 @@ function newest<T>(all: Map<string, T>, key: string, make: () => T, most: number
     all.delete(old)
   }
   return value
-}
-
-/** What stands around a command to see less of it or how it ended, and is not what an agent wants to run. */
-const AROUND = new Set([
-  'cd',
-  'echo',
-  'printf',
-  'true',
-  'false',
-  'tail',
-  'head',
-  'grep',
-  'tee',
-  'sleep',
-  'exit',
-  'wait',
-])
-export const isAround = (call: string) => AROUND.has(call.split('\0', 1)[0] ?? '')
-
-function callsOf(command: string, dialect: Dialect): string[] {
-  const calls = readCalls(command, dialect)
-  // A line that Vecdo cannot read is the same only word for word.
-  return calls ? calls.map(({ words }) => words.join('\0')) : [command.trim()]
 }
 
 function readCalls(command: string, dialect: Dialect): Call[] | null {
