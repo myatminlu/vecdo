@@ -1,3 +1,5 @@
+import { readPowerShell } from './powershell.ts'
+
 /** One program call inside a shell command, with the text that a heredoc feeds to it. */
 export interface Call {
   words: string[]
@@ -35,6 +37,8 @@ export interface Call {
    * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
    */
   redirected?: boolean
+  /** In PowerShell, a variable that the line only shows, like $x: nothing of it runs, but what another shell puts there. */
+  shown?: true
 }
 
 /** $HOME and ${HOME}, see `Call.literal`. */
@@ -52,7 +56,7 @@ export type Dialect = 'sh' | 'powershell' | 'cmd'
  * enough to see what an agent is about to do.
  */
 export function callsIn(text: string, dialect: Dialect = 'sh'): Call[] {
-  if (dialect === 'powershell') return callsInPowerShell(text)
+  if (dialect === 'powershell') return nested(() => readPowerShell(text))
   if (dialect === 'cmd') return callsInCmd(text)
   return callsInSh(text)
 }
@@ -564,42 +568,105 @@ export function dialectOf(command: string, fallback: Dialect = 'sh'): Dialect {
 function unwrapped(command: string): { inner: string; dialect: Dialect } | null {
   // A shell named with a path of Windows, like "C:\Program Files\PowerShell\7\pwsh.exe", is read without escapes.
   const first = /^\s*("[^"]*"|\S+)/.exec(command)?.[0] ?? ''
-  let calls: Call[]
+  let calls: string[][]
   try {
-    calls = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+    const words = first.includes('\\') ? wordsOfWindows(command) : null
+    calls = words ? [words] : first.includes('\\') ? [] : callsIn(command).map((call) => call.words)
   } catch (error) {
     if (error instanceof UnreadableLine) return null
     throw error
   }
-  const [call, ...others] = calls
-  if (!call || others.length > 0) return null
-  const [shell = '', ...args] = call.words
+  const [words, ...others] = calls
+  if (!words || others.length > 0) return null
+  const [shell = '', ...args] = words
   const name = programOf(shell)
   if (/\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(args[0] ?? '') && args[1]) return { inner: args[1], dialect: 'sh' }
   if (name === 'powershell' || name === 'pwsh') {
-    const inner = powerShellScript(args)
-    return inner === null ? null : { inner, dialect: 'powershell' }
+    const { line: inner } = powerShellRuns(args)
+    return inner ? { inner, dialect: 'powershell' } : null
   }
   if (name === 'cmd') {
-    const at = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
-    const inner = at >= 0 ? args.slice(at + 1).join(' ') : ''
+    const inner = cmdLine(args)
     return inner ? { inner: inner.replace(/^"(.*)"$/s, '$1'), dialect: 'cmd' } : null
   }
   return null
 }
 
-/** The script that PowerShell runs from its arguments: after -Command, or encoded after -EncodedCommand. */
-export function powerShellScript(args: string[]): string | null {
+/**
+ * The words of a line that a program wrote for Windows, like "C:\\…\\pwsh.exe" -Command "git status", as they stand
+ * there. `null` where another command follows, or where a shell may put something in.
+ */
+function wordsOfWindows(line: string): string[] | null {
+  const words = line.trim().match(/(?:"(?:""|[^"`])*"|'(?:''|[^'])*'|[^\s"'`;|&<>()])+|\S/g) ?? []
+  if (words.some((word) => /^["'`;|&<>()]$/.test(word))) return null
+  return words.map((word) =>
+    word.replace(/"((?:""|[^"])*)"|'((?:''|[^'])*)'/g, (_, double?: string, single?: string) =>
+      double !== undefined ? double.replaceAll('""', '"') : (single ?? '').replaceAll("''", "'"),
+    ),
+  )
+}
+
+/**
+ * The options of powershell.exe and pwsh that take a value or run something, in the order in which PowerShell looks for
+ * them, each with the shortest start of its name that it takes, or its other name.
+ */
+const POWERSHELL_OPTIONS: readonly (readonly [string, ...string[]])[] = [
+  ['commandwithargs', 'commandwithargs', 'cwa'],
+  ['configurationname', 'config'],
+  ['configurationfile', 'configurationf'],
+  ['command', 'c'],
+  ['windowstyle', 'w'],
+  ['file', 'f'],
+  ['executionpolicy', 'ex', 'ep'],
+  ['inputformat', 'inp', 'if'],
+  ['outputformat', 'o', 'of'],
+  ['encodedarguments', 'encodeda', 'ea'],
+  ['encodedcommand', 'e', 'ec'],
+  ['settingsfile', 'settings'],
+  ['custompipename', 'cus'],
+  ['psconsolefile', 'psc'],
+  ['version', 'v'],
+  ['workingdirectory', 'wo', 'wd'],
+]
+
+/**
+ * What powershell.exe or pwsh runs by its arguments: the script after -Command, encoded after -EncodedCommand, or by
+ * itself, or the file after -File; neither where it runs what comes in. PowerShell takes every start of an option, like
+ * -enc and -Com, after any dash or a /.
+ */
+export function powerShellRuns(args: readonly string[]): { line?: string; file?: string } {
   for (let i = 0; i < args.length; i++) {
-    const arg = (args[i] ?? '').toLowerCase()
-    if (/^[-/](c|command)$/.test(arg)) return args.slice(i + 1).join(' ') || null
-    if (/^[-/](e|ec|encodedcommand)$/.test(arg)) {
-      const encoded = args[i + 1]
-      return encoded ? Buffer.from(encoded, 'base64').toString('utf16le') : null
+    const written = /^(?:[-–—―]{1,2}|\/)(\w+)$/.exec(args[i] ?? '')?.[1]?.toLowerCase()
+    // - alone takes what comes in.
+    if (written === undefined) return { line: args.slice(i).join(' ') }
+    const [option] =
+      POWERSHELL_OPTIONS.find(
+        ([name, start = name, short]) => written === short || (written.startsWith(start) && name.startsWith(written)),
+      ) ?? []
+    const next = args[i + 1]
+    if (option === 'command' || option === 'commandwithargs') {
+      const line = args.slice(i + 1).join(' ')
+      return line ? { line } : {}
     }
-    // Options that take a value, like -ExecutionPolicy Bypass.
-    if (/^[-/](executionpolicy|ep|file|f|workingdirectory|wd|inputformat|outputformat|of|windowstyle|w)$/.test(arg)) i++
-    else if (!arg.startsWith('-') && !arg.startsWith('/')) return args.slice(i).join(' ')
+    // What a variable or a command gives stays as it is written, which nobody can read.
+    if (option === 'encodedcommand' && next)
+      return { line: /^[\w+/=-]+$/.test(next) ? Buffer.from(next, 'base64').toString('utf16le') : next }
+    if (option === 'encodedcommand') return {}
+    if (option === 'file') return next === undefined ? {} : { file: next }
+    // Alone, -Version tells the version of PowerShell 7.
+    if (option !== undefined && !(option === 'version' && /^[-/]/.test(next ?? '-'))) i++
+  }
+  return {}
+}
+
+/**
+ * What cmd.exe runs by its arguments: all that comes after /c, /k or /r, also in the same word, like /crd or /d/s/c.
+ * `null` where it runs what comes in.
+ */
+export function cmdLine(args: readonly string[]): string | null {
+  for (const [n, arg] of args.entries()) {
+    const found = /^(?:\/[a-z](?::\w*)?)*?\/[ckr](?!:)(.*)$/is.exec(arg)
+    if (found) return [found[1] ?? '', ...args.slice(n + 1)].filter(Boolean).join(' ')
   }
   return null
 }
@@ -612,125 +679,6 @@ export function programOf(path: string): string {
   const name = path.split(/[\\/]/).at(-1) ?? ''
   const bare = name.replace(/\.(exe|cmd|bat|com|ps1)$/i, '')
   return bare === name ? name : bare.toLowerCase()
-}
-
-/**
- * PowerShell: a backtick takes the next letter as it is, text in single quotes is as written, and text in double quotes
- * can run what stands in $(…). Script blocks and parentheses can run commands too, so their calls count.
- */
-function callsInPowerShell(text: string): Call[] {
-  return nested(() => readPowerShell(text))
-}
-
-function readPowerShell(text: string): Call[] {
-  const calls: Call[] = []
-  let call: Call = { words: [], stdin: '' }
-  let word: string | null = null
-  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
-  let files: boolean[] = []
-  let file = false
-  /** The next word is a file that the call writes, or adds to with >>. */
-  let writes: 'out' | 'append' | null = null
-  const endWord = () => {
-    if (word !== null) {
-      call.words.push(word)
-      files.push(file)
-      if (writes) call.outputs = [...(call.outputs ?? []), word]
-      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
-      file = false
-      writes = null
-    }
-    word = null
-  }
-  const endCall = (piped = false) => {
-    endWord()
-    call.words = asRun(call.words, files, false, false)
-    files = []
-    file = false
-    writes = null
-    const ended = call
-    if (call.words.length) calls.push(call)
-    call = { words: [], stdin: '' }
-    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
-    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
-  }
-  const add = (more: string) => {
-    word = (word ?? '') + more
-  }
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charAt(i)
-    const next = text.charAt(i + 1)
-    if (c === '`') {
-      // At the end of a line it joins the next one.
-      if (next !== '\n' && next !== '\r') add(next)
-      i++
-    } else if (c === "'") {
-      let value = ''
-      let j = i + 1
-      for (; j < text.length; j++) {
-        if (text[j] === "'" && text[j + 1] === "'") {
-          value += "'"
-          j++
-        } else if (text[j] === "'") break
-        else value += text[j]
-      }
-      add(value)
-      i = j
-    } else if (c === '"') {
-      let value = ''
-      let j = i + 1
-      for (; j < text.length; j++) {
-        const d = text[j]
-        if (d === '`') value += text[++j] ?? ''
-        else if (d === '"' && text[j + 1] === '"') {
-          value += '"'
-          j++
-        } else if (d === '"') break
-        else if (d === '$' && text[j + 1] === '(') {
-          const end = endOfGroup(text, j + 1, '(', ')')
-          calls.push(...callsInPowerShell(text.slice(j + 2, end)))
-          value += '$()'
-          j = end
-        } else value += d
-      }
-      add(value)
-      i = j
-    } else if ((c === '$' || c === '@') && next === '(') {
-      const end = endOfGroup(text, i + 1, '(', ')')
-      calls.push(...callsInPowerShell(text.slice(i + 2, end)))
-      add('$()')
-      i = end
-    } else if (c === '(' || c === '{') {
-      const end = endOfGroup(text, i, c, c === '(' ? ')' : '}')
-      calls.push(...callsInPowerShell(text.slice(i + 1, end)))
-      add(c === '(' ? '()' : '{}')
-      i = end
-    } else if (c === '<' && next === '#') {
-      i = indexOrEnd(text, '#>', i + 2) + 1
-    } else if (c === '#' && word === null) {
-      i = indexOrEnd(text, '\n', i) - 1
-    } else if (c === '>' || (c === '<' && call.words.length > 0)) {
-      if (word !== null && /^[\d*]$/.test(word)) word = null
-      endWord()
-      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
-      i += more.length
-      file = !more.includes('&')
-      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
-    } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
-      // The call operator: what follows is the program.
-    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
-      // One | gives the output of a call to the next, like '…' | Invoke-Expression; || and && do not.
-      endCall(c === '|' && next !== '|')
-      if ((c === '|' || c === '&') && next === c) i++
-    } else if (/\s/.test(c)) {
-      endWord()
-    } else {
-      add(c)
-    }
-  }
-  endCall()
-  // Dot-sourcing runs a script like the call operator does.
-  return calls.map((found) => (found.words[0] === '.' ? { ...found, words: found.words.slice(1) } : found))
 }
 
 /** cmd.exe: ^ takes the next letter as it is, double quotes group, and &, &&, || and | separate the calls. */
@@ -798,21 +746,6 @@ function callsInCmd(text: string): Call[] {
   }
   endCall()
   return calls
-}
-
-/** Where a group that starts at `start` with `open` ends, past the quotes of PowerShell inside it. */
-function endOfGroup(text: string, start: number, open: string, close: string): number {
-  let depth = 0
-  for (let i = start; i < text.length; i++) {
-    const c = text[i]
-    if (c === '`') i++
-    else if (c === "'") i = indexOrEnd(text, "'", i + 1)
-    else if (c === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '`') i++
-    } else if (c === open) depth++
-    else if (c === close && --depth === 0) return i
-  }
-  return text.length
 }
 
 /** The command without the way to the workspace, where it starts anyway. */
