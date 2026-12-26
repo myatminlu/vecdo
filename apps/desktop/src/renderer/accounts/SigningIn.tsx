@@ -68,13 +68,17 @@ export function WaitingText({ signIn, family }: { signIn: SignIn; family: Family
  * field for the code. It goes to the agent alone, and this forgets it at once.
  */
 export function SignInCode({ client, signIn }: { client: EngineClient; signIn: SignIn }) {
-  const { answer } = signIn
+  const { answer, since } = signIn
+  // Anew for each sign-in, as what was pasted for the one before is none for this one.
+  return answer ? <CodeOf key={since} client={client} answer={answer} /> : null
+}
+
+function CodeOf({ client, answer }: { client: EngineClient; answer: NonNullable<SignIn['answer']> }) {
+  const { accountId: id, by } = answer
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
-  const meant = useMeant(answer?.by ?? '')
-  if (!answer) return null
-  const { accountId: id, by } = answer
+  const meant = useMeant(by)
   const ask = (request: Promise<unknown>) => {
     setProblem(null)
     setSent(true)
