@@ -141,6 +141,11 @@ export interface Bridge {
    * of an administrator. `null`: this computer cannot.
    */
   lidAwake(on?: boolean): Promise<boolean | null>
+  /**
+   * Whether Vecdo starts with Windows, in the notification area and without its window, and with `on` that it should.
+   * `null` where the app does not do that itself: elsewhere the engine does (`service.get`).
+   */
+  startAtLogin(on?: boolean): Promise<boolean | null>
   /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
   theme(choice: ThemeChoice): void
   /**

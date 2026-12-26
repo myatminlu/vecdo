@@ -15,6 +15,7 @@ import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
 import { ANSWER_AFTER, answerAfterLabel, reviewerChoices, reviewerLabel } from './plan.ts'
 import { Choice, FixedValue, SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
+import { useStartAtLogin } from './start-at-login.ts'
 import risk from './WhenToAsk.module.css'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -42,19 +43,9 @@ export function GeneralPage({
   const { problem, change } = useChange(state)
   const [choosing, setChoosing] = useState(false)
   const reviewerChoice = useRef<HTMLButtonElement>(null)
-  /** Whether the engine starts with the session of the user. `null` until the engine has said it. */
-  const [service, setService] = useState<{ supported: boolean; on: boolean } | null>(null)
+  /** Whether Vecdo starts with the session of the user. */
+  const [service, setService] = useStartAtLogin(state.client)
   const [serviceProblem, setServiceProblem] = useState<string | null>(null)
-  useEffect(() => {
-    let gone = false
-    state.client.request('service.get', {}).then(
-      (now) => !gone && setService(now),
-      () => {},
-    )
-    return () => {
-      gone = true
-    }
-  }, [state])
   /** Whether the Mac stays awake with its lid closed. `null` off macOS, or until the app has said it. */
   const [lid, setLid] = useState<boolean | null>(null)
   useEffect(() => {
@@ -79,9 +70,7 @@ export function GeneralPage({
   }
   const startAtLogin = (on: boolean) => {
     setServiceProblem(null)
-    state.client
-      .request('service.set', { on })
-      .then(setService, (error: unknown) => setServiceProblem(messageOf(error)))
+    setService(on).catch((error: unknown) => setServiceProblem(messageOf(error)))
   }
   /** Only a Mac lets an app that an agent started take the keyboard this way. */
   const macOS = (bridge?.platform ?? 'darwin') === 'darwin'
@@ -186,7 +175,11 @@ export function GeneralPage({
           {service?.supported && (
             <SettingsRow
               name="Start when you log in"
-              detail="Vecdo starts with your computer, and again after a crash, so that work goes on without opening it."
+              detail={
+                bridge?.platform === 'win32'
+                  ? 'Vecdo starts with Windows, without its window, so that automations run. It is next to the clock then.'
+                  : 'Vecdo starts with your computer, and again after a crash, so that work goes on without opening it.'
+              }
               control={<Toggle on={service.on} label="Start when you log in" onChange={startAtLogin} />}
             />
           )}
