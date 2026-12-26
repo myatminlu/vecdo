@@ -96,13 +96,9 @@ export class SignIns {
         .finally(() => void this.#running.delete(running)),
     }
     this.#running.add(running)
-    const answer = Promise.race([work, stopped.promise])
-      .catch((error: unknown) => {
-        if (error instanceof RequestError) throw error
-        const why = error instanceof Error ? error.message : String(error)
-        throw new RequestError('internal', `${account.label} could not sign in: ${why}`)
-      })
-      .finally(() => this.#open.get(account.id)?.answer === answer && this.#open.delete(account.id))
+    const answer = Promise.race([work, stopped.promise]).finally(
+      () => this.#open.get(account.id)?.answer === answer && this.#open.delete(account.id),
+    )
     stopped.promise.catch(() => {}) // the answer has ended already
     this.#open.set(account.id, {
       ...{ account, answer, askers: new Set([by]) },
