@@ -43,7 +43,6 @@ import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
-import { findGit } from './install.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -118,6 +117,7 @@ interface Parts {
   separateAccount(params: Params<'account.separate'>): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
+  findGit(): Result<'git.find'>
   /** Takes back an update of a CLI that waits for its agents. */
   cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
   /** The CLIs on this computer, with what an update of each waits for. */
@@ -498,7 +498,7 @@ class Connection implements Viewer, Speaker {
       'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
       'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
-      'git.find': () => findGit(),
+      'git.find': () => engine.findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
       'import.open': (params) => importer.open(params),

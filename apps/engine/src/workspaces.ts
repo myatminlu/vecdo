@@ -328,6 +328,8 @@ export class Workspaces {
   #leaving: (workspace: Workspace) => Promise<void> = async () => {}
   /** What only the chats of a deleted task had, which goes once its folders have gone. */
   #deleted: (workspace: Workspace) => void = () => {}
+  /** Waits until this computer has a git, which Vecdo may have to get first, and fails with why there is none. */
+  #haveGit: () => Promise<void> = async () => needGit()
 
   /**
    * What ends before the folders of a task go, and what goes with a deleted task besides its folders, once those have
@@ -336,6 +338,11 @@ export class Workspaces {
   useLeaving(leaving: (workspace: Workspace) => Promise<void>, deleted: (workspace: Workspace) => void): void {
     this.#leaving = leaving
     this.#deleted = deleted
+  }
+
+  /** How this computer gets a git when it has none. */
+  useGit(haveGit: () => Promise<void>): void {
+    this.#haveGit = haveGit
   }
 
   constructor(
@@ -358,8 +365,18 @@ export class Workspaces {
     if (create) await mkdir(path, { recursive: true })
     if (!existsSync(path) || !lstatSync(realPath(path)).isDirectory())
       throw new RequestError('not_found', `No folder ${path}`)
+    // On a computer without git, its tasks will need one, so it comes from now on. Only inside a repository the folder
+    // waits for it: its top, which is the project then, is known to git alone.
+    const coming = this.#haveGit()
+    if (isInRepository(realPath(path))) await coming.catch(() => {})
+    else coming.catch(() => {})
     const top = await git(path, 'rev-parse', '--show-toplevel').catch(() => null)
-    if (top === null) return this.#addFolder(id, realPath(path))
+    if (top === null) {
+      const project = this.#addFolder(id, realPath(path))
+      // A repository that was added before git was there shows as one as soon as it is.
+      void coming.then(() => this.#noticeGit(project)).catch(() => {})
+      return project
+    }
     const real = realPath(top)
     // A branch cannot start from a repository without commits: until its first commit, its tasks work in copies, like
     // those of a folder without git, and then it is a repository by itself (`#noticeGit`).
@@ -367,7 +384,7 @@ export class Workspaces {
     const branch = await currentBranch(real)
     const project = this.#store.addProject({ id, name: basename(real), path: real, git: true, branch })
     // It may have been added before, on another branch.
-    return project.git ? this.#store.setProjectBranch(project.id, branch) : project
+    return project.git ? this.#store.setProjectBranch(project.id, branch) : this.#noticeGit(project)
   }
 
   /**
@@ -383,6 +400,7 @@ export class Workspaces {
     if (!isAbsolute(path)) throw new RequestError('invalid', `Choose a whole path for the new folder: ${path}`)
     if (!existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
     if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
+    await this.#haveGit()
     try {
       await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
         env: { ...process.env, ...serverEnv() },
@@ -864,7 +882,7 @@ export class Workspaces {
    * repeated request adds what the first one could not.
    */
   async create(params: Params<'workspace.create'>): Promise<Workspace> {
-    if (!this.#store.findWorkspace(params.id)) this.#canStart(this.#store.getProject(params.projectId))
+    if (!this.#store.findWorkspace(params.id)) await this.#canStart(this.#store.getProject(params.projectId))
     const project = await this.#noticeGit(this.#store.getProject(params.projectId))
     const others = [...new Set((params.repositories ?? []).map((path) => this.#another(project, path)))]
     await Promise.all(others.map((repository) => changeable(repository)))
@@ -894,13 +912,14 @@ export class Workspaces {
   }
 
   /** What a new task needs before anything is made for it. Without it git would fail in words that help nobody. */
-  #canStart({ name, path }: Project): void {
-    needGit()
-    if (existsSync(path)) return
-    throw new RequestError(
-      'not_found',
-      `The folder of ${name} is not there any more. Put it back where it was, or connect its disk, then try again.`,
-    )
+  async #canStart({ name, path }: Project): Promise<void> {
+    if (!existsSync(path)) {
+      throw new RequestError(
+        'not_found',
+        `The folder of ${name} is not there any more. Put it back where it was, or connect its disk, then try again.`,
+      )
+    }
+    await this.#haveGit()
   }
 
   /** Lets a task change another repository of its project too: it gets a folder there, on a new branch of its own. */
@@ -1240,6 +1259,7 @@ export class Workspaces {
       const project = this.#store.getProject(id)
       if (project.git) return { project, left: [] }
       if (project.computer) throw new RequestError('invalid', 'This computer is no folder of yours, so it gets no git')
+      await this.#haveGit()
       if (this.#store.busyChats(id).length > 0) {
         throw new RequestError('busy', `A task of ${project.name} works now. Connect git when it has ended.`)
       }
@@ -2469,6 +2489,12 @@ const isPlain = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository
 /** A name of its own for each folder of a task, for files that are only there while it is read. */
 const scratchOf = ({ workspace, repository }: Pick<Part, 'workspace' | 'repository'>) =>
   repository ? `${workspace.id}-${keyOf(repository).slice(-8)}` : workspace.id
+
+/** Whether a folder below the top of a repository, by the folders on the way up alone, as without git. */
+function isInRepository(folder: string): boolean {
+  for (let up = dirname(folder); up !== dirname(up); up = dirname(up)) if (existsSync(join(up, '.git'))) return true
+  return false
+}
 
 /**
  * Fails unless a task can have a branch of the folder: the top of a git repository with a commit. Agents can still read

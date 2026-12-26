@@ -4,8 +4,10 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { AGENT_NAMES, FAMILY_NAMES, type Family, type Params, RequestError, type Result } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
+import { causeOf, follow, type Source } from './downloads.ts'
 import { findPrograms } from './guard.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
+import { GIT_BY_HAND, type GitRelease, getGit, gitProgress, gitRelease, isOldGit, ownGit } from './own-git.ts'
 import {
   endsWithItsProgram,
   findOnPath,
@@ -18,9 +20,10 @@ import {
 } from './platform.ts'
 import { NO_GIT } from './problems.ts'
 import { spawn } from './processes.ts'
+import { registryText } from './registry.ts'
 import type { Adapters } from './runner.ts'
 
-// The native CLIs come from their makers. Git for Windows still uses winget and may need an interactive prompt.
+// The native CLIs come from their makers, and so does git on a Windows without one (own-git.ts).
 
 /** What an installer printed last, enough to see why it failed. */
 const OUTPUT_LENGTH = 4_000
@@ -28,8 +31,6 @@ const OUTPUT_LENGTH = 4_000
 const TIMEOUT_MS = 15 * 60_000
 /** How long getting the script of an installer may take. */
 const FETCH_MS = 60_000
-/** How often the address of a script may lead elsewhere: those of the makers lead once, to their downloads. */
-const REDIRECTS = 5
 /** The largest script that is taken: that of Codex, the largest, had 71 KB in December 2026. */
 const SCRIPT_BYTES = 1024 * 1024
 /**
@@ -57,6 +58,10 @@ export interface Installing {
   get?: typeof fetch
   /** How long getting a script may take, in all. */
   fetchMs?: number
+  /** The git that Vecdo gets where there is none: that of `gitRelease` by default. Tests give their own. */
+  git?: GitRelease | null
+  /** How long a download of git that broke off waits before it goes on. Shorter in tests. */
+  retryMs?: number
   signal?: AbortSignal
   /** Recheck that the engine and the chosen CLI are still idle just before starting a maintenance command. */
   beforeChange?: () => void
@@ -74,17 +79,42 @@ function gitPlaces(): string[] {
 }
 
 /**
- * Where git is. On Windows also where its installer puts it when PATH of the engine does not have it yet, like right
- * after it was installed: its folder joins PATH then, so that the git commands of the engine find it.
+ * Where a git is that was installed after the engine started, as Windows tells the programs that start now: in a folder
+ * that the user chose, or from another installer that only put it on PATH.
  */
-export function findGit(): Result<'git.find'> {
-  if (!isWindows) return { path: findOnPath('git') }
-  const found = findOnPath('git.exe') ?? gitPlaces().find((place) => existsSync(place)) ?? null
-  if (found && !findOnPath('git.exe')) {
-    process.env.PATH = `${dirname(found)}${delimiter}${process.env.PATH ?? ''}`
-    findPrograms() // the git that the engine runs itself
-  } else if (found && !foundProgram('git')) findPrograms()
-  return { path: found }
+function newlyInstalledGit(): string | null {
+  const installed = ['HKCU', 'HKLM'].map((root) => registryText(`${root}\\Software\\GitForWindows`, 'InstallPath'))
+  const paths = [
+    registryText('HKCU\\Environment', 'Path'),
+    registryText('HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment', 'Path'),
+  ]
+  const folders = [
+    ...installed.flatMap((folder) => (folder ? [join(folder, 'cmd')] : [])),
+    ...paths.flatMap((path) => path?.split(delimiter) ?? []),
+  ]
+  const places = folders.filter((folder) => isAbsolute(folder)).map((folder) => join(folder, 'git.exe'))
+  return places.find((place) => existsSync(place)) ?? null
+}
+
+/**
+ * Where git is. On Windows also where its installer puts it when PATH of the engine does not have it yet, like right
+ * after it was installed, and in the end the one that Vecdo got itself into `dataDir`: its folder joins PATH then, so
+ * that the engine, the agents and the terminals find it at once.
+ */
+export function findGit(dataDir?: string): Result<'git.find'> {
+  const getting = gitProgress()
+  const onPath = findOnPath(isWindows ? 'git.exe' : 'git')
+  const place =
+    onPath ??
+    // The registry is not read again and again while one comes and a client asks how far it is.
+    (isWindows
+      ? (gitPlaces().find((path) => existsSync(path)) ?? (getting === null ? newlyInstalledGit() : null))
+      : null)
+  const path = place ?? (dataDir ? ownGit(dataDir) : null)
+  if (path && !onPath) process.env.PATH = `${dirname(path)}${delimiter}${process.env.PATH ?? ''}`
+  // The git that the engine runs itself.
+  if (path && (!onPath || (isWindows && !foundProgram('git')))) findPrograms()
+  return { path, getting }
 }
 
 /**
@@ -92,8 +122,8 @@ export function findGit(): Result<'git.find'> {
  * so that a git that the user installed meanwhile counts without a new start of the engine. Nothing that an agent made
  * is found this way: without git this engine had started no task, and so no agent.
  */
-export function needGit(): void {
-  if (!findGit().path) throw new RequestError('not_found', NO_GIT)
+export function needGit(dataDir?: string): void {
+  if (!findGit(dataDir).path) throw new RequestError('not_found', NO_GIT)
 }
 
 /** The installers that run, so that a second click or a repeated request waits for the same one. */
@@ -108,7 +138,7 @@ export function install(
   const key = slot(installing.dataDir, what)
   const already = running.get(key)
   if (already) return already.work
-  const work = (what === 'git' ? installGit(installing.signal) : installCli(what, update, installing))
+  const work = (what === 'git' ? installGit(update, installing) : installCli(what, update, installing))
     .then(async (result) => {
       if (!result.ok || what === 'git' || installing.signal?.aborted) return result
       return (await installing.afterChange?.(what)) ?? result
@@ -140,21 +170,25 @@ export function canUpdateCli(adapters: Adapters, family: CliFamily, path: string
   }
 }
 
-async function installGit(signal?: AbortSignal): Promise<Result<'agent.install'>> {
-  // winget as it was found when the engine started, never by its name (`findPrograms`).
-  const winget = isWindows ? foundProgram('winget') : null
-  if (!winget) throw new RequestError('invalid', 'Vecdo cannot install git on this computer. Its own page says how.')
-  const result = await run(
-    [
-      ...[winget, 'install', '--id', 'Git.Git', '--exact', '--source', 'winget'],
-      ...['--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'],
-    ],
-    homedir(),
-    installerEnv(),
-    signal,
-  )
-  findGit()
-  return result
+/**
+ * Gets git where there is none: that of `gitRelease` into Vecdo's own folder, which needs no administrator, and where
+ * that does not work, like in a network that only Windows itself gets through, the same one with its installer, which
+ * may ask an administrator. `update`: a newer one in place of Vecdo's own. A git of the user is never touched.
+ */
+async function installGit(
+  update: boolean,
+  { dataDir, git = gitRelease(), get = fetch, retryMs, signal }: Installing,
+): Promise<Result<'agent.install'>> {
+  if (update ? !isOldGit(dataDir, git) : findGit(dataDir).path) return { ok: true, output: 'Git is already installed.' }
+  if (!git) throw new RequestError('invalid', 'Vecdo cannot install git on this computer. Its own page says how.')
+  const start = (command: string[], cwd = homedir()) => run(command, cwd, installerEnv(), signal)
+  const own = await getGit(git, dataDir, start, { get, signal, retryMs })
+  const installer = own.ok || update || signal?.aborted ? null : git.installer()
+  if (installer) await start(installer)
+  // An update counts from the next start of the engine: agents may use the older one now.
+  if (update) return own
+  if (!findGit(dataDir).path) return { ...own, ok: false, help: GIT_BY_HAND }
+  return own.ok ? own : { ok: true, output: 'Git is installed.' }
 }
 
 /**
@@ -240,39 +274,18 @@ function inWindowsPowerShell(file: string): string[] {
  * server answers it with 200. One that leads anywhere else or too often, takes too long, is too large or is not a
  * script, like a page of a network that wants a sign-in, throws with why.
  */
-async function fetchScript(
-  { address, hosts }: { address: string; hosts: string[] },
-  get: typeof fetch,
-  ms: number,
-  stop?: AbortSignal,
-): Promise<Buffer> {
+async function fetchScript(script: Source, get: typeof fetch, ms: number, stop?: AbortSignal): Promise<Buffer> {
   const timeout = AbortSignal.timeout(ms)
   const signal = stop ? AbortSignal.any([stop, timeout]) : timeout
-  let url = new URL(address)
   try {
-    for (let hop = 0; ; hop++) {
-      if (url.protocol !== 'https:' || url.port !== '' || url.username !== '' || !hosts.includes(url.hostname)) {
-        throw new Error(`it led to ${url.href}, which is not ${hosts.join(' or ')} over https`)
-      }
-      const response = await get(url, { redirect: 'manual', signal })
-      const next = response.headers.get('location')
-      if ([301, 302, 303, 307, 308].includes(response.status) && next) {
-        if (hop >= REDIRECTS) throw new Error('it led elsewhere too often')
-        url = new URL(next, url)
-        continue
-      }
-      if (response.status !== 200) throw new Error(`the server answered ${response.status}`)
-      const text = await upTo(response, SCRIPT_BYTES)
-      if (text.length === 0) throw new Error('it was empty')
-      if (text.toString('utf8', 0, 512).trimStart().startsWith('<')) throw new Error('it was a web page, not a script')
-      return text
-    }
+    const text = await upTo(await follow(script, get, signal), SCRIPT_BYTES)
+    if (text.length === 0) throw new Error('it was empty')
+    if (text.toString('utf8', 0, 512).trimStart().startsWith('<')) throw new Error('it was a web page, not a script')
+    return text
   } catch (error) {
     if (timeout.aborted) throw new Error(`it took longer than ${ms / 1000} seconds`)
     if (stop?.aborted) throw new Error('Vecdo is shutting down')
-    // What fetch says is only "fetch failed"; why is in its cause, like a name that was not found.
-    const cause = error instanceof Error && error.cause instanceof Error ? error.cause.message : null
-    throw cause ? new Error(cause) : error
+    throw causeOf(error)
   }
 }
 

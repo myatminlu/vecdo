@@ -1450,6 +1450,7 @@ export function Shell({ client }: { client: EngineClient }) {
                 )}
                 {route.kind === 'task' && activePending && project && (
                   <StartingTaskView
+                    client={client}
                     pending={activePending}
                     project={project}
                     allAccounts={data.allAccounts}

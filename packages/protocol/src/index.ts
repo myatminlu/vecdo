@@ -4583,8 +4583,14 @@ export const methods = {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
   },
-  /** Where git is. `null` when this computer has none, like a new Windows. */
-  'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
+  /**
+   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one
+   * by itself, from 0 to 1, where 1 is the unpacking, and `null` when none comes.
+   */
+  'git.find': {
+    params: z.object({}),
+    result: z.object({ path: z.string().nullable(), getting: z.number().nullable().optional() }),
+  },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },
   /** The chats of the CLIs in a project and its worktrees, the newest first. */
