@@ -19,10 +19,14 @@ import {
   newChat,
   temporaryFolder,
   textOf,
+  timeLeft,
 } from './helpers.ts'
 import { browser } from './notes-server.ts'
 
 // For the tests of the adapters, which are in more than one file, because the tests of a file run one after another.
+
+/** A turn that fails starts Codex eleven times, which took a Mac of GitHub 21 s. */
+const left = timeLeft()
 
 export const fake = (name: string) => [process.execPath, fileURLToPath(new URL(`fakes/${name}.mjs`, import.meta.url))]
 
@@ -120,7 +124,7 @@ export async function setup({
     const from = events.length
     const id = randomUUID()
     await client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
-    await ended(events, ++turns)
+    await ended(events, ++turns, left())
     // What ended the turn, which is not always the last event: after a limit, how long to wait is said later.
     const end = events.findLast(isEnd)?.event
     return { id, events: events.slice(from), text: textOf(events.slice(from)), end }
