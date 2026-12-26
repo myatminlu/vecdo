@@ -14,6 +14,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { kindOf } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
+import { NoGuard } from '../src/guard.ts'
 import { probeOf } from '../src/online.ts'
 import {
   addAccount,
@@ -32,13 +33,13 @@ import {
 const PATIENTLY = { timeout: 15_000, interval: 30 }
 const moment = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** `plays`: what the agent does in its first runs, one list for each, instead of echoing. */
+/** `plays`: what the agent does in its first runs, one list for each, or why it does not start, instead of echoing. */
 async function setup({
   retryWait,
   plays = [],
 }: {
   retryWait?: (attempt: number) => number
-  plays?: AgentEvent[][]
+  plays?: (AgentEvent[] | Error)[]
 } = {}) {
   const net = { online: true }
   const plan: { limits: LimitWindow[] } = { limits: [] }
@@ -53,6 +54,7 @@ async function setup({
       const run = play ? null : echo.run(input)
       // Like a CLI, which says that it has taken the conversation up before anything else.
       const events = async function* (): AsyncGenerator<AgentEvent> {
+        if (play instanceof Error) throw play
         yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
         if (run) yield* run.events
         else yield* play ?? []
@@ -116,6 +118,16 @@ const triesIn = (events: ChatEvent[]) =>
   )
 const count = (events: ChatEvent[], type: ChatEvent['event']['type']) =>
   events.filter(({ event }) => event.type === type).length
+
+test('on a computer without a data guard the task says so once, and is not tried again', async () => {
+  // As the guard of a Windows before 11 24H2: a first task on one was tried again and again (the journey of 2026-12-26).
+  const why = 'This Windows has no data guard'
+  const { inputs, say } = await setup({ plays: [new NoGuard(why)] })
+  const events = await say('HI')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'other', message: why })
+  expect(triesIn(events)).toEqual([])
+  expect(inputs).toHaveLength(1)
+})
 
 test('an error that passes is tried again in the same turn, and the chat says which try it is and why', async () => {
   const { inputs, say } = await setup()
