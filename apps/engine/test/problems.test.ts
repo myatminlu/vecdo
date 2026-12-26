@@ -12,6 +12,9 @@ import { execFile } from '../src/processes.ts'
 import { setup as setupAgents } from './adapters-setup.ts'
 import { connect, memorySecrets, temporaryFolder } from './helpers.ts'
 
+// The registry of Windows has the git of the computer that runs the tests, which they hide.
+vi.mock(import('../src/registry.ts'), () => ({ registryText: () => null }))
+
 const isWindows = process.platform === 'win32'
 /** The git of this computer, found before a test hides it. */
 const git = foundProgram('git') ?? ''

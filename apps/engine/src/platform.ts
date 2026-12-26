@@ -1,4 +1,5 @@
 import { accessSync, constants, existsSync, readlinkSync, realpathSync, symlinkSync } from 'node:fs'
+import { statfs } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { type ChildProcess, spawn } from './processes.ts'
@@ -30,6 +31,12 @@ export function isInside(folder: string, path: string): boolean {
   const [inFolder, inPath] = isWindows ? [folder.toLowerCase(), path.toLowerCase()] : [folder, path]
   const parent = inFolder.endsWith(sep) ? inFolder : `${inFolder}${sep}`
   return inPath === inFolder || inPath.startsWith(parent)
+}
+
+/** How much room the user has on the disk of `folder`, in bytes, `null` when the system does not say. */
+export async function freeOn(folder: string): Promise<number | null> {
+  const space = await statfs(folder).catch(() => null)
+  return space ? space.bavail * space.bsize : null
 }
 
 /**
