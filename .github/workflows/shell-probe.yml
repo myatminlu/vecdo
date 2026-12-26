@@ -26,8 +26,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
-      - shell: powershell
-        run: irm https://claude.ai/install.ps1 | iex
       # Not in PowerShell 7, whose folder is taken away meanwhile.
       - shell: cmd
-        run: node apps/desktop/scripts/shell-probe/codes.mjs
+        run: node apps/desktop/scripts/shell-probe/codes.mjs 2.1.358 2.1.352 2.1.341 2.1.326 2.1.310
