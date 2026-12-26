@@ -17,9 +17,18 @@ export const TRASH = isWindows ? 'Recycle Bin' : 'Trash'
 export interface Trash {
   home: string
   move: (paths: string[]) => Promise<{ path: string; why: string }[]>
+  /** Why it moves nothing on this computer, which is said before the user is asked. */
+  missing?: string
 }
 
-export const hostTrash = (): Trash => ({ home: homedir(), move: moveToTrash })
+/** On Windows the helper moves them, and a Vecdo that is run from its source may have none. */
+const NO_HELPER =
+  'This Vecdo has no helper for Windows, which moves things to the Recycle Bin. Tell the user the whole paths, how big they are and why they can go, so that they delete them in Explorer themselves.'
+
+export const hostTrash = (): Trash => ({
+  ...{ home: homedir(), move: moveToTrash },
+  ...(isWindows && !windowsHelper() ? { missing: NO_HELPER } : {}),
+})
 
 /** At most this many in one question, so that the user can read them all. */
 export const MOST_IN_TRASH = 50

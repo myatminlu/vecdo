@@ -10,7 +10,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { windowsPowerShell } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
-import { moveToTrash, TRASH, trashRefusal } from '../src/trash.ts'
+import { hostTrash, moveToTrash, TRASH, trashRefusal } from '../src/trash.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import {
   addAccount,
@@ -28,9 +28,10 @@ import {
 
 /**
  * An engine with the echo agent, which also writes a report and a package.json with a failing check into its folder
- * when it is told "write", so that checks and a review would have something to do. Things go to a Trash of the test.
+ * when it is told "write", so that checks and a review would have something to do. Things go to a Trash of the test,
+ * or to none, as on a Windows without its helper, with `missing`.
  */
-async function setup() {
+async function setup(missing?: string) {
   const data = join(temporaryFolder(), 'data')
   const home = realpathSync.native(temporaryFolder())
   const inputs: TurnInput[] = []
@@ -63,6 +64,7 @@ async function setup() {
           trashed.push(...paths)
           return []
         },
+        ...(missing ? { missing } : {}),
       },
     },
   )
@@ -235,6 +237,17 @@ const escaped = (text: string) => text.replace(/[\\~/.]/g, '\\$&')
 const isWindows = process.platform === 'win32'
 /** On Windows the helper measures and moves, so there these need it. */
 const withTrash = test.skipIf(isWindows && !windowsHelper())
+
+test('where Vecdo has no Trash, like a Windows without its helper, the agent hears it before the user is asked for nothing', async () => {
+  const { chat, home, trashed } = await setup('It cannot, so tell the user.')
+  writeFileSync(join(home, 'big.zip'), 'x')
+  const disk = await chat('Free up disk space')
+  const said = await disk.say(tool('move_to_trash', { paths: [join(home, 'big.zip')], why: 'Old' }))
+  expect(said.asked).toBeNull()
+  expect(said.text).toContain(`Nothing went to the ${TRASH}. It cannot, so tell the user.`)
+  expect(trashed).toEqual([])
+  expect(typeof hostTrash().missing).toBe(isWindows && !windowsHelper() ? 'string' : 'undefined')
+})
 
 withTrash('move_to_trash measures what goes, asks with the list, and moves only after a yes', async () => {
   const { chat, home, trashed } = await setup()
