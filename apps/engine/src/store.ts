@@ -4876,6 +4876,7 @@ function withoutValues(event: TurnEvent, hide: (text: string) => string): TurnEv
     case 'lead.asked':
     case 'lend.asked':
     case 'card.asked':
+    case 'app.asked':
     case 'tasks.switched':
     case 'handed':
     case 'review.finished':

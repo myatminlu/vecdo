@@ -677,6 +677,64 @@ export const PassedBy = z.enum([
 ])
 export type PassedBy = z.infer<typeof PassedBy>
 
+/** The pages of Settings in an app, but that of each project. */
+export const SETTINGS_PLACES = [
+  ...(['general', 'appearance', 'notifications', 'voice', 'storage', 'usage', 'shortcuts', 'agents'] as const),
+  ...(['instructions', 'about', 'bot', 'models', 'decider', 'skills', 'when', 'devices'] as const),
+] as const
+export type SettingsPlace = (typeof SETTINGS_PLACES)[number]
+
+/** The places of an app that need nothing named. `aside`: the list of what was set aside, `done`: the log. */
+export const APP_PLACES = ['new', 'accounts', 'decisions', 'aside', 'done', 'automations', 'ideas'] as const
+
+/** A place of an app. */
+export const AppPlace = z.discriminatedUnion('kind', [
+  z.object({ kind: z.enum(APP_PLACES) }),
+  z.object({ kind: z.literal('task'), workspaceId: Id }),
+  z.object({ kind: z.literal('project'), projectId: Id }),
+  z.object({ kind: z.literal('automation'), id: Id }),
+  /** `projectId`: the page of that project in Settings. */
+  z.object({ kind: z.literal('settings'), page: z.enum(SETTINGS_PLACES).nullable(), projectId: Id.optional() }),
+])
+export type AppPlace = z.infer<typeof AppPlace>
+
+/** What an app notifies about. */
+export const NOTE_KINDS = ['needs', 'done', 'failed', 'decided', 'budget', 'switched', 'bot'] as const
+
+/** The settings that each app keeps for itself, which no engine knows. Only what is there changes. */
+export const AppSettings = z.strictObject({
+  theme: z.enum(['system', 'light', 'dark']).optional(),
+  /** How large what is read in the chat is. */
+  text: z.enum(['small', 'default', 'large', 'larger']).optional(),
+  lessMotion: z.boolean().optional(),
+  notifications: z
+    .strictObject({
+      kinds: z.partialRecord(z.enum(NOTE_KINDS), z.boolean()).optional(),
+      /** Answering in the notification itself. */
+      answers: z.boolean().optional(),
+      sound: z.boolean().optional(),
+      /** The number of what waits on the icon of the app. */
+      badge: z.boolean().optional(),
+    })
+    .optional(),
+  /** Whether English words that are not right are underlined. */
+  spelling: z.boolean().optional(),
+  /** Whether the app keeps the keyboard while the user types. */
+  keepKeyboard: z.boolean().optional(),
+  /** Whether the app looks for new versions by itself. */
+  autoUpdate: z.boolean().optional(),
+})
+export type AppSettings = z.infer<typeof AppSettings>
+
+/** What only an app does and no request reaches, see `app.asked`. */
+export const AppAsk = z.discriminatedUnion('do', [
+  z.object({ do: z.literal('open'), place: AppPlace }),
+  z.object({ do: z.literal('settings'), settings: AppSettings }),
+  /** The newest version, and a start with it. `when`: once no task works, or also while some do, which go on after it. */
+  z.object({ do: z.literal('update'), when: z.enum(['idle', 'now']) }),
+])
+export type AppAsk = z.infer<typeof AppAsk>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -852,6 +910,11 @@ export const TurnEvent = z.discriminatedUnion('type', [
     not: z.array(z.object({ chatId: Id, why: z.string() })),
     back: Id.optional(),
   }),
+  /**
+   * In the chat of Vecdo Bot: what only an app does, because the user wrote so (`AppAsk`). An app does it once, by its
+   * `id`, when the user sees this line, and says there what became of it. `text` says it for clients that are no app.
+   */
+  z.object({ type: z.literal('app.asked'), id: Id, ask: AppAsk, text: z.string() }),
   /**
    * In the chat of Vecdo Bot, about what the user handed over, as the engine says it. `ended`: its time is over, so it is
    * theirs again. `week`: what it still leads because it has no end, said every seven days. `soon`: the time of

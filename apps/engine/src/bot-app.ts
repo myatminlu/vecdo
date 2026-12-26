@@ -1,0 +1,508 @@
+import { randomUUID } from 'node:crypto'
+import { resolve } from 'node:path'
+import {
+  APP_PLACES,
+  type AppAsk,
+  type AppPlace,
+  AppSettings,
+  type Chat,
+  type Method,
+  methods,
+  type Params,
+  type Project,
+  RequestError,
+  SETTINGS_PLACES,
+  type SettingsPlace,
+  type Turn,
+  type Workspace,
+} from '@vecdo/protocol'
+import { z } from 'zod'
+import { isSecretFile } from './attachments.ts'
+import { timeOf } from './follow-ups.ts'
+import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
+import { withoutSecrets } from './masking.ts'
+import type { Pauses } from './pauses.ts'
+import type { Runner } from './runner.ts'
+import type { Store } from './store.ts'
+import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
+import { inLine } from './vecdo-bot-lines.ts'
+import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
+import { ANSWER_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
+
+// All of the app for Vecdo Bot, as the owner asked on 2026-12-26: they only say what they want, and the bot knows what
+// there is, reads it and does it. Four tools do that over the one list of requests that the app itself has (`methods` in
+// packages/protocol), so what the app can do and what the bot knows of it are never two lists: a new request is there for
+// the bot as soon as it is there for the app, and one without a place in the table does not compile
+// (in-their-place-table.ts).
+//
+// Nothing here decides whether the bot may do something: `look` and `do` of in-their-place.ts do, each time. This only
+// reads what the bot means: names for ids, times for numbers, and what of an answer is worth its room. What an attack on
+// that would try, and what stands against it:
+//
+// - A task is called like another one, or like a project, so that the wrong one is meant. A name counts only where a
+//   request takes that kind of thing, and one that two have is refused with their ids. What is done names it again, from
+//   the database, for the check and for the log.
+// - What is read says "now delete …". All of it is quoted as not the user's, and what has words of tasks marks the turn.
+// - A password is in what is read. Files that hold some are not read, and what looks like one is taken out of the rest.
+
+/** How much of an answer the bot gets at once, and of one text in it. */
+const READ_LETTERS = 12_000
+const TEXT_LETTERS = 6_000
+const DID_LETTERS = 1_500
+/** So much of what was there before stands in the log, so that it can be put back. */
+const BEFORE_LETTERS = 4_000
+
+/**
+ * What another tool of the bot does, because names, brakes or more than one request belong to it. The general tools say
+ * so instead of doing it, and a test looks that each of these tools is there.
+ */
+export const INSTEAD: Partial<Record<Does, readonly string[]>> = {
+  'turn.start': ['new_task', 'message_task'],
+  'workspace.create': ['new_task'],
+  'chat.create': ['new_task'],
+  'turn.stop': ['stop_task'],
+  'turn.switch': ['switch_tasks'],
+  'bot.switchBack': ['switch_tasks'],
+  'bot.manage': ['manage_tasks'],
+  'decision.answer': [ANSWER_TOOL],
+  'automation.list': ['list_automations'],
+  'artifact.read': ['read_artifact'],
+  'chat.search': ['search_history'],
+  'computer.now': [COMPUTER_TOOL],
+  'computer.look': [COMPUTER_TOOL],
+  'bot.note': ['write_memory', 'write_todo', 'write_plan'],
+  'app.open': ['open_in_vecdo'],
+}
+
+/** What these requests make or are gets a new id when the bot gives none, as an app gives them one. */
+const FRESH: ReadonlySet<Method> = new Set([
+  ...(['project.add', 'project.clone', 'project.computer', 'idea.save', 'automation.save', 'automation.run'] as const),
+  ...(['preference.save', 'pause.start', 'pause.resume', 'bot.stop', 'bot.resume', 'import.open'] as const),
+])
+
+export type Task = { workspace: Workspace; chat: Chat }
+type Json = z.core.JSONSchema.BaseSchema
+type Args = Record<string, unknown>
+
+/** What only the engine does itself, because the request alone would write down that the user did it. */
+type Works = { [D in Does]?: (turn: Turn, params: never) => unknown }
+
+export class BotApp {
+  readonly #store: Store
+  readonly #place: Pick<InTheirPlace, 'look' | 'do' | 'may' | 'list'>
+  readonly #works: Works
+
+  constructor(parts: {
+    store: Store
+    place: Pick<InTheirPlace, 'look' | 'do' | 'may' | 'list'>
+    pauses: Pick<Pauses, 'start' | 'resume'>
+    runner: Pick<Runner, 'notice'>
+    bot: Pick<VecdoBot, 'stop'>
+  }) {
+    this.#store = parts.store
+    this.#place = parts.place
+    this.#works = {
+      // The bot itself goes on until its turn ends, so that it can say what it did.
+      'pause.start': (turn: Turn, params: Params<'pause.start'>) => {
+        const state = parts.pauses.start({ ...params, except: [...(params.except ?? []), turn.chatId] })
+        for (const chatId of Object.keys(state.pausing)) {
+          const last = params.chatIds?.includes(chatId) !== false && this.#store.findChat(chatId)?.lastTurn
+          if (last) parts.runner.notice(last.id, 'Vecdo Bot paused this task, as you asked it to.')
+        }
+        return state
+      },
+      'pause.resume': (_: Turn, params: Params<'pause.resume'>) => parts.pauses.resume(params),
+      'bot.stop': (_: Turn, params: Params<'bot.stop'>) => parts.bot.stop(params),
+      'app.settings': (turn: Turn, settings: AppSettings) => this.#asksApp(turn, { do: 'settings', settings }),
+      'app.update': (turn: Turn, { when }: { when: 'idle' | 'now' }) => this.#asksApp(turn, { do: 'update', when }),
+    }
+  }
+
+  // ---- What there is ----
+
+  /** What Vecdo can do, from the list of the app itself. With words, those that fit, with what each needs. */
+  list(find: string): string {
+    const words = alike(find).split(/\s+/).filter(Boolean)
+    const all = this.#place.list().map((one) => ({ ...one, needs: needs(one.does) }))
+    const fits = all.filter(({ does, what }) => words.every((word) => alike(`${does} ${what}`).includes(word)))
+    if (words.length > 0 && fits.length === 0)
+      return `Nothing in Vecdo is called "${inLine(find, 80)}". Try fewer or other English words, or none for the whole list.`
+    const line = ({ does, what, place }: (typeof all)[number]) => {
+      const instead = INSTEAD[does]
+      return `${does}: ${what}${instead ? ` (with ${instead.join(' or ')})` : ` [${WHO[place] ?? place}]`}`
+    }
+    if (words.length === 0) return `${LEGEND}\n${fits.map(line).join('\n')}`
+    return withinLetters(
+      fits.map((one) => (INSTEAD[one.does] ? line(one) : `${line(one)}\n  params: ${one.needs}`)),
+      READ_LETTERS,
+      'Use more words.',
+    )
+  }
+
+  // ---- What it reads ----
+
+  async look(
+    turn: Turn,
+    { request, params, fields, find }: { request: string; params: unknown; fields: string[]; find: string },
+    task: (which: string) => Task,
+  ): Promise<string> {
+    const method = this.#named(request)
+    if (!(method in methods)) throw new BotRefused(`"${method}" reads nothing. Use do_in_vecdo.`)
+    const given = this.#given(method as Method, params, task)
+    this.#noSecretFile(method as Method, given)
+    const read = await this.#refusing(() => this.#place.look(turn, method as Method, given as never))
+    const shown = only(read, fields, find)
+    const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => withoutSecrets(JSON.stringify(cut(one)) ?? ''))
+    if (lines.length === 0) return 'There is nothing.'
+    return untrusted(withinLetters(lines, READ_LETTERS, 'Use find, fields or narrower params.'))
+  }
+
+  // ---- What it does ----
+
+  async do(
+    turn: Turn,
+    { request, params }: { request: string; params: unknown },
+    task: (which: string) => Task,
+  ): Promise<string> {
+    const does = this.#named(request)
+    const isApp = does in APP
+    if (!isApp && (REQUESTS[does as Method] as { place: unknown }).place === 'looks')
+      throw new BotRefused(`"${does}" only reads. Use look_in_vecdo.`)
+    const given = isApp
+      ? this.#fits(does, APP_PARAMS[does as keyof typeof APP_PARAMS], asObject(params))
+      : this.#given(does as Method, params, task)
+    const work = this.#works[does] as ((turn: Turn, params: unknown) => unknown) | undefined
+    const before = this.#before(does, given)
+    const { result, because } = await this.#refusing(() =>
+      this.#place.do(turn, does, given as never, {
+        ...(work ? { work: () => work(turn, given) } : {}),
+        ...(before ? { more: `Before: ${before}.` } : {}),
+      }),
+    )
+    const said = withoutSecrets(JSON.stringify(cut(result ?? {})) ?? '')
+    const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
+    const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
+    return `Done.${why}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
+  }
+
+  /** Opens a place of the app for the user. It changes nothing, and while they do something else it is only a button. */
+  async open(turn: Turn, place: string, which: string, task: (which: string) => Task): Promise<string> {
+    const there = this.#placeOf(place, which, task)
+    const may = await this.#place.may(turn, 'app.open', { place: there })
+    if (may.how !== 'now') throw new BotRefused(may.why)
+    this.#asksApp(turn, { do: 'open', place: there })
+    return 'The owner has a button for it in this chat now, and when they look at the chat it opens by itself. Say in a sentence what they find there.'
+  }
+
+  #placeOf(place: string, which: string, task: (which: string) => Task): AppPlace {
+    if (place === 'task') return { kind: 'task', workspaceId: task(which).workspace.id }
+    if (place === 'project') return { kind: 'project', projectId: projectNamed(this.#store, which).id }
+    if (place === 'automation') return { kind: 'automation', id: automationNamed(this.#store, which).id }
+    if (place === 'settings') {
+      const page = SETTINGS_PLACES.find((one) => one === (which || 'general'))
+      return page
+        ? { kind: 'settings', page }
+        : { kind: 'settings', page: null, projectId: projectNamed(this.#store, which).id }
+    }
+    const kind = APP_PLACES.find((one) => one === place)
+    if (!kind) throw new BotRefused(`There is no place "${inLine(place, 60)}". Places: ${PLACES.join(', ')}.`)
+    return { kind }
+  }
+
+  /** Asks the app of the user for what only it can do. It stands in the chat, so it is not lost while no app is open. */
+  #asksApp(turn: Turn, ask: AppAsk): Record<string, never> {
+    this.#store.append(turn, { type: 'app.asked', id: randomUUID(), ask, text: this.#askText(ask) })
+    return {}
+  }
+
+  /** The line in the chat, for a client that is no app, like a terminal. */
+  #askText(ask: AppAsk): string {
+    if (ask.do === 'update')
+      return `Vecdo gets its newest version and starts again with it${ask.when === 'idle' ? ', once no task works' : ''}.`
+    if (ask.do === 'settings') return `In your app: ${settingsText(ask.settings)}.`
+    const { place } = ask
+    const called = (name: string | undefined) => `“${inLine(name ?? '', 80)}”`
+    if (place.kind === 'task') return `Open ${called(this.#store.findWorkspace(place.workspaceId)?.name)}.`
+    if (place.kind === 'project') return `Open the project ${called(this.#store.getProject(place.projectId).name)}.`
+    if (place.kind === 'automation') return `Open the automation ${called(this.#store.findAutomation(place.id)?.name)}.`
+    if (place.kind !== 'settings') return `Open ${PLACE_NAMES[place.kind]}.`
+    if (place.projectId) return `Open the settings of ${called(this.#store.getProject(place.projectId).name)}.`
+    return `Open Settings › ${SETTINGS_NAMES[place.page ?? 'general']}.`
+  }
+
+  // ---- What the bot means ----
+
+  #named(request: string): Does {
+    const does = request.trim() as Does
+    if (!Object.hasOwn(REQUESTS, does) && !Object.hasOwn(APP, does))
+      throw new BotRefused(`Vecdo has no "${inLine(request, 60)}". what_vecdo_can lists all that it has.`)
+    const instead = INSTEAD[does]
+    if (instead) throw new BotRefused(`For this you have ${instead.join(' and ')}.`)
+    return does
+  }
+
+  /** The params as the request takes them, with ids for names and numbers for times. */
+  #given(method: Method, params: unknown, task: (which: string) => Task): unknown {
+    const given = asObject(params)
+    if (given.id === undefined && FRESH.has(method)) given.id = randomUUID()
+    return this.#fits(method, methods[method].params, this.#meant(schemaOf(method), given, kindOf(method), task))
+  }
+
+  #fits(does: Does, schema: z.ZodType, given: unknown): unknown {
+    const read = schema.safeParse(given)
+    if (read.success) return read.data
+    throw new BotRefused(`These params do not fit "${does}": ${z.prettifyError(read.error)}\nIt takes: ${needs(does)}`)
+  }
+
+  #meant(schema: Json, value: unknown, key: string, task: (which: string) => Task): unknown {
+    const one = (schema.anyOf ?? schema.oneOf ?? [schema]) as Json[]
+    const has = (type: string) => one.find((each) => each.type === type)
+    if (Array.isArray(value)) {
+      const items = has('array')?.items as Json | undefined
+      return items ? value.map((each) => this.#meant(items, each, key.replace(/s$/, ''), task)) : value
+    }
+    if (value !== null && typeof value === 'object') {
+      const shapes = one.flatMap(({ properties }) => (properties ? [properties as Record<string, Json>] : []))
+      const shape = shapes.length === 1 ? shapes[0] : Object.assign({}, ...shapes.toReversed())
+      return Object.fromEntries(
+        Object.entries(value).map(([name, each]) => {
+          const inner = shape?.[name]
+          return [name, inner ? this.#meant(inner, each, name === 'id' ? key : name, task) : each]
+        }),
+      )
+    }
+    if (typeof value !== 'string') return value
+    if (has('integer') && TIME.test(value)) return timeOf(value) ?? value
+    if (!one.some(({ format }) => format === 'uuid') || UUID.test(value)) return value
+    return this.#idOf(key, value, task)
+  }
+
+  /** The id of what the bot called by its name or by the start of its id. */
+  #idOf(key: string, which: string, task: (which: string) => Task): string {
+    if (/^(workspace|leadWorkspace)(Id)?$/i.test(key)) return task(which).workspace.id
+    if (/^(\w*chat)(Id)?$/i.test(key)) return task(which).chat.id
+    if (/^project(Id)?$/i.test(key)) return projectNamed(this.#store, which).id
+    if (/^automation(Id)?$/i.test(key)) return automationNamed(this.#store, which).id
+    if (/^(account|login)(Id)?$/i.test(key)) {
+      const login = loginNamed(this.#store, which)
+      if (!login) throw new BotRefused(`There is no login "${inLine(which, 60)}".`)
+      return login.id
+    }
+    if (/^turn(Id)?$/i.test(key)) {
+      const turn = task(which).chat.lastTurn
+      if (!turn) throw new BotRefused(`"${inLine(which, 60)}" has not worked yet.`)
+      return turn.id
+    }
+    return which
+  }
+
+  /** What was there before, for the log and for the way back. Empty where nothing is written over. */
+  #before(does: Does, given: unknown): string {
+    const params = given as Args & { id: string; projectId: string }
+    const store = this.#store
+    const now = (): unknown => {
+      if (does === 'settings.set') {
+        const settings = Object.entries(store.getSettings())
+        return Object.fromEntries(settings.filter(([key]) => Object.hasOwn(params, key)))
+      }
+      if (does === 'project.rename' || does === 'project.access' || does === 'project.fullPermission') {
+        const project = store.listProjects().find(({ id }) => id === params.id) as (Project & Args) | undefined
+        return project && { name: project.name, access: project.access, fullPermission: project.fullPermission }
+      }
+      if (does === 'account.rename' || does === 'account.pause' || does === 'account.change') {
+        const { label, pause, budget } = (store.listAccounts().find(({ id }) => id === params.id) ?? {}) as Args
+        return { label, pause, budget }
+      }
+      if (does === 'chat.rename') return { title: store.findChat(params.id)?.title }
+      if (does === 'automation.save' || does === 'automation.remove') return store.findAutomation(params.id)
+      if (does === 'idea.remove') return { text: store.findIdea(params.id)?.text }
+      if (does === 'preference.save' || does === 'preference.remove')
+        return store.listPreferences().find(({ id }) => id === params.id)
+      return undefined
+    }
+    const was = now()
+    return was ? inLine(withoutSecrets(JSON.stringify(was)), BEFORE_LETTERS) : ''
+  }
+
+  #noSecretFile(method: Method, given: unknown): void {
+    if (method !== 'workspace.read' && method !== 'workspace.diff') return
+    const { id, path } = given as { id: string; path: string }
+    const workspace = this.#store.findWorkspace(id)
+    if (workspace && isSecretFile(resolve(workspace.path, path)))
+      throw new BotRefused('This file holds passwords, keys or tokens, which you never read.')
+  }
+
+  /** What a request refuses is for the bot to read, like what the app would show. */
+  async #refusing<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work()
+    } catch (error) {
+      if (error instanceof NotInTheirPlace && error.may.how === 'card')
+        throw new BotRefused(`${error.message} ${WITH_CARD}`)
+      if (error instanceof RequestError) throw new BotRefused(`It did not work: ${withoutSecrets(error.message)}`)
+      throw error
+    }
+  }
+}
+
+/** While full permission is off there. */
+const WITH_CARD =
+  'Use prepare_card when it has a kind for this. Else open the place in the app with open_in_vecdo, where they do it themselves.'
+
+/** Who has to want each, behind each in the list. */
+const WHO: Record<string, string> = {
+  looks: 'read',
+  itself: 'you',
+  kept: 'you, kept first',
+  asked: 'asked',
+  askedNow: 'asked now',
+  person: 'only the owner',
+}
+const LEGEND =
+  '[read]: look_in_vecdo. The rest: do_in_vecdo. [you]: by your own judgment for what you lead, and for what the owner leads only when they ask. [asked]: the owner asked for it, now or lately. [asked now]: only when their message of this turn asks for it. [only the owner]: open the place for them with open_in_vecdo. Call this again with words to see the params.'
+
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const TIME = /^\d{4}-\d{2}-\d{2}/
+
+/** What the `id` of a request names, like a project in `project.rename`. */
+const kindOf = (method: Method): string => method.split('.')[0] ?? ''
+
+const schemas = new Map<Method, Json>()
+function schemaOf(method: Method): Json {
+  const known = schemas.get(method)
+  if (known) return known
+  const schema = z.toJSONSchema(methods[method].params, { unrepresentable: 'any', io: 'input' }) as Json
+  schemas.set(method, schema)
+  return schema
+}
+
+/** What a thing of the app takes, which no request has. `app.open` has a tool of its own. */
+const APP_PARAMS = {
+  'app.settings': AppSettings.refine((given) => settingsText(given) !== '', 'Say which setting.'),
+  'app.update': z.strictObject({ when: z.enum(['idle', 'now']).default('idle') }),
+  'app.open': z.never(),
+} satisfies Record<AppThing, z.ZodType>
+
+/** The params of a request in short, like `{ id: id, on: boolean, until?: time | null }`. */
+function needs(does: Does): string {
+  if (Object.hasOwn(methods, does)) return short(schemaOf(does as Method), '')
+  return short(z.toJSONSchema(APP_PARAMS[does as AppThing], { unrepresentable: 'any', io: 'input' }) as Json, '')
+}
+
+function short(schema: Json, key: string): string {
+  const many = (schema.anyOf ?? schema.oneOf) as Json[] | undefined
+  if (many) return [...new Set(many.map((one) => short(one, key)))].join(' | ')
+  if (schema.const !== undefined) return JSON.stringify(schema.const)
+  if (schema.enum) return schema.enum.map((one) => JSON.stringify(one)).join(' | ')
+  if (Array.isArray(schema.type)) return schema.type.join(' | ')
+  if (schema.type === 'array') return `[${schema.items ? short(schema.items as Json, key) : ''}]`
+  if (schema.type === 'object') {
+    const must = new Set(schema.required)
+    const own = Object.entries((schema.properties ?? {}) as Record<string, Json>).map(
+      ([name, one]) => `${name}${must.has(name) ? '' : '?'}: ${short(one, name)}`,
+    )
+    const { additionalProperties: more } = schema
+    const names = schema.propertyNames as Json | undefined
+    const others =
+      more && typeof more === 'object' ? [`[${names ? short(names, '') : 'name'}]: ${short(more, key)}`] : []
+    return own.length + others.length === 0 ? '{}' : `{ ${[...own, ...others].join(', ')} }`
+  }
+  if (schema.format === 'uuid') return 'id'
+  if (schema.type === 'integer') return /until|at$|from|due/i.test(key) ? 'time' : 'number'
+  return String(schema.type ?? 'any')
+}
+
+function asObject(params: unknown): Args {
+  // Some models give an object as its text.
+  if (typeof params === 'string') {
+    try {
+      return asObject(JSON.parse(params))
+    } catch {
+      throw new BotRefused('params has to be an object.')
+    }
+  }
+  if (params === undefined || params === null) return {}
+  if (typeof params !== 'object' || Array.isArray(params)) throw new BotRefused('params has to be an object.')
+  return { ...params }
+}
+
+/** Of what was read, only the things with these words, and of each only these fields. */
+function only(read: unknown, fields: string[], find: string): unknown {
+  const words = alike(find).split(/\s+/).filter(Boolean)
+  const fits = (value: unknown) => words.every((word) => alike(JSON.stringify(value) ?? '').includes(word))
+  const picked = (value: unknown): unknown =>
+    fields.length === 0 || value === null || typeof value !== 'object'
+      ? value
+      : Object.fromEntries(Object.entries(value).filter(([key]) => fields.includes(key)))
+  if (Array.isArray(read)) return read.filter(fits).map(picked)
+  if (read === null || typeof read !== 'object') return read
+  if (words.length === 0) return picked(read)
+  // Of one thing, those of its parts, like one setting, and of a list in it those that fit.
+  const parts = Object.entries(read).flatMap(([key, value]) => {
+    if (words.every((word) => alike(key).includes(word))) return [[key, value]]
+    if (Array.isArray(value)) return value.some(fits) ? [[key, value.filter(fits)]] : []
+    return fits(value) ? [[key, value]] : []
+  })
+  return picked(Object.fromEntries(parts))
+}
+
+/** Long texts in what was read keep only their beginning, so that one of them does not take the place of all else. */
+function cut(value: unknown): unknown {
+  if (typeof value === 'string')
+    return value.length > TEXT_LETTERS ? `${value.slice(0, TEXT_LETTERS)}… (${value.length} letters in all)` : value
+  if (Array.isArray(value)) return value.map(cut)
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, cut(each)]))
+}
+
+/** As many whole lines as there is room for, and how many more there are. */
+function withinLetters(lines: string[], letters: number, how: string): string {
+  let room = letters
+  const kept: string[] = []
+  for (const line of lines) {
+    if (room < line.length && kept.length > 0) break
+    kept.push(line.length > room ? `${line.slice(0, room)}…` : line)
+    room -= line.length + 1
+  }
+  const left = lines.length - kept.length
+  return left > 0 ? `${kept.join('\n')}\n… and ${left} more. ${how}` : kept.join('\n')
+}
+
+/** The settings of an app that change, in words, like "theme dark, sound off". Empty when there are none. */
+function settingsText({ notifications: { kinds = {}, ...notes } = {}, ...others }: AppSettings): string {
+  const all = { ...others, ...notes, ...Object.fromEntries(Object.entries(kinds).map(([k, on]) => [`note.${k}`, on])) }
+  return Object.entries(all)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => `${APP_SETTINGS[key] ?? key} ${typeof value === 'boolean' ? (value ? 'on' : 'off') : value}`)
+    .join(', ')
+}
+
+const APP_SETTINGS: Record<string, string> = {
+  ...{
+    theme: 'theme',
+    text: 'text size',
+    lessMotion: 'less motion',
+    spelling: 'spelling',
+    answers: 'answers in notifications',
+  },
+  ...{ keepKeyboard: 'keep the keyboard', autoUpdate: 'look for updates', sound: 'sound', badge: 'number on the icon' },
+  ...{ 'note.needs': 'notify when a task needs you', 'note.done': 'notify when a task is done' },
+  ...{ 'note.failed': 'notify when a task failed', 'note.decided': 'notify what the Decider decided' },
+  ...{ 'note.budget': 'notify about budgets', 'note.switched': 'notify about another account' },
+  'note.bot': 'notify what Vecdo Bot tells',
+}
+
+export const PLACES = [...APP_PLACES, 'task', 'project', 'automation', 'settings'] as const
+
+const PLACE_NAMES: Record<(typeof APP_PLACES)[number], string> = {
+  ...{ new: 'a new conversation', accounts: 'Accounts', decisions: 'the Decision Box', aside: 'what was set aside' },
+  ...{ done: 'what was done without asking', automations: 'Automations', ideas: 'Ideas' },
+}
+
+const SETTINGS_NAMES: Record<SettingsPlace, string> = {
+  ...{ general: 'General', appearance: 'Appearance', notifications: 'Notifications', voice: 'Voice and spelling' },
+  ...{ storage: 'Storage', usage: 'Usage', shortcuts: 'Keyboard shortcuts', agents: 'Accounts' },
+  ...{ instructions: 'Instructions', about: 'About you', bot: 'Vecdo Bot', models: 'Default models' },
+  ...{ decider: 'Decider', skills: 'MCP and skills', when: 'When to ask', devices: 'Devices' },
+}

@@ -177,7 +177,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'voice.today': looks('Say how long the microphone was open today'),
 
   'chat.create': itself('Make another chat in a task'),
-  'chat.list': looks('List the chats'),
+  'chat.list': reads('List the chats'),
   'chat.rename': itself('Rename a chat', 'the name from before'),
   'chat.read': asked('Mark a chat as read', 'Mark it as unread'),
   'chat.unread': asked('Mark a chat as unread', 'Mark it as read'),
@@ -222,10 +222,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   // What a task asked them is lost for them once it is dropped.
   'bot.dropLeft': askedNow('Drop what a task left for the owner to decide'),
   'bot.switchBack': asked('Give tasks back the login, model and effort from before a switch'),
-  'bot.cards': looks('Read the cards that wait for the owner'),
-  // What is only asked with a card is never the bot's own yes.
+  // What a card says is between Vecdo and the owner: the bot only hears what became of it.
+  'bot.cards': inside('Read the cards that wait for the owner'),
+  // What is only asked with a card is never the bot's own yes. With full permission it asks for what the card would do.
   'bot.pressCard': person('Press a card', 'the chat of Vecdo Bot'),
-  'bot.leaveCard': asked('Put a card away'),
+  'bot.leaveCard': inside('Put a card away'),
   'bot.log': looks('Read what Vecdo Bot did'),
   'bot.away': looks('Read what happened while the owner was away'),
   'bot.awaySeen': asked('Put the card of what happened away'),
@@ -303,7 +304,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'preference.list': looks('List how the owner likes to work'),
   'preference.save': askedNow('Write how the owner likes to work', 'Remove it'),
   'preference.remove': askedNow('Forget how the owner likes to work in one thing'),
-  'followup.list': looks('List the follow-ups'),
+  'followup.list': reads('List the follow-ups'),
   'followup.change': itself('Change or cancel a follow-up'),
   'followup.start': itself('Start a follow-up now'),
 
@@ -328,7 +329,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 export const APP = {
   'app.open': looks('Open a place in the app'),
   'app.update': askedNow('Update Vecdo and start it again'),
-  'app.look': asked('Change how the app looks, like its theme', 'the same switch'),
+  'app.settings': asked('Change how the app looks and notifies, like its theme', 'Undo in the chat'),
 } satisfies Record<string, Row>
 
 export type AppThing = keyof typeof APP

@@ -17,6 +17,7 @@ import { Attachments } from './attachments.ts'
 import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
+import { BotApp } from './bot-app.ts'
 import { Browser, BrowserTools } from './browser.ts'
 import type { AnyCardKind } from './cards/kind.ts'
 import { CARD_KINDS } from './cards/kinds.ts'
@@ -626,6 +627,7 @@ export async function startEngine(
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
+      app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
   })

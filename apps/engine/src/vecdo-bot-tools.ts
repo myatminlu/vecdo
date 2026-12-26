@@ -18,6 +18,7 @@ import { asksText, isTheirs, needsHands, type OpenAsks, openAsks, staysNote } fr
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import { automationsText } from './automation-words.ts'
+import type { BotApp } from './bot-app.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
@@ -90,6 +91,7 @@ export class BotTools {
   readonly #skills: Pick<Skills, 'list'>
   readonly #cards: Pick<Cards, 'tool' | 'prepare'>
   readonly #switches: Pick<BotSwitches, 'switch' | 'back'>
+  readonly #app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -104,6 +106,8 @@ export class BotTools {
     skills: Pick<Skills, 'list'>
     cards: Pick<Cards, 'tool' | 'prepare'>
     switches: Pick<BotSwitches, 'switch' | 'back'>
+    /** All else of the app (bot-app.ts). */
+    app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -117,6 +121,7 @@ export class BotTools {
     this.#skills = parts.skills
     this.#cards = parts.cards
     this.#switches = parts.switches
+    this.#app = parts.app
     this.#now = parts.now ?? Date.now
   }
 
@@ -164,6 +169,18 @@ export class BotTools {
         return this.#search(caller, text('query'))
       case COMPUTER_TOOL:
         return this.#lookAtComputer()
+      case 'what_vecdo_can':
+        return this.#app.list(text('find'))
+      case 'look_in_vecdo': {
+        const asked = { request: text('request'), params: args.params, fields: listed(args.fields), find: text('find') }
+        return asContent(await this.#app.look(caller.turn, asked, (which) => this.#task(which)))
+      }
+      case 'do_in_vecdo':
+        return this.#app.do(caller.turn, { request: text('request'), params: args.params }, (which) =>
+          this.#task(which),
+        )
+      case 'open_in_vecdo':
+        return this.#app.open(caller.turn, text('place'), text('which'), (which) => this.#task(which))
       case 'new_task':
         return this.#newTask({
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
