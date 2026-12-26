@@ -87,6 +87,15 @@ fn request(command: String, policy: &Policy) -> ContainerRequest {
         }),
         ..Default::default()
     });
+    // The probe only: other containers than Vecdo's, to compare.
+    match std::env::var("VECDO_PROBE_NET").as_deref() {
+        Ok("no loopback") => {
+            if let Some(ingress) = request.network.as_mut().and_then(|network| network.ingress.as_mut()) {
+                ingress.host_loopback = Some(NetworkAction::Deny);
+            }
+        }
+        _ => {}
+    }
     // Without the user interface node, PowerShell and git do not even start.
     request.ui = Some(UiPolicy { disable: false, ..Default::default() });
     request.containment = Containment::ProcessContainer(container);
