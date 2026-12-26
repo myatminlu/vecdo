@@ -79,6 +79,7 @@ import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirStep, TheirWords } from './their-words.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
+import { CHANGES_RIGHTS, NAMED, type Widens } from './widens.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
 
 /** The answers that bypass all permissions of a task, also the one of older versions. */
@@ -192,6 +193,7 @@ export class Decisions {
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'cancel'> | null = null
   #words: Pick<TheirWords, 'ask'> | null = null
+  #widens: Pick<Widens, 'ofLine'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -230,6 +232,11 @@ export class Decisions {
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
   useWords(words: Pick<TheirWords, 'ask'>): void {
     this.#words = words
+  }
+
+  /** Whether what goes into the main branch by their words changes what agents may do is looked at by this. */
+  useWidens(widens: Pick<Widens, 'ofLine'>): void {
+    this.#widens = widens
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -704,7 +711,13 @@ export class Decisions {
     const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup })
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
-    const asked = step && isWrittenOut(detail) ? await this.#words?.ask(turn, step) : null
+    let asked: Awaited<ReturnType<TheirWords['ask']>> = null
+    if (step && this.#words && isWrittenOut(detail)) {
+      // No agent gets more than it has by words that were written before anybody knew that this brings it in.
+      const looks = step.kinds.includes('main') && !unmerged?.startsWith(CHANGES_RIGHTS)
+      const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
+      asked = await this.#words.ask(turn, rights ? { ...step, facts: [...(step.facts ?? []), rights] } : step)
+    }
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
       this.#mustRun(turn)
@@ -1680,6 +1693,7 @@ function stepOf(
   const facts = [
     why,
     unmerged !== null ? `Vecdo merges by itself only when all is green and nothing goes live with it: ${unmerged}` : '',
+    unmerged?.startsWith(CHANGES_RIGHTS) ? NAMED : '',
     ...open.map(({ consequence }) => consequence ?? ''),
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
   ]

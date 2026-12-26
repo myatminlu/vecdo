@@ -62,7 +62,7 @@ import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
-import { type Green, Merging } from './merging.ts'
+import { Merging } from './merging.ts'
 import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
@@ -98,6 +98,7 @@ import type { Google } from './voice-google.ts'
 import { Talk } from './voice-talk.ts'
 import { VoiceTools } from './voice-tools.ts'
 import { type WakeDelays, Wakes } from './wakes.ts'
+import { Widens } from './widens.ts'
 import { sealClosed, sealPrivate } from './windows-helper.ts'
 import { isMadeAgain, Workspaces } from './workspaces.ts'
 
@@ -643,7 +644,10 @@ export async function startEngine(
   taskTools.useOpenHere(openHere)
   runner.useDecider(decider)
   // What the Decider decided to merge, as the user allowed: the engine verifies everything itself first.
-  const green: Green = (turn, how) => runner.greenForMerge(turn, how)
+  // What changes what agents may do is looked at once more, alone.
+  const settings = Object.values(adapters).flatMap((adapter) => adapter.projectSettings?.() ?? [])
+  const widens = new Widens({ store, workspaces, github, checker, settings })
+  const green = widens.after((turn, how) => runner.greenForMerge(turn, how))
   const merging = new Merging({
     ...{ store, workspaces, github, green, ...options.merging },
     localCi: (turn, how) => runner.localCiForMerge(turn, how),
@@ -656,6 +660,7 @@ export async function startEngine(
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
+  decisions.useWidens(widens)
   // It goes on with the account, model and effort of the turn it answers.
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
   decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))

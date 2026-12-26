@@ -1868,6 +1868,23 @@ export class Workspaces {
     return { patch: text, isCut }
   }
 
+  /**
+   * What changes between two trees in the files that `counts` names, with nothing of the others: their names, also of
+   * those that went or were renamed, and the patch, a very long one cut. It is read as text whatever the attributes or
+   * the settings of the repository say, so that nothing hides as a file that git does not show.
+   */
+  async changesOf(workspaceId: string, from: string, to: string, counts: (file: string) => boolean, length: number) {
+    const { path } = this.#part(workspaceId)
+    const plain = ['diff', '--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none']
+    const names = await git(path, ...plain, '--name-only', '-z', from, to)
+    const files = names.split('\0').filter((file) => file !== '' && counts(file))
+    if (files.length === 0) return { files, patch: '', isCut: false }
+    const those = files.map((file) => `:(top,literal)${file}`)
+    const args = [...plain, '--text', '--unified=12', from, to, '--', ...those]
+    const { text, isCut } = await gitStart(path, args, length, { GIT_ATTR_SOURCE: from })
+    return { files, patch: text, isCut }
+  }
+
   /** What tools write in the folders of a task while they only run tests or builds, see `scratchIn`. */
   async scratch(workspaceId: string): Promise<string[]> {
     const all = await Promise.all(this.folders(workspaceId).map(({ path }) => scratchIn(path)))

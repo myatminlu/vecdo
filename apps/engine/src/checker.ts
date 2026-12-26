@@ -17,6 +17,8 @@ import {
   checkText,
   type RuleTold,
   untrusted,
+  WIDENS_INSTRUCTIONS,
+  widensText,
 } from './vecdo-bot-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
@@ -153,6 +155,16 @@ export class Checker {
     const from = told.words.findLast((one) => asks !== '' && plainly(one.text).includes(asks))
     if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
     return { ...check, from: from.id }
+  }
+
+  /**
+   * Whether a change of files that decide what agents may do lets none of them do more than before (widens.ts). It sees
+   * only that change, and not what the task or its pull request says of it. Never fails: what goes wrong is unsure.
+   */
+  async widens(turn: Turn, change: { files: string[]; patch: string }, stop: AbortSignal): Promise<BotCheck> {
+    const worker = this.#worker(stop, turn)
+    if ('says' in worker) return worker
+    return this.#ask(turn, worker, WIDENS_INSTRUCTIONS, widensText(change), stop)
   }
 
   /**
