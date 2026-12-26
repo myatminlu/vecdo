@@ -17,7 +17,7 @@ import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import { type Guard, gitProgram } from './guard.ts'
-import { renameOver } from './own-files.ts'
+import { renameInto, renameOver } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath, sshCommand } from './platform.ts'
 import { execFile } from './processes.ts'
 import { frontMatter } from './skills.ts'
@@ -397,10 +397,10 @@ export class SkillInstaller {
       let moved = false
       try {
         if (replace) {
-          renameOver(target, aside)
+          renameInto(target, aside)
           moved = true
         }
-        renameOver(fresh, target)
+        renameInto(fresh, target)
       } catch (error) {
         console.error(`The skill ${name} could not be moved to ${target}`, error)
         // The skill that was there comes back. Only when something took its place in that moment, it cannot: then it
@@ -408,7 +408,7 @@ export class SkillInstaller {
         let back = true
         if (moved) {
           try {
-            renameOver(aside, target)
+            renameInto(aside, target)
           } catch (again) {
             back = false
             console.error(`The skill ${name} that was there is kept in ${aside}: it could not come back`, again)
