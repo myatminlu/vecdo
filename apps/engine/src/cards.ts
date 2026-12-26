@@ -22,7 +22,7 @@ import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { withoutSecrets } from './masking.ts'
 import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { afterOwner, isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { cardTool } from './vecdo-bot-words.ts'
@@ -197,8 +197,10 @@ export class Cards {
       const before = words.rows
         .flatMap(({ label, now, will, long }) => (now && now !== will && !long ? [`${label}: ${now}`] : []))
         .join(', ')
+      // And all that it would show, like which values are only the default of the app.
+      const known = [`The app would tell it to them like this:\n${cutTo(shownText(words), 4_000)}`]
       const { result } = await this.#place.do(turn, does, params as never, {
-        ...{ more, hasCard: true, ...(before ? { before } : {}) },
+        ...{ more, known, hasCard: true, ...(before ? { before } : {}) },
         ...(words.settings ? {} : { work }),
       })
       const said = words.settings ? '' : ` ${withoutSecrets(String(result))}`
@@ -560,7 +562,11 @@ function choiceOf(kind: AnyCardKind, choice: unknown): unknown {
 }
 
 /** The card for a client without buttons, like a terminal. */
-const inText = ({ title, warning, rows, notes, back, button }: CardWords): string =>
+const inText = (words: CardWords): string =>
+  `${shownText(words)}\nNothing is changed until you press “${words.button}” in the app.`
+
+/** All that a card shows, but for its button. */
+const shownText = ({ title, warning, rows, notes, back }: CardWords): string =>
   [
     title,
     ...(warning ? [warning] : []),
@@ -576,7 +582,6 @@ const inText = ({ title, warning, rows, notes, back, button }: CardWords): strin
     }),
     ...notes,
     `To go back: ${back}`,
-    `Nothing is changed until you press “${button}” in the app.`,
   ].join('\n')
 
 /** How it ended, in the log of what the bot did, before what was done. */

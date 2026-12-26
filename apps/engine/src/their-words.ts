@@ -7,6 +7,7 @@ import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
+import { typedBy } from './vecdo-bot-owner.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -66,6 +67,8 @@ interface Said {
   id: string
   at: number
   text: string
+  /** The same without the names of what they only picked or added (`typedBy`). */
+  own: string
   byVoice: boolean
   chatId: string
 }
@@ -126,12 +129,12 @@ export class TheirWords {
     const check = await this.#checker.asked(
       turn,
       {
-        words: written.map(({ id, at, text, chatId: of }) => ({
+        words: written.map(({ id, at, own, chatId: of }) => ({
           id,
           at,
-          text: `${this.#to(of, chatId)}${ownWords(text)}`,
+          text: `${this.#to(of, chatId)}${ownWords(own)}`,
         })),
-        heard: said.filter(({ byVoice }) => byVoice),
+        heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
         answered: this.#answered(newest),
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact: withoutSecrets(this.#store.hides(chatId, step.line)),
@@ -159,7 +162,7 @@ export class TheirWords {
     const bot = this.#store.ledByBot(chatId) ? this.#store.getBot().chatId : null
     const chats = new Set([chatId, leadChatId, bot].filter((id) => id !== null && id !== undefined))
     return [...chats]
-      .flatMap((id) => this.#store.ownerWords(id, WORDS).map((one) => ({ ...one, chatId: id })))
+      .flatMap((id) => this.#store.ownerWords(id, WORDS).map((one) => ({ ...one, own: typedBy(one), chatId: id })))
       .filter(({ id, at, text, byVoice }) => {
         if (this.#now() - at >= STANDS_MS) return false
         return byVoice || this.#store.isGranted(wordsSubject(id, text))

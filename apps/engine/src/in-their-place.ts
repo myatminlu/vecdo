@@ -15,8 +15,9 @@ import { needOf } from './levels.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
+import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target } from './vecdo-bot-owner.ts'
+import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -32,9 +33,13 @@ import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target } from '.
 //   sees only their words and exactly what would be done, in the words of the engine, and has to say a clear yes. It never
 //   sees why the bot wants it, nor what it read.
 // - The names in it were chosen by an agent. The check gets them quoted, as names.
-// - The bot gives itself more. Full permission, its brakes, its logins, a budget and what it leads are all `askedNow`, and
+// - The bot gives itself more. Full permission, its brakes, its logins and what it leads are all `askedNow`, and
 //   what a device has to sign is signed by the app of the user and not by the engine (`Connection.inTheirPlace`).
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
+//   Looking at their words and waiting for the signature take a while, so all of it is looked at once more right before it
+//   is done: a Stop, a Pause, full permission that they turned off, or words that came meanwhile count more.
+// - Words are used twice. The check is told what was done for them already, and what may not be done again counts only from
+//   the message of this turn.
 
 /** Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. */
 export type Because = { by: 'itself' } | { by: 'words'; messageId: string; words: string; at: number }
@@ -69,6 +74,8 @@ type ParamsOf<D extends Does> = D extends Method ? Params<D> : Record<string, un
 /** Something that a request names, with what it is called now. */
 interface Thing {
   id: string
+  /** The id that stands in the request, like that of the chat of a task. */
+  given: string
   kind: 'task' | 'project' | 'login' | 'automation' | 'idea' | 'other'
   name: string
   /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
@@ -77,8 +84,17 @@ interface Thing {
   chatId: string | null
 }
 
-/** Does a request of a client as the user, and with the signature of their app where it grants something. */
-export type RunRequest = (method: Method, params: unknown, because: Because) => Promise<unknown>
+/**
+ * Does a request of a client as the user, and with the signature of their app where it grants something. `still` throws
+ * when it may not be done any more, and is asked once that signature is there, which takes a while.
+ */
+export type RunRequest = (method: Method, params: unknown, because: Because, still?: () => void) => Promise<unknown>
+
+/** What the engine knows of it besides the request, for the check. `before`: how it is now. */
+interface Told {
+  before?: string | undefined
+  known?: string[] | undefined
+}
 
 /** How long what the user wrote before stands for what the bot does later, like when a task that they wanted is over. */
 const STANDS_MS = 7 * 24 * 60 * 60_000
@@ -86,18 +102,21 @@ const STANDS_MS = 7 * 24 * 60 * 60_000
 export class InTheirPlace {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
-  readonly #authority: Pick<Authority, 'carries' | 'reads'>
+  readonly #authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
   readonly #gate: Pick<OwnerGate, 'asked'>
   readonly #checker: Pick<Checker, 'asked'>
+  readonly #pausedAt: (chatId: string | null) => number | null
   readonly #now: () => number
   #run: RunRequest | null = null
 
   constructor(parts: {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
-    authority: Pick<Authority, 'carries' | 'reads'>
+    authority: Pick<Authority, 'carries' | 'reads' | 'brought'>
     gate: Pick<OwnerGate, 'asked'>
     checker: Pick<Checker, 'asked'>
+    /** When the user paused a chat, or everything with `null` (`Pauses.pausedAt`). */
+    pausedAt?: ((chatId: string | null) => number | null) | undefined
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
@@ -105,6 +124,7 @@ export class InTheirPlace {
     this.#authority = parts.authority
     this.#gate = parts.gate
     this.#checker = parts.checker
+    this.#pausedAt = parts.pausedAt ?? (() => null)
     this.#now = parts.now ?? Date.now
   }
 
@@ -136,8 +156,9 @@ export class InTheirPlace {
    * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
    * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
    * alone, like the brakes of a new task. `before`: how it is now, by the engine and never by the bot, for the log and for
-   * the check, which cannot judge “two more” without it. `more`: what else the log says. `hasCard`: the tool has a card for
-   * it, so where full permission is off the user presses that, also for what the bot leads.
+   * the check, which cannot judge “two more” without it. `known`: what else the engine knows, for the check alone. `more`:
+   * what else the log says, which the check does not see, because the bot may have written it. `hasCard`: the tool has a
+   * card for it, so where full permission is off the user presses that, also for what the bot leads.
    */
   async do<D extends Does>(
     turn: Turn,
@@ -147,28 +168,42 @@ export class InTheirPlace {
       work,
       before,
       more,
+      known,
       hasCard = false,
     }: {
       work?: (because: Because) => Promise<unknown> | unknown
       before?: string
       more?: string
+      known?: string[]
       hasCard?: boolean
     } = {},
   ): Promise<{ result: D extends Method ? Result<D> : unknown; because: Because }> {
     if (hasCard && !this.#isOn(this.#thingsIn(params))) throw new NotInTheirPlace(CARD)
-    let may = await this.may(turn, does, params, before)
-    // What was looked at took a while: they may have written something else, or pressed Stop, since.
-    if (may.how === 'now' && may.because.by === 'words' && this.#newer(turn, may.because.at))
-      may = await this.may(turn, does, params, before)
+    const row = rowOf(does)
+    const wasOn = this.#isOn(this.#thingsIn(params))
+    let written = this.#written(turn)
+    let may = await this.may(turn, does, params, { before, known })
+    // What was looked at took a while, and they may have written something else since.
+    if (may.how === 'now' && written !== this.#written(turn)) {
+      written = this.#written(turn)
+      may = await this.may(turn, does, params, { before, known })
+    }
     if (may.how !== 'now') throw new NotInTheirPlace(may)
     const { because } = may
-    const row = rowOf(does)
     if (!work && (row.own || does in APP)) throw new Error(`A tool has to do "${does}" itself`)
-    this.#mayStill(turn, row)
+    const still = () => {
+      this.#mayStill(turn, row)
+      if (wasOn && !this.#isOn(this.#thingsIn(params))) throw new NotInTheirPlace(CARD)
+      if (because.by !== 'words') return
+      if (written !== this.#written(turn)) throw new BotRefused(WROTE_SINCE)
+      if (because.at <= this.#oppositeAt(does, params)) throw new NotInTheirPlace(OPPOSITE)
+    }
+    still()
     const [first] = this.#thingsIn(params).filter(({ chatId }) => chatId !== null)
     this.#bot.noteAction('forYou', this.#line(does, params, because, { before, more }), first?.chatId ?? undefined)
+    if (row.brings) this.#authority.brought(turn)
     try {
-      const result = work ? await work(because) : await this.#request(does as Method, params, because)
+      const result = work ? await work(because) : await this.#request(does as Method, params, because, still)
       return { result: result as never, because }
     } catch (error) {
       this.#bot.noteAction('notDone', `It did not work: ${this.#what(does, params)}`, first?.chatId ?? undefined)
@@ -177,7 +212,7 @@ export class InTheirPlace {
   }
 
   /** What would become of it now. Nothing is done, and only the independent check costs something. */
-  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>, before?: string): Promise<May> {
+  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>, told: Told = {}): Promise<May> {
     const row = rowOf(does)
     const place = typeof row.place === 'function' ? row.place(params as never) : row.place
     if (place === 'looks') return { how: 'now', because: { by: 'itself' } }
@@ -188,13 +223,13 @@ export class InTheirPlace {
       const why = `Only the owner does this themselves: ${lower(row.does)}, in ${where}. Tell them once, open the place for them if you can, and go on with everything else.`
       return { how: 'person', why, where }
     }
-    const things = this.#thingsIn(params)
-    const isOn = this.#isOn(things)
+    const things = this.#targetsOf(does, params)
+    const isOn = this.#isOn(this.#thingsIn(params))
     // What is done to everything in the app is done to the tasks of the user too, though it names none of them.
     const isOurs = things.every(({ led }) => led !== false) && row.toAll?.(params as never) !== true
     if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
     if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
-    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', before })
+    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', told })
   }
 
   /** Whether the user asked for it in their own words. */
@@ -207,16 +242,20 @@ export class InTheirPlace {
       things,
       isOn,
       onlyNow,
-      before: was,
-    }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean; before: string | undefined },
+      told: { before: was, known = [] },
+    }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean; told: Told },
   ): Promise<May> {
     // Only an app does it, so what came from a terminal does not count (levels.ts).
     const onlyApp = does in APP || needOf(does as Method, params as never) !== 'work'
-    const now = this.#store
+    const all = this.#store
       .eventsOf(turn.id)
       .flatMap(({ at, event }) => (isOwners(event) ? [wordsOf(turn.id, at, event)] : []))
       .filter(({ id, text }) => !onlyApp || this.#isSigned(id, text))
-    if (now.length > 0 && row.says) {
+    // What they paused or stopped after they wrote it stays so.
+    const opposite = this.#oppositeAt(does, params)
+    const now = all.filter(({ at }) => at > opposite)
+    if (all.length > 0 && now.length === 0) return OPPOSITE
+    if (now.length > 0 && row.says && row.plain?.(params as never) !== false) {
       const sure = this.#sure(turn, params, { row, things, onlyApp })
       const message = sure?.how === 'now' ? now.find(({ at }) => at === sure.at) : undefined
       if (message) return { how: 'now', because: becauseOf(message) }
@@ -227,12 +266,18 @@ export class InTheirPlace {
     const written = said.filter(({ byVoice }) => !byVoice)
     if (written.length === 0) return { how: 'write', why: onlyNow ? NOT_NOW : NOTHING }
     const check = await this.#checker.asked(turn, {
-      words: written.map(({ id, at, text }) => ({ id, at, text: ownWords(text) })),
+      words: written.map(({ id, at, own }) => ({ id, at, text: ownWords(own) })),
       heard: said.filter(({ byVoice }) => byVoice),
       answered: now.length > 0 ? this.#answered(turn, now) : null,
       what: this.#what(does, params),
       exact: withoutSecrets(canonical(params)),
-      facts: this.#facts(turn, row, things, was),
+      facts: [
+        ...this.#facts(turn, row, this.#thingsIn(params), was),
+        ...(row.toAll?.(params as never) ? [] : this.#others(things)),
+        ...timesIn(params),
+        ...known,
+        ...this.#doneSince(Math.min(...said.map(({ at }) => at))),
+      ],
     })
     const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
     if (asks) return { how: 'now', because: becauseOf(asks) }
@@ -270,9 +315,19 @@ export class InTheirPlace {
 
   /** What they wrote to the bot before this turn, which stands for some days. */
   #standing(chatId: string): Written[] {
-    return this.#store.ownerWords(chatId, 12).filter(({ id, at, text }) => {
-      return this.#now() - at < STANDS_MS && this.#isSigned(id, text)
-    })
+    return this.#store
+      .ownerWords(chatId, 12)
+      .filter(({ id, at, text }) => this.#now() - at < STANDS_MS && this.#isSigned(id, text))
+      .map((one) => ({ ...one, own: typedBy(one) }))
+  }
+
+  /** When they did the opposite themselves last, like Stop or Pause, where only what they write after it ends that. */
+  #oppositeAt(does: Does, params: unknown): number {
+    const row = rowOf(does)
+    if (!row.whileStopped) return 0
+    const { stopped } = this.#store.getBot()
+    const chats = row.toAll?.(params as never) ? [null] : this.#targetsOf(does, params).map(({ chatId }) => chatId)
+    return Math.max(stopped?.by === 'user' ? stopped.at : 0, ...chats.map((id) => this.#pausedAt(id) ?? 0))
   }
 
   /**
@@ -288,9 +343,9 @@ export class InTheirPlace {
   /** Whether an app of theirs signed exactly these words, when they wrote them. */
   #isSigned = (messageId: string, text: string): boolean => this.#store.isGranted(wordsSubject(messageId, text))
 
-  /** Whether the user wrote something in this turn after that. */
-  #newer(turn: Turn, at: number): boolean {
-    return this.#store.eventsOf(turn.id).some((one) => one.at > at && isOwners(one.event))
+  /** How many messages the user wrote in this turn until now. */
+  #written(turn: Turn): number {
+    return this.#store.eventsOf(turn.id).filter(({ event }) => isOwners(event)).length
   }
 
   /** Whether full permission is on for all of this: in the settings, and turned off in none of its projects. */
@@ -320,14 +375,14 @@ export class InTheirPlace {
     const look = (value: unknown): void => {
       if (typeof value === 'string') {
         const thing = ID.test(value) ? this.#thing(value) : null
-        if (thing) found.set(thing.id, thing)
+        if (thing) found.set(thing.id, { ...thing, given: value })
       } else if (value !== null && typeof value === 'object') for (const each of Object.values(value)) look(each)
     }
     look(params)
     return [...found.values()]
   }
 
-  #thing(id: string): Thing | null {
+  #thing(id: string): Omit<Thing, 'given'> | null {
     const store = this.#store
     const turn = store.findTurn(id)
     const chat = store.findChat(turn?.chatId ?? store.findDecision(id)?.chatId ?? id)
@@ -349,8 +404,9 @@ export class InTheirPlace {
     if (login) return { ...none, kind: 'login', name: login.label }
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
+    // Theirs, whoever wrote it down: they send it later as their own words.
     const idea = store.findIdea(id)
-    if (idea) return { ...none, kind: 'idea', name: inLine(idea.text, 80) }
+    if (idea) return { ...none, kind: 'idea', name: inLine(idea.text, 80), led: false }
     // Of whom the task is that looks at something again later, or the project that has a database here.
     const followUp = store.listFollowUps().find((one) => one.id === id)
     if (followUp && followUp.chatId !== store.getBot().chatId) return this.#thing(followUp.chatId)
@@ -360,7 +416,7 @@ export class InTheirPlace {
 
   /** What is done, in the words of the engine, with what it is done to. */
   #what(does: Does, params: unknown): string {
-    const names = this.#thingsIn(params).map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`)
+    const names = this.#targetsOf(does, params).map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`)
     return [rowOf(does).does, ...(names.length > 0 ? [names.join(', ')] : [])].join(': ')
   }
 
@@ -381,10 +437,45 @@ export class InTheirPlace {
     ].join(' ')
   }
 
+  /** What it is done to, without what it only leaves out. */
+  #targetsOf(does: Does, params: unknown): Thing[] {
+    const { to } = rowOf(does)
+    return this.#thingsIn(to ? to(params as never) : params)
+  }
+
+  /** Which other tasks there are where it is done to some, so that "all", "those two" or "the others" say something. */
+  #others(things: Thing[]): string[] {
+    const tasks = new Set(things.flatMap(({ kind, id }) => (kind === 'task' ? [id] : [])))
+    if (tasks.size === 0) return []
+    const projects = new Set(things.map(({ projectId }) => projectId))
+    const { chatId: botId } = this.#store.getBot()
+    const own = botId ? this.#store.findChat(botId)?.workspaceId : null
+    const names = this.#store
+      .listWorkspaces()
+      .filter((one) => one.archivedAt === null && one.id !== own && !tasks.has(one.id) && projects.has(one.projectId))
+      .map(({ name }) => JSON.stringify(inLine(name, 80)))
+    if (names.length === 0) return ['There are no other tasks beside these in their project.']
+    const more = names.length > OTHERS ? `, and ${names.length - OTHERS} more` : ''
+    return [
+      `Other tasks beside these in their project, which it leaves alone: ${names.slice(0, OTHERS).join(', ')}${more}`,
+    ]
+  }
+
+  /** What was done in their place since they wrote that, so that no words are used twice. */
+  #doneSince(at: number): string[] {
+    const done = this.#store.listBotLog(DONE, { kinds: ['forYou', 'notDone'], from: at }).toReversed()
+    return [
+      `It is ${clock(this.#now())} now on their clock.`,
+      done.length === 0
+        ? 'Nothing was done for these words yet.'
+        : `What was done in their place since then:\n${done.map((one) => `- ${clock(one.at)} ${inLine(one.text, 300)}`).join('\n')}`,
+    ]
+  }
+
   /** What the engine knows of it, for the check. */
   #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
     return [
-      ...things.map(({ id, kind, name }) => `${id} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
+      ...things.map(({ given, kind, name }) => `${given} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
       // Quoted, because a value of a task can have been written by an agent.
       ...(before
         ? [`Until now it is, as a value of Vecdo and no word of theirs: ${JSON.stringify(shownValue(before))}`]
@@ -396,9 +487,9 @@ export class InTheirPlace {
     ]
   }
 
-  #request(method: Method, params: unknown, because: Because): Promise<unknown> {
+  #request(method: Method, params: unknown, because: Because, still?: () => void): Promise<unknown> {
     if (!this.#run) throw new BotRefused('Vecdo is still starting. Try it again in a moment.')
-    return this.#run(method, params, because)
+    return this.#run(method, params, because, still)
   }
 }
 
@@ -407,13 +498,15 @@ interface Written {
   id: string
   at: number
   text: string
+  /** The same, with the id of what they only picked from a list or added in the place of its name (`typedBy`). */
+  own: string
   byVoice: boolean
   quote?: string | null
 }
 
 const wordsOf = (turnId: string, at: number, event: OwnersEvent): Written => ({
   ...{ id: event.type === 'message.added' ? event.id : turnId, at },
-  ...{ text: event.text, byVoice: event.byVoice === true },
+  ...{ text: event.text, own: typedBy(event), byVoice: event.byVoice === true },
   quote: event.quote?.who === 'agent' ? event.quote.text : null,
 })
 
@@ -440,6 +533,10 @@ const targetOf = (
 /** How many answers before their words the check reads, and how many letters of each: its end, where an agent asks. */
 const ANSWERS = { most: 3, letters: 1_500 }
 
+/** How many names of other tasks the check gets, and how many steps that were done for the same words. */
+const OTHERS = 40
+const DONE = 8
+
 /** A quote of so many letters is a text of somebody else, and a shorter one may be a name. */
 const QUOTED = 80
 /**
@@ -456,14 +553,42 @@ export function ownWords(text: string): string {
     )
 }
 
+/** The times in a request as the clock of the user shows them, for the check: it cannot compare a number with "tomorrow". */
+function timesIn(params: unknown): string[] {
+  const found: string[] = []
+  const look = (value: unknown, name: string): void => {
+    if (isTime(value)) found.push(`"${name}": ${value} is ${clock(value)} on their clock.`)
+    else if (value === null && name === 'until')
+      found.push(
+        '"until": null has no end, so it is until they take it back. That is what the app does when they named no time, and it is wrong when they did.',
+      )
+    else if (value !== null && typeof value === 'object')
+      for (const [key, inner] of Object.entries(value)) look(inner, Array.isArray(value) ? name : key)
+  }
+  look(params, '')
+  return found
+}
+
+/** Between 2020 and 2100, in milliseconds, which nothing else that a request counts comes to. */
+const isTime = (value: unknown): value is number =>
+  typeof value === 'number' && value > 1_577_836_800_000 && value < 4_102_444_800_000
+
 /** The values of a request for the log, without ids, which say nothing, and without what looks like a secret. */
 function plain(params: unknown, does: Does): string {
   if (does === 'turn.start' || params === null || typeof params !== 'object') return ''
-  const given = Object.entries(params).filter(([, value]) => !(typeof value === 'string' && ID.test(value)))
+  const given = Object.entries(params)
+    .filter(([, value]) => !(typeof value === 'string' && ID.test(value)))
+    .map(([name, value]) => [name, isTime(value) ? clock(value) : value])
   return given.length === 0 ? '' : inLine(withoutSecrets(canonical(Object.fromEntries(given))), 300)
 }
 
 const CARD = { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' } as const
+const OPPOSITE = {
+  how: 'write',
+  why: 'The owner did the opposite after they wrote this, like pressing Stop or Pause, and that counts. Leave it as it is until they write or press something else.',
+} as const
+const WROTE_SINCE =
+  'The owner wrote something else meanwhile, so nothing was done. Read it first, and then do what they want now.'
 const NOT_NOW =
   'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
 const NOTHING =

@@ -3,11 +3,11 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { APP_PLACES, methods } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { BotApp, INSTEAD, PLACES } from '../src/bot-app.ts'
+import { BotApp, INSTEAD, PLACES, withoutFiles } from '../src/bot-app.ts'
 import { NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
-import { BOT_TOOLS } from '../src/vecdo-bot-words.ts'
+import { BOT_TOOLS, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder } from './helpers.ts'
 import { agreed, PATIENTLY, type Script, setup, tool, works, write } from './vecdo-bot-setup.ts'
 
@@ -25,11 +25,11 @@ const NO_TOOL: Does[] = [
   ...(['voice.sound', 'voice.done', 'voice.stop', 'voice.here', 'voice.mute'] as const),
   ...(['bot.cards', 'bot.leaveCard'] as const),
 ]
-/** What only the user does: a sign-in, a password, a key, a device, their own terminal and the last way back. */
+/** What only the user does: a sign-in, a password, a key and its budget, a device, their own terminal and the last way back. */
 const THEIRS: Does[] = [
   ...(['device.accept', 'device.add', 'device.remove', 'device.startOver', 'device.terminal'] as const),
   ...(['grant.adopt', 'confirmation.answer', 'engine.quit'] as const),
-  ...(['account.add', 'account.login', 'account.follow', 'account.separate', 'mcp.login'] as const),
+  ...(['account.add', 'account.change', 'account.login', 'account.follow', 'account.separate', 'mcp.login'] as const),
   ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
   ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
   ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),
@@ -44,10 +44,16 @@ const TASK = {
 }
 const NEW = { workspace: { ...TASK.workspace, id: id(30), name: 'New' }, chat: { id: id(31), lastTurn: null } }
 const LOGIN = { id: id(12), family: 'claude', label: 'YEC', removedAt: null, info: null }
+const IDEA = id(50)
 const NIGHTLY = { id: id(40), name: 'Nightly', projectId: SHOP.id }
 
 /** The tools without an engine. `reads`: what a request gives. `refuses`: why nothing is done. */
-function tools({ reads = {} as unknown, refuses = null as Error | null, woken = false } = {}) {
+function tools({
+  reads = {} as unknown,
+  refuses = null as Error | null,
+  woken = false,
+  resume = (() => ({ keys: [] })) as (params: { keys?: boolean }) => unknown,
+} = {}) {
   const did: { does: string; params: unknown; before?: string | undefined; hasWork: boolean }[] = []
   const looked: { method: string; params: unknown }[] = []
   const said: { type: string }[] = []
@@ -62,7 +68,7 @@ function tools({ reads = {} as unknown, refuses = null as Error | null, woken = 
     findAutomation: () => NIGHTLY,
     findWorkspace: () => ({ ...TASK.workspace, path: folder }),
     findChat: () => ({ ...TASK.chat, title: 'Fix the login' }),
-    findIdea: () => ({ text: 'A shop' }),
+    findIdea: (one: string) => (one === IDEA ? { text: 'A shop' } : undefined),
     listPreferences: () => [],
     getSettings: () => ({ sound: true, review: true, defaults: {} }),
   }
@@ -76,7 +82,8 @@ function tools({ reads = {} as unknown, refuses = null as Error | null, woken = 
       do: async (_: unknown, does: string, params: unknown, with_: { work?: unknown; before?: string } = {}) => {
         if (refuses) throw refuses
         did.push({ does, params, before: with_.before, hasWork: with_.work !== undefined })
-        return { result: {}, because: { by: 'itself' } } as never
+        const result = typeof with_.work === 'function' && does === 'pause.resume' ? await with_.work() : {}
+        return { result, because: { by: 'itself' } } as never
       },
       may: async () => ({ how: 'now', because: { by: 'itself' } }) as never,
       list: () =>
@@ -84,7 +91,7 @@ function tools({ reads = {} as unknown, refuses = null as Error | null, woken = 
           .filter(([, { place }]) => place !== 'inside')
           .map(([does, row]) => ({ does: does as Does, what: row.does, place: String(row.place) })),
     },
-    pauses: { start: vi.fn(), resume: vi.fn() } as never,
+    pauses: { start: vi.fn(), resume } as never,
     runner: { notice: vi.fn() } as never,
     bot: { stop: vi.fn() } as never,
   })
@@ -109,7 +116,7 @@ test('nothing of the app is without a tool of the bot, but what is written here 
   expect(placed('person')).toEqual(THEIRS.toSorted())
 
   // A tool that the general ones name instead of doing it themselves is there.
-  const names = new Set(BOT_TOOLS.map(({ name }) => name))
+  const names = new Set([...BOT_TOOLS.map(({ name }) => name), CARD_TOOL])
   for (const each of Object.values(INSTEAD).flat()) expect(names, each).toContain(each)
   for (const each of ['what_vecdo_can', 'look_in_vecdo', 'do_in_vecdo', 'open_in_vecdo']) expect(names).toContain(each)
 
@@ -206,6 +213,30 @@ test('the log gets what was there before, only of what changes', async () => {
   await does('idea.save', { projectId: 'Shop', text: 'A shop' })
   expect(did[2]?.before).toBeUndefined()
   expect(did[2]?.params).toMatchObject({ projectId: SHOP.id, chips: [], attachments: [] })
+  await does('idea.save', { id: IDEA, text: 'A bigger shop' })
+  expect(did[3]?.before).toBe('{"text":"A shop"}')
+})
+
+test('notes and rules are written over only when the log has all that stood there', async () => {
+  const notes = (text: string) => tools({ reads: [{ name: 'memory.md', text }] })
+  const write = { projectId: 'Shop', name: 'memory.md', text: 'New' }
+  const short = notes('Old\nand older')
+  await short.does('context.write', write)
+  expect(short.did[0]?.before).toContain('and older')
+  const long = notes('x'.repeat(70_000))
+  await expect(long.does('context.write', write)).rejects.toThrow('too long for the log')
+  expect(long.did).toEqual([])
+})
+
+test('tasks that cost money stay paused, and all others go on', async () => {
+  const resume = vi.fn(async ({ keys }: { keys?: boolean }) => ({ keys: keys === undefined ? [TASK.chat.id] : [] }))
+  const said = await tools({ resume }).does('pause.resume', { chatIds: null })
+  expect(resume.mock.calls.map(([{ keys }]) => keys)).toEqual([undefined, false])
+  expect(said).toContain('only the owner lets them go on')
+  // Without such tasks once is enough.
+  const none = vi.fn(async (_: object) => ({ keys: [] }))
+  await tools({ resume: none }).does('pause.resume', { chatIds: null })
+  expect(none).toHaveBeenCalledTimes(1)
 })
 
 test('what is read is quoted, short, without secrets, and only what was asked for', async () => {
@@ -236,6 +267,44 @@ test('a file with passwords is not read, whatever way it is named', async () => 
   expect(looked).toEqual([])
   await look('workspace.read', { id: 'Fix the login', path: 'src/index.ts' })
   expect(looked).toHaveLength(1)
+  // Nor as a file inside an answer, in which nobody would see it.
+  await expect(look('workspace.read', { id: 'Fix the login', path: 'a.pdf', preview: true })).rejects.toThrow('preview')
+})
+
+test('a file that somebody added is read as a text without secrets, and one of passwords not at all', async () => {
+  const file = (name: string, mediaType: string, text: string) => ({
+    reads: { name, mediaType, data: Buffer.from(text).toString('base64') },
+  })
+  const read = (of: ReturnType<typeof file>) => tools(of).look('attachment.read', { id: id(60) })
+  const key = `sk-ant-api03-${'a1B2'.repeat(20)}`
+  const said = await read(file('notes.txt', 'text/plain', `Hello, use ${key}`))
+  expect(said).toContain('Hello, use')
+  expect(said).not.toContain(key)
+  expect(said).not.toContain(Buffer.from(key).toString('base64').slice(4, 40))
+  expect(await read(file('a.png', 'image/png', 'x\0y'))).toContain('"bytes":3')
+  await expect(read(file('.env', 'text/plain', 'A=1'))).rejects.toThrow('which you never read')
+})
+
+test('of the changes of a task, those in a file of passwords are left out', async () => {
+  const of = (from: string, to: string, line: string) =>
+    `diff --git a/${from} b/${to}\n--- a/${from}\n+++ b/${to}\n@@ -1 +1 @@\n-old\n+${line}\n`
+  const patch = [of('src/a.ts', 'src/a.ts', 'one'), of('.env', '.env', 'TOKEN=two'), of('b.ts', 'b.ts', 'three')].join(
+    '',
+  )
+  const { look } = tools({ reads: { patch, isCut: false } })
+  const said = await look('workspace.diff', { id: 'Fix the login' })
+  expect(said).toContain('+one')
+  expect(said).toContain('+three')
+  expect(said).not.toContain('TOKEN')
+  expect(said).toContain('.env is left out')
+  // A name that only stands in what changed leaves nothing out, and one that was renamed is found by either name.
+  const isEnv = (path: string) => path === '.env'
+  const only = of('a.ts', 'a.ts', '++ b/.env')
+  expect(withoutFiles(only, isEnv)).toBe(only)
+  const moved = 'diff --git a/.env b/x\nrename from .env\nrename to x\n@@ -1 +1 @@\n+TOKEN=1\n'
+  expect(withoutFiles(moved, isEnv)).not.toContain('TOKEN')
+  // One without lines, like where only the mode changed.
+  expect(withoutFiles('diff --git a/.env b/.env\nold mode 100644\n', isEnv)).toContain('left out')
 })
 
 test('where full permission is off, it says how the user does it instead, and else what they have to write', async () => {

@@ -1010,6 +1010,11 @@ export class Authority {
     if (from) this.#store.addCarried(turnId, { chatId: from, sure: 'always' })
   }
 
+  /** The bot read a text from outside itself in this turn, like a skill before it is added. */
+  brought({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): void {
+    this.#store.addCarried(id, { chatId, sure: 'always' })
+  }
+
   /** The marked task whose words the bot surely has before it in the turn that it works on. */
   #carriedIn(botId: string): Kept {
     const turn = this.#store.findChat(botId)?.lastTurn

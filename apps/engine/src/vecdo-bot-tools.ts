@@ -81,6 +81,10 @@ function hasNoKeys(...texts: string[]): void {
 
 /** For how long everything is handed over when the user said no time. */
 const EVERYTHING_MS = 24 * 60 * 60_000
+/** What the check has to know of a time that nobody said, because more than they said is no yes (in-their-place.ts). */
+const A_DAY =
+  'Until when is a day from now, because the assistant gave no time. That is what the app does when they named no time, and it is wrong when they did.'
+const UNTIL_RESET = 'The app ends it when the limit of that login resets, and nobody chooses that time.'
 /** How many tasks and projects one card names, so that the user can read all of them. */
 const LEAD_AT_ONCE = 20
 
@@ -480,7 +484,8 @@ export class BotTools {
     // Without a time it is a day, as on the card. More than they said is theirs to say.
     const till = until ?? this.#now() + EVERYTHING_MS
     const params = { to: true, until: till }
-    const handed = long ? null : await this.#atOnce(() => this.#place.do(turn, 'bot.handEverything', params))
+    const known = until === null ? [A_DAY] : []
+    const handed = long ? null : await this.#atOnce(() => this.#place.do(turn, 'bot.handEverything', params, { known }))
     if (handed !== null)
       return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" above this chat ends it.`
     this.#afterOwner(turn, 'lead.asked')
@@ -559,7 +564,7 @@ export class BotTools {
     const name = loginName(account)
     if ('why' in offer) throw new BotRefused(`${name} ${offer.why}, so there is nothing to lend.`)
     const params = { accountId: account.id, until: offer.until }
-    const lent = await this.#atOnce(() => this.#place.do(turn, 'bot.lend', params))
+    const lent = await this.#atOnce(() => this.#place.do(turn, 'bot.lend', params, { known: [UNTIL_RESET] }))
     if (lent !== null)
       return `You and your tasks may use all of ${name} until ${clock(offer.until)}. Say so in a sentence.`
     // Looking took a while: the turn may be over, or it was asked twice at once.

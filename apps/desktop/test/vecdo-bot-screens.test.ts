@@ -469,7 +469,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
       onManage: () => {},
     }),
   )
-  expect(holder.textContent).toContain('BOARD · 3 tasks in 1 projects')
+  expect(holder.textContent).toContain('BOARD · 3 tasks in 1 project')
   expect(button('Failed', holder).disabled).toBe(true)
   await click(button('Working', holder))
   const rows = [...holder.querySelectorAll<HTMLButtonElement>('button[title^="ဆိုင် · "]')]

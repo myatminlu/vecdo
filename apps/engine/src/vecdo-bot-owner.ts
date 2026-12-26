@@ -1,4 +1,4 @@
-import type { ChatEvent, Turn, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, TextChip, Turn, TurnEvent } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
 
@@ -31,19 +31,33 @@ export function isOwners(event: TurnEvent): event is Written {
 
 /**
  * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
- * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` stands in
- * the place of each.
+ * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` gives what
+ * stands in the place of each.
  */
-const typed = ({ text, chips = [] }: Written, gap: string): string =>
+export const typed = (
+  { text, chips = [] }: { text: string; chips?: TextChip[] | undefined },
+  gap: (chip: TextChip) => string,
+): string =>
   chips
     .toSorted((one, other) => other.at - one.at)
-    .reduce((rest, { at, length }) => `${rest.slice(0, at)}${gap}${rest.slice(at + length)}`, text)
+    .reduce((rest, chip) => `${rest.slice(0, chip.at)}${gap(chip)}${rest.slice(chip.at + chip.length)}`, text)
+
+/** The same for who has to tell what they asked for: each gap says what stands there, with the id of what was picked. */
+export const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
+  typed(message, ({ ref, folder, attachment }) => {
+    if (ref) return `[the ${ref.kind} ${ref.id}]`
+    return folder
+      ? '[a folder that they added]'
+      : attachment
+        ? '[a file that they added]'
+        : '[a secret that they named]'
+  })
 
 /** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
   const own = events.filter(isOwners)
   return {
-    words: own.map((message) => typed(message, '\n')).join('\n\n'),
+    words: own.map((message) => typed(message, () => '\n')).join('\n\n'),
     folders: own.flatMap(({ folders = [] }) => folders.map(({ path }) => path)),
   }
 }

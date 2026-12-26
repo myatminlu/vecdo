@@ -15,7 +15,7 @@ import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
-import { Everything } from './everything.ts'
+import { count, Everything } from './everything.ts'
 import { Families } from './Families.tsx'
 import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
@@ -76,7 +76,7 @@ export function Board({
   const { agents, wakes, tasks } = board.brakes
   return (
     <aside className={styles.board} aria-label="Board of Vecdo Bot">
-      <Part title={`BOARD · ${board.tasks} tasks in ${board.projects} projects`} note="now">
+      <Part title={`BOARD · ${count(board.tasks, 'task')} in ${count(board.projects, 'project')}`} note="now">
         {boardRows(bot).map(({ key, name, tasks }) => (
           <div key={key}>
             <button
