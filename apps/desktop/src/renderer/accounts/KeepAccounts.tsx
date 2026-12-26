@@ -5,9 +5,9 @@ import { createPortal } from 'react-dom'
 import { Button, Tile } from '../parts/parts.tsx'
 import dialog from './AddAccount.module.css'
 import styles from './KeepAccounts.module.css'
-import { sharedLogins } from './plan.ts'
+import { isShared, sharedLogins } from './plan.ts'
 import { SignInButtons, WaitingText } from './SigningIn.tsx'
-import { cancelSignIn, requestSignIn, runSignIn, useSignIns } from './sign-ins.ts'
+import { cancelSignIn, signInTo, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -28,22 +28,24 @@ export function KeepAccounts({
   // The ones that were shared when it opened, also after they got their own folder, to say so.
   const [shown] = useState(() => sharedLogins(accounts))
   /** The one that signs in now. Its browser may never come back, so the user can cancel it, or close the dialog. */
-  const signIn = useSignIns(client).find(({ id }) => shown.some((account) => account.id === id))
+  const signIn = useSignIns(client).find(
+    ({ id, method }) => method === 'account.separate' && shown.some((account) => account.id === id),
+  )
   const signingIn = shown.find(({ id }) => id === signIn?.id)
-  /** Who each one is after its own sign-in, by id. */
-  const [done, setDone] = useState<Record<string, string>>({})
   const [problem, setProblem] = useState<string | null>(null)
+  /** Who each one is after its own sign-in, by id, also after one that began on another page. */
+  const [kept, setKept] = useState<Record<string, string>>({})
+  const own = accounts.filter((account) => shown.some(({ id }) => id === account.id) && !isShared(account))
+  const done = { ...Object.fromEntries(own.map(({ id, info }) => [id, info?.email ?? ''])), ...kept }
   const left = shown.filter(({ id }) => !(id in done))
 
   /** One account: its own folder, and a sign-in there. `false` when it did not work, or was cancelled. */
   const keepOne = async (account: Account): Promise<boolean> => {
     setProblem(null)
     try {
-      const kept = await runSignIn(client, account.id, (signal) =>
-        requestSignIn(client, 'account.separate', account.id, signal),
-      )
-      if (!kept) return false
-      setDone((now) => ({ ...now, [account.id]: kept.info?.email ?? '' }))
+      const signedIn = await signInTo(client, account.id, 'account.separate')
+      if (!signedIn) return false
+      setKept((now) => ({ ...now, [account.id]: signedIn.info?.email ?? '' }))
       return true
     } catch (error) {
       setProblem(`${account.label}: ${messageOf(error)}`)
@@ -67,15 +69,19 @@ export function KeepAccounts({
         </p>
         <ul className={styles.list}>
           {shown.map((account) => {
-            const kept = done[account.id]
+            const email = done[account.id]
             return (
               <li key={account.id} className={styles.row}>
                 <Tile name={account.label} family={account.family} />
                 <span className={styles.name}>{account.label}</span>
                 <span className={styles.email}>
-                  {kept !== undefined ? kept : account.info?.email ? `Now ${account.info.email}` : 'Not signed in now'}
+                  {email !== undefined
+                    ? email
+                    : account.info?.email
+                      ? `Now ${account.info.email}`
+                      : 'Not signed in now'}
                 </span>
-                {kept !== undefined ? (
+                {email !== undefined ? (
                   <span className={styles.state}>Kept</span>
                 ) : signIn?.id === account.id ? (
                   <SignInButtons

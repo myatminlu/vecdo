@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
+  type AccountInfo,
   ChatMasker,
   type Check,
   type CiCommand,
@@ -568,9 +569,14 @@ export class Runner {
   async #checkNow(id: string, duringMaintenance = false): Promise<Account> {
     const account = this.#store.usableAccount(id)
     if (!duringMaintenance) this.#ensureCliReady(account.family)
+    return this.#store.saveAccountInfo(id, await this.#ask(account))
+  }
+
+  /** What the CLI says about the account now, which is not kept yet. */
+  async #ask(account: Account): Promise<AccountInfo> {
     try {
-      const keyCommand = account.kind === 'key' ? this.#secrets.command(id) : null
-      return this.#store.saveAccountInfo(id, await this.#adapters[account.family].check(account, keyCommand))
+      const keyCommand = account.kind === 'key' ? this.#secrets.command(account.id) : null
+      return await this.#adapters[account.family].check(account, keyCommand)
     } catch (error) {
       if (error instanceof RequestError) throw error
       throw new RequestError('internal', `${account.label} could not be checked: ${(error as Error).message}`)
@@ -653,11 +659,17 @@ export class Runner {
     return this.signIns.start(account, by, {
       fresh: made && !account.info?.signedIn,
       finish: async (signal) => {
-        const checked = await this.check(id)
-        if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
-        // Signed in through Vecdo on purpose, and not cancelled meanwhile: this is who the account is now.
-        return signal.aborted ? checked : this.#store.saveAccountInfo(id, checked.info, true)
+        // One from before the sign-in would keep its older answer after this one.
+        await this.#checking.get(id)?.catch(() => {})
+        const info = await this.#ask(account)
+        signal.throwIfAborted() // cancelled meanwhile: nobody signed in, so nothing of it is kept
+        // Signed in through Vecdo on purpose: this is who the account is now.
+        const signed = this.#store.saveAccountInfo(id, info, info.signedIn)
+        if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
+        return signed
       },
+      // A check of its own, like that of the page of accounts, may have seen the login before it was taken away.
+      signedOut: () => this.check(id),
     })
   }
 

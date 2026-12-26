@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Agent } from '@vecdo/protocol'
+import type { Account, Agent, Settings } from '@vecdo/protocol'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, expect, test, vi } from 'vitest'
 import styles from '../src/renderer/first-launch/FirstLaunch.module.css'
+import type { EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
 import type { UpdateStatus } from '../src/shared/updates.ts'
 
@@ -13,6 +14,7 @@ import type { UpdateStatus } from '../src/shared/updates.ts'
 // cancelled, and "Start using Vecdo" could not be pressed.
 
 let FirstLaunch: typeof import('../src/renderer/first-launch/FirstLaunch.tsx').FirstLaunch
+let GeneralPage: typeof import('../src/renderer/settings/GeneralPages.tsx').GeneralPage
 /** So much later it is than the clock says, so that the tests need not wait before a press counts (`useMeant`). */
 let later = 0
 /** What the app says about its own update, and what the window asked it to do. */
@@ -26,7 +28,7 @@ beforeAll(async () => {
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   // The bridge of the app on Windows, which the screen reads when it is loaded.
   ;(window as unknown as { vecdo: unknown }).vecdo = {
-    ...{ platform: 'win32', home: 'C:\\Users\\me' },
+    ...{ platform: 'win32', home: 'C:\\Users\\me', lidAwake: async () => null },
     updates: {
       status: async () => null,
       onStatus: (listener: (status: UpdateStatus) => void) => {
@@ -39,6 +41,7 @@ beforeAll(async () => {
     },
   }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
+  ;({ GeneralPage } = await import('../src/renderer/settings/GeneralPages.tsx'))
 }, 60_000)
 afterAll(() => void vi.restoreAllMocks())
 
@@ -48,6 +51,12 @@ afterEach(() => {
   document.body.replaceChildren()
   vi.useRealTimers()
 })
+
+/** A new version that waits for a restart. */
+const READY = {
+  ...{ version: '0.1.6', auto: false, checkedAt: 0, updatedFrom: null, waitingFor: null },
+  state: { kind: 'ready', version: '0.1.7' },
+} as unknown as UpdateStatus
 
 type Family = Agent['family']
 const NAMES = { claude: 'Claude Code', codex: 'Codex', antigravity: 'Antigravity' } as const
@@ -313,11 +322,7 @@ test('a ready update shows in the setup too, and asks before it cuts off a sign-
   const { client } = engine()
   const { holder, row, press, button } = await firstLaunch(client)
   expect(holder.textContent).not.toContain('is ready"')
-  const ready = {
-    ...{ version: '0.1.6', auto: true, checkedAt: 0, updatedFrom: null, waitingFor: null },
-    state: { kind: 'ready', version: '0.1.7' },
-  } as unknown as UpdateStatus
-  await act(async () => update.tell(ready))
+  await act(async () => update.tell(READY))
   expect(holder.textContent).toContain('Vecdo 0.1.7 is ready')
   await press('Restart')
   expect(update.restarts).toEqual(['ask'])
@@ -330,4 +335,42 @@ test('a ready update shows in the setup too, and asks before it cuts off a sign-
   await press('Restart now')
   // Tasks that run are asked about after that, as always.
   expect(update.restarts).toEqual(['ask', 'ask'])
+})
+
+test('Settings asks too before a restart that cuts off a sign-in or an install, which went on after the setup', async () => {
+  const { client, never } = engine({ missing: ['codex'] })
+  never.add('agent.install')
+  const { row } = await firstLaunch(client)
+  await row('claude').press('Sign in')
+  await row('codex').press('Install')
+  unmounts.pop()?.() // the user started
+  update.restarts.length = 0
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  unmounts.push(() => act(() => root.unmount()))
+  const settings = { goOnAfterRestart: true, reviewer: null } as unknown as Settings
+  await act(async () =>
+    root.render(createElement(GeneralPage, { state: { client } as EngineState, settings, accounts: [] })),
+  )
+  await act(async () => update.tell(READY))
+  const restart = [...document.querySelectorAll('button')].find((one) => one.textContent === 'Restart')
+  await act(async () => restart?.click())
+  expect(update.restarts).toEqual([])
+  expect(document.body.textContent).toContain('A sign-in still waits for your browser')
+  expect(document.body.textContent).toContain('Codex is still being installed')
+})
+
+test('when looking for the agents works again, the footer no longer says why it did not', async () => {
+  const { client } = engine()
+  const request = client.request.bind(client) as (method: string, params: unknown) => Promise<unknown>
+  let broken = true
+  ;(client as unknown as { request: typeof request }).request = async (method, params) => {
+    if (method === 'agent.list' && broken) throw new Error('The disk did not answer')
+    return request(method, params)
+  }
+  const { holder, row, press } = await firstLaunch(client)
+  expect(holder.textContent).toContain('The disk did not answer')
+  broken = false
+  await press('Look again')
+  expect(row('claude').buttons).toEqual(['Sign in'])
+  expect(holder.textContent).not.toContain('The disk did not answer')
 })

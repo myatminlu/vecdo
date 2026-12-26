@@ -1,10 +1,13 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Account, Family } from '@vecdo/protocol'
-import { useSyncExternalStore } from 'react'
+import { useWindowList, WindowList } from '../state/window-list.ts'
 
 // The sign-ins that this window waits for, the same on every screen: one that began in the setup goes on after it, and
 // can be cancelled in Accounts. The browser of a CLI may never come back, like when the account has no plan for the agent
 // or its page was closed, so no screen waits for one: Cancel counts at once here, and the engine ends the program.
+
+/** In the folder that the account has, which the first one shares with the terminal, or in a new one of its own. */
+export type SignInMethod = 'account.login' | 'account.separate'
 
 /** A sign-in that waits for the user in their browser. */
 export interface SignIn {
@@ -12,39 +15,20 @@ export interface SignIn {
   readonly id: string
   /** When the user began it. */
   readonly since: number
+  /**
+   * What it is, for Try again on any screen: of one for a folder of its own a plain one would sign the terminal of the
+   * user in with another login.
+   */
+  readonly method: SignInMethod
 }
 
 interface Running extends SignIn {
   readonly abort: AbortController
 }
 
-/** Those of one engine. The list is made anew with each change, so that React sees it. */
-class SignIns {
-  list: readonly Running[] = []
-  readonly #listeners = new Set<() => void>()
+const signIns = new WindowList<Running>()
 
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener)
-    return () => this.#listeners.delete(listener)
-  }
-
-  set(list: readonly Running[]): void {
-    this.list = list
-    for (const listener of this.#listeners) listener()
-  }
-}
-
-const engines = new WeakMap<EngineClient, SignIns>()
-function of(client: EngineClient): SignIns {
-  const known = engines.get(client) ?? new SignIns()
-  engines.set(client, known)
-  return known
-}
-
-export function useSignIns(client: EngineClient): readonly SignIn[] {
-  const signIns = of(client)
-  return useSyncExternalStore(signIns.subscribe, () => signIns.list)
-}
+export const useSignIns = (client: EngineClient): readonly SignIn[] => useWindowList(signIns, client)
 
 /**
  * Runs the sign-in of an account until it ends, or until the user cancels it: then this answers `null` at once, whatever
@@ -53,12 +37,12 @@ export function useSignIns(client: EngineClient): readonly SignIn[] {
 export async function runSignIn<T>(
   client: EngineClient,
   id: string,
+  method: SignInMethod,
   work: (signal: AbortSignal) => Promise<T>,
 ): Promise<T | null> {
   cancelSignIn(client, id)
-  const signIns = of(client)
-  const one: Running = { id, since: Date.now(), abort: new AbortController() }
-  signIns.set([...signIns.list, one])
+  const one: Running = { id, method, since: Date.now(), abort: new AbortController() }
+  signIns.add(client, one)
   const { signal } = one.abort
   const cancelled = new Promise<null>((resolve) => {
     signal.addEventListener('abort', () => resolve(null), { once: true })
@@ -69,17 +53,20 @@ export async function runSignIn<T>(
     if (signal.aborted) return null
     throw error
   } finally {
-    signIns.set(signIns.list.filter((each) => each !== one))
+    signIns.remove(client, (each) => each === one)
   }
 }
 
-/** Ends the sign-in of an account, if one runs. The screens are free with the same click. */
-export function cancelSignIn(client: EngineClient, id: string): void {
-  const signIns = of(client)
-  const ended = signIns.list.filter((one) => one.id === id)
-  if (ended.length === 0) return
-  signIns.set(signIns.list.filter((one) => one.id !== id))
+/** Signs an account in that is there already. `null` when the user cancelled it. */
+export const signInTo = (client: EngineClient, id: string, method: SignInMethod): Promise<Account | null> =>
+  runSignIn(client, id, method, (signal) => requestSignIn(client, method, id, signal))
+
+/** Ends the sign-in of an account, and says whether one ran. The screens are free with the same click. */
+export function cancelSignIn(client: EngineClient, id: string): boolean {
+  const ended = signIns.of(client).filter((one) => one.id === id)
+  signIns.remove(client, (one) => one.id === id)
   for (const { abort } of ended) abort.abort()
+  return ended.length > 0
 }
 
 /**
@@ -88,7 +75,7 @@ export function cancelSignIn(client: EngineClient, id: string): void {
  */
 export async function requestSignIn(
   client: EngineClient,
-  method: 'account.login' | 'account.separate',
+  method: SignInMethod,
   id: string,
   signal?: AbortSignal,
 ): Promise<Account> {

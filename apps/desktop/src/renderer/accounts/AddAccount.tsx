@@ -1,3 +1,4 @@
+import type { EngineClient } from '@vecdo/client'
 import { type Account, AGENT_NAMES, type Family, type McpServer } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -31,6 +32,12 @@ const familyOf = (kind: Kind): Family => (kind === 'key' ? 'claude' : kind)
 
 /** The name of a server at the start of a sentence, like "Figma". */
 const capital = (name: string) => name.charAt(0).toUpperCase() + name.slice(1)
+
+/** Ends what a dialog waits for. An account that it made for that is not kept. */
+function endSignIns(client: EngineClient, ids: Partial<Record<Kind, string>>, made: ReadonlySet<string>): void {
+  for (const id of Object.values(ids))
+    if (cancelSignIn(client, id) && made.has(id)) void client.request('account.remove', { id }).catch(() => {})
+}
 
 /**
  * Screen "5 Add account": the agent, the name, and the sign-in page of the CLI in the browser. Vecdo never sees the
@@ -76,12 +83,17 @@ export function AddAccount({
   /** Closes it at once, with the sign-in that it waits for. */
   const close = () => {
     press.current++
-    if (signIn) {
-      cancelSignIn(client, signIn.id)
-      if (made.current.has(signIn.id)) void client.request('account.remove', { id: signIn.id }).catch(() => {})
-    }
+    endSignIns(client, ids.current, made.current)
     onClose()
   }
+  // Also when the page behind it goes, like after a click on a notification: no other one shows what this one waits for.
+  useEffect(
+    () => () => {
+      press.current++
+      endSignIns(client, ids.current, made.current)
+    },
+    [client],
+  )
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => event.key === 'Escape' && (signIn || !busy) && !added && close()
     document.addEventListener('keydown', onEscape)
@@ -117,7 +129,7 @@ export function AddAccount({
         if (!(await client.request('account.list', {})).some((known) => known.id === id)) made.current.add(id)
         if (now !== press.current) return // closed meanwhile
         const mode = isAdditional ? 'additional' : 'auto'
-        const account = await runSignIn(client, id, (signal) =>
+        const account = await runSignIn(client, id, 'account.login', (signal) =>
           connectLogin(client, id, familyOf(kind), '', mode, signal),
         )
         if (!account) return // cancelled, or another press asked for a new page
