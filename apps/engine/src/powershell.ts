@@ -1,4 +1,5 @@
 import { homedir, tmpdir } from 'node:os'
+import { LineParts, type More, type Part } from './parts.ts'
 import { type Call, UnreadableLine } from './shell.ts'
 
 // The language of PowerShell, as far as Vecdo has to know what a line of an agent runs: its commands, also those after
@@ -46,7 +47,18 @@ interface Names {
   moves: boolean
   /** Where it begins to set variables in ways that Vecdo does not follow. */
   unsure: number
+  /** What the drives that it makes stand for, by their names in small letters. */
+  drives: Map<string, string>
+  /** It goes to a place that is no folder, like a key of the registry, `maybe` where Vecdo cannot tell it. */
+  goes: 'no' | 'maybe' | 'yes'
+  /** Where the blocks begin in which it goes anywhere. */
+  moving: Set<number>
+  /** A block that may run later, like that of a function, goes to such a place. */
+  goesLater: boolean
 }
+
+/** Where a command runs: in a folder, in another place, like a key of the registry, or `null` where Vecdo cannot tell. */
+type Where = 'folder' | { place: string } | null
 
 /** The home folder and the folder of the line inside of values, until it is known where in a word they stand. */
 const HOME = '\ue000'
@@ -56,6 +68,23 @@ const PLACES = /[\ue000\ue001]/
 /** A name that nothing has yet, and a new file in the temporary folder, whatever they are called. */
 const NEW_NAME = 'new'
 const NEW_FILE: Value = { words: [`${tmpdir()}/${NEW_NAME}`], kind: 'path' }
+
+/** How a block runs: when something calls it, or for each of what there is, also for nothing. */
+const LATER = { runs: 'later' } as const
+const LOOPS = { runs: 'maybe', more: { loops: true } } as const
+/** How the blocks of statements run, but for those that may not run at all, like that of if. */
+const BLOCKS: Record<string, { runs: Part['runs']; more?: More }> = {
+  ...{ while: LOOPS, for: LOOPS, until: LOOPS, do: { runs: 'surely', more: { loops: true } }, trap: LATER },
+  ...{ try: { runs: 'surely', more: { tries: true } }, finally: { runs: 'surely' } },
+  catch: { runs: 'maybe', more: { after: '||' } },
+}
+/** The commands that run a block where they stand, and not when something else calls it. */
+const RUNS_BLOCKS = new Set(
+  `foreach-object where-object invoke-command measure-command start-job start-threadjob sort-object select-object
+  group-object`.split(/\s+/),
+)
+/** What stands for a stack of folders by its name, whichever it is. */
+const NAMED_STACK = ['-StackName', '$()']
 
 /** How deep a line may nest, see `MAX_NESTING` of shell.ts. */
 const MAX_DEPTH = 64
@@ -106,7 +135,14 @@ const ALIASES: Record<string, string> = {
   ...{ sal: 'set-alias', nal: 'new-alias', sajb: 'start-job', icm: 'invoke-command', tee: 'tee-object' },
   ...{ cd: 'set-location', chdir: 'set-location', sl: 'set-location', pushd: 'push-location', popd: 'pop-location' },
   ...{ icim: 'invoke-cimmethod', iwmi: 'invoke-wmimethod', ipmo: 'import-module' },
+  ...{ sp: 'set-itemproperty', cpp: 'copy-itemproperty', mp: 'move-itemproperty', rnp: 'rename-itemproperty' },
+  ...{ cpi: 'copy-item', cp: 'copy-item', copy: 'copy-item', mi: 'move-item', mv: 'move-item', move: 'move-item' },
+  ...{ rni: 'rename-item', ren: 'rename-item', ndr: 'new-psdrive', mount: 'new-psdrive' },
 }
+
+/** What a place begins with that is a folder, whatever else is in the word. */
+const IN_FOLDERS =
+  /^(?:[\\/~\ue000\ue001]|[a-z]:|\$\{?(?:PSScriptRoot|PWD|HOME|env:(?:temp|tmp|home|userprofile|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive|public|onedrive|github_workspace))\b)/i
 
 /** The parameters with a value that every command of PowerShell has, with their short names. */
 const COMMON =
@@ -117,6 +153,18 @@ const VALUED: Record<string, string> = {
   'clear-content': 'path literalpath lp pspath filter include exclude credential stream',
   'clear-item': 'path literalpath lp pspath filter include exclude credential',
   'remove-itemproperty': 'path literalpath lp pspath name filter include exclude credential',
+  'set-itemproperty': 'path literalpath lp pspath name value type inputobject filter include exclude credential',
+  'new-itemproperty': 'path literalpath lp pspath name value propertytype type filter include exclude credential',
+  'copy-itemproperty': 'path literalpath lp pspath destination name filter include exclude credential',
+  'move-itemproperty': 'path literalpath lp pspath destination name filter include exclude credential',
+  'rename-itemproperty': 'path literalpath lp pspath name newname filter include exclude credential',
+  'copy-item': 'path literalpath lp pspath destination filter include exclude credential fromsession tosession',
+  'move-item': 'path literalpath lp pspath destination filter include exclude credential',
+  'rename-item': 'path literalpath lp pspath newname credential',
+  'set-location': 'path literalpath lp pspath stackname',
+  'push-location': 'path literalpath lp pspath stackname',
+  'pop-location': 'stackname',
+  'new-psdrive': 'name psprovider root description scope credential',
   'get-childitem': 'path literalpath lp pspath filter include exclude depth attributes',
   'get-item': 'path literalpath lp pspath filter include exclude credential stream',
   'resolve-path': 'path literalpath lp pspath relativebasepath credential',
@@ -147,6 +195,15 @@ const ALONE: Record<string, string> = {
   'get-item': 'force',
   'split-path': 'parent leaf leafbase qualifier noqualifier extension resolve isabsolute',
   'new-item': 'force',
+  'set-itemproperty': 'force passthru',
+  'new-itemproperty': 'force',
+  'copy-item': 'force recurse container passthru',
+  'move-item': 'force passthru',
+  'rename-item': 'force passthru',
+  'set-location': 'passthru',
+  'push-location': 'passthru',
+  'pop-location': 'passthru',
+  'new-psdrive': 'persist',
   'import-module': 'force global passthru ascustomobject noclobber disablenamechecking skipeditioncheck',
   'select-object': 'unique wait',
   'sort-object': 'descending unique stable',
@@ -161,7 +218,6 @@ const AUTOMATIC = new Set(
 
 /** What passes on what a pipe gives it, or some of it. */
 const PASSES_ON = new Set(['where-object', 'sort-object', 'select-object', 'get-unique', 'tee-object'])
-const CHANGES_FOLDER = new Set(['set-location', 'push-location', 'pop-location'])
 /** What has the names of files and folders as they are, of a file that PowerShell found. */
 const NAMES_ITSELF = /^(fullname|pspath|path|providerpath|literalpath|resolvedpath)$/i
 /** The drives of PowerShell that have no files, and nothing that stays after the line. */
@@ -179,7 +235,10 @@ const isAbsolute = (path: string) => /^(?:[\\/~\ue000]|[a-z]:)/i.test(path)
 /** The calls of a line of PowerShell, in the order in which their words end. */
 export function readPowerShell(text: string): Call[] {
   if (PLACES.test(text)) throw new UnreadableLine('The line has letters that Vecdo uses itself.')
-  const none = (): Names => ({ sets: new Map(), aliases: new Map(), moves: false, unsure: Number.POSITIVE_INFINITY })
+  const none = (): Names => ({
+    ...{ sets: new Map(), aliases: new Map(), moves: false, unsure: Number.POSITIVE_INFINITY },
+    ...{ drives: new Map(), goes: 'no', moving: new Set(), goesLater: false },
+  })
   const names = none()
   // The folder of .NET, which is another than that of PowerShell.
   if (/\bcurrentdirectory\s*=|\bsetcurrentdirectory\b/i.test(text)) names.moves = true
@@ -206,6 +265,15 @@ class Reader {
   #item: Value | null = null
   /** The block runs in a folder that Vecdo does not know, like one of Start-Job. */
   #away = false
+  /** Where the next command runs, and where Pop-Location goes back to. */
+  #where: Where = 'folder'
+  #left: Where[] = []
+  /** Where the blocks around it begin, and whether one of them may run later. */
+  #blocks: number[] = []
+  #later = false
+  /** The parts of the line, and how a block runs that stands here as a value. */
+  readonly #parts = new LineParts()
+  #ofBlock: { runs: Part['runs']; more?: More } = LATER
 
   constructor(text: string, names: Names, before: Names | null) {
     this.#text = text
@@ -216,6 +284,7 @@ class Reader {
 
   read(): Call[] {
     this.#statements('')
+    if (this.#parts.isPlain) for (const each of this.#calls) delete each.part
     return this.#calls
   }
 
@@ -288,9 +357,20 @@ class Reader {
 
   /** The statements up to a ) or }, or to the end: what they give, one after the other. */
   #statements(close: '' | ')' | '}'): Value {
+    if (close === '') return this.#body('')
+    this.#parts.open('surely')
+    try {
+      return this.#body(close)
+    } finally {
+      this.#parts.close()
+    }
+  }
+
+  #body(close: '' | ')' | '}'): Value {
     const all: Value[] = []
     for (;;) {
       this.#space(true)
+      this.#parts.next(';')
       const c = this.#char()
       if (c === ';') {
         this.#at++
@@ -326,9 +406,12 @@ class Reader {
       case 'return':
       case 'exit':
       case 'throw':
+        if (keyword === 'return') this.#parts.mayEnd()
+        if (keyword === 'throw') this.#parts.throws()
         return /^(?:[;\n)}]|$)/.test(this.#char()) ? null : this.#pipeline()
       case 'break':
       case 'continue':
+        this.#parts.mayEnd()
         this.#take(/[\w$]+/y)
         return null
       case 'using':
@@ -347,7 +430,7 @@ class Reader {
         this.#space(true)
         if (this.#char() === '(') this.#parameters()
         this.#space(true)
-        this.#block(null)
+        this.#block(null, 'later', LATER)
         return null
       }
       case 'foreach':
@@ -365,10 +448,15 @@ class Reader {
         }
         if (this.#char() === '(') {
           this.#at++
+          // What a loop looks at runs again too.
+          const again = /^(?:while|until|for)$/.test(keyword)
+          if (again) this.#parts.open('surely', LOOPS.more)
           this.#scope(() => this.#statements(')'))
+          if (again) this.#parts.close()
           this.#space(true)
         }
-        if (this.#char() === '{') this.#block(keyword === 'catch' || keyword === 'trap' ? null : this.#item)
+        const item = keyword === 'catch' || keyword === 'trap' ? null : this.#item
+        if (this.#char() === '{') this.#block(item, 'here', BLOCKS[keyword] ?? { runs: 'maybe' })
         return unknown(this.#since(from))
       }
     }
@@ -387,7 +475,7 @@ class Reader {
       this.#expect(')')
       this.#set(name[1] ?? name[2] ?? '', { ...value, each: true })
       this.#space(true)
-      this.#block(this.#item)
+      this.#block(this.#item, 'here', LOOPS)
     })
   }
 
@@ -413,7 +501,7 @@ class Reader {
         if (c === '') throw new UnreadableLine('The line ends too early.')
         const from = this.#at
         if (c === ';') this.#at++
-        else if (c === '{') this.#block(null)
+        else if (c === '{') this.#block(null, 'here', LOOPS)
         else if (startsValue(c)) this.#operand()
         else this.#bare('')
         if (this.#at === from) throw new UnreadableLine('Vecdo cannot follow the switch.')
@@ -432,17 +520,114 @@ class Reader {
       this.#unset(braced ?? name ?? '')
   }
 
-  /** A script block { … }: its commands are read here, wherever it runs. */
-  #block(item: Value | null): Value {
+  /**
+   * A script block { … }: its commands are read here, wherever it runs, `here` for one that a statement runs in its place.
+   * `part`: how the line runs it.
+   */
+  #block(item: Value | null, runs: 'here' | 'later' = 'later', part = this.#ofBlock): Value {
     if (this.#char() !== '{') throw new UnreadableLine('The line has no { where one belongs.')
-    this.#at++
-    const outer = this.#item
+    const outerPart = this.#ofBlock
+    this.#ofBlock = LATER
+    this.#parts.open(part.runs, part.more)
+    const from = this.#at++
+    const outer = { item: this.#item, where: this.#where, left: this.#left, later: this.#later }
+    const goes = this.#before !== null && this.#before.goes !== 'no'
+    const somewhere: Where = goes ? null : 'folder'
     this.#item = item
+    // Another round of a loop, or one that runs later, may begin anywhere where the line goes.
+    if (runs === 'later' || this.#before?.moving.has(from)) this.#where = somewhere
+    this.#left = [...this.#left]
+    this.#later ||= runs === 'later'
+    this.#blocks.push(from)
     try {
       return { words: ['{}'], block: this.#scope(() => this.#statements('}')) }
     } finally {
-      this.#item = outer
+      this.#parts.close()
+      this.#ofBlock = outerPart
+      this.#blocks.pop()
+      const moved = this.#names.moving.has(from)
+      this.#item = outer.item
+      this.#where = moved ? somewhere : outer.where
+      this.#left = moved ? [] : outer.left
+      this.#later = outer.later
     }
+  }
+
+  // Places.
+
+  /**
+   * The word of a path with the key of the registry, or the place of another drive, that it means: a drive that the line
+   * made by what it stands for, and a name alone from where the line is. `$()` for a part that Vecdo cannot tell.
+   */
+  #placed(word: string): string {
+    const [, drive = '', rest = ''] = /^(\w+):(?!:)[\\/]?(.*)$/s.exec(word) ?? []
+    const root = drive === '' ? undefined : this.#before?.drives.get(drive.toLowerCase())
+    // A folder from where the line was then, and not from where it goes.
+    const isFrom = this.#before?.moves === true && !/^(?:[\\/~$]|\w+:)/.test(root ?? '')
+    if (root !== undefined) return within(isFrom ? '$()' : root, rest)
+    if (IN_FOLDERS.test(word) && word !== '~') {
+      // The place where the line is, also by its variable.
+      const [, here, more = ''] = /^(\ue001|\$PWD|\$\{PWD\})[\\/]?(.*)$/is.exec(word) ?? []
+      return here === undefined ? word : this.#from(more, word)
+    }
+    return drive !== '' || word.includes('::') || /^[$`]/.test(word) ? word : this.#from(word, word)
+  }
+
+  #from(rest: string, word: string): string {
+    const where = this.#before?.goesLater ? null : this.#where
+    if (where === 'folder') return word
+    return where === null ? within('$()', rest) : within(where.place, rest)
+  }
+
+  /** Whether the line goes to a key of the registry for sure, so that a name alone may be one. */
+  #isInKey(): boolean {
+    return this.#before?.goes === 'yes' && (this.#before.goesLater || this.#where !== 'folder')
+  }
+
+  /** A method that goes somewhere, as the command that does the same. */
+  #goes(name: string, target: Value | undefined, stack: boolean): void {
+    const place = this.#goTo(name, target, stack)
+    const words = place === undefined ? (target ? this.#final(target) : []) : [place]
+    this.#push([name, ...words, ...(stack ? NAMED_STACK : [])])
+  }
+
+  /** Goes where a command like Set-Location goes: the word of the place where the policy could not follow its own word. */
+  #goTo(name: string, target: Value | undefined, stack: boolean): string | undefined {
+    this.#names.moves = true
+    for (const block of this.#blocks) this.#names.moving.add(block)
+    const [word, ...others] = target ? this.#final(target) : []
+    let place: string | undefined
+    if (name === 'pop-location')
+      this.#where =
+        (stack ? undefined : this.#left.pop()) ??
+        (this.#before === null || this.#before.goes === 'no' ? 'folder' : null)
+    else {
+      if (name === 'push-location') this.#left.push(stack ? null : this.#where)
+      if (word === undefined && name === 'push-location') return undefined
+      // FileSystem::C:\x is the folder C:\x, and a drive of the line the folder that it was made for.
+      // ~ is the home folder, but from a key of the registry, which has none, the line may stay there.
+      const isHome = word === '~'
+      const placed = word === undefined ? '' : isHome ? word : this.#placed(word)
+      const to = placed.replace(/^(?:[\w.]+\\)?filesystem::/i, '')
+      if (to !== word && word !== undefined) place = to
+      // From a key that may not be there, a name alone may go to a folder as well.
+      const isFromKey =
+        this.#where !== 'folder' && word !== undefined && !/^(?:[\\/~$`\ue000\ue001]|[\w.\\]+:)/.test(word)
+      if (word === undefined || others.length > 0 || /^[-+]\d*$/.test(word))
+        this.#where = this.#where === 'folder' && word === undefined ? 'folder' : null
+      else if (IN_FOLDERS.test(to)) this.#where = isHome && this.#where !== 'folder' ? null : 'folder'
+      else if (/^[$`]/.test(to)) this.#where = null
+      else if (/^\w{2,}:|::/.test(to)) {
+        this.#where = { place: to }
+        place = isFromKey ? '$()' : to
+      } else this.#where = 'folder'
+    }
+    if (this.#where !== 'folder') {
+      const sure = this.#where !== null && /^(?:hk\w+:|(?:[\w.]+\\)?registry::)/i.test(this.#where.place)
+      if (sure || this.#names.goes === 'no') this.#names.goes = sure ? 'yes' : 'maybe'
+      if (this.#later) this.#names.goesLater = true
+    }
+    return place
   }
 
   // Variables.
@@ -506,6 +691,7 @@ class Reader {
         }
       }
       if (this.#starts('&&') || this.#starts('||')) {
+        this.#parts.next(this.#char() === '&' ? '&&' : '||')
         this.#at += 2
         this.#space(true)
         this.#element(null)
@@ -516,7 +702,10 @@ class Reader {
         value = this.#element(value)
       } else {
         // In the background.
-        if (this.#char() === '&') this.#at++
+        if (this.#char() === '&') {
+          this.#at++
+          this.#parts.next('&')
+        }
         return value.value
       }
     }
@@ -533,7 +722,10 @@ class Reader {
       if (c === '.') this.#names.unsure = 0
       const outer = this.#item
       if (pipe) this.#item = pipe.value
+      const outerPart = this.#ofBlock
+      this.#ofBlock = pipe ? LOOPS : { runs: 'maybe' }
       const program = this.#argument()
+      this.#ofBlock = outerPart
       this.#item = outer
       return this.#command(program, pipe)
     }
@@ -601,6 +793,17 @@ class Reader {
     const targets: { name: string; whole: boolean }[] = []
     const typed: string[] = []
     let last = -1
+    // What stands after -and, -or, ?? or ? may not run.
+    let isAside = false
+    const aside = () => {
+      if (!isAside) this.#parts.open('maybe')
+      isAside = true
+    }
+    const ended = <T>(given: T): T => {
+      if (isAside) this.#parts.close()
+      isAside = false
+      return given
+    }
     for (;;) {
       this.#space(typeof parts.at(-1) === 'string')
       if (this.#at === last || parts.length > MAX_LIST) throw new UnreadableLine('Vecdo cannot follow the line.')
@@ -611,7 +814,8 @@ class Reader {
       const assigns = this.#take(/(?:\?\?|[-+*/%])?=/y)?.[0]
       if (assigns) {
         this.#space(true)
-        const given = this.#inside(() => this.#statement())
+        if (assigns === '??=') aside()
+        const given = ended(this.#inside(() => this.#statement()))
         // Also of $a = $b = …, where the second gives nothing to a pipe, but its value to the first.
         const value = given && (given.words.length > 0 || given.table) ? given : unknown(this.#since(last))
         const [target] = targets
@@ -624,7 +828,7 @@ class Reader {
       if (startsValue(c) || (/[\d.]/.test(c) && this.#isNumber())) {
         const operand = this.#operand()
         // What follows is a statement of its own.
-        if (operand.ends) return { value: operand.value, keeps: true }
+        if (operand.ends) return ended({ value: operand.value, keeps: true })
         if (typeof parts.at(-1) === 'object') throw new UnreadableLine('Vecdo cannot follow the line.')
         if (operand.name !== undefined) targets.push({ name: operand.name, whole: operand.whole === true })
         if (operand.type !== undefined) typed.push(operand.type)
@@ -638,15 +842,19 @@ class Reader {
         for (const [, braced, name] of this.#since(from).matchAll(new RegExp(VARIABLE.source, 'g')))
           this.#unset(braced ?? name ?? '')
         parts.push(unknown(this.#since(from)))
-      } else if (operator !== undefined) parts.push(operator.replace(DASH, '-'))
+      } else if (operator !== undefined) {
+        const sign = operator.replace(DASH, '-')
+        if (/^(?:-and|-or|\?\??)$/.test(sign)) aside()
+        parts.push(sign)
+      }
       // No word belongs here, so what follows it may be another thing than this takes it for.
       else throw new UnreadableLine('Vecdo cannot follow the line.')
     }
     const [target] = targets
-    return {
+    return ended({
       value: calculated(parts) ?? unknown(this.#since(from)),
       ...(parts.length === 1 && target?.whole ? { variable: target.name } : {}),
-    }
+    })
   }
 
   /**
@@ -671,7 +879,11 @@ class Reader {
       }
       const name = found[1] ?? found[2] ?? ''
       const end = this.#at
+      // $a?.b(…) is of a variable whose name ends with ?, which mostly has no value, so that no method of it runs.
+      const isAside = name.endsWith('?')
+      if (isAside) this.#parts.open('maybe')
       const value = this.#after(this.#valueOf(name), from)
+      if (isAside) this.#parts.close()
       // Another name for a table, or one of its methods, may change it.
       if (value.table ? this.#at === end : this.#valueOf(name).table && this.#since(end).includes('('))
         this.#unset(name)
@@ -769,6 +981,8 @@ class Reader {
   /** The properties, methods and places right after a value, like .FullName, .Delete() or [0]. */
   #after(first: Value, from: number, type?: string): Value {
     let value = first
+    // What stands after ?. may not run.
+    let isAside = false
     for (let ofType = type; ; ofType = undefined) {
       const c = this.#char()
       if (c === '[') {
@@ -784,7 +998,14 @@ class Reader {
         continue
       }
       const dot = this.#take(/\?\.(?=[\w'"$({])|::|\.(?:[^\S\n]*\n\s*)?(?=[\w'"$({])/y)
-      if (!dot) return value
+      if (!dot) {
+        if (isAside) this.#parts.close()
+        return value
+      }
+      if (dot[0].startsWith('?') && !isAside) {
+        isAside = true
+        this.#parts.open('maybe')
+      }
       const word = this.#take(/\w+/y)?.[0]
       const name = word ?? this.#inside(() => this.#plainName())
       if (this.#char() === '(' || (this.#char() === '{' && /^(?:foreach|where)$/i.test(name)))
@@ -814,7 +1035,11 @@ class Reader {
   #method(value: Value, name: string, from: number, type?: string): Value {
     const outer = this.#item
     const method = name.toLowerCase()
-    if (method === 'foreach' || method === 'where') this.#item = { ...value, each: true }
+    const outerPart = this.#ofBlock
+    if (method === 'foreach' || method === 'where') {
+      this.#item = { ...value, each: true }
+      this.#ofBlock = LOOPS
+    }
     let given: Value[]
     try {
       if (this.#char() === '{') given = [this.#block(this.#item)]
@@ -823,6 +1048,7 @@ class Reader {
         given = this.#inside(() => this.#list(')'))
       }
     } finally {
+      this.#ofBlock = outerPart
       this.#item = outer
     }
     const [first = { words: [] }, ...more] = given
@@ -842,8 +1068,31 @@ class Reader {
     else if (/^delete(?:file|folder|directory)$/.test(method)) this.#deletes(first)
     else if (/^deletesubkey(?:tree)?$/.test(method)) this.#push(['Remove-ItemProperty', ...this.#final(first)])
     // A key of the registry that is opened to write in it, or made: what goes in there is not in this call.
-    else if (method === 'createsubkey' || (method === 'opensubkey' && more.length > 0))
-      this.#push(['Set-ItemProperty', ...this.#final(first), '$()', '$()'])
+    else if (method === 'createsubkey' || (method === 'opensubkey' && more.length > 0)) {
+      const keys = this.#final(first)
+      this.#push(['Set-ItemProperty', ...keys, '$()', '$()'])
+      return { words: keys.map((key) => `Registry::${key}`), kind: 'path' }
+    }
+    // Of a key of the registry, like (Get-Item HKCU:\\…).SetValue('name', 'value').
+    else if (method === 'setvalue' && more.length > 0) this.#writesKey(value, first, more[0])
+    // Of WScript.Shell too: the last part is the name of the value, and none that of the key.
+    else if (method === 'regwrite')
+      for (const word of this.#final(first)) {
+        const [, key = word, property = ''] = /^(.*)\\([^\\]*)$/s.exec(word) ?? []
+        this.#push([
+          'reg',
+          'add',
+          key,
+          '/v',
+          property || '(default)',
+          '/d',
+          this.#final(more[0] ?? NOTHING_SAID).join(' '),
+        ])
+      }
+    // Of $ExecutionContext.SessionState.Path.
+    else if (method === 'setlocation') this.#goes('set-location', first, false)
+    else if (/^(?:push|pop)\w*location$/.test(method))
+      this.#goes(method.startsWith('push') ? 'push-location' : 'pop-location', undefined, !isDefaultStack(first))
     // Of WScript.Shell, whose shortcut is written by Save, and of System.Net.WebClient.
     else if (method === 'createshortcut') this.#push(['Set-Content', ...this.#final(first), '$()'])
     else if (/^downloadfile(?:async|taskasync)?$/.test(method))
@@ -886,7 +1135,11 @@ class Reader {
     } else if (/scriptblock$/.test(type) && method === 'create') this.#runs(first)
     else if (type === 'microsoft.win32.registry' && method === 'setvalue')
       this.#push(['Set-ItemProperty', ...given.slice(0, 3).flatMap((each) => this.#final(each))])
-    else if (type === 'environment' && method === 'getfolderpath' && /^(?:common)?startup$/i.test(first.words[0] ?? ''))
+    else if (
+      type === 'environment' &&
+      method === 'getfolderpath' &&
+      /^(?:(?:common)?startup|7|24)$/i.test(first.words[0] ?? '')
+    )
       return { words: ['$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'], kind: 'path' }
     else if (type === 'environment' && method === 'setenvironmentvariable') {
       this.#push(['Set-Item', ...this.#final(first).map((name) => `env:${name}`), ...this.#final(second)])
@@ -1069,10 +1322,13 @@ class Reader {
     if (pipe) this.#item = pipe.value
     // Windows PowerShell runs its jobs in the folder Documents.
     if (known.includes('start-job')) this.#away = true
+    const outerPart = this.#ofBlock
+    this.#ofBlock = known.every((name) => RUNS_BLOCKS.has(name)) ? LOOPS : LATER
     let given: Argument[]
     try {
       given = this.#given(known.some(isOwn), outputs, appends)
     } finally {
+      this.#ofBlock = outerPart
       this.#item = outerItem
       this.#away = outerAway
     }
@@ -1187,10 +1443,16 @@ class Reader {
       case 'clear-content': {
         const all = together([paths(), ...splat, ...(pipe ? [pipe.value] : [])])
         const given = all.words.length > 0 || (!pipe && places.length === 0 && named.size === 0) ? all : NOTHING_SAID
-        const words = this.#final(given).map((word) =>
-          word.replace(/^(?:microsoft\.powershell\.core\\)?filesystem::/i, ''),
-        )
-        const others = words.filter((word) => OTHER_DRIVE.test(word) && !HARMLESS_DRIVE.test(word))
+        const words = this.#final(given)
+          .map((word) => word.replace(/^(?:microsoft\.powershell\.core\\)?filesystem::/i, ''))
+          .map((word) => {
+            const placed = this.#placed(word)
+            return placed.startsWith('$()') && !this.#isInKey() ? word : placed
+          })
+        // No file has what Clear-Item clears, so one that Vecdo cannot tell may be a key.
+        const isOther = (word: string) =>
+          name === 'clear-item' && /^\$/.test(word) ? !IN_FOLDERS.test(word) : OTHER_DRIVE.test(word)
+        const others = words.filter((word) => isOther(word) && !HARMLESS_DRIVE.test(word))
         const own = words.filter((word) => !others.includes(word))
         // Like a key of the registry.
         if (others.length > 0) this.#push(['Remove-ItemProperty', ...others])
@@ -1268,12 +1530,14 @@ class Reader {
       case 'set-item':
       case 'new-item': {
         const path = paths()
-        // An alias, like Set-Item alias:g git.
-        const [alias] = path.words
-        if (alias !== undefined && /^alias:/i.test(alias))
-          this.#alias(alias.replace(/^alias:[\\/]?/i, ''), named.get('value') ?? places[1])
         const child = named.get('name')
         const result = push(this.#flat(program, given))
+        const [own, ...others] = places
+        const key =
+          named.get('path') ?? named.get('literalpath') ?? named.get('lp') ?? named.get('pspath') ?? pipe?.value ?? own
+        const at = key && child && name === 'new-item' ? joined(key, child) : (key ?? child)
+        const text = named.get('value') ?? (name === 'set-item' ? (key === own ? others : places)[0] : undefined)
+        if (at && text) this.#writesKey(at, { words: ['(default)'] }, text, pipe !== null)
         const value = child && path.words.length > 0 ? joined(path, child) : (child ?? path)
         if (name === 'set-item' || value.words.length === 0) return result
         return { ...result, value: { words: value.words, kind: 'path', maybe: true } }
@@ -1293,15 +1557,104 @@ class Reader {
       case 'invoke-wmimethod':
         this.#push(['Invoke-Expression', '$()'])
         return push(this.#flat(program, given))
+      case 'set-itemproperty':
+      case 'new-itemproperty': {
+        const result = push(this.#flat(program, given), this.#fed(pipe))
+        const { key, rest } = this.#keyOf(named, places, splat, pipe)
+        const property = named.get('name') ?? rest.shift()
+        const text =
+          named.get('value') ?? rest[0] ?? (splat.length > 0 || named.has('inputobject') ? NOTHING_SAID : undefined)
+        this.#writesKey(key, property ?? NOTHING_SAID, text, pipe !== null || text === NOTHING_SAID)
+        return result
+      }
+      case 'copy-itemproperty':
+      case 'move-itemproperty':
+      case 'rename-itemproperty':
+      case 'copy-item':
+      case 'move-item':
+      case 'rename-item': {
+        const result = push(this.#flat(program, given), this.#fed(pipe))
+        const { key, rest } = this.#keyOf(named, places, splat, pipe)
+        const renames = name.startsWith('rename')
+        const property = named.get('name') ?? (name.endsWith('property') ? rest[renames ? 0 : 1] : undefined)
+        const to = renames
+          ? name === 'rename-item'
+            ? joined(joined(key, { words: ['..'] }), named.get('newname') ?? rest[0] ?? NOTHING_SAID)
+            : key
+          : (named.get('destination') ?? rest[0])
+        const written = name === 'rename-itemproperty' ? (named.get('newname') ?? rest.at(-1)) : property
+        // What stood there before is not in the line.
+        if (to) this.#writesKey(to, written ?? NOTHING_SAID, NOTHING_SAID, false, name.endsWith('item'))
+        return result
+      }
+      case 'new-psdrive': {
+        const [drive, provider, root] = ['name', 'psprovider', 'root'].map((each, n) => {
+          const before = ['name', 'psprovider', 'root'].slice(0, n).filter((one) => named.has(one)).length
+          return named.get(each) ?? places[n - before]
+        })
+        const [word = '$()'] = root ? this.#final(root) : []
+        const place = this.#placed(word)
+        const whole =
+          provider?.words.length === 1 && /registry$/i.test(provider.words[0] ?? '') && !/^hk\w+:|::/i.test(place)
+            ? `Registry::${place}`
+            : place
+        for (const each of drive ? this.#final(drive) : []) {
+          const key = each.toLowerCase()
+          this.#names.drives.set(key, this.#names.drives.has(key) || splat.length > 0 ? '$()' : whole)
+        }
+        return push(this.#flat(program, given))
+      }
+      case 'set-location':
+      case 'push-location':
+      case 'pop-location': {
+        const target =
+          named.get('path') ?? named.get('literalpath') ?? named.get('lp') ?? named.get('pspath') ?? places[0]
+        const stack = named.has('stackname')
+        const place = this.#goTo(name, target ?? splat[0] ?? pipe?.value, stack)
+        // With the whole name of the place, as the policy goes along with a folder only.
+        const to = place !== undefined ? [place] : stack && target ? this.#final(target) : undefined
+        const words = to ? [program, ...to, ...(stack ? NAMED_STACK : [])] : this.#flat(program, given)
+        return push(words, this.#fed(pipe))
+      }
       case 'import-module':
         this.#module(together([...[named.get('name')].flatMap((each) => each ?? []), ...places, ...splat]))
         return push([program])
       case 'start-process':
         return push(this.#flat(program, given, ','))
       default: {
-        if (CHANGES_FOLDER.has(name)) this.#names.moves = true
         const result = push(this.#flat(program, given), this.#fed(pipe))
         return PASSES_ON.has(name) && pipe && !named.has('expandproperty') ? { ...result, value: pipe.value } : result
+      }
+    }
+  }
+
+  /** The key or the folder that a command names, from its words or from its pipe, and what stands after it. */
+  #keyOf(named: Map<string, Value>, places: Value[], splat: Value[], pipe: Pipe | null): { key: Value; rest: Value[] } {
+    const own = ['literalpath', 'path', 'pspath', 'lp'].flatMap((each) => named.get(each) ?? [])[0]
+    if (own) return { key: own, rest: [...places] }
+    if (pipe) return { key: pipe.value.words.length > 0 ? pipe.value : NOTHING_SAID, rest: [...places] }
+    const [first, ...rest] = places
+    return { key: first ?? (splat.length > 0 ? NOTHING_SAID : { words: [] }), rest }
+  }
+
+  /**
+   * What a command writes into a key of the registry, by the whole name of the key, where its own words say less: a name
+   * alone after Set-Location, a drive of the line, or what comes through a pipe. `item`: only where the place is a key.
+   */
+  #writesKey(key: Value, name: Value, text: Value | undefined, always = true, item = false): void {
+    if (text === undefined) return
+    for (const word of this.#final(key)) {
+      const placed = this.#placed(word)
+      const [value, property] = [this.#final(text).join(' '), this.#final(name)[0] ?? '$()']
+      // An alias, like Set-Item alias:g git, and another drive that is no registry, like env:.
+      const alias = /^alias:[\\/]*(.+)$/is.exec(placed)?.[1]
+      if (alias !== undefined) this.#alias(alias, text)
+      else if (/^(?:env|variable|function):/i.test(placed)) {
+        if (placed !== word) this.#push(['Set-Item', placed.replace(/:[\\/]+/, ':'), value])
+      } else if (!item || /^(?:hk\w+:|(?:[\w.]+\\)?registry::)/i.test(placed)) {
+        if (always || placed !== word || item) this.#push(['Set-ItemProperty', placed, property, value])
+        // What stands below it, as Get-ChildItem gives it.
+        if (key.maybe && !IN_FOLDERS.test(placed)) this.#push(['Set-ItemProperty', `${placed}\\$()`, property, value])
       }
     }
   }
@@ -1393,7 +1746,8 @@ class Reader {
   }
 
   #push(words: string[], more: Partial<Call> = {}): Call {
-    const call: Call = { words, stdin: '', ...more }
+    const call: Call = { words, stdin: '', ...more, part: this.#parts.here }
+    this.#parts.run()
     this.#calls.push(call)
     return call
   }
@@ -1431,6 +1785,9 @@ function nameOf(program: string): string {
   return Object.hasOwn(ALIASES, name) ? (ALIASES[name] ?? name) : name
 }
 
+/** Whether what a method like PopLocation gets is the stack that commands without -StackName use. */
+const isDefaultStack = ({ words }: Value) => words.length === 0 || /^(?:default)?$/i.test(words[0] ?? '')
+
 /** Whether it is a command of PowerShell, whose parameters may have their value after a :, and no other program. */
 function isOwn(name: string): boolean {
   return Object.hasOwn(VALUED, name) || /^[a-z]+-[a-z]+$/.test(name)
@@ -1461,6 +1818,17 @@ function joined(folder: Value, child: Value): Value {
     child.words.map((below) => sized(`${above.replace(/[\\/]+$/, '')}\\${below.replace(/^[\\/]+/, '')}`)),
   )
   return { ...folder, words: words.length <= MAX_WORDS ? words : ['$()'], kind: 'path' }
+}
+
+/** A path from a place, without its . and .., like HKCU:\\Software\\X for ..\\X from HKCU:\\Software\\Y. */
+function within(place: string, rest: string): string {
+  const [first = '', ...more] = place.split(/[\\/]+/)
+  const parts = more
+  for (const part of rest.split(/[\\/]+/)) {
+    if (part === '..') parts.pop()
+    else if (part !== '' && part !== '.') parts.push(part)
+  }
+  return sized([first, ...parts].join('\\'))
 }
 
 /** The words of a text as a program gets them from Windows. */

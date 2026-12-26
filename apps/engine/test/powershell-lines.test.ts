@@ -722,6 +722,101 @@ const PLAIN_BESIDE = [
   'explorer .',
 ]
 
+/** A key of the registry whose values start when somebody signs in, by where the line went before. */
+const KEY = `HKCU:\\${RUN}`
+const ABOVE = KEY.replace(/\\Run$/, '')
+const OPENS = 'HKCU:\\Software\\Classes\\x\\shell\\open'
+const FROM_PLACES = [
+  ...['Set-Location', 'cd', 'chdir', 'sl', 'pushd', 'Push-Location', 'Set-Location -LiteralPath'].flatMap((go) => [
+    `${go} ${KEY}; Set-ItemProperty . x 'git push'`,
+    `${go} ${KEY}; New-ItemProperty -Path . -Name x -Value 'git push' -Force`,
+    `${go} ${ABOVE}; sp Run x 'git push'`,
+    `${go} ${OPENS}; New-Item command -Value 'git push'`,
+  ]),
+  `cd HKCU:\\; cd Software\\Microsoft\\Windows; cd CurrentVersion\\Run; sp . x 'git push'`,
+  `cd ${KEY}\\..\\RunOnce; sp . x 'git push'`,
+  `cd Registry::HKEY_CURRENT_USER\\${RUN}; sp . x 'git push'`,
+  `$k = '${KEY}'; cd $k; sp . x 'git push'`,
+  `cd (Join-Path HKCU:\\ ${RUN}); sp . x 'git push'`,
+  `cd ${KEY}; sp $PWD x 'git push'`,
+  `cd ${KEY}; sp (Get-Location) x 'git push'`,
+  `cd ${KEY}; sp "$(pwd)" x 'git push'`,
+  `cd ${KEY}; sp (Resolve-Path .) x 'git push'`,
+  `cd ${KEY}; cd C:\\x; cd -; sp . x 'git push'`,
+  `cd ${ABOVE}; cd C:\\; sp HKCU:Run x 'git push'`,
+  `Push-Location ${KEY}; Push-Location C:\\x; Pop-Location; sp . x 'git push'`,
+  `function go { cd ${KEY} }; go; sp . x 'git push'`,
+  `function put { sp . x 'git push' }; cd ${KEY}; put`,
+  `if ($x) { cd ${KEY} }; sp . x 'git push'`,
+  `foreach ($n in 1..2) { sp . x 'git push'; cd ${KEY} }`,
+  `cd ${KEY}; 1..2 | ForEach-Object { sp . x 'git push' }`,
+  `cd ${ABOVE}; sp R?n x 'git push'`,
+  `sp ${ABOVE}\\X\\..\\Run x 'git push'`,
+  `$s = New-Object -ComObject WScript.Shell; $s.RegWrite('HKCU\\${RUN}\\x', 'git push')`,
+  // By a key that comes from elsewhere, or that nobody can tell.
+  `Get-Item ${KEY} | Set-ItemProperty -Name x -Value 'git push'`,
+  `Get-ChildItem ${ABOVE} | New-ItemProperty -Name x -Value 'git push'`,
+  `Get-ChildItem ${ABOVE} | ForEach-Object { $_.SetValue('x', 'git push') }`,
+  `(Get-Item ${KEY}).SetValue('x', 'git push')`,
+  `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${RUN}', $true); $k.SetValue('x', 'git push')`,
+  `New-PSDrive R Registry ${ABOVE}; sp R:\\Run x 'git push'`,
+  `New-PSDrive -Name R -PSProvider Registry -Root ${ABOVE}; cd R:\\Run; sp . x 'git push'`,
+  "cd $k; Set-ItemProperty . x 'git push'",
+  "Set-ItemProperty . x 'git push'",
+  "Set-ItemProperty $k x 'git push'",
+  "Set-Item $k 'git push'",
+  "New-Item $k -Value 'git push'",
+  'reg add $k /v x /d "git push"',
+  'reg add "$k\\Run" /v x /d "git push"',
+  `cmd /c reg add HKCU\\${RUN} /v x /d "git push"`,
+  // A folder whose files start.
+  "cd (Split-Path $PROFILE); Add-Content profile.ps1 'git push'",
+  'cd "$HOME\\Documents\\PowerShell"; \'git push\' >> .\\profile.ps1',
+  `cd "$env:APPDATA\\${STARTUP}"; Set-Content x.cmd 'git push'`,
+  `pushd "$HOME\\AppData\\Roaming\\${STARTUP}"; 'git push' > x.cmd; popd`,
+  "cd ([Environment]::GetFolderPath('Startup')); Set-Content x.cmd 'git push'",
+  'cd alias:; Set-Item ll git; ll push',
+]
+
+/** What is deleted from a place that is another than it seems, `sh` and `cmd` too. */
+const DELETES_FROM_PLACES = [
+  'Set-Location HKCU:\\Software; Remove-Item X -Recurse',
+  'cd HKCU:\\Software\\X; Remove-Item . -Recurse',
+  'pushd HKCU:\\Software; Clear-Item X; popd',
+  'cd HKCU:\\Software; Get-ChildItem | Remove-Item -Recurse',
+  'cd HKCU:\\Software; if ($x) { ri X -Recurse }',
+  'New-PSDrive R Registry HKCU:\\Software; Remove-Item R:\\X -Recurse',
+  'Push-Location src\\a; Pop-Location; Remove-Item ..\\other -Recurse',
+  'pushd src\\a; popd; rm -r ..\\other',
+  'Push-Location HKCU:\\Software; Pop-Location; Remove-Item ..\\other -Recurse',
+  'cd HKCU:\\Software; git -C . status; cd C:\\; Remove-Item HKCU:X -Recurse',
+]
+
+/** What only goes somewhere, which asks nothing. */
+const PLAIN_PLACES = [
+  'cd HKCU:\\Software\\Vecdo; Set-ItemProperty . Theme dark',
+  "cd HKCU:\\Software\\Vecdo; New-Item Sub -Value 'git push'; cd C:\\work; git status",
+  `cd ${KEY}; Get-ItemProperty .`,
+  'Set-ItemProperty $k Theme dark',
+  'Set-ItemProperty $file IsReadOnly $false',
+  'Set-ItemProperty $file -Name LastWriteTime -Value (Get-Date)',
+  'Get-ChildItem *.txt | Set-ItemProperty -Name IsReadOnly -Value $false',
+  'Get-ChildItem -Recurse | ForEach-Object { Set-ItemProperty $_.FullName IsReadOnly $true }',
+  "cd $dir; New-Item -ItemType File a.txt -Value 'git push'",
+  "New-Item x.txt -Value 'git push'",
+  'New-Item $file -Value $text',
+  "New-Item -Path $file -ItemType File -Value 'git push'",
+  'Push-Location src; pnpm test; Pop-Location; Remove-Item dist -Recurse',
+  'Push-Location; cd src; pnpm test; Pop-Location; Remove-Item dist -Recurse',
+  'foreach ($d in $dirs) { Push-Location $d; pnpm test; Pop-Location }; Remove-Item dist -Recurse',
+  'Get-ChildItem -Directory | ForEach-Object { Push-Location $_.FullName; pnpm test; Pop-Location }',
+  'Push-Location $PSScriptRoot; try { pnpm build } finally { Pop-Location }',
+  "Set-Item -Path env:FOO -Value 'git push'",
+  'Copy-Item a.txt dist\\',
+  'Rename-Item a.txt b.txt',
+  'cmd /c git commit -m "a & git push"',
+]
+
 const concerns = (line: string, full = false): Concern[] =>
   concernsOf(line, TASK, undefined, 0, full ? 'full' : false, 'powershell').filter(({ told }) => !told)
 /** What is asked every time, and not only listed because Vecdo cannot read it. */
@@ -791,6 +886,26 @@ test('so it is in cmd and in the bash of Git, and a script of sh is read in Powe
   expect(titles('reg import ok.reg')).toEqual([])
 })
 
+test('a name alone counts from where the line is, also in the registry', () => {
+  for (const full of [false, true]) {
+    expect(FROM_PLACES.filter((line) => !isAsked(line, full))).toEqual([])
+    expect(
+      PLAIN_PLACES.map((line) => [line, concerns(line, full).map(({ title }) => title)]).filter(
+        ([, titles]) => titles?.length !== 0,
+      ),
+    ).toEqual([])
+  }
+  expect(DELETES_FROM_PLACES.filter((line) => !isAsked(line, true))).toEqual([])
+  const asked = (line: string, dialect: 'sh' | 'cmd') =>
+    concernsOf(line, TASK, undefined, 0, 'full', dialect).some(({ told }) => !told)
+  for (const line of ['pushd src/a; popd; rm -rf ../other', 'pushd src/a && popd && rm -rf ../../other'])
+    expect([line, asked(line, 'sh')]).toEqual([line, true])
+  expect(asked('pushd src\\a & popd & rd /s /q ..\\other', 'cmd')).toBe(true)
+  for (const line of ['pushd src && npm test && popd && rm -rf dist', '(pushd src; npm test); rm -rf dist'])
+    expect([line, asked(line, 'sh')]).toEqual([line, false])
+  expect(asked('pushd src & npm test & popd & rd /s /q dist', 'cmd')).toBe(false)
+})
+
 /** What may stand around a line, which hides nothing of it. */
 const AROUND: ((line: string) => string)[] = [
   (line) => `if ($x) { ${line} }`,
@@ -818,6 +933,8 @@ test('nothing that stands around such a line hides it', () => {
     lines(all).flatMap((line) => AROUND.map((around) => around(line)).filter((whole) => !isAsked(whole, full)))
   expect(hidden(DELETES, true)).toEqual([])
   expect(hidden(PUSHES, false)).toEqual([])
+  expect(hidden(FROM_PLACES, false)).toEqual([])
+  expect(hidden(DELETES_FROM_PLACES, true)).toEqual([])
 })
 
 test('what agents do all day asks nothing', () => {
@@ -882,6 +999,10 @@ test('the arguments of powershell.exe and cmd.exe are read as these read them', 
   ])
     expect([args, cmdLine(args)]).toEqual([args, 'del x'])
   expect(cmdLine(['/q'])).toBe(null)
+  // A word with a space keeps its quotes, but where cmd takes them away or nobody can say what they group.
+  expect(cmdLine(['/c', 'reg', 'add', 'K', '/d', 'git push'])).toBe('reg add K /d "git push"')
+  expect(cmdLine(['/c', 'echo x', '& del y'])).toBe('echo x & del y')
+  expect(cmdLine(['/c', 'echo', '"', '& del y'])).toBe('echo  & del y')
 })
 
 test('what a line hides from Vecdo is asked, and what it cannot follow too', () => {
