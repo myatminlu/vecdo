@@ -68,6 +68,9 @@ export const AGENTS = [
   },
 ]
 export const GIT = 'Git for Windows'
+/** What a row of the setup says while its sign-in waits for the browser, and while its program is installed. */
+export const WAITS = /Signing in|Waiting/i
+export const INSTALLS = /Installing…|installer runs/i
 export const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
 
 // What is written down.
@@ -606,7 +609,7 @@ export async function signIn(see, { name }, known) {
       const found = pagesSince(known)[0]
       if (found) return found
       const row = (await setUp()).rows.find((row) => row.name === name)
-      if (Date.now() - began > 3_000 && !/Signing in|Waiting|Cancel/i.test(row.says))
+      if (Date.now() - began > 3_000 && !WAITS.test(row.says))
         throw new Error(`It stopped before any page: ${row.says}`)
       return null
     },

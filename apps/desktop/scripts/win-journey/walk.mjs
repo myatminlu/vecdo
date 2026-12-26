@@ -20,6 +20,7 @@ import {
   GIT,
   GUARD,
   hi,
+  INSTALLS,
   inGuard,
   inSetup,
   install,
@@ -49,6 +50,7 @@ import {
   vecdo,
   vecdoShows,
   view,
+  WAITS,
   windows,
 } from './user.mjs'
 
@@ -70,7 +72,7 @@ await step('agents', 'The agents install by themselves', async ({ see, shot }) =
   await sleep(4_000)
   await shot('installing')
   const all = await follow(see, 15 * 60, ({ rows }) =>
-    rows.every(({ says }) => !/Installing…|not there|Looking for/.test(says)),
+    rows.every(({ says }) => !INSTALLS.test(says) && !/not there|Looking for/.test(says)),
   )
   await shot('installed')
   const agents = await reading((client) => client.request('agent.list', {}))
@@ -97,11 +99,7 @@ for (const agent of AGENTS) {
       await shot('waits')
       // The browser comes back and says that the user did not agree, as after "Cancel" on the page.
       await comeBack(see, page, { error: 'access_denied' })
-      const all = await follow(
-        see,
-        60,
-        ({ rows }) => !/Signing in|Waiting/i.test(rows.find(({ name }) => name === agent.name).says),
-      )
+      const all = await follow(see, 60, ({ rows }) => !WAITS.test(rows.find(({ name }) => name === agent.name).says))
       await shot('after-refusal')
       if (!all) throw new Error('60 s after the browser said no, Vecdo still waits for it')
     },
@@ -144,8 +142,14 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   await shot('all')
   screen('all-screen')
   closeBrowsers()
-  see('The user closed the browser. Now they wait')
-  const all = await follow(see, 7 * 60, ({ rows }) => rows.every(({ says }) => !/Signing in|Waiting/i.test(says)))
+  see('The user closed the browser')
+  // Where there is no Cancel, they can only wait until Vecdo gives up.
+  for (const { name } of AGENTS)
+    await view.click({ text: 'Cancel', near: name, apart: others(name) }, 2).then(
+      () => see(`Cancelled that of ${name}`),
+      () => see(`The sign-in of ${name} has no Cancel`),
+    )
+  const all = await follow(see, 7 * 60, ({ rows }) => rows.every(({ says }) => !WAITS.test(says)))
   await shot('all-over')
   if (wrong.length > 0) throw new Error(wrong.join('. '))
   if (!all) throw new Error('After 7 minutes a sign-in still waits')
@@ -163,7 +167,7 @@ await step('git-install', 'Git, with the button of the setup', async ({ see, sho
   await view.click({ text: 'Install', near: GIT, apart: AGENTS.map(({ name }) => name) })
   await sleep(15_000)
   screen('asks')
-  const over = await follow(see, 6 * 60, ({ git }) => !/Installing/.test(git))
+  const over = await follow(see, 6 * 60, ({ git }) => !INSTALLS.test(git))
   await shot('git')
   screen('git-screen')
   const { path } = await reading((client) => client.request('git.find', {}))
@@ -198,7 +202,7 @@ await step(
     )
     await shot('opened-again')
     closeBrowsers()
-    if (inSetupAgain && /Signing in/i.test(rows[0].says)) throw new Error('It says "Signing in" after a new start')
+    if (inSetupAgain && WAITS.test(rows[0].says)) throw new Error('It says "Signing in" after a new start')
   },
   { blocks: false },
 )
@@ -237,7 +241,7 @@ const antigravity = async (see, shot, closed) => {
   await sleep(4_000)
   if (closed) closeBrowsers()
   await comeBack(see, page, { code: 'fake' })
-  const done = await follow(see, 60, ({ rows }) => !/Signing in|Waiting/i.test(rows[2].says))
+  const done = await follow(see, 60, ({ rows }) => !WAITS.test(rows[2].says))
   await sleep(2_000)
   await shot('signed-in')
   const { rows } = await setUp()

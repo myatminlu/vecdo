@@ -48,7 +48,7 @@ import {
 const projects = () => reading((client) => client.request('project.list', {}))
 const accounts = () => reading((client) => client.request('account.list', {}))
 const words = async () =>
-  `projects: ${(await projects()).map(({ name }) => name).join(', ') || 'none'}; accounts: ${(await accounts()).map(({ label }) => label).join(', ') || 'none'}`
+  `projects: ${(await projects()).map(({ name }) => name).join(', ') || 'none'}; accounts: ${(await accounts()).map(({ label, info }) => `${label} ${info?.signedIn ? 'signed in' : 'not signed in'}`).join(', ') || 'none'}`
 const marker = join(data, 'journey.txt')
 
 await computer()
@@ -100,7 +100,8 @@ await step('out-of-setup', 'The user comes out of the setup, with what they had'
   const gone = had.filter(({ path }) => !now.some((project) => project.path === path))
   if (gone.length > 0) throw new Error(`Projects are gone: ${gone.map(({ name }) => name).join(', ')}`)
   if (!existsSync(marker) || readFileSync(marker, 'utf8') !== 'kept') throw new Error('The data of Vecdo is gone')
-  if ((await accounts()).length === 0) throw new Error('No account is there')
+  if (!(await accounts()).some(({ info }) => info?.signedIn))
+    throw new Error('Claude Code and Codex were signed in before, and now no agent is')
 })
 
 if (!GUARD) await fullAccess([PROJECTS[0]])
