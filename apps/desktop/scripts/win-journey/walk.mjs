@@ -20,6 +20,7 @@ import {
   fullAccess,
   GIT,
   GUARD,
+  giveCode,
   givesWay,
   hi,
   INSTALLS,
@@ -255,38 +256,56 @@ await step(
   { blocks: false },
 )
 
-await step('fakes', 'The agents of the tests in the place of the real ones, signed in', async ({ see, shot }) => {
+/** The setup of a new user who has the fakes, where the logins of Claude Code and Codex are found. */
+const fakesShow = async (see) => {
   await forget()
-  putFakes()
   await open()
   await setupShows()
   await follow(see, 60, ({ rows }) => /Signed in/.test(rows[0].says) && /Signed in/.test(rows[1].says))
+}
+await step('fakes', 'The agents of the tests in the place of the real ones, signed in', async ({ see, shot }) => {
+  await endAll()
+  putFakes()
+  await fakesShow(see)
   await shot('signed-in')
   const { rows } = await setUp()
   if (!/Signed in/.test(rows[0].says) || !/Signed in/.test(rows[1].says)) throw new Error('They are not signed in')
 })
 
-/** The whole sign-in of Antigravity, the one that Vecdo does itself. `closed`: the user closes the browser before it is over. */
-const antigravity = async (see, shot, closed) => {
+/**
+ * The whole sign-in of Antigravity, the one that Vecdo does itself. `how`: the user closes the browser before it is over,
+ * or goes on with a code.
+ */
+const antigravity = async (see, shot, how = '') => {
   closeBrowsers()
-  const page = await signIn(see, AGENTS[2], new Set(programs().map(({ pid }) => pid)))
+  const known = new Set(programs().map(({ pid }) => pid))
+  const page = await signIn(see, AGENTS[2], known)
   await sleep(4_000)
-  if (closed) closeBrowsers()
-  await comeBack(see, page, { code: 'fake' })
+  if (how === 'closed') closeBrowsers()
+  if (how === 'code') await giveCode(see, shot, AGENTS[2], known, 'a-code')
+  else await comeBack(see, page, { code: 'fake' })
   const done = await follow(see, 60, ({ rows }) => !WAITS.test(rows[2].says))
   await sleep(2_000)
   await shot('signed-in')
   const { rows } = await setUp()
   if (!done || !/Signed in/.test(rows[2].says)) throw new Error(`Antigravity is not signed in: ${rows[2].says}`)
 }
+await step(
+  'fakes-antigravity-code',
+  'The sign-in of Antigravity with a code, as for a browser that cannot come back',
+  ({ see, shot }) => antigravity(see, shot, 'code'),
+  { blocks: false },
+)
 let signedIn = false
 await step('fakes-antigravity', 'The sign-in of Antigravity, and the browser stays open', async ({ see, shot }) => {
-  await antigravity(see, shot, false)
+  // With a code it was signed in, so this is a new user again.
+  await fakesShow(see)
+  await antigravity(see, shot)
   signedIn = true
 })
 if (!signedIn)
   await step('fakes-antigravity-closed', 'The same once more, with the browser closed', ({ see, shot }) =>
-    antigravity(see, shot, true),
+    antigravity(see, shot, 'closed'),
   )
 closeBrowsers()
 

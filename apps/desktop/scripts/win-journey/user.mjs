@@ -78,7 +78,7 @@ export const GIT = 'Git for Windows'
 export const isOwnGit = (path) => path.toLowerCase().startsWith(`${data.toLowerCase()}\\`)
 /** How long Vecdo may take to get it: the runner with an ARM processor unpacks it slowly. */
 const GIT_SECONDS = 15 * 60
-/** What a row of the setup says while its sign-in waits for the browser, and while its program is installed. */
+/** What a row of the setup says while its sign-in waits for the browser or a code, and while its program is installed. */
 export const WAITS = /Signing in|Waiting/i
 export const INSTALLS = /Installing…|installer runs/i
 export const others = (name) => AGENTS.map((agent) => agent.name).filter((other) => other !== name)
@@ -326,7 +326,7 @@ export async function reading(fn) {
 }
 
 // The setup.
-export const START = '^(Start using Vecdo|Open Vecdo|Continue|Start)$'
+export const START = '^Start using Vecdo$'
 export const inSetup = async () => (await view.text()).includes('Set up Vecdo')
 export const setupShows = () => until('The setup', inSetup, 90, 200)
 export const inVecdo = () => view.run(() => document.querySelector('nav[aria-label="Sidebar"]') !== null)
@@ -443,10 +443,8 @@ export const closeBrowsers = () => {
 export async function comeBack(see, page, answer) {
   const address = new URL(page.url)
   const back = address.searchParams.get('redirect_uri')
-  if (!back?.startsWith('http://')) {
-    see(`The page comes back to ${back}`)
-    return null
-  }
+  if (!back?.startsWith('http://'))
+    throw new Error(`The page does not come back to this computer, but goes to ${back}, which shows a code`)
   const url = new URL(back)
   for (const [name, value] of Object.entries(answer)) url.searchParams.set(name, value)
   url.searchParams.set('state', address.searchParams.get('state') ?? '')
@@ -743,6 +741,35 @@ export async function signIn(see, agent, known) {
   const began = Date.now()
   await view.click({ like: '^(Sign in|Try again|Retry)$', near: name, apart: others(name) })
   see(`Pressed "Sign in" of ${name}`)
+  const page = await pageOf(see, agent, known, began)
+  seePriority(see, `The browser that the sign-in of ${name} opened`, [page], false)
+  seePriority(see, `The sign-in of ${name}`, agentPrograms(agent, /\blogin\b/), false)
+  return page
+}
+
+/**
+ * Goes on with `code` where the browser cannot come back to this computer: the user closes its page with the error, and
+ * pastes what the next one shows. `shot` takes a picture before that.
+ */
+export async function giveCode(see, shot, agent, known, code) {
+  const { name } = agent
+  const here = { near: name, apart: others(name) }
+  closeBrowsers()
+  const began = Date.now()
+  await view.click({ text: 'Use a code instead', ...here })
+  see('Pressed "Use a code instead"')
+  const page = await pageOf(see, agent, known, began)
+  const back = new URL(page.url).searchParams.get('redirect_uri')
+  if (back?.startsWith('http://')) throw new Error(`The page shows no code, but comes back to ${back}`)
+  await view.click({ selector: 'input', like: '^Code of the sign-in page', ...here })
+  await view.type(code)
+  await shot('code')
+  await view.click({ text: 'Continue', ...here })
+  see('Pasted the code and pressed "Continue"')
+}
+
+/** The page that opens in the browser after a press of the user at `began`. */
+async function pageOf(see, { name }, known, began) {
   const page = await until(
     `The page of ${name} in the browser`,
     async () => {
@@ -757,8 +784,6 @@ export async function signIn(see, agent, known) {
   )
   known.add(page.pid)
   see(`${page.name} opened after ${((Date.now() - began) / 1_000).toFixed(1)} s with ${page.url}`)
-  seePriority(see, `The browser that the sign-in of ${name} opened`, [page], false)
-  seePriority(see, `The sign-in of ${name}`, agentPrograms(agent, /\blogin\b/), false)
   return page
 }
 

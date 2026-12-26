@@ -50,8 +50,12 @@ jobs:
       # Antigravity's own agy, from Google's installer, for windows-antigravity.test.ts, which never signs in.
       - shell: powershell
         run: irm https://antigravity.google/cli/install.ps1 | iex
-      # Fails when this image has no guard, instead of skipping its test.
-      - run: >-
+      # Fails when this image has no guard, instead of skipping its test. GitHub starts everything with a priority below
+      # normal, which all that is started inherits: give-way.test.ts then skips what it says of a sign-in, and the rest of it
+      # passes whatever the code does. So the tests get the usual priority first, as the engine of a user has it.
+      - shell: pwsh
+        run: >-
+          (Get-Process -Id $PID).PriorityClass = 'Normal';
           pnpm vitest run apps/engine/test/windows-helper.test.ts apps/engine/test/agent-process.test.ts
           apps/engine/test/windows-antigravity.test.ts apps/engine/test/powershell-modules.test.ts
           apps/engine/test/windows-stop.test.ts apps/engine/test/no-debugger.test.ts apps/engine/test/windows-network.test.ts
