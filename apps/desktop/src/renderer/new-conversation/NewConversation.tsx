@@ -360,7 +360,7 @@ export const NewConversation = memo(function NewConversation({
         repositories,
         ids: these,
       })
-      await client.request('turn.start', {
+      await client.write({
         ...{ id: these.turnId, chatId: chat.id, accountId: sendWith.account.id },
         ...{ model: sendWith.model, effort: sendWith.effort, text: words, attachments: uploadsOf(message.files) },
         ...(message.folders.length > 0 ? { folders: message.folders } : {}),

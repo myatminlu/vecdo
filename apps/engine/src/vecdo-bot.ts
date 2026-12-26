@@ -127,6 +127,8 @@ const DELAYS: BotDelays = {
 const SEEN_MS = 5 * 60_000
 /** What it did is kept this long. */
 const LOG_MS = 90 * 24 * HOUR_MS
+/** How long the engine can prove that the user wrote a message, a day longer than their words stand (in-their-place.ts). */
+const WORDS_MS = 8 * 24 * HOUR_MS
 /** What it needs of the gate that its answers go through (authority.ts). */
 type GateHere = Pick<
   Authority,
@@ -234,6 +236,7 @@ export class VecdoBot implements BotWakes {
     this.#last = now
     this.#awakeSince = now
     this.#store.forgetBotLog(now - LOG_MS)
+    this.#store.forgetWords(now - WORDS_MS)
     this.#store.onChange((change) => this.#heardChange(change))
     this.#lists = this.#store.listAside(1).length > 0
     this.#store.onDecision(({ aside }) => {

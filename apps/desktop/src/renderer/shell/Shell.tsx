@@ -799,7 +799,7 @@ export function Shell({ client }: { client: EngineClient }) {
       setPendingTasks((all) =>
         all.map((p) => (p.workspaceId === pending.workspaceId ? { ...p, createdChatId: chat.id } : p)),
       )
-      await client.request('turn.start', {
+      await client.write({
         id: pending.turnId,
         chatId: chat.id,
         accountId: pending.choice.account.id,

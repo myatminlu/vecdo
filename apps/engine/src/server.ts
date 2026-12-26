@@ -25,6 +25,7 @@ import {
   type Skill,
   searchWords,
   type VoiceEvent,
+  WORDS,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
@@ -43,6 +44,7 @@ import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
+import type { Because, InTheirPlace } from './in-their-place.ts'
 import { findGit } from './install.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
@@ -98,6 +100,7 @@ interface Parts {
   followUps: FollowUps
   vecdoBot: VecdoBot
   letDo: LetDo
+  inTheirPlace: InTheirPlace
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -160,6 +163,9 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   engine.confirmations.onChange((confirmations) => {
     for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
   })
+  // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
+  const own = new Connection(NO_SOCKET, engine, token)
+  engine.inTheirPlace.useRequests((method, params, because) => own.inTheirPlace(method, params, because))
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
@@ -181,6 +187,12 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
     },
   }
 }
+
+/** For what the engine asks itself: nobody hears anything, and nothing comes in. */
+const NO_SOCKET = {
+  ...{ OPEN: 1, readyState: 3, bufferedAmount: 0 },
+  ...{ on: () => {}, send: () => {}, close: () => {}, terminate: () => {} },
+} as unknown as WebSocket
 
 class Connection implements Viewer, Speaker {
   readonly #socket: WebSocket
@@ -718,10 +730,13 @@ class Connection implements Viewer, Speaker {
         this.#send({ type: 'result', id, result })
         return
       }
-      const result =
-        level === 'app' && this.#deviceId !== null
-          ? await this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
-          : await handler(parsed.data)
+      const run = async () => {
+        if (level !== 'app') return handler(parsed.data)
+        if (method === 'turn.start') return this.#written(params, parsed.data as Params<'turn.start'>, handler)
+        if (this.#deviceId === null) return handler(parsed.data)
+        return this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
+      }
+      const result = await run()
       this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError
@@ -732,6 +747,37 @@ class Connection implements Viewer, Speaker {
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }
+  }
+
+  /**
+   * Does a request for Vecdo Bot in the place of the user, which only `InTheirPlace` lets it. What needs a signature is
+   * signed by the app in which they asked for it, over exactly this request, so that it counts like one of their own.
+   */
+  async inTheirPlace(method: Method, params: unknown, because: Because): Promise<unknown> {
+    const parsed = methods[method].params.safeParse(params)
+    if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
+    const handler = this.#handlers[method] as (params: unknown) => unknown
+    if (!isProven(method) || covers(method, parsed.data).length === 0) return handler(parsed.data)
+    if (because.by !== 'words') throw new RequestError('unauthorized', 'Only the owner grants this')
+    const { messageId, words } = because
+    const said = await this.#confirmations.ask(this, method, params, { messageId, words: excerpt(words, []) })
+    return this.#granting(said.by, said.proof, method, params, parsed.data, handler)
+  }
+
+  /**
+   * Starts the turn of a message, and keeps beside it that the user wrote these words in an app of theirs, where that app
+   * signed them (`WORDS`). A message without it is one all the same, and lets nobody do anything.
+   */
+  #written(raw: unknown, params: Params<'turn.start'>, handler: (params: unknown) => unknown): unknown {
+    const { id, chatId, signed } = params
+    const { text } = raw as { text: string }
+    const words = { id, chatId, text }
+    const deviceId = this.#deviceId
+    const isKnown = this.#store.findTurn(id) ?? this.#store.findMessage(chatId, id)
+    const subjects = covers(WORDS, words)
+    if (isKnown || !signed || deviceId === null || text !== params.text || subjects.length === 0) return handler(params)
+    if (!this.#devices.verified(deviceId, signed, WORDS, words)) return handler(params)
+    return this.#devices.keeping(deviceId, signed, WORDS, words, subjects, () => handler(params))
   }
 
   /**

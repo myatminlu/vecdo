@@ -89,9 +89,11 @@ import {
   type VecdoBot,
   VOICE_DEFAULTS,
   type Way,
+  WORDS,
   type Woke,
   type Workspace,
   weekResetsAt,
+  wordsSubject,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import {
@@ -3238,24 +3240,23 @@ export class Store {
 
   /**
    * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
-   * task, an automation or a follow-up wrote in their place. `byVoice`: they said it, and Talk wrote it down.
+   * task, an automation or a follow-up wrote in their place. `id`: of the message. `byVoice`: they said it, and Talk
+   * wrote it down.
    */
-  ownerWords(chatId: string, most: number): { at: number; text: string; byVoice: boolean }[] {
+  ownerWords(chatId: string, most: number): { id: string; at: number; text: string; byVoice: boolean }[] {
     const rows = this.#db
-      .select({ event: events.event, at: events.at })
+      .select({ event: events.event, at: events.at, turnId: events.turnId })
       .from(events)
       .where(and(eq(events.chatId, chatId), this.#byUser()))
       .orderBy(desc(events.seq))
       .limit(most)
       .all()
     return rows
-      .flatMap(({ event, at }) =>
-        (event.type === 'turn.started' && !event.woke) || event.type === 'message.added'
-          ? event.byCorrection
-            ? []
-            : [{ at, text: event.text, byVoice: event.byVoice === true }]
-          : [],
-      )
+      .flatMap(({ event, at, turnId }) => {
+        if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
+        const id = event.type === 'message.added' ? event.id : turnId
+        return event.byCorrection ? [] : [{ id, at, text: event.text, byVoice: event.byVoice === true }]
+      })
       .toReversed()
   }
 
@@ -3532,6 +3533,22 @@ export class Store {
       .innerJoin(proofs, eq(proofs.id, granted.proofId))
       .where(eq(granted.what, what))
       .get()
+  }
+
+  /** Whether an app of the user signed the words of this message when they wrote it (`WORDS`). */
+  hasWords(messageId: string): boolean {
+    const row = this.findGranted(wordsSubject(messageId, '').what)
+    return row !== undefined && this.isGranted(wordsSubject(messageId, row.value))
+  }
+
+  /** Forgets what the user wrote before a time, when nothing goes by it any more: their messages stay as they are. */
+  forgetWords(before: number): void {
+    const old = this.#db
+      .select({ id: proofs.id })
+      .from(proofs)
+      .where(and(eq(proofs.method, WORDS), lt(proofs.at, before)))
+    const { changes } = this.#db.delete(granted).where(inArray(granted.proofId, old)).run()
+    if (changes > 0) this.#forgetProofs()
   }
 
   removeGranted(what: string): void {

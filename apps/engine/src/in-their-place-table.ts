@@ -1,0 +1,328 @@
+import { isGoverning, type Method, type Params } from '@vecdo/protocol'
+import { PAUSE, RESUME, wordsOf } from './vecdo-bot-owner.ts'
+
+// What Vecdo Bot may do in the place of the user, as the owner asked on 2026-12-26: all that they could press in the app,
+// because they said what they want and not because they pressed something. This is the one table of it, with every request
+// of a client, so that a new one cannot be forgotten: a request that is missing does not compile. in-their-place.ts goes
+// by it, and no tool of the bot decides any of this itself.
+
+/**
+ * Who has to want it.
+ *
+ * - `looks`: it only reads.
+ * - `itself`: it can be taken back and gives nobody more to do, so the bot does it by its own judgment to what it leads.
+ *   To a task or a project that the user leads themselves, it is `asked`.
+ * - `kept`: the same, and what it writes over or takes away the engine keeps first, with Undo.
+ * - `asked`: the user has to have asked for it in their own words, in this message or in one that still stands.
+ * - `askedNow`: the same, and only their message of this turn counts: what says what agents may do, what works later while
+ *   nobody is there, and what cannot be taken back.
+ * - `person`: only they themselves do it, like signing in, a key or paying. The bot says so once and opens the place.
+ * - `inside`: how an app and the engine talk to each other, which is nothing that anybody wants.
+ */
+export type Place = 'looks' | 'itself' | 'kept' | 'asked' | 'askedNow' | 'person' | 'inside'
+
+export interface Row<P = unknown> {
+  place: Place | ((params: P) => Place)
+  /** What it does, for the bot, the log and the check, like "Archive a task". */
+  does: string
+  /** How it is taken back, for the log and the report. */
+  back?: string
+  /** Where in the app only the user does it. */
+  where?: string
+  /** What it reads has words of tasks, files or pages in it, which the turn of the bot carries from then on. */
+  brings?: true
+  /**
+   * A tool does the work itself (`InTheirPlace.do`), because the request says that the user did it: what the bot writes to
+   * a task, and that it stopped one, is never written down as theirs.
+   */
+  own?: true
+  /** Also while the user stopped the bot or paused everything, because it is what ends that. */
+  whileStopped?: true
+  /** Words that ask for it for sure, so that no check has to be asked. `against`: those that ask for the opposite. */
+  says?: RegExp
+  against?: RegExp
+  /** It only stops something, so that "wait" asks for it. */
+  stops?: true
+  /** Whether it is done to everything in the app, which their words have to say then. */
+  toAll?: (params: P) => boolean
+}
+
+const looks = (does: string): Row => ({ place: 'looks', does })
+/** It reads what agents wrote, or files and pages. */
+const reads = (does: string): Row => ({ place: 'looks', does, brings: true })
+const itself = (does: string, back?: string): Row => ({ place: 'itself', does, ...(back ? { back } : {}) })
+const kept = (does: string): Row => ({ place: 'kept', does, back: 'Undo, for 7 days' })
+const asked = (does: string, back?: string): Row => ({ place: 'asked', does, ...(back ? { back } : {}) })
+const askedNow = (does: string, back?: string): Row => ({ place: 'askedNow', does, ...(back ? { back } : {}) })
+const person = (does: string, where: string): Row => ({ place: 'person', does, where })
+const inside = (does: string): Row => ({ place: 'inside', does })
+
+const ARCHIVE = wordsOf('archive|put (?:it |them |all )?away|clean (?:it |them |all )?up', 'သိမ်း(?:လိုက်|ပေး|ပါ)|archive')
+const RESTORE = wordsOf('restore|unarchive|bring (?:it |them )?back', 'ပြန်(?:ယူ|ထုတ်)')
+const DELETE = wordsOf('delete|remove|erase', 'ဖျက်')
+
+/** Every request of a client. */
+export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
+  hello: inside('Connect'),
+  'device.prove': inside('Prove a device'),
+  'device.list': looks('List the devices of the owner'),
+  'device.accept': person('Accept a device', 'Settings › Devices'),
+  'device.add': person('Add a device', 'Settings › Devices'),
+  'device.remove': person('Remove a device', 'Settings › Devices'),
+  'device.startOver': person('Start over as the first app', 'Settings › Devices'),
+  'device.terminal': person('Turn the key of the terminal on or off', 'Settings › Devices'),
+  'grant.unproven': looks('List what was allowed before the devices had keys'),
+  'grant.adopt': person('Take over what was allowed before', 'Settings › Devices'),
+  'confirmation.list': looks('List what a terminal asks the app'),
+  'confirmation.answer': person('Answer what a terminal asks', 'the app'),
+  'engine.watch': inside('Hear about every change'),
+  'engine.status': looks('Say how many turns run'),
+  'engine.quit': person('Quit Vecdo', 'the menu of Vecdo'),
+  'diagnostics.task': looks('Say which task the diagnostics would have'),
+  'diagnostics.collect': reads('Collect diagnostics'),
+
+  'settings.get': looks('Read the settings'),
+  // How the app looks can be taken back and lets nobody do more. All else says what agents may do.
+  'settings.set': {
+    place: (params) => (Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
+    does: 'Change settings',
+    back: 'the values from before, which the log has',
+  },
+  'service.get': looks('Say whether Vecdo starts with the computer'),
+  'service.set': askedNow('Let Vecdo start with the computer, or not', 'the same switch'),
+
+  'account.add': person('Add a login or an API key', 'Settings › Accounts'),
+  // A key is typed by nobody but them.
+  'account.change': {
+    place: ({ secret }) => (secret === undefined ? 'askedNow' : 'person'),
+    does: 'Change the monthly budget of an API key',
+    back: 'the amount from before, which the log has',
+    where: 'Settings › Accounts',
+  },
+  'account.list': looks('List the logins, with what is left of each'),
+  'account.rename': asked('Rename a login', 'the name from before'),
+  'account.remove': askedNow('Remove a login'),
+  'account.check': itself('Ask what is left of a login'),
+  'account.pause': asked('Pause a login, or let it be used again', 'the same switch'),
+  'account.login': person('Sign in to a login', 'Settings › Accounts'),
+  'account.follow': person('Follow the login of the CLI', 'Settings › Accounts'),
+  'account.separate': person('Give a login a folder of its own, which signs in anew', 'Settings › Accounts'),
+
+  'project.add': asked('Add a folder as a project', 'Remove from Vecdo, which leaves the folder'),
+  'project.computer': itself('Make the project of This computer'),
+  'project.clone': asked('Clone a repository as a project', 'Remove from Vecdo'),
+  'project.list': looks('List the projects'),
+  'github.repos': looks('List the repositories on GitHub'),
+  'project.rename': itself('Rename a project', 'the name from before'),
+  'project.repositories': asked('Choose the repositories of a project', 'the same list'),
+  'project.branches': looks('List the branches that a task can begin from'),
+  'project.prefetch': itself('Fetch a branch ahead of a new task'),
+  'branch.list': looks('List the branches'),
+  'branch.fetch': itself('Fetch the branches'),
+  'branch.sync': itself('Bring the branches up to date'),
+  'branch.cleanup': kept('Delete the merged branches'),
+  'branch.preview': looks("Say what switching the branch of the owner's own folder would do"),
+  'branch.switch': askedNow("Switch the branch of the owner's own folder", 'the branch from before'),
+  'project.connectGit': asked('Connect a project with its repository'),
+  'project.access': askedNow('Give a project Full access, or take it away', 'the same switch'),
+  // Off only takes something away.
+  'project.fullPermission': {
+    place: ({ on }) => (on === false ? 'asked' : 'askedNow'),
+    does: 'Turn full permission of a project on or off',
+    back: 'the same switch',
+  },
+  'project.hide': itself('Hide a project in the sidebar, or show it', 'the same switch'),
+  'project.remove': askedNow('Remove a project from Vecdo, which leaves its folder', 'Add the folder again'),
+
+  'workspace.create': itself('Make a task', 'Archive it'),
+  'workspace.addRepository': itself('Add a repository to a task'),
+  'workspace.move': itself('Move a task to another project', 'Move it back'),
+  'workspace.archive': { ...itself('Archive a task', 'Restore it'), says: ARCHIVE, against: RESTORE },
+  'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
+  'workspace.delete': { ...askedNow('Delete a task for good'), says: DELETE, against: ARCHIVE },
+  'workspace.list': looks('List the tasks'),
+  'storage.get': looks('Say what takes room'),
+  'storage.finished': looks('List the finished tasks that could be archived'),
+  'storage.sizes': looks('Say how big tasks are'),
+  'storage.clean': askedNow('Free room'),
+  'usage.get': looks('Say what was used'),
+  'limits.history': looks('Say how the limits of a login were'),
+  'workspace.changes': reads('List what a task changed'),
+  'workspace.update': itself('Bring the newest of main into a task'),
+  'workspace.diff': reads('Read what a task changed in a file'),
+  'workspace.files': reads('List the files of a task'),
+  'workspace.locate': looks('Find files of a task'),
+  'artifact.read': reads('Read a page that an agent made'),
+  'files.find': looks('Find files by name'),
+  'workspace.read': reads('Read a file of a task'),
+  'workspace.network': reads('List what a task reached on the internet'),
+  'workspace.apply': askedNow("Put the changes of a task into the owner's own folder", 'Take them out again'),
+  'workspace.unapply': askedNow("Take the changes of a task out of the owner's own folder", 'Put them in again'),
+
+  'terminal.open': person('Open a terminal of the owner', 'the panel of the task'),
+  'browser.host': inside('Show the browser of the tasks'),
+  'browser.result': inside('Answer for the browser of the tasks'),
+  'terminal.write': person('Type in a terminal of the owner', 'the panel of the task'),
+  'terminal.resize': inside('Resize a terminal'),
+  'terminal.close': person('Close a terminal of the owner', 'the panel of the task'),
+  'terminal.running': person('Say what runs in a terminal of the owner', 'the panel of the task'),
+  'voice.key': person('Give the key of Google for the voice', 'Settings › Voice and spelling'),
+  'voice.start': person('Speak', 'the microphone button'),
+  'voice.sound': inside('Send sound'),
+  'voice.done': inside('End what was said'),
+  'voice.stop': inside('Close the microphone'),
+  'voice.here': inside('Say what the window shows'),
+  'voice.mute': inside('Mute the microphone'),
+  'voice.answer': person('Answer what Talk shows', 'the app'),
+  'voice.today': looks('Say how long the microphone was open today'),
+
+  'chat.create': itself('Make another chat in a task'),
+  'chat.list': looks('List the chats'),
+  'chat.rename': itself('Rename a chat', 'the name from before'),
+  'chat.read': asked('Mark a chat as read', 'Mark it as unread'),
+  'chat.unread': asked('Mark a chat as unread', 'Mark it as read'),
+  'chat.search': reads('Search in all chats'),
+  'chat.watch': inside('Follow a chat'),
+  'chat.unwatch': inside('Stop following a chat'),
+  'turn.start': { ...itself('Write to a task', 'Stop it'), own: true },
+  'folder.describe': reads('Say what is in a folder'),
+  'attachment.read': reads('Read a file that was added to a message'),
+  'turn.stop': { ...itself('Stop a task', 'Write to it again'), says: PAUSE, against: RESUME, stops: true, own: true },
+  'pause.get': looks('Say what is paused'),
+  'pause.look': looks('Say how a pause would come'),
+  'pause.start': {
+    ...itself('Pause tasks', 'Resume them'),
+    ...{ says: PAUSE, against: RESUME, stops: true, own: true },
+    toAll: ({ chatIds, except = [] }) => chatIds === null && except.length === 0,
+  },
+  // What the user stopped or paused goes on only because they say so.
+  'pause.resume': {
+    ...askedNow('Let paused tasks go on', 'Pause them'),
+    ...{ says: RESUME, against: PAUSE, whileStopped: true, own: true },
+    toAll: ({ chatIds }) => chatIds === null,
+  },
+  'computer.now': looks('Say how this computer is'),
+  'computer.look': looks('Look at what uses this computer'),
+
+  'bot.get': looks('Read the board'),
+  'bot.switch': askedNow('Turn Vecdo Bot off'),
+  'bot.stop': { ...itself('Stop Vecdo Bot and all that it leads', 'Resume it'), stops: true, own: true },
+  'bot.resume': {
+    ...askedNow('Let Vecdo Bot go on after a stop', 'Stop it'),
+    ...{ says: RESUME, against: PAUSE, whileStopped: true },
+  },
+  'bot.hand': askedNow('Hand a task over to Vecdo Bot, or take it back', 'the same again, the other way'),
+  'bot.handProject': askedNow('Hand a project over to Vecdo Bot, or take it back', 'the same again, the other way'),
+  'bot.handEverything': askedNow('Hand everything over to Vecdo Bot, or take it back', 'Take everything back'),
+  'bot.manage': itself('Say who manages the tasks of a main chat', 'the other one'),
+  'bot.lend': askedNow('Lend Vecdo Bot a login below what is kept', 'Take it back'),
+  'bot.handOver': askedNow('Hand a kind of step over to Vecdo Bot', 'Take it back'),
+  // Vecdo Bot may do less from then on.
+  'bot.takeBack': asked('Take back what Vecdo Bot learned to do by itself'),
+  'bot.log': looks('Read what Vecdo Bot did'),
+  'bot.away': looks('Read what happened while the owner was away'),
+  'bot.awaySeen': asked('Put the card of what happened away'),
+  'bot.notes': looks('Read the notes of Vecdo Bot'),
+  'bot.note': itself('Write a note of Vecdo Bot'),
+
+  'turn.switch': { ...asked('Move a task to another login, model or effort', 'the ones from before'), own: true },
+  'turn.undo': kept('Undo what a turn changed'),
+  'context.read': reads('Read the rules and notes of a project'),
+  'context.write': askedNow('Write the rules or notes that agents follow', 'the text from before'),
+  'context.memoryDays': looks('List the days of the memory of a project'),
+  'context.readMemoryDay': reads('Read a day of the memory of a project'),
+  'agent.list': looks('List the CLIs of the agents'),
+  'agent.install': askedNow('Install or update a CLI'),
+  'agent.cancelUpdate': asked('Take back an update of a CLI that waits'),
+  'git.find': looks('Say which git there is'),
+  'import.scan': looks('Look for chats of the CLIs'),
+  'import.chats': reads('List the chats of the CLIs in a project'),
+  'import.open': asked('Go on with a chat of a CLI as a task'),
+  'checks.get': looks('Read the checks of a project'),
+  // What proves the work of the bot is not for the bot to choose.
+  'checks.set': askedNow('Change the checks of a project', 'the checks from before'),
+  'ci.get': looks('Read the CI of a project on this computer'),
+  'ci.set': askedNow('Change the CI of a project on this computer', 'the commands from before'),
+
+  'skill.list': looks('List the skills'),
+  'skill.look': looks('Look at skills before they are added'),
+  'skill.add': askedNow('Add skills', 'Remove them'),
+  'skill.write': askedNow('Write a skill', 'Remove it'),
+  'skill.read': reads('Read a skill'),
+  'skill.remove': askedNow('Remove a skill'),
+  'skill.update': askedNow('Update a skill'),
+  'mcp.list': looks('List the MCP servers'),
+  'mcp.add': askedNow('Add an MCP server', 'Remove it'),
+  'mcp.found': looks('List the MCP servers of the CLIs'),
+  'mcp.importFound': askedNow('Bring in the MCP servers of the CLIs', 'Remove them'),
+  'mcp.import': askedNow('Bring in MCP servers', 'Remove them'),
+  'mcp.login': person('Sign in to an MCP server', 'Settings › MCP and skills'),
+  'mcp.stopLogin': itself('End a sign-in to an MCP server that waits'),
+  'mcp.check': itself('Look whether an MCP server works'),
+  'mcp.remove': askedNow('Remove an MCP server'),
+  'mcp.trust': askedNow('Trust an MCP server, or not', 'the same switch'),
+  'mcp.folders': askedNow('Say which folders an MCP server gets', 'the folders from before'),
+
+  'decision.list': reads('List the questions and permissions'),
+  'passed.list': reads('Read what went on without a question'),
+  'decider.list': reads('Read what the Decider decided'),
+  'decider.lessons': looks('Read what the Decider learned'),
+  'decider.forget': askedNow('Let the Decider forget something'),
+  'decider.topics': looks('Say how well the Decider does'),
+  'decider.pause': askedNow('Pause the Decider for a kind of question', 'the same switch'),
+  'decider.rate': askedNow('Say whether the Decider was right', 'the other answer'),
+  // Of the tasks that it leads it answers with `answer_task`, by authority.ts.
+  'decision.answer': { ...askedNow('Answer a question of a task'), own: true },
+  'allowed.list': looks('List what is always allowed'),
+  'allowed.remove': asked('Take back something that is always allowed'),
+
+  'automation.list': looks('List the automations'),
+  'automation.save': askedNow('Make or change an automation', 'the automation from before'),
+  // Off only stops something.
+  'automation.switch': {
+    place: ({ on }) => (on ? 'askedNow' : 'asked'),
+    does: 'Turn an automation on or off',
+    back: 'the same switch',
+  },
+  'automation.remove': askedNow('Remove an automation'),
+  'automation.run': asked('Run an automation now', 'Stop its task'),
+  'automation.runs': looks('List the runs of an automation'),
+  'automation.notes': reads('Read the notes of an automation'),
+  'automation.writeNotes': askedNow('Write the notes of an automation', 'the notes from before'),
+  'idea.list': looks('List the ideas'),
+  'idea.save': itself('Keep an idea', 'Remove it'),
+  'idea.use': itself('Mark an idea as used, or not', 'the same again, the other way'),
+  'idea.remove': asked('Remove an idea'),
+  'preference.list': looks('List how the owner likes to work'),
+  'preference.save': askedNow('Write how the owner likes to work', 'Remove it'),
+  'preference.remove': askedNow('Forget how the owner likes to work in one thing'),
+  'followup.list': looks('List the follow-ups'),
+  'followup.change': itself('Change or cancel a follow-up'),
+  'followup.start': itself('Start a follow-up now'),
+
+  'backup.list': looks('List what Vecdo kept'),
+  'backup.inTheWay': looks('Say what an Undo would write over'),
+  'backup.undo': askedNow('Put back what Vecdo kept', 'Undo it: what it writes over is kept first'),
+  // The last way back of all.
+  'backup.remove': person('Remove what Vecdo kept', 'Settings › Storage'),
+  'local.list': looks('List the databases and servers of a project on this computer'),
+  'local.remove': kept('Remove a database or a server of a project on this computer'),
+
+  'secret.list': looks('List the names of the secrets of a task'),
+  'secret.add': person('Give a task a secret', 'the chat of the task'),
+  'secret.reveal': person('Show a secret', 'the chat of the task'),
+  'secret.remove': person('Remove a secret', 'the chat of the task'),
+}
+
+/**
+ * What only the app itself does and no request reaches, so that a tool gives the work (`InTheirPlace.do`). A name is added
+ * here with the tool that brings it.
+ */
+export const APP = {
+  'app.open': looks('Open a place in the app'),
+  'app.update': askedNow('Update Vecdo and start it again'),
+  'app.look': asked('Change how the app looks, like its theme', 'the same switch'),
+} satisfies Record<string, Row>
+
+export type AppThing = keyof typeof APP
+export type Does = Method | AppThing
