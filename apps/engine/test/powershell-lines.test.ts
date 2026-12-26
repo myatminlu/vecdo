@@ -945,6 +945,8 @@ test('a script and a module of the project are read, however the line names them
       ...['scripts\\x', '. "$PWD\\x.ps1"', 'scripts\\y.cmd', '.\\y', 'cmd /c y', 'pwsh x.ps1', 'powershell scripts\\x'],
       ...['Import-Module .\\x.psm1', 'ipmo x.psm1 -Force', 'using module .\\x.psm1', 'Import-Module .\\mod'],
       ...['Import-Module .\\man', 'Import-Module .\\man\\man.psd1', "'git push' > z.ps1; .\\z"],
+      // What Windows opens it finds in the folder also by its name alone, as a run on Windows showed.
+      ...['Start-Process y.bat', 'Invoke-Item y.bat', 'ii .\\y.bat', 'Start-Process y', 'explorer.exe .\\y.bat'],
     ],
     cmd: ['scripts\\y.cmd', 'scripts\\y', 'y', 'call y', 'y.bat a', 'start scripts\\y', 'powershell scripts\\x.ps1'],
     // Git Bash writes / twice, so that it is no path.
@@ -954,6 +956,7 @@ test('a script and a module of the project are read, however the line names them
     powershell: [
       ...['scripts\\ok.ps1', '.\\scripts\\ok', '.\\ok.cmd', '.\\ok', 'Import-Module .\\good; Get-A', 'dir\\tool a'],
       ...['node_modules\\.bin\\vitest run', '.\\node_modules\\.bin\\vitest.cmd run', '.\\node_modules\\.bin\\vitest'],
+      ...["Start-Process npm.cmd -ArgumentList 'run', 'dev'", 'Start-Process ok.cmd', 'Start-Process code .', 'ok'],
     ],
     cmd: ['ok', 'node_modules\\.bin\\vitest run', 'dir', 'npm test'],
     sh: ['cmd //c "npm run build"', 'cmd //c dir //b', 'cmd //c ok', 'cat scripts/x.ps1'],
