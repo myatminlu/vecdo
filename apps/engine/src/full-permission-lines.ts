@@ -2,7 +2,7 @@ import type { DecisionCategory } from '@vecdo/protocol'
 import { type Concern, concernsOf, HAS_COMMANDS, NOT_READ, runs, SHARED } from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
 import { DESTROYS_DATA } from './sql.ts'
-import { hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
+import { type Beside, hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
 
 // What a line does elsewhere that policy.ts does not ask about, read only while full permission is on. Without it, a
 // command of a tool that Vecdo does not know is a script of the project like any other, and the user sees what agents do
@@ -51,7 +51,7 @@ const DEEP = 5
 
 /** What `line` does elsewhere besides what policy.ts asks. What takes too long to read counts as not read. */
 export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Concern[] {
-  const reader = new Reader(where)
+  const reader = new Reader(where, line)
   try {
     reader.line(withoutShell(line), dialect, 0)
   } catch (error) {
@@ -69,9 +69,12 @@ class Reader {
   readonly #ends = performance.now() + BUDGET_MS
   /** What the line itself calls by another name, like m after alias m='gh pr merge'. */
   readonly #aliases = new Map<string, string>()
+  /** The line itself, in which what a command only names may stand, like the text of a variable. */
+  readonly #whole: string
 
-  constructor(where: Where) {
+  constructor(where: Where, whole: string) {
     this.#where = where
+    this.#whole = whole
   }
 
   line(text: string, dialect: Dialect, depth: number): void {
@@ -142,7 +145,7 @@ class Reader {
       return
     }
     const hasInput = call !== null && (call.piped === true || call.stdin !== '' || call.inputs !== undefined)
-    const kind = kindOf(program, args, hasInput)
+    const kind = kindOf(program, args, { hasInput, line: this.#whole })
     if (kind) {
       this.#say(kind, words)
       return
@@ -1136,9 +1139,9 @@ const isHere = (host: string): boolean =>
 const VARIES = /^["']?[$`]/
 
 /** What a request over the web does that is the user's: by where it goes, how, and whether as somebody. */
-function onTheWeb(program: string, args: readonly string[], hasInput: boolean): MoreKind | null {
+function onTheWeb(program: string, args: readonly string[], beside: Beside): MoreKind | null {
   // The most severe of all that one line asks for.
-  const kinds = webRequests(program, args, hasInput).map((request) => ofRequest(request, args.join(' ')))
+  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, args.join(' ')))
   return kinds.find((kind) => kind !== null && kind !== 'deploy') ?? kinds.find((kind) => kind !== null) ?? null
 }
 
@@ -1176,9 +1179,9 @@ function ofPowerShell(name: string): MoreKind | null {
 }
 
 /** What a program does that is the user's, by what Vecdo knows of it. */
-function kindOf(program: string, args: readonly string[], hasInput = false): MoreKind | null {
+function kindOf(program: string, args: readonly string[], beside: Beside = {}): MoreKind | null {
   const name = SAME.get(program) ?? program
-  if (WEB.has(name)) return onTheWeb(name, args, hasInput)
+  if (WEB.has(name)) return onTheWeb(name, args, beside)
   if (CLIENTS.has(name) && args.some((arg) => DESTROYS_DATA.test(arg))) return 'unkept'
   const inPowerShell = ofPowerShell(name)
   if (inPowerShell) return isTry(args) || has(args, /^-whatif$/i) ? null : inPowerShell

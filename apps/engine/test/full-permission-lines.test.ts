@@ -419,6 +419,84 @@ posix('a web request is read by the options of its own program, joined or not, w
   )
 })
 
+/** The options of each program without a value, as its help lists them: none takes the next word with it. */
+const FLAGS: Record<string, string> = {
+  curl: `anyauth append basic ca-native cert-status compressed compressed-ssh create-dirs crlf digest disable
+    disable-eprt disable-epsv disallow-username-in-url doh-cert-status doh-insecure fail fail-early fail-with-body
+    false-start form-escape ftp-create-dirs ftp-pasv ftp-pret ftp-skip-pasv-ip ftp-ssl ftp-ssl-ccc ftp-ssl-control
+    globoff haproxy-protocol http0.9 http1.0 http1.1 http2 http2-prior-knowledge http3 http3-only ignore-content-length
+    include insecure ipv4 ipv6 junk-session-cookies list-only location location-trusted mail-rcpt-allowfails metalink
+    negotiate netrc netrc-optional no-alpn no-buffer no-clobber no-keepalive no-progress-meter no-sessionid ntlm
+    parallel parallel-immediate path-as-is post301 post302 post303 progress-bar proxy-anyauth proxy-basic proxy-digest
+    proxy-http2 proxy-insecure proxy-negotiate proxy-ntlm proxy-tlsv1 proxytunnel raw remote-header-name remote-name
+    remote-name-all remote-time remove-on-error retry-all-errors retry-connrefused sasl-ir show-error silent
+    socks5-basic socks5-gssapi socks5-gssapi-nec ssl ssl-allow-beast ssl-no-revoke ssl-reqd sslv3 styled-output
+    suppress-connect-headers tcp-fastopen tcp-nodelay tftp-no-options tlsv1 tlsv1.2 tlsv1.3 tr-encoding trace-ids
+    trace-time use-ascii verbose xattr`,
+  wget: `quiet verbose no-verbose no-clobber continue show-progress timestamping server-response spider no-proxy
+    no-dns-cache ignore-case inet4-only no-directories force-directories adjust-extension no-cache no-cookies
+    content-disposition trust-server-names auth-no-challenge https-only no-check-certificate recursive convert-links
+    mirror page-requisites no-parent span-hosts background no-config no-hsts retry-connrefused`,
+  http: `json form multipart compress unsorted sorted headers meta body verbose all stream download continue quiet
+    path-as-is follow check-status chunked ignore-stdin debug`,
+}
+const SLACK = 'https://hooks.slack.com/services/x'
+
+posix('no option hides what stands behind it, also one that Vecdo does not know', () => {
+  const lost: string[] = []
+  const holds = (line: string, kind: string) => {
+    if (!kindsOf(line).includes(kind)) lost.push(line)
+  }
+  for (const [program, flags] of Object.entries(FLAGS))
+    for (const flag of [...flags.split(/\s+/), 'an-option-of-next-year']) {
+      const sends = { curl: '-d a=b', wget: '--post-data a=b', http: 'POST' }[program] ?? ''
+      holds(`${program} --${flag} ${sends} ${SLACK}`, 'send')
+      holds(`${program} ${sends} --${flag} ${SLACK}`, 'send')
+      // Nor does it make anything of what stays here.
+      const here = `${program} --${flag} ${sends} localhost:3000/x`
+      if (kindsOf(here).length > 0) lost.push(here)
+    }
+  // The next word may be the value of an option that is not known as well.
+  holds(`curl --an-option-of-next-year v -d a=b ${SLACK}`, 'send')
+  holds('http --an-option-of-next-year v DELETE api.example.com/things/1', 'unkept')
+  holds(`curlie --parallel ${SLACK} a=b`, 'send')
+  // In Windows PowerShell curl is another name of Invoke-WebRequest, whose options are written shorter too.
+  holds('curl -Met Delete https://api.example.com/things/1', 'unkept')
+  expect(lost).toEqual([])
+})
+
+posix('a key counts wherever the line has it: a POST with one is done as the user', () => {
+  const to = 'https://api.example.com/v1/send'
+  const names = ['apikey', 'apiKey', 'api-key', 'api_key', 'access_token', 'token', 'client_secret', 'password']
+  const lines = names.flatMap((name) => [
+    `curl -d a=b "${to}?${name}=x"`,
+    `curl -sd '{"${name}":"x"}' ${to}`,
+    `curl -d "{\\"${name}\\": \\"x\\"}" ${to}`,
+    `curl -F ${name}=x ${to}`,
+    `curl --url-query ${name}=x -d a=b ${to}`,
+    `curl -d @- ${to} <<'E'\n{"${name}":"x"}\nE`,
+    `echo '{"${name}":"x"}' | curl -d @- ${to}`,
+    `BODY='{"${name}":"x"}'; curl -d "$BODY" ${to}`,
+    `wget --post-data '${name}=x' ${to}`,
+    `http ${to} ${name}=x`,
+    `http POST ${to} ${name}==x`,
+  ])
+  lines.push(
+    `curl -d a=b "${to}?key=x"`,
+    `curl -d "t=$SHOP_TOKEN" ${to}`,
+    'curl -d a=b https://me:pw@api.example.com/v1',
+  )
+  expect(lines.filter((line) => !kindsOf(line).includes('deploy'))).toEqual([])
+  // Reading with one is reading, and what only sounds like one is none.
+  for (const line of [
+    `curl "${to}?apikey=x"`,
+    `curl -d 'token=x' localhost:3000/x`,
+    `curl -d '{"q":"token","max_tokens":5,"pageToken":"x"}' https://api.example.com/search`,
+    `KEY=1 && curl -d '{"q":"x"}' https://api.example.com/search`,
+  ])
+    expect(kindsOf(line), line).toEqual([])
+})
+
 posix('a word that every object of JavaScript has is no service, and no program with a rule', () => {
   for (const line of ['mytool constructor', 'node scripts/x.mjs constructor', 'make toString'])
     expect(kindsOf(line), line).toEqual([])
@@ -434,6 +512,14 @@ test('PowerShell says the same in its own words', () => {
     'irm -Uri:api.example.com/v1/users/3 -Method:Delete': 'unkept',
     'iwr https://hooks.slack.com/services/x -Me Post -Bo hi': 'send',
     'curl.exe -sd a=b https://hooks.slack.com/services/x': 'send',
+    'iwr -Proxy http://localhost:8080 https://hooks.slack.com/services/x -Method Post': 'send',
+    'irm -AnOptionOfNextYear https://hooks.slack.com/services/x -Method Post': 'send',
+    'irm -AnOptionOfNextYear v https://hooks.slack.com/services/x -Method Post': 'send',
+    'curl https://api.example.com/v1/users/3 -Met Delete': 'unkept',
+    'irm "https://api.example.com/v1/send?apikey=x" -Method Post': 'deploy',
+    'irm https://api.example.com/v1/send -Method Post -Body \'{"apiKey":"x"}\'': 'deploy',
+    'irm https://api.example.com/v1/send -Method Post -Body @{ token = "x" }': 'deploy',
+    '$b = @{ token = "x" }; irm https://api.example.com/v1/send -Method Post -Body $b': 'deploy',
     'Publish-Module -Name X': 'publish',
     'Remove-AzResourceGroup -Name x': 'unkept',
     'Connect-AzAccount': 'signIn',
@@ -452,6 +538,8 @@ test('PowerShell says the same in its own words', () => {
     'Invoke-RestMethod https://api.github.com/repos/a/b',
     'Invoke-WebRequest -Method Post http://localhost:3000/api/deploy -Body x',
     'iwr https://example.com/a -OutFile a.zip -UseBasicParsing',
+    'irm https://api.example.com/search -Method Post -Body @{ q = "x" }',
+    'irm http://localhost:3000/x -Method Delete -Headers @{ Authorization = "Bearer x" }',
     'Write-Output "npm publish"',
     '$note = "npm publish later"',
     'Get-ChildItem -Recurse | Select-String deploy',

@@ -2,19 +2,22 @@
 // way, and whether as somebody. Each program is read by its own rules, because they write the same in many ways: curl
 // takes `-sd a=b`, `-da=b` and an address without a scheme, and HTTPie sends as soon as there is an `a=b`. What stands in
 // a file that a line only names, like one of curl -K, is not read here.
+//
+// Of an option that is not known here nobody can say whether the next word is its value: a list of all of them is out of
+// date with the next version of a program. So that word counts as both, and nothing gets lost behind it.
 
 export interface WebRequest {
   /** Every address, as it stands there: maybe without a scheme, and with $ where the shell puts something in. */
   addresses: string[]
   /** GET, POST, …, by what the line says or sends. PUT where a variable says it, which may be anything. */
   method: string
-  /** It is done as somebody: with a password, a key, a token or a cookie. */
+  /** It is done as somebody: with a password, a key, a token or a cookie, wherever the line has it. */
   signed: boolean
 }
 
 /**
  * The options of a program that have a value: the letters of the short ones, and the names of the long ones. `alone`:
- * those without one whose name begins one of these, like --head beside --header.
+ * those without one that would else be taken for a shorter form of one of these, like --head for --header.
  */
 interface Options {
   letters: string
@@ -25,7 +28,7 @@ interface Options {
 const split = (words: string) => new Set(words.split(/\s+/))
 
 const CURL: Options = {
-  alone: split('head netrc crlf ftp-ssl-ccc'),
+  alone: split('head netrc crlf ftp-ssl ftp-ssl-ccc parallel socks5-gssapi'),
   letters: 'AbcCdDeEFhHKmoPQrtTuUwxXyYz',
   names: split(
     `abstract-unix-socket alt-svc aws-sigv4 cacert capath cert cert-type ciphers config connect-timeout connect-to
@@ -33,9 +36,9 @@ const CURL: Options = {
     delegation dns-interface dns-ipv4-addr dns-ipv6-addr dns-servers doh-url dump-header ech egd-file engine etag-compare
     etag-save expect100-timeout form form-string ftp-account ftp-alternative-to-user ftp-method ftp-port
     ftp-ssl-ccc-mode happy-eyeballs-timeout-ms haproxy-clientip header help hostpubmd5 hostpubsha256 hsts interface
-    ip-tos ipfs-gateway json keepalive-cnt keepalive-time key key-type krb libcurl limit-rate local-port login-options
+    ip-tos ipfs-gateway json keepalive-cnt keepalive-time key key-type knownhosts krb libcurl limit-rate local-port login-options
     mail-auth mail-from mail-rcpt max-filesize max-redirs max-time netrc-file noproxy oauth2-bearer output output-dir
-    parallel-max pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert proxy-capath proxy-cert
+    parallel-max parallel-max-host pass pinnedpubkey preproxy proto proto-default proto-redir proxy proxy-cacert proxy-capath proxy-cert
     proxy-cert-type proxy-ciphers proxy-crlfile proxy-header proxy-key proxy-key-type proxy-pass proxy-pinnedpubkey
     proxy-service-name proxy-tls13-ciphers proxy-tlsauthtype proxy-tlspassword proxy-tlsuser proxy-user proxy1.0 pubkey
     quote random-file range rate referer request request-target resolve retry retry-delay retry-max-time sasl-authzid
@@ -88,6 +91,21 @@ const VARIES = /[$`]/
 /** A header with a password, a key, a token or a cookie, or one that a variable gives whole. */
 const OF_SOMEBODY =
   /^["']?(?:[$`]|(?:proxy-)?authorization|cookie|[\w-]*(?:token|api-?key|secret))(?:["']?\s*[:=]|\W|$)/im
+/**
+ * What names a password, a key or a token wherever it stands in a line: in the address, in what is sent, or as the
+ * variable that gives it. The token of a page is how one reads on, and no key.
+ */
+const NAMES_KEY: readonly RegExp[] = [
+  /authorization["']?\s*[:=]|api[-_]?key|x-[\w-]*token/i,
+  /(?:(?<!page[-_]?)token|secret|passw(?:or)?d|passphrase|credentials?)["'\\\]]*\s*:?[:=]/i,
+  /[?&](?:key|auth|sig|signature)=/i,
+  /[$][\w:{]*(?:token|secret|passw(?:or)?d|key)\b/i,
+]
+const namesKey = (text: string): boolean => NAMES_KEY.some((pattern) => pattern.test(text))
+/** What stands elsewhere: in a variable, in a file or in what is piped in, or a table of PowerShell. */
+const ELSEWHERE = /[$`]|(?:^|=)@/
+/** An address with a name or a password before its host. */
+const NAMES_USER = /^["']?(?:[a-z][\w+.-]*:\/\/)?[^/?#@\s]+@/i
 
 /** An option of a line: its name without dashes, a letter for a short one, and what it is given. */
 interface Given {
@@ -95,25 +113,39 @@ interface Given {
   value: string
 }
 
-/** The options and the other words of a line. */
-function read(args: readonly string[], options: Options): { given: Given[]; words: string[] } {
-  const { letters, names } = options
+/** The options and the other words of a line. `sure`: those words that are no value of an option that is not known. */
+interface Line {
+  given: Given[]
+  words: string[]
+  sure: string[]
+}
+
+function read(args: readonly string[], options: Options): Line {
+  const { letters, names, alone } = options
   const given: Given[] = []
   const words: string[] = []
+  const sure: string[] = []
+  let maybe = -1
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
     if (arg === '--') {
       words.push(...args.slice(n + 1))
+      sure.push(...args.slice(n + 1))
       break
     }
     const [, long, joined] = /^--([^=]+)(?:=(.*))?$/s.exec(arg) ?? []
     if (long !== undefined) {
       const name = nameOf(long, options)
-      given.push({ name, value: joined ?? (names.has(name) ? (args[++n] ?? '') : '') })
+      const isValued = names.has(plainName(long))
+      if (joined !== undefined || alone.has(name)) given.push({ name, value: joined ?? '' })
+      else given.push({ name, value: args[n + 1] ?? '' })
+      if (joined === undefined && isValued) n++
+      else if (joined === undefined && !alone.has(name)) maybe = n + 1
       continue
     }
     if (!/^-./.test(arg)) {
       words.push(arg)
+      if (n !== maybe) sure.push(arg)
       continue
     }
     // Letters together, up to one with a value, which is the rest of the word or the next one.
@@ -124,12 +156,15 @@ function read(args: readonly string[], options: Options): { given: Given[]; word
       if (isValued) break
     }
   }
-  return { given, words }
+  return { given, words, sure }
 }
 
-/** A long option may be written shorter, as long as only one begins so. --expand-data of curl is --data with variables. */
+/** --expand-data of curl is --data with variables. */
+const plainName = (long: string) => long.replace(/^expand-/, '')
+
+/** A long option may be written shorter, as long as only one begins so. */
 function nameOf(long: string, { names, alone }: Options): string {
-  const name = long.replace(/^expand-/, '')
+  const name = plainName(long)
   if (names.has(name) || alone.has(name)) return name
   const [only, ...others] = [...names].filter((one) => one.startsWith(name))
   return only !== undefined && others.length === 0 ? only : name
@@ -142,8 +177,7 @@ const methodOf = (said: string): string => {
 }
 
 /** Each request of a line of curl: one, or more with --next between them. */
-function ofCurl(args: readonly string[], more: (words: string[]) => string[] = (words) => words): WebRequest[] {
-  const { given, words } = read(args, CURL)
+function ofCurl({ given, words }: Line): WebRequest[] {
   // Which address stands after which --next does not matter: all of them get the most that one does.
   const parts: Given[][] = [[]]
   for (const { name, value } of given) {
@@ -151,7 +185,7 @@ function ofCurl(args: readonly string[], more: (words: string[]) => string[] = (
     if (long === 'next') parts.push([])
     else parts.at(-1)?.push({ name: long, value })
   }
-  const addresses = [...more(words), ...given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))]
+  const addresses = [...words, ...given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))]
   return parts.map((options) => {
     const value = (name: string) => options.findLast((one) => one.name === name)?.value
     const has = (pattern: RegExp) => options.some(({ name }) => pattern.test(name))
@@ -189,30 +223,45 @@ function itemsOf([first = '', ...rest]: readonly string[]): { method?: string; a
   const [address = '', ...items] = isMethod ? rest : [first, ...rest]
   return { ...(isMethod ? { method: methodOf(first) } : {}), address, items }
 }
+/** The words of a line in each way that they may be meant, because in HTTPie their order says what they are. */
+const eachWay = ({ words, sure }: Line): string[][] => (words.length === sure.length ? [words] : [words, sure])
 const sendsItems = (items: readonly string[]) => items.some((item) => /^(?::?=|@)$/.test(ITEM.exec(item)?.[1] ?? ''))
 
 function ofHttpie(args: readonly string[], hasInput: boolean): WebRequest[] {
-  const { given, words } = read(args, HTTPIE)
-  if (given.some(({ name }) => name === 'offline' || name === 'curl')) return []
-  const { method, address, items } = itemsOf(words)
-  const reads = hasInput && !given.some(({ name }) => name === 'ignore-stdin' || name === 'I')
-  const sends = reads || sendsItems(items) || given.some(({ name }) => name === 'raw')
-  const signed =
-    given.some(({ name }) => /^(?:a|auth|session.*|cert)$/.test(name)) || items.some((item) => OF_SOMEBODY.test(item))
-  return [{ addresses: address ? [address] : [], method: method ?? (sends ? 'POST' : 'GET'), signed }]
+  const line = read(args, HTTPIE)
+  const has = (pattern: RegExp) => line.given.some(({ name }) => pattern.test(name))
+  if (has(/^(?:offline|curl)$/)) return []
+  const reads = hasInput && !has(/^(?:ignore-stdin|I)$/)
+  return eachWay(line).map((words) => {
+    const { method, address, items } = itemsOf(words)
+    const sends = reads || sendsItems(items) || has(/^raw$/)
+    const signed = has(/^(?:a|auth|session.*|cert)$/) || items.some((item) => OF_SOMEBODY.test(item))
+    return { addresses: address ? [address] : [], method: method ?? (sends ? 'POST' : 'GET'), signed }
+  })
 }
 
 /** curl with the words of HTTPie. */
 function ofCurlie(args: readonly string[]): WebRequest[] {
-  const { method, address, items } = itemsOf(read(args, CURL).words)
-  const sent = method ?? (sendsItems(items) ? 'POST' : null)
-  return ofCurl(args, () => (address ? [address] : [])).map((request) => ({
-    ...{ ...request, method: sent && request.method === 'GET' ? sent : request.method },
-    signed: request.signed || items.some((item) => OF_SOMEBODY.test(item)),
-  }))
+  const line = read(args, CURL)
+  return eachWay(line).flatMap((words) => {
+    const { method, address, items } = itemsOf(words)
+    const sent = method ?? (sendsItems(items) ? 'POST' : null)
+    return ofCurl({ ...line, words: address ? [address] : [] }).map((request) => ({
+      ...{ ...request, method: sent && request.method === 'GET' ? sent : request.method },
+      signed: request.signed || items.some((item) => OF_SOMEBODY.test(item)),
+    }))
+  })
 }
 
-/** The options of PowerShell without a value. */
+/** The options of PowerShell that have a value, and those without one. */
+const VALUES = split(
+  `authentication body certificate certificatethumbprint connectiontimeoutseconds contenttype credential custommethod
+  erroraction errorvariable form headers httpversion infile informationaction informationvariable maximumfollowrellink
+  maximumredirection maximumretrycount method operationtimeoutseconds outbuffer outfile outvariable pipelinevariable
+  progressaction proxy proxycredential responseheadersvariable retryintervalsec sessionvariable sslprotocol
+  statuscodevariable timeoutsec token transferencoding unixsocket uri useragent warningaction warningvariable websession
+  cm ea ev infa iv ob ov pv wa wv`,
+)
 const SWITCHES = split(
   `usebasicparsing skipcertificatecheck noproxy disablekeepalive usedefaultcredentials passthru resume
   skiphttperrorcheck skipheadervalidation preserveauthorizationonredirect preservehttpmethodonredirect
@@ -224,19 +273,29 @@ const isShort = (name: string, long: string, least: number) => name.length >= le
 function ofPowerShell(args: readonly string[]): WebRequest[] {
   const given: Given[] = []
   const words: string[] = []
+  const sure: string[] = []
+  let maybe = -1
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
     const [, name = '', joined] = /^-([A-Za-z]+)(?::(.*))?$/s.exec(arg) ?? []
     const low = name.toLowerCase()
-    if (low === '') words.push(arg)
-    else if (joined !== undefined) given.push({ name: low, value: joined })
-    else given.push({ name: low, value: [...SWITCHES].some((one) => one.startsWith(low)) ? '' : (args[++n] ?? '') })
+    if (low === '') {
+      words.push(arg)
+      if (n !== maybe) sure.push(arg)
+    } else if (joined !== undefined || SWITCHES.has(low)) given.push({ name: low, value: joined ?? '' })
+    else {
+      given.push({ name: low, value: args[n + 1] ?? '' })
+      if (VALUES.has(low)) n++
+      else maybe = n + 1
+    }
   }
   const value = (long: string, least: number) => given.findLast(({ name }) => isShort(name, long, least))?.value
   const said = value('method', 2) ?? value('custommethod', 2) ?? given.find(({ name }) => name === 'cm')?.value
   const puts = value('infile', 3) !== undefined
   const sends = puts || value('body', 1) !== undefined || value('form', 2) !== undefined
-  const address = value('uri', 2) ?? words[0]
+  // Only one word without a name is the address. After an option that is not known it may be the first or the next one.
+  const uri = value('uri', 2)
+  const addresses = [...new Set(uri === undefined ? [words[0], sure[0]] : [uri])].filter((one) => !!one)
   const headers = value('headers', 1)
   const signed =
     (headers !== undefined && headers !== '') ||
@@ -245,7 +304,16 @@ function ofPowerShell(args: readonly string[]): WebRequest[] {
     value('websession', 1) !== undefined ||
     given.some(({ name }) => isShort(name, 'usedefaultcredentials', 4))
   const method = said === undefined ? (sends ? 'POST' : 'GET') : methodOf(said)
-  return [{ addresses: address ? [address] : [], method, signed }]
+  return [{ addresses: addresses as string[], method, signed }]
+}
+
+/** Whether a word is an option of PowerShell that says what is sent, also written shorter. */
+function isOfPowerShell(arg: string): boolean {
+  const name = /^-([A-Za-z]{2,})(?::|$)/.exec(arg)?.[1]?.toLowerCase()
+  return (
+    name !== undefined &&
+    ['method', 'custommethod', 'body', 'infile', 'form', 'uri'].some((one) => isShort(name, one, 2))
+  )
 }
 
 /** The programs that it knows. */
@@ -253,17 +321,34 @@ export const WEB: ReadonlySet<string> = split(
   'curl wget wget2 http https xh xhs curlie invoke-restmethod irm invoke-webrequest iwr',
 )
 
+/** What there is beside the words of a command. `hasInput`: something is piped into it. `line`: all that it stands in. */
+export interface Beside {
+  hasInput?: boolean
+  line?: string
+}
+
 /**
- * The requests that a command makes. `hasInput`: something is piped into it, which HTTPie sends. In Windows PowerShell
- * curl and wget are other names of Invoke-WebRequest, so they are read as that where they have its options.
+ * The requests that a command makes. What is piped into it HTTPie sends, and where a part of it stands elsewhere, like in
+ * a variable that the line sets before, a key that the whole line names may be in that. In Windows PowerShell
+ * curl and wget are other names of Invoke-WebRequest, so they are read as that too where they have its options.
  */
-export function webRequests(program: string, args: readonly string[], hasInput = false): WebRequest[] {
+export function webRequests(program: string, args: readonly string[], beside: Beside = {}): WebRequest[] {
+  const { hasInput = false, line = '' } = beside
+  const isElsewhere = hasInput || args.some((arg) => ELSEWHERE.test(arg))
+  const isSigned = namesKey(args.join(' ')) || (isElsewhere && namesKey(line))
+  return requestsOf(program, args, hasInput).map((request) => ({
+    ...request,
+    signed: request.signed || isSigned || request.addresses.some((address) => NAMES_USER.test(address)),
+  }))
+}
+
+function requestsOf(program: string, args: readonly string[], hasInput: boolean): WebRequest[] {
   if (/^(?:invoke-|irm$|iwr$)/.test(program)) return ofPowerShell(args)
-  if (/^(?:curl|wget)$/.test(program) && args.some((arg) => /^-(?:method|body|infile|uri)(?::|$)/i.test(arg)))
-    return ofPowerShell(args)
-  if (program === 'curl') return ofCurl(args)
+  // Which of both it is the line does not say for sure, so it counts as both.
+  const other = /^(?:curl|wget)$/.test(program) && args.some(isOfPowerShell) ? ofPowerShell(args) : []
+  if (program === 'curl') return [...ofCurl(read(args, CURL)), ...other]
   if (program === 'curlie') return ofCurlie(args)
-  if (program.startsWith('wget')) return ofWget(args)
+  if (program.startsWith('wget')) return [...ofWget(args), ...other]
   return ofHttpie(args, hasInput)
 }
 
