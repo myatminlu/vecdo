@@ -47,7 +47,8 @@ export const givingWay = (command: string[]): string[] => [...starter, ...comman
 export function giveWay(pid: number | null | undefined): void {
   if (!isWindows || !pid) return
   try {
-    setPriority(pid, PRIORITY_BELOW_NORMAL)
+    // Never above the engine, where that has the lowest class itself.
+    setPriority(pid, Math.max(getPriority(), PRIORITY_BELOW_NORMAL))
   } catch {
     // It has ended already, or Windows does not allow it: then it runs as before.
   }

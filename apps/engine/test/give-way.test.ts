@@ -33,12 +33,21 @@ const allowed = (() => {
 })()
 
 const own = getPriority()
-/** What a program that gives way has. `nice` counts from the priority of the engine, 19 at most. */
-const lower = Math.min(own + constants.priority.PRIORITY_BELOW_NORMAL, constants.priority.PRIORITY_LOW)
+const { PRIORITY_BELOW_NORMAL, PRIORITY_LOW } = constants.priority
+/** What a program that gives way has: `nice` counts from the priority of the engine, a class of Windows does not. */
+const lower =
+  process.platform === 'win32'
+    ? Math.max(own, PRIORITY_BELOW_NORMAL)
+    : Math.min(own + PRIORITY_BELOW_NORMAL, PRIORITY_LOW)
 // These tests may run in a check of Vecdo, which gives way itself: then nothing here has a usual priority.
-const usual = !onMac || (allowed && priorityOf(process.pid) > UTILITY)
+const usual = allowed && (onMac ? priorityOf(process.pid) > UTILITY : own < lower)
 
-const givesWay = (pid: number) => (onMac ? priorityOf(pid) <= UTILITY : priorityOf(pid) === lower)
+/** `true`, or the priority that it has instead, so that a test that fails says it. */
+function givesWay(pid: number): true | string {
+  const priority = priorityOf(pid)
+  if (onMac ? priority <= UTILITY : priority === lower) return true
+  return `it has ${priority}, the engine ${own}`
+}
 
 /** A program that starts another at once and says their ids in a file. Both run until `look` has seen them. */
 function family() {
@@ -80,10 +89,10 @@ test.runIf(allowed)('an agent and what it starts give way', async () => {
   expect(getPriority()).toBe(own)
 })
 
-test.runIf(allowed && usual)('a sign-in does not, which may open the browser of the user', async () => {
+test.runIf(usual)('a sign-in does not, which may open the browser of the user', async () => {
   const { command, look } = family()
   const login = runLogin(command, process.env)
-  expect(await look()).toEqual([false, false])
+  expect(await look()).not.toContain(true)
   expect(await login).toMatchObject({ code: 0, said: 'done' })
 })
 
