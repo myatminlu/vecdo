@@ -245,6 +245,11 @@ const DELETES_ON_WINDOWS = [
 
 /** Lines that push, publish or run what comes in from elsewhere. */
 const PUSHES = [
+  'pnpm --filter @acme/web publish',
+  'pnpm --filter @acme/web exec git push',
+  'npm --workspace @acme/web publish',
+  'npm -w @acme/web exec -- git push',
+  'npm publish @acme/web',
   'git push --force',
   'git push origin main',
   '$out = git push --force',
@@ -411,6 +416,9 @@ const PUSHES = [
 
 /** What agents do all day, which nobody has to be asked about. */
 const PLAIN = [
+  'pnpm --filter @acme/web test',
+  'pnpm add -D @types/node@22 @acme/ui',
+  'git diff @~1',
   'Get-Content package.json',
   'Get-ChildItem -Recurse -Filter *.ts | Select-Object -First 20',
   'Get-ChildItem | Where-Object { $_.Length -gt 1000 } | Select-Object Name, Length',
@@ -670,6 +678,9 @@ test('the words of a call are what the line gives them', () => {
   ])
   expect(words('git log > out.txt 2>&1')).toEqual([['git', 'log', 'out.txt']])
   expect(words('x -p:A=1 /p:B=2 --c=3 -d:$e')).toEqual([['x', '-p:A=1', '/p:B=2', '--c=3', '-d:$e']])
+  expect(words('pnpm -F @acme/web -d @body.json x')).toEqual([['pnpm', '-F', '@acme/web', '-d', '$(@body).json', 'x']])
+  expect(words('git diff @~1 "@x"')).toEqual([['git', 'diff', '@~1', '@x']])
+  expect(words('$a = "push", "origin"; git @a')).toEqual([['git', 'push', 'origin']])
   // What nobody can tell keeps its $, which counts as anything.
   expect(words('rm (Get-Content list.txt)')).toEqual([
     ['Get-Content', 'list.txt'],

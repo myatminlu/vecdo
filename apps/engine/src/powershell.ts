@@ -1004,6 +1004,12 @@ class Reader {
       const next = this.#char()
       return next === '' || ENDS_WORD.test(next) ? value : this.#bare(this.#asText(value, from))
     }
+    // A name of npm, a file of curl or the like, as in --filter @acme/web and -d @body.json: with more after its name it
+    // hands over no variable, and is one word of the command. What a . or [ after the name means, nobody can tell here.
+    if (c === '@' && !/[({]/.test(this.#char(1)) && !SINGLE.test(this.#char(1)) && !DOUBLE.test(this.#char(1))) {
+      const variable = this.#take(/@[A-Za-z_]\w*(?=[.:[])/y)?.[0]
+      return this.#bare(variable ? `$(${variable})` : '')
+    }
     if (startsValue(c) && c !== '[') return this.#operand().value
     return this.#bare('')
   }
