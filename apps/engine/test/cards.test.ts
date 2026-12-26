@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import { type BotCard, type ChatEvent, cardSubject, covers, type TurnEvent } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { z } from 'zod'
 import { type CardDoing, CardRefused, cardKind } from '../src/cards/kind.ts'
 import { CARD_KINDS } from '../src/cards/kinds.ts'
+import { Cards } from '../src/cards.ts'
 import { terminalSigner } from '../src/device-key.ts'
+import { Store } from '../src/store.ts'
 import { cardTool } from '../src/vecdo-bot-words.ts'
-import { connect, textOf } from './helpers.ts'
+import { connect, temporaryFolder, textOf } from './helpers.ts'
 import { DAY, gate, PATIENTLY, settled, setup, tool, unasked, uses } from './vecdo-bot-setup.ts'
 
 // The cards that Vecdo Bot prepares and only the user presses (cards.ts), with pretended kinds: a colour, whose card has
@@ -553,4 +556,23 @@ test('what a press grants is the card and the settings on it, and no other setti
   ])
   expect(covers('bot.pressCard', { words })).toEqual([])
   expect(covers('bot.leaveCard', { id })).toEqual([])
+})
+
+test('a card that waits stays among those that every client gets, however many came after it', () => {
+  const store = new Store(join(temporaryFolder(), 'data.db'))
+  onTestFinished(() => store.close())
+  const nothing = {} as never
+  const cards = new Cards({ store, kinds: [], bot: nothing, gate: nothing, place: nothing })
+  const words = { title: 'Paint it?', rows: [], notes: [], back: '', button: 'Paint it' }
+  const add = (id: string, at: number, state: 'open' | 'over') =>
+    store.addCard({
+      ...{ id, kind: 'colour', chatId: 'chat', turnId: 'turn', about: id, change: {}, words, outside: null, state },
+      ...{ choice: null, said: null, result: null, tells: null, at, until: at, begunAt: null, endedAt: null },
+    })
+  for (const [n, id] of ['first', 'second'].entries()) add(id, n, 'open')
+  add('left', 2, 'over')
+  for (let n = 0; n < 200; n++) add(`${n}`, 10 + n, 'over')
+  const listed = cards.list().map(({ id }) => id)
+  expect(listed).toHaveLength(202)
+  expect([listed[0], ...listed.slice(-3)]).toEqual(['199', '0', 'second', 'first'])
 })

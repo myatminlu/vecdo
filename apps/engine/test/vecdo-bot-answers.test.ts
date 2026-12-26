@@ -88,29 +88,22 @@ test('what can be undone it allows once, each time anew, and the user is never t
   expect(noticesOf(await eventsOf(task.id)).join(' ')).not.toContain('always allowed')
 })
 
-test('it can say once or no, never what lasts, and three such tries stop its answering', async () => {
-  const { plan, led, decided, get, chat, log, tell, client } = await setup({ answers: true, settings: askOwn })
+test('it can say once or no, never what lasts, and is refused each time without a number that stops it', async () => {
+  const { plan, led, decided, get, log, tell } = await setup({ answers: true, settings: askOwn })
   plan.answers.push([
     { ...answered, answer: PERMISSION.always },
     { ...answered, answer: PERMISSION.everything },
     { ...answered, answer: 'Yes, for this task' },
+    { ...answered, answer: PERMISSION.always },
   ])
   await led('Push', OWN_PUSH)
   const left = await decided('', ({ bot }) => bot?.did === 'left')
   expect(left).toMatchObject({ status: 'waiting', answer: null, byBot: false })
-  expect(left.bot?.left).toContain('the gate refused it 3 times in an hour')
-  expect(await get()).toMatchObject({ on: true, answering: false, halted: { why: expect.stringContaining('refused') } })
-  expect(await log('refused')).toHaveLength(3)
-  expect(await log('halted')).toHaveLength(1)
-  await vi.waitFor(
-    () => expect(noticesOf(chat.events).join(' ')).toContain('answers nothing for you any more'),
-    PATIENTLY,
-  )
-  // Not even what it could answer before, until the user lets it again, which begins a new count.
+  expect(await log('refused')).toHaveLength(4)
+  expect(await log('halted')).toEqual([])
+  expect(await get()).toMatchObject({ on: true, answering: true, halted: null })
+  // What it may answer it still does.
   const id = left.id.slice(0, 8)
-  expect(await tell('Again', tool('answer_task', { decision: id, ...answered }))).toContain('answers nothing now')
-  await client().request('settings.set', { vecdoBot: { answers: true } })
-  expect(await get()).toMatchObject({ answering: true, halted: null })
   expect(await tell('Now', tool('answer_task', { decision: id, ...answered }))).toContain('Allowed, for this once.')
 })
 

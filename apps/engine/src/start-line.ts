@@ -25,10 +25,13 @@ const PATIENCE_MS = 2 * 60_000
 /** How often it looks whether the computer is less busy, and whether each still wants to go on. */
 const LOOK_MS = 5_000
 
-/** For so long something new waits for room at most, so that a computer that stays busy never holds it for good. */
+/** On a computer that stays busy one of the new ones starts after this long all the same, so that none waits for good. */
 const ROOM_MS = 10 * 60_000
 /** How old what was seen of the computer may be to say whether there is room. */
 const SEEN_MS = 30_000
+/** Measuring takes a second. For so long something new waits for that at most, and so soon the line looks again. */
+const KNOWN_MS = 10_000
+const SOON_MS = 500
 
 interface Waiting {
   chatId: string
@@ -39,32 +42,37 @@ interface Waiting {
   start: () => boolean
   /** What it asks instead of whether the computer is very busy, and how long it waits for that at most. */
   room?: Room | undefined
+  /** Since when its room is not known, because the computer is only measured now. */
+  unknownSince?: number | undefined
   told: Lined | null
 }
 
-/** What something new waits for. */
+/** What something new waits for. `unknown`: the computer is being measured, and says it in a moment. */
 export interface Room {
-  isFull: () => boolean
+  look: () => 'free' | 'full' | 'unknown'
   patienceMs: number
 }
 
 /**
  * Whether this computer has room for one more agent, by all that Vecdo measures of it: how busy the processors are, how
  * many programs wait for one, whether the memory is short and whether it is so hot that the system slows it down. The
- * same words tell the user that it is very busy (`computerSays`). What it does not say holds nothing back.
+ * same words tell the user that it is very busy (`computerSays`). Nothing begins before it was measured a moment ago, but
+ * what it does not say, or cannot be measured in a while, holds nothing back.
  */
 export function roomIn(
   computer: Pick<Computer, 'looks' | 'now' | 'recent'>,
   crowded: Crowded = () => false,
   patienceMs = ROOM_MS,
 ): Room {
-  const isFull = () => {
+  const look = () => {
     const seen = computer.recent(SEEN_MS)
     // Measuring takes a second, so this look asks for the next one, only while something waits.
     if (computer.looks) computer.now().catch((error) => console.error('The computer could not be looked at', error))
-    return crowded(0) || (seen !== null && computerSays(seen).level === 'over')
+    if (crowded(0)) return 'full'
+    if (seen === null) return computer.looks ? 'unknown' : 'free'
+    return computerSays(seen).level === 'over' ? 'full' : 'free'
   }
-  return { isFull, patienceMs }
+  return { look, patienceMs }
 }
 
 export interface LineTimes {
@@ -161,13 +169,20 @@ export class StartLine {
   #move(): void {
     // Asked once for all that look now.
     const crowded = this.#crowded(0)
-    const full = new Map(this.#waiting.flatMap(({ room }) => (room ? [[room, room.isFull()]] : [])))
-    const isBusy = ({ room }: Waiting) => (room ? full.get(room) === true : crowded)
+    const rooms = new Map(
+      [...new Set(this.#waiting.flatMap(({ room }) => room ?? []))].map((room) => [room, room.look()]),
+    )
+    const isBusy = ({ room }: Waiting) => (room ? rooms.get(room) === 'full' : crowded)
+    for (const one of this.#waiting) {
+      const isKnown = !one.room || rooms.get(one.room) !== 'unknown'
+      one.unknownSince = isKnown ? undefined : (one.unknownSince ?? performance.now())
+    }
     const next = () => {
       const now = performance.now()
       if (now - this.#startedAt < this.#gapMs) return undefined
       return this.#waiting.find((one) => {
         if (this.#held.has(one.chatId)) return false
+        if (one.unknownSince !== undefined && now - one.unknownSince < KNOWN_MS) return false
         const waited = now - Math.max(this.#startedAt, one.entered)
         return !isBusy(one) || waited >= (one.room?.patienceMs ?? this.#patienceMs)
       })
@@ -203,7 +218,9 @@ export class StartLine {
     this.#timer = null
     if (this.#waiting.length === 0) return
     const untilNext = this.#startedAt + this.#gapMs - performance.now()
-    const inMs = untilNext > 0 ? Math.min(untilNext, this.#lookMs) : this.#lookMs
+    const soon = this.#waiting.some(({ unknownSince }) => unknownSince !== undefined) ? SOON_MS : this.#lookMs
+    const lookMs = Math.min(soon, this.#lookMs)
+    const inMs = untilNext > 0 ? Math.min(untilNext, lookMs) : lookMs
     this.#timer = setTimeout(() => this.look(), Math.ceil(inMs)).unref()
   }
 }

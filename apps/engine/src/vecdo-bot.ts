@@ -1617,7 +1617,9 @@ export class VecdoBot implements BotWakes {
 
   /** When something moved last in a turn that works, once that is too long ago. `null`: it moves. */
   #stands(turnId: string, now: number): number | null {
-    const moved = this.#store.lastEventAt(turnId)
+    const last = this.#store.lastEventAt(turnId)
+    // The end of a wait for room is no event of the turn, and only then its agent began.
+    const moved = last === null ? null : Math.max(last, this.#runner.begunAt(turnId) ?? 0)
     if (moved === null || now - Math.max(moved, this.#awakeSince) < this.#delays.stuckMs) return null
     // Its checks wait for those of other tasks (check-queue.ts), or its agent for room (start-line.ts): both always go on
     // by themselves.

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import { does, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import { does, HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, works } from './vecdo-bot-setup.ts'
 
 // No number says how many agents work at once, as the owner asked on 2026-12-26, only whether this computer has room.
 // What Vecdo Bot and other agents start waits for that, with its turn that runs already, and what the user does never.
@@ -74,4 +76,79 @@ test('a computer that stays busy holds nothing for good, and a restart loses not
   await restart()
   await has('Waits 2', 'finished')
   expect(agents()).toBeGreaterThan(before)
+})
+
+test('a login that others used up meanwhile is not begun on below what is kept: another one, or its reset', async () => {
+  const world = await busyWorld({ goOnRetryMs: 50 })
+  const { tell, project, plan, has, eventsOf, computer, inputs, idOf, nameOf } = world
+  const workers = () => inputs.filter(({ onlyHub }) => !onlyHub)
+  plan.tasks.set('Waits', does('Done.'))
+  await tell('Go', newTask(project, 'Waits 1'))
+  const first = await has('Waits 1', 'running')
+  const own = nameOf(first.lastTurn.accountId) ?? ''
+  const other = own === 'Saya' ? 'YEC' : 'Saya'
+  // 20% are kept of each. The other one still has enough.
+  plan.used.set(own, 85)
+  computer.busy = false
+  await has('Waits 1', 'finished')
+  expect(workers().map(({ account }) => account.label)).toEqual([other])
+  const switched = (await eventsOf(first.id)).find(({ event }) => event.type === 'account.switched')
+  expect(switched?.event).toMatchObject({ from: idOf(own), to: idOf(other) })
+
+  // Now none has: nothing begins, and it goes on with what it was told when that limit resets.
+  computer.busy = true
+  await tell('Go', newTask(project, 'Waits 2'))
+  const second = await has('Waits 2', 'running')
+  plan.used.set(other, 85)
+  plan.resetsAt = Date.now() + 1_500
+  computer.busy = false
+  await has('Waits 2', 'failed')
+  const eventOf = async (type: string) => (await eventsOf(second.id)).find(({ event }) => event.type === type)?.event
+  expect(await eventOf('turn.failed')).toMatchObject({
+    ...{ reason: 'limit', message: expect.stringMatching(/ 15% left, and 20% are kept .* did not begin$/) },
+  })
+  await vi.waitFor(async () => expect(await eventOf('turn.waits')).toMatchObject({ until: plan.resetsAt }), PATIENTLY)
+  expect(workers()).toHaveLength(1)
+  for (const label of [own, other]) plan.used.set(label, 0)
+  await has('Waits 2', 'finished')
+  expect(workers()).toHaveLength(2)
+  // It has no conversation yet, so it is told to read what it was asked.
+  const { withoutConversation, cwd = '' } = workers().at(-1) ?? {}
+  expect(withoutConversation).toContain('.context/task/brief.md')
+  expect(readFileSync(join(cwd, '.context/task/brief.md'), 'utf8')).toContain('Waits 2 now')
+})
+
+test('one to which the user writes while it waits goes on with the login that it has', async () => {
+  const { tell, project, plan, has, start, inputs, nameOf } = await busyWorld()
+  plan.tasks.set('Waits', does('Done.'))
+  await tell('Go', newTask(project, 'Waits 1'))
+  const { id, lastTurn } = await has('Waits 1', 'running')
+  const own = nameOf(lastTurn.accountId) ?? ''
+  plan.used.set(own, 85)
+  await start(id, 'Go on now', own)
+  await has('Waits 1', 'finished')
+  const workers = new Set(inputs.filter(({ onlyHub }) => !onlyHub).map(({ account }) => account.label))
+  expect([...workers]).toEqual([own])
+})
+
+test('the time in which it waited for room does not count as standing still, and the time after it does', async () => {
+  const delays = { stuckMs: 20 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs: 24 * HOUR }
+  const { tell, project, plan, has, clock, computer, agents, wakesOf } = await busyWorld({ delays })
+  // Its agent says nothing at all.
+  const silent: Script = async function* (_, stopped) {
+    await stopped
+    yield { type: 'turn.finished' }
+  }
+  plan.tasks.set('Silent', silent)
+  await tell('Go', newTask(project, 'Silent'))
+  await has('Silent', 'running')
+  clock.ahead += 30 * MINUTE
+  await settled()
+  computer.busy = false
+  await vi.waitFor(() => expect(agents()).toBe(1), PATIENTLY)
+  await settled()
+  const stuck = () => wakesOf().flatMap(({ tasks }) => tasks.filter(({ kind }) => kind === 'task.stuck'))
+  expect(stuck()).toEqual([])
+  clock.ahead += 21 * MINUTE
+  await vi.waitFor(() => expect(stuck()).toHaveLength(1), PATIENTLY)
 })

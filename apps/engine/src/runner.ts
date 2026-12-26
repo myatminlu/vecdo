@@ -155,7 +155,17 @@ import { skipsTrial, Tried } from './tried.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { filesText } from './vecdo-bot-files.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { accessOf, botRules, closedFor, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
+import {
+  accessOf,
+  botRules,
+  closedFor,
+  fullGuardOf,
+  goesOnWith,
+  keptFrom,
+  maySwitch,
+  ofBot,
+  toldAccess,
+} from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
@@ -205,6 +215,10 @@ type Running = {
   settle: (() => void) | null
   /** Ends the waiting for the next try, or for the network. */
   wake: (() => void) | null
+  /** When its agent could begin, after it had waited until this computer has room for it (`#untilRoom`). */
+  begunAt?: number
+  /** It waited for that by itself, maybe for long, so before its agent begins its login is looked at once more. */
+  asksLogin?: boolean
   /** The questions of Vecdo itself that wait, like what to do about checks that still fail: never kept by a pause. */
   own: Set<string>
   /**
@@ -689,6 +703,11 @@ export class Runner {
     return this.#awaitingRoom.has(turnId)
   }
 
+  /** When the agent of a turn could begin that had waited for room, which is no event of its turn. `null`: it never did. */
+  begunAt(turnId: string): number | null {
+    return this.#running.get(turnId)?.begunAt ?? null
+  }
+
   /**
    * Before the agent of a turn begins that Vecdo Bot, another agent or the time of a follow-up started: until it is its
    * turn and this computer has room for it. The turn runs already, so that the end of the engine cuts it off like any
@@ -698,18 +717,26 @@ export class Runner {
     const line = this.#line
     if (!line) return
     let mayGo = false
+    let isItsTurn = false
     const isOver = () => mayGo || running.stoppedBy !== null || this.#closing
     const go = () => {
       mayGo = true
       running.wake?.()
+    }
+    const start = () => {
+      isItsTurn = true
+      go()
       return true
     }
-    line.inTurn(turn.chatId, { wanted: () => !isOver(), start: go, room: this.#room })
+    line.inTurn(turn.chatId, { wanted: () => !isOver(), start, room: this.#room })
     if (isOver()) return
     this.#awaitingRoom.set(turn.id, go)
     try {
       while (!isOver()) await this.#sleep(running, ROOM_LOOK_MS)
     } finally {
+      running.begunAt = Date.now()
+      // Where the user wrote there meanwhile, they want it to go on with the login that it has.
+      running.asksLogin = isItsTurn
       this.#awaitingRoom.delete(turn.id)
       line.outOfTurn(turn.chatId)
     }
@@ -3118,6 +3145,22 @@ export class Runner {
           worked = false
           began = false
           running.tries = noTries()
+          running.asksLogin = false
+        }
+      }
+      if (running.asksLogin) {
+        running.asksLogin = false
+        const kept = await this.#keptNow(turn, input)
+        const others = new Set([...tried, input.account.id])
+        const next = kept ? await this.#nextAccount(turn.chatId, input, others) : null
+        // Stopped, or another login chosen meanwhile, which counts more.
+        if (running.stoppedBy || running.next) continue
+        if (kept && !next) {
+          return { type: 'turn.failed', reason: 'limit', message: `${kept} Its agent did not begin`, kept: true }
+        }
+        if (next) {
+          this.#store.append(turn, { type: 'account.switched', from: input.account.id, to: next.id })
+          again('the account had less left than is kept for the user', { account: next })
         }
       }
       const { account } = input
@@ -3207,6 +3250,16 @@ export class Runner {
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
+  }
+
+  /**
+   * Why the agent of a turn does not begin on its login that waited for room, maybe long after that login was chosen: in a
+   * chat of Vecdo Bot it has less by now than the user keeps for themselves. `null`: it may, as its CLI says now.
+   */
+  async #keptNow({ chatId }: Turn, { account, model }: TurnInput): Promise<string | null> {
+    if (account.kind !== 'login' || !ofBot(this.#store, chatId)) return null
+    const checked = await this.check(account.id).catch(() => this.#store.getAccount(account.id))
+    return keptFrom(this.#store, chatId, checked, model)
   }
 
   /** Whether the login of a turn has nothing left of its plan for the model, as its CLI says now. Never a key. */
