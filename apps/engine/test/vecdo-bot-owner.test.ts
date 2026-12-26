@@ -3,6 +3,7 @@ import { expect, test } from 'vitest'
 import { BotRefused } from '../src/vecdo-bot.ts'
 import {
   type Asked,
+  asksNothing,
   EVERYTHING,
   isOwners,
   OwnerGate,
@@ -257,6 +258,31 @@ test('any tool asks the gate for words of its own, and gets the message that the
   // Nor do the words of one tool do what another one does.
   expect(asks([begun('Resume all')], archive).how).toBe('card')
   expect(() => asks([begun('Archive it', { byTask: true })], archive)).toThrow(BotRefused)
+})
+
+test('a tool can ask of each sentence whether it asks for anything, as the gate reads it', () => {
+  const nothing = [
+    "Don't switch all tasks to Saya.",
+    'Don’t switch all tasks to Saya.',
+    'Wait with Saya.',
+    'Switch all to Saya when it is green.',
+    'Why did you switch all to Saya?',
+    'အားလုံးကို Saya ကို မပြောင်းနဲ့',
+    'အားလုံးကို Saya ကို မ ပြောင်း နဲ့။',
+    'Saya ကို ဘယ်လို ပြောင်းမလဲ',
+  ]
+  for (const sentence of nothing) expect(asksNothing(sentence), sentence).toBe(true)
+  const something = [
+    'Switch all tasks to Opus 5.6.',
+    'Can you switch all to Saya?',
+    'အားလုံးကို Saya ကို ပြောင်းလိုက်',
+    'အားလုံးကို Saya ကို ပြောင်းပေးပါလား',
+  ]
+  for (const sentence of something) expect(asksNothing(sentence), sentence).toBe(false)
+  // Of a tool that stops, "wait" asks for it, and a no still takes it back.
+  expect(asksNothing('Wait, stop everything!')).toBe(true)
+  expect(asksNothing('Wait, stop everything!', true)).toBe(false)
+  expect(asksNothing("Don't stop everything", true)).toBe(true)
 })
 
 test('the words of the user are only what they wrote themselves, without what they only picked from a list', () => {
