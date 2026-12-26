@@ -34,6 +34,7 @@ import {
   headWords,
   ledByBot,
   listedAside,
+  listedLeft,
   managesTasksOf,
   sideOf,
   whileBotLooks,
@@ -93,6 +94,7 @@ import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
+import { answeredSince, setAside as dropLeft, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -583,7 +585,9 @@ export function Shell({ client }: { client: EngineClient }) {
     [bot, everything.projects, everything.workspaces, everything.chats],
   )
   /** How it is, for the sidebar and for its character. */
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
+  const keptAnswers = useAllKept()
+  const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
+  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, left.length)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
@@ -1148,6 +1152,8 @@ export function Shell({ client }: { client: EngineClient }) {
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
+    left,
+    dropLeft: (chatId: string) => dropLeft(chatId, 'list'),
     decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),

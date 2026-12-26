@@ -42,6 +42,7 @@ import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task
 import { transcript } from '../task/transcript.ts'
 import { AsideList } from './AsideList.tsx'
 import { AwayCard } from './AwayCard.tsx'
+import { SetAside } from './aside.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -415,7 +416,7 @@ function BotChat({
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
-  const asides = listedAside(bot)?.length ?? 0
+  const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current

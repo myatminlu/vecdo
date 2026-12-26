@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Aside, BotAside, Decision } from '@vecdo/protocol'
+import type { Aside, BotAside, BotLeft, Decision } from '@vecdo/protocol'
 import { PERMISSION } from '@vecdo/protocol'
 import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -57,15 +57,16 @@ async function show(
   rows: BotAside[],
   {
     known = rows.map((each) => decision(each)),
+    left = [],
     fails = () => false,
     part = (): ReactNode => createElement(AsideList),
-  }: { known?: Decision[]; fails?: (id: string) => boolean; part?: () => ReactNode } = {},
+  }: { known?: Decision[]; left?: BotLeft[]; fails?: (id: string) => boolean; part?: () => ReactNode } = {},
 ) {
   const holder = document.createElement('div')
   document.body.append(holder)
   const root = createRoot(holder)
   unmounts.push(() => act(() => root.unmount()))
-  const engine = { list: rows, known }
+  const engine = { list: rows, known, left }
   const asked: string[][] = []
   const opened: string[] = []
   const does = (did: string, state: Aside['state']) => async (id: string) => {
@@ -85,6 +86,12 @@ async function show(
         {
           value: {
             list: engine.list,
+            left: engine.left,
+            dropLeft: (id) => {
+              asked.push(['dropLeft', id])
+              engine.left = engine.left.filter(({ chatId }) => chatId !== id)
+              draw()
+            },
             decisionOf: (id) => engine.known.find((each) => each.id === id) ?? null,
             folderOf: () => '/work/shop',
             letDo: does('letDo', 'allowed'),
@@ -295,6 +302,42 @@ test('in the chat of its task the user decides it too, and else a quiet line say
   await change({})
   expect(said()).toContain('Set aside for you to decide. The task goes on with the rest.')
   expect(buttons('Do it')).toEqual([])
+})
+
+test('what tasks ask at the end of an answer stands there too, with its choices, and is answered in its task', async () => {
+  const PAY = { text: 'May it cost $10?', options: ['Yes', 'No'], recommended: 'No' }
+  const ask = (n: number, ...asks: BotLeft['asks']): BotLeft => ({
+    ...{ workspaceId: `w${n}`, chatId: `c${n}`, name: `Task ${n}`, project: 'Shop', at: n },
+    asks,
+  })
+  const READ = { text: 'May it read the numbers of production?', options: [], recommended: null }
+  const { said, press, pressNow, asked, opened, buttons, settle, change } = await show([row(1)], {
+    left: [ask(5, PAY, READ), ask(6, READ)],
+  })
+  expect(said()).toContain('Set aside for you · 3')
+  expect(said()).toContain('Shop · Task 5 asks you 2 things that Vecdo Bot left to you')
+  expect(said()).toContain('May it cost $10?Yes · No (recommended)')
+  expect(said()).toContain('Shop · Task 6 asks you something that Vecdo Bot left to you')
+  // Nothing here says yes to a question: "Do it" is only of the step beside it.
+  expect(buttons('Do it')).toHaveLength(1)
+  expect(buttons('Yes')).toEqual([])
+
+  await press('Answer')
+  expect(opened).toEqual(['w5'])
+  await press('Drop', 1)
+  expect(asked).toEqual([['dropLeft', 'c5']])
+  expect(said()).toContain('Set aside for you · 2')
+  expect(said()).not.toContain('Task 5')
+  // Another one came under the pointer: what was meant for the one before takes nothing off.
+  settle()
+  await change({ left: [ask(7, PAY)] })
+  await pressNow('Drop', 1)
+  expect(asked).toHaveLength(1)
+  // Alone, it is the whole list.
+  await change({ list: [], known: [] })
+  expect(said()).toContain('Set aside for you · 1')
+  await press('Drop')
+  expect(said()).toBe('')
 })
 
 test('a line says who answered in the place of the user, and never the bot where it was Vecdo or nobody', () => {

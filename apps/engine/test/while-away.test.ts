@@ -21,7 +21,9 @@ const failed = (reason: 'limit' | 'checks' | 'invalid', message: string): TurnEv
   ({ type: 'turn.failed', reason, message }) as TurnEvent
 const check = (name: string, ok: boolean): TurnEvent => ({ type: 'check.finished', name, ok, seconds: 1, output: '' })
 /** Words that end with what only the user can decide. */
-const leaves = (...items: string[]): TurnEvent => {
+/** An answer that asks the user these things, each of which only they can do. */
+const leaves = (...things: string[]): TurnEvent => {
+  const items = things.map((text) => ({ text, waits: true }))
   const status = JSON.stringify({ done: { items: ['It is built'] }, decide: { title: 'Yours', items } })
   return { type: 'text.delta', text: `Done.\n\n\`\`\`vecdo-status\n${status}\n\`\`\`\n` }
 }

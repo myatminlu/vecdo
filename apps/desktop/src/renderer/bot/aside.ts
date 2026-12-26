@@ -1,4 +1,4 @@
-import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
+import { type BotAside, type BotLeft, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
 import { asksThen, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
@@ -13,6 +13,12 @@ type AsideState = NonNullable<Decision['aside']>['state']
 export const SetAside = createContext<{
   /** The newest first. `null` while the engine did not say it, like an older one. */
   list: readonly BotAside[] | null
+  /**
+   * What tasks ask at the end of an answer and Vecdo Bot left to them, the newest first: no step that anyone could let
+   * them do, so they answer it in the chat of the task, or take it off the list.
+   */
+  left?: readonly BotLeft[]
+  dropLeft?: (chatId: string) => void
   /** All of one, with its whole command and how it stands now, once the window has it. */
   decisionOf: (decisionId: string) => Decision | null
   /** The folder of a task, without which its commands show. */

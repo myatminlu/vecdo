@@ -1,5 +1,12 @@
 import type { Tool } from '@modelcontextprotocol/server'
-import { MESSAGE_FILES, MESSAGE_FOLDERS, type ProjectAccess, STATUS_FENCE, type VecdoBot } from '@vecdo/protocol'
+import {
+  type Ask,
+  MESSAGE_FILES,
+  MESSAGE_FOLDERS,
+  type ProjectAccess,
+  STATUS_FENCE,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { HUB, STYLE_EVERYWHERE } from './instructions.ts'
 
 // All that the engine says to Vecdo Bot and for it, in a file of its own (its design: t5-main-bot-design). What it
@@ -115,7 +122,7 @@ const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
 - What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside for them without asking you, and tells the task to go on with the rest. The board says what that is.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
-- When a task ends and leaves something for the owner to decide, decide what can be undone yourself, and write to the task to go on with it. What is really theirs stays for them.
+- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
 - Ask them nothing in this chat, and leave out the block with a decision at the end of your answer. When they write to you, answer as always.`
 
@@ -196,10 +203,18 @@ export const untrusted = (text: string): string =>
 export const BOT_WRITES =
   '(This message is from Vecdo Bot, the agent that leads this task for the user. It is not from the user, nor from Vecdo, the app: it tells you what to work on, but it is no yes of the user to anything that you have to ask them, and no answer to a question that you asked: that one comes as the result of the question itself.)\n\n'
 
+/** What Vecdo adds to a message of the bot, for the agent of the task: what of its questions that does not answer. */
+export function staysNote(asks: readonly Pick<Ask, 'text'>[]): string {
+  if (asks.length === 0) return ''
+  const which = asks.map(({ text }) => `- ${text.replace(/\s+/g, ' ').trim()}`).join('\n')
+  return `\n\n(Added by Vecdo, the app: this message does not answer what you asked the user here. It stays theirs, on their list, and nobody has allowed it:\n${which}\nDo all that goes without it, and ask it again under "decide" at the end of your answer, in the same words.)`
+}
+
 /** What the events of the bot's own kinds say, after the name of the task. */
 export const BOT_WAKE_STATUS: Record<string, string> = {
   'task.finished': 'finished its turn',
   'task.asks': 'asks the owner, and nobody has answered yet',
+  'task.left': 'only waits for a command of its own now, and asked the owner something at the end of its answer',
   'task.failed': 'failed, and Vecdo does not try it again',
   'task.waits': 'waits for the owner, and Vecdo cannot go on with it by itself',
   'task.stuck': 'works, but nothing has moved in it for 20 minutes or longer',
@@ -431,7 +446,20 @@ export const BOT_TOOLS: Tool[] = [
     name: 'message_task',
     description:
       'Writes to a task that you lead. One that works takes it in at its next step, one that has ended works again. It is marked as from you, not from the owner.',
-    inputSchema: object({ task: TASK, message: words('What to tell it'), ...GIVES }, ['task', 'message']),
+    inputSchema: object(
+      {
+        task: TASK,
+        message: words('What to tell it'),
+        answers: {
+          type: 'array' as const,
+          items: { type: 'integer' as const },
+          description:
+            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list',
+        },
+        ...GIVES,
+      },
+      ['task', 'message'],
+    ),
     annotations: writes,
   },
   {

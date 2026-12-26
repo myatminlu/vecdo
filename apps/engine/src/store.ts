@@ -7,6 +7,7 @@ import {
   type AccountInfo,
   type Allowed,
   type Aside,
+  type Ask,
   type Attachment,
   type Automation,
   type AutomationRun,
@@ -14,6 +15,7 @@ import {
   allowedSubject,
   answeredItself,
   answerSubject,
+  asksIn,
   type Backup,
   BOT_DEFAULTS,
   type BotAction,
@@ -53,7 +55,6 @@ import {
   type LetDo,
   type LimitCheck,
   type LimitWindow,
-  lastStatusJson,
   leadsProject,
   ledTasks,
   lentSubject,
@@ -69,7 +70,6 @@ import {
   type Quote,
   RequestError,
   type Rests,
-  readStatus,
   Settings,
   type SharedFolder,
   type Subject,
@@ -339,26 +339,28 @@ const ENDS_REST = new Set<TurnEvent['type']>([
   ...(['jobs', 'message.added', 'text.delta', 'tool.started', 'retry', 'account.switched'] as const),
 ])
 
-/**
- * What the status of an answer leaves to the user (`decide`), point by point. The last status counts: an agent that goes on
- * without a tool, like after a message of the user, writes its next answer behind the one before.
- */
-export function pointsLeft(answer: string | null): string[] {
-  const json = lastStatusJson(answer ?? '')
-  return (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
-}
+/** The first thing that an answer asks the user in one line, and how many there are. `null` when it asks nothing. */
+export const todoIn = (answer: string | null) => todoOfAsks(asksIn(answer))
 
-/** The first of these points in one line, and how many there are. `null` when an answer leaves nothing. */
-export function todoIn(answer: string | null): { text: string; count: number } | null {
-  const points = pointsLeft(answer)
-  const [first] = points
+function todoOfAsks(asks: readonly Ask[]): { text: string; count: number } | null {
+  const [first] = asks
   if (first === undefined) return null
-  const line = first.replace(/\s+/g, ' ').trim()
-  return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: points.length }
+  const line = first.text.replace(/\s+/g, ' ').trim()
+  return { text: line.length > TODO_CHARS ? `${line.slice(0, TODO_CHARS - 1)}…` : line, count: asks.length }
 }
 
 /** How long the point of `todoIn` is at most: it is for one line of a list, and goes with every change of its chat. */
 const TODO_CHARS = 300
+
+/** A turn that only waits for commands of its agent, or did before in this turn. */
+interface Resting {
+  turnId: string
+  rests: Rests | null
+  asked: Rests['todo']
+  asks: Ask[]
+  /** Whether clients heard that nothing of it waits for the user, because they are not asked. */
+  unasked: boolean
+}
 
 /** The status of a turn after this event, when the event ends it. */
 function endStatus(event: TurnEvent): Turn['status'] | undefined {
@@ -407,7 +409,7 @@ export class Store {
   readonly #decisionListeners = new Set<(decision: Decision) => void>()
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
-  readonly #resting = new Map<string, { turnId: string; rests: Rests | null; asked: Rests['todo'] }>()
+  readonly #resting = new Map<string, Resting>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
   readonly #stops = new Map<string, StoppedByAgent | null>()
   /** When old checks of limits were last removed. */
@@ -732,11 +734,16 @@ export class Store {
    * nor while the task pauses: then it is asked as always, and kept for them.
    */
   withoutAsking(chatId: string, now = Date.now()): boolean {
+    return this.unaskedChats(now).has(chatId) && !this.held(chatId)
+  }
+
+  /** The chats where `withoutAsking` holds, also those that pause. */
+  unaskedChats(now = Date.now()): Set<string> {
     const { chatId: botId, stopped, everything } = this.getBot()
-    if (!everything || !botId || stopped || !this.botIsOn() || this.held(chatId)) return false
+    if (!everything || !botId || stopped || !this.botIsOn()) return new Set()
     const places = this.#places()
-    const workspaceId = places.get(chatId)
-    return workspaceId !== undefined && unaskedTasks(...this.#leadingBy(botId, places, now)).has(workspaceId)
+    const tasks = unaskedTasks(...this.#leadingBy(botId, places, now))
+    return new Set([...places].flatMap(([id, workspaceId]) => (tasks.has(workspaceId) ? [id] : [])))
   }
 
   #leading(botId: string, places: ReadonlyMap<string, string>, now: number): Set<string> {
@@ -2027,10 +2034,36 @@ export class Store {
     return this.#chatChanged(id)
   }
 
-  /** Whether the running turn of a chat only waits for the commands of its agent, and since when. */
+  /**
+   * Whether the running turn of a chat only waits for the commands of its agent, and since when. What it asks waits for
+   * the user only where they are asked: else Vecdo Bot has it first (`asksAtRest`), see `asksPassOn`.
+   */
   #restsOf(chatId: string, turnId: string | undefined): Rests | null {
     const known = this.#resting.get(chatId)
-    return known && known.turnId === turnId ? known.rests : null
+    if (!known?.rests || known.turnId !== turnId) return null
+    return known.unasked ? { ...known.rests, todo: null } : known.rests
+  }
+
+  /** What a chat asks the user while its agent only waits, also where they are not asked now. `null`: nothing. */
+  asksAtRest(chatId: string): { turnId: string; at: number; asks: Ask[] } | null {
+    const { turnId, rests, asks = [] } = this.#resting.get(chatId) ?? {}
+    return turnId && rests?.todo ? { turnId, at: rests.todo.at, asks } : null
+  }
+
+  /**
+   * Clients hear anew of the chats that ask something while their agent only waits, once it changed whether the user is
+   * asked there: what they took back waits for them again. Gives those in which nobody asks them any more.
+   */
+  asksPassOn(): string[] {
+    const passed: string[] = []
+    for (const [chatId, known] of this.#resting) {
+      const unasked = this.withoutAsking(chatId)
+      if (!known.rests?.todo || unasked === known.unasked) continue
+      this.#resting.set(chatId, { ...known, unasked })
+      this.#chatChanged(chatId)
+      if (unasked) passed.push(chatId)
+    }
+    return passed
   }
 
   /**
@@ -2050,9 +2083,11 @@ export class Store {
         return true
       }
       const now = Date.now()
-      const left = todoIn(lastWords(this.readTurn(turnId)))
+      const asks = asksIn(lastWords(this.readTurn(turnId)))
+      const left = todoOfAsks(asks)
       const todo = left && { ...left, at: before?.asked?.text === left.text ? before.asked.at : now }
-      this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo })
+      const unasked = todo !== null && this.withoutAsking(chatId)
+      this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo, asks, unasked })
       return true
     }
     const ended = endStatus(event) !== undefined
@@ -3772,6 +3807,12 @@ export class Store {
     if (ids.length > 0) this.#db.update(wakes).set(changes).where(inArray(wakes.id, ids)).run()
   }
 
+  /** What any chat was told about a turn, or is to be told. */
+  wakesAbout(turnId: string): Wake[] {
+    const about = eq(sql`json_extract(${wakes.about}, '$.turnId')`, turnId)
+    return this.#db.select().from(wakes).where(about).all()
+  }
+
   /** How often chats were told something of a kind about a turn. */
   countWakes(kind: string, turnId: string): number {
     const about = eq(sql`json_extract(${wakes.about}, '$.turnId')`, turnId)
@@ -3791,6 +3832,11 @@ export class Store {
       .where(and(within, this.#byUser()))
       .get()
     return row?.at ?? null
+  }
+
+  /** Whether the user wrote themselves in a chat after a time, or said it to Talk. */
+  userWroteSince(chatId: string, since: number): boolean {
+    return this.#userWroteLast(sql`${eq(events.chatId, chatId)} and ${gt(events.at, since)}`) !== null
   }
 
   /** When the user last wrote themselves in a turn, or said it to Talk, to begin it or meanwhile. `null`: they did not. */

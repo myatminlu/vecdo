@@ -5,6 +5,7 @@ import {
   type BotAside,
   type BotCheck,
   type BotFamily,
+  type BotLeft,
   type BotLogin,
   type BotPull,
   type BotTask,
@@ -184,9 +185,11 @@ export interface BotSide {
   hides: string | null
 }
 
+/** `left`: how many tasks asked something that Vecdo Bot left to them (`listedLeft`), which stands on the same list. */
 export function sideOf(
   data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats' | 'waiting'>,
   seeing: boolean,
+  left = 0,
 ): BotSide | null {
   const { bot } = data
   // An engine from before Vecdo Bot: nothing of it shows.
@@ -197,7 +200,7 @@ export function sideOf(
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
-  const aside = listedAside(bot)?.length ?? 0
+  const aside = (listedAside(bot)?.length ?? 0) + left
   const words: Record<BotLook, string> = {
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
@@ -275,6 +278,16 @@ export function haltedWords(
  * every screen read this, and the window never fails for it.
  */
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
+
+/**
+ * What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list, without what they took off it
+ * in this app (`dealtWith`, by `answeredSince` of left-answers.ts).
+ */
+export const listedLeft = (bot: VecdoBot | null, dealtWith: DealtWith = () => false): BotLeft[] =>
+  (bot?.board?.left ?? []).filter(({ chatId, at }) => !dealtWith(chatId, at))
+
+/** Whether the user dealt with what a chat asked them at a time. */
+export type DealtWith = (chatId: string, at: number) => boolean
 
 /** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
 export const BY_THE_BOT = 'by the bot'
@@ -618,6 +631,11 @@ const ACTIONS: Record<string, string> = {
   done: 'Done once',
   notDone: 'Not done',
   dropped: 'You dropped',
+  // What a task asked at the end of its answer: what the bot answered, what it left to the user, and that it left nothing
+  // any more.
+  replied: 'Answered for you',
+  stays: 'Left to you',
+  settled: 'Answered',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 

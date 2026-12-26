@@ -31,6 +31,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asksText, openAsks, staysAfter } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
@@ -949,6 +950,11 @@ export class VecdoBot implements BotWakes {
       },
     })
     if (wake.kind === 'task.handed' || wake.kind === 'task.managed') return ready(null)
+    if (wake.kind === 'task.left') {
+      const asked = this.#store.withoutAsking(chatId) ? this.#store.asksAtRest(chatId) : null
+      const isSo = asked !== null && wake.id.endsWith(`left:${turnId}:${asked.at}`)
+      return isSo ? ready(null) : { gone: 'It was answered, its task went on, or the user is asked again.' }
+    }
     // The end of a main chat whose tasks still go on: it is woken for them and ends again. The bot is told once, then.
     if (
       wake.kind === 'task.finished' &&
@@ -1140,6 +1146,14 @@ export class VecdoBot implements BotWakes {
   /** Writes down what the bot does. Before it does it, see `bot_log`. `decisionId`: the question that it is about. */
   noteAction(kind: string, text: string, chatId?: string, decisionId?: string): void {
     this.#log(kind, text, chatId, randomUUID(), decisionId)
+  }
+
+  /** What its message to a task leaves to the user of what the task asks them, all at one time (asks.ts). */
+  noteAsks(chatId: string, asked: Parameters<typeof staysAfter>[2]): void {
+    const at = this.#now()
+    for (const { kind, text } of staysAfter(this.#store, chatId, asked, at))
+      this.#store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at })
+    this.#touch()
   }
 
   // ---- The clock ----
@@ -1544,8 +1558,12 @@ export class VecdoBot implements BotWakes {
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
       .flatMap(({ news: { kind, chatId, name, detail, command, said } }) => {
+        // All that it asks at the end of its answer, with the numbers that message_task takes, before how that ended.
+        const chat = kind === 'task.finished' || kind === 'task.left' ? this.#store.findChat(chatId) : undefined
+        const open = chat && this.#store.withoutAsking(chatId) ? openAsks(this.#store, chat) : null
         const parts = [
           ...(kind === 'task.asks' ? [] : [detail]),
+          ...(open ? [`It asks the owner, at the end of its answer:\n${asksText(open.asks)}`] : []),
           ...(command ? [`The command: ${inLine(command, 400)}`] : []),
           ...(said ? [end(said, 900)] : []),
         ].filter((text): text is string => Boolean(text))
@@ -1704,6 +1722,8 @@ export class VecdoBot implements BotWakes {
   /** Clients hear it now. */
   #tell(): void {
     if (this.#closed) return
+    // Before its own state, so that what the user took back waits for them again in the same moment.
+    for (const chatId of this.#store.asksPassOn()) this.#wakes?.leaves(chatId)
     const bot = this.get()
     const now = JSON.stringify({ ...bot, board: { ...bot.board, at: 0 } })
     if (now === this.#told) return

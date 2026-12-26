@@ -1,4 +1,4 @@
-import type { BotAside, Decision } from '@vecdo/protocol'
+import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
 import { useContext, useState } from 'react'
 import { isPermission } from '../decisions/plan.ts'
 import { Button } from '../parts/parts.tsx'
@@ -33,13 +33,15 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
   /** What the user decided here, which stays where it was and says what became of it. */
   const [decided, setDecided] = useState(NONE)
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
+  const left = here?.left ?? []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  if (!here || items.length === 0) return null
+  if (!here || items.length + left.length === 0) return null
+  const open = waiting + left.length
   return (
     <div className={styles.end}>
       <section className={styles.card} aria-label="Set aside for you">
-        <p className={styles.heading}>Set aside for you · {waiting > 0 ? waiting : 'nothing waits any more'}</p>
+        <p className={styles.heading}>Set aside for you · {open > 0 ? open : 'nothing waits any more'}</p>
         {waiting > 0 && (
           <p className={styles.what}>
             Nobody does this without you. “Do it” lets its task do exactly that, once, within a day.
@@ -63,7 +65,61 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
             Show all {waiting}
           </button>
         )}
+        {left.map((one) => (
+          <LeftRow key={one.chatId} left={one} />
+        ))}
       </section>
+    </div>
+  )
+}
+
+/**
+ * What a task asks at the end of its answer, which Vecdo Bot left to the user. They answer it in the chat of the task, in
+ * their own words or on its card: nothing here is a yes to anything.
+ */
+function LeftRow({ left: { workspaceId, chatId, name, project, asks } }: { left: BotLeft }) {
+  const here = useContext(SetAside)
+  const meant = useMeant(JSON.stringify([chatId, asks]))
+  if (!here) return null
+  const task = [project, name].filter(Boolean).join(' · ')
+  return (
+    <div ref={meant} className={styles.row}>
+      <div className={styles.head}>
+        <div className={styles.words}>
+          <p>
+            <button
+              type="button"
+              className={styles.task}
+              title="Open this task"
+              data-copy="skip"
+              data-shows
+              onClick={() => here.openTask(workspaceId)}
+            >
+              {task}
+            </button>{' '}
+            asks you{' '}
+            {asks.length === 1
+              ? 'something that Vecdo Bot left to you'
+              : `${asks.length} things that Vecdo Bot left to you`}
+          </p>
+        </div>
+        <div className={styles.buttons} data-copy="skip">
+          <Button look="ghost" aria-label={`Drop: ${name}`} onClick={() => here.dropLeft?.(chatId)}>
+            Drop
+          </Button>
+          <Button look="secondary" aria-label={`Answer: ${name}`} data-shows onClick={() => here.openTask(workspaceId)}>
+            Answer
+          </Button>
+        </div>
+      </div>
+      {asks.map(({ text, options, recommended }) => (
+        <div key={text} className={styles.words}>
+          <b>{text}</b>
+          {options.length > 0 && (
+            <p>{options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')}</p>
+          )}
+        </div>
+      ))}
     </div>
   )
 }

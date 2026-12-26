@@ -239,7 +239,8 @@ test('a task that only watches for what the user does waits for them, first in t
   // It asks for more than one thing, and the words are its own: not in the list once it has read text from outside.
   const turn = (await now())?.lastTurn
   if (!turn) throw new Error('It does not work')
-  const left = JSON.stringify({ decide: { items: ['Sign in to GitHub', 'Then allow it'] } })
+  const items = ['Sign in to GitHub', 'Then allow it'].map((text) => ({ text, waits: true }))
+  const left = JSON.stringify({ decide: { items } })
   store.append(turn, { type: 'text.delta', text: `\n\n\`\`\`vecdo-status\n${left}\n\`\`\`` })
   store.append(turn, { type: 'jobs', jobs: [{ id: 'more', title: 'Another', since: 1 }], waiting: true })
   expect((await listed())[0]).toContain('It wants the user to do 2 things: first, Sign in to GitHub')
