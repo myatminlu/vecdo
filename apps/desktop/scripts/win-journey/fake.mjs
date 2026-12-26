@@ -28,4 +28,6 @@ if (name === 'codex') {
   process.env.CODEX_HOME ??= join(homedir(), '.codex')
   make(process.env.CODEX_HOME)
 }
+// The login that a user has in their own agy, outside Vecdo: a new user has none.
+if (name === 'agy' && !process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE) process.env.FAKE_LOGIN ??= 'signed out'
 await import(name === 'agy' ? './antigravity.mjs' : `./${name}.mjs`)

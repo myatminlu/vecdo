@@ -21,6 +21,7 @@ import {
   GUARD,
   hi,
   inGuard,
+  inSetup,
   install,
   local,
   log,
@@ -125,7 +126,8 @@ await step('sign-in-cancel', 'The browser is closed without a sign-in', async ({
 })
 
 await step('sign-in-all', 'All sign-ins clicked, one right after the other', async ({ see, shot, screen }) => {
-  await endAll()
+  // Who tried to sign in and opens Vecdo again does not see the setup any more, so this is a new user again.
+  await forget()
   await open()
   await setupShows()
   await follow(see, 60, ({ rows }) => rows.every(({ says }) => /Sign in/.test(says)))
@@ -187,11 +189,16 @@ await step(
     see(`After Vecdo ended, these run: ${named(ours())}`)
     await open()
     await sleep(5_000)
+    const inSetupAgain = await inSetup()
     const { rows, start } = await setUp()
-    see(`Opened again: ${rows.map(({ says }) => says).join(' | ')} | Start: ${start}`)
+    see(
+      inSetupAgain
+        ? `Opened again, the setup: ${rows.map(({ says }) => says).join(' | ')} | Start: ${start}`
+        : `Opened again, no setup any more: ${await shown()}`,
+    )
     await shot('opened-again')
     closeBrowsers()
-    if (/Signing in/i.test(rows[0].says)) throw new Error('It says "Signing in" after a new start')
+    if (inSetupAgain && /Signing in/i.test(rows[0].says)) throw new Error('It says "Signing in" after a new start')
   },
   { blocks: false },
 )
@@ -200,6 +207,9 @@ await step(
   'start-without',
   'Into Vecdo without any sign-in',
   async ({ see, shot }) => {
+    await forget()
+    await open()
+    await setupShows()
     await view.click({ like: START }, 60)
     await vecdoShows()
     await sleep(2_000)

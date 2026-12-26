@@ -48,18 +48,21 @@ export const AGENTS = [
   {
     family: 'claude',
     name: 'Claude Code',
+    login: 'Claude',
     program: join(home, '.local', 'bin', 'claude.exe'),
     page: /^https:\/\/([a-z]+\.)?(claude|anthropic)\.(ai|com)\//,
   },
   {
     family: 'codex',
     name: 'Codex',
+    login: 'Codex',
     program: join(local, 'Programs', 'OpenAI', 'Codex', 'bin', 'codex.exe'),
     page: /^https:\/\/auth\.openai\.com\//,
   },
   {
     family: 'antigravity',
     name: 'Antigravity',
+    login: 'Antigravity',
     program: join(local, 'agy', 'bin', 'agy.exe'),
     page: /^https:\/\/accounts\.google\.com\//,
   },
@@ -625,7 +628,7 @@ export const hi = (agent, project, when, id, { browser = false, git = true, told
       const { path } = await reading((client) => client.request('git.find', {}))
       if (path) throw new Error(`Git is on this computer, so this step shows nothing: ${path}`)
     }
-    const sent = await send('HI', { project: project.name, agent: agent.name })
+    const sent = await send('HI', { project: project.name, agent: agent.login })
     see('Sent')
     try {
       const chat = await ending(sent, 120)
