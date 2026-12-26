@@ -4,7 +4,15 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
-import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
+import {
+  cliFolders,
+  endsWithItsProgram,
+  isWindows,
+  killTree,
+  startsInHelper,
+  systemProgram,
+  takeNewFolders,
+} from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
 import { jobbed, noteStartFailure } from './windows-helper.ts'
 
@@ -158,6 +166,7 @@ export async function runLogin(
 
 /** The environment without variables that would change the account or the behavior of a CLI. */
 export function cleanEnv(extra: Record<string, string>): Record<string, string | undefined> {
+  takeNewFolders()
   const inherited = Object.entries(process.env).filter(
     ([name]) => !/^(CLAUDE|ANTHROPIC|CODEX|OPENAI|VECDO_)/.test(name),
   )
@@ -203,6 +212,7 @@ export function findCli(name: string, chosen: string | null = null, places: stri
     if (!startsInHelper(chosen)) throw fromTheStore(name, chosen)
     return chosen
   }
+  takeNewFolders()
   const folders = [...(process.env.PATH ?? '').split(delimiter), ...cliFolders(), ...places].filter((folder) =>
     isAbsolute(folder),
   )
