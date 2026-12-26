@@ -221,7 +221,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.takeBack': asked('Take back what Vecdo Bot learned to do by itself'),
   // What a task asked them is lost for them once it is dropped.
   'bot.dropLeft': askedNow('Drop what a task left for the owner to decide'),
-  'bot.switchBack': asked('Give tasks back the login, model and effort from before a switch'),
+  'bot.switchBack': askedNow('Give tasks back the login, model and effort from before a switch'),
   // What a card says is between Vecdo and the owner: the bot only hears what became of it.
   'bot.cards': inside('Read the cards that wait for the owner'),
   // What is only asked with a card is never the bot's own yes. With full permission it asks for what the card would do.
@@ -233,7 +233,11 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.notes': looks('Read the notes of Vecdo Bot'),
   'bot.note': itself('Write a note of Vecdo Bot'),
 
-  'turn.switch': { ...asked('Move a task to another login, model or effort', 'the ones from before'), own: true },
+  // For one task or for many at once. Only now: words from before would do it again after they took it back.
+  'turn.switch': {
+    ...askedNow('Move tasks to another login, model or effort', 'Undo in the chat, which gives each what it had'),
+    own: true,
+  },
   'turn.undo': kept('Undo what a turn changed'),
   'context.read': reads('Read the rules and notes of a project'),
   'context.write': askedNow('Write the rules or notes that agents follow', 'the text from before'),

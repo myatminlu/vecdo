@@ -57,6 +57,7 @@ export const renameProject = cardKind({
     }
   },
 
+  asks: ({ id, will }) => ({ does: 'project.rename', params: { id, name: will } }),
   apply: (change, { parts: { store } }) => {
     // Once more, with nothing in between.
     free(store, change)

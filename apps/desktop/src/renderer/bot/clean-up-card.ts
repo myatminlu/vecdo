@@ -1,4 +1,12 @@
-import { type CardWords, CleanUpCard, CleanUpChoice, CleanUpResult, type CleanUpTask, tasksText } from '@vecdo/protocol'
+import {
+  type CardWords,
+  CleanUpCard,
+  CleanUpChoice,
+  CleanUpResult,
+  type CleanUpTask,
+  isDoubted,
+  tasksText,
+} from '@vecdo/protocol'
 import { formatBytes } from '../settings/storage.ts'
 
 // What the card that cleans up finished tasks says for what is ticked on it (CleanUpMiddle.tsx). Which tasks are on it,
@@ -21,8 +29,6 @@ export const firstTicked = (words: CardWords): CleanUpChoice | undefined => {
   const tasks = viewOf(words)?.tasks
   return tasks && { workspaceIds: tasks.filter((task) => !isDoubted(task)).map(({ workspaceId }) => workspaceId) }
 }
-
-const isDoubted = ({ asks, doubt }: Pick<CleanUpTask, 'asks' | 'doubt'>): boolean => asks > 0 || doubt !== null
 
 /**
  * What the box above all of them does. While any is ticked it takes out all, and else it ticks those that were at first:

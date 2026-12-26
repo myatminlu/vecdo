@@ -57,6 +57,7 @@ export const hideProject = cardKind({
     }
   },
 
+  asks: ({ id, hidden }) => ({ does: 'project.hide', params: { id, hidden } }),
   apply: (change, { parts: { store } }) => {
     const { name } = store.hideProject(found(store, change).id, change.hidden)
     return { said: `“${inLine(name, 200)}” is ${change.hidden ? 'hidden' : 'in the sidebar'} now.` }

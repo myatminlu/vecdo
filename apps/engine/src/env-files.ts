@@ -11,6 +11,7 @@ const exec = promisify(execFile)
 
 /** `.env` and `.env.local`, not the examples that go with the code. */
 const ENV_NAME = /^\.env(?!.*\.(example|sample|template|dist)$)(\.[\w.-]+)?$/i
+export const isEnvFile = (path: string): boolean => ENV_NAME.test(basename(path))
 
 /** So many are kept of one folder at most: more are no settings that somebody wrote. */
 const MOST = 30
@@ -26,7 +27,7 @@ export async function envFilesIn(folders: readonly string[]): Promise<{ path: st
   const found = new Map<string, string>()
   for (const folder of folders) {
     for (const file of await untracked(folder)) {
-      if (!ENV_NAME.test(basename(file))) continue
+      if (!isEnvFile(file)) continue
       try {
         const path = realpathSync(join(folder, file))
         if (!lstatSync(path).isFile() || found.has(path)) continue

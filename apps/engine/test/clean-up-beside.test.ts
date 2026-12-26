@@ -306,7 +306,13 @@ async function open() {
     ...{ begunAt: null, endedAt: null },
   })
   const bot = { mayAct() {}, noteAction() {}, cardTells() {} } as never
-  const cards = new Cards({ store, kinds: [cleanUpKind], bot, gate: { carries: () => null, stands: () => null } })
+  const cards = new Cards({
+    store,
+    kinds: [cleanUpKind],
+    bot,
+    gate: { carries: () => null, stands: () => null },
+    place: {} as never,
+  })
   cards.use(parts)
   const granted = vi.spyOn(store, 'isGranted').mockReturnValue(true)
   onTestFinished(() => granted.mockRestore())

@@ -5,6 +5,7 @@ import {
   CleanUpChoice,
   type CleanUpResult,
   type CleanUpTask,
+  isDoubted,
   tasksText,
 } from '@vecdo/protocol'
 import { z } from 'zod'
@@ -75,10 +76,21 @@ export const cleanUp = cardKind({
   // the others: `apply` looks at each once more.
   describe: ({ card, stays }) => wordsOf(card, stays),
 
+  // What the card has ticked at first. One that something speaks against goes only when the user looked at it.
+  asks({ card: { tasks } }) {
+    const ids = tasks.filter((task) => !isDoubted(task)).map(({ workspaceId }) => workspaceId)
+    return { does: 'workspace.archive', params: { ids }, choice: { workspaceIds: ids } }
+  },
+
   async apply(
     { items, card }: Change,
     { parts: { cleanUp }, choice, wrote, signal, stopped }: CardDoing<CleanUpChoice, CleanUpResult>,
   ) {
+    // On the card they tick at least one. Done at once, none goes that something speaks against.
+    if (choice?.workspaceIds.length === 0)
+      throw new CardRefused(
+        'Something speaks against each of them, like a question that it left to the owner or work that is not over, so none was archived.',
+      )
     const result = await cleanUp.clean(items, choice?.workspaceIds ?? [], {
       ...{ told: wrote, ended: () => signal.aborted, stopped: () => stopped.aborted },
     })
@@ -188,9 +200,6 @@ function winText(tasks: CleanUpTask[]): string {
 }
 
 const goneOf = ({ tasks }: CleanUpResult): number => tasks.filter(({ state }) => state === 'gone').length
-
-/** Something speaks against it, so that only the user ticks it. */
-const isDoubted = ({ asks, doubt }: CleanUpTask) => asks > 0 || doubt !== null
 
 /** How it went, in a line, with the first of those that stay and the way back. */
 function saidOf(result: CleanUpResult, { tasks }: CleanUpCard): string {

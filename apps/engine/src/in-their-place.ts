@@ -135,14 +135,24 @@ export class InTheirPlace {
   /**
    * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
    * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
-   * alone, like the brakes of a new task. `more`: what else the log says, like the values from before.
+   * alone, like the brakes of a new task. `more`: what else the log says, like the values from before. `hasCard`: the tool
+   * has a card for it, so where full permission is off the user presses that, also for what the bot leads.
    */
   async do<D extends Does>(
     turn: Turn,
     does: D,
     params: ParamsOf<D>,
-    { work, more }: { work?: (because: Because) => Promise<unknown> | unknown; more?: string } = {},
+    {
+      work,
+      more,
+      hasCard = false,
+    }: {
+      work?: (because: Because) => Promise<unknown> | unknown
+      more?: string
+      hasCard?: boolean
+    } = {},
   ): Promise<{ result: D extends Method ? Result<D> : unknown; because: Because }> {
+    if (hasCard && !this.#isOn(this.#thingsIn(params))) throw new NotInTheirPlace(CARD)
     let may = await this.may(turn, does, params)
     // What was looked at took a while: they may have written something else, or pressed Stop, since.
     if (may.how === 'now' && may.because.by === 'words' && this.#newer(turn, may.because.at))
@@ -177,7 +187,8 @@ export class InTheirPlace {
     }
     const things = this.#thingsIn(params)
     const isOn = this.#isOn(things)
-    const isOurs = things.every(({ led }) => led !== false)
+    // What is done to everything in the app is done to the tasks of the user too, though it names none of them.
+    const isOurs = things.every(({ led }) => led !== false) && row.toAll?.(params as never) !== true
     if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
     if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
     return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow' })
@@ -201,7 +212,7 @@ export class InTheirPlace {
       const message = sure?.how === 'now' ? now.find(({ at }) => at === sure.at) : undefined
       if (message) return { how: 'now', because: becauseOf(message) }
     }
-    if (!isOn) return { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' }
+    if (!isOn) return CARD
     const before = onlyNow ? [] : this.#standing(turn.chatId).filter(({ id }) => now.every((one) => one.id !== id))
     const said = [...before, ...now]
     const written = said.filter(({ byVoice }) => !byVoice)
@@ -330,7 +341,12 @@ export class InTheirPlace {
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     const idea = store.findIdea(id)
-    return idea ? { ...none, kind: 'idea', name: inLine(idea.text, 80) } : null
+    if (idea) return { ...none, kind: 'idea', name: inLine(idea.text, 80) }
+    // Of whom the task is that looks at something again later, or the project that has a database here.
+    const followUp = store.listFollowUps().find((one) => one.id === id)
+    if (followUp && followUp.chatId !== store.getBot().chatId) return this.#thing(followUp.chatId)
+    const local = store.findLocal(id)
+    return local ? this.#thing(local.projectId) : null
   }
 
   /** What is done, in the words of the engine, with what it is done to. */
@@ -425,6 +441,7 @@ function plain(params: unknown, does: Does): string {
   return given.length === 0 ? '' : inLine(withoutSecrets(canonical(Object.fromEntries(given))), 300)
 }
 
+const CARD = { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' } as const
 const NOT_NOW =
   'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
 const NOTHING =

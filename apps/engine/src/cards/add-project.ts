@@ -125,6 +125,7 @@ export const addProjectAt = (placesFor: (data: string) => Places) => {
       }
     },
 
+    asks: ({ id, path }) => ({ does: 'project.add', params: { id, path } }),
     apply: async ({ id, path, folder, git, goesOn }, { parts: { workspaces } }) => {
       const project = await workspaces.addProject({ id, path }, (found: FoundFolder) => {
         // Right before it is stored, with nothing in between.

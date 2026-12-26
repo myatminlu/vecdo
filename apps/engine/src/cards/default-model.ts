@@ -133,6 +133,7 @@ export const defaultModel = cardKind({
     }
   },
 
+  asks: (_, { settings = {} }) => ({ does: 'settings.set', params: settings }),
   // The settings of the card are all that it changes, and those the base stores itself, right after this.
   apply: () => ({ said: SO }),
   settle: ({ was, will }, { parts: { store } }) => {

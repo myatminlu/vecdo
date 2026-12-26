@@ -18,6 +18,7 @@ import {
 } from '@vecdo/protocol'
 import { z } from 'zod'
 import { isSecretFile } from './attachments.ts'
+import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
@@ -81,6 +82,11 @@ const FRESH: ReadonlySet<Method> = new Set([
   ...(['preference.save', 'pause.start', 'pause.resume', 'bot.stop', 'bot.resume', 'import.open'] as const),
 ])
 
+/** What a request needs and the bot has nothing of, so that it does not have to say so. Never what means "all". */
+const NONE: Partial<Record<Method, object>> = {
+  'idea.save': { chips: [], attachments: [], folders: [], projectId: null },
+}
+
 export type Task = { workspace: Workspace; chat: Chat }
 type Json = z.core.JSONSchema.BaseSchema
 type Args = Record<string, unknown>
@@ -106,7 +112,7 @@ export class BotApp {
       // The bot itself goes on until its turn ends, so that it can say what it did.
       'pause.start': (turn: Turn, params: Params<'pause.start'>) => {
         const state = parts.pauses.start({ ...params, except: [...(params.except ?? []), turn.chatId] })
-        for (const chatId of Object.keys(state.pausing)) {
+        for (const chatId of state.pausing) {
           const last = params.chatIds?.includes(chatId) !== false && this.#store.findChat(chatId)?.lastTurn
           if (last) parts.runner.notice(last.id, 'Vecdo Bot paused this task, as you asked it to.')
         }
@@ -244,7 +250,7 @@ export class BotApp {
 
   /** The params as the request takes them, with ids for names and numbers for times. */
   #given(method: Method, params: unknown, task: (which: string) => Task): unknown {
-    const given = asObject(params)
+    const given: Args = { ...NONE[method], ...asObject(params) }
     if (given.id === undefined && FRESH.has(method)) given.id = randomUUID()
     return this.#fits(method, methods[method].params, this.#meant(schemaOf(method), given, kindOf(method), task))
   }
@@ -328,8 +334,8 @@ export class BotApp {
   #noSecretFile(method: Method, given: unknown): void {
     if (method !== 'workspace.read' && method !== 'workspace.diff') return
     const { id, path } = given as { id: string; path: string }
-    const workspace = this.#store.findWorkspace(id)
-    if (workspace && isSecretFile(resolve(workspace.path, path)))
+    const file = resolve(this.#store.findWorkspace(id)?.path ?? '/', path)
+    if (isEnvFile(file) || isSecretFile(file))
       throw new BotRefused('This file holds passwords, keys or tokens, which you never read.')
   }
 
@@ -409,7 +415,7 @@ function short(schema: Json, key: string): string {
     return own.length + others.length === 0 ? '{}' : `{ ${[...own, ...others].join(', ')} }`
   }
   if (schema.format === 'uuid') return 'id'
-  if (schema.type === 'integer') return /until|at$|from|due/i.test(key) ? 'time' : 'number'
+  if (schema.type === 'integer') return /[uU]ntil$|\wAt$|^from$/.test(key) ? 'time' : 'number'
   return String(schema.type ?? 'any')
 }
 

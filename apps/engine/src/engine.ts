@@ -586,12 +586,8 @@ export async function startEngine(
   // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
   const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
   decisions.useSetAside(setAside)
-  // Whether the user asked for something themselves in their message to Vecdo Bot, for each of its tools that needs that.
-  const ownerGate = new OwnerGate({
-    ...{ store, carries: (id) => authority.carries(id), fromTerminal: (id) => vecdoBot.wroteInTerminal(id) },
-  })
   const switches = new BotSwitches({
-    ...{ store, bot: vecdoBot, gate: ownerGate, runner, now: options.vecdoBot?.now },
+    ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
   // What the user lets a task do from the list of what was set aside for them.
@@ -615,7 +611,7 @@ export async function startEngine(
   // What the bot prepares for one press of the user, for what only they change.
   const cards = new Cards({
     ...{ store, bot: vecdoBot, kinds: options.vecdoBot?.cards ?? CARD_KINDS },
-    ...{ gate: authority, now: options.vecdoBot?.now },
+    ...{ gate: authority, place: inTheirPlace, now: options.vecdoBot?.now },
   })
   vecdoBot.useCards(cards)
   hub.useTasks(taskTools)
@@ -627,6 +623,7 @@ export async function startEngine(
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
+      place: inTheirPlace,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),

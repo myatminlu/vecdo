@@ -38,6 +38,9 @@ export const CleanUpTask = z.object({
 })
 export type CleanUpTask = z.infer<typeof CleanUpTask>
 
+/** Whether something speaks against it, so that it goes only when the user ticks it by itself. */
+export const isDoubted = ({ asks, doubt }: Pick<CleanUpTask, 'asks' | 'doubt'>): boolean => asks > 0 || doubt !== null
+
 /** What the card shows. */
 export const CleanUpCard = z.object({
   tasks: z.array(CleanUpTask).min(1).max(CLEAN_UP_AT_ONCE),

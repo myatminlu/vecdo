@@ -209,6 +209,13 @@ export const automation = cardKind<typeof values, AutomationChange>({
 
   describe,
 
+  // As it is after it, because the user may ask for one part of it. What was not changed the card shows too.
+  asks({ id, sets }) {
+    return onlySwitches(sets)
+      ? { does: 'automation.switch', params: { id, on: sets.on } }
+      : { does: 'automation.save', params: { id, ...sets } }
+  },
+
   async apply(change, { parts: { store, automations }, now, outside }) {
     const { id, sets, was } = change
     // These words were compared with the card right before this, and once more when it is saved.

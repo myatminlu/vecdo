@@ -57,6 +57,7 @@ function paint() {
       back: 'Ask for the old colour.',
       button: `Paint it ${colour}`,
     }),
+    asks: ({ colour }) => ({ does: 'settings.set', params: { colour } }),
     apply: (change) => {
       if (world.breaks) throw new Error('The brush at /Users/someone is broken')
       // What was kept is done, whatever its kind would like to make of it now.
@@ -290,6 +291,7 @@ function boxes() {
       button: 'Put away',
       view: { boxes: boxes.map(({ name }) => name) },
     }),
+    asks: ({ shelf }) => ({ does: 'storage.clean', params: { shelf } }),
     apply: async ({ boxes }, at) => {
       world.begun++
       world.at = at
@@ -447,6 +449,7 @@ test('a card changes only the setting that it says, and nothing presses it while
         rows: [{ label: 'Model', now: parts.store.getSettings().defaults.claude?.model ?? 'None', will: model }],
         ...{ notes: [], back: 'In Settings.', button: 'Change it', settings: settings(model) },
       }),
+      asks: (_, { settings = {} }) => ({ does: 'settings.set', params: settings }),
       apply: async () => {
         await world.works
         if (world.breaks) throw new CardRefused('The model went away.')

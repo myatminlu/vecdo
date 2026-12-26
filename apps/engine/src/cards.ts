@@ -18,6 +18,7 @@ import {
 import { z } from 'zod'
 import type { Authority } from './authority.ts'
 import { type AnyCardKind, type CardAt, type CardDone, type CardParts, CardRefused } from './cards/kind.ts'
+import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { withoutSecrets } from './masking.ts'
 import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -69,6 +70,7 @@ export class Cards {
   readonly #kinds: ReadonlyMap<string, AnyCardKind>
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction' | 'cardTells' | 'changed'>
   readonly #gate: Pick<Authority, 'carries' | 'stands'>
+  readonly #place: Pick<InTheirPlace, 'do'>
   readonly #now: () => number
   #parts: CardParts | null = null
   /** Those that work now, each until its end is written down. */
@@ -86,12 +88,15 @@ export class Cards {
     bot: Pick<VecdoBot, 'mayAct' | 'noteAction' | 'cardTells' | 'changed'>
     /** Knows of which marked task the bot has words before it in a turn, see `Authority.spreads`. */
     gate: Pick<Authority, 'carries' | 'stands'>
+    /** Decides whether what the card would do is done at once, because the user asked for it themselves. */
+    place: Pick<InTheirPlace, 'do'>
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#kinds = new Map(parts.kinds.map((kind) => [kind.name, kind]))
     this.#bot = parts.bot
     this.#gate = parts.gate
+    this.#place = parts.place
     this.#now = parts.now ?? Date.now
     this.tool = parts.kinds.length > 0 ? cardTool(parts.kinds) : null
   }
@@ -134,18 +139,21 @@ export class Cards {
   // ---- What the bot does ----
 
   /**
-   * Shows the user a card for what the bot proposes. The bot reads only that it is there, or in a sentence why not: what the
-   * card says is between Vecdo and the user, so that a kind tells little to a bot that only tries.
+   * Does what the bot proposes at once, where the user has full permission on and asked for it themselves, or else shows
+   * them a card for it, of which the bot reads only that it is there, or in a sentence why not: what the card says is
+   * between Vecdo and the user, so that a kind tells little to a bot that only tries.
    */
   async prepare(turn: Turn, name: string, values: unknown): Promise<string> {
     const kind = this.#kinds.get(name)
     if (!kind) throw new BotRefused(`There is no card of the kind "${inLine(name, 60)}". Kinds: ${this.#names()}.`)
-    this.#mayShow(turn, kind.of ? null : { kind: name, about: '' })
+    this.#bot.mayAct()
     const read = kind.values.strict().safeParse(values ?? {})
     if (!read.success)
       throw new BotRefused(`These values do not fit the kind "${name}": ${z.prettifyError(read.error)}`)
     const { change, about, outside, words } = await this.#prepared(kind, turn, read.data)
     this.#mayStand(turn.chatId, words)
+    const did = await this.#atOnce(turn, kind, { change, words, outside })
+    if (did !== null) return did
     // Looking took a while: the turn may be over, the user may have stopped the bot, or it was asked twice at once.
     this.#mayShow(turn, { kind: name, about })
     const now = this.#now()
@@ -162,6 +170,38 @@ export class Cards {
     this.#bot.noteAction('card', `Prepared a card for you: “${inLine(words.title, 200)}”`)
     this.#store.append(turn, { type: 'card.asked', cardId: card.id, kind: name, words, text: inText(words) })
     return 'The owner sees the card now. Nothing is changed before they press its button, and only they can. Say in a sentence that it is there. When there is something for you to go on with after it, you are woken.'
+  }
+
+  /** Does it without a card, and says so to the bot. `null`: full permission is off there, so the user presses a card. */
+  async #atOnce(
+    turn: Turn,
+    kind: AnyCardKind,
+    { change, words, outside }: { change: object; words: CardWords; outside: Outside },
+  ): Promise<string | null> {
+    const { does, params, choice = null } = kind.asks(change, words)
+    const { signal } = this.#ends
+    const at = { ...this.#at({ turnId: turn.id, outside }), choice }
+    // The settings of a card are all that such a kind changes, and the request itself signs and stores them.
+    const work = async () => {
+      signal.throwIfAborted()
+      // Whether they asked for it took a while to look at.
+      await kind.check(change, at)
+      const { said } = await kind.apply(change, { ...at, wrote: () => {}, signal, stopped: signal })
+      return said
+    }
+    try {
+      const more = [words.warning, `Back: ${words.back}`].filter(Boolean).join(' ')
+      const { result } = await this.#place.do(turn, does, params as never, {
+        ...{ more, hasCard: true },
+        ...(words.settings ? {} : { work }),
+      })
+      const said = words.settings ? '' : ` ${withoutSecrets(String(result))}`
+      return `Done at once, because the owner asked for it: there is no card.${said} Tell them in a sentence. The way back is: ${words.back}`
+    } catch (error) {
+      if (error instanceof NotInTheirPlace && error.may.how === 'card') return null
+      if (error instanceof CardRefused || error instanceof RequestError) throw new BotRefused(error.message)
+      throw error
+    }
   }
 
   /** What the change is and about, that it can be done, and what the card says of it. */

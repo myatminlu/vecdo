@@ -483,7 +483,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain(
     'You do not lead "Mine"',
   )
-  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('You do not lead "Mine"')
+  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('"Mine" does not work now')
   expect((await get()).board.finished).toMatchObject([{ name: 'Mine', led: false }])
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   await woken(1)
@@ -500,9 +500,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   // Back: it hears and does nothing more there.
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: false })
   const heard = wakesOf().length
-  await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' })).then((said) =>
-    expect(said).toContain('do not lead'),
-  )
+  expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain('You do not lead')
   await settled()
   expect(wakesOf().length).toBe(heard)
   expect((await log()).map(({ kind }) => kind)).toEqual(expect.arrayContaining(['on', 'handed', 'again', 'taken']))

@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import type { Automations } from '../automations.ts'
 import type { CleanUp } from '../clean-up.ts'
 import type { GitHub } from '../github.ts'
+import type { Does } from '../in-their-place-table.ts'
 import type { Runner } from '../runner.ts'
 import type { StorageOfData } from '../storage.ts'
 import type { Store } from '../store.ts'
@@ -133,7 +134,13 @@ export interface CardKind<
    */
   describe(change: Change, at: CardAt<Choice>): CardWords | Promise<CardWords>
   /**
-   * Does exactly the change, only after a press that proved to be the user's. It may take long: the user sees that it
+   * The request that does the same as this card, with all that it changes, and what the card has chosen at first. With full
+   * permission nobody presses a card: the one place that decides what the bot may do in the user's place
+   * (in-their-place.ts) looks at that request, and then `apply` does it at once, with everything that this kind looks at.
+   */
+  asks(change: Change, words: CardWords): { does: Does; params: object; choice?: Choice }
+  /**
+   * Does exactly the change, only after a press that proved to be the user's, or because they asked for it (`asks`). It may take long: the user sees that it
    * works. When it throws, the card says that it did not work, and why. The settings of the card are not its matter.
    */
   apply(change: Change, at: CardDoing<Choice, Result>): CardDone<Result> | Promise<CardDone<Result>>

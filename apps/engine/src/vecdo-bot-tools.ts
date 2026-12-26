@@ -22,6 +22,7 @@ import type { BotApp } from './bot-app.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
+import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { loginName } from './references.ts'
@@ -76,6 +77,8 @@ function hasNoKeys(...texts: string[]): void {
   )
 }
 
+/** For how long everything is handed over when the user said no time. */
+const EVERYTHING_MS = 24 * 60 * 60_000
 /** How many tasks and projects one card names, so that the user can read all of them. */
 const LEAD_AT_ONCE = 20
 
@@ -92,6 +95,7 @@ export class BotTools {
   readonly #cards: Pick<Cards, 'tool' | 'prepare'>
   readonly #switches: Pick<BotSwitches, 'switch' | 'back'>
   readonly #app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
+  readonly #place: Pick<InTheirPlace, 'do'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -108,6 +112,8 @@ export class BotTools {
     switches: Pick<BotSwitches, 'switch' | 'back'>
     /** All else of the app (bot-app.ts). */
     app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
+    /** What decides whether it may do something in the place of the owner. */
+    place: Pick<InTheirPlace, 'do'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -122,6 +128,7 @@ export class BotTools {
     this.#cards = parts.cards
     this.#switches = parts.switches
     this.#app = parts.app
+    this.#place = parts.place
     this.#now = parts.now ?? Date.now
   }
 
@@ -198,9 +205,9 @@ export class BotTools {
       case CARD_TOOL:
         return this.#cards.prepare(caller.turn, text('kind'), args.values)
       case 'message_task':
-        return this.#message(caller.turn, this.#own(text('task')), text('message'), gives, numbersIn(args.answers))
+        return this.#message(caller.turn, this.#task(text('task')), text('message'), gives, numbersIn(args.answers))
       case 'stop_task':
-        return this.#stop(caller.turn, this.#own(text('task')), text('why'))
+        return this.#stop(caller.turn, this.#task(text('task')), text('why'))
       case 'switch_tasks':
         return args.back === true
           ? this.#switches.back(caller.turn)
@@ -373,14 +380,52 @@ export class BotTools {
   }
 
   /**
+   * Does something at once that else is a card, because the user asked for it in their message of this turn. `null`: full
+   * permission is off there, so a card asks them.
+   */
+  async #atOnce<T>(does: () => Promise<T>): Promise<T | null> {
+    try {
+      return await does()
+    } catch (error) {
+      if (error instanceof NotInTheirPlace && error.may.how === 'card') return null
+      throw error
+    }
+  }
+
+  /** Hands these over at once, one after the other. `null`: they are asked with a card. */
+  async #leadAtOnce(turn: Turn, projects: Project[], tasks: Workspace[], until: number | null): Promise<string | null> {
+    const done: string[] = []
+    for (const [n, { id, name }] of [...projects, ...tasks].entries()) {
+      const handed = await this.#atOnce(async () => {
+        try {
+          if (n < projects.length) await this.#place.do(turn, 'bot.handProject', { projectId: id, to: true, until })
+          else await this.#place.do(turn, 'bot.hand', { workspaceId: id, to: true, until })
+          return true
+        } catch (error) {
+          // What was handed over before it stays so, and the bot has to know that.
+          if (done.length === 0 || !(error instanceof BotRefused)) throw error
+          throw new BotRefused(`You lead ${done.join(', ')} now. Not "${inLine(name, 80)}": ${error.message}`)
+        }
+      })
+      if (handed === null) {
+        if (done.length === 0) return null
+        throw new BotRefused(
+          `You lead ${done.join(', ')} now. For "${inLine(name, 80)}" use ask_to_lead once more, alone.`,
+        )
+      }
+      done.push(`"${inLine(name, 80)}"`)
+    }
+    return `You lead ${done.join(', ')} now, until ${until === null ? 'the owner takes it back' : clock(until)}. Say so in a sentence.`
+  }
+
+  /**
    * The card with which the user hands over tasks or whole projects that they asked the bot to lead, as the owner chose
-   * on 2026-12-23. It grants nothing: the press of its button does, which their app signs. The engine writes it, so of
+   * on 2026-12-23, where full permission is off: else they are handed over at once. It grants nothing: the press of its button does, which their app signs. The engine writes it, so of
    * what the bot says only the time is on it, as a choice that the user sees and can change, and it comes only after
    * words of the user in this turn, so that no task or page brings one up by itself.
    */
-  #askToLead(turn: Turn, asked: Record<string, unknown>, when: string): string {
+  async #askToLead(turn: Turn, asked: Record<string, unknown>, when: string): Promise<string> {
     this.#bot.mayAct()
-    this.#afterOwner(turn, 'lead.asked')
     const { projects, tasks, already } = this.#toLead(asked)
     const led = already.length > 0 ? [`You lead ${already.join(', ')} already.`] : []
     if (tasks.length + projects.length === 0) {
@@ -389,6 +434,9 @@ export class BotTools {
     }
     const until = when ? this.#untilOf(when) : null
     const long = until !== null && until > this.#now() + MOST_HANDED_MS
+    const handed = long ? null : await this.#leadAtOnce(turn, projects, tasks, until)
+    if (handed !== null) return [handed, ...led].join(' ')
+    this.#afterOwner(turn, 'lead.asked')
     const what = [
       ...projects.map(({ name }) => `the whole project "${inLine(name, 80)}"`),
       ...tasks.map(({ name }) => `"${inLine(name, 80)}"`),
@@ -417,9 +465,8 @@ export class BotTools {
    * over, so the bot can neither make it longer than they said nor choose the one without an end for them: without a time
    * the card says 24 hours, and only they choose another one there, also later (`bot.handEverything`).
    */
-  #askForEverything(turn: Turn, when: string): string {
+  async #askForEverything(turn: Turn, when: string): Promise<string> {
     this.#bot.mayAct()
-    this.#afterOwner(turn, 'lead.asked')
     const everything = this.#store.handedEverything(this.#now())
     if (everything) {
       const ends = everything.until === null ? 'they take it back' : clock(everything.until)
@@ -427,6 +474,13 @@ export class BotTools {
     }
     const until = when ? this.#untilOf(when) : null
     const long = until !== null && until > this.#now() + MOST_HANDED_MS
+    // Without a time it is a day, as on the card. More than they said is theirs to say.
+    const till = until ?? this.#now() + EVERYTHING_MS
+    const params = { to: true, until: till }
+    const handed = long ? null : await this.#atOnce(() => this.#place.do(turn, 'bot.handEverything', params))
+    if (handed !== null)
+      return `The owner handed you everything until ${clock(till)}, and is not asked meanwhile.${until === null ? ' They said no time, so it is a day.' : ''} Say so in a sentence, and that "Take everything back" above this chat ends it.`
+    this.#afterOwner(turn, 'lead.asked')
     const ends = until === null ? '' : long ? ', for at most seven days' : ` until ${clock(until)}`
     this.#store.append(turn, {
       type: 'lead.asked',
@@ -487,7 +541,6 @@ export class BotTools {
    */
   async #askToBorrow(turn: Turn, which: string): Promise<string> {
     this.#bot.mayAct()
-    this.#afterOwner(turn, 'lend.asked')
     // What is left is asked again first, because the card says it.
     await this.#bot.freshen()
     const rules = botRules(this.#store)
@@ -502,6 +555,10 @@ export class BotTools {
     const offer = lendable(account, taskModelOf(this.#store, account), rules)
     const name = loginName(account)
     if ('why' in offer) throw new BotRefused(`${name} ${offer.why}, so there is nothing to lend.`)
+    const params = { accountId: account.id, until: offer.until }
+    const lent = await this.#atOnce(() => this.#place.do(turn, 'bot.lend', params))
+    if (lent !== null)
+      return `You and your tasks may use all of ${name} until ${clock(offer.until)}. Say so in a sentence.`
     // Looking took a while: the turn may be over, or it was asked twice at once.
     this.#bot.mayAct()
     this.#afterOwner(turn, 'lend.asked')
@@ -660,6 +717,12 @@ export class BotTools {
     return { ...open, answered: new Set(answers) }
   }
 
+  /**
+   * Whether the user leads this task themselves. Then the bot writes to it and stops it only because they asked for that,
+   * which the one place decides that does all in their place, and which the log says as such.
+   */
+  #isTheirs = ({ chat }: Task): boolean => !this.#bot.leads(chat.id)
+
   async #message(
     turn: Turn,
     { workspace, chat }: Task,
@@ -691,13 +754,38 @@ export class BotTools {
     const last = chat.lastTurn
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
+    const isTheirs = this.#isTheirs({ workspace, chat })
     this.#bot.mayTell(chat.id, workspace.name, last?.status !== 'running')
+    if (isTheirs) {
+      const { account, model, effort } = this.#theirsGoesOn(workspace.name, last && this.#store.goesOnAs(last))
+      if (last?.status === 'running' && this.#runner.isUnguarded(last.id))
+        throw new BotRefused(unguardedNote(workspace.name))
+      const params = {
+        id: randomUUID(),
+        chatId: chat.id,
+        accountId: account.id,
+        model,
+        effort,
+        text: message,
+        ...given,
+      }
+      const work = () => {
+        // It takes a place of nobody: the owner wants it now, as if they had written there.
+        this.#tells(chat.id)
+        this.#runner.start(params, 'bot')
+      }
+      // The check reads all that the task would be told, and of a file only what it is called.
+      const { attachments = [], ...told } = params
+      const order = { ...told, files: attachments.map(({ name }) => name) }
+      await this.#forTheirs(workspace.name, () =>
+        this.#place.do(turn, 'turn.start', order, { work, more: `Wrote: ${said}.` }),
+      )
+      return `Sent, because the owner asked for it. "${workspace.name}" is their own task, so you are not woken for it: list_tasks shows how it goes.`
+    }
     if (last?.status === 'running') {
       // It was handed over while it worked: until that turn ends its agent has no guard, and takes nothing from the bot.
       if (this.#runner.isUnguarded(last.id)) {
-        throw new BotRefused(
-          `"${workspace.name}" still works on what the owner told it, with their Full access. Write to it when this turn has ended: you are woken then.`,
-        )
+        throw new BotRefused(`${unguardedNote(workspace.name)} You are woken then.`)
       }
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
@@ -729,6 +817,16 @@ export class BotTools {
     }
   }
 
+  /** With what a task of the user goes on: what it has, also what is kept for them there, and never another login. */
+  #theirsGoesOn(name: string, last: Turn | null): { account: Account; model: string; effort: Effort | null } {
+    if (!last)
+      throw new BotRefused(`"${name}" has not begun, so the owner chooses its login there, or you start a new task.`)
+    const account = this.#store.getAccount(last.accountId)
+    const closed = closedFor(account, last.model, { logins: [account.id], keep: 0 }, this.#now())
+    if (closed) throw new BotRefused(`"${name}" cannot go on now: ${loginName(account)} ${closed}. Tell the owner.`)
+    return { account, model: last.model, effort: last.effort }
+  }
+
   /** Who goes on with a task that has ended: its own login while the bot may use it, else another one by the same rule. */
   #goesOnWith(last: Turn | null): { account: Account; model: string; effort: Effort | null } {
     if (!last) return { ...this.#loginFor('', ''), effort: null }
@@ -751,6 +849,14 @@ export class BotTools {
     if (!turn || (turn.status !== 'running' && !chat.lined))
       return `"${workspace.name}" does not work now (${chat.status}).`
     const reason = inLine(why, 300)
+    if (this.#isTheirs({ workspace, chat })) {
+      const work = async () => {
+        await this.#runner.stop(turn.id, 'user', 'bot')
+        this.#runner.notice(turn.id, 'Vecdo Bot stopped this task, because you asked it to.')
+      }
+      await this.#forTheirs(workspace.name, () => this.#place.do(caller, 'turn.stop', { id: turn.id }, { work }))
+      return `Stopped "${workspace.name}", because the owner asked for it. What it has done stays.`
+    }
     const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
     // Nobody answers it there any more, and it is still the owner's.
     if (open) this.#bot.noteAsks(chat.id, { asks: open.asks, answered: new Set() })
@@ -820,14 +926,23 @@ export class BotTools {
   /** A task that it leads. The others are the owner's own. */
   #own(which: string): Task {
     const task = this.#task(which)
-    if (!this.#bot.leads(task.chat.id)) {
-      throw new BotRefused(
-        `You do not lead "${task.workspace.name}": it is the owner's own. They can give it to you with "Hand to Vecdo Bot", and when they just asked you to lead it, ask_to_lead shows them the card for it.`,
-      )
-    }
+    if (this.#isTheirs(task)) throw notLed(task.workspace.name)
     return task
   }
+
+  /** Something in a task of the owner. Without full permission it is only what they do themselves, or hand over. */
+  async #forTheirs(name: string, does: () => Promise<unknown>): Promise<void> {
+    if ((await this.#atOnce(async () => ({ done: await does() }))) === null) throw notLed(name)
+  }
 }
+
+const notLed = (name: string) =>
+  new BotRefused(
+    `You do not lead "${name}": it is the owner's own. They can give it to you with "Hand to Vecdo Bot", and when they just asked you to lead it, ask_to_lead does that, or shows them the card for it.`,
+  )
+
+const unguardedNote = (name: string) =>
+  `"${inLine(name, 80)}" still works on what the owner told it, with their Full access, and takes nothing from you meanwhile. Write to it when this turn has ended.`
 
 interface Gives {
   skills: string[]

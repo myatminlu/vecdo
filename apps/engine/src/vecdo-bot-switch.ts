@@ -3,7 +3,7 @@ import {
   type Account,
   type Chat,
   EFFORT_NAMES,
-  type Effort,
+  Effort,
   leftNow,
   type Params,
   type Project,
@@ -15,23 +15,24 @@ import {
   type WorksWith,
 } from '@vecdo/protocol'
 import { APART_MS, type GoingOn, isSameWork } from './going-on.ts'
+import { type Because, type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
-import { EVERYTHING, isOwners, type OwnerGate, wordsOf } from './vecdo-bot-owner.ts'
+import { alike, loginNamed, modelNamed } from './vecdo-bot-named.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
 import { botRules, closedFor } from './vecdo-bot-rules.ts'
-import { HOW, isModel, type Named, readSwitch, SWITCH } from './vecdo-bot-switch-words.ts'
 
 // The user writes to Vecdo Bot that tasks are to go on with another login, model or effort, and it is done at once, as
 // they asked on 2026-12-26: it can be taken back, and it starts nothing. What an attack on that would try, and what
 // stands against it:
 //
-// - A task, a page or a note of the bot says "switch all tasks to …". Only words of the user in this turn count
-//   (`OwnerGate`), and the engine finds the login, the model and the effort in them itself: what the bot names has to be
-//   what they wrote, so it chooses nothing for them.
+// - A task, a page or a note of the bot says "switch all tasks to …". Only words of the user in this turn count, and the
+//   one place that decides what the bot may do for them (in-their-place.ts) has them compared with exactly which tasks
+//   would go to which login, model and effort. So it chooses nothing for them, nor more tasks than they meant.
 // - It costs money, or goes around what they set. Never an API key, never a login that they paused, and of the tasks that
 //   the bot leads never one that they did not tick or below what is kept for them (`closedFor`). What cannot switch stays
 //   as it is and says why. No other model or login is taken in its place.
@@ -42,19 +43,31 @@ type Switched = Extract<TurnEvent, { type: 'tasks.switched' }>
 type Task = { chat: Chat & { lastTurn: Turn }; workspace: Workspace }
 type Move = Task & { from: WorksWith; to: WorksWith }
 
-export interface SwitchAsked extends Named {
+/** What the user wants, as the bot understood it. */
+export interface SwitchAsked {
   /** The ids of their chats. */
   tasks: string[]
   projects: Project[]
+  everything: boolean
+  /** Only those that work now or go on by themselves. */
+  working: boolean
+  /** Only the tasks that go on with this login now. */
+  from: string
+  login: string
+  model: string
+  effort: string
 }
-
-const BACK = wordsOf('back|undo|revert|restore', 'ပြန်ပြောင်း|ပြန်ထား|ပြန်လုပ်|(?:နဂို|အရင်|မူလ)(?:အတိုင်း|ဟာ|login)|undo')
-type Written = { at: number; event: Parameters<typeof readSwitch>[0] }
+/** The same, with what the names stand for. */
+interface Found extends Pick<SwitchAsked, 'tasks' | 'projects' | 'everything' | 'working' | 'model'> {
+  from: Account | null
+  login: Account | null
+  effort: Effort | null
+}
 
 export class BotSwitches {
   readonly #store: Store
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
-  readonly #gate: Pick<OwnerGate, 'asked'>
+  readonly #place: Pick<InTheirPlace, 'do'>
   readonly #runner: Pick<Runner, 'switch' | 'check'>
   readonly #goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
   readonly #now: () => number
@@ -62,14 +75,14 @@ export class BotSwitches {
   constructor(parts: {
     store: Store
     bot: Pick<VecdoBot, 'mayAct' | 'is' | 'noteAction' | 'freshen'>
-    gate: Pick<OwnerGate, 'asked'>
+    place: Pick<InTheirPlace, 'do'>
     runner: Pick<Runner, 'switch' | 'check'>
     goingOn: Pick<GoingOn, 'goesOn' | 'chosen'>
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#bot = parts.bot
-    this.#gate = parts.gate
+    this.#place = parts.place
     this.#runner = parts.runner
     this.#goingOn = parts.goingOn
     this.#now = parts.now ?? Date.now
@@ -79,51 +92,115 @@ export class BotSwitches {
   async switch(turn: Turn, asked: SwitchAsked): Promise<string> {
     if (!asked.login && !asked.model && !asked.effort)
       throw new BotRefused('Say to which login, model or effort, as the owner named it.')
-    if (!asked.everything && asked.tasks.length + asked.projects.length === 0)
-      throw new BotRefused('Say which tasks or projects, or everything.')
-    const written = () => {
-      const also = asked.everything ? EVERYTHING : undefined
-      return this.#written(turn, this.#words(turn, { says: SWITCH, also, after: this.#takenBackAt(turn) }))
-    }
-    const first = this.#named(written(), asked)
+    const named = asked.tasks.length + asked.projects.length > 0
+    if (asked.everything === named) throw new BotRefused('Say which tasks or projects, or everything, and never both.')
+    this.#bot.mayAct()
+    const effort = asked.effort ? effortNamed(asked.effort) : null
+    const [login, from] = [this.#loginOf(asked.login), this.#loginOf(asked.from)]
+    if (login && asked.model) modelNamed(login, asked.model)
     // What is left is asked again first, because it decides what may switch, and the chat says it.
-    await Promise.all([this.#bot.freshen(), first.login && this.#runner.check(first.login.id).catch(() => null)])
-    // Looking took a while: the user may have stopped it or written something else meanwhile.
-    const message = written()
-    const { login, effort, from: source } = this.#named(message, asked)
-    const closed = login && this.#closed(login, null, false)
+    await Promise.all([this.#bot.freshen(), login && this.#runner.check(login.id).catch(() => null)])
+    const closed = login && this.#closed(this.#store.getAccount(login.id), null, false)
     if (closed)
       throw new BotRefused(
         `${loginName(login)} ${closed}, so nothing was switched. Tell the owner, and take no other login.`,
       )
+    this.#mustBeNew(turn)
+    const found: Found = { ...asked, login, from, effort }
+    const meant = this.#meant(found)
+    if (meant.length === 0) return 'There is no such task. Nothing was changed.'
+    const before = counted(meant.map((task) => this.#name(this.#chosenIn(task))))
+    const work = (because: Because) => this.#switch(turn, found, because)
+    return this.#asks(() =>
+      this.#place.do(turn, 'turn.switch', this.#order(found, meant), { work, more: `Before: ${before}.` }),
+    )
+  }
+
+  /**
+   * What would be done, for the check of whether they asked for it: which tasks, by what they meant them with, and when
+   * each began, because "those of today" is not all of them. Then what they are to go on with.
+   */
+  #order(found: Found, meant: Task[]): Params<'turn.switch'> {
+    const { everything, projects, tasks, working, from, login, model, effort } = found
+    const order = {
+      which: everything
+        ? 'All tasks of every project'
+        : {
+            projects: projects.map(({ id }) => id),
+            tasks: tasks.length > 0 ? meant.map((task) => this.#shown(task)) : [],
+          },
+      ...(working ? { only: 'Those that work now or go on by themselves' } : {}),
+      ...(from ? { onlyFrom: from.id } : {}),
+      ...{
+        howMany: meant.length,
+        to: { login: login?.id ?? 'stays', model: model || 'stays', effort: effort ?? 'stays' },
+      },
+    }
+    return order as unknown as Params<'turn.switch'>
+  }
+
+  #shown = ({ workspace, chat }: Task) => ({
+    task: workspace.id,
+    begun: new Date(chat.createdAt).toString().slice(0, 21),
+  })
+
+  /** Does it, now that it is sure that they asked for it. */
+  #switch(turn: Turn, asked: Found, { by, ...because }: Because): string {
+    const { words, at } = { words: '', at: turn.createdAt, ...because }
+    const { login, effort } = asked
     const moves: Move[] = []
     const not: Switched['not'] = []
     let same = 0
     const led = this.#store.ledChats()
     for (const task of this.#meant(asked)) {
       const now = worksWith(this.#store.goesOnAs(task.chat.lastTurn))
-      if (source && now.accountId !== source.id) continue
       const from = this.#chosenIn(task)
       const to = this.#target(now, login, asked.model, effort, led.has(task.chat.id))
       if (typeof to === 'string') not.push({ chatId: task.chat.id, why: to })
       else if (isSameWork(from, to)) same++
-      else if (this.#choseSince(task, message.at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
+      else if (this.#choseSince(task, at)) not.push({ chatId: task.chat.id, why: 'was changed by you since' })
       else moves.push({ ...task, from, to })
     }
     const model = asked.model && (moves[0] ? this.#modelName(moves[0].to) : inLine(asked.model, 60))
     const what = [login && loginName(login), model, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
     const already = same > 0 ? `${tasks(same)} ${same === 1 ? 'has' : 'have'} that already. ` : ''
     if (moves.length + not.length === 0) return `${already || 'There is no such task. '}Nothing was changed.`
-    const event = this.#do(turn, { id: randomUUID(), said: message.event.text.trim(), moves, not, what })
+    const event = this.#do(turn, { id: randomUUID(), said: words, moves, not, what })
     return already + this.#told(event, asked.everything)
   }
 
   /** Gives the tasks of the last switch back what they had, because the user wrote so. */
-  back(turn: Turn): string {
-    const said = this.#words(turn, { says: BACK, stops: true, after: this.#takenBackAt(turn) })
+  async back(turn: Turn): Promise<string> {
+    this.#bot.mayAct()
     const last = this.#switches(turn.chatId).find(({ event, undone }) => !undone && !event.back)
     if (!last) throw new BotRefused('There is no switch to take back.')
-    return this.#told(this.#takeBack(turn, last.event, said, randomUUID()), false)
+    this.#mustBeNew(turn)
+    const [id, switchId] = [randomUUID(), last.event.id]
+    const order = { id, switchId, ofTheSwitch: last.event.text, thatWasFor: last.event.said }
+    const work = (because: Because) =>
+      this.#told(this.#takeBack(turn, last.event, because.by === 'words' ? because.words : '', id), false)
+    return this.#asks(() => this.#place.do(turn, 'bot.switchBack', order, { work }))
+  }
+
+  async #asks(does: () => Promise<{ result: unknown }>): Promise<string> {
+    try {
+      return (await does()).result as string
+    } catch (error) {
+      if (!(error instanceof NotInTheirPlace) || error.may.how !== 'card') throw error
+      throw new BotRefused(
+        'Nothing was switched. Full permission is off there, so only the owner does this: in the composer of a task, which has its login, model and effort, or with Undo of a switch in this chat.',
+      )
+    }
+  }
+
+  #loginOf(which: string): Account | null {
+    if (!which) return null
+    const found = loginNamed(this.#store, which)
+    if (!found) {
+      const all = this.#store.listAccounts().filter(({ removedAt }) => removedAt === null)
+      throw new BotRefused(`There is no login "${inLine(which, 60)}". There are: ${all.map(loginName).join(', ')}.`)
+    }
+    return found
   }
 
   /** The button "Undo" of a switch. Pressed twice, it is still once. */
@@ -154,36 +231,14 @@ export class BotSwitches {
     return this.#do(turn, { id, said, moves, not, what: '', back })
   }
 
-  /** The words of the user that ask for it, else why nothing is done. */
-  #words(turn: Turn, wanted: Parameters<OwnerGate['asked']>[1]): string {
-    this.#bot.mayAct()
-    const asked = this.#gate.asked(turn, wanted)
-    if (asked.how === 'card') throw new BotRefused(`Nothing was switched. ${asked.why} ${HOW}`)
-    return asked.words
-  }
-
-  /** What the bot names, once the engine has found the same in the message of the user. */
-  #named({ event }: Written, asked: SwitchAsked) {
-    const called = asked.tasks.flatMap((id) => {
-      const chat = this.#store.findChat(id)
-      return chat ? [chat.title, this.#store.getWorkspace(chat.workspaceId).name] : []
-    })
-    const accounts = this.#store.listAccounts().filter(({ removedAt }) => removedAt === null)
-    const names = [
-      ...this.#store.listChats().map(({ title }) => title),
-      ...this.#store.listWorkspaces().map(({ name }) => name),
-    ]
-    return readSwitch(event, asked, { accounts, projects: this.#store.listProjects(), tasks: called, names })
-  }
-
-  /** The message of the user with these words, and when they wrote it. */
-  #written(turn: Turn, said: string): Written {
-    const found = this.#store
-      .eventsOf(turn.id)
-      .flatMap(({ at, event }) => (isOwners(event) ? [{ at, event }] : []))
-      .findLast(({ event }) => event.text.trim() === said)
-    if (!found) throw new BotRefused(`Nothing was switched. ${HOW}`)
-    return found
+  /** Throws when they took the last switch back after all that they wrote in this turn, like with the button. */
+  #mustBeNew(turn: Turn): void {
+    const after = this.#takenBackAt(turn)
+    if (after === null) return
+    if (!this.#store.eventsOf(turn.id).some(({ at, event }) => isOwners(event) && at > after))
+      throw new BotRefused(
+        'The owner took the last switch back after they wrote this. Only what they write now counts.',
+      )
   }
 
   /** When the last switch was taken back here. What was written before that does not do it once more. */
@@ -208,12 +263,13 @@ export class BotSwitches {
   }
 
   /** The tasks that are meant and have worked, each once. Never the chat of the bot, and none that is archived. */
-  #meant({ tasks, projects, everything, working }: SwitchAsked): Task[] {
+  #meant({ tasks, projects, everything, working, from }: Found): Task[] {
     const ids = new Set(tasks)
     const places = new Set(projects.map(({ id }) => id))
     return this.#store.listChats().flatMap(({ id, status }) => {
       const task = this.#find(id)
       if (!task || !(everything || ids.has(id) || places.has(task.workspace.projectId))) return []
+      if (from && this.#store.goesOnAs(task.chat.lastTurn).accountId !== from.id) return []
       const goesOn = status === 'running' || status === 'waiting' || this.#goingOn.goesOn(id) !== 'no'
       return working && !goesOn ? [] : [task]
     })
@@ -228,7 +284,8 @@ export class BotSwitches {
 
   /** With what a task goes on then, or why it stays as it is. What was not named stays as far as it can. */
   #target(from: WorksWith, login: Account | null, wanted: string, effort: Effort | null, led: boolean) {
-    const account = login ?? this.#store.getAccount(from.accountId)
+    // As it is in this moment: the check took a while, in which they may have paused it.
+    const account = this.#store.getAccount(login?.id ?? from.accountId)
     const models = account.info?.models ?? []
     const model = models.find((one) => (wanted ? isModel(one, wanted) : one.id === from.model))
     const moves = account.id !== from.accountId
@@ -252,7 +309,7 @@ export class BotSwitches {
   #stays = (account: Account, why: string | null): string | null =>
     why && `stays, because ${loginName(account)} ${why.replace('the owner', 'you')}`
 
-  /** Does it, writes it down before and shows it in the chat, with what it means for the logins. */
+  /** Does it and shows it in the chat, with what it means for the logins. */
   #do(
     turn: Turn,
     asked: { id: string; said: string; moves: Move[]; not: Switched['not']; what: string; back?: string },
@@ -263,11 +320,6 @@ export class BotSwitches {
       ? `Gave ${tasks(n)} back what ${n === 1 ? 'it' : 'they'} had.`
       : `Switched ${tasks(n)} to ${what}.`
     const title = n > 0 ? done : back ? 'Nothing was taken back.' : `Nothing was switched to ${what}.`
-    const before = counted(moves.map(({ from }) => this.#name(from)))
-    if (n > 0) {
-      const log = [title, said && `You wrote: "${inLine(said, 300)}".`, `Before: ${before}.`].filter(Boolean).join(' ')
-      this.#bot.noteAction('switch', log)
-    }
     let running = 0
     const moved = moves.map(({ chat, from, to }): Switched['moved'][number] => {
       const { id: chatId, lastTurn } = chat
@@ -373,6 +425,17 @@ export class BotSwitches {
         : []),
     ].join('\n')
   }
+}
+
+const isModel = ({ id, name }: { id: string; name: string }, wanted: string): boolean =>
+  alike(id) === alike(wanted) || alike(name) === alike(wanted)
+
+/** "extra high" is xhigh. */
+function effortNamed(which: string): Effort {
+  const found = Effort.options.find((one) => alike(one) === alike(which) || alike(EFFORT_NAMES[one]) === alike(which))
+  if (!found)
+    throw new BotRefused(`There is no effort "${inLine(which, 60)}". There are: ${Effort.options.join(', ')}.`)
+  return found
 }
 
 /** How many tasks that stay as they are the bot is told by name. */

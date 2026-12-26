@@ -13,7 +13,7 @@ import {
   logOf,
   MERGE,
   ofType,
-  outside,
+  outsideAgain,
   RELEASE,
   SCRIPT,
   TO_MAIN,
@@ -268,7 +268,7 @@ test('in a project with Full access it gets nothing outside the guard that it wo
   const { client, project, led, has } = world
   await client().request('project.access', { id: project.id, access: 'full' })
   const command = 'echo made > report.txt'
-  const shop = await led('Shop', together(`run ${DEPLOY}`, `run ${TOKEN}`, outside(command), 'The rest.'))
+  const shop = await led('Shop', together(`run ${DEPLOY}`, `run ${TOKEN}`, ...outsideAgain(command), 'The rest.'))
   await has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'fullAccess' }])
@@ -279,7 +279,9 @@ test('in a project with Full access it gets nothing outside the guard that it wo
     hasMinimumGuard() ? 'works in the minimum guard already' : 'has no minimum guard',
   )
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
-  expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
+  expect(ofType(await world.eventsOf(shop.id), 'notice')).toMatchObject([
+    { text: expect.stringContaining('its agent tries it there first: echo made') },
+  ])
 })
 
 test('what the user handed over to the bot for good counts first, and is checked every time', async () => {

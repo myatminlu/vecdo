@@ -240,11 +240,24 @@ export const isFull = (store: Store, chatId: string): boolean =>
 /**
  * How the agent and the checks of a chat run in its project. With Full access without a guard, as the user chose, but a
  * task that Vecdo Bot leads (`led`) in the minimum guard, and where this computer cannot make that one in the data
- * guard, like without Full access: nothing that the bot began runs without a guard.
+ * guard, like without Full access: nothing that the bot began runs without a guard, so neither does a task that the user
+ * leads while it works on what the bot wrote there for them.
  */
 export function accessOf(store: Store, projectId: string, chatId: string): { unguarded: boolean; led: boolean } {
-  const led = store.ledByBot(chatId)
-  return { unguarded: store.getProject(projectId).access === 'full' && (!led || hasMinimumGuard()), led }
+  const isFullAccess = store.getProject(projectId).access === 'full'
+  const led = store.ledByBot(chatId) || (isFullAccess && begunByBot(store, chatId))
+  return { unguarded: isFullAccess && (!led || hasMinimumGuard()), led }
+}
+
+/** Whether the bot wrote what a chat works on, also when Vecdo went on with it since, like after a restart. */
+function begunByBot(store: Store, chatId: string): boolean {
+  const workspaceId = store.findChat(chatId)?.workspaceId
+  const turns = workspaceId ? store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId) : []
+  for (const { id } of turns.toReversed()) {
+    if (store.startOf(id)?.byBot) return true
+    if (store.userWroteIn(id) !== null) return false
+  }
+  return false
 }
 
 /**
