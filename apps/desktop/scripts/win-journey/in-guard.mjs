@@ -5,7 +5,7 @@
 //   <node.exe of Vecdo> in-guard.mjs <folder of the engine> <file with the programs as JSON>
 import { spawn } from 'node:child_process'
 import { mkdirSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -13,6 +13,8 @@ const [engine = '', file = ''] = process.argv.slice(2)
 const load = (name) => import(pathToFileURL(join(engine, 'src', name)).href)
 const { windowsGuard, windowsGuardState } = await load('guard.js')
 const { windowsHelper } = await load('windows-helper.js')
+// Since 0.1.8 an agent gives way to the user right after its start. A Vecdo before that has nothing for it.
+const { giveWay } = await load('give-way.js').catch(() => ({ giveWay: () => {} }))
 const helper = windowsHelper()
 const say = (said) => console.log(JSON.stringify(said))
 const LIMIT_MS = 90_000
@@ -33,19 +35,24 @@ function run(guard, { name, command, cwd, writable, input = '', until = null }) 
   return new Promise((resolve) => {
     let said = ''
     let child
+    let priority = null
     const done = (ok, code) => {
       clearTimeout(limit)
       child?.kill()
-      resolve({ name, ok, code, ms: Date.now() - began, said: said.trim().slice(-600) })
+      resolve({ name, ok, code, priority, ms: Date.now() - began, said: said.trim().slice(-600) })
     }
     const limit = setTimeout(() => done(false, 'too long'), LIMIT_MS)
     try {
       const [program = '', ...args] = guard(command, writable)
       child = spawn(program, args, { cwd, stdio: 'pipe', windowsHide: true })
+      giveWay(child.pid)
     } catch (error) {
       said = String(error)
       return done(false, 'not started')
     }
+    try {
+      priority = getPriority(child.pid)
+    } catch {} // it has ended already
     const hear = (data) => {
       said += data
       if (until && said.includes(until)) done(true, null)

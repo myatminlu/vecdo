@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   AGENTS,
   addFolder,
+  agentPrograms,
   ask,
   closeBrowsers,
   comeBack,
@@ -19,6 +20,7 @@ import {
   fullAccess,
   GIT,
   GUARD,
+  givesWay,
   hi,
   INSTALLS,
   inGuard,
@@ -40,6 +42,7 @@ import {
   quit,
   reading,
   START,
+  seePriority,
   send,
   setUp,
   setup,
@@ -326,6 +329,7 @@ await step('stop', 'Stop while an agent works, and going on', async ({ see, shot
   const sent = await send('wait', { project: PROJECTS[0].name, agent: AGENTS[1] })
   const chat = await ending(sent, 60, ({ status }) => status === 'running')
   await sleep(4_000)
+  seePriority(see, 'The agent that works', agentPrograms(AGENTS[1]), true)
   const began = Date.now()
   await view.click({ text: 'Stop' })
   const stopped = await ending(sent, 30, ({ status }) => status !== 'running')
@@ -381,5 +385,6 @@ await step(
   },
 )
 
+await givesWay()
 await uninstall()
 over()
