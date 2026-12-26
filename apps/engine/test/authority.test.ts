@@ -21,6 +21,9 @@ import { temporaryRepository } from './helpers.ts'
 
 const HERE: Where = { computer: false, minimum: true, outside: null }
 const classOf = (parts: Part[], where: Partial<Where> = {}) => judge(parts, { ...HERE, ...where }).class
+/** What a line runs that Vecdo cannot read first, as the bot is shown it: all of it, or with a reason why it is not. */
+const WHOLE = { files: [{ name: 'build.sh', text: 'echo hi\n' }], others: [], mark: '', hidden: null }
+const HIDDEN = { ...WHOLE, hidden: 'Vecdo cannot read all that it runs.' }
 
 test('every kind of question has a class, and a new one fails here until somebody decides it', () => {
   // Each kind as it is asked without anything more, then with what the engine can know of it.
@@ -45,7 +48,15 @@ test('every kind of question has a class, and a new one fails here until somebod
     ],
     deploy: ['C', [[{ own: true, kept: true }, 'C']]],
     publish: ['C', [[{ own: true, kept: true }, 'C']]],
-    data: ['C', [[{ kept: true }, 'B']]],
+    data: [
+      'C',
+      [
+        [{ kept: true }, 'B'],
+        [{ script: WHOLE }, 'A'],
+        [{ script: HIDDEN }, 'C'],
+        [{ script: HIDDEN, kept: true }, 'C'],
+      ],
+    ],
     history: ['C', [[{ kept: true }, 'B']]],
     secret: ['N', [[{ own: true, kept: true, tool: WITHIN }, 'N']]],
     spend: ['N', [[{ own: true, kept: true, tool: WITHIN }, 'N']]],
@@ -97,6 +108,16 @@ test('where it is asked makes it stricter, never looser', () => {
   expect(classOf([{ category: 'guard' }], { minimum: false })).toBe('C')
   expect(classOf([{ category: 'guard' }], { outside: 'the web' })).toBe('C')
   expect(classOf([{ category: 'push', own: true }], { outside: 'the web', minimum: false })).toBe('A')
+  // Nor does the bot let such a task run what Vecdo cannot read first, until the owner decides otherwise.
+  const script: Part = { category: 'data', script: WHOLE }
+  expect(classOf([script], { minimum: false })).toBe('A')
+  expect(classOf([script], { outside: 'the web' })).toBe('C')
+  expect(judge([script], { ...HERE, outside: 'a pull request' }).why).toContain(
+    'read text from outside (a pull request)',
+  )
+  expect(judge([{ ...script, script: HIDDEN }], HERE).why).toBe(HIDDEN.hidden)
+  expect(classOf([script], { computer: true })).toBe('C')
+  expect(classOf([script, { category: 'push' }])).toBe('C')
   // In a chat of This computer everything but a question is the user's.
   for (const category of DecisionCategory.options) {
     const best = { category, own: true, kept: true, tool: WITHIN }

@@ -12,7 +12,7 @@ export function inLine(text: string, most: number): string {
  * What nobody sees on the screen, but an agent reads: letters without a shape, and those that turn the others around. Some
  * scripts and emoji need the joiners between their letters, one or two at a time: more of them only hide something.
  */
-const UNSEEN =
+export const UNSEEN =
   /(?!\n|\t|[\u200b-\u200d]|\ufe0f)[\p{C}\p{Default_Ignorable_Code_Point}\u2028\u2029\u2800]|(?:[\u200b-\u200d]|\ufe0f){3,}/gu
 
 /** A text without the letters that nobody sees, so that the user sees all of it. */

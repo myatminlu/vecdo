@@ -97,8 +97,9 @@ export function teachesOf(
   const nothing: Teaches = { parts: read, learns: null }
   const [one, ...others] = asked
   const [part] = parts
-  // A line that does two things is asked as one question, which names only the first of them in full.
-  if (!one || !part || others.length > 0 || parts.length > 1 || computer || !judged) return nothing
+  // A line that does two things is asked as one question, which names only the first of them in full. And what Vecdo cannot
+  // read first may do something else the next time: Vecdo Bot is shown it each time (bot-scripts.ts).
+  if (!one || !part || others.length > 0 || parts.length > 1 || part.script || computer || !judged) return nothing
   const { category, title, rule } = one
   if (judged.class === 'N' || NEVER.has(category) || OPEN.test(`${title}${rule ?? ''}`)) return nothing
   if (judged.class === 'A' && category !== 'guard') {

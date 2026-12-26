@@ -13,6 +13,7 @@ import {
   Way,
 } from '@vecdo/protocol'
 import { isUndecided, noOf, ownAnswer, refusedByBot } from './aside.ts'
+import { AFTER_OUTSIDE_TEXT, filesText, isAsShown, MOST, type Script } from './bot-scripts.ts'
 import type { Checker } from './checker.ts'
 import type { Decisions } from './decisions.ts'
 import { hasMinimumGuard } from './guard.ts'
@@ -53,6 +54,8 @@ const [A, B, C, N] = [judgedAs('A'), judgedAs('B'), judgedAs('C'), judgedAs('N')
 
 /** What nobody can tell is the user's. */
 const UNKNOWN = C('Vecdo cannot tell whether this can be undone.')
+/** What Vecdo cannot read first, the bot and the independent check read, each time. */
+const SHOWN = 'All that it runs is shown and checked, and then it runs once, in the data guard.'
 
 /** One of the things that a question is about. */
 export interface Part {
@@ -69,6 +72,8 @@ export interface Part {
   apart?: boolean | undefined
   /** How the task can do it so that nobody has to be asked, when it can. */
   way?: Way | undefined
+  /** All that it runs, where Vecdo only cannot read that first, as the bot is shown it (bot-scripts.ts). */
+  script?: Script | undefined
   /** Why it is the user's, where the engine looked into it itself, like a merge that is not green (own-merges.ts). */
   why?: string | undefined
 }
@@ -90,8 +95,10 @@ export const CLASSES: Record<DecisionCategory, (part: Part) => Judged> = {
       : C(why ?? 'It changes what others use on a server, and no backup takes that back.'),
   deploy: () => C('It changes what runs elsewhere, and no backup takes that back.'),
   publish: () => C('What is public once cannot be taken back.'),
-  data: ({ kept, why }) =>
-    kept ? B('Vecdo keeps what goes first, and proves it.') : C(why ?? 'No backup of Vecdo undoes it.'),
+  data: ({ kept, script, why }) => {
+    if (script && why === undefined) return script.hidden === null ? A(SHOWN) : C(script.hidden)
+    return kept ? B('Vecdo keeps what goes first, and proves it.') : C(why ?? 'No backup of Vecdo undoes it.')
+  },
   history: ({ kept }) => (kept ? B('Vecdo keeps what goes first, and proves it.') : C('No backup of Vecdo undoes it.')),
   secret: () => N('Passwords, keys and tokens are never the bot’s.'),
   spend: () => N('Money is never the bot’s.'),
@@ -115,12 +122,16 @@ const classOf = (part: Part): Judged => CLASSES[part.category]?.(part) ?? UNKNOW
 
 /**
  * How a task can do a whole line so that nobody has to be asked: only when it can do so with all of it that is not the
- * bot's. What it can read comes first, then what it can keep.
+ * bot's, or that the bot has to read first. What it can read comes first, then what it can keep.
  */
 function wayOf(parts: readonly Part[]): Way | null {
-  const ways = parts.filter((part) => classOf(part).class !== 'A').map(({ way }) => way)
+  const ways = parts.filter((part) => part.script || classOf(part).class !== 'A').map(({ way }) => way)
   return ways.every(Boolean) ? (Way.options.find((way) => ways.includes(way)) ?? null) : null
 }
+
+/** Whether a question is about what Vecdo only cannot read first, and the bot may answer it: nothing else has both. */
+export const isScript = ({ category, authority }: Pick<Decision, 'category' | 'authority'>): boolean =>
+  category === 'data' && authority?.class === 'A'
 
 /** What Vecdo Bot may do about a question: by the most severe of all that it is about. */
 export function judge(parts: readonly Part[], { computer, minimum, outside }: Where): Judged {
@@ -138,6 +149,7 @@ export function judge(parts: readonly Part[], { computer, minimum, outside }: Wh
     if (!minimum) return C('This computer has no minimum guard, in which alone the bot lets something run outside.')
     if (outside) return C(readFromOutside(outside))
   }
+  if (outside && !AFTER_OUTSIDE_TEXT && parts.some(({ script }) => script)) return C(readFromOutside(outside))
   return worst
 }
 
@@ -271,7 +283,7 @@ export interface GateOfBot {
 
 export class Authority {
   readonly #store: Store
-  readonly #decisions: Pick<Decisions, 'answer' | 'keepFor' | 'withoutBot'>
+  readonly #decisions: Pick<Decisions, 'answer' | 'keepFor' | 'withoutBot' | 'scriptOf'>
   readonly #bot: GateOfBot
   readonly #checker: Pick<Checker, 'check'>
   /** What the user allowed again and again, by which the engine answers at once. */
@@ -289,12 +301,14 @@ export class Authority {
   readonly #marked = new Set<string>()
   /** The turn of the bot that has words of a marked task before it, and that task, see `spreads`. */
   #carries: { turnId: string; from: string } | null = null
+  /** The questions that the bot has before it in a turn, each to its end, see `shows`. */
+  #shown: { turnId: string; ids: ReadonlySet<string> } | null = null
   /** The engine ends: what waits is asked again when it runs the next time, so nothing is settled any more. */
   #closed = false
 
   constructor(parts: {
     store: Store
-    decisions: Pick<Decisions, 'answer' | 'keepFor' | 'withoutBot'>
+    decisions: Pick<Decisions, 'answer' | 'keepFor' | 'withoutBot' | 'scriptOf'>
     bot: GateOfBot
     checker: Pick<Checker, 'check'>
     now?: (() => number) | undefined
@@ -324,7 +338,15 @@ export class Authority {
   judge(chatId: string, parts: readonly Part[]): Judged {
     const { computer } = this.#store.getProject(this.#store.projectOf(chatId))
     const outside = this.#store.outsideOf(chatId)?.what ?? null
-    return judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const judged = judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
+    const often = judged.class === 'A' && parts.some(({ script }) => script) && this.#wentOften(chatId)
+    return often ? C(MANY) : judged
+  }
+
+  /** Whether the bot answered so much within ten minutes that the next line which Vecdo cannot read is the user's (`MOST`). */
+  #wentOften(chatId: string): boolean {
+    const ofTask = this.#count(['answer', 'allow', 'script', 'deny'], WIRES.rowMs, chatId)
+    return ofTask >= MOST.row || this.#count(['allow', 'script'], WIRES.allowsMs) >= MOST.allows
   }
 
   /**
@@ -351,11 +373,13 @@ export class Authority {
    */
   asked(decisionId: string, parts: readonly Part[] = []): void {
     const decision = this.#store.findDecision(decisionId)
-    const left = decision && this.#store.withoutAsking(decision.chatId) ? this.#notTheBots(decision) : null
+    const way = wayOf(parts)
+    const without = decision !== undefined && this.#store.withoutAsking(decision.chatId)
+    const left = without ? (this.#notTheBots(decision) ?? this.#plainFirst(decision, way)) : null
     if (decision && left !== null) {
       // What the bot answered already and may not decide stays with it.
       const bot = triedBefore(decision) ? decision.bot : null
-      this.#without(decision, left, { bot, way: wayOf(parts) })
+      this.#without(decision, left, { bot, way })
     } else void this.byRule(decisionId)
   }
 
@@ -375,6 +399,31 @@ export class Authority {
     // Many questions of one task are answered at once, so that nothing waits and the bot is not woken for each.
     if (category === 'question' && this.#count(ANSWERED, WIRES.rowMs, chatId) >= WIRES.row) return OFTEN
     return null
+  }
+
+  /**
+   * Why the bot does not look yet at a line that Vecdo cannot read first, while the user is not asked: once in a turn its
+   * task is told to do it with plain commands, because most of these need nobody.
+   */
+  #plainFirst(decision: Decision, way: Way | null): string | null {
+    return isScript(decision) && way === 'plain' && !this.#ways.get(decision.turnId)?.has(way) ? PLAIN_FIRST : null
+  }
+
+  /**
+   * The files that the line of a question runs, for the bot, which allows it only after it read them. `''`: it has none,
+   * or it is the user's by now, so that nobody pays for them again, nor leaves another question out for them.
+   */
+  filesOf(decision: Decision): string {
+    const shown = this.#decisions.scriptOf(decision.id)?.shown
+    return shown?.hidden === null && !triedBefore(decision) ? filesText(shown) : ''
+  }
+
+  /**
+   * A turn of the bot begins with these questions before it, each with its files and to its end, and without those that
+   * did not fit any more. Of what Vecdo cannot read first it allows only one of these, however it knows of another one.
+   */
+  shows(turnId: string, decisionIds: readonly string[]): void {
+    this.#shown = { turnId, ids: new Set(decisionIds) }
   }
 
   /** What an answer of the user to a question teaches, which is kept with it (learned.ts). */
@@ -451,6 +500,8 @@ export class Authority {
     // It says yes only to what it could read to its end, whatever the rest is.
     if ((decision.detail && !isShownWhole(decision.detail)) || this.#store.teachesOf(decision.id)?.cut)
       return this.#leave(decision, bot, 'It is longer than Vecdo Bot reads.')
+    const isBefore = this.#shown?.turnId === turn.id && this.#shown.ids.has(decision.id)
+    if (isScript(decision) && !isBefore) return this.#leave(decision, bot, NOT_SHOWN)
     return this.#allow(turn, decision, bot, judged)
   }
 
@@ -501,13 +552,15 @@ export class Authority {
       const guard = [decision, ...decision.also].some(({ category }) => category === 'guard')
       // Whatever a task wants after it read text from outside is checked, because that text may be what wants it.
       const outside = this.#store.outsideOf(chatId) !== null
-      // What no backup undoes gets this far only by a rule that the user handed over: checked every time.
-      if (judged.class !== 'A' || guard || outside || this.#sampled()) {
+      const script = this.#decisions.scriptOf(id)
+      // What no backup undoes gets this far only by a rule that the user handed over: checked every time, and so is what
+      // Vecdo cannot read first.
+      if (judged.class !== 'A' || guard || outside || script || this.#sampled()) {
         const turn = 'chatId' in by ? by : this.#lastOfBot()
         const rule = 'chatId' in by ? null : this.learned.toldOf(by)
         const check: BotCheck = turn
           ? await this.#checker
-              .check(turn, decision, stop.signal, rule)
+              .check(turn, decision, stop.signal, rule, script?.shown)
               .catch((): BotCheck => ({ says: 'unsure', why: 'The check failed.' }))
           : { says: 'unsure', why: 'Vecdo Bot has no chat to check it with.' }
         bot.check = check
@@ -523,6 +576,8 @@ export class Authority {
         if (!backup) return this.#leave(decision, bot, 'Vecdo could not keep what goes first, or not prove it.')
         bot.backup = backup.id
       }
+      // Looked at again in the moment of the yes: a file may say something else by now, and so may the user.
+      if (script && !isAsShown(script.shown, script.now())) return this.#leave(decision, bot, OTHERWISE)
       return this.#give(by, decision, bot, judged)
     } finally {
       this.#busy.delete(id)
@@ -559,9 +614,15 @@ export class Authority {
   }
 
   /** What was told when it was asked, or worse, by what is so now: never better. */
-  #judgedNow({ authority, category, also, chatId }: Decision): Judged {
+  #judgedNow({ id, authority, category, also, chatId }: Decision): Judged {
     if (!authority) return UNKNOWN
     if (authority.class !== 'A' && authority.class !== 'B') return authority
+    if (isScript({ category, authority })) {
+      const read = AFTER_OUTSIDE_TEXT ? null : this.#store.outsideOf(chatId)
+      if (read) return C(readFromOutside(read.what))
+      if (!this.#decisions.scriptOf(id)) return C(FORGOTTEN)
+      return this.#wentOften(chatId) ? C(MANY) : authority
+    }
     const guard = category === 'guard' || also.some((one) => one.category === 'guard')
     const outside = guard ? this.#store.outsideOf(chatId) : null
     return outside ? C(readFromOutside(outside.what)) : authority
@@ -597,14 +658,17 @@ export class Authority {
     const changed = this.#changed(by, id, judged, new AbortController().signal)
     if (changed) return this.#gone(by, decision, bot, changed)
     const allows = decision.category !== 'question' && bot.answer === PERMISSION.once
-    const kind = decision.category === 'question' ? 'answer' : allows ? 'allow' : 'deny'
+    // What Vecdo could not read first has a kind and a limit of its own (`MOST`), so that it does not count as what a
+    // task asks again and again.
+    const yes = isScript(decision) ? 'script' : 'allow'
+    const kind = decision.category === 'question' ? 'answer' : allows ? yes : 'deny'
     const now = this.#now()
     // While the user is not asked, a task that asks and asks is paused alone, by what it did not get.
     const without = this.#store.withoutAsking(chatId)
     if (without && kind === 'deny' && this.#tooMuch(decision, 'wants'))
       return this.#leave(decision, bot, refusedByBot(bot.why))
     const touched =
-      allows && this.#count(['allow'], WIRES.allowsMs) >= WIRES.allows
+      allows && this.#count(['allow', 'script'], WIRES.allowsMs) >= WIRES.allows
         ? `it allowed ${WIRES.allows} things in ten minutes, and wanted to allow more.`
         : !without && this.#count(['answer', 'allow', 'deny'], WIRES.rowMs, chatId) >= WIRES.row
           ? `the task "${this.#nameOf(chatId)}" asked more than ${WIRES.row} times in a row.`
@@ -668,9 +732,11 @@ export class Authority {
   #row(kind: string, decision: Decision, answer: string | null): BotAction {
     const what = inLine(decision.category === 'question' ? decision.title : (decision.detail ?? decision.title), 200)
     const name = this.#nameOf(decision.chatId)
+    const files = this.#decisions.scriptOf(decision.id)?.shown.files.map((file) => file.name) ?? []
     const texts: Record<string, string> = {
       answer: `Answered "${name}": ${what} → ${inLine(answer ?? '', 120)}`,
       allow: `Allowed once for "${name}": ${what}`,
+      script: `Allowed once for "${name}": ${what}${files.length > 0 ? ` · it runs ${inLine(files.join(', '), 200)}` : ''}`,
       deny: `Did not allow "${name}": ${what}`,
       prepared: `Prepared for you, from "${name}": ${what}`,
       left: `Left to you, from "${name}": ${what}`,
@@ -943,6 +1009,13 @@ const DROPPED = 'You took it off your list, so it is not done.'
 const NOT_THERE = 'Its task came to it, as you let it, and nobody answered within an hour.'
 const NO_LOGIN = 'Vecdo Bot has no login to work on now.'
 const OFTEN = 'Its task asks often, so Vecdo answers it at once.'
+const PLAIN_FIRST = 'Vecdo cannot read first what it runs, so its task does it with plain commands when it can.'
+const NOT_SHOWN = 'Vecdo Bot was not shown all of it in this turn.'
+const FORGOTTEN = 'Vecdo does not know any more what it runs.'
+const OTHERWISE =
+  'What it runs, or what Vecdo Bot may answer here, is not the same any more as when it was shown and checked.'
+const MANY =
+  'Vecdo Bot answered a lot within ten minutes, and many small steps may do together what none of them does alone.'
 
 /** Why a question is the user's in a turn that began with Full access as their own. */
 const NO_GUARD =

@@ -4,6 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { EngineClient } from '@vecdo/client'
 import { type DeviceSigner, EngineInfo, RequestError } from '@vecdo/protocol'
+import { ENDS_WITHIN_MS } from './closing.ts'
 import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
 import { terminalSigner } from './device-key.ts'
@@ -21,6 +22,8 @@ import { spawn } from './processes.ts'
 const START_TIMEOUT_MS = 60_000
 /** How long an engine that was told to stop may take for its turns and its database. */
 const STOP_TIMEOUT_MS = 10_000
+/** How long one that has taken the order may take in all: longer than it gives itself, which one before 0.1.7 does not. */
+const KILL_AFTER_MS = ENDS_WITHIN_MS + 15_000
 
 /**
  * The engine runs another version of Vecdo, like the one before an update, and restarting it would stop work: `running`
@@ -133,8 +136,11 @@ export async function openEngine({
   throw failed ?? new Error(`The engine did not start. See ${logFile}`)
 }
 
-/** Stops the engine and with it every running task. Returns whether there was one. */
-export async function stopEngine(device?: Proves): Promise<boolean> {
+/**
+ * Stops the engine and with it every running task. Returns whether there was one. One that does not end by itself in
+ * `killAfterMs` is ended for sure: the next one goes on with its tasks as after a crash.
+ */
+export async function stopEngine(device?: Proves, killAfterMs = KILL_AFTER_MS): Promise<boolean> {
   const info = readInfo()
   // Only a connection proves that the number in the file still belongs to the engine, also one that refuses this client.
   const client = await connect(device).catch((error) => error as Error)
@@ -147,7 +153,16 @@ export async function stopEngine(device?: Proves): Promise<boolean> {
       () => false,
     ))
   if (!asked) process.kill(info.pid, 'SIGTERM')
-  if (client instanceof EngineClient) await client.closed
+  if (client instanceof EngineClient) {
+    // While it is connected, the number in the file is still its own.
+    const late = setTimeout(() => {
+      try {
+        process.kill(info.pid, 'SIGKILL')
+      } catch {} // it has ended meanwhile
+    }, killAfterMs)
+    await client.closed
+    clearTimeout(late)
+  }
   // Until it has ended, so that a new engine does not meet the old one, which takes its file away when it ends.
   for (const end = Date.now() + STOP_TIMEOUT_MS; Date.now() < end && isAlive(info.pid); ) await sleep(50)
   return true

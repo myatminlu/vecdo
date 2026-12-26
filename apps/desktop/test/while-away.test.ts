@@ -494,55 +494,109 @@ test('the chat shows the card from its beginning, where what went wrong stands, 
   }
 })
 
-test('what is set aside stands right under the card, and the second half of a double click there reaches nothing in it', async () => {
-  // What the browser tells when a part of the page has another size than before.
-  const sizes = new Map<Element, () => void>()
-  const Observer = globalThis.ResizeObserver
-  globalThis.ResizeObserver = class {
-    readonly #tell: () => void
-    constructor(tell: () => void) {
-      this.#tell = tell
-    }
-    observe = (one: Element) => void sizes.set(one, this.#tell)
-    unobserve() {}
-    disconnect() {}
-  } as unknown as typeof ResizeObserver
-  try {
-    const row: BotAside = {
-      ...{ decisionId: 'd1', workspaceId: 'w1', chatId: 'c1', name: 'Checkout', project: 'ဆိုင်', category: 'deploy' },
-      ...{ title: 'Deploy?', detail: 'vercel deploy --prod', why: 'It goes live.', times: 1, at: NOW - HOUR },
-    }
-    const did: string[] = []
-    const does = async (id: string) => void did.push(id)
-    const value = {
-      ...{ list: [row], decisionOf: () => null, folderOf: () => null, letDo: does, drop: does, openTask: () => {} },
-    }
-    const { client } = engine({ 'bot.away': () => GOOD })
-    const holder = await draw(createElement(SetAside, { value }, pageOf(world(), client)))
-    const list = () => holder.querySelector('[aria-label="Set aside for you"]') as HTMLElement
-    // The part of the page that has nothing but the two, one after the other.
-    const both = [...sizes].find(
-      ([{ children }]) => children[0]?.contains(card(holder)) && children[1]?.contains(list()),
-    )
-    expect(both?.[0].children).toHaveLength(2)
+/** The pointer goes down on it and up again. `half`: which one of quick presses at that place it is. */
+const press = async (one: HTMLElement, half = 1) => {
+  await act(async () => {
+    for (const kind of ['pointerdown', 'click'])
+      one.dispatchEvent(new MouseEvent(kind, { bubbles: true, cancelable: true, detail: half }))
+  })
+  await flush()
+}
+const reads = () => {
+  later += MEANT_MS + 1
+}
 
+test('what is set aside stands right under the card, and the second half of a double click there reaches nothing in it', async () => {
+  const row: BotAside = {
+    ...{ decisionId: 'd1', workspaceId: 'w1', chatId: 'c1', name: 'Checkout', project: 'ဆိုင်', category: 'deploy' },
+    ...{ title: 'Deploy?', detail: 'vercel deploy --prod', why: 'It goes live.', times: 1, at: NOW - HOUR },
+  }
+  const did: string[] = []
+  const does = async (id: string) => void did.push(id)
+  const value = {
+    ...{ list: [row], decisionOf: () => null, folderOf: () => null, letDo: does, drop: does, openTask: () => {} },
+  }
+  const { client } = engine({ 'bot.away': () => GOOD })
+  // Under a card stands what is set aside lower than under a line.
+  const places = vi.spyOn(HTMLButtonElement.prototype, 'getBoundingClientRect')
+  places.mockImplementation(() => new DOMRect(700, card(document.body) ? 900 : 640, 60, 28))
+  try {
+    const holder = await draw(createElement(SetAside, { value }, pageOf(world(), client)))
+    reads()
     // The card is only a line, and what stood under it comes up to the pointer.
-    await click(button('Fold to a line', holder))
-    both?.[1]()
-    await clickNow(button('Do it', holder))
+    await press(button('Fold to a line', holder))
+    for (const half of [2, 1]) await press(button('Do it', holder), half)
     expect(did).toEqual([])
-    await click(button('Do it', holder))
+    reads()
+    await press(button('Do it', holder))
     expect(did).toEqual(['d1'])
   } finally {
-    globalThis.ResizeObserver = Observer
+    places.mockRestore()
   }
+})
+
+test('a double click on its line opens the card, and nothing that comes there with it', async () => {
+  const opened: string[] = []
+  const { client, of } = engine({ 'bot.away': () => withTrouble([trouble()]) })
+  const holder = await draw(pageOf(world(), client, { onOpenTask: (id: string) => opened.push(id) }))
+  await press(button('Fold to a line', holder))
+  await press(button('While you were away', holder))
+  expect(card(holder)).not.toBeNull()
+  await press(button('Checkout', holder), 2)
+  await press(button('Got it', holder), 2)
+  expect([opened, of('bot.awaySeen')]).toEqual([[], []])
+  // Whoever goes there now means it, and what cannot be taken back they had the time to read.
+  await press(button('Checkout', holder))
+  await press(button('Got it', holder))
+  expect([opened.length, of('bot.awaySeen')]).toEqual([1, []])
+  reads()
+  await press(button('Got it', holder))
+  expect(of('bot.awaySeen')).toHaveLength(1)
+})
+
+test('what fails as they are about to press "Got it" is not put away with the rest before they could read it', async () => {
+  const first = trouble()
+  let away = withTrouble([first])
+  const { client, of } = engine({ 'bot.away': () => away })
+  const data = world()
+  const holder = await draw(pageOf(data, client))
+  /** The engine counts anew because something happened. */
+  const counts = async (next: BotAway) => {
+    vi.setSystemTime(Date.now() + 10_000)
+    away = { ...next, to: Date.now() }
+    await again(holder, pageOf({ ...data, bot: { ...(data.bot as VecdoBot) } }, client))
+  }
+  const seen = () => of('bot.awaySeen')
+  const bot = { what: 'Vecdo Bot has no login to work on', detail: null, at: NOW }
+  const both = [first, trouble({ name: 'Deploy' })]
+  // Each time one thing alone is another one, like only the number where there are more than are told one by one.
+  const more: [Partial<BotAway>, string][] = [
+    [withTrouble(both), '2 failed'],
+    [{ troubles: { failed: 51, stands: 0, look: 0, yours: 0 } }, '51 failed'],
+    [{ trouble: both.map((one) => ({ ...one, detail: 'It lost the data' })) }, 'It lost the data'],
+    [{ bot }, bot.what],
+  ]
+  for (const [next, says] of more) {
+    reads()
+    await counts({ ...away, ...next })
+    expect(card(holder)?.textContent).toContain(says)
+    // The card is as high as it was, or grew upwards, so that the button is where it was.
+    await press(button('Got it', holder))
+    await clickNow(button('Got it', holder))
+    expect(seen()).toEqual([])
+  }
+  // What only went well and what still works are numbers that are no less true a moment later.
+  reads()
+  await counts({ ...away, finished: 8, working: 2 })
+  await press(button('Got it', holder))
+  expect(seen()).toEqual([{ to: Date.now() }])
 })
 
 test('the Decision Box opens with only that part of the log, says so, and shows all when asked', async () => {
   const row = (kind: string, text: string): BotAction => ({
     ...{ id: crypto.randomUUID(), kind, text, chatId: null, at: NOW - HOUR },
   })
-  const all = [row('allow', 'pnpm install'), row('wake', 'A task finished')]
+  const all = [row('allow', 'pnpm install'), row('script', 'sh build.sh'), row('wake', 'A task finished')]
   const { client, of } = engine({
     'decision.list': () => [],
     'allowed.list': () => [],
@@ -552,9 +606,10 @@ test('the Decision Box opens with only that part of the log, says so, and shows 
   const holder = await draw(
     createElement(app.DecisionsPage, { state: new EngineState(client), data: world(), part, onOpen: () => {} }),
   )
-  expect(of('bot.log')).toEqual([{ limit: 300, kinds: ['allow'], from: GOOD.from, to: undefined }])
+  expect(of('bot.log')).toEqual([{ limit: 300, kinds: ['allow', 'script'], from: GOOD.from, to: undefined }])
   expect(holder.querySelector('[role="status"]')?.textContent).toContain('Allowed by Vecdo BotDec 23, 10:50 pm – now')
   expect(holder.textContent).toContain('pnpm install')
+  expect(holder.textContent).toContain('sh build.sh')
   expect(holder.textContent).not.toContain('A task finished')
   await click(button('Show all', holder))
   expect(of('bot.log').at(-1)).toEqual({ limit: 300 })

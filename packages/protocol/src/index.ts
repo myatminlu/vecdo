@@ -3793,12 +3793,12 @@ export const BotAction = z.object({
    * `wake`, `start`, `tell`, `stop`, `suggest`, `stopped`, `resumed`, `on`, `off`, `handed`, `taken`, `ended` when the time
    * of something that was handed over is over, `soon` when that of everything nearly is, `reminded` of what is still
    * handed over, and of the questions
-   * of its tasks: `answer`, `allow`, `deny`, `prepared`, `left`, `refused`, `halted`, `answers`, `card` of a card that it
-   * prepared and what the user did with it, while the user is not
-   * asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for wanting too much and
-   * `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`, `notDone`, `dropped` and
-   * `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`, `handedOver`, `kept`,
-   * `takenBack`, `week`. Open, for more to come.
+   * of its tasks: `answer`, `allow`, `script` for what Vecdo could not read first and the bot allowed once, `deny`,
+   * `prepared`, `left`, `refused`, `halted`, `answers`, `card` of a card that it prepared and what the user did with it,
+   * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
+   * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
+   * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
+   * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
   text: z.string(),

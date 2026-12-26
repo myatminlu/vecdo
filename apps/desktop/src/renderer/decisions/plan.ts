@@ -11,7 +11,8 @@ export interface LogPart {
 
 /** What each part is called, and the kinds of the log that are in it. */
 export const LOG_PARTS: Record<LogPart['what'], { name: string; kinds: string[] }> = {
-  allowed: { name: 'Allowed by Vecdo Bot', kinds: ['allow'] },
+  // Also what Vecdo could not read first, which the bot let go on once.
+  allowed: { name: 'Allowed by Vecdo Bot', kinds: ['allow', 'script'] },
   // Those that Vecdo answered itself stand there too, each with who it was.
   answered: { name: 'Questions answered for you', kinds: ['answer', 'chose'] },
 }

@@ -633,6 +633,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     appendFileSync(transcript, `${request}\n`)
     text('it runs in the background')
     end('ok')
+  } else if (request.startsWith('leave ')) {
+    // "leave <answers|breaks> <file>": a program that it started in a session of its own, like a server with `setsid`,
+    // holds its output and runs on. It "answers" and ends as always, or "breaks" off in the middle.
+    const [, how, file] = request.split(' ')
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+    })
+    holder.unref()
+    writeFileSync(file, String(holder.pid))
+    if (how === 'breaks') process.exit(1)
+    text('it runs on')
+    end('ok')
   } else if (request.startsWith('hang ')) {
     // Started a command, and does not react to anything any more.
     const child = spawn('sleep', ['1000'], { stdio: 'ignore' })
