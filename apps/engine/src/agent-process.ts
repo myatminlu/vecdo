@@ -104,6 +104,12 @@ export class AgentProcess {
     return this.#child.exitCode
   }
 
+  /** Whether the CLI has ended, by itself or because it was stopped, or never began. */
+  get hasEnded(): boolean {
+    const { pid, exitCode, signalCode } = this.#child
+    return pid === undefined || exitCode !== null || signalCode !== null
+  }
+
   /** Tells the CLI that nothing more will come, and ends it if it does not finish by itself. */
   async finish(graceMs = 10_000): Promise<void> {
     this.#child.stdin.end()

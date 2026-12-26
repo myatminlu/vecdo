@@ -20,8 +20,10 @@ import {
   MOST_HANDED_MS,
   type Params,
   type Project,
+  RESUME_ALL,
   RequestError,
   type Result,
+  type Resumed,
   type Turn,
   type TurnEvent,
   troubleCount,
@@ -449,10 +451,15 @@ export class VecdoBot implements BotWakes {
     const { chatId, stopped } = this.#store.getBot()
     if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off')
     // The same request again, like of a client whose connection broke, also when the bot goes on by now.
-    if (stopped?.by === 'user' || this.#store.didBot(id)) return this.get()
+    if (this.#store.didBot(id)) return this.get()
+    // Pressed while its resume is still at work, this one counts: what has gone on pauses again, and the rest stays.
+    const before = stopped?.by === 'user' ? stopped.chatIds : []
+    if (stopped?.by === 'user' && this.#resuming === 0) return this.get()
+    this.#stops++
     const { pausing } = this.#store.getPause()
     // What the user is pausing themselves stays theirs, also when the bot goes on.
-    const chatIds = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    const working = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    const chatIds = [...new Set([...before, ...working])]
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
     this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
@@ -474,11 +481,18 @@ export class VecdoBot implements BotWakes {
     const asked = { id, chatIds, ...(keys === undefined ? {} : { keys }), ...(offline ? { offline } : {}) }
     // After "Pause all" too, only its own stop ends here: its tasks go on when the user resumes everything.
     const everything = this.#store.getPause().all !== null
+    const stops = this.#stops
+    this.#resuming++
     // Nobody chose the accounts for this one by one: one that the user paused since is not gone on with.
-    const resumed = everything ? nothing : await this.#pauses.resume(asked, { chosen: false })
+    const resumed = await (everything
+      ? Promise.resolve({ ...nothing, failed: this.#waitForAll(chatIds) })
+      : this.#pauses.resume(asked, { chosen: false })
+    ).finally(() => this.#resuming--)
     if (!stopped || resumed.offline || (resumed.keys.length > 0 && keys === undefined)) {
       return { bot: this.get(), resumed }
     }
+    // The user stopped it once more meanwhile, and that counts.
+    if (this.#stops !== stops) return { bot: this.get(), resumed }
     const now = this.#now()
     this.#store.changeBot({ stopped: null, lookedAt: now })
     this.#awakeSince = now
@@ -488,6 +502,21 @@ export class VecdoBot implements BotWakes {
     this.#store.addWake(wake)
     this.#released()
     return { bot: this.get(), resumed }
+  }
+
+  /** How often the user has stopped it since the engine began, and how many requests to resume it are at work. */
+  #stops = 0
+  #resuming = 0
+
+  /** Its paused tasks, which "Pause all" still holds after its own stop has ended. */
+  #waitForAll(chatIds: readonly string[]): Resumed['failed'] {
+    return chatIds.flatMap((chatId) => {
+      const chat = this.#store.findChat(chatId)
+      if (chat?.status !== 'paused') return []
+      return [
+        { chatId, title: chat.title, reason: 'all', why: `Everything is paused. It goes on with "${RESUME_ALL}".` },
+      ]
+    })
   }
 
   /**

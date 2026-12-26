@@ -292,6 +292,7 @@ export class AntigravityAdapter implements AgentAdapter {
         cancel?.()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
     }
   }
 

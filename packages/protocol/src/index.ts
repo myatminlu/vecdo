@@ -3,6 +3,7 @@ import { BotAway, BotTold } from './away.ts'
 import { ComputerLook, ComputerNow } from './computer.ts'
 import { MOST_DELIVERED } from './delivered.ts'
 import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } from './devices.ts'
+import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
@@ -3484,7 +3485,10 @@ export const PauseState = z.object({
    * going on when a limit resets, and the runs of automations, until "Resume all". `null`: nothing is.
    */
   all: z.int().nullable(),
-  /** The chats whose agents end the step that runs before they pause, which takes two minutes at most. */
+  /**
+   * The chats whose agents end the step that runs before they pause, which takes two minutes at most, and then have a
+   * few seconds to end. One that does not end is paused without it, so none is here for good.
+   */
   pausing: z.array(Id),
   /** How many questions and permissions of paused tasks are kept until they go on. */
   kept: z.int().min(0),
@@ -3510,6 +3514,20 @@ export const Resumed = z.object({
   pause: PauseState,
   /** The chats that go on now. */
   resumed: z.array(Id),
+  /** Those whose agents still ended a step: they work on, and are not paused after all. Older engines do not say it. */
+  workOn: z.array(Id).optional(),
+  /**
+   * Those of `resumed` that Vecdo knows to wait before they work, with why, like for the reset of a limit (`until`) or for
+   * an answer of the user. They go on by themselves then. Older engines do not say it.
+   */
+  waits: z
+    .array(
+      z.object({
+        ...{ chatId: Id, title: z.string(), reason: NotYet.catch('other'), why: z.string() },
+        until: z.int().nullable().optional(),
+      }),
+    )
+    .optional(),
   /**
    * The internet does not seem to be there, so nothing went on. The same request with `offline` goes on all the same:
    * a task then waits for the network itself, which uses none of its tries.
@@ -3520,8 +3538,16 @@ export const Resumed = z.object({
    * on too (`keys`). Empty when the request said it, or when there are none.
    */
   keys: z.array(z.object({ chatId: Id, title: z.string(), account: z.string() })),
-  /** Those that could not go on, with why, like an account that was removed. They stay paused. */
-  failed: z.array(z.object({ chatId: Id, title: z.string(), why: z.string() })),
+  /**
+   * Those that could not go on, with why, like an account that was removed. They stay paused. `until`: when what is in
+   * the way ends, like the pause of an account. Older engines say only the words.
+   */
+  failed: z.array(
+    z.object({
+      ...{ chatId: Id, title: z.string(), why: z.string() },
+      ...{ reason: NotYet.optional().catch('other'), until: z.int().nullable().optional() },
+    }),
+  ),
 })
 export type Resumed = z.infer<typeof Resumed>
 
@@ -4954,6 +4980,7 @@ export * from './away.ts'
 export * from './computer.ts'
 export * from './delivered.ts'
 export * from './devices.ts'
+export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'

@@ -123,6 +123,7 @@ export class CodexAdapter implements AgentAdapter {
         thread?.interrupt()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
       say: (message) => thread?.add(message) ?? false,
       async reconnect(name) {
         const running = server

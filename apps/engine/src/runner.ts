@@ -84,10 +84,12 @@ import {
   cutFindings,
   cutOff,
   cutOffBy,
+  didNotEnd,
   fixesReviewRequest,
   gaveUp,
   gaveUpInAll,
   goOn,
+  HAS_ENDED,
   inReplyTo,
   instructions,
   isOwnQuestion,
@@ -109,6 +111,7 @@ import {
   reviewLeft,
   reviewRequest,
   rulesChanged,
+  STILL_THERE,
   sameAgain,
   secretsNotice,
   sharedFolders,
@@ -201,6 +204,14 @@ type Running = {
   /** Ends the run for `next` as soon as no step of it runs. */
   makeWay: (() => void) | null
   done: Promise<void>
+  /** `done`, or that the turn ended without what works on it (`leave`), whichever comes first: all who wait for its end. */
+  over: Promise<void>
+  /** Since it was told to stop: the time in which it has to end, see `STOP_WITHIN_MS`. */
+  clock: NodeJS.Timeout | null
+  /** Ends the turn without waiting any longer for what works on it, which writes nothing into the chat from then on. */
+  leave: () => void
+  /** It ended that way. `there`: its agent was still there then, and may have changed files after it. */
+  left: { there: boolean } | null
   /** Ends the check that runs now, or the waiting for its turn. */
   check: AbortController | null
   /** The changed tests and settings of checks that the user was told about, so that they are told once. */
@@ -278,6 +289,9 @@ type Place = {
   trees: Trees | null
 }
 
+/** Whether an agent or a check of a turn may still change files: not when its program is known to be gone. */
+const mayChange = ({ run, check }: Running) => (run !== null && !run.gone?.()) || check !== null
+
 type Failure = Extract<TurnEvent, { type: 'turn.failed' }>
 /** How a part of a turn ended: with an event of its end, or stopped. */
 type End = TurnEvent | Stopped
@@ -310,6 +324,12 @@ const JOBS = 'jobs in the background'
  * lock and no half-written file is left. After it, the agent is stopped all the same.
  */
 const PAUSE_GRACE_MS = 2 * 60_000
+/**
+ * How long a turn that was told to stop may take to end: its CLI has five seconds to end by itself and is ended then,
+ * and Vecdo looks at the files and git. After it the turn ends without that, so that no pause, no stop and nobody who
+ * resumes the task waits for ever, like for a CLI that even the system cannot end.
+ */
+const STOP_WITHIN_MS = 20_000
 /** The first wait before a turn is tried again, which doubles each time, and the longest. */
 const RETRY_FIRST_MS = 5_000
 const RETRY_LONGEST_MS = 5 * 60_000
@@ -405,10 +425,13 @@ export class Runner {
   readonly #dataDir: string
   readonly #silenceMs: number
   readonly #pauseGraceMs: number
+  readonly #stopWithinMs: number
   readonly #retryWait: (attempt: number) => number
   readonly #networkPollMs: number
   readonly #online: Online
   readonly #running = new Map<string, Running>()
+  /** The turns that ended without what worked on them (`Running.leave`), until that has ended too. */
+  readonly #left = new Map<string, Running>()
   /**
    * The logs of turns until they are written whole, by the id of the turn. A turn ends its log after its last event, and
    * its last lines can still be on their way to the disk when the user sees that it failed.
@@ -477,6 +500,8 @@ export class Runner {
     titles?: boolean | undefined
     /** How long a pause waits for the step that runs. Shorter in tests. */
     pauseGraceMs?: number | undefined
+    /** How long a turn that was told to stop may take to end. Shorter in tests. */
+    stopWithinMs?: number | undefined
     /** How long a turn waits before its try `attempt`. Shorter in tests. */
     retryWait?: ((attempt: number) => number) | undefined
     /** How often a turn that waits for the network looks whether it is back. Shorter in tests. */
@@ -504,6 +529,7 @@ export class Runner {
     this.#dataDir = parts.dataDir
     this.#silenceMs = parts.silenceMs ?? SILENCE_MS
     this.#pauseGraceMs = parts.pauseGraceMs ?? PAUSE_GRACE_MS
+    this.#stopWithinMs = parts.stopWithinMs ?? STOP_WITHIN_MS
     this.#retryWait = parts.retryWait ?? retryWait
     this.#networkPollMs = parts.networkPollMs ?? NETWORK_POLL_MS
     this.#online = parts.online ?? networkProbe()
@@ -739,6 +765,8 @@ export class Runner {
     if (task.archivedAt !== null) {
       throw new RequestError('invalid', `"${task.name}" is archived. Restore it to go on, and its folder comes back.`)
     }
+    // Two agents would write the same files and the same conversation. That of Vecdo Bot has neither.
+    if (!bot && this.hangs(params.chatId)) throw new RequestError('busy', STILL_THERE)
     const working = lastTurn?.status === 'running' ? this.#running.get(lastTurn.id) : undefined
     // A turn that runs in the store but nowhere in the engine was left behind by an error of Vecdo: it ends, so that the
     // chat goes on with this message instead of refusing it.
@@ -897,7 +925,8 @@ export class Runner {
     const running: Running = {
       ...{ before, words, attachments },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
-      ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
+      ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
+      ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
       // A turn that Vecdo goes on with after a restart keeps the tries of the one that was cut off.
       tries:
@@ -907,6 +936,27 @@ export class Runner {
     if (unguarded && !led && !readOnly) this.#unguarded.add(turn.id)
     const turnInput: TurnInput = { ...input, account, session, text, attachments }
     if (byUser) this.#title(turn, turnInput, 'started')
+    let looked: Promise<void> | null = null
+    /** What became of the env files and of git: looked at once, when nothing of the turn changes them any more. */
+    const look = () => {
+      looked ??= this.#decisions
+        .settleEnv(turn)
+        .catch((error) => console.error(`What became of the env files after turn ${turn.id} could not be told`, error))
+        .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+      return looked
+    }
+    const { promise: left, resolve: goOnWithout } = Promise.withResolvers<void>()
+    running.leave = () => {
+      if (running.left || !this.#running.delete(turn.id)) return
+      running.left = { there: mayChange(running) }
+      this.#left.set(turn.id, running)
+      this.#hub.close(token)
+      this.#endWithout(turn, running)
+      // While its agent is still there, this waits for its end like after any turn.
+      if (!running.left.there) void look()
+      goOnWithout()
+      this.#tellEnded()
+    }
     running.done = this.#work(turn, running, turnInput)
       .catch((error) => {
         console.error(`Turn ${turn.id} could not be finished`, error)
@@ -917,21 +967,67 @@ export class Runner {
           console.error(`Turn ${turn.id} could not be ended`, failed)
         }
       })
-      .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+      .then(look)
       .finally(() => {
+        if (running.clock) clearTimeout(running.clock)
         this.#running.delete(turn.id)
+        this.#left.delete(turn.id)
         this.#unguarded.delete(turn.id)
         this.#decisions.cancel(turn.id) // the agent ended without waiting for the answer
         this.#hub.close(token)
         log.end()
-        // What waited for it looks again; that it cannot, like while the engine ends, is nothing of this turn.
-        try {
-          this.#turnEnded()
-        } catch (error) {
-          console.error('What waited for the end of a turn could not look again', error)
-        }
+        if (running.left?.there) this.#sayGone(turn)
+        this.#tellEnded()
       })
-    return turn
+    running.over = Promise.race([running.done, left])
+    // What works on the turn has its own object of it, by which the store knows it when the turn ends without it.
+    return { ...turn }
+  }
+
+  /** What waited for the end of a turn looks again. That it cannot, like while the engine ends, is nothing of the turn. */
+  #tellEnded(): void {
+    try {
+      this.#turnEnded()
+    } catch (error) {
+      console.error('What waited for the end of a turn could not look again', error)
+    }
+  }
+
+  /**
+   * Ends a turn whose time to stop is over (`STOP_WITHIN_MS`), as paused or as stopped, and says so in its chat. From here
+   * on the store takes nothing more from what still works on it.
+   */
+  #endWithout(turn: Turn, running: Running): void {
+    this.#decisions.cancel(turn.id)
+    this.#store.leave(turn)
+    const now = this.#store.findTurn(turn.id)
+    // Its end is in the chat already, and only what Vecdo does after it takes so long.
+    if (now?.status !== 'running') return
+    const there = running.left?.there ?? true
+    this.#notice(now, didNotEnd(this.#stopWithinMs, running.stoppedBy === 'pause', there), there)
+    this.#end(now, running, running.stoppedBy ?? 'user')
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    this.#context.refresh(workspaceId).catch((error) => {
+      console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
+    })
+  }
+
+  /** The agent that was still there when its turn ended without it has ended too: nothing holds up its task any more. */
+  #sayGone(turn: Turn): void {
+    try {
+      if (this.#closing || this.#store.findChat(turn.chatId)?.lastTurn?.id !== turn.id) return
+      this.#notice(turn, HAS_ENDED)
+    } catch (error) {
+      console.error(`That the agent of turn ${turn.id} has ended could not be said`, error)
+    }
+  }
+
+  /**
+   * Whether the last agent of a chat did not end when it was told to and is still there, so that nothing new starts in
+   * it: it may still change files.
+   */
+  hangs(chatId: string): boolean {
+    return [...this.#left].some(([id, running]) => this.#store.findTurn(id)?.chatId === chatId && mayChange(running))
   }
 
   /**
@@ -1204,7 +1300,10 @@ export class Runner {
     return turn
   }
 
-  /** `agent`: the agent of another task stops it, not the user themselves, which the chat and the user are told. */
+  /**
+   * Ends a turn. It has ended when this gives it, after `STOP_WITHIN_MS` at the latest. `agent`: the agent of another task
+   * stops it, not the user themselves, which the chat and the user are told.
+   */
   async stop(turnId: string, by: 'user' | 'engine', agent: StoppedFor = null): Promise<Turn> {
     const running = this.#running.get(turnId)
     if (running) {
@@ -1216,10 +1315,12 @@ export class Runner {
       running.stoppedBy ??= by
       if (running.pausing?.timer) clearTimeout(running.pausing.timer)
       this.#decisions.cancel(turnId)
+      // Not when the engine ends, which has a time of its own for all of them (closing.ts).
+      if (by === 'user') this.#endsSoon(running)
       running.run?.stop()
       running.check?.abort()
       running.wake?.()
-      await running.done
+      await running.over
     }
     const turn = this.#store.findTurn(turnId)
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
@@ -1235,10 +1336,10 @@ export class Runner {
   /**
    * Pauses a turn at a safe point, as the owner decided on 2026-12-18: the agent ends the step that runs, like a command,
    * a file it writes or a git operation, so that no lock and no half-written file is left, and is stopped then, after
-   * two minutes at the latest. Checks and reviews that run stop at once: they change nothing, and run again when the
-   * task goes on. What the turn waits for is kept, not dropped, and the turn ends as `paused`, which nothing wakes.
-   * Gives the turn when it has ended. A turn that has ended already stays as it is. `why`: Vecdo itself pauses it, and
-   * only the user lets it go on, as after a pause of theirs.
+   * two minutes at the latest. From then on it has `STOP_WITHIN_MS` to end. Checks and reviews that run stop at once:
+   * they change nothing, and run again when the task goes on. What the turn waits for is kept, not dropped, and the turn
+   * ends as `paused`, which nothing wakes. Gives the turn when it has ended. A turn that has ended already stays as it
+   * is. `why`: Vecdo itself pauses it, and only the user lets it go on, as after a pause of theirs.
    */
   async pause(turnId: string, by: 'user' | 'account' = 'user', why?: string): Promise<Turn> {
     const turn = this.#store.findTurn(turnId)
@@ -1264,24 +1365,33 @@ export class Runner {
         running.pausing.timer.unref()
       }
     }
-    await running.done
+    await running.over
     return this.#store.findTurn(turnId) ?? turn
   }
 
   /**
-   * A chat whose agent still ends its step before a pause is not paused after all, like when the user resumes it. When
-   * its agent is stopped already, it waits until the turn has ended as paused.
+   * A chat whose agent still ends its step before a pause is not paused after all, like when the user resumes it: `true`,
+   * at once. When its agent is stopped already, it waits until the turn has ended as paused, and gives `false`.
    */
-  async keepOn(chatId: string): Promise<void> {
+  async keepOn(chatId: string): Promise<boolean> {
     for (const [turnId, running] of this.#running) {
       if (!running.pausing || this.#store.findTurn(turnId)?.chatId !== chatId) continue
       if (running.stoppedBy) {
-        await running.done
-        continue
+        await running.over
+        return false
       }
       if (running.pausing.timer) clearTimeout(running.pausing.timer)
       running.pausing = null
+      return true
     }
+    return false
+  }
+
+  /** The turn was told to stop: from the first time on, it has only so long to end. */
+  #endsSoon(running: Running): void {
+    if (running.clock || running.left) return
+    running.clock = setTimeout(() => running.leave(), this.#stopWithinMs)
+    running.clock.unref()
   }
 
   /** The account that works on a turn, or that takes it over at its next step, when the user has just switched it. */
@@ -1306,6 +1416,7 @@ export class Runner {
     running.stoppedBy = 'pause'
     // Kept before anything hears of the stop, so that nobody answers a question whose agent is gone.
     this.#store.holdDecisions(turnId, [...running.own])
+    this.#endsSoon(running)
     running.run?.stop()
     running.check?.abort()
     this.#decisions.cancel(turnId)
@@ -1414,6 +1525,7 @@ export class Runner {
     if (!turn) throw new RequestError('not_found', `No turn ${turnId}`)
     const chat = this.#store.getChat(turn.chatId)
     if (chat.lastTurn?.status === 'running') throw new RequestError('busy', 'Stop the task first')
+    if (this.hangs(chat.id)) throw new RequestError('busy', STILL_THERE)
     await this.#workspaces.undo(chat.workspaceId, turnId)
     this.#store.append(turn, { type: 'turn.undone' })
     return turn
@@ -1476,6 +1588,8 @@ export class Runner {
       clearInterval(fresh)
     }
     this.#checkWorker(turn)
+    // It ended without this, and perhaps the user has gone on since: nothing follows from it any more.
+    if (running.left) return
     this.#title(turn, input, 'ended')
     const goOn = this.#goOnAfter.get(turn.id)
     this.#goOnAfter.delete(turn.id)
@@ -1631,22 +1745,28 @@ export class Runner {
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#baseHeads.delete(turn.id)
+    // What the agent wrote down for later tasks is still there for the end of the next turn.
+    if (running.left) return
     this.#learn(turn, workspaceId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
     await this.#decisions.settleEnv(turn)
+    if (running.left) return
+    this.#end(turn, running, end)
+    await this.#context.refresh(workspaceId).catch((error) => {
+      console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
+    })
+  }
+
+  /** Writes the one end event of a turn. */
+  #end(turn: Turn, running: Running, end: End): void {
     if (end === 'pause') {
       const { by = 'user', cut = false, why } = running.pausing ?? {}
       this.#store.pauseTurn(turn, by, cut, why)
     } else if (typeof end !== 'string') this.#store.append(turn, end)
-    else
-      this.#store.append(turn, {
-        type: 'turn.stopped',
-        by: end,
-        ...stopMarks(end === 'user' ? running.stoppedFor : null),
-      })
-    await this.#context.refresh(workspaceId).catch((error) => {
-      console.error(`The notes of ${workspaceId} could not be brought up to date`, error)
-    })
+    else {
+      const marks = stopMarks(end === 'user' ? running.stoppedFor : null)
+      this.#store.append(turn, { type: 'turn.stopped', by: end, ...marks })
+    }
   }
 
   /** Where an agent may write over an env file: the folders of the task, and without a guard also the project's own. */
@@ -2141,7 +2261,8 @@ export class Runner {
       },
       ms,
     )
-    await this.#removeNew(turn, workspaceId, place.folders, before)
+    // Of a turn that ended without its reviewer, new files may be of the agent that goes on since.
+    if (!running.left) await this.#removeNew(turn, workspaceId, place.folders, before)
     if (running.stoppedBy) return null
     // An answer that says neither that it is fine nor what is wrong counts as no review.
     const read = result.failed === null ? readReview(result.text) : null
@@ -2273,7 +2394,7 @@ export class Runner {
 
   /** Whether an agent runs in a turn of a task now, in any of its chats, besides the review of a merge. */
   #isWorkedOn(workspaceId: string): boolean {
-    return [...this.#running].some(([turnId, { run }]) => {
+    return [...this.#running, ...this.#left].some(([turnId, { run }]) => {
       const chatId = run && this.#store.findTurn(turnId)?.chatId
       return chatId ? this.#store.findChat(chatId)?.workspaceId === workspaceId : false
     })
@@ -2571,7 +2692,8 @@ export class Runner {
     const running: Running = {
       ...{ before: () => '', words: '', attachments: [] },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
-      ...{ done: Promise.resolve(), check: null, toldChecking: '', declined: false },
+      ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
+      ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null },
       tries: noTries(),
     }
@@ -3210,6 +3332,8 @@ export class Runner {
       })
       if (takesMessages) running.worker = running.run
       for await (const event of running.run.events) {
+        // Nobody waits for it any more, and it writes nothing.
+        if (running.left) break
         timer.refresh()
         if (event.type === 'thinking') {
           // What it said before goes before it, also what still waited for the end of its line.

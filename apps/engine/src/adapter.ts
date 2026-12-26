@@ -122,6 +122,11 @@ export interface AgentRun {
   /** Asks the agent to stop. `events` must end soon after. */
   stop(): void
   /**
+   * Whether its program has ended or never began, so that nothing of it changes a file any more, also when `events` has
+   * not ended (`Runner.stop`). A run that does not say it may still work.
+   */
+  gone?(): boolean
+  /**
    * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
    * `attachments`: its files, for an agent that can open none itself and sees only the pictures among them.

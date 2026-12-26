@@ -144,6 +144,8 @@ interface Options {
   online?: Online
   /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
   pauseGraceMs?: number
+  /** How long a turn that was told to stop may take to end, before it ends without what works on it. Shorter in tests. */
+  stopWithinMs?: number
   retryWait?: (attempt: number) => number
   networkPollMs?: number
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */

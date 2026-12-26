@@ -6,11 +6,13 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { HAS_ENDED, STILL_THERE } from '../src/instructions.ts'
 import {
   addAccount,
   collect,
   connect,
   ended,
+  isEnd,
   memorySecrets,
   temporaryFolder,
   temporaryRepository,
@@ -18,7 +20,8 @@ import {
 } from './helpers.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18: a paused task ends its step first,
-// loses nothing that it waited for, is woken by nothing but the user, and goes on with one click.
+// loses nothing that it waited for, is woken by nothing but the user, and goes on with one click. A pause and a Stop end
+// in time whatever the agent does, and one that does not end holds up no other task (2026-12-26).
 
 type Script = (input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>
 
@@ -43,12 +46,28 @@ function step(title = 'pnpm build') {
   return { script, release }
 }
 
+/** An agent that ends only when the test lets it, not when it is told to, like a CLI that hangs. `late`: what it says then. */
+function deaf(...late: AgentEvent[]) {
+  let end = () => {}
+  const over = new Promise<void>((resolve) => (end = resolve))
+  const script: Script = async function* () {
+    yield { type: 'text.delta', text: 'I wait for the CI.\n' }
+    await over
+    yield* late
+  }
+  return { script, end }
+}
+/** It worked on all the same, and says that it is done. */
+const DONE: AgentEvent[] = [{ type: 'text.delta', text: 'The CI is green.\n' }, { type: 'turn.finished' }]
+
 /** An engine whose agent echoes, or does what the test says, with a clock and a network of the test. */
-async function setup({ pauseGraceMs }: { pauseGraceMs?: number } = {}) {
+async function setup({ pauseGraceMs, stopWithinMs }: { pauseGraceMs?: number; stopWithinMs?: number } = {}) {
   const clock = { now: Date.now() }
-  const net = { online: true }
+  /** `looking`: how long it takes to find out whether the internet is there. */
+  const net = { online: true, looking: Promise.resolve() }
   const inputs: TurnInput[] = []
-  const agent: { script: Script | null } = { script: null }
+  /** `gone`: whether its program has ended, for an agent whose events have not. */
+  const agent: { script: Script | null; gone: boolean } = { script: null, gone: false }
   const echo = echoAdapter({ delayMs: 5 })
   const adapter: AgentAdapter = {
     ...echo,
@@ -58,7 +77,7 @@ async function setup({ pauseGraceMs }: { pauseGraceMs?: number } = {}) {
       if (!agent.script) return echo.run(input)
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
-      return { events: agent.script(input, stopped), stop }
+      return { events: agent.script(input, stopped), stop, gone: () => agent.gone }
     },
   }
   const data = join(temporaryFolder(), 'data')
@@ -69,7 +88,8 @@ async function setup({ pauseGraceMs }: { pauseGraceMs?: number } = {}) {
       {
         ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
         ...(pauseGraceMs === undefined ? {} : { pauseGraceMs }),
-        online: async () => net.online,
+        ...(stopWithinMs === undefined ? {} : { stopWithinMs }),
+        online: () => net.looking.then(() => net.online),
         automations: { tickMs: 40, now: () => clock.now },
       },
     )
@@ -131,6 +151,8 @@ async function setup({ pauseGraceMs }: { pauseGraceMs?: number } = {}) {
 
 const typesOf = (events: ChatEvent[]) => events.map(({ event }) => event.type)
 const lastOf = (events: ChatEvent[]) => events.at(-1)?.event
+/** What Vecdo itself said in a chat. */
+const noticesOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
 
 test('Pause all waits for the step that runs, and Resume all goes on where the task was, once', async () => {
   const { client, inputs, task, pause } = await setup()
@@ -461,6 +483,179 @@ test('Stop while a task is pausing stops it, and resuming meanwhile lets it work
   await moment()
   expect(await kept.status()).toBe('running')
   expect(typesOf(kept.events)).not.toContain('turn.paused')
+})
+
+test('an agent that does not end is paused without it, and Resume all goes on with the others and names it', async () => {
+  const { client, task, pause, resume } = await setup({ stopWithinMs: 300 })
+  const good = await task('Good')
+  const { script, release } = step()
+  await good.start('Build it', script)
+  await good.has('tool.started')
+  const hanging = await task('Hanging')
+  const { script: hangs, end } = deaf(...DONE)
+  await hanging.start('Wait for the CI', hangs)
+  await hanging.has('text.delta')
+
+  expect((await pause(null)).pausing.toSorted()).toEqual([good.chat.id, hanging.chat.id].toSorted())
+  release()
+  await Promise.all([ended(good.events), ended(hanging.events)])
+  expect(lastOf(hanging.events)).toEqual({ type: 'turn.paused', by: 'user', kept: 0 })
+  expect(noticesOf(hanging.events)).toEqual([expect.stringContaining('did not end within 1 seconds')])
+  await vi.waitFor(async () => expect((await client.request('pause.get', {})).pausing).toEqual([]), PATIENTLY)
+
+  expect(await resume()).toMatchObject({
+    resumed: [good.chat.id],
+    failed: [{ chatId: hanging.chat.id, title: 'Hanging', reason: 'hangs', why: STILL_THERE }],
+    pause: { all: null, pausing: [] },
+  })
+  // Two agents never work in one folder: what the user writes there is refused with why, and so is an Undo.
+  await expect(hanging.start('Are you still working?')).rejects.toThrow(STILL_THERE)
+  const [turn] = hanging.turns()
+  await expect(client.request('turn.undo', { id: turn?.turnId ?? '' })).rejects.toThrow(STILL_THERE)
+  expect(hanging.turns()).toHaveLength(1)
+
+  // Once it has ended after all, the chat says so, with nothing of what it did meanwhile, and the task goes on.
+  end()
+  await vi.waitFor(() => expect(lastOf(hanging.events)).toMatchObject({ type: 'notice', text: HAS_ENDED }), PATIENTLY)
+  expect(textOf(hanging.events)).toBe('I wait for the CI.\n')
+  expect(hanging.events.filter(isEnd)).toHaveLength(1)
+  expect(await hanging.status()).toBe('paused')
+  expect(await resume([hanging.chat.id])).toMatchObject({ resumed: [hanging.chat.id], failed: [] })
+  await vi.waitFor(() => expect(hanging.turns()).toHaveLength(2), PATIENTLY)
+})
+
+test('Stop ends a task whose agent does not end, also while it is pausing', async () => {
+  const { client, task, pause } = await setup({ stopWithinMs: 300 })
+  const stopped = await task('Stopped')
+  await stopped.start('Wait for the CI', deaf().script)
+  await stopped.has('text.delta')
+  const [turn] = stopped.turns()
+  expect((await client.request('turn.stop', { id: turn?.turnId ?? '' })).status).toBe('stopped')
+  expect(lastOf(stopped.events)).toMatchObject({ type: 'turn.stopped', by: 'user' })
+
+  const pausing = await task('Pausing')
+  const { script, end } = deaf(...DONE)
+  await pausing.start('Wait for the CI', script)
+  await pausing.has('text.delta')
+  await pause(null)
+  const [other] = pausing.turns()
+  expect((await client.request('turn.stop', { id: other?.turnId ?? '' })).status).toBe('stopped')
+  // Stopped, and not paused: "Resume all" does not start it again.
+  expect(typesOf(pausing.events)).not.toContain('turn.paused')
+  end()
+  await vi.waitFor(() => expect(noticesOf(pausing.events)).toContain(HAS_ENDED), PATIENTLY)
+  expect(await pausing.status()).toBe('stopped')
+  expect(typesOf(pausing.events)).not.toContain('turn.finished')
+  expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
+})
+
+test('an agent whose program has ended holds nothing up, also when something still holds its output', async () => {
+  const { agent, task, pause, resume } = await setup({ stopWithinMs: 300 })
+  const { chat, events, start, turns } = await task('Left')
+  const { script, end } = deaf(...DONE)
+  await start('Start the server', script)
+  await vi.waitFor(() => expect(textOf(events)).toContain('I wait'), PATIENTLY)
+  agent.gone = true
+  await pause([chat.id])
+  await ended(events)
+  expect(noticesOf(events)).toEqual([expect.stringContaining('No agent works on it any more')])
+  agent.script = null
+  expect(await resume([chat.id])).toMatchObject({ resumed: [chat.id], failed: [] })
+  await ended(events, 2)
+  expect(turns()).toHaveLength(2)
+  // What comes of the first agent after that is nothing of the second turn, nor of its own.
+  end()
+  await moment()
+  expect(textOf(events)).not.toContain('The CI is green.')
+  expect(noticesOf(events)).not.toContain(HAS_ENDED)
+})
+
+test('Resume all does not wait for one task that still ends: all others go on at once', async () => {
+  const { client, task, pause, resume } = await setup({ stopWithinMs: 60_000 })
+  const good = await task('Good')
+  await good.start('ask Which one? | Red')
+  await vi.waitFor(async () => expect(await good.status()).toBe('waiting'), PATIENTLY)
+  const slow = await task('Slow')
+  const { script, end } = deaf()
+  await slow.start('Wait for the CI', script)
+  await slow.has('text.delta')
+  await pause(null)
+  await ended(good.events)
+  expect(await client.request('pause.get', {})).toMatchObject({ all: expect.any(Number), pausing: [slow.chat.id] })
+
+  let answered = false
+  const resuming = resume().finally(() => (answered = true))
+  await vi.waitFor(() => expect(good.turns()).toHaveLength(2), PATIENTLY)
+  expect(answered).toBe(false)
+  expect(await client.request('pause.get', {})).toMatchObject({ all: null, pausing: [slow.chat.id] })
+  // It ends as paused, and goes on like the others.
+  end()
+  expect(await resuming).toMatchObject({ resumed: expect.arrayContaining([good.chat.id, slow.chat.id]), failed: [] })
+  expect(typesOf(slow.events)).toContain('turn.paused')
+  expect(slow.turns()).toHaveLength(2)
+})
+
+test('what the user pauses while a resume is at work stays paused, and a newer Pause all holds', async () => {
+  const { client, net, task, pause, resume } = await setup()
+  const names = ['One', 'Two']
+  const tasks = await Promise.all(names.map((name) => task(name)))
+  const [one, two] = tasks as [Awaited<ReturnType<typeof task>>, Awaited<ReturnType<typeof task>>]
+  for (const { start, status } of tasks) {
+    await start('ask Which one? | Red')
+    await vi.waitFor(async () => expect(await status()).toBe('waiting'), PATIENTLY)
+  }
+  await pause(null)
+  await Promise.all(tasks.map(({ events }) => ended(events)))
+
+  // Pause all, pressed while Resume all still looks whether the internet is there.
+  const holding = () => {
+    let release = () => {}
+    net.looking = new Promise((resolve) => (release = resolve))
+    return release
+  }
+  let release = holding()
+  let resuming = resume()
+  await moment()
+  await pause(null)
+  release()
+  expect(await resuming).toMatchObject({
+    resumed: [],
+    failed: names.map((title) => ({ title, reason: 'again' })),
+    pause: { all: expect.any(Number) },
+  })
+
+  // Pause of one: only that one stays, and nothing else is held any more.
+  release = holding()
+  resuming = resume()
+  await moment()
+  await pause([two.chat.id])
+  release()
+  expect(await resuming).toMatchObject({
+    resumed: [one.chat.id],
+    failed: [{ chatId: two.chat.id, reason: 'again' }],
+    pause: { all: null },
+  })
+  expect(await two.status()).toBe('paused')
+  expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
+})
+
+test('the engine that ends while an agent does not leaves nothing pausing behind', async () => {
+  const { client, task, restart } = await setup({ stopWithinMs: 60_000 })
+  const { chat, start, has } = await task('Hanging')
+  const { script, end } = deaf()
+  await start('Wait for the CI', script)
+  await has('text.delta')
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  expect(await client.request('pause.get', {})).toMatchObject({ pausing: [chat.id] })
+  // It ends only while the engine does, and nothing is said of it any more.
+  setTimeout(end, 200)
+  const after = await restart()
+  expect(await after.request('pause.get', {})).toMatchObject({ all: expect.any(Number), pausing: [] })
+  expect((await after.request('chat.list', {})).find(({ id }) => id === chat.id)?.status).toBe('paused')
+  expect(await after.request('pause.resume', { id: randomUUID(), chatIds: null })).toMatchObject({
+    resumed: [chat.id],
+    pause: { all: null, pausing: [] },
+  })
 })
 
 test('what the user writes into a paused task goes on with it, and what it waited for is asked again', async () => {
