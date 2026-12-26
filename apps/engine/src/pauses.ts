@@ -179,7 +179,7 @@ export class Pauses {
       chatId !== botId && (chatIds ? chatIds.includes(chatId) : !this.#store.heldWithBot(chatId))
     const paused = () =>
       this.#store.listChats().flatMap((chat) => {
-        const turn = chat.lastTurn
+        const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
         if (chat.status !== 'paused' || !turn || !chosen(chat.id)) return []
         return [{ chat, turn, account: this.#store.getAccount(turn.accountId) }]
       })
@@ -190,7 +190,7 @@ export class Pauses {
         .filter(chosen)
         .flatMap((chatId) => {
           const chat = this.#store.findChat(chatId)
-          const turn = chat?.lastTurn
+          const turn = chat?.lastTurn && this.#store.goesOnAs(chat.lastTurn)
           if (!chat || turn?.status !== 'running') return []
           return [{ chat, turn, account: this.#store.getAccount(turn.accountId) }]
         })

@@ -331,7 +331,8 @@ export class VoiceTools {
       const hint = 'Tell the user to write to it there.'
       throw new VoiceRefused(`${name} has no login yet.`, { hint, open: workspace.id })
     }
-    return this.#turn(last, words, chat.lastTurn?.status === 'running')
+    const goesOn = chat.lastTurn ? this.#store.goesOnAs(chat.lastTurn) : last
+    return this.#turn(goesOn, words, chat.lastTurn?.status === 'running')
   }
 
   #turn(

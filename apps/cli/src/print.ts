@@ -742,8 +742,10 @@ export class Transcript {
         )
         break
       case 'account.switched':
-        if (event.by === 'user') this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}.\n`))
-        else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
+        if (event.by) {
+          const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
+          this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}${how}.\n`))
+        } else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
       case 'decision.asked':
         this.#line(warn('\nWaiting for you'))
@@ -771,6 +773,9 @@ export class Transcript {
       case 'lend.asked':
       case 'handed':
         this.#line(dim(`${event.text}\n`))
+        break
+      case 'tasks.switched':
+        this.#line(dim(`${[event.text, event.warning].filter(Boolean).join('\n')}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))

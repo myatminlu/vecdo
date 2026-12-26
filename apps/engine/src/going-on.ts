@@ -24,6 +24,8 @@ import { windowsHelper } from './windows-helper.ts'
 const RETRY_MS = 30 * 60_000
 /** After the time of a reset, so that the provider has reset it too. */
 const AFTER_RESET_MS = 60_000
+/** How far apart tasks go on that got another login together, because each start keeps the computer busy for a while. */
+export const APART_MS = 5_000
 /** A turn that a shutdown cut off longer ago than this is the user's to go on with. */
 const RECENT_MS = 12 * 60 * 60_000
 /** How often in a row a task goes on after a shutdown before it waits for the user, in case it brings the engine down. */
@@ -139,14 +141,19 @@ export class GoingOn {
 
   /** A limit stopped a turn: it waits for the limit of the login that worked last, and says until when. */
   async #limited(turnId: string): Promise<void> {
-    const turn = this.#store.findTurn(turnId)
-    if (!turn || !this.#store.getSettings().goOnAtReset) return
+    const failed = this.#store.findTurn(turnId)
+    if (!failed || !this.#store.getSettings().goOnAtReset) return
+    const turn = this.#store.goesOnAs(failed)
     const account = this.#store.getAccount(turn.accountId)
     // A key costs money, and what it may spend next month is the user's to decide.
     if (account.kind === 'key' || account.removedAt) return
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
-    const until = resetOf(checked, turn.model)
+    // Another login was chosen for it meanwhile.
+    if (this.#store.goesOnAs(failed).accountId !== account.id) return this.#limited(turnId)
+    // One that was chosen for it since has something left: it need not wait for that.
+    const free = turn.accountId !== failed.accountId && percentLeft(checked.info?.limits ?? [], turn.model) > 0
+    const until = resetOf(checked, turn.model) ?? (free ? Date.now() : null)
     // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
     if (isPaused(checked, until ?? Date.now())) {
       const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`
@@ -155,6 +162,25 @@ export class GoingOn {
     }
     this.#store.append(turn, { type: 'turn.waits', accountId: account.id, until })
     this.#plan(turn, until)
+  }
+
+  /**
+   * The user chose with what tasks go on that may wait for a limit (vecdo-bot-switch.ts). Those that do wait go on with
+   * it soon, not when the login before it resets, and one after the other, so that they do not all begin at once.
+   */
+  chosen(chatIds: string[]): void {
+    const waiting = chatIds.filter((chatId) => this.#timers.has(chatId))
+    for (const [index, chatId] of waiting.entries()) {
+      const { lastTurn } = this.#store.getChat(chatId)
+      if (!lastTurn) continue
+      const until = Date.now() + index * APART_MS
+      this.#store.append(lastTurn, {
+        type: 'turn.waits',
+        accountId: this.#store.goesOnAs(lastTurn).accountId,
+        until,
+      })
+      this.#plan(lastTurn, until)
+    }
   }
 
   #plan(turn: Turn, until: number | null): void {
@@ -176,8 +202,9 @@ export class GoingOn {
 
   /** The time of a plan has come: it goes on when the limit has reset and nobody has written in the chat since. */
   async #due(turnId: string): Promise<void> {
-    const turn = this.#store.findTurn(turnId)
-    if (!turn) return
+    const stopped = this.#store.findTurn(turnId)
+    if (!stopped) return
+    const turn = this.#store.goesOnAs(stopped)
     const stillWaits = () =>
       !this.#closed &&
       this.#store.getSettings().goOnAtReset &&
@@ -198,7 +225,8 @@ export class GoingOn {
   }
 
   /** A shutdown cut a turn off a moment ago: it goes on, unless that keeps happening. */
-  #afterRestart(chatId: string, turn: Turn): void {
+  #afterRestart(chatId: string, stopped: Turn): void {
+    const turn = this.#store.goesOnAs(stopped)
     if (Date.now() - (turn.endedAt ?? turn.createdAt) > RECENT_MS) return
     const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
     if (!account || account.kind === 'key') return

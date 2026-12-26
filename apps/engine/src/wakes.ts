@@ -422,7 +422,7 @@ export class Wakes {
       this.#drop(waiting, 'Its chat is gone or put away.')
       return false
     }
-    const last = lead.lastTurn
+    const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
       this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
       return false

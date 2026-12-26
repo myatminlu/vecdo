@@ -91,7 +91,9 @@ export class AccountPauses {
     return this.#store
       .listChats()
       .flatMap(({ id: chatId, lastTurn }) =>
-        lastTurn?.accountId === id && lastTurn.status === 'failed' && this.#waits(chatId) ? [lastTurn] : [],
+        lastTurn?.status === 'failed' && this.#store.goesOnAs(lastTurn).accountId === id && this.#waits(chatId)
+          ? [lastTurn]
+          : [],
       )
   }
 
@@ -121,7 +123,8 @@ export class AccountPauses {
     return this.#store.getWorkspace(workspaceId).archivedAt === null
   }
 
-  async #move(turn: Turn): Promise<void> {
+  async #move(stopped: Turn): Promise<void> {
+    const turn = this.#store.goesOnAs(stopped)
     const account = this.#store.getAccount(turn.accountId)
     const why = isPaused(account) ? await this.instead(turn) : this.#again(turn, account)
     if (why) this.#store.append(turn, { type: 'notice', text: why, needsYou: true, stays: true })
@@ -145,7 +148,8 @@ export class AccountPauses {
    * the pause, or when a task would go on by itself after a restart or a reset (`GoingOn`). Gives why it did not, in the
    * words for the chat, and `null` when it did, or when something else happened there meanwhile.
    */
-  async instead(turn: Turn): Promise<string | null> {
+  async instead(stopped: Turn): Promise<string | null> {
+    const turn = this.#store.goesOnAs(stopped)
     const paused = this.#store.getAccount(turn.accountId)
     const stays = `Continue goes on with ${paused.label} all the same, or choose another account.`
     if (!maySwitch(this.#store, turn.chatId))

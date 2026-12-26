@@ -579,6 +579,7 @@ const ACTIONS: Record<string, string> = {
   again: 'Went on',
   stop: 'Stopped a task',
   suggest: 'Suggested',
+  switch: 'Switched tasks',
   manage: 'Who manages',
   day: 'Summary',
   stopped: 'Stopped',

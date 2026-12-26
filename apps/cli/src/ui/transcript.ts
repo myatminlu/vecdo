@@ -187,8 +187,10 @@ export class Transcript extends Container {
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
-        if (event.by === 'user') this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}.`, quiet)
-        else
+        if (event.by) {
+          const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
+          this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}${how}.`, quiet)
+        } else
           this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break
       case 'cost':
@@ -225,6 +227,9 @@ export class Transcript extends Container {
       case 'lend.asked':
       case 'handed':
         this.say(event.text, quiet)
+        break
+      case 'tasks.switched':
+        this.say([event.text, event.warning].filter(Boolean).join('\n'), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

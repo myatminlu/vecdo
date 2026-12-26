@@ -109,10 +109,13 @@ function TaskFiles({
   )
 }
 
-/** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
+/** The account, model and effort of the next message of a task: those chosen for it, or of its last turn, else what a new task starts with. */
 export function nextTurnOf(task: Task, data: EngineData): Choice | null {
-  const last = task.chat.lastTurn
-  const running = task.chat.status === 'running' || last?.status === 'running'
+  const running = task.chat.status === 'running' || task.chat.lastTurn?.status === 'running'
+  const nextUp = task.chat.next
+  // What the user chose since, like with their words to Vecdo Bot, unless that login is gone.
+  const chosen = !running && nextUp && data.accounts.some(({ id }) => id === nextUp.accountId) ? nextUp : null
+  const last = chosen ?? task.chat.lastTurn
   const account =
     last &&
     (data.accounts.find((a) => a.id === last.accountId) ??

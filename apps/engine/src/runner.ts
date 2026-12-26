@@ -197,7 +197,7 @@ type Running = {
   /** The turn goes on with a task that the user had paused, in the turn `from`. */
   resumes: { from: Turn } | null
   /** Who goes on with the turn, as the user chose while it worked, until it has switched. */
-  next: Pick<TurnInput, 'account' | 'model' | 'effort'> | null
+  next: (Pick<TurnInput, 'account' | 'model' | 'effort'> & { by: 'user' | 'bot' }) | null
   /** Ends the run for `next` as soon as no step of it runs. */
   makeWay: (() => void) | null
   done: Promise<void>
@@ -1180,10 +1180,12 @@ export class Runner {
   }
 
   /**
-   * Goes on with another account, model or effort while the turn runs, see `turn.switch`. Only clients ask for it, so it
-   * is the user's own choice, also of an account that they paused.
+   * Goes on with another account, model or effort while the turn runs, see `turn.switch`. A client asks for it, so it is
+   * the user's own choice, also of an account that they paused, or Vecdo Bot because they wrote it (vecdo-bot-switch.ts):
+   * then what they used last stays, and `after` so many ms the agent makes way, so that many do not begin at once. One
+   * whose step ends before that makes way then. It is kept for the chat, so the end of this turn does not lose it.
    */
-  switch({ id, accountId, model, effort }: Params<'turn.switch'>): Turn {
+  switch({ id, accountId, model, effort }: Params<'turn.switch'>, by: 'user' | 'bot' = 'user', after = 0): Turn {
     const turn = this.#store.findTurn(id)
     if (!turn) throw new RequestError('not_found', `No turn ${id}`)
     const running = this.#running.get(id)
@@ -1194,13 +1196,18 @@ export class Runner {
       )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
-    const account = this.#mayWork({ accountId, model, effort }, true)
-    this.#store.noteUse(account, model, effort)
+    const account = this.#mayWork({ accountId, model, effort }, by === 'user')
+    if (by === 'user') this.#store.noteUse(account, model, effort)
     const same = turn.accountId === accountId && turn.model === model && (turn.effort ?? null) === effort
-    running.next = same ? null : { account, model, effort }
-    running.makeWay?.()
-    // A turn that waits for its next try goes on with who the user chose at once.
-    if (running.next) running.wake?.()
+    running.next = same ? null : { account, model, effort, by }
+    this.#store.choose(turn.chatId, same ? null : { accountId, model, effort, by })
+    const makeWay = () => {
+      running.makeWay?.()
+      // A turn that waits for its next try goes on with who the user chose at once.
+      if (running.next) running.wake?.()
+    }
+    if (after > 0) setTimeout(makeWay, after).unref()
+    else makeWay()
     return turn
   }
 
@@ -1497,7 +1504,7 @@ export class Runner {
    */
   goOnBy(ended: Turn, text: string, by: 'vecdo' | 'decider'): void {
     if (this.#closing) return
-    const { chatId, accountId, model, effort } = ended
+    const { chatId, accountId, model, effort } = this.#store.goesOnAs(ended)
     if (this.#store.held(chatId)) return void this.#heldAfter.set(chatId, { ended, text, by })
     try {
       // The same work, which the user began with that account although it was paused.
@@ -3005,13 +3012,13 @@ export class Runner {
     next: NonNullable<Running['next']>,
     worked: boolean,
   ): TurnInput {
-    const { account, model, effort } = next
+    const { account, model, effort, by } = next
     const events = this.#store.readTurn(turn.id)
     this.#store.append(turn, {
-      ...{ type: 'account.switched', from: input.account.id, to: account.id, by: 'user' },
+      ...{ type: 'account.switched', from: input.account.id, to: account.id, by },
       ...{ model, effort },
     })
-    const chosen = { ...input, ...next }
+    const chosen = { ...input, account, model, effort }
     if (account.family === input.account.family)
       return this.#again(turn, chosen, worked, 'the user chose another account or model for you, which you use now')
     const session = this.#sessionOf(turn, account.family)

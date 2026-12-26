@@ -487,6 +487,36 @@ export const BOT_TOOLS: Tool[] = [
     annotations: writes,
   },
   {
+    name: 'switch_tasks',
+    description:
+      'Switches tasks to another login, model or effort at once, because the owner just wrote that. Also their own tasks. Vecdo checks their words itself: name only what they named, and never choose a login for them. One that works switches once its step is done, one that rests goes on with it next time, and nothing is started. It shows the owner in the chat what switched and what did not, and why, with Undo, so do not ask before or after. When it refuses, say why and how to write it. For different logins they write one message each.',
+    inputSchema: object(
+      {
+        tasks: { type: 'array', items: TASK, description: 'Each task that they mean by itself' },
+        projects: {
+          type: 'array',
+          items: words('The name of a project, or its id'),
+          description: 'Each project of which they mean all tasks',
+        },
+        everything: { type: 'boolean', description: 'true when they said all tasks, of every project' },
+        working: {
+          type: 'boolean',
+          description: 'true when they mean only those that work now or go on by themselves. Else finished ones too',
+        },
+        from: words('The login that they said the tasks come from, when they mean only those'),
+        login: words('To which login, by its name or id. Leave it out when they named none'),
+        model: words('The model that they named, like Opus 5.6. Leave it out when they named none'),
+        effort: words('The effort that they named: low, medium, high, xhigh or max. Leave it out when they named none'),
+        back: {
+          type: 'boolean',
+          description: 'true to give the tasks of the last switch back what each had. Then nothing else',
+        },
+      },
+      [],
+    ),
+    annotations: writes,
+  },
+  {
     name: ANSWER_TOOL,
     description:
       'Answers one question or permission of a task that you lead, for the owner, as far as Vecdo says that you may. What only the owner decides is prepared for them with it.',

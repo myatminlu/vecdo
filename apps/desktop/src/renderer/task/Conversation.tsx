@@ -54,6 +54,7 @@ import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
+import { SwitchedLine } from '../bot/SwitchedLine.tsx'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -560,6 +561,10 @@ export function Conversation({
               )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
+            case 'tasks.switched': {
+              const { key, type: _, ...switched } = block
+              return <SwitchedLine key={key} {...switched} />
+            }
             case 'learned':
               return (
                 <LearnedLine
@@ -761,7 +766,7 @@ export function Conversation({
                   const same = from.account && to.account && from.account.family === to.account.family
                   return (
                     <Note key={block.key} account={to.account}>
-                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}${note.byUser.byBot ? ', as you wrote to Vecdo Bot' : ''}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
                     </Note>
                   )
                 }

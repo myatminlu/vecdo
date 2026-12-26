@@ -87,7 +87,9 @@ import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
+import { OwnerGate } from './vecdo-bot-owner.ts'
 import { BotPulls } from './vecdo-bot-pulls.ts'
+import { BotSwitches } from './vecdo-bot-switch.ts'
 import { BotTools } from './vecdo-bot-tools.ts'
 import { Voice, type VoiceTimes } from './voice.ts'
 import type { Google } from './voice-google.ts'
@@ -553,6 +555,14 @@ export async function startEngine(
   })
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
+  // Whether the user asked for something themselves in their message to Vecdo Bot, for each of its tools that needs that.
+  const ownerGate = new OwnerGate({
+    ...{ store, carries: (id) => authority.carries(id), fromTerminal: (id) => vecdoBot.wroteInTerminal(id) },
+  })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, gate: ownerGate, runner, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
+  })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -574,7 +584,7 @@ export async function startEngine(
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
-      ...{ computer, attachments, skills },
+      ...{ computer, attachments, skills, switches },
       now: options.vecdoBot?.now,
     }),
   })
@@ -635,7 +645,8 @@ export async function startEngine(
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
   decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
-  decider.useTell(({ chatId, accountId, model, effort }, text) => {
+  decider.useTell((ended, text) => {
+    const { chatId, accountId, model, effort } = store.goesOnAs(ended)
     try {
       runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'correction')
     } catch (error) {
@@ -983,6 +994,7 @@ export async function startEngine(
       followUps,
       vecdoBot,
       letDo,
+      switches,
       computer,
       pauses,
       ideas,

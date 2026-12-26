@@ -151,6 +151,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',
   'turn.switch': 'work',
+  'bot.switchBack': 'work',
   'turn.undo': 'work',
   'context.read': 'read',
   'context.write': 'work',

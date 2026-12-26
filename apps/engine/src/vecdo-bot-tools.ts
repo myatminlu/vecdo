@@ -31,6 +31,7 @@ import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -82,6 +83,7 @@ export class BotTools {
   readonly #computer: Pick<Computer, 'looks' | 'look'>
   readonly #attachments: Pick<Attachments, 'read'>
   readonly #skills: Pick<Skills, 'list'>
+  readonly #switches: Pick<BotSwitches, 'switch' | 'back'>
   readonly #now: () => number
 
   constructor(parts: {
@@ -94,6 +96,7 @@ export class BotTools {
     computer: Pick<Computer, 'looks' | 'look'>
     attachments: Pick<Attachments, 'read'>
     skills: Pick<Skills, 'list'>
+    switches: Pick<BotSwitches, 'switch' | 'back'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -105,6 +108,7 @@ export class BotTools {
     this.#computer = parts.computer
     this.#attachments = parts.attachments
     this.#skills = parts.skills
+    this.#switches = parts.switches
     this.#now = parts.now ?? Date.now
   }
 
@@ -163,6 +167,15 @@ export class BotTools {
         return this.#message(caller.turn, this.#own(text('task')), text('message'), gives)
       case 'stop_task':
         return this.#stop(caller.turn, this.#own(text('task')), text('why'))
+      case 'switch_tasks':
+        return args.back === true
+          ? this.#switches.back(caller.turn)
+          : this.#switches.switch(caller.turn, {
+              tasks: listed(args.tasks).map((which) => this.#task(which).chat.id),
+              projects: listed(args.projects).map((which) => this.#project(which)),
+              ...{ everything: args.everything === true, working: args.working === true, from: text('from') },
+              ...{ login: text('login'), model: text('model'), effort: text('effort') },
+            })
       case ANSWER_TOOL:
         return this.#gate.answer(caller.turn, {
           ...{ decision: text('decision'), answer: text('answer').slice(0, ANSWER_LETTERS) },
@@ -627,7 +640,7 @@ export class BotTools {
     const free = this.#bot.reserve(1, 0)
     try {
       await this.#bot.freshen()
-      const { account, model, effort } = this.#goesOnWith(last)
+      const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
       this.#bot.mayAct()
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       this.#tells(chat.id)

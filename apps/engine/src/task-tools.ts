@@ -908,7 +908,7 @@ export class TaskTools {
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
     const message = said + this.#handed(caller, artifacts)
-    const turn = chat.lastTurn
+    const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const last = turn ?? own
     // A task whose account is used up or paused goes on with who works here now, which the question says.
