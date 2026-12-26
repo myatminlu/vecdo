@@ -116,20 +116,34 @@ public static class Desk {
     }
   }
 
+  class Seen { public int pid; public string name, line = ""; public long at; public int tries; }
+  const int TRIES = 20;
+
   // The browsers that start within these milliseconds. A second one only hands its page to the first and ends at once, so
-  // this looks all the time.
+  // this looks all the time. Windows soon gives the number of one that has ended to another, so only those that ran at the
+  // last look are known.
   static object Browsers(long ms) {
-    var known = new List<int>();
+    var known = new Dictionary<int, Seen>();
     var found = new List<object>();
     var watch = Stopwatch.StartNew();
-    for (var first = true; watch.ElapsedMilliseconds < ms; first = false, Thread.Sleep(10))
+    for (var first = true; watch.ElapsedMilliseconds < ms; first = false, Thread.Sleep(5)) {
+      var running = new Dictionary<int, Seen>();
       foreach (var name in new[] { "msedge", "chrome", "firefox" })
         foreach (var process in Process.GetProcessesByName(name))
           using (process) {
-            if (known.Contains(process.Id)) continue;
-            known.Add(process.Id);
-            if (!first) found.Add(new { pid = process.Id, name = name + ".exe", line = LineOf(process), at = watch.ElapsedMilliseconds });
+            Seen one;
+            if (!known.TryGetValue(process.Id, out one)) {
+              one = new Seen { pid = process.Id, name = name + ".exe", at = watch.ElapsedMilliseconds, tries = first ? TRIES : 0 };
+              if (!first) found.Add(one);
+            }
+            if (one.line == "" && one.tries < TRIES) {
+              one.tries++;
+              one.line = LineOf(process);
+            }
+            running[process.Id] = one;
           }
+      known = running;
+    }
     return found;
   }
 

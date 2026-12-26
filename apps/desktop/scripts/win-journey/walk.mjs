@@ -36,6 +36,7 @@ import {
   ours,
   over,
   PROJECTS,
+  pagesInEdge,
   pagesWithin,
   programs,
   putFakes,
@@ -151,6 +152,7 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
   await open()
   await setupShows()
   await follow(see, 60, ({ rows }) => rows.every(({ says }) => /Sign in/.test(says)))
+  const before = pagesInEdge()
   const opening = pagesWithin(40)
   const wrong = []
   for (const { name } of AGENTS)
@@ -167,13 +169,17 @@ await step('sign-in-all', 'All sign-ins clicked, one right after the other', asy
       )
   const pages = await opening
   for (const { name, url, at } of pages) see(`${name} opened ${url} after ${at} ms`)
-  for (const { name, page } of AGENTS)
-    if (!pages.some(({ url }) => page.test(url))) wrong.push(`The page of ${name} did not open`)
   await setUp().then(({ rows, start }) => see(`${rows.map(({ says }) => says).join(' | ')} | Start: ${start}`))
   await shot('all')
   screen('all-screen')
   closeBrowsers()
   see('The user closed the browser')
+  await sleep(2_000)
+  const kept = [...pagesInEdge()].flatMap(([challenge, url]) => (before.has(challenge) ? [] : [url]))
+  for (const url of kept) see(`Edge itself has written down ${url}`)
+  for (const { name, page } of AGENTS)
+    if (![...pages.map(({ url }) => url), ...kept].some((url) => page.test(url)))
+      wrong.push(`The page of ${name} did not open`)
   // Where there is no Cancel, they can only wait until Vecdo gives up.
   for (const { name } of AGENTS)
     await view.click({ text: 'Cancel', near: name, apart: others(name) }, 2).then(
