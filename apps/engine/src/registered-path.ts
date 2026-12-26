@@ -46,9 +46,10 @@ export function withNewFolders(path: string, folders: string[]): string {
 /** The folders of PATH as Windows keeps it for everybody and for this user, `[]` when it does not say. */
 export function registeredPath(): string[] {
   const places = ['HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment', 'HKCU\\Environment']
-  // In UTF-8, as a folder can have the name of the user in it, in any letters.
+  // In UTF-8, as a folder can have the name of the user in it, in any letters. Both by their whole paths: cmd.exe looks
+  // for a name in the folder that it runs in first.
   const line = [
-    'chcp 65001>nul',
+    `${systemProgram('chcp.com')} 65001>nul`,
     ...places.map((place) => `${systemProgram('reg.exe')} query "${place}" /v Path`),
   ].join('&')
   const [file = '', ...args] = inShell(line)
