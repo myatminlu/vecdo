@@ -290,6 +290,9 @@ export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null =>
 export const listedLeft = (bot: VecdoBot | null, dealtWith: DealtWith = () => false): BotLeft[] =>
   (bot?.board?.left ?? []).filter(({ chatId, at }) => !dealtWith(chatId, at))
 
+/** Those that wait for the user. With full permission they are only told (`BotLeft.told`), and nothing counts them. */
+export const waitingLeft = (left: readonly BotLeft[]): BotLeft[] => left.filter(({ told }) => !told)
+
 /** Whether the user dealt with what a chat asked them at a time. */
 export type DealtWith = (chatId: string, at: number) => boolean
 

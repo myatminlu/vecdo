@@ -4079,6 +4079,11 @@ export const BotLeft = z.object({
     .array(z.object({ text: z.string(), options: z.array(z.string()), recommended: z.string().nullable() }))
     .min(1),
   at: z.int(),
+  /**
+   * With full permission nothing of it is there to press, as the owner asked on 2026-12-26: it is only told, does not
+   * count as waiting, and what they write, to Vecdo Bot or in that chat, answers it.
+   */
+  told: z.literal(true).optional(),
 })
 export type BotLeft = z.infer<typeof BotLeft>
 /** Something that was left out with full permission (`Aside`, `left`): whose, what, why, how often and when last. */

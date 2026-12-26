@@ -20,7 +20,7 @@ import { Families } from './Families.tsx'
 import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord } from './plan.ts'
+import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord, waitingLeft } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
@@ -247,14 +247,20 @@ function Asides({
     ...left.map((one) => ({ ...one, key: one.chatId, says: one.asks[0]?.text ?? '' })),
   ]
   if (all.length === 0) return null
+  // With full permission nothing of it waits for them.
+  const onlyTold = aside.length + waitingLeft(left).length === 0
   return (
-    <Part title={`SET ASIDE · ${all.length}`}>
+    <Part title={`${onlyTold ? 'OPEN QUESTIONS' : 'SET ASIDE'} · ${all.length}`}>
       {all.slice(0, ASIDE_SHOWN).map(({ key, workspaceId, says, project, name }) => (
         <button
           key={key}
           type="button"
           className={styles.handedWhat}
-          title="Open its task, where you decide it. It stands at the end of this chat too."
+          title={
+            onlyTold
+              ? 'Open its task. Write there or here what you want.'
+              : 'Open its task, where you decide it. It stands at the end of this chat too.'
+          }
           onClick={() => onOpen(workspaceId)}
         >
           <span className={styles.handedName}>{says}</span>

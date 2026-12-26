@@ -36,7 +36,7 @@ import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
-import { afterOwner } from './vecdo-bot-owner.ts'
+import { afterOwner, isOwners } from './vecdo-bot-owner.ts'
 import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
@@ -692,10 +692,16 @@ export class BotTools {
   /**
    * What a task asks the owner at the end of its answer, while they are not asked, and which of it this message answers.
    * Any message closes all of it in the chat, so the bot has to say so: what it does not answer stays the owner's, on their
-   * list and in the next answer of the task, and so does what only they can do, and what is always theirs, like money.
-   * `null`: the task asks nothing.
+   * list and in the next answer of the task, and so does what only they can do, and what is always theirs, like money. With
+   * full permission nothing is there to press, so what they write to the bot is their answer to that too: it may pass it
+   * on in the turn in which they wrote. It allows nothing all the same: what the task does then is judged by itself, by
+   * their own words (their-words.ts). `null`: the task asks nothing.
    */
-  #asked({ workspace, chat }: Task, answers: number[] | null): (OpenAsks & { answered: Set<number> }) | null {
+  #asked(
+    turn: Turn,
+    { workspace, chat }: Task,
+    answers: number[] | null,
+  ): (OpenAsks & { answered: Set<number> }) | null {
     const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
     if (!open) return null
     const { asks } = open
@@ -710,7 +716,8 @@ export class BotTools {
       throw new BotRefused(
         `Only the owner can do number ${hands.join(' and ')} themselves, so leave it out of answers.`,
       )
-    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask))
+    const isSaid = this.#store.fullPermissionIn(chat.id) && this.#store.readTurn(turn.id).some(isOwners)
+    const theirs = isSaid ? [] : answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask))
     if (theirs.length > 0)
       throw new BotRefused(
         `Number ${theirs.join(' and ')} is about what only the owner decides, like money, a password, production or a release, so leave it out of answers, and tell the task nothing that stands for their answer.`,
@@ -751,7 +758,7 @@ export class BotTools {
       if (main)
         this.#bot.tellMain(main, `Vecdo Bot wrote to "${inLine(workspace.name, 80)}", a task of this chat, itself.`)
     }
-    const asked = this.#asked({ workspace, chat }, answers)
+    const asked = this.#asked(turn, { workspace, chat }, answers)
     const isOpen = (n: number) => !asked?.answered.has(n) && !asked?.dropped.has(n)
     const message = told + (asked ? staysNote(asked.asks.filter((_, n) => isOpen(n + 1))) : '')
     const last = chat.lastTurn

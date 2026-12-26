@@ -183,6 +183,39 @@ test('a message of the bot is no yes of the user: what the task does then is ask
   expect(await listOf(world)).toHaveLength(1)
 })
 
+test('with full permission nothing of it is there to press: it is only told, and what the user writes to the bot answers it', async () => {
+  const world = await unasked()
+  const { client, task, plan, has, woken, tell, get } = world
+  await client().request('settings.set', { fullPermission: true })
+  plan.tasks.set('Ship', ends(PAY, DIALOG))
+  // Woken by Vecdo it answers nothing about money, also with full permission: nobody wrote anything.
+  plan.bot.push(message('Shop', 'It may.', [1]))
+  const shop = await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  await woken(2)
+  await vi.waitFor(
+    async () =>
+      expect((await get()).board.left).toMatchObject([
+        { name: 'Shop', told: true, asks: [{ text: 'May it cost $10?' }, { text: 'Allow the dialog of macOS' }] },
+      ]),
+    PATIENTLY,
+  )
+  expect(await toldTo(world, shop.id)).toBe('Ship it')
+  // They wrote, so the bot passes it on. Only they themselves do the other one.
+  expect(await tell('Yes, $10 is fine.', message('Shop', 'It may.', [1, 2]))).toContain(
+    'Only the owner can do number 2',
+  )
+  await tell('Yes, $10 is fine.', message('Shop', `run ${DEPLOY}`, [1]))
+  await afterTurns(world, shop.id, 2)
+  await vi.waitFor(async () => expect(await leftOf(world)).toEqual([['Shop', 'Allow the dialog of macOS']]), PATIENTLY)
+  // That message allowed nothing: they asked for no deploy, so it is left out, and nothing stands there to press.
+  expect(await wordsOf(world, shop.id)).not.toContain('I would run it now')
+  expect(await listOf(world)).toEqual([])
+  // Without full permission it waits for them as before.
+  await client().request('settings.set', { fullPermission: false })
+  await vi.waitFor(async () => expect((await get()).board.left?.[0]?.told).toBeUndefined(), PATIENTLY)
+})
+
 test('the list holds through a stop and a restart, and is over once the user writes there', async () => {
   const world = await unasked()
   const { task, plan, has, woken, tell, restart, start } = world
