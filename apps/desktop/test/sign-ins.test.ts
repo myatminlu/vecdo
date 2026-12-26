@@ -150,6 +150,12 @@ test('Accounts: a sign-in whose browser does not come back goes on with a code, 
   expect(asked('account.signInCode').at(-1)).toEqual({ id: 'one', code: ' a-code ' })
   expect(document.querySelector<HTMLInputElement>('input[aria-label="Code of the sign-in page"]')?.value).toBe('')
   expect(document.querySelector('[role=alert]')).toBeNull()
+  // A new sign-in asks for a new code, also when nothing came of the one before.
+  await press('Try again')
+  await looked()
+  await type('another-code')
+  await press('Continue')
+  expect(asked('account.signInCode').at(-1)).toEqual({ id: 'one', code: 'another-code' })
 })
 
 test('Add an account: where nothing gets back to the agent, the dialog asks for the code by itself and says why', async () => {

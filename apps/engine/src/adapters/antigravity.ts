@@ -610,7 +610,7 @@ export class AntigravityAdapter implements AgentAdapter {
       signIn.page = url
       if (byCode) {
         signIn.give = (code) => {
-          codes.push(code)
+          codes.push(code, encodeURIComponent(code))
           child.stdin?.write(`${code}\n`)
         }
       }
