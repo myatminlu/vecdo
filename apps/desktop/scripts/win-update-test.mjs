@@ -658,15 +658,16 @@ try {
       await window.run(pressWords, '[role=tablist]', agent)
       const row = await window.run(programRow, agent)
       if (row) said = `"${row.words}" [${row.buttons.join('] [')}]`
-      if (row?.words.includes('failed')) throw new Error(`${agent} was not installed`)
+      if (row?.words.startsWith('Install failed')) throw new Error(`${agent} was not installed`)
       return row && check(row) ? said : null
     }
     return until(`${agent} ${what}`, look, seconds).catch((error) => {
       throw new Error(`${error.message}. Settings say of ${agent}: ${said}`)
     })
   }
-  // Only a program that runs says its version. One that an installer left broken has a path, and no Install.
-  const runs = (row) => row.words.includes(', version ')
+  // Only a program that runs says its version, behind its path or, while Vecdo updates it by itself and for ten minutes
+  // after that, in front of what became of the update. One that an installer left broken has a path, and no Install.
+  const runs = (row) => /\bversion \d/i.test(row.words)
   const again = []
   for (const agent of cut) {
     const here = await rowOnce(
