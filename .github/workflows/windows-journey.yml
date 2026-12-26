@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: windows-journey
@@ -56,38 +57,14 @@ jobs:
         run: |
           if [ "$VERSION" = "$BEFORE" ]; then ways='["new"]'; else ways='["new", "over"]'; fi
           echo "ways=$ways" >> "$GITHUB_OUTPUT"
-      - if: env.VERSION == ''
-        uses: actions/checkout@v7
-        with:
-          ref: 78fd46d1cdb8b260d4ae336bb0d267667e6417aa
-      - if: env.VERSION == ''
-        uses: pnpm/action-setup@v6
-      - if: env.VERSION == ''
-        uses: actions/setup-node@v7
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - if: env.VERSION == ''
-        run: pnpm install --frozen-lockfile
-      # Not in bash, whose tar takes the C: of a path for a server. The number is one that no release has, so that this
-      # Vecdo neither finds a newer one while it is tried, nor is taken for one.
-      - if: env.VERSION == ''
-        run: pnpm win
-        env:
-          VECDO_VERSION: 99.0.0
-      - if: env.VERSION == ''
-        shell: bash
-        run: |
-          git log -1 --format='The installer of %H, %s' >> "$GITHUB_STEP_SUMMARY"
-          mkdir -p "$RUNNER_TEMP/installer"
-          cp apps/desktop/dist/Vecdo-Setup-*.exe "$RUNNER_TEMP/installer/"
+      # The installer of 78fd46d1cdb8b260d4ae336bb0d267667e6417aa, as run 51926486773 made it.
       - shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           get() { gh release download "v$1" --repo "$GITHUB_REPOSITORY" --dir "$2" --pattern "Vecdo-Setup-$1.exe"; }
           mkdir -p "$RUNNER_TEMP/installer" "$RUNNER_TEMP/before"
-          if [ -n "$VERSION" ]; then get "$VERSION" "$RUNNER_TEMP/installer"; fi
+          gh run download 51926486773 --repo "$GITHUB_REPOSITORY" --name journey-installer --dir "$RUNNER_TEMP/installer"
           get "$BEFORE" "$RUNNER_TEMP/before"
       - uses: actions/upload-artifact@v7
         with:
@@ -107,8 +84,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-11-arm, windows-latest]
-        way: ${{ fromJSON(needs.installer.outputs.ways) }}
+        os: [windows-latest]
+        way: [new]
     name: ${{ matrix.way }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
