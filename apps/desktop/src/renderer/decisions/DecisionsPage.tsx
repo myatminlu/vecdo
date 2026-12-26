@@ -125,7 +125,6 @@ export function DecisionsPage({
 
         {tab === 'aside' && (
           <AsideList
-            moves={0}
             none={
               <p className={styles.empty}>
                 Nothing is set aside for you. What only you can let an agent do, like a release, waits here while its

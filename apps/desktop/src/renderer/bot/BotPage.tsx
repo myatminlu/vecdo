@@ -26,7 +26,6 @@ import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
-import { useMeant } from '../parts/useMeant.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
@@ -426,15 +425,16 @@ function BotChat({
       heldFrom.current = null
     } else if (following.current) box.scrollTop = box.scrollHeight
   }, [blocks, decision?.id, showedFor, folded, asides])
+  /** The user decided something of the list here, which then says what became of it. */
+  const [decidedHere, setDecidedHere] = useState(false)
+  const listed = asides > 0 || decidedHere
   const answers = useAllKept()
   const happened = useWhileAway(client, bot, (workspaceId, at) =>
     chats.some((one) => one.workspaceId === workspaceId && answeredSince(answers, one.id, at)),
   )
   const card = useRef<HTMLElement>(null)
-  /** A press in the moment after the card grew, folded or went away was meant for what stood there before. */
-  const meant = useMeant('')
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !happened.away
+  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !listed && !happened.away
 
   const toLatest = () => {
     const box = scroller.current
@@ -656,21 +656,18 @@ function BotChat({
               following.current = false
             }}
           />
-          {/* The card counts what is set aside, which stands right under it: what makes the one higher moves the other. */}
-          <div ref={meant}>
-            {happened.away && (
-              <AwayCard
-                ref={card}
-                away={happened.away}
-                folded={happened.folded}
-                onFold={happened.fold}
-                onGotIt={happened.gotIt}
-                onOpenTask={onOpenTask}
-                onSee={onSeeLog}
-              />
-            )}
-            <AsideList moves={blocks.length} />
-          </div>
+          {happened.away && (
+            <AwayCard
+              ref={card}
+              away={happened.away}
+              folded={happened.folded}
+              onFold={happened.fold}
+              onGotIt={happened.gotIt}
+              onOpenTask={onOpenTask}
+              onSee={onSeeLog}
+            />
+          )}
+          <AsideList onDecide={() => setDecidedHere(true)} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}
@@ -681,7 +678,7 @@ function BotChat({
             <Listener size={PERCH_PX} words={text} on={bot.on} />
           </Perch>
         )}
-        {away && (
+        {away && !empty && (
           <LatestTab
             fresh={Math.max(0, blocks.length - seen.current)}
             working={running}
