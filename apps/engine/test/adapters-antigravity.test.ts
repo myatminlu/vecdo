@@ -1,7 +1,16 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { type AddressInfo, createServer } from 'node:net'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { type Account, type AgentEvent, percentLeft } from '@vecdo/protocol'
@@ -367,7 +376,7 @@ test('antigravity on Windows: the user goes on with a code, which nothing that V
   adapter.giveSignInCode(account, 'made-up-code-of-the-test')
   const { message } = (await failed) as Error
   expect(message).toBe(
-    'The sign-in of Antigravity did not finish: Error: login failed: the code … is not valid. Try again, and finish it in the browser.',
+    'The sign-in of Antigravity did not finish: Error: login failed: the code … is not valid. Try again, and paste the new code that the browser shows.',
   )
   expect(pages).toHaveLength(2)
   expect(adapter.diagnose(account).join('\n')).not.toContain('made-up-code')
@@ -376,25 +385,47 @@ test('antigravity on Windows: the user goes on with a code, which nothing that V
 })
 
 test('antigravity on Windows: the app goes on with a code through the engine, and only the app can', async () => {
-  const { client, account, opened } = await setup({ platform: 'win32' })
+  const { folder, client, account, opened, close } = await setup({ platform: 'win32' })
   const [id, claude] = [await account('antigravity', 'one'), await account('claude', 'two')]
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => logged.mockRestore())
   vi.stubEnv('FAKE_SIGN_IN', 'wait')
   onTestFinished(() => void vi.unstubAllEnvs())
   expect(await client.request('account.signInState', { id })).toBeNull()
-  const signingIn = client.request('account.login', { id })
+  const wrong = client.request('account.login', { id }).catch((error: Error) => error)
   await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: 10_000 })
   expect(await client.request('account.signInState', { id })).toEqual({ by: 'browser', why: null })
   await client.request('account.signInByCode', { id })
   await vi.waitFor(() => expect(opened).toHaveLength(2), { timeout: 10_000 })
   expect(await client.request('account.signInState', { id })).toEqual({ by: 'code', why: 'asked' })
   await expect(client.request('account.signInCode', { id, code: 'http://localhost:1/' })).rejects.toThrow('an address')
+  // A code that is wrong or too old ends this one, which says what to do.
+  await client.request('account.signInCode', { id, code: 'made-up-code-of-the-test' })
+  expect(String(await wrong)).toContain('Try again, and paste the new code that the browser shows.')
+  expect(await client.request('account.signInState', { id })).toBeNull()
+
+  // The next one goes on with a code at once. It is cancelled, and tried again in the same moment.
+  const cancelled = client.request('account.login', { id }).catch((error: Error) => error)
+  await vi.waitFor(() => expect(opened).toHaveLength(3), { timeout: 10_000 })
+  await client.request('account.stopLogin', { id })
+  const signingIn = client.request('account.login', { id })
+  expect(String(await cancelled)).toContain('The sign-in was cancelled.')
+  await vi.waitFor(() => expect(opened).toHaveLength(4), { timeout: 10_000 })
+  expect(await client.request('account.signInState', { id })).toEqual({ by: 'code', why: 'asked' })
   await client.request('account.signInCode', { id, code: 'a-code' })
   expect((await signingIn).info?.signedIn).toBe(true)
+
   // The others have only their browser.
   expect(await client.request('account.signInState', { id: claude })).toBeNull()
   await expect(client.request('account.signInCode', { id: claude, code: 'a-code' })).rejects.toThrow('takes no code')
   // Never a terminal, nor a request that waits for a yes, where the code would stand.
   expect(needOf('account.signInCode', { id, code: 'a-code' })).toBe('app')
+  // And no code is in the database, a log or any other file of the engine.
+  await close()
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+  const kept = files.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'latin1'))
+  expect(kept.some((text) => text.startsWith('SQLite format 3'))).toBe(true)
+  for (const text of [...kept, JSON.stringify(logged.mock.calls)]) expect(text).not.toContain('made-up-code')
 })
 
 test('antigravity on Windows: the wait for a code ends too, and so does it with a stop', async () => {

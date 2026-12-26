@@ -192,11 +192,17 @@ export const waitedInVain = (name: string, ms: number, byCode = false): string =
 
 /**
  * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
- * `opened`: whether its page was opened, because without one there is nothing to finish in the browser.
+ * `opened`: whether its page was opened, because without one there is nothing to finish in the browser. `byCode`: whether
+ * the user pasted a code, which counts only once.
  */
-export function didNotFinish(name: string, said: string, opened = true): string {
+export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
   const words = lastWords(said)
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${opened ? ', and finish it in the browser' : ''}.`
+  const next = !opened
+    ? ''
+    : byCode
+      ? ', and paste the new code that the browser shows'
+      : ', and finish it in the browser'
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${next}.`
 }
 
 export const lastWords = (said: string): string =>
