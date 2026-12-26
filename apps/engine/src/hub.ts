@@ -518,7 +518,7 @@ export class Hub {
   #searchHistory({ projectId, turn }: Caller, query: string): CallToolResult {
     const found = this.#store.searchHistory(projectId, query, FOUND, turn.id)
     if (found.length === 0) return text(`Nothing with "${query}" in this project.`)
-    for (const { chatId } of found) this.#gate?.spreads(chatId, turn.chatId)
+    for (const { chatId, turnId } of found) this.#gate?.spreads(chatId, turn.chatId, turnId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const lines = found.map(
       ({ task, branch, at, what, text }) =>

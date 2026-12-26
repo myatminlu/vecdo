@@ -194,3 +194,15 @@ test('how a card stands follows the engine, once its list has come', () => {
   const done = applyChange(two, change({ ...CARD, state: 'done' }))
   expect(done.cards?.map(({ state }) => state)).toEqual(['open', 'done'])
 })
+
+test('in a long text that changes, the words that only one of the two has are marked, and none is left out', () => {
+  const [now, will] = ['Run the tests.\nThen tell me.', 'Run the tests twice.\nThen tell me.']
+  const row = { label: 'Instruction', now, will, long: true }
+  const { holder } = shown({}, { words: { ...WORDS, rows: [row] } })
+  expect(holder.querySelector('dd')?.textContent).toBe(`Now${now}After${will}`)
+  expect([...holder.querySelectorAll('del, ins')].map(({ outerHTML }) => outerHTML)).toEqual(['<ins> twice</ins>'])
+  // One that stays has no marks.
+  const { holder: same } = shown({}, { words: { ...WORDS, rows: [{ ...row, will: now }] } })
+  expect(same.querySelector('dd')?.textContent).toBe(now)
+  expect(same.querySelector('del, ins')).toBeNull()
+})

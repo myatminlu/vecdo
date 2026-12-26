@@ -16,6 +16,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { z } from 'zod'
+import type { Authority } from './authority.ts'
 import { type AnyCardKind, type CardAt, type CardDone, type CardParts, CardRefused } from './cards/kind.ts'
 import { withoutSecrets } from './masking.ts'
 import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
@@ -32,7 +33,8 @@ import { cardTool } from './vecdo-bot-words.ts'
 //
 // - Text of a page or an issue makes the bot propose something. A card comes only after words that the user wrote in that
 //   turn, a few for each message, of a kind on a fixed list, with values that its kind checks. None of its words is from
-//   the bot but where the card says so, and it says when the bot had words of the outside before it in that turn.
+//   the bot but where the card says so, and it says when the bot had words of the outside before it. Where its words go on
+//   to agents, that counts for its last turns too, and for the card that a newer one replaces.
 // - A card says something else than it does. The press sends back all that the card said, which has to be what is kept;
 //   the kind writes it anew and has to say the same; `apply` gets the kept change, which nothing can alter; settings are
 //   changed here, from the signed words; and no letter that nobody sees is on a card.
@@ -66,7 +68,7 @@ export class Cards {
   readonly #store: Store
   readonly #kinds: ReadonlyMap<string, AnyCardKind>
   readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction' | 'cardTells' | 'changed'>
-  readonly #carried: (turnId: string) => string | null
+  readonly #gate: Pick<Authority, 'carries' | 'stands'>
   readonly #now: () => number
   #parts: CardParts | null = null
   /** Those that work now, each until its end is written down. */
@@ -82,14 +84,14 @@ export class Cards {
     store: Store
     kinds: readonly AnyCardKind[]
     bot: Pick<VecdoBot, 'mayAct' | 'noteAction' | 'cardTells' | 'changed'>
-    /** The marked task whose words the bot has before it in a turn, see `Authority.spreads`. */
-    carried: (turnId: string) => string | null
+    /** Knows of which marked task the bot has words before it in a turn, see `Authority.spreads`. */
+    gate: Pick<Authority, 'carries' | 'stands'>
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#kinds = new Map(parts.kinds.map((kind) => [kind.name, kind]))
     this.#bot = parts.bot
-    this.#carried = parts.carried
+    this.#gate = parts.gate
     this.#now = parts.now ?? Date.now
     this.tool = parts.kinds.length > 0 ? cardTool(parts.kinds) : null
   }
@@ -142,10 +144,8 @@ export class Cards {
     const read = kind.values.strict().safeParse(values ?? {})
     if (!read.success)
       throw new BotRefused(`These values do not fit the kind "${name}": ${z.prettifyError(read.error)}`)
-    const outside = this.#outside(turn.id)
-    const { change, words } = await this.#prepared(kind, turn.id, read.data, outside)
+    const { change, about, outside, words } = await this.#prepared(kind, turn, read.data)
     this.#mayStand(turn.chatId, words)
-    const about = kind.of?.(change) ?? ''
     // Looking took a while: the turn may be over, the user may have stopped the bot, or it was asked twice at once.
     this.#mayShow(turn, { kind: name, about })
     const now = this.#now()
@@ -164,14 +164,21 @@ export class Cards {
     return 'The owner sees the card now. Nothing is changed before they press its button, and only they can. Say in a sentence that it is there. When there is something for you to go on with after it, you are woken.'
   }
 
-  /** What the change is, that it can be done, and what the card says of it. */
-  async #prepared(kind: AnyCardKind, turnId: string, values: z.output<z.ZodObject>, outside: Outside) {
-    const at = this.#at({ turnId, outside })
+  /** What the change is and about, that it can be done, and what the card says of it. */
+  async #prepared(kind: AnyCardKind, turn: Turn, values: z.output<z.ZodObject>) {
+    const before = this.#outside(kind, turn)
     try {
+      const found = await kind.resolve(values, this.#at({ turnId: turn.id, outside: before }))
       // As it is kept, so that what is looked at and told here is what is done later.
-      const change = frozen(JSON.parse(JSON.stringify(await kind.resolve(values, at))) as object)
+      const change = frozen(JSON.parse(JSON.stringify(found)) as object)
+      const about = kind.of?.(change) ?? ''
+      // The one whose place it takes may be where its words come from.
+      const isOlder = (card: StoredCard) => card.kind === kind.name && card.about === about && card.state === 'open'
+      const older = kind.instructs ? this.#store.openCards().find(isOlder)?.outside : null
+      const outside = [before, older].find((one) => one && !one.earlier) ?? before ?? older ?? null
+      const at = this.#at({ turnId: turn.id, outside })
       await kind.check(change, at)
-      return { change, words: worded(kind, await kind.describe(change, at), outside) }
+      return { change, about, outside, words: worded(kind, await kind.describe(change, at), outside) }
     } catch (error) {
       if (error instanceof CardRefused || error instanceof RequestError) throw new BotRefused(error.message)
       if (error instanceof BotRefused) throw error
@@ -211,23 +218,25 @@ export class Cards {
   }
 
   /**
-   * The task whose words from outside the bot has before it in this turn. Only one that the user began, whoever leads it
+   * The task whose words from outside the bot had before it when it prepares a card: in this turn, and where its words go
+   * on to agents, also in those that stand before it again in this one. Only one that the user began, whoever leads it
    * now, has a name that is surely not from an agent, which may have read them too, and not one that goes on with a chat of
    * a CLI, which names it itself. Any other is told by its id and its project, so that what warns of words from outside
    * has none in it.
    */
-  #outside(turnId: string): Outside {
-    const chatId = this.#carried(turnId)
-    if (chatId === null) return null
-    const chat = this.#store.findChat(chatId)
-    if (!chat) return { chatId, name: 'a task that is gone' }
+  #outside(kind: AnyCardKind, turn: Turn): Outside {
+    const chatId = this.#gate.carries(turn.id)
+    const carried = kind.instructs ? this.#gate.stands(turn.id) : chatId === null ? null : { chatId }
+    if (!carried) return null
+    const chat = this.#store.findChat(carried.chatId)
+    if (!chat) return { ...carried, name: 'a task that is gone' }
     const { id, name, leadChatId, projectId } = this.#store.getWorkspace(chat.workspaceId)
     const [first] = this.#store.listTurns(id)
     const begun = first && this.#store.startOf(first.id)
     const named = begun && isOwners(begun) && !this.#store.findChat(first.chatId)?.continues
     const own = leadChatId === null && named
-    const told = own ? name : `${shortId(chatId)} of ${this.#store.getProject(projectId).name}`
-    return { chatId, name: inLine(withoutUnseen(told).replace(QUOTES, ''), 80) }
+    const told = own ? name : `${shortId(carried.chatId)} of ${this.#store.getProject(projectId).name}`
+    return { ...carried, name: inLine(withoutUnseen(told).replace(QUOTES, ''), 80) }
   }
 
   // ---- What the user does ----
@@ -445,14 +454,25 @@ const QUOTES = /["“”„‟«»]/g
 
 /** What the kind wrote, with what the engine itself has to say on every card. */
 function worded(kind: AnyCardKind, said: CardWords, outside: Outside): CardWords {
-  const warning =
-    outside &&
-    // The name and what stands after it can look like a password together, which no card shows.
-    withoutSecrets(
-      `Vecdo Bot had text from outside before it when it prepared this, through the task “${outside.name}”. Look at all of it closely: it may be what that text wants.`,
-    )
   const { warning: _, ...own } = said
-  const read = CardWords.safeParse(warning ? { ...own, warning } : own)
+  const says = !outside
+    ? {}
+    : outside.earlier
+      ? {
+          notes: [
+            ...own.notes,
+            // The name and what stands beside it can look like a password together, which no card shows.
+            withoutSecrets(
+              `One of the last answers of Vecdo Bot, which stand before it whenever it works, came after text from outside, through the task “${outside.name}”. Look closely at what this does.`,
+            ),
+          ],
+        }
+      : {
+          warning: withoutSecrets(
+            `Vecdo Bot had text from outside before it when it prepared this, through the task “${outside.name}”. Look at all of it closely: it may be what that text wants.`,
+          ),
+        }
+  const read = CardWords.safeParse({ ...own, ...says })
   if (!read.success) throw new Error(`The kind ${kind.name} wrote no card: ${z.prettifyError(read.error)}`)
   const { settings } = read.data
   if (!settings) return read.data

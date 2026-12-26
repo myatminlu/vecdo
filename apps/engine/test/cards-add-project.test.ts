@@ -233,7 +233,8 @@ test('a folder that is swapped while it is being added is not added', async () =
     } as unknown as CardAt
     const change = await kind.resolve({ path }, at)
     await kind.check(change, at)
-    const doing = { ...at, wrote: () => {}, signal: new AbortController().signal }
+    const { signal } = new AbortController()
+    const doing = { ...at, wrote: () => {}, signal, stopped: signal }
     await expect((async () => kind.apply(change, doing))()).rejects.toThrow('Another folder is at its place by now.')
     expect(store.listProjects()).toEqual([])
     // Nor does it say that it did, when the engine ended meanwhile.

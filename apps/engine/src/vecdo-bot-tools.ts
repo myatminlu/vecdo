@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
+import { automationsText } from './automation-words.ts'
 import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
@@ -30,7 +31,7 @@ import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
-import { alike, loginNamed, projectNamed } from './vecdo-bot-named.ts'
+import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
@@ -151,6 +152,8 @@ export class BotTools {
         )
       case 'read_task':
         return asContent(await this.#read(caller, name, { task: this.#task(text('task')).chat.id }))
+      case 'list_automations':
+        return this.#automations(caller.turn, text('automation'))
       case 'search_history':
         return this.#search(caller, text('query'))
       case COMPUTER_TOOL:
@@ -208,11 +211,23 @@ export class BotTools {
     return name === 'read_task' ? `…${said.slice(-READ_LETTERS)}` : `${said.slice(0, READ_LETTERS)}…`
   }
 
+  /** All automations, or the one that it names with the whole of its instruction. */
+  #automations(turn: Turn, which: string): string {
+    if (!which) return asContent(automationsText(this.#store, this.#store.listAutomations(), this.#now(), READ_LETTERS))
+    const one = automationNamed(this.#store, which)
+    // What it wrote into it with text from outside before it, it has before it again now.
+    const from = this.#store.outsideIn(one.id)
+    if (from) this.#gate.spreads(from, turn.chatId)
+    return asContent(automationsText(this.#store, [one], this.#now(), READ_LETTERS, true))
+  }
+
   #search({ turn }: Caller, query: string): string {
     if (!query) throw new BotRefused('Say what to look for.')
     const found = this.#store.searchHistory(null, query, FOUND, turn.id)
     if (found.length === 0) return `Nothing with "${query}" in any project.`
-    for (const { chatId } of found) this.#gate.spreads(chatId, turn.chatId)
+    // Of a turn of its own chat only what it answered can be from outside, not what the owner asked.
+    for (const { chatId, turnId, what } of found)
+      this.#gate.spreads(chatId, turn.chatId, what === 'asked' ? null : turnId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const line = ({ task, at, what, text, chatId }: Found) =>
       `${shortId(chatId)} "${task}", ${day(at)}, ${what}:\n${withoutSecrets(text).slice(0, 1_200)}`

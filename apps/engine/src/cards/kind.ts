@@ -44,9 +44,10 @@ export interface CardAt<Choice = unknown> {
   owner: { turnId: string; words: string; folders: string[] }
   /**
    * The task from which the bot had words of the outside before it when it prepared the card, like of a page or an issue.
-   * The card says so by itself: a kind reads it only to be more careful.
+   * The card says so by itself: a kind reads it only to be more careful. `earlier`: not in that turn, nor in an answer of
+   * the bot that the user may mean, but in another one of the last, which stand before it in every turn (`instructs`).
    */
-  outside: { chatId: string; name: string } | null
+  outside: { chatId: string; name: string; earlier?: true } | null
   /** What the user chose on the card when they pressed it, as `choice` of the kind read it. `null` before that. */
   choice: Choice | null
 }
@@ -93,6 +94,12 @@ export interface CardKind<
   about: string
   /** What the bot says, each with `describe`. What is not in here is refused, and so is a value that does not fit. */
   values: Values
+  /**
+   * That its card brings words of the bot to agents, like the instruction of an automation. The card then also says when
+   * the bot had text from outside before it in one of its last turns, whose words stand before it in every turn: "yes, do
+   * that" is about what it said there, and so is "at 10 rather than 9" after it.
+   */
+  instructs?: true
   /**
    * What the user can choose on the card, which only an app that draws the middle of this kind sends. Without it a press
    * with a choice is refused, and with it a press without one, unless the schema says what that means.

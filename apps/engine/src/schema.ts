@@ -672,6 +672,8 @@ export const automations = sqliteTable(
     on: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** Why Vecdo turned it off itself. */
     stopped: text(),
+    /** The marked task whose words Vecdo Bot had before it when it wrote those of this one. Its runs are marked too. */
+    outside: text(),
     /** Since when its times count: made, turned on or its times changed. */
     since: integer().notNull(),
     createdAt: integer('created_at').notNull(),
@@ -921,6 +923,15 @@ export const botLog = sqliteTable(
 )
 
 /**
+ * The turns of Vecdo Bot that had words from outside before them, each with the marked task of which it had them
+ * (`Authority.spreads`). Written before the turn begins, so without references. Rows are only ever added.
+ */
+export const botCarried = sqliteTable('bot_carried', {
+  turnId: text('turn_id').primaryKey(),
+  chatId: text('chat_id').notNull(),
+})
+
+/**
  * The cards that Vecdo Bot prepared for the user (`cards.ts`). `change`: what the kind of the card worked out then, which
  * is exactly what its button does, and `words` all that the card says of it. `about`: what it is about within its kind.
  * `chatId` and `turnId`: where it was prepared, without references, so that what the user pressed stays written down when
@@ -936,8 +947,8 @@ export const botCards = sqliteTable(
     about: text().notNull(),
     change: text({ mode: 'json' }).$type<unknown>().notNull(),
     words: text({ mode: 'json' }).$type<CardWords>().notNull(),
-    /** The task from which the bot had words of the outside before it when it prepared the card. */
-    outside: text({ mode: 'json' }).$type<{ chatId: string; name: string }>(),
+    /** The task from which the bot had words of the outside before it when it prepared the card, see `CardAt.outside`. */
+    outside: text({ mode: 'json' }).$type<{ chatId: string; name: string; earlier?: true }>(),
     state: text({ enum: ['open', 'doing', 'done', 'left', 'changed', 'failed', 'over'] }).notNull(),
     /** What the user chose on it, as its kind read it. */
     choice: text({ mode: 'json' }).$type<unknown>(),
