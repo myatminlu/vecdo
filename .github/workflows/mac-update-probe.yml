@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: ["", "--full"]
+        how: ["--busy now", "--busy done"]
     steps:
       - uses: actions/checkout@v7
         with:
