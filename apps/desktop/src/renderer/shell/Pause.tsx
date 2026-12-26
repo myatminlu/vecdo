@@ -9,8 +9,8 @@ import { Button } from '../parts/parts.tsx'
 import styles from './Pause.module.css'
 import {
   bannerWords,
+  canPause,
   isPaused,
-  isWorking,
   jobsWords,
   type PauseView,
   pausedWords,
@@ -48,12 +48,12 @@ export function PauseRow() {
 
 /**
  * In front of a task of the sidebar while tasks are selected to pause: a check box in the place of its mark, for a
- * task that works. Else `mark`, the mark it always has.
+ * task that can be paused. Else `mark`, the mark it always has.
  */
 export function MarkOrCheck({ workspaceId, chat, mark }: { workspaceId: string; chat: Chat; mark: ReactNode }) {
   const selection = useContext(SelectionContext)
   if (!selection) return mark
-  if (!isWorking(chat)) return <span className={styles.noCheck}>{mark}</span>
+  if (!canPause(chat)) return <span className={styles.noCheck}>{mark}</span>
   const checked = selection.chosen.has(workspaceId)
   return (
     // Its row is the button that selects it: this only shows whether it is, like the dot of an unread task.
@@ -108,8 +108,9 @@ export function usePause({
   const [chosen, setChosen] = useState<ReadonlySet<string> | null>(null)
   const [asking, setAsking] = useState<Asking | null>(null)
   const [busy, setBusy] = useState(false)
-  /** Only what still works can be paused: a task that ended meanwhile leaves the selection. */
-  const selected = chosen ? view.working.filter(({ workspace }) => chosen.has(workspace.id)) : []
+  /** Only what still works, or is about to, can be paused: a task that ended meanwhile leaves the selection. */
+  const pausable = [...view.working, ...view.soon]
+  const selected = chosen ? pausable.filter(({ workspace }) => chosen.has(workspace.id)) : []
 
   const start = useCallback(
     (chatIds: string[] | null, except: string[] = []) => {
@@ -154,7 +155,7 @@ export function usePause({
   }
 
   const toggle = (workspaceId: string) => {
-    if (!view.working.some(({ workspace }) => workspace.id === workspaceId)) return
+    if (!pausable.some(({ workspace }) => workspace.id === workspaceId)) return
     const next = new Set(chosen)
     if (!next.delete(workspaceId)) next.add(workspaceId)
     setChosen(next)
@@ -204,16 +205,14 @@ export function usePause({
         working && (
           <div className={styles.row} data-pause="working">
             <span className={styles.words}>{working}</span>
-            {view.working.length > 0 && (
-              <button
-                type="button"
-                className={styles.action}
-                title="Choose which tasks to pause"
-                onClick={() => setChosen(new Set())}
-              >
-                Select
-              </button>
-            )}
+            <button
+              type="button"
+              className={styles.action}
+              title="Choose which tasks to pause"
+              onClick={() => setChosen(new Set())}
+            >
+              Select
+            </button>
             <button
               type="button"
               className={`${styles.action} ${styles.secondary}`}
@@ -248,10 +247,7 @@ export function usePause({
     const { title, lines } = jobsWords(withJobs)
     const except = withJobs.map(({ chatId }) => chatId)
     // Without them nothing is left to pause, when only such tasks were chosen.
-    const others =
-      chatIds === null
-        ? view.working.length + view.soon.length > except.length
-        : chatIds.some((id) => !except.includes(id))
+    const others = chatIds === null ? pausable.length > except.length : chatIds.some((id) => !except.includes(id))
     dialog = (
       <Confirm
         key="jobs"
@@ -332,13 +328,15 @@ export function usePause({
   const taskRows = ({ chat }: Task): MenuRow[] => {
     if (chat.status === 'paused')
       return [{ key: 'resume', icon: iconResume, name: 'Resume', onPick: () => resumeNow([chat.id], { keys: true }) }]
-    if (!isWorking(chat) || pause.pausing.includes(chat.id)) return []
+    if (!canPause(chat) || pause.pausing.includes(chat.id)) return []
     return [
       {
         key: 'pause',
         icon: iconPause,
         name: 'Pause',
-        title: 'Its agent ends the step that runs first. What it waits for is kept.',
+        title: chat.lined
+          ? 'It does not go on by itself until you resume it.'
+          : 'Its agent ends the step that runs first. What it waits for is kept.',
         onPick: () => void pauseNow([chat.id]),
       },
     ]

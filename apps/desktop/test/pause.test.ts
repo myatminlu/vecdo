@@ -7,6 +7,7 @@ import { afterEach, beforeAll, expect, test } from 'vitest'
 import { stateOf } from '../src/renderer/project/plan.ts'
 import {
   bannerWords,
+  canPause,
   jobsWords,
   NO_PAUSE,
   pausedWords,
@@ -79,6 +80,7 @@ test('what works can be paused, and what is paused says since when and what is h
   expect(workingWords(pauseView([build, soon], NO_PAUSE))).toBe('1 working · 1 soon')
   expect(workingWords(pauseView([soon, done], NO_PAUSE))).toBe('1 goes on soon')
   expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toBe('')
+  expect([build, soon, cutOff, done].map(({ chat }) => canPause(chat))).toEqual([true, true, false, false])
 
   // While their agents end the step that runs, they are neither to pause again nor paused yet.
   const pausing = pauseView([build, ask, done], { all: AT, pausing: [build.chat.id], kept: 0 })

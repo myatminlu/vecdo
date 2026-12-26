@@ -347,6 +347,13 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     words: 'It works · 1 agent of its tasks works',
   })
 
+  // None works yet, and it is not over either: they go on one after the other.
+  const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
+  const soon = data.chats.map((chat) =>
+    chat.id === started.chat.id ? { ...chat, status: 'interrupted' as const, lined } : chat,
+  )
+  expect(sideOf({ ...data, chats: soon }, false)).toMatchObject({ look: 'quiet', words: '1 task goes on soon' })
+
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)
   const chatOfUser = task(computer, 'Free the disk')

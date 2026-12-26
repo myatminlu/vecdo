@@ -219,6 +219,9 @@ export function workingForBot(store: Store): string[] {
   return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
 
+/** How many more agents work when a message starts a chat: none where it keeps its place already. */
+export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
+
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
  * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead.

@@ -450,7 +450,9 @@ export class VecdoBot implements BotWakes {
     if (stopped?.by === 'user' || this.#store.didBot(id)) return this.get()
     const { pausing } = this.#store.getPause()
     // What the user is pausing themselves stays theirs, also when the bot goes on.
-    const chatIds = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    // With those that wait for their turn to go on by themselves.
+    const soon = this.#led().filter((id) => this.#store.findChat(id)?.lined)
+    const chatIds = [...new Set([...this.#working(), ...soon])].filter((id) => pausing[id]?.by !== 'user')
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
     this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
@@ -1068,7 +1070,7 @@ export class VecdoBot implements BotWakes {
     this.mayAct()
     const settings = botSettings(this.#store.getSettings())
     const brakes = this.#brakes(settings, this.#now())
-    if (brakes.agents.used + agents > brakes.agents.of) {
+    if (agents > 0 && brakes.agents.used + agents > brakes.agents.of) {
       throw new BotRefused(
         `${brakes.agents.used} agents work now, and the owner allows ${brakes.agents.of} at once. Put it into the todo list: you are woken when one ends.`,
       )

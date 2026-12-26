@@ -12,6 +12,9 @@ export const NO_PAUSE: PauseState = { all: null, pausing: [], kept: 0 }
 /** A task that can be paused: its agent works, or waits for the user. */
 export const isWorking = ({ status }: Pick<Chat, 'status'>) => status === 'running' || status === 'waiting'
 
+/** The same, or one that waits for its turn to go on by itself, which it does not once it is paused. */
+export const canPause = (chat: Pick<Chat, 'status' | 'lined'>) => isWorking(chat) || chat.lined !== undefined
+
 export interface PauseView {
   /** The tasks that work and are not being paused yet, which "Pause all" would pause. */
   working: Task[]
@@ -47,7 +50,7 @@ export function pauseView(
   ]
   return {
     working: live.filter(({ chat }) => isWorking(chat) && !pause.pausing.includes(chat.id)),
-    soon: live.filter(({ chat }) => chat.lined),
+    soon: live.filter(({ chat }) => chat.lined && !isWorking(chat)),
     pausing,
     paused,
     since: times.length > 0 ? Math.min(...times) : null,

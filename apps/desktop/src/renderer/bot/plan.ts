@@ -197,6 +197,7 @@ export function sideOf(
   const asks = botQuestions(led, data.waiting, data.chats).length
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
+  const soon = data.chats.filter(({ lined, workspaceId }) => lined && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
   const aside = listedAside(bot)?.length ?? 0
   const words: Record<BotLook, string> = {
@@ -210,7 +211,8 @@ export function sideOf(
     ]
       .filter(Boolean)
       .join(' · '),
-    quiet: aside > 0 ? '' : 'Nothing to do now',
+    quiet:
+      soon > 0 ? `${count(soon, 'task')} ${soon === 1 ? 'goes' : 'go'} on soon` : aside > 0 ? '' : 'Nothing to do now',
   }
   const said = [words[look], aside > 0 && look !== 'off' ? `${aside} set aside for you` : '']
     .filter(Boolean)

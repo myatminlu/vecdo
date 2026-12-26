@@ -58,7 +58,7 @@ import {
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
-import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -927,7 +927,7 @@ export class TaskTools {
     const again = turn?.status !== 'running'
     if (led) {
       this.#bot.mayTell(chat.id, workspace.name, again)
-      if (again) this.#bot.mayStart(1, 0)
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -939,7 +939,7 @@ export class TaskTools {
     await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
     this.#gate?.spreads(caller.turn.chatId, chat.id)
     const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
-    const free = led && again ? this.#bot.reserve(1, 0) : null
+    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
@@ -995,7 +995,8 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined))
+      return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })

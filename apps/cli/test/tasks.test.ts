@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Account, Family } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { startWith } from '../src/tasks.ts'
+import { cutOffTasks, startWith, type Task } from '../src/tasks.ts'
 
 /** A login that is signed in, with this much left of its plan. */
 function login(label: string, left: number, family: Family = 'claude'): Account {
@@ -67,4 +67,15 @@ test('the model for new tasks of an agent wins over the model of the last messag
   // A model that the account does not offer is no choice.
   const unknown = { ...settings, defaults: { claude: { model: 'haiku', effort: null } } }
   expect(startWith([second], unknown)).toEqual({ account: second, model: 'opus', effort: 'high' })
+})
+
+test('going on with everything that was cut off leaves out what goes on by itself, one after the other', () => {
+  const task = (status: string, lined?: object) =>
+    ({ workspace: {}, chat: { lastTurn: { status }, ...(lined ? { lined } : {}) } }) as unknown as Task
+  const waits = { since: 0, before: 0, waitsFor: 'turn' }
+  const mine = task('interrupted')
+  expect(cutOffTasks([task('finished'), mine, task('interrupted', waits), task('failed', waits)])).toEqual({
+    ...{ cutOff: [mine], soon: 1 },
+  })
+  expect(cutOffTasks([])).toEqual({ cutOff: [], soon: 0 })
 })

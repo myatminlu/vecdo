@@ -81,6 +81,16 @@ export async function accountWithMostLeft(client: EngineClient, accounts: Accoun
 }
 
 /**
+ * The tasks that were cut off and go on only when the user says so. `soon`: how many go on by themselves, one after the
+ * other.
+ */
+export function cutOffTasks(tasks: Task[]): { cutOff: Task[]; soon: number } {
+  const all = tasks.filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
+  const cutOff = all.filter(({ chat }) => !chat.lined)
+  return { cutOff, soon: all.length - cutOff.length }
+}
+
+/**
  * Pauses tasks, all that work when none is chosen, and waits until their agents have ended the step that runs. A task
  * whose agent runs a command in the background, which a pause would end, is left out unless `anyway`. Gives what to say.
  * `screen`: for the interactive screen, whose commands begin with a slash.

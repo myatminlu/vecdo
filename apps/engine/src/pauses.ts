@@ -63,20 +63,24 @@ export class Pauses {
    * CLI, so the user hears of them before, and can leave such a task out.
    */
   look(chatIds: string[] | null): PauseLook[] {
-    return this.#working(chatIds).map(({ id: chatId, workspaceId, title, lastTurn }) => {
-      const jobs = lastTurn && this.#store.readTurn(lastTurn.id).findLast((event) => event.type === 'jobs')
+    return this.#working(chatIds, true).map(({ id: chatId, workspaceId, title, lastTurn, lined }) => {
+      const events = lastTurn && !lined ? this.#store.readTurn(lastTurn.id) : []
+      const jobs = events.findLast((event) => event.type === 'jobs')
       return { chatId, workspaceId, title, jobs: jobs?.type === 'jobs' ? jobs.jobs.map((job) => job.title) : [] }
     })
   }
 
-  /** The chats whose turn runs now, also while it waits for the user. */
-  #working(chatIds: string[] | null) {
+  /**
+   * The chats whose turn runs now, also while it waits for the user. `soon`: with those that wait for their turn to go on
+   * by themselves, which do not when the user pauses them.
+   */
+  #working(chatIds: string[] | null, soon = false) {
     const { chatId: botId } = this.#store.getBot()
     // The chat of Vecdo Bot is paused only with everything: by itself it is stopped, with its own button.
     const meant = (id: string) => !chatIds || (chatIds.includes(id) && id !== botId)
-    return this.#store
-      .listChats()
-      .filter(({ id, status }) => (status === 'running' || status === 'waiting') && meant(id))
+    return this.#store.listChats().filter(({ id, status, lined }) => {
+      return (status === 'running' || status === 'waiting' || (soon && lined !== undefined)) && meant(id)
+    })
   }
 
   /** Pauses tasks. The answer does not wait for their agents to end their steps: `pausing` says which still do. */
@@ -92,7 +96,7 @@ export class Pauses {
       const text = 'You paused this task, so it does not go on with another account by itself. Press Continue to go on.'
       this.#store.append(turn, { type: 'notice', text, stays: true })
     }
-    const turns = this.#working(chatIds).flatMap(({ id: chatId, lastTurn }) =>
+    const turns = this.#working(chatIds, true).flatMap(({ id: chatId, lastTurn }) =>
       lastTurn && !except.includes(chatId) ? [lastTurn] : [],
     )
     this.#store.addPauseRequest(id, 'pause', { chatIds: turns.map(({ chatId }) => chatId) })

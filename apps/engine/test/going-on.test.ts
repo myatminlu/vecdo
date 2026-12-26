@@ -383,11 +383,52 @@ test('after a shutdown the tasks go on one after the other, and one that the use
   await client().request('workspace.archive', { id: workspaceId ?? '' })
   await vi.waitFor(async () => expect((await now()).waits).toEqual(['c turn']), { timeout: 5_000 })
 
-  // Everything is held: nothing waits for its turn any more, and all of it is in the line again after that.
+  // It is paused with the others, although its agent does not work yet, and is not told as cut off meanwhile.
+  const statusOf = async (name: string) =>
+    (await client().request('chat.list', {})).find(({ id }) => id === chats.get(name))?.status
   await client().request('pause.start', { id: randomUUID(), chatIds: null })
-  await vi.waitFor(async () => expect((await now()).waits).toEqual([]), { timeout: 5_000 })
-  await client().request('pause.resume', { id: randomUUID(), chatIds: null })
-  await vi.waitFor(async () => expect((await now()).waits).toEqual(['c turn']), { timeout: 5_000 })
+  expect(await now()).toMatchObject({ waits: [] })
+  expect(await statusOf('c')).toBe('paused')
+  await vi.waitFor(async () => expect(await statusOf('a')).toBe('paused'), { timeout: 10_000 })
+  const { resumed } = await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect(resumed).toContain(chats.get('c'))
+})
+
+test('one that waits for its turn can be paused and stopped by itself, and its files stay as they are', async () => {
+  const line = { gapMs: 60 * SECOND, lookMs: 20 }
+  const { restart, now, chats, client, held } = await several(['a', 'b', 'c'], { line })
+  await restart()
+  expect(await now()).toEqual({ works: ['c'], waits: ['b turn', 'a turn'] })
+  const chatOf = async (name: string) =>
+    (await client().request('chat.list', {})).find(({ id }) => id === chats.get(name))
+  const turnOf = async (name: string) => (await chatOf(name))?.lastTurn?.id ?? ''
+
+  // Undone, it would do the same again at its turn.
+  await expect(client().request('turn.undo', { id: await turnOf('a') })).rejects.toThrow('Stop the task first')
+  const { tasks } = await client().request('pause.look', { chatIds: [chats.get('b') ?? ''] })
+  expect(tasks).toMatchObject([{ chatId: chats.get('b'), jobs: [] }])
+  await client().request('pause.start', { id: randomUUID(), chatIds: [chats.get('b') ?? ''] })
+  expect(await now()).toEqual({ works: ['c'], waits: ['a turn'] })
+  await client().request('turn.stop', { id: await turnOf('a') })
+  expect(await now()).toEqual({ works: ['c'], waits: [] })
+  expect([(await chatOf('a'))?.status, (await chatOf('b'))?.status]).toEqual(['stopped', 'paused'])
+  expect([...held].filter((key) => key.startsWith('wait:'))).toEqual([])
+
+  // Neither goes on after another restart.
+  await restart()
+  expect(await now()).toEqual({ works: ['c'], waits: [] })
+})
+
+test('the task that the user wrote in last stays the first, however often it is cut off', async () => {
+  const times = { gapMs: 0, lookMs: 20 }
+  const { restart, now, say } = await several(['a', 'b', 'c'], { line: times })
+  await say('a', 'And the tests')
+  // All go on by themselves once: from then on no turn that is cut off begins with words of the user.
+  await restart()
+  await vi.waitFor(async () => expect((await now()).works).toHaveLength(3), { timeout: 10_000 })
+  times.gapMs = 60 * SECOND
+  await restart()
+  expect(await now()).toEqual({ works: ['a'], waits: ['c turn', 'b turn'] })
 })
 
 test('a task that only waited for its turn when the engine ended again has not been cut off once more', async () => {

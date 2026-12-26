@@ -258,7 +258,10 @@ export class Context {
     const decisions = this.#decisions(project.id)
     replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
     const workspaces = this.#store.listWorkspaces(project.id)
-    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#turns(workspace.id) }))
+    const lined = new Set(this.#store.listChats().flatMap((chat) => (chat.lined ? [chat.workspaceId] : [])))
+    const tasks = workspaces.map((workspace) => {
+      return { workspace, turns: this.#turns(workspace.id), soon: lined.has(workspace.id) }
+    })
     replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
     if (!read(join(folder, 'memory.md'), this.#root))
       replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)

@@ -35,6 +35,7 @@ import {
   isPaused,
   LOW_LEFT,
   leftNow,
+  linedWords,
   modelKey,
   type Project,
   type Turn,
@@ -63,6 +64,7 @@ import {
 import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
+  cutOffTasks,
   defaultModel,
   listTasks,
   ONLY_KEYS,
@@ -610,6 +612,7 @@ class App {
     for (const record of history.slice(from)) this.#add(record)
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
+    if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined))
     history = null
   }
 
@@ -1085,7 +1088,8 @@ class App {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      rows.push(['Task', `${taskName(workspace)} · ${chat?.status ?? 'new'}`])
+      const status = chat?.lined ? GOES_ON_SOON.toLowerCase() : (chat?.status ?? 'new')
+      rows.push(['Task', `${taskName(workspace)} · ${status}`])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
       if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
@@ -1240,9 +1244,11 @@ class App {
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const cutOff = (await listTasks(this.#client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-    if (cutOff.length === 0)
-      return this.#transcript.say('Nothing was cut off. Open a task with /tasks to go on with it.')
+    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    if (cutOff.length === 0) {
+      const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
+      return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
+    }
     const [first] = cutOff
     for (const { chat } of cutOff) {
       if (!chat.lastTurn) continue

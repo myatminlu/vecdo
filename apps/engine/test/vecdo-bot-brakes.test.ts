@@ -86,6 +86,12 @@ test('a task that waits for its turn to go on keeps its place, and the bot is to
   expect(await tell('Go', newTask(project, 'Long 3'))).toContain('the owner allows 2 at once')
   expect(botInputs().at(-1)?.text).toContain('Go on by themselves, one after the other, so leave them (1):')
   expect(await chats()).toHaveLength(3)
+  // It has its place already, so what is written to it takes none, and it starts with that at once.
+  expect(await tell('Go', tool('message_task', { task: 'Long 1', message: 'Also the tests' }))).toContain(
+    'Sent. "Long 1" works on it now',
+  )
+  await has('Long 1', 'running')
+  expect((await get()).board).toMatchObject({ lined: [], brakes: { agents: { used: 2, of: 2 } } })
 })
 
 test('a day has so many tasks, which a restart and a clock that jumps back do not give again', async () => {

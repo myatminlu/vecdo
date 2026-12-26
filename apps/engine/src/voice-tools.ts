@@ -267,7 +267,7 @@ export class VoiceTools {
     const task = this.#task(textIn(args, 'task'), here)
     const name = this.#called(task)
     const working = ({ chat }: Task) => {
-      if (chat.lastTurn?.status === 'running') return chat.lastTurn
+      if (chat.lastTurn && (chat.lastTurn.status === 'running' || chat.lined)) return chat.lastTurn
       throw new VoiceRefused(`${name} does not work now: it ${NOW[chat.status]}.`)
     }
     working(task)

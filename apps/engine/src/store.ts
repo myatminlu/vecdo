@@ -2075,6 +2075,11 @@ export class Store {
     if (this.findChat(id)) this.#chatChanged(id)
   }
 
+  /** Whether the task of a turn waits for its turn to go on with it by itself, see `setLined`. */
+  goesOnSoon({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): boolean {
+    return this.#lined.has(chatId) && this.findChat(chatId)?.lastTurn?.id === id
+  }
+
   /** By the user, or by its agent after the first answer. Either way the agent does not write another one. */
   renameChat(id: string, title: string): Chat {
     this.getChat(id)
@@ -3809,6 +3814,11 @@ export class Store {
   userWroteIn(turnId: string): number | null {
     const itself = sql`json_extract(${events.event}, '$.byCorrection') is not 1`
     return this.#userWroteLast(sql`${eq(events.turnId, turnId)} and ${itself}`)
+  }
+
+  /** The same anywhere in a chat. */
+  userWroteTo(chatId: string): number | null {
+    return this.#userWroteLast(eq(events.chatId, chatId))
   }
 
   /** The events that are words of the user themselves, also those that they only said. */

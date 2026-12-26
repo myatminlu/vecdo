@@ -92,8 +92,8 @@ export class GoingOn {
 
   /**
    * When the engine has started, and again when the user resumes after "Pause all": what waited for a limit waits again,
-   * and what a shutdown cut off goes on, one after the other: first where the user wrote in the turn that was cut off,
-   * then what began last.
+   * and what a shutdown cut off goes on, one after the other: first where the user wrote last, however often it was cut
+   * off since, and then what began last.
    */
   begin(): void {
     if (this.#closed || this.#store.held()) return
@@ -109,8 +109,10 @@ export class GoingOn {
       }
       if (lastTurn?.status === 'interrupted' && goOnAfterRestart && this.#maySoon(id, lastTurn)) cutOff.push(lastTurn)
     }
-    const first = new Set(cutOff.filter(({ id }) => this.#store.userWroteIn(id) !== null))
-    const inOrder = cutOff.toSorted((a, b) => Number(first.has(b)) - Number(first.has(a)) || b.createdAt - a.createdAt)
+    const wrote = new Map(cutOff.map(({ chatId }) => [chatId, this.#store.userWroteTo(chatId) ?? 0]))
+    const inOrder = cutOff.toSorted(
+      (a, b) => (wrote.get(b.chatId) ?? 0) - (wrote.get(a.chatId) ?? 0) || b.createdAt - a.createdAt,
+    )
     for (const turn of inOrder) this.#lineUp(turn, 'goOnAfterRestart')
   }
 
@@ -128,13 +130,13 @@ export class GoingOn {
         if (setting === 'goOnAtReset') {
           // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
           if (isFull(this.#store, chatId)) {
-            this.#plan(turn, null)
+            this.#planAgain(turn, null)
             return false
           }
           const account = this.#store.getAccount(turn.accountId)
           const limits = account.info?.limits ?? []
           if (limits.length > 0 && percentLeft(limits, turn.model) === 0) {
-            this.#plan(turn, resetOf(account, turn.model))
+            this.#planAgain(turn, resetOf(account, turn.model))
             return false
           }
         }
@@ -146,17 +148,18 @@ export class GoingOn {
   }
 
   /**
-   * Starts something in a chat at its turn, after those that go on by themselves: for whoever goes on with many tasks at
-   * once, like after "Pause all", see `StartLine.enter`.
+   * Starts something in a chat at its turn, after those that go on by themselves: for `Pauses`, which goes on with many
+   * tasks at once after "Pause all", see `StartLine.enter`.
    */
   inTurn(chatId: string, parts: Parameters<StartLine['enter']>[1]): void {
     this.#line.enter(chatId, parts)
   }
 
   /** Whether nothing else happened in the chat of a turn since, and nothing holds or ended its task. */
-  #stillLast({ id, chatId }: Turn): boolean {
+  #stillLast({ id, chatId, status }: Turn): boolean {
     const chat = this.#store.findChat(chatId)
-    if (chat?.lastTurn?.id !== id || this.#store.held(chatId)) return false
+    const same = chat?.lastTurn?.id === id && chat.lastTurn.status === status
+    if (!same || this.#store.held(chatId)) return false
     return this.#store.findWorkspace(chat.workspaceId)?.archivedAt === null
   }
 
@@ -173,6 +176,8 @@ export class GoingOn {
       event.type === 'turn.stopped' ||
       event.type === 'turn.paused'
     if (ended) this.#awake.release(turnId)
+    // The user stopped or paused a task that waited for its turn: it does not go on.
+    if (event.type === 'turn.stopped' || event.type === 'turn.paused') this.#cancel(chatId)
     if (event.type === 'turn.failed' && event.reason === 'limit' && !this.#isBot(chatId)) {
       this.#finding.add(chatId)
       void this.#limited(turnId)
@@ -233,6 +238,14 @@ export class GoingOn {
     this.#plan(turn, until)
   }
 
+  /** The time of a plan has come and it cannot go on yet: it waits for another time, which the chat says. */
+  #planAgain(turn: Turn, until: number | null): void {
+    const told = this.#store.readTurn(turn.id).findLast((event) => event.type === 'turn.waits')
+    if (told?.type === 'turn.waits' && told.until !== until)
+      this.#store.append(turn, { type: 'turn.waits', accountId: turn.accountId, until })
+    this.#plan(turn, until)
+  }
+
   #plan(turn: Turn, until: number | null): void {
     this.#cancel(turn.chatId)
     const at = until === null ? Date.now() + this.#retryMs : until + Math.min(AFTER_RESET_MS, this.#retryMs)
@@ -266,10 +279,10 @@ export class GoingOn {
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
     // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
-    if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
+    if (isFull(this.#store, turn.chatId)) return this.#planAgain(turn, null)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
-      return this.#plan(turn, checked ? resetOf(checked, turn.model) : null)
+      return this.#planAgain(turn, checked ? resetOf(checked, turn.model) : null)
     this.#cancel(turn.chatId)
     // The limit of a login resets for all that wait for it at once.
     this.#lineUp(turn, 'goOnAtReset')
