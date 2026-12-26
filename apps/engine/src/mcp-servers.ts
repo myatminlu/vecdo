@@ -35,8 +35,11 @@ import { cliMaintenance, ensureCliReady } from './install.ts'
 import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
+import { cachesIn } from './task-caches.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
+/** The same for a server that npx and the like download first, which took 18 to 30 seconds on a Windows of GitHub. */
+const DOWNLOAD_TIMEOUT_MS = 120_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 /** How long agents wait for servers that are still connecting, before they get the tools of the others. */
 const LIST_WAIT_MS = 5_000
@@ -825,7 +828,8 @@ export class McpServers {
           live.status = 'waiting' // connects again when it is needed
           if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
-        await withTimeout(client.connect(await this.#transport(server, live)), CONNECT_TIMEOUT_MS, () => client.close())
+        const ms = downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
+        await withTimeout(client.connect(await this.#transport(server, live)), ms, () => client.close())
         // Removed in the meantime. Its program must not keep running.
         if (this.#live.get(server.id) !== live) return void (await client.close())
         live.client = client
@@ -871,8 +875,10 @@ export class McpServers {
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
+      // npx keeps its packages there too on Windows, or it would download them at every start (task-caches.ts).
+      const caches = isWindows ? cachesIn(join(folder, 'caches')) : {}
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({ ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
+        Object.entries(cleanEnv({ ...caches, ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )
@@ -1043,6 +1049,12 @@ async function listAll(client: Client): Promise<Tool[]> {
   } while (cursor)
   return tools
 }
+
+const DOWNLOADERS = /^(npx|npm|pnpx|pnpm|yarn|bunx|bun|uvx|uv|pipx)(\.(cmd|exe))?$/i
+
+/** Whether a program is started by one that downloads it first, like `npx -y …`, also as `cmd /c npx -y …`. */
+export const downloadsFirst = (command: readonly string[] | null): boolean =>
+  command?.slice(0, 3).some((word) => DOWNLOADERS.test(word.split(/[\\/]/).at(-1) ?? '')) ?? false
 
 /** A server that did not answer in time. */
 export class NoAnswer extends Error {}

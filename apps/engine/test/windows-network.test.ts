@@ -1,14 +1,25 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
-import { type Guard, networkEnvironment, windowsGuard, windowsGuardState, windowsHasGuard } from '../src/guard.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import {
+  type Guard,
+  networkEnvironment,
+  windowsGuard,
+  windowsGuardState,
+  windowsHasGuard,
+  withCaches,
+} from '../src/guard.ts'
 import { Network, type Reached } from '../src/network.ts'
 import { findPrograms, gitProgram, systemProgram } from '../src/platform.ts'
 import { guardBin, windowsHelper } from '../src/windows-helper.ts'
-import { temporaryFolder } from './helpers.ts'
+import { connect, memorySecrets, temporaryFolder } from './helpers.ts'
 
 // The guard of Windows reaches the network only through Vecdo (network.ts): what works through it, what does not, and
 // that each task gets the list of the hosts that its programs reached. Only where the guard is, like on windows-11-arm.
@@ -25,10 +36,11 @@ function inGuard(
   guard: Guard,
   command: string[],
   writable: string[] = [],
+  cwd?: string,
 ): Promise<{ code: number | null; said: string }> {
   const [file = '', ...args] = guard(command, writable)
   return new Promise((resolve) => {
-    const child = spawn(file, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(file, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     let said = ''
     child.stdout.on('data', (chunk: Buffer) => {
       said += chunk.toString('utf8')
@@ -49,8 +61,9 @@ function inGuard(
 }
 
 /** A guard whose programs reach the network through a proxy of a task of their own, and what that task reached. */
-async function guardWithNetwork(): Promise<{ guard: Guard; network: Network; kept: Reached[]; folder: string }> {
-  const folder = temporaryFolder()
+async function guardWithNetwork(
+  folder = temporaryFolder(),
+): Promise<{ guard: Guard; network: Network; kept: Reached[]; folder: string }> {
   const kept: Reached[] = []
   const network = new Network({ keep: (_, rows) => kept.push(...rows) })
   onTestFinished(() => network.closeAll())
@@ -172,6 +185,59 @@ test.runIf(guarded)(
     }
   },
   600_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows a task installs its packages, with a cache that neither the user nor another task has',
+  async () => {
+    // Not in the folder of temporary files, which is open to every command in the guard.
+    const home = mkdtempSync(join(homedir(), 'vecdo-caches-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    const { guard: usual } = await guardWithNetwork(home)
+    const [task, other] = [join(home, 'task'), join(home, 'other')]
+    for (const folder of [task, other]) {
+      mkdirSync(folder)
+      writeFileSync(join(folder, 'package.json'), '{ "name": "x", "version": "1.0.0", "private": true }')
+    }
+    const own = withCaches(usual, task)
+    const line = (text: string) => [systemProgram('cmd.exe'), '/d', '/c', text]
+    const installed = await inGuard(own, line('npm install left-pad --no-audit --no-fund'), [task], task)
+    console.log(`NETWORK npm install: ${JSON.stringify(installed)}`)
+    expect(installed.code).toBe(0)
+    expect(existsSync(join(task, 'node_modules', 'left-pad', 'package.json'))).toBe(true)
+    const [cache = ''] = readdirSync(join(home, 'caches')).filter((name) => !name.endsWith('.of'))
+    expect(readdirSync(join(home, 'caches', cache))).toContain('npm')
+
+    // What another task or the user runs later is out of its reach.
+    const places = [join(home, 'caches', cache, 'npm', 'x'), join(home, 'caches', 'x'), join(homedir(), 'x-of-a-test')]
+    const script = `for (const place of ${JSON.stringify(places)}) try { require('node:fs').writeFileSync(place, 'x'); console.log('yes') } catch { console.log('no') }`
+    const tried = await inGuard(withCaches(usual, other), [process.execPath, '-e', script], [other], other)
+    expect(tried.said.split(/\r?\n/)).toEqual(['no', 'no', 'no'])
+  },
+  300_000,
+)
+
+test.runIf(guarded)(
+  'in the guard of Windows a server that is added with npx starts, as its guide says',
+  async () => {
+    const home = mkdtempSync(join(homedir(), 'vecdo-servers-'))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+    const { guard } = await guardWithNetwork(home)
+    const echo = echoAdapter({ delayMs: 0 })
+    const engine = await startEngine(
+      join(home, 'data'),
+      { echo, claude: echo, codex: echo, antigravity: echo },
+      { guard, secrets: memorySecrets() },
+    )
+    onTestFinished(() => engine.close())
+    const client = await connect(engine)
+    const command = ['npx', '-y', '@modelcontextprotocol/server-everything']
+    const added = await client.request('mcp.add', { id: randomUUID(), name: 'everything', command })
+    console.log(`NETWORK npx server: ${added.status} ${added.error}`)
+    expect(added).toMatchObject({ status: 'connected', error: null })
+    expect(added.tools.length).toBeGreaterThan(0)
+  },
+  180_000,
 )
 
 test.runIf(guarded)(

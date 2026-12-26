@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { expect, test } from 'vitest'
+import { downloadsFirst } from '../src/mcp-servers.ts'
 import { foldersIn, registeredPath, SYSTEM_FOLDERS, startable, systemProgram, withNewFolders } from '../src/platform.ts'
 import { temporaryFolder } from './helpers.ts'
 
@@ -84,4 +85,15 @@ test('the folders of PATH are read as Windows says them, with the variables in t
 
 test.runIf(process.platform === 'win32')('Windows says which folders PATH has', () => {
   expect(registeredPath().map((folder) => folder.toLowerCase())).toContain(SYSTEM_FOLDERS[0]?.toLowerCase())
+})
+
+test('a server that npx downloads first has more time to start than one that is there', () => {
+  const download = [
+    ['npx', '-y', 'a-server'],
+    ['cmd', '/c', 'npx', '-y', 'a-server'],
+    ['C:\\tools\\uvx.exe', 'a-server'],
+  ]
+  expect(download.map(downloadsFirst)).toEqual([true, true, true])
+  const there = [['node', 'server.js'], ['C:\\npx\\server.exe'], ['docker', 'run', '--rm', 'npx'], null]
+  expect(there.map(downloadsFirst)).toEqual([false, false, false, false])
 })
