@@ -45,6 +45,21 @@ env:
   BEFORE: ${{ inputs.before || '0.1.7' }}
 
 jobs:
+  shell-probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - run: node apps/desktop/scripts/win-journey/shell-probe.mjs
+
   installer:
     runs-on: windows-latest
     timeout-minutes: 45
