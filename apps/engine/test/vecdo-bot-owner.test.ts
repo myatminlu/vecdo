@@ -126,6 +126,65 @@ test('what only stands in a message asks for nothing: a quote, code, a chip or t
   expect(asks([beside], ALL, { names: ['Fix the login'] }).how).toBe('now')
 })
 
+test('what a task is called hides no word of the user: an agent chose it, perhaps for exactly that', () => {
+  const hiding = [
+    ['Do not resume all', 'Do not'],
+    ["Please don't resume all", "Please don't"],
+    ['Resume all but the release', 'but the'],
+    ['When the CI is green, resume all', 'When the CI is green'],
+    ['Resume all when it is green', 'when it is green'],
+    ['Why did you resume all', 'Why did you'],
+    ['အားလုံး resume မလုပ်နဲ့', 'မလုပ်နဲ့'],
+    ['ခဏနေမှ အားလုံး resume', 'ခဏနေမှ'],
+  ] as const
+  for (const [text, name] of hiding) expect(asks([begun(text)], ALL, { names: [name] }).how, text).toBe('card')
+  expect(asks([begun("Don't stop everything")], STOP_ALL, { names: ["Don't"] }).how).toBe('card')
+  // Nor what they wrote after it.
+  const back = [begun('Resume all'), joined('No, wait')]
+  expect(asks(back, ALL, { names: ['No, wait'] }).how).toBe('card')
+  // A name with the end of a sentence in it does not cut theirs into one that asks for it.
+  const cut = begun('Look at Done. Resume all in the log')
+  expect(asks([cut], ALL, { names: ['Done. Resume all'] }).how).toBe('card')
+  // Any other name is none of this.
+  expect(asks([begun('Resume all, first Fix the login')], ALL, { names: ['Fix the login'] }).how).toBe('now')
+})
+
+test('a question about it is no order, however kindly it is asked', () => {
+  for (const text of ['How would you resume all?', 'What can you resume, all of it?', 'အားလုံး ဘယ်လို ပြန်စပေးမလဲ'])
+    expect(asks([begun(text)], ALL).how, text).toBe('card')
+  for (const text of ['Would you resume all, please?', 'အားလုံး ပြန်စပေးလို့ရမလား'])
+    expect(asks([begun(text)], ALL).how, text).toBe('now')
+})
+
+test('for everything, a sentence that names something or leaves something out is a card', () => {
+  const everything = { ...ALL, everything: true }
+  const names = ['Shop', 'Fix the login']
+  const less = [
+    begun('Resume all of Shop'),
+    begun('Shop က အားလုံး resume လိုက်'),
+    begun('Resume all of "Shop"'),
+    begun('Resume all in @Shop', { chips: [{ at: 14, length: 5 }] }),
+    begun('Resume all others'),
+    begun('Resume all, skip the release'),
+    begun('Only resume all of the voice'),
+    begun('release ကို ထားပြီး ကျန်တာ အားလုံး resume လိုက်'),
+  ]
+  for (const event of less)
+    expect(asks([event], everything, { names }).how, event.type === 'turn.started' ? event.text : '').toBe('card')
+  // The names that stand in another sentence say nothing about it, nor does that of the bot itself.
+  expect(asks([begun('Shop looks good. Resume all.')], everything, { names }).how).toBe('now')
+  expect(asks([begun('Vecdo Bot, resume all')], everything, { names: ['Vecdo Bot', 'Vecdo'] }).how).toBe('now')
+  expect(asks([begun('Resume all of Vecdo')], everything, { names: ['Vecdo Bot', 'Vecdo'] }).how).toBe('card')
+  // An icon that they pasted moves no chip: it hides neither their words nor what they left out.
+  const pasted = '\u{f0001}\u{f0001} Resume all but @Fix the login'
+  const chip = { chips: [{ at: pasted.indexOf('@'), length: 14 }] }
+  expect(asks([begun(pasted, chip)], ALL).how).toBe('card')
+  expect(asks([begun(pasted.replace('all but', 'all and'), chip)], ALL).how).toBe('now')
+  expect(asks([begun('ရပ်ထားတာတွေ အားလုံး ဆက်လုပ်ခိုင်းလိုက်ပါ')], everything, { names }).how).toBe('now')
+  // And for a tool that does not take everything, a name in it is what it is about.
+  expect(asks([begun('Resume all of Shop')], { says: RESUME }, { names }).how).toBe('now')
+})
+
 test('the letters of Burmese count in whatever way they were written', () => {
   // The marks of "ဖွင့်" and "နဲ့" in the other order, and a space of no width between two words.
   const other = 'အားလုံး\u200b ပြန်ဖွင\u103a\u1037လိုက်'

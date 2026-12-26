@@ -66,6 +66,11 @@ export interface Wanted {
   says: RegExp
   /** What the same sentence has to say as well, like "all". */
   also?: RegExp | undefined
+  /**
+   * It is for everything in the app. A sentence that names something, or leaves something out, may mean less, like "all of
+   * Shop" or "all others": that is a card.
+   */
+  everything?: boolean | undefined
   /** It only stops something: then "wait" asks for it, and takes nothing back. */
   stops?: boolean | undefined
   /** When the user did the opposite themselves, like with Stop. Only what they wrote after it counts. */
@@ -102,12 +107,12 @@ export class OwnerGate {
    * Whether the user asked for it themselves in this turn. Throws when they wrote nothing in it, or did the opposite
    * after they wrote. Asked again right before it is done, when something was waited for in between.
    */
-  asked(turn: Pick<Turn, 'id'>, { says, also, stops = false, after = null, onlyApp = false }: Wanted): Asked {
+  asked(turn: Pick<Turn, 'id'>, { after = null, onlyApp = false, ...wanted }: Wanted): Asked {
     const all = this.#store.eventsOf(turn.id).flatMap(({ at, event }) => messageOf(turn, at, event))
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
-    const message = asking(own, this.#names(), { says, also, stops })
+    const message = asking(own, this.#names(), wanted)
     if (!message) return { how: 'card', why: 'Vecdo is not sure that you asked for exactly this.' }
     if (this.#carries(turn.id) !== null)
       return { how: 'card', why: 'Vecdo Bot has read words from outside with your message.' }
@@ -142,20 +147,26 @@ interface Message {
   id: string
   at: number
   text: string
-  /** Its words without what only stands in them: names that were chosen from a list, quotes and code. */
+  /** Its words with `THING` in the place of what only stands in them: names chosen from a list, quotes and code. */
   own: string
   files: boolean
 }
+
+/** Signs that nobody writes: one for something that only stands in a message, and from `NAMES` on one for each name. */
+const THING = '\u{f0000}'
+const NAMES = 0xf0001
+const SIGNS = /[\u{f0000}-\u{ffffd}]/gu
 
 function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: TurnEvent): Message[] {
   if (!isOwners(event)) return []
   const { text, attachments = [] } = event
   const id = event.type === 'message.added' ? event.id : turn.id
-  // A chip stands in the middle of a sentence, which goes on after it.
-  const own = typed(event, ' ')
-    .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, ' ')
-    .replace(/^[ \t]*>.*$/gm, ' ')
-    .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, ' ')
+  // A chip stands in the middle of a sentence, which goes on after it. Signs of theirs, like those of some icons, would
+  // stand for something else: each is two units long, so that every chip stays where it is.
+  const own = typed({ ...event, text: text.replace(SIGNS, '  ') }, THING)
+    .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, THING)
+    .replace(/^[ \t]*>.*$/gm, THING)
+    .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, THING)
   return [{ id, at, text, own, files: attachments.length > 0 }]
 }
 
@@ -166,28 +177,57 @@ const MOST_LETTERS = 600
 function asking(
   messages: Message[],
   names: readonly string[],
-  { says, also, stops }: { says: RegExp; also: RegExp | undefined; stops: boolean },
+  { says, also, everything = false, stops = false }: Omit<Wanted, 'after' | 'onlyApp'>,
 ): Message | null {
-  const sentences = messages.flatMap((message) => sentencesOf(message.own, names).map((said) => ({ said, message })))
-  const at = sentences.findLastIndex(
-    ({ said }) => says.test(said) && (!also || also.test(said)) && !doubts(said, stops),
+  const sentences = messages.flatMap((message) =>
+    sentencesOf(message.own, names).map((sentence) => ({ ...sentence, message })),
   )
+  const at = sentences.findLastIndex(({ said, own, names }) => {
+    if (!says.test(own) || (also && !also.test(own)) || doubts(said, stops)) return false
+    return !everything || (!names && !LESS.test(said))
+  })
   const found = sentences[at]?.message
   if (!found || found.text.length > MOST_LETTERS) return null
   return sentences.slice(at + 1).some(({ said }) => takesBack(said, stops)) ? null : found
 }
 
-/** The sentences of a message in one way of writing, without the names of tasks in them, which may say anything. */
-function sentencesOf(words: string, names: readonly string[]): string[] {
-  const plain = names.reduce((text, name) => text.replaceAll(plainly(name), ' '), plainly(words))
+/**
+ * A sentence in one way of writing. What a task is called was chosen by an agent, so a name asks for nothing (`own`), and
+ * it hides nothing either: what says no, waits or asks counts wherever it stands (`said`), as somebody could call a task
+ * "Do not" to turn "Do not resume all" around.
+ */
+interface Sentence {
+  /** All that they wrote. */
+  said: string
+  /** Without the names in it. */
+  own: string
+  /** Whether it names something, or something only stands in it. */
+  names: boolean
+}
+
+function sentencesOf(words: string, names: readonly string[]): Sentence[] {
+  const found: string[] = []
+  // Who they write to is nothing that they name.
+  let plain = plainly(words).replaceAll('vecdo bot', ' ')
+  for (const name of names.map((name) => plainly(name.replace(SIGNS, ' ')).trim())) {
+    if (name.length < SHORTEST_NAME || !plain.includes(name)) continue
+    plain = plain.replaceAll(name, String.fromCodePoint(NAMES + found.length))
+    found.push(name)
+  }
+  const nameOf = (sign: string) => found[(sign.codePointAt(0) ?? 0) - NAMES] ?? ' '
+  // Burmese has no spaces between its words, and everybody puts some where they like.
+  const closed = (text: string) => text.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim()
   return (
     plain
       // A line that goes on in the next one, like "When it is green:", is one sentence with it.
       .replace(/([:,၊–-])[ \t]*\n+/g, '$1 ')
       .split(/(?<=[.!?])(?=\s)|(?<=။)|\n+/)
-      // Burmese has no spaces between its words, and everybody puts some where they like.
-      .map((said) => said.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '').trim())
-      .filter(Boolean)
+      .map((sentence) => ({
+        said: closed(sentence.replace(SIGNS, nameOf)),
+        own: closed(sentence.replace(SIGNS, ' ')),
+        names: sentence.search(SIGNS) >= 0,
+      }))
+      .filter(({ said }) => said !== '')
   )
 }
 
@@ -235,14 +275,21 @@ const LATER = wordsOf(
   String.raw`if|when|whenever|(?<!at )once|after|(?<!as )before|until|till|as soon as|whether|then|later|tomorrow|tonight|yet|soon|maybe|perhaps|might|should|at \d+|in (?:\d+|an?|one|two|a few) (?:sec|min|hour|day|week|moment)\w*`,
   '(?<!အ)ရင်(?!း)|လျှင်|ပါက(?!ွ)|ပြီးမှ|နောက်မှ|တော့မှ|တဲ့အခါ|သည့်အခါ|မနက်|ညနေ|ညဘက်|နောက်နေ့|နာရီ|မိနစ်|ခဏနေ|အထိ',
 )
-/** What asks about it, and how somebody asks for it kindly. */
-const ASKS = new RegExp(
-  String.raw`\?|\b(?:why|how|what|which|who|where|did|does|have you|has)\b|(?:လား|လဲ)[။!\s]*$|ဘာ(?:လို့|ကြောင့်|ဖြစ်လို့)|ဘယ်(?:လို|သူ|တော့|အချိန်)`.normalize(
+/** What leaves something out of everything, or says of what it is everything. */
+const LESS = wordsOf(
+  'others?|rest|remaining|only|skip|leave|leaving|exclud(?:e|es|ed|ing)',
+  'ကျန်(?!း)|ကိုထား|အပြင်|သာ(?!သာ)|(?:တ|တစ်|အ)ခြား',
+)
+/** What asks about it, whatever comes after it. */
+const ABOUT = new RegExp(
+  String.raw`\b(?:why|how|what|which|who|where|did|does|have you|has)\b|ဘာ(?:လို့|ကြောင့်|ဖြစ်လို့)|ဘယ်(?:လို|သူ|တော့|အချိန်)`.normalize(
     'NFC',
   ),
 )
+/** What is written as a question, and how somebody asks for it kindly. */
+const ASKS = /\?|(?:လား|လဲ)[။!\s]*$/
 const KINDLY = wordsOf('(?:can|could|would|will) you', 'ပေး(?:ပါ|လို့ရ|နိုင်)?မ?လား')
 
 const takesBack = (said: string, stops: boolean) => NOT.test(said) || (!stops && WAIT.test(said))
 const doubts = (said: string, stops: boolean) =>
-  takesBack(said, stops) || LATER.test(said) || (ASKS.test(said) && !KINDLY.test(said))
+  takesBack(said, stops) || LATER.test(said) || ABOUT.test(said) || (ASKS.test(said) && !KINDLY.test(said))
