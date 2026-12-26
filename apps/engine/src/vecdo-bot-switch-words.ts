@@ -30,6 +30,9 @@ export interface Known {
   tasks: string[]
 }
 
+/** What leaves some out of all, like "all others". */
+const LESS = wordsOf('others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)', 'ကျန်(?!း)|ကိုထား|အပြင်|ခြား')
+
 /** More tasks than this at once need a word for "all". */
 const MOST_BY_NAME = 10
 
@@ -49,6 +52,8 @@ export function readSwitch(
     throw new BotRefused(
       `Those are ${asked.tasks.length} tasks, and the owner wrote no word for all of them. Ask them which they mean.`,
     )
+  if (asked.everything && LESS.test(words))
+    throw new BotRefused('Their words leave some out, so not everything is meant. Give those that are meant in tasks.')
 
   // A project holds many tasks, so each has to stand in their words, at least with a part of its name.
   for (const { name } of asked.projects) {

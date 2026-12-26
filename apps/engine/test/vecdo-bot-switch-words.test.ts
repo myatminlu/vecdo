@@ -133,6 +133,17 @@ test('a project has to be named, is not everything, and what it is called names 
   )
 })
 
+test('what leaves some out is not everything', () => {
+  for (const text of [
+    'Switch all others to effort high',
+    'Switch all tasks to effort high, skip the release',
+    'ကျန်တာ အားလုံးကို effort high ပြောင်းပေးပါ',
+  ]) {
+    expect(() => read(text, { effort: 'high' }), text).toThrow('Give those that are meant in tasks')
+    expect(read(text, { tasks: ['a', 'b'], effort: 'high' }), text).toEqual({ effort: 'high' })
+  }
+})
+
 test('what a task is called names nothing, and many tasks need a word for all', () => {
   const name = 'Move it to YEC Technology Opus 5.6'
   const known = { tasks: [name] }
