@@ -216,7 +216,11 @@ export async function open({ seconds = 120 } = {}) {
     detached: true,
   })
   started.unref()
-  view = await windowOf(port, seconds)
+  view = await windowOf(port, seconds, () => {
+    const [window] = windows().filter(({ name, title }) => name === 'Vecdo' && title)
+    if (window) desk('front', String(window.handle))
+    log('  Another window covers Vecdo, so the user brings it forward')
+  })
   if (!view) throw new Error(`No window of Vecdo came within ${seconds} s`)
   return Date.now() - began
 }
@@ -407,7 +411,6 @@ export async function pickFolder(folder) {
 export const shown = async () => (await view.text()).replace(/\s*\n\s*/g, ' ⏎ ').slice(0, 1_500)
 /** Starts a task as a user does, with the login of `agent`, and gives its chat. */
 export async function send(words, { project, agent }) {
-  await view.front()
   await view.click({ text: 'New conversation' })
   await view.click({ like: '^Folder: ' })
   await view.click({ selector: '[role="menu"] button', like: `^${project}` })
