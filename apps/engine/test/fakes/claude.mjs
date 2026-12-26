@@ -44,6 +44,13 @@ if (args[0] === 'auth' && args[1] === 'login') {
 }
 if (args[0] === 'auth' && args[1] === 'logout') signOut(home)
 
+// FAKE_CHECK_WAITS: a check of the login says that it began, in the file `<this>.began`, and answers once this file is there.
+const checkWaits = process.env.FAKE_CHECK_WAITS
+if (checkWaits && args.includes('--no-session-persistence')) {
+  writeFileSync(`${checkWaits}.began`, '')
+  while (!existsSync(checkWaits)) await new Promise((resolve) => setTimeout(resolve, 20))
+}
+
 // An API key comes from a command in the settings. The cost belongs to the conversation, also in the next process.
 const settings = JSON.parse(args.includes('--settings') ? args[args.indexOf('--settings') + 1] : '{}')
 const key = settings.apiKeyHelper && execSync(settings.apiKeyHelper).toString().trim()

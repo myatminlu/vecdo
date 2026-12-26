@@ -40,7 +40,7 @@ import {
   workingOn,
 } from './plan.ts'
 import { SigningIn } from './SigningIn.tsx'
-import { cancelSignIn, requestSignIn, runSignIn, useSignIns } from './sign-ins.ts'
+import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -275,13 +275,10 @@ function AccountLine({
 
   // Its sign-in, wherever in this window it began, like in the setup. It never makes the row wait: Cancel frees it at once.
   const signIn = useSignIns(client).find(({ id }) => id === account.id)
-  /** How the last one began, for Try again. One that began elsewhere is a plain one. */
-  const [own, setOwn] = useState(false)
-  const signInTo = async (method: 'account.login' | 'account.separate') => {
+  const begin = async (method: SignInMethod) => {
     setMenu(false)
-    setOwn(method === 'account.separate')
     try {
-      await runSignIn(client, account.id, (signal) => requestSignIn(client, method, account.id, signal))
+      await signInTo(client, account.id, method)
     } catch (error) {
       onProblem(error)
     }
@@ -378,7 +375,7 @@ function AccountLine({
             </>
           ) : (
             !signIn && (
-              <Button look="secondary" onClick={() => void signInTo('account.login')}>
+              <Button look="secondary" onClick={() => void begin('account.login')}>
                 Sign in
               </Button>
             )
@@ -412,7 +409,8 @@ function AccountLine({
                       },
                       {
                         label: 'Sign in again',
-                        run: () => void signInTo('account.login'),
+                        disabled: signIn !== undefined,
+                        run: () => void begin('account.login'),
                       },
                     ]
                   : []),
@@ -422,8 +420,8 @@ function AccountLine({
                       {
                         label: 'Give it a folder of its own',
                         title: `Its agents then never reach the settings of your own ${FAMILY_NAMES[account.family]}. You sign in once more, in the browser.`,
-                        disabled: line.working !== 'None',
-                        run: () => void signInTo('account.separate'),
+                        disabled: line.working !== 'None' || signIn !== undefined,
+                        run: () => void begin('account.separate'),
                       },
                     ]
                   : []),
@@ -470,7 +468,7 @@ function AccountLine({
           <SigningIn
             signIn={signIn}
             family={account.family}
-            onAgain={() => void signInTo(own ? 'account.separate' : 'account.login')}
+            onAgain={() => void begin(signIn.method)}
             onCancel={() => cancelSignIn(client, account.id)}
           />
         </div>
@@ -481,7 +479,7 @@ function AccountLine({
             This account shares your {AGENT_NAMES[account.family]} login with the terminal. Only separate it if you want
             to use a different login there. Separating it opens a new sign-in.
           </p>
-          <Button look="secondary" onClick={() => void signInTo('account.separate')}>
+          <Button look="secondary" onClick={() => void begin('account.separate')}>
             Separate login
           </Button>
         </div>
@@ -499,7 +497,7 @@ function AccountLine({
               <Button
                 look="secondary"
                 title="You sign in as this account once more, in the browser, in a folder of its own. Your terminal keeps its own login."
-                onClick={() => void signInTo('account.separate')}
+                onClick={() => void begin('account.separate')}
               >
                 Keep {account.email}
               </Button>
@@ -508,7 +506,7 @@ function AccountLine({
               <Button
                 look="secondary"
                 title="Sign in as this account again, in the browser"
-                onClick={() => void signInTo('account.login')}
+                onClick={() => void begin('account.login')}
               >
                 Sign in as {account.email}
               </Button>

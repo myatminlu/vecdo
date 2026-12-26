@@ -2,6 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
+import { runInstall } from '../accounts/installs.ts'
 import { SignInButtons, Since } from '../accounts/SigningIn.tsx'
 import { cancelSignIn, NEEDS, runSignIn, type SignIn, useSignIns, WAITING_HELP } from '../accounts/sign-ins.ts'
 import { Mark } from '../appearance/Brand.tsx'
@@ -12,7 +13,7 @@ import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
-import { cutsOff } from '../shell/update-plan.ts'
+import { useCuts } from '../shell/use-cuts.ts'
 import styles from './FirstLaunch.module.css'
 import {
   type AgentChoice,
@@ -61,6 +62,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [late, setLate] = useState(false)
   /** What signs in now, each row by itself. */
   const signIns = useSignIns(client)
+  const cuts = useCuts(client)
   const signInOf = ({ id }: AgentChoice) => signIns.find((one) => one.id === id)
   /**
    * What is installed now, or "start", and since when. Two installs run at once, like those of Claude Code and Codex, and
@@ -148,7 +150,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const signInTo = async (agent: AgentChoice) => {
     failedAt(agent.family, null)
     try {
-      const signed = await runSignIn(client, agent.id, (signal) => signIn(client, agent, signal))
+      const signed = await runSignIn(client, agent.id, 'account.login', (signal) => signIn(client, agent, signal))
       if (!signed) return // cancelled
       change(signed)
       if (signed.state !== 'ready')
@@ -166,7 +168,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     begin(what)
     failedAt(what, null)
     try {
-      const { ok, output, help } = await client.request('agent.install', { what })
+      const { ok, output, help } = await runInstall(client, what)
       // Its name, the last line of its installer, and what the user can do then.
       const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
       const last = output.split('\n').filter(Boolean).at(-1)
@@ -225,7 +227,6 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const waiting = (agents ?? []).filter(signInOf)
   const installs = [...busy.keys()].filter((what) => what !== 'start')
-  const nameOf = (what: string) => (what === 'git' ? 'Git' : (AGENT_NAMES[what as Family] ?? what))
 
   const found = projects ?? []
   const reserved = reservedLocalFamilies(agents)
@@ -244,7 +245,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         Vecdo installs those that are missing.
       </p>
       <div className={styles.update}>
-        <UpdateCard goOnAfterRestart cuts={cutsOff({ signIns: signIns.length, installs: installs.map(nameOf) })} />
+        <UpdateCard goOnAfterRestart cuts={cuts} />
       </div>
 
       {noGit && (
@@ -285,7 +286,13 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
                   : 'Looking for the agents on this computer…'}
             </p>
             {notFound && (
-              <Button look="ghost" onClick={() => setLooks(looks + 1)}>
+              <Button
+                look="ghost"
+                onClick={() => {
+                  setProblem(null)
+                  setLooks(looks + 1)
+                }}
+              >
                 Look again
               </Button>
             )}

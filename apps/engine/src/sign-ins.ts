@@ -20,8 +20,10 @@ interface Open {
   stop(why: RequestError): void
 }
 
-interface Ending {
-  family: Family
+interface Running {
+  account: Account
+  /** It was stopped, and only its program may still run. */
+  signal: AbortSignal
   done: Promise<void>
 }
 
@@ -30,7 +32,7 @@ export class SignIns {
   /** Those that somebody waits for, by account. */
   readonly #open = new Map<string, Open>()
   /** Every sign-in whose program may still run, also after it was stopped. */
-  readonly #running = new Set<Ending>()
+  readonly #running = new Set<Running>()
   #closing = false
 
   constructor(adapters: Record<Family, AgentAdapter>) {
@@ -39,22 +41,30 @@ export class SignIns {
 
   /** Whether the CLI of this kind of agent signs somebody in, or is still ending one that was stopped. */
   runs(family: Family): boolean {
-    return [...this.#running].some((one) => one.family === family)
+    return [...this.#running].some(({ account }) => account.family === family)
   }
 
   /**
    * Signs `account` in, in its folder, and then does `finish`, which gives the account as it is then. Asked for again
-   * while it waits, it is the same one, whose page shows again where Vecdo can. `fresh`: the folder is one that Vecdo
-   * made, in which nobody was signed in before, so that nothing of a sign-in that is stopped stays there.
+   * while it waits, it is the same one, whose page shows again where Vecdo can, but for another folder, where the newer
+   * one counts. `fresh`: the folder is one that Vecdo
+   * made, in which nobody was signed in before, so that nothing of a sign-in that is stopped stays there. `signedOut`
+   * is told when such a login had to be taken away again.
    */
   start(
     account: Account,
     by: Asker,
-    { fresh, finish }: { fresh: boolean; finish: (signal: AbortSignal) => Promise<Account> },
+    {
+      fresh,
+      finish,
+      signedOut,
+    }: { fresh: boolean; finish: (signal: AbortSignal) => Promise<Account>; signedOut?: () => Promise<unknown> },
   ): Promise<Account> {
     if (this.#closing) return Promise.reject(shuttingDown())
     const open = this.#open.get(account.id)
-    if (open) {
+    if (open && open.account.home !== account.home) {
+      open.stop(new RequestError('busy', `Another sign-in of ${account.label} began.`))
+    } else if (open) {
       open.askers.add(by)
       this.#adapters[account.family].showSignIn?.(account)
       return open.answer
@@ -65,7 +75,14 @@ export class SignIns {
       for (const other of [...this.#open.values()])
         if (other.account.family === account.family) other.stop(new RequestError('busy', why))
     }
-    const before = [...this.#running].filter(({ family }) => family === account.family).map(({ done }) => done)
+    // Only those that were stopped, as the others end when their user is done, and only where two get in each other's way:
+    // in the same folder, or at the port of a CLI that has one for all of them.
+    const before = [...this.#running]
+      .filter(
+        ({ account: { family, home }, signal }) =>
+          signal.aborted && family === account.family && (adapter.signsInOneAtATime || home === account.home),
+      )
+      .map(({ done }) => done)
     const stopped = Promise.withResolvers<never>()
     const abort = new AbortController()
     const { signal } = abort
@@ -85,14 +102,14 @@ export class SignIns {
       return finish(signal)
     }
     const work = signIn()
-    const running: Ending = {
-      family: account.family,
+    const running: Running = {
+      ...{ account, signal },
       done: work
         .then(
           () => {},
           () => {},
         )
-        .then(() => (signal.aborted && fresh ? this.#forget(account) : undefined))
+        .then(() => (signal.aborted && fresh ? this.#forget(account, signedOut) : undefined))
         .finally(() => void this.#running.delete(running)),
     }
     this.#running.add(running)
@@ -133,13 +150,16 @@ export class SignIns {
    * The browser may have come back in the moment of the stop. In a folder of Vecdo's own the CLI then forgets that login
    * again, so that none is left that nobody sees. A login that the user's terminal shares stays: it is theirs.
    */
-  async #forget(account: Account): Promise<void> {
+  async #forget(account: Account, signedOut?: () => Promise<unknown>): Promise<void> {
     const { check, signOut } = this.#adapters[account.family]
     // One that began meanwhile in the same folder decides who is signed in there, and the end of the engine never waits.
-    if (!account.home || !signOut || this.#closing || this.#open.has(account.id)) return
+    if (!account.home || !signOut || this.#closing) return
+    if (this.#open.get(account.id)?.account.home === account.home) return
     try {
       const adapter = this.#adapters[account.family]
-      if ((await check.call(adapter, account, null)).signedIn) await signOut.call(adapter, account)
+      if (!(await check.call(adapter, account, null)).signedIn) return
+      await signOut.call(adapter, account)
+      await signedOut?.()
     } catch (error) {
       console.error(`Whether a stopped sign-in left a login could not be looked at`, error)
     }

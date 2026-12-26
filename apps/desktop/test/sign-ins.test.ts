@@ -9,6 +9,7 @@ import { AddAccount } from '../src/renderer/accounts/AddAccount.tsx'
 import { KeepAccounts } from '../src/renderer/accounts/KeepAccounts.tsx'
 import { runSignIn, useSignIns } from '../src/renderer/accounts/sign-ins.ts'
 import { needsSetup, startNote } from '../src/renderer/first-launch/plan.ts'
+import { AgentsPage } from '../src/renderer/settings/AgentsPage.tsx'
 import { cutsOff } from '../src/renderer/shell/update-plan.ts'
 import type { EngineData, EngineState } from '../src/renderer/state/engine-state.ts'
 import { MEANT_MS } from '../src/renderer/voice/presses.ts'
@@ -83,6 +84,19 @@ const page = (client: EngineClient, accounts: Account[]) =>
     ...{ adding: false, onAdding: () => {} },
   })
 
+const settingsPage = (client: EngineClient, accounts: Account[]) =>
+  createElement(AgentsPage, {
+    state: { client } as EngineState,
+    data: { accounts, chats: [], settings: undefined } as unknown as EngineData,
+  })
+const Dialog = ({ client, accounts }: { client: EngineClient; accounts: Account[] }) =>
+  createElement(KeepAccounts, { client, accounts, onClose: () => {} })
+/** Opens the row of an account in the settings. */
+const open = async (label: string) => {
+  const row = [...document.querySelectorAll('button')].find((one) => one.textContent?.includes(label))
+  await act(async () => row?.click())
+}
+
 test('Accounts: a sign-in that waits has Try again and Cancel, and the row is free with the click', async () => {
   const claude = accountOf('one', 'claude', { home: '/own' })
   const { client, asked } = engine([claude])
@@ -102,7 +116,7 @@ test('Accounts: a sign-in that began in the setup shows there too, and is cancel
   const codex = accountOf('two', 'codex', { home: '/own' })
   const { client } = engine([codex])
   let heard: AbortSignal | undefined
-  const began = runSignIn(client, 'two', (signal) => {
+  const began = runSignIn(client, 'two', 'account.login', (signal) => {
     heard = signal
     return new Promise(() => {})
   })
@@ -128,6 +142,76 @@ test('keeping an account in a folder of its own can be cancelled, and then it as
   await press('Cancel', 1)
   expect(closed).toHaveBeenCalledOnce()
   expect(asked('account.stopLogin')).toHaveLength(2)
+})
+
+test.each([
+  ['Accounts', 'Separate login', page],
+  ['Settings', 'Keep it as it is', settingsPage],
+])('%s: Try again of a separate login stays one, also after the user was on another page', async (_, name, screen) => {
+  // The login of the terminal: a plain sign-in would take its place there.
+  const shared = accountOf('one', 'claude', { info: { ...signedIn } as Account['info'] })
+  const { client, asked } = engine([shared])
+  await show(screen(client, [shared]))
+  if (screen === settingsPage) await open('one of claude')
+  await press(name)
+  expect(asked('account.separate')).toHaveLength(1)
+  unmounts.pop()?.()
+  document.body.replaceChildren()
+  await show(screen(client, [shared]))
+  if (screen === settingsPage) await open('one of claude')
+  await press('Try again')
+  expect(asked('account.separate')).toEqual([{ id: 'one' }, { id: 'one' }])
+  expect(asked('account.login')).toEqual([])
+})
+
+test('Accounts: Try again of a plain sign-in stays one too', async () => {
+  const own = accountOf('one', 'claude', { home: '/own' })
+  const { client, asked } = engine([own])
+  await show(page(client, [own]))
+  await press('Sign in')
+  unmounts.pop()?.()
+  await show(page(client, [own]))
+  await press('Try again')
+  expect(asked('account.login')).toHaveLength(2)
+  expect(asked('account.separate')).toEqual([])
+})
+
+test('keeping accounts knows a separate login that began on another page, and takes a plain one for none', async () => {
+  const accounts = ['one', 'two'].map((id) => accountOf(id, 'claude', { info: { ...signedIn } as Account['info'] }))
+  const { client, asked } = engine(accounts)
+  const both = createElement('div', null, page(client, accounts), createElement(Dialog, { client, accounts }))
+  await show(both)
+  await press('Separate login')
+  // The row of the page and that of the dialog show the same one.
+  expect(buttons().filter((name) => name === 'Try again')).toHaveLength(2)
+  await press('Try again', 1)
+  expect(asked('account.separate')).toEqual([{ id: 'one' }, { id: 'one' }])
+  await press('Cancel')
+  void runSignIn(client, 'two', 'account.login', () => new Promise(() => {}))
+  await act(async () => {})
+  expect(buttons().filter((name) => name === 'Try again')).toHaveLength(1)
+  unmounts.pop()?.()
+  document.body.replaceChildren()
+
+  // One that has its own folder by now is kept already.
+  const { client: later } = engine()
+  const root = createRoot(document.body.appendChild(document.createElement('div')))
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => root.render(createElement(Dialog, { client: later, accounts })))
+  const moved = accounts.map((account) => (account.id === 'one' ? { ...account, home: '/own' } : account))
+  await act(async () => root.render(createElement(Dialog, { client: later, accounts: moved })))
+  expect(document.body.textContent).toContain('Kept')
+  expect(buttons()).toContain('Keep the other 1')
+})
+
+test('Add an account: when the page behind it goes, its sign-in ends too, as no other page shows it', async () => {
+  const { client, asked } = engine()
+  await show(createElement(AddAccount, { state: { client }, onClose: () => {} }))
+  await press('Connect account')
+  const [{ id }] = asked('account.login') as [{ id: string }]
+  unmounts.pop()?.()
+  expect(asked('account.stopLogin')).toEqual([{ id }])
+  expect(asked('account.remove')).toEqual([{ id }])
 })
 
 test('Add an account: Cancel ends the sign-in, closes the dialog, and keeps no account of it', async () => {
@@ -166,7 +250,7 @@ test('a sign-in that fails says so, and neither that one nor a cancelled one sta
   await show(createElement(Count, { client }))
   const count = () => document.querySelector('i')?.textContent
   const over = Promise.withResolvers<never>()
-  const said = runSignIn(client, 'one', () => over.promise).catch((error: Error) => error.message)
+  const said = runSignIn(client, 'one', 'account.login', () => over.promise).catch((error: Error) => error.message)
   await act(async () => {})
   expect(count()).toBe('1')
   await act(async () => over.reject(new Error('the port is taken')))

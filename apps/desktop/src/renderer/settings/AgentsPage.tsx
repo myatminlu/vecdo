@@ -13,7 +13,7 @@ import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.ts
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
 import { SigningIn } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, requestSignIn, runSignIn, useSignIns } from '../accounts/sign-ins.ts'
+import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -220,12 +220,10 @@ function AccountRow({
 
   // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
   const signIn = useSignIns(client).find(({ id }) => id === account.id)
-  const [own, setOwn] = useState(false)
-  const signInTo = async (method: 'account.login' | 'account.separate') => {
-    setOwn(method === 'account.separate')
+  const begin = async (method: SignInMethod) => {
     onProblem(null)
     try {
-      await runSignIn(client, account.id, (signal) => requestSignIn(client, method, account.id, signal))
+      await signInTo(client, account.id, method)
     } catch (error) {
       onProblem(messageOf(error))
     }
@@ -310,7 +308,7 @@ function AccountRow({
               <SigningIn
                 signIn={signIn}
                 family={account.family}
-                onAgain={() => void signInTo(own ? 'account.separate' : 'account.login')}
+                onAgain={() => void begin(signIn.method)}
                 onCancel={() => cancelSignIn(client, account.id)}
               />
             </div>
@@ -344,7 +342,7 @@ function AccountRow({
               )
             ) : (
               !signIn && (
-                <Button look="secondary" disabled={busy !== null} onClick={() => void signInTo('account.login')}>
+                <Button look="secondary" disabled={busy !== null} onClick={() => void begin('account.login')}>
                   Sign in again
                 </Button>
               )
@@ -354,7 +352,7 @@ function AccountRow({
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void signInTo('account.separate')}
+                onClick={() => void begin('account.separate')}
               >
                 Keep it as it is
               </Button>

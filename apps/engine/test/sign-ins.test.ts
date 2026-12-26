@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import type { Family } from '@vecdo/protocol'
+import type { Account, Family } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter } from '../src/adapter.ts'
 import { finishedLogin, runLogin } from '../src/agent-process.ts'
+import { SignIns } from '../src/sign-ins.ts'
 import { fake, setup } from './adapters-setup.ts'
 import { connect, isAlive, temporaryFolder, timeLeft } from './helpers.ts'
 
@@ -144,6 +146,84 @@ test('one that fails at once says why without the address, and one that waits do
   expect(pids.every(isAlive)).toBe(true)
   await client.request('account.stopLogin', { id: waits.id })
   await answer
+})
+
+test('two accounts of Claude sign in side by side', async () => {
+  const { client, add, waiting } = await signInSetup()
+  browser('never')
+  const [one, two] = [await add('claude'), await add('claude')]
+  const first = client.request('account.login', { id: one.id })
+  const older = await waiting(one.home)
+  const second = client.request('account.login', { id: two.id })
+  // Its page comes at once, while the other one waits on.
+  const newer = await waiting(two.home)
+  expect(older.pids.every(isAlive)).toBe(true)
+  await fetch(newer.page)
+  expect((await second).info?.signedIn).toBe(true)
+  await fetch(older.page)
+  expect((await first).info?.signedIn).toBe(true)
+})
+
+test('a sign-in waits only for a stopped one that is in its way, whose program does not want to end', async () => {
+  const began: string[] = []
+  const ends = new Map<string, () => void>()
+  const adapter = (signsInOneAtATime: boolean) =>
+    ({
+      signsInOneAtATime,
+      login: ({ id, home }: Account) => {
+        began.push(`${id} in ${home}`)
+        return new Promise<void>((resolve) => ends.set(`${id} in ${home}`, resolve))
+      },
+    }) as unknown as AgentAdapter
+  const [claude, codex] = [adapter(false), adapter(true)]
+  const signIns = new SignIns({ claude, codex, antigravity: claude, echo: claude })
+  const start = (family: Family, id: string, home: string | null) => {
+    const account = { id, home, family, label: id } as Account
+    const answer = signIns.start(account, {}, { fresh: false, finish: async () => account })
+    answer.catch(() => {})
+    return new Promise((resolve) => setImmediate(resolve))
+  }
+  await start('claude', 'one', '/one')
+  signIns.stop('one')
+  // Another account, and the same one in another folder, have nothing to do with it.
+  await start('claude', 'two', '/two')
+  await start('claude', 'one', null)
+  expect(began).toEqual(['one in /one', 'two in /two', 'one in null'])
+  // One of the same account for a folder of its own is no second one of this: it does not sign in for the terminal.
+  await start('claude', 'one', '/new')
+  expect(began.at(-1)).toBe('one in /new')
+  signIns.stop('one')
+  // The same folder has: two programs would write into it.
+  await start('claude', 'one', '/one')
+  expect(began).toHaveLength(4)
+  ends.get('one in /one')?.()
+  await vi.waitFor(() => expect(began).toHaveLength(5))
+  // And with Codex every one, because of its port.
+  await start('codex', 'three', '/three')
+  signIns.stop('three')
+  await start('codex', 'four', '/four')
+  expect(began.at(-1)).toBe('three in /three')
+  ends.get('three in /three')?.()
+  await vi.waitFor(() => expect(began.at(-1)).toBe('four in /four'))
+})
+
+test('a cancel while Vecdo still looks who signed in leaves no login, and says of none that it is there', async () => {
+  const { client, folder, add, waiting, infoOf } = await signInSetup()
+  browser('never')
+  const { id, home } = await add('claude')
+  const answer = client.request('account.login', { id }).catch((error: Error) => error.message)
+  const { page } = await waiting(home)
+  const goOn = join(folder, 'go-on')
+  vi.stubEnv('FAKE_CHECK_WAITS', goOn)
+  await fetch(page)
+  await vi.waitFor(() => expect(existsSync(`${goOn}.began`)).toBe(true), { timeout: left() })
+  expect(existsSync(join(home, 'signed-in'))).toBe(true)
+  await client.request('account.stopLogin', { id })
+  expect(await answer).toBe('The sign-in was cancelled.')
+  writeFileSync(goOn, '')
+  await vi.waitFor(() => expect(existsSync(join(home, 'signed-in'))).toBe(false), { timeout: left() })
+  await vi.waitFor(async () => expect((await infoOf(id))?.signedIn ?? false).toBe(false), { timeout: 5_000 })
+  expect((await client.request('account.list', {})).find((one) => one.id === id)?.email).toBeNull()
 })
 
 test('Codex, whose browser always comes back to the same port: the newer sign-in ends the older one first', async () => {
