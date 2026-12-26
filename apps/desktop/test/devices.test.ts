@@ -309,6 +309,37 @@ test('yes to what the terminal asks carries the signature of this app over that 
   expect(text()).toBe('')
 })
 
+test('what they asked Vecdo Bot for in a message of this window is signed at once, without a card', async () => {
+  const words = 'Give Shop Full access'
+  const [here, elsewhere] = ['written here', 'written elsewhere'].map((messageId) =>
+    asks({ asked: { messageId, words } }),
+  ) as [Confirmation, Confirmation]
+  const { client, asked, signed } = fakeClient('app', OWN)
+  const wrote = (messageId: string) => messageId === 'written here'
+  const shown = await show(
+    createElement(TerminalAsks, { client: { ...client, wrote } as never, confirmations: [here] }),
+  )
+  expect(text()).toBe('')
+  expect(signed).toHaveLength(1)
+  const yes = { id: here.id, yes: true, proof: { at: 7, signature: 'signed project.access' } }
+  expect(asked).toEqual([['confirmation.answer', yes]])
+  // Only once, however often the list comes, and another window shows a card with their words.
+  await shown.again(
+    createElement(TerminalAsks, { client: { ...client, wrote } as never, confirmations: [here, elsewhere] }),
+  )
+  expect(asked).toHaveLength(1)
+  expect(text()).toContain('From Vecdo Bot')
+  expect(text()).toContain(`You asked for it: “${words}”`)
+
+  // What cannot be signed at once is asked with a card.
+  const refuses = fakeClient('app', OWN, { 'confirmation.answer': new Error('It is no longer asked') })
+  const again = { ...here, id: crypto.randomUUID() }
+  await shown.again(
+    createElement(TerminalAsks, { client: { ...refuses.client, wrote } as never, confirmations: [again] }),
+  )
+  await vi.waitFor(() => expect(text()).toContain('From Vecdo Bot'))
+})
+
 test('a long request of the terminal opens with a click, and only an accepted app is asked', async () => {
   const detail = ['one', 'two', 'three', 'four'].join('\n')
   expect(isLong(detail)).toBe(true)

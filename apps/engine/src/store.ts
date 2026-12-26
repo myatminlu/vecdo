@@ -4722,6 +4722,20 @@ export class Store {
     return this.#db.select().from(events).where(eq(events.turnId, turnId)).orderBy(asc(events.seq)).all()
   }
 
+  /** How the last turns before this one in its chat ended, the oldest first: what the user read before they wrote. */
+  saidBefore({ id, chatId }: Pick<Turn, 'id' | 'chatId'>, most: number): string[] {
+    const began = this.#db.select({ at: turns.createdAt }).from(turns).where(eq(turns.id, id))
+    return this.#db
+      .select({ result: turns.result })
+      .from(turns)
+      .where(and(eq(turns.chatId, chatId), ne(turns.id, id), lte(turns.createdAt, began), isNotNull(turns.result)))
+      .orderBy(desc(turns.createdAt))
+      .limit(most)
+      .all()
+      .flatMap(({ result }) => (result ? [result] : []))
+      .toReversed()
+  }
+
   eventAt(chatId: string, seq: number): ChatEvent | undefined {
     const place = and(eq(events.chatId, chatId), eq(events.seq, seq))
     return this.#db.select().from(events).where(place).get()
