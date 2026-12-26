@@ -1189,20 +1189,34 @@ export function sharedFolders(folders: { path: string; files: number; more: bool
   return `\n\nThe user added ${those} to read where ${where}, outside the project:\n${list}\nRead in ${them} what you need, with your tools. ${one ? 'It is' : 'They are'} not part of this task, so change nothing there; when the user wants ${them} changed, say that ${one ? 'it' : 'they'} can be added as a project.`
 }
 
-/** The messages that the user added to a turn and its agent has not taken in, as the agent gets them. */
-export function unreadIn(events: TurnEvent[], pathOf: (file: { id: string; name: string }) => string): string[] {
+/** The messages that were added to a turn and that its agent has not taken in. */
+export function unreadIn(events: TurnEvent[]) {
   const read = new Set(events.flatMap((event) => (event.type === 'message.read' ? [event.id] : [])))
-  return events
-    .filter((event) => event.type === 'message.added')
-    .filter(({ id }) => !read.has(id))
-    .map(
-      ({ text, about, quote, attachments = [], folders = [] }) =>
-        (quote ? repliesTo(quote) : '') +
-        askedAbout({ text, about: about ?? null }) +
-        attachedFiles(attachments.map((file) => ({ name: file.name, path: pathOf(file) }))) +
-        sharedFolders(folders),
-    )
+  return events.filter((event) => event.type === 'message.added').filter(({ id }) => !read.has(id))
 }
+
+/** Whether a CLI has taken up what a turn began with, so that it is in the conversation of its agent. */
+export const isTakenUp = (events: TurnEvent[]): boolean =>
+  events.some(({ type }) => ['session.started', 'text.delta', 'thinking', 'tool.started', 'skill.used'].includes(type))
+
+/**
+ * What was written for a turn that ended before any agent had begun with it, like while it waited until the computer has
+ * room for it: said again before what comes now, since the conversation of the agent has no word of it.
+ */
+export function neverBegan({ status }: Turn, events: TurnEvent[], texts: string[]): string {
+  const stopped =
+    status === 'stopped'
+      ? ' Whoever stopped it may not want it any more: do it only when what comes now asks for it.'
+      : ''
+  const why = `This was written for a turn that was cut off before any agent had begun with it, ${whyCutOff(status, events)}. So you have not got it yet, and nothing of it is done.${stopped}`
+  return `${note(why)}${texts.join(`\n\n${note('And this, while it waited:')}`)}\n\n`
+}
+
+/** Where that ends. */
+export const COMES_NOW = note('That was it. This comes now:')
+
+/** What comes after that, for an agent that only pretends (echo.ts). */
+export const comesNow = (text: string): string => text.split(COMES_NOW).at(-1) ?? text
 
 /** Messages of the user during the last turn that its agent never got, because the turn ended before. */
 export const notRead = (texts: string[]) =>
@@ -1232,22 +1246,24 @@ export function cutOff(whose: 'Your' | 'The', { status }: Turn, events: TurnEven
   if (status === 'finished' || status === 'running') return ''
   const unknown = unknownResults(events)
   if (status === 'stopped' && !unknown) return '' // the CLIs notice a stop themselves
-  // Notices and the wait for a limit may come after the failure.
-  const end = events.findLast((event) => event.type === 'turn.failed')
-  const pause = events.findLast((event) => event.type === 'turn.paused')
-  const stop = events.findLast((event) => event.type === 'turn.stopped')
-  const why = {
-    stopped: stop?.byBot ? 'by Vecdo Bot' : stop?.byTask ? 'by the agent of another task' : 'by the user',
-    // Not an error and nothing to worry about: the user held the work for a while.
-    paused: pausedWhy(pause),
-    interrupted: 'because the computer or Vecdo was shut down',
-    failed: `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`,
-  }[status]
   // Whoever stopped it did so on purpose; otherwise what waited for them is asked again. What a paused turn waited for is
   // kept, and said by `keptThen`, unless it was cut off before the pause, while it waited for its turn to go on.
   const kept = status === 'paused' && !events.some(({ type }) => type === 'turn.stopped' || type === 'turn.failed')
   const waited = status === 'stopped' || kept ? '' : unanswered(events, full)
-  return note(`${whose} last turn was cut off ${why}.${unknown}${waited}`)
+  return note(`${whose} last turn was cut off ${whyCutOff(status, events)}.${unknown}${waited}`)
+}
+
+function whyCutOff(status: Turn['status'], events: TurnEvent[]): string {
+  // Notices and the wait for a limit may come after the failure.
+  const end = events.findLast((event) => event.type === 'turn.failed')
+  const pause = events.findLast((event) => event.type === 'turn.paused')
+  const stop = events.findLast((event) => event.type === 'turn.stopped')
+  if (status === 'stopped')
+    return stop?.byBot ? 'by Vecdo Bot' : stop?.byTask ? 'by the agent of another task' : 'by the user'
+  // Not an error and nothing to worry about: the user held the work for a while.
+  if (status === 'paused') return pausedWhy(pause)
+  if (status === 'interrupted') return 'because the computer or Vecdo was shut down'
+  return `by an error: ${end?.type === 'turn.failed' ? end.message : 'unknown'}`
 }
 
 // ---- While the user is not asked ----

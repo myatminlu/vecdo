@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { AccountInfo, type AgentEvent, FailureReason } from '@vecdo/protocol'
 import type { AgentAdapter, TurnInput } from '../adapter.ts'
+import { comesNow } from '../instructions.ts'
 
 /** What an echo account can pretend to have, for work on the screens that show plans and limits. */
 const Pretend = AccountInfo.pick({ plan: true, limits: true, limitsAt: true }).partial()
@@ -54,8 +55,9 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
         },
         events: (async function* () {
           const heard: string[] = []
-          // Vecdo's notes in front of the words, like the one of a run of an automation, are not what it is asked.
-          const asked = message.replace(/^(\([\s\S]*?\)\n\n)+/, '')
+          // Vecdo's notes in front of the words, like the one of a run of an automation, are not what it is asked, nor is
+          // what was written for turns that never began.
+          const asked = comesNow(message).replace(/^(\([\s\S]*?\)\n\n)+/, '')
           const [, verb, rest = ''] = /^(ask|run|tool|tools|hub|work|job|notice|fail)\b ?(.*)$/s.exec(asked) ?? []
           let text = message
           if (verb === 'fail' && failing.get(cwd)?.asked !== asked) {

@@ -1097,7 +1097,6 @@ export class Store {
     return row?.at ?? null
   }
 
-  /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
   /**
    * What is stored of Vecdo Bot without the numbers that Vecdo began with before 0.1.9, which were stored with everything
    * else as soon as anything of it was set. One that the user chose has the signature of their app, and stays.
@@ -1109,6 +1108,7 @@ export class Store {
     return Object.fromEntries(Object.entries(stored).filter((each) => !isOld(each)))
   }
 
+  /** The stored settings without what no device of the user granted. What is as Vecdo starts needs nobody. */
   #provenSettings(stored: Record<string, unknown>, defaults: Record<string, unknown>): Record<string, unknown> {
     const kept: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(stored)) {

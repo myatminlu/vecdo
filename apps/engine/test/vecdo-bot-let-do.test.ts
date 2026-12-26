@@ -196,7 +196,7 @@ test('nothing else goes with it: no other line, folder or task, and not the same
 
 test('what it does not do comes back to the list when its answer ends or is stopped, and no time ends it', async () => {
   const world = await unasked()
-  const { plan, clock, client, has, log, decisions } = world
+  const { plan, clock, client, has, log, decisions, inputs } = world
   const shop = await aside(world, 'Shop', DEPLOY)
   plan.tasks.set(LET, does('It is not needed any more.'))
   await decide(world, shop.row)
@@ -207,8 +207,11 @@ test('what it does not do comes back to the list when its answer ends or is stop
     `Not done, and on your list again, from "Shop": ${DEPLOY}`,
   ])
 
-  // Stopped by the user.
-  plan.tasks.set(LET, works)
+  // Stopped by the user, before its agent said a word.
+  plan.tasks.set(LET, async function* (_, stopped) {
+    await stopped
+    yield { type: 'turn.finished' }
+  })
   await decide(world, shop.row)
   await has('Shop', 'running')
   expect(await listOf(world)).toEqual([])
@@ -216,10 +219,11 @@ test('what it does not do comes back to the list when its answer ends or is stop
   await client().request('turn.stop', { id: lastTurn.id })
   await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
 
-  // Its signature went with it.
+  // Its signature went with it, and so it is not told again that they let it.
   await world.start(shop.id, `run ${DEPLOY}`)
   await has('Shop', 'finished')
   expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
+  expect(inputs.findLast(({ onlyHub }) => !onlyHub)?.text).not.toContain(LET)
 
   // A turn that failed goes on later, and does it then, however long that takes.
   plan.tasks.set(LET, fails)
@@ -230,6 +234,7 @@ test('what it does not do comes back to the list when its answer ends or is stop
   expect(await listOf(world)).toEqual([])
   await world.start(shop.id, `run ${DEPLOY}`)
   await has('Shop', 'finished')
+  expect(inputs.findLast(({ onlyHub }) => !onlyHub)?.text).toContain(LET)
   expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
   expect(await listOf(world)).toEqual([])
   expect(await decisions()).toEqual([])

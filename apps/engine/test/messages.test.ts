@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ChatEvent, Family, Turn } from '@vecdo/protocol'
+import { type ChatEvent, CONTINUE, type Family, type Turn } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import type { AgentAdapter } from '../src/adapter.ts'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { Background, ClaudeAdapter, Inbox } from '../src/adapters/claude.ts'
 import { CodexAdapter } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
@@ -115,9 +115,23 @@ test('what an agent cannot take in while it works goes to it after its run, stil
 })
 
 test('what the agent has not taken in when the turn is stopped goes with the next message', async () => {
-  const { client, account, events, send } = await setup({ echo: echoAdapter({ delayMs: 60_000 }) })
+  const slowly = echoAdapter({ delayMs: 60_000 })
+  // Its CLI has taken up what the turn began with, as the real ones say at once.
+  const echo: AgentAdapter = {
+    ...slowly,
+    run: (input) => {
+      const run = slowly.run(input)
+      const events = async function* () {
+        yield { type: 'session.started' as const, nativeSessionId: 'slow' }
+        yield* run.events
+      }
+      return { ...run, events: events() }
+    },
+  }
+  const { client, account, events, send, seen } = await setup({ echo })
   const slow = await account('echo')
   const turn = await send(slow, 'a long answer that takes its time')
+  await seen((event) => event.type === 'session.started')
   await send(slow, 'Never mind the colours')
   await client.request('turn.stop', { id: turn.id })
   await ended(events)
@@ -130,6 +144,57 @@ test('what the agent has not taken in when the turn is stopped goes with the nex
   expect(textOf(events.slice(next))).toBe(
     '(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\nGo',
   )
+})
+
+test('what no agent had begun with comes again with its files, however many turns ended before that', async () => {
+  const inputs: TurnInput[] = []
+  const works = echoAdapter({ delayMs: 1 })
+  let broken = true
+  const echo: AgentAdapter = {
+    ...works,
+    run: (input) => {
+      inputs.push(input)
+      const events = async function* () {
+        yield { type: 'turn.failed' as const, reason: 'invalid' as const, message: 'It did not start' }
+      }
+      return broken ? { events: events(), stop: () => {} } : works.run(input)
+    },
+  }
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  await send(id, 'Paint the door')
+  await ended(events)
+  const data = Buffer.from('a picture').toString('base64')
+  const picture = { id: randomUUID(), name: 'door.png', mediaType: 'image/png', data }
+  const second = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: 'Like this' }
+  await client.request('turn.start', { ...second, attachments: [picture] })
+  await ended(events, 2)
+  await send(id, CONTINUE)
+  await ended(events, 3)
+  // Sent once more, like with "Try again": it comes once.
+  await send(id, 'And the wall')
+  await ended(events, 4)
+  broken = false
+  await send(id, 'And the wall')
+  await ended(events, 5)
+
+  const { text = '', attachments = [] } = inputs.at(-1) ?? {}
+  const places = ['Paint the door', 'Like this', 'door.png: ', 'This comes now:', 'And the wall'].map((words) => {
+    expect(text.split(words)).toHaveLength(2)
+    return text.indexOf(words)
+  })
+  expect(places).toEqual(places.toSorted((a, b) => a - b))
+  expect(text.match(/cut off before any agent had begun with it, by an error: It did not start\./g)).toHaveLength(2)
+  // Vecdo's words to go on say nothing of their own.
+  expect(text).not.toContain(CONTINUE)
+  expect(attachments).toEqual([expect.objectContaining({ name: 'door.png', mediaType: 'image/png' })])
+  expect(readFileSync(attachments[0]?.path ?? '', 'utf8')).toBe('a picture')
+
+  // This one took it all up, so nothing of it comes a second time.
+  await send(id, 'Thanks')
+  await ended(events, 6)
+  expect(inputs.at(-1)?.text).toBe('Thanks')
+  expect(inputs.at(-1)?.attachments).toEqual([])
 })
 
 test('the notes of the task have what the user wrote while the agent worked', async () => {

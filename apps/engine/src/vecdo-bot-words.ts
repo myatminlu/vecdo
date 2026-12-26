@@ -694,7 +694,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'ask_to_lead',
     description:
-      'Takes tasks or whole projects of the owner under you, because they just asked you to lead them. A project is all its tasks and those that begin in it later. With everything, it is all of it at once, and they are not asked meanwhile. Vecdo looks at their words itself and says whether you lead them now, or whether a card asks the owner first. Only in a turn in which the owner wrote to you, and once for what they wrote: all that they mean at once, at most 20.',
+      'Takes tasks or whole projects of the owner under you, because they just asked you to lead them. A project is all its tasks and those that begin in it later. With everything, it is all of it at once, and they are not asked meanwhile. Vecdo looks at their words itself and says whether you lead them now, or whether a card asks the owner first. Only in a turn in which the owner wrote to you, and once for what they wrote: all that they mean at once.',
     inputSchema: object(
       {
         tasks: { type: 'array', items: TASK, description: 'Each task that they mean by itself' },

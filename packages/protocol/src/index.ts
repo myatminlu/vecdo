@@ -383,7 +383,16 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // these, because the agent goes on when one of them ends.
   z.object({ type: z.literal('jobs'), jobs: z.array(Job), waiting: z.boolean() }),
   z.object({ type: z.literal('turn.finished') }),
-  z.object({ type: z.literal('turn.failed'), reason: FailureReason, message: z.string() }),
+  /**
+   * `kept`: its agent did not begin, because its login had less by then than the user keeps of it for themselves. It goes
+   * on when that limit resets, like after any other.
+   */
+  z.object({
+    type: z.literal('turn.failed'),
+    reason: FailureReason,
+    message: z.string(),
+    kept: z.literal(true).optional(),
+  }),
 ])
 export type AgentEvent = z.infer<typeof AgentEvent>
 
@@ -885,8 +894,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
    */
   z.object({
     type: z.literal('lead.asked'),
-    workspaceIds: z.array(Id).max(20),
-    projectIds: z.array(Id).max(20).optional(),
+    workspaceIds: z.array(Id),
+    projectIds: z.array(Id).optional(),
     until: z.int().nullable().optional(),
     text: z.string(),
     everything: z.literal(true).optional(),
@@ -5017,7 +5026,7 @@ export const methods = {
    * limit resets at `until`, which the app of the user signs. `null`: the user takes it back.
    */
   'bot.lend': { params: z.object({ accountId: Id, until: z.int().nullable() }), result: VecdoBot },
-  /** The cards that Vecdo Bot prepared, the newest first, at most 200. */
+  /** The cards that Vecdo Bot prepared, the newest first: the last 200, and each older one that still waits. */
   'bot.cards': { params: z.object({}), result: z.array(BotCard) },
   /**
    * The user pressed the button of a card (`card.asked`). `words`: all that the card said when they pressed it, so that
