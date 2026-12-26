@@ -19,7 +19,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm vitest run apps/engine/test/zz-scripts-run.test.ts --reporter=verbose
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - run: pnpm vitest run apps/engine/test/zz-guard-full.test.ts --reporter=verbose
+        env:
+          VECDO_EXPECT_GUARD: "1"
+      - if: always()
+        run: pnpm vitest run apps/engine/test/zz-scripts-run.test.ts --reporter=verbose
       - if: always()
         run: pnpm vitest run apps/engine/test/zz-powershell-oracle.test.ts --reporter=verbose
       - if: always()
