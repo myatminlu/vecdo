@@ -3,6 +3,7 @@ import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type Pr
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { below, folderOf, lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
+import { useSignIns } from '../accounts/sign-ins.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -21,7 +22,7 @@ import { useDraft, useDraftPick } from '../composer/drafts.ts'
 import { useMentions } from '../composer/useMentions.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuSection } from '../parts/Menu.tsx'
-import { Icon, projectIcon } from '../parts/parts.tsx'
+import { Button, Icon, projectIcon } from '../parts/parts.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { CleanUp } from '../shell/CleanUp.tsx'
 import { CloneDialog } from '../shell/CloneDialog.tsx'
@@ -115,6 +116,7 @@ export const NewConversation = memo(function NewConversation({
   const [branches, setBranches] = useState<ProjectBranch[] | null>(null)
   const [sending, setSending] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  const signsIn = useSignIns(client).length > 0
   /** What the composer needs for the files and folders of its chips: the engine looks at folders and keeps sent files. */
   const chips = useMemo(
     () => ({
@@ -713,11 +715,27 @@ export const NewConversation = memo(function NewConversation({
     </>
   )
 
+  // Who came here from the setup without a login writes first and hears only then that nobody can work on it.
+  const nobody = data.accounts.every(({ kind, info }) => kind === 'login' && !info?.signedIn)
+  const noLogin = nobody && (
+    <div className={styles.noLogin} role="status">
+      <p className={styles.noLoginText}>
+        {signsIn
+          ? 'A sign-in waits for your browser. Your task can start when it is done.'
+          : 'No agent is signed in yet. Sign in to one, and your task can start.'}
+      </p>
+      <Button look="secondary" onClick={data.accounts.length > 0 ? onOpenAccounts : onAddAccount}>
+        {signsIn ? 'Show it' : 'Sign in'}
+      </Button>
+    </div>
+  )
+
   if (inTab)
     return (
       <>
         {composer}
         {placeLine}
+        {noLogin}
         {problem && <p className={styles.problem}>{problem}</p>}
         {menus}
       </>
@@ -730,6 +748,7 @@ export const NewConversation = memo(function NewConversation({
         <h1 className={styles.heading}>What should we work on?</h1>
         {composer}
         {placeLine}
+        {noLogin}
         {problem && <p className={styles.problem}>{problem}</p>}
       </div>
       <div className={styles.below} />

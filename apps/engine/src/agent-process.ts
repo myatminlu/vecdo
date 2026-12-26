@@ -4,12 +4,15 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
+import { withoutSecrets } from './masking.ts'
 import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
 import { jobbed, noteStartFailure } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
+/** Nobody waits any more for a sign-in that was stopped, and what comes back from the browser then must find nothing. */
+const KILL_LOGIN_AFTER_MS = 1_000
 const STDERR_TAIL = 2_000
 
 /**
@@ -113,9 +116,9 @@ export class AgentProcess {
   }
 
   /** Ends the CLI and everything it started, politely first. */
-  kill(): void {
+  kill(graceMs = KILL_AFTER_MS): void {
     this.#signal('SIGTERM')
-    setTimeout(() => this.#signal('SIGKILL'), KILL_AFTER_MS).unref()
+    setTimeout(() => this.#signal('SIGKILL'), graceMs).unref()
   }
 
   #signal(signal: NodeJS.Signals): void {
@@ -128,21 +131,29 @@ export interface LoginEnd {
   /** `null` when it was stopped, like after five minutes or when the user skipped it. */
   code: number | null
   said: string
+  /** How long it had waited for the browser when Vecdo ended it because of that, `null` when it ended otherwise. */
+  waited: number | null
 }
 
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
- * it, like when the user skips it.
+ * it, like when the user skips it. A browser that refuses the account says so to the user alone: the CLI goes on waiting
+ * then, for `waitMs` at most.
  */
 export async function runLogin(
   command: string[],
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
+  waitMs = LOGIN_TIMEOUT_MS,
 ): Promise<LoginEnd> {
   signal?.throwIfAborted()
   const login = new AgentProcess(command, { cwd: homedir(), env })
-  const stop = () => login.kill()
-  const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
+  const stop = () => login.kill(KILL_LOGIN_AFTER_MS)
+  let waited: number | null = null
+  const timer = setTimeout(() => {
+    waited = waitMs
+    stop()
+  }, waitMs)
   signal?.addEventListener('abort', stop, { once: true })
   // The address of the page, in case the browser did not open, and why it failed.
   const said: string[] = []
@@ -153,8 +164,49 @@ export async function runLogin(
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
   }
-  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n') }
+  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n'), waited }
 }
+
+/**
+ * Fails in plain words when the sign-in command of `name` did not come to its end by itself. Whether the login is signed
+ * in is asked afterwards: a CLI can also end well without it.
+ */
+export function finishedLogin(name: string, { code, said, waited }: LoginEnd): void {
+  if (waited !== null) throw new RequestError('unauthorized', waitedInVain(name, waited))
+  if (code !== 0) throw new RequestError('unauthorized', didNotFinish(name, said))
+}
+
+/** What the browser said is not known: only that nothing came back from it. */
+export const waitedInVain = (name: string, ms: number): string =>
+  `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
+
+/** With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets. */
+export function didNotFinish(name: string, said: string): string {
+  const words = lastWords(said)
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`
+}
+
+export const lastWords = (said: string): string =>
+  withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
+
+export function minutes(ms: number): string {
+  const n = Math.max(1, Math.round(ms / 60_000))
+  return `${n} minute${n === 1 ? '' : 's'}`
+}
+
+/** Where an address leads, without its user, path and query, which can hold what a sign-in sends. */
+export function originOf(url: string): string {
+  try {
+    const { protocol, host } = new URL(url)
+    return `${protocol}//${host}`
+  } catch {
+    return 'no address of the web'
+  }
+}
+
+/** Every address in a text as only where it leads, so that no query of a sign-in gets into what Vecdo keeps or shows. */
+export const withoutAddresses = (text: string): string =>
+  text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `${originOf(url)}/…`)
 
 /** The environment without variables that would change the account or the behavior of a CLI. */
 export function cleanEnv(extra: Record<string, string>): Record<string, string | undefined> {

@@ -21,10 +21,20 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, envOf, findCli } from '../agent-process.ts'
+import {
+  cleanEnv,
+  detectCli,
+  didNotFinish,
+  envOf,
+  findCli,
+  lastWords,
+  minutes,
+  originOf,
+  waitedInVain,
+  withoutAddresses,
+} from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
-import { withoutSecrets } from '../masking.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
 import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
@@ -408,13 +418,24 @@ export class AntigravityAdapter implements AgentAdapter {
     signal?.throwIfAborted()
     if (this.#appData(account)) return this.#fileLogin(account, signal)
     const server = connect([...this.#cli(), 'acp'], homedir())
+    const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
+    let late = false
     const stop = () => server.process.kill()
-    const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
+    const timer = setTimeout(() => {
+      late = true
+      stop()
+    }, waits)
     signal?.addEventListener('abort', stop, { once: true })
     const listening = server.listen(() => {})
     try {
       await initialize(server)
       await server.call('authenticate', { methodId: 'oauth-personal' }) // opens the browser
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error)
+      throw new RequestError(
+        'unauthorized',
+        late ? waitedInVain('Antigravity', waits) : didNotFinish('Antigravity', said),
+      )
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', stop)
@@ -423,11 +444,23 @@ export class AntigravityAdapter implements AgentAdapter {
     }
   }
 
+  /** The login that agy keeps in the account's own folder: only its file, and never through a link. */
+  async signOut(account: Account): Promise<void> {
+    const appData = this.#appData(account)
+    if (appData && account.home && isOwnFolder(appData, account.home))
+      rmSync(join(appData, LOGIN_FILE), { force: true })
+  }
+
+  /** The page of the sign-in that waits, once more, as the user may have closed it. */
+  showSignIn(account: Account): void {
+    const page = this.#signingIn.get(account.id)?.page
+    if (page) this.#options.open?.(page).catch(() => {})
+  }
+
   #fileLogin(account: Account, signal?: AbortSignal): Promise<void> {
     const running = this.#signingIn.get(account.id)
     if (running) {
-      // The user may have closed the page: the same one again, as agy still waits for it.
-      if (running.page) this.#options.open?.(running.page).catch(() => {})
+      this.showSignIn(account)
       return running.done
     }
     const signIn: { page: string | null; done: Promise<void> } = { page: null, done: Promise.resolve() }
@@ -529,26 +562,20 @@ export class AntigravityAdapter implements AgentAdapter {
     })
     await opened
     // Without addresses, whose queries may hold what the sign-in sends, like its state, and without secrets.
-    const words = withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
+    const words = lastWords(said)
     const failure: Error | null =
       refused ??
       (ended === 'timeout'
-        ? new RequestError(
-            'unauthorized',
-            `The sign-in of Antigravity waited ${minutes(waits)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`,
-          )
+        ? new RequestError('unauthorized', waitedInVain('Antigravity', waits))
         : ended === 'no-page'
           ? new RequestError(
               'unauthorized',
               `Antigravity gave no sign-in page in ${minutes(startWaits)}, so Vecdo ended it. Try again.`,
             )
           : ended === 'stopped'
-            ? new RequestError('busy', 'The sign-in of Antigravity ended, as Vecdo stopped')
+            ? new RequestError('busy', 'The sign-in of Antigravity was stopped')
             : code !== 0
-              ? new RequestError(
-                  'unauthorized',
-                  `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again${opened ? ', and finish it in the browser' : ''}.`,
-                )
+              ? new RequestError('unauthorized', didNotFinish('Antigravity', words))
               : null)
     // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.
     const agySaid = `agy ended with ${code}${words ? `: ${words}` : ''}`
@@ -655,26 +682,6 @@ const clientOf = (url: string): string =>
   createHash('sha256')
     .update(new URL(url).searchParams.get('client_id') ?? '')
     .digest('hex')
-
-/** Like "10 minutes", at least one. */
-function minutes(ms: number): string {
-  const n = Math.max(1, Math.round(ms / 60_000))
-  return `${n} minute${n === 1 ? '' : 's'}`
-}
-
-/** Where an address leads, without its user, path and query, which can hold what a sign-in sends. */
-function originOf(url: string): string {
-  try {
-    const { protocol, host } = new URL(url)
-    return `${protocol}//${host}`
-  } catch {
-    return 'no address of the web'
-  }
-}
-
-/** Every address in a text as only where it leads, so that no query of a sign-in gets into what Vecdo keeps or shows. */
-export const withoutAddresses = (text: string): string =>
-  text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `${originOf(url)}/…`)
 
 /**
  * The newest lines of agy's own logs in its app data folder about its login: only in a folder of its own below the

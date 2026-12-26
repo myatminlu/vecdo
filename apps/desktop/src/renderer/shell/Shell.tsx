@@ -2,6 +2,7 @@ import { createTask, type EngineClient } from '@vecdo/client'
 import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
+import { useSignIns } from '../accounts/sign-ins.ts'
 import iconBranch from '../assets/icon-branch-14.svg'
 import iconClock from '../assets/icon-clock.svg'
 import iconClose from '../assets/icon-close-12.svg'
@@ -132,6 +133,7 @@ import { shortcutOf } from './shortcuts.ts'
 import { MARK_NAMES, TabBar, type TabItem, TabMarkIcon } from './TabBar.tsx'
 import { TitleBar, type TitleBarProps } from './TitleBar.tsx'
 import { UpdateCard } from './UpdateCard.tsx'
+import { cutsOff } from './update-plan.ts'
 import { useFinished } from './use-finished.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -1182,7 +1184,8 @@ export function Shell({ client }: { client: EngineClient }) {
   // The same element always: the row draws itself again, and the marks of the tasks read the selection themselves.
   const pauseRow = useMemo(() => <PauseRow />, [])
   const goOnAfterRestart = data.settings?.goOnAfterRestart ?? true
-  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} />, [goOnAfterRestart])
+  const cuts = cutsOff({ signIns: useSignIns(client).length, installs: [] })
+  const notice = useMemo(() => <UpdateCard goOnAfterRestart={goOnAfterRestart} cuts={cuts} />, [goOnAfterRestart, cuts])
   const onStartTask = useStable(startTask)
   const onOpenTask = useStable((workspaceId: string) => go({ kind: 'task', workspaceId }))
   const onAddAccount = useStable(() => go({ kind: 'accounts', adding: true }))
