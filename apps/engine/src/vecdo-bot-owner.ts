@@ -15,11 +15,20 @@ export function isOwners(event: TurnEvent): event is Written {
   return !(byVecdo || byDecider || byTask || byBot || byCorrection || automationId || followUp || woke)
 }
 
+/**
+ * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
+ * an agent, and that of a file by whoever made it, so what these names say is not what the user said.
+ */
+const typed = ({ text, chips = [] }: Written): string =>
+  chips
+    .toSorted((a, b) => b.at - a.at)
+    .reduce((rest, { at, length }) => `${rest.slice(0, at)}\n${rest.slice(at + length)}`, text)
+
 /** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
   const own = events.filter(isOwners)
   return {
-    words: own.map(({ text }) => text).join('\n\n'),
+    words: own.map(typed).join('\n\n'),
     folders: own.flatMap(({ folders = [] }) => folders.map(({ path }) => path)),
   }
 }

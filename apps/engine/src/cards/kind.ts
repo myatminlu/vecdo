@@ -26,6 +26,8 @@ export interface CardParts {
   automations: Automations
   storage: StorageOfData
   github: GitHub
+  /** The folder with the data of Vecdo itself. */
+  dataDir: string
 }
 
 /** What a kind is told beside its change: the same when the card is prepared and when it is pressed. */

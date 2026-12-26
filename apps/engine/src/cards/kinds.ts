@@ -1,5 +1,8 @@
+import { addProject } from './add-project.ts'
 import { defaultModel } from './default-model.ts'
+import { hideProject } from './hide-project.ts'
 import type { AnyCardKind } from './kind.ts'
+import { renameProject } from './rename-project.ts'
 
 /**
  * The kinds of cards that Vecdo Bot can prepare, a line for each. Never one that changes the brakes of the bot, what is
@@ -7,5 +10,8 @@ import type { AnyCardKind } from './kind.ts'
  */
 export const CARD_KINDS: readonly AnyCardKind[] = [
   // In the order of their names.
+  addProject,
   defaultModel,
+  hideProject,
+  renameProject,
 ]

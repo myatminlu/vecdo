@@ -973,7 +973,7 @@ export async function startEngine(
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
   })
-  cards.use({ store, workspaces, runner, automations, storage, github })
+  cards.use({ store, workspaces, runner, automations, storage, github, dataDir })
   let engine: Engine | null = null
   const parts = {
     adapters,

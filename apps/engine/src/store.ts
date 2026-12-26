@@ -1527,10 +1527,12 @@ export class Store {
     this.#changed({ kind: 'removed', what: 'account', id })
   }
 
-  /** Adding the same folder again returns the project it already is. */
   /**
-   * Adds a folder once. Added again, a project that Vecdo had forgotten comes back without its tasks, and one that was
-   * hidden shows again, since the user asked for it.
+   * Adds a folder once: adding it again returns the project it already is. One that Vecdo had forgotten comes back
+   * without its tasks and as a new one: nothing that the user had set for it counts any more, like Full access, commands
+   * that are always allowed, checks, linked repositories or what the Decider and Vecdo Bot learned there. Only its rules
+   * and its memory do, which are files that stay (`context.ts`). One that was hidden shows again, since the user asked
+   * for it.
    */
   addProject(
     project: Omit<Project, 'createdAt' | 'usedAt' | 'repositories' | 'hiddenAt' | 'access' | 'computer'> &
@@ -1541,6 +1543,24 @@ export class Store {
       .values({ ...project, createdAt: Date.now() })
       .onConflictDoNothing()
       .run()
+    const forgotten = this.#forgotten(project.path)
+    if (forgotten) {
+      const { name, git, branch, computer = false } = project
+      const anew = { access: 'guarded' as const, checks: null, ci: null, repositories: [], usedAt: null }
+      this.#db
+        .update(projects)
+        .set({ name, git, branch, computer, ...anew })
+        .where(eq(projects.id, forgotten.id))
+        .run()
+      this.removeGranted(accessSubject(forgotten.id).what)
+      for (const { id } of this.listAllowed(forgotten.id, true)) this.removeAllowed(id)
+      this.#db.delete(learned).where(eq(learned.projectId, forgotten.id)).run()
+      this.#db
+        .update(deciderLessons)
+        .set({ removedAt: Date.now() })
+        .where(and(eq(deciderLessons.projectId, forgotten.id), isNull(deciderLessons.removedAt)))
+        .run()
+    }
     this.#db
       .update(projects)
       .set({ removedAt: null, hiddenAt: null })
@@ -1551,6 +1571,31 @@ export class Store {
     )
     this.#changed({ kind: 'project', project: added })
     return added
+  }
+
+  #forgotten(path: string): { id: string } | undefined {
+    return this.#db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.path, path), isNotNull(projects.removedAt)))
+      .get()
+  }
+
+  /** Whether a folder was a project that the user removed, see `addProject`. */
+  wasProject(path: string): boolean {
+    return this.#forgotten(path) !== undefined
+  }
+
+  /**
+   * Until when Vecdo Bot leads a folder from the moment it becomes a project, because the user handed over everything,
+   * which is every project that is added later too. `null` when it does not, also for one that comes back with its id
+   * as a project that they took back since (`addProject`).
+   */
+  leadsFrom(path: string): { until: number | null } | null {
+    const everything = this.handedEverything()
+    if (!everything) return null
+    const before = this.#forgotten(path)
+    return before && everything.kept.includes(before.id) ? null : { until: everything.until }
   }
 
   getProject(id: string): Project {
@@ -1624,14 +1669,15 @@ export class Store {
   removeProject(id: string): void {
     this.getProject(id)
     this.removeGranted(handedProjectSubject(id).what)
-    const row = { removedAt: Date.now(), handedAt: null, handedUntil: null }
-    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
-    this.#changed({ kind: 'removed', what: 'project', id })
     // What Vecdo Bot learned there goes too: a project that is added again begins anew.
     this.#db.delete(learned).where(eq(learned.projectId, id)).run()
     // Its automations would only fail from now on. The tasks of their runs went with the project.
     for (const automation of this.listAutomations().filter(({ projectId }) => projectId === id))
       this.removeAutomation(automation.id)
+    // Last, so that the project is still there to be removed again when the engine ends in between.
+    const row = { removedAt: Date.now(), handedAt: null, handedUntil: null }
+    this.#db.update(projects).set(row).where(eq(projects.id, id)).run()
+    this.#changed({ kind: 'removed', what: 'project', id })
   }
 
   /** The other repositories of the same product. Clients hear about the change. */
