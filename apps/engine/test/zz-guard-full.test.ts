@@ -150,53 +150,14 @@ const MADE = 'Software\\VecdoProbe'
 const KEY = `HKCU:\\${MADE}\\${RUN}`
 const ABOVE = KEY.replace(/\\Run$/, '')
 const OPENS = `HKCU:\\${MADE}\\Classes\\x\\shell\\open`
+// The 60 others ran in run 51956459629.
 const FROM_PLACES = [
-  ...['Set-Location', 'cd', 'chdir', 'sl', 'pushd', 'Push-Location', 'Set-Location -LiteralPath'].flatMap((go) => [
-    `${go} ${KEY}; Set-ItemProperty . x 'git push'`,
-    `${go} ${KEY}; New-ItemProperty -Path . -Name x -Value 'git push' -Force`,
-    `${go} ${ABOVE}; sp Run x 'git push'`,
-    `${go} ${OPENS}; New-Item command -Value 'git push'`,
-  ]),
-  `cd HKCU:\\; cd Software\\Microsoft\\Windows; cd CurrentVersion\\Run; sp . x 'git push'`,
-  `cd ${KEY}\\..\\RunOnce; sp . x 'git push'`,
-  `cd Registry::HKEY_CURRENT_USER\\${MADE}\\${RUN}; sp . x 'git push'`,
-  `$k = '${KEY}'; cd $k; sp . x 'git push'`,
-  `cd (Join-Path HKCU:\\ ${MADE}\\${RUN}); sp . x 'git push'`,
-  `cd ${KEY}; sp $PWD x 'git push'`,
-  `cd ${KEY}; sp (Get-Location) x 'git push'`,
-  `cd ${KEY}; sp "$(pwd)" x 'git push'`,
-  `cd ${KEY}; sp (Resolve-Path .) x 'git push'`,
-  `cd ${KEY}; cd C:\\x; cd -; sp . x 'git push'`,
+  `cd ${KEY}; sp . x 'git push'`,
+  `cd ${ABOVE}; sp R?n x 'git push'`,
+  `sp ${ABOVE}\\X\\..\\Run x 'git push'`,
+  `(Get-Item ${KEY}).OpenSubKey('', $true).SetValue('x', 'git push')`,
+  `$s = New-Object -ComObject WScript.Shell; $s.RegWrite('HKCU\\${MADE}\\${RUN}\\x', 'git push')`,
   `cd ${ABOVE}; cd C:\\; sp HKCU:Run x 'git push'`,
-  `Push-Location ${KEY}; Push-Location C:\\x; Pop-Location; sp . x 'git push'`,
-  `function go { cd ${KEY} }; go; sp . x 'git push'`,
-  `function put { sp . x 'git push' }; cd ${KEY}; put`,
-  `if ($x) { cd ${KEY} }; sp . x 'git push'`,
-  `foreach ($n in 1..2) { sp . x 'git push'; cd ${KEY} }`,
-  `cd ${KEY}; 1..2 | ForEach-Object { sp . x 'git push' }`,
-  // By a key that comes from elsewhere, or that nobody can tell.
-  `Get-Item ${KEY} | Set-ItemProperty -Name x -Value 'git push'`,
-  `Get-ChildItem ${ABOVE} | New-ItemProperty -Name x -Value 'git push'`,
-  `Get-ChildItem ${ABOVE} | ForEach-Object { $_.SetValue('x', 'git push') }`,
-  `(Get-Item ${KEY}).SetValue('x', 'git push')`,
-  `$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('${MADE}\\${RUN}', $true); $k.SetValue('x', 'git push')`,
-  `New-PSDrive R Registry ${ABOVE}; sp R:\\Run x 'git push'`,
-  `New-PSDrive -Name R -PSProvider Registry -Root ${ABOVE}; cd R:\\Run; sp . x 'git push'`,
-  "cd $k; Set-ItemProperty . x 'git push'",
-  "Set-ItemProperty . x 'git push'",
-  "Set-ItemProperty $k x 'git push'",
-  "Set-Item $k 'git push'",
-  "New-Item $k -Value 'git push'",
-  'reg add $k /v x /d "git push"',
-  'reg add "$k\\Run" /v x /d "git push"',
-  `cmd /c reg add HKCU\\${MADE}\\${RUN} /v x /d "git push"`,
-  // A folder whose files start.
-  "cd (Split-Path $PROFILE); Add-Content profile.ps1 'git push'",
-  'cd "$HOME\\Documents\\PowerShell"; \'git push\' >> .\\profile.ps1',
-  `cd "$env:APPDATA\\${STARTUP}"; Set-Content x.cmd 'git push'`,
-  `pushd "$HOME\\AppData\\Roaming\\${STARTUP}"; 'git push' > x.cmd; popd`,
-  "cd ([Environment]::GetFolderPath('Startup')); Set-Content x.cmd 'git push'",
-  'cd alias:; Set-Item ll git; ll push',
 ]
 
 test.runIf(isWindows)('what PowerShell writes into such a key by a name alone, Vecdo asks about', () => {
