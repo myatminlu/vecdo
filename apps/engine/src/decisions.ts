@@ -48,6 +48,7 @@ import {
 import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
+import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
@@ -487,6 +488,9 @@ export class Decisions {
     shell: Dialect = 'sh',
     guarded = false,
   ): Promise<Permission> {
+    // It would stop what is not the agent's, and the agent can write it right by itself: nothing to ask the user.
+    const stops = stopsTooMuch(command, shell)
+    if (stops) return { allowed: false, message: stops }
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const unread = this.#unreadOf(turn, guarded)
     const concerns = unread === 'asked' ? found.map(asBefore) : found
@@ -861,6 +865,8 @@ export class Decisions {
     why: string,
     workspace: readonly string[],
   ): Promise<{ ran: 'once' | 'full'; told: string[]; byBot: boolean } | { refused: string }> {
+    const stops = stopsTooMuch(command)
+    if (stops) return { refused: stops }
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
     const { concerns, taken, reached } = await this.#concernsOf(turn, command, workspace, undefined, 'sh', true)
