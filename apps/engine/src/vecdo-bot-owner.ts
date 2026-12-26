@@ -11,6 +11,7 @@ import { BotRefused } from './vecdo-bot.ts'
 //   it is refused. Where the bot has words from outside before it as well, a card asks them, and only their press counts.
 // - The bot does it by its own judgment, or because of a note that it kept from such a text. A sentence of the user has to
 //   ask for it, in words that the engine knows itself. What it cannot tell for sure is a card, never a guess.
+// - It is done to something else than they meant. What it is done to has to stand in their words too (`Wanted.to`).
 // - Words of before count for now. Only this turn counts, and only what they wrote after they did the opposite, so that
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
@@ -77,14 +78,24 @@ export interface Wanted {
   after?: number | null | undefined
   /** Only an app does it (`needOf` in levels.ts), so words from a terminal bring a card up, which an app presses. */
   onlyApp?: boolean | undefined
+  /** What it is done to. The bot says it, so their message has to name each one of it. Else a card asks them. */
+  to?: readonly Target[] | undefined
+  /** What asks for the opposite, like "pause" for "resume": a sentence with it names nothing for this. */
+  against?: RegExp | undefined
+}
+
+/** One thing that something is done to, like a task: its ids, and all that it is called. */
+export interface Target {
+  ids: readonly string[]
+  names: readonly string[]
 }
 
 /**
- * What the words of the user are worth for it. `now`: they asked for this themselves, in the message `words`, and it is
- * done at once. `card`: they wrote something, but the engine cannot tell that they asked for exactly this, for `why`, in
- * words for them. Then a card asks them, and only its press does it.
+ * What the words of the user are worth for it. `now`: they asked for this themselves, in the message `words`, which came
+ * `at` that time, and it is done at once. `card`: they wrote something, but the engine cannot tell that they asked for
+ * exactly this, for `why`, in words for them. Then a card asks them, and only its press does it.
  */
-export type Asked = { how: 'now'; words: string } | { how: 'card'; why: string }
+export type Asked = { how: 'now'; words: string; at: number } | { how: 'card'; why: string }
 
 export class OwnerGate {
   readonly #store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats'>
@@ -107,20 +118,23 @@ export class OwnerGate {
    * Whether the user asked for it themselves in this turn. Throws when they wrote nothing in it, or did the opposite
    * after they wrote. Asked again right before it is done, when something was waited for in between.
    */
-  asked(turn: Pick<Turn, 'id'>, { after = null, onlyApp = false, ...wanted }: Wanted): Asked {
+  asked(turn: Pick<Turn, 'id'>, { after = null, onlyApp = false, to, against, ...wanted }: Wanted): Asked {
     const all = this.#store.eventsOf(turn.id).flatMap(({ at, event }) => messageOf(turn, at, event))
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
-    const message = asking(own, this.#names(), wanted)
+    const names = this.#names()
+    const message = asking(own, names, wanted)
     if (!message) return { how: 'card', why: 'Vecdo is not sure that you asked for exactly this.' }
+    if (to && !namesEach(sentencesOf(message.own, names, message.picked), to, { says: wanted.says, against }))
+      return { how: 'card', why: 'Vecdo is not sure which ones you mean.' }
     if (this.#carries(turn.id) !== null)
       return { how: 'card', why: 'Vecdo Bot has read words from outside with your message.' }
     if (all.some(({ files }) => files))
       return { how: 'card', why: 'Your message came with a file, whose words are not yours.' }
     if (onlyApp && this.#fromTerminal(message.id))
       return { how: 'card', why: 'You wrote it in a terminal, and only your app does this.' }
-    return { how: 'now', words: message.text.trim() }
+    return { how: 'now', words: message.text.trim(), at: message.at }
   }
 
   /** What tasks and projects are called, the longest first: a name like "Resume all" asks for nothing. */
@@ -147,27 +161,37 @@ interface Message {
   id: string
   at: number
   text: string
-  /** Its words with `THING` in the place of what only stands in them: names chosen from a list, quotes and code. */
+  /** Its words with a sign in the place of what only stands in them: names chosen from a list, quotes and code. */
   own: string
+  /** The ids of what they chose from a list, in the order of its signs. */
+  picked: string[]
   files: boolean
 }
 
-/** Signs that nobody writes: one for something that only stands in a message, and from `NAMES` on one for each name. */
+/** Signs that nobody writes: one for something that only stands in a message, and more for each name and each chip. */
 const THING = '\u{f0000}'
 const NAMES = 0xf0001
-const SIGNS = /[\u{f0000}-\u{ffffd}]/gu
+const PICKED = 0x100000
+const SIGNS = /[\u{f0000}-\u{ffffd}\u{100000}-\u{10fffd}]/gu
 
 function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: TurnEvent): Message[] {
   if (!isOwners(event)) return []
-  const { text, attachments = [] } = event
+  const { attachments = [], chips = [] } = event
   const id = event.type === 'message.added' ? event.id : turn.id
+  const picked = chips.flatMap(({ ref }) => (ref ? [ref.id] : []))
   // A chip stands in the middle of a sentence, which goes on after it. Signs of theirs, like those of some icons, would
   // stand for something else: each is two units long, so that every chip stays where it is.
-  const own = typed({ ...event, text: text.replace(SIGNS, '  ') }, THING)
+  const own = chips
+    .toSorted((one, other) => other.at - one.at)
+    .reduce(
+      (rest, { at, length, ref }) =>
+        `${rest.slice(0, at)}${ref ? String.fromCodePoint(PICKED + picked.indexOf(ref.id)) : THING}${rest.slice(at + length)}`,
+      event.text.replace(SIGNS, '  '),
+    )
     .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, THING)
     .replace(/^[ \t]*>.*$/gm, THING)
     .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, THING)
-  return [{ id, at, text, own, files: attachments.length > 0 }]
+  return [{ id, at, text: event.text, own, picked, files: attachments.length > 0 }]
 }
 
 /** In a longer message nobody can tell for sure what is an order, a story or something that was pasted. */
@@ -177,14 +201,14 @@ const MOST_LETTERS = 600
 function asking(
   messages: Message[],
   names: readonly string[],
-  { says, also, everything = false, stops = false }: Omit<Wanted, 'after' | 'onlyApp'>,
+  { says, also, everything = false, stops = false }: Pick<Wanted, 'says' | 'also' | 'everything' | 'stops'>,
 ): Message | null {
   const sentences = messages.flatMap((message) =>
-    sentencesOf(message.own, names).map((sentence) => ({ ...sentence, message })),
+    sentencesOf(message.own, names, message.picked).map((sentence) => ({ ...sentence, message })),
   )
-  const at = sentences.findLastIndex(({ said, own, names }) => {
+  const at = sentences.findLastIndex(({ said, own, isNamed }) => {
     if (!says.test(own) || (also && !also.test(own)) || doubts(said, stops)) return false
-    return !everything || (!names && !LESS.test(said))
+    return !everything || (!isNamed && !LESS.test(said))
   })
   const found = sentences[at]?.message
   if (!found || found.text.length > MOST_LETTERS) return null
@@ -202,10 +226,13 @@ interface Sentence {
   /** Without the names in it. */
   own: string
   /** Whether it names something, or something only stands in it. */
-  names: boolean
+  isNamed: boolean
+  /** The names in it, and the ids of what they chose from a list. */
+  names: string[]
+  picked: string[]
 }
 
-function sentencesOf(words: string, names: readonly string[]): Sentence[] {
+function sentencesOf(words: string, names: readonly string[], picked: readonly string[] = []): Sentence[] {
   const found: string[] = []
   // Who they write to is nothing that they name.
   let plain = plainly(words).replaceAll('vecdo bot', ' ')
@@ -214,6 +241,7 @@ function sentencesOf(words: string, names: readonly string[]): Sentence[] {
     plain = plain.replaceAll(name, String.fromCodePoint(NAMES + found.length))
     found.push(name)
   }
+  const signsOf = (sentence: string) => (sentence.match(SIGNS) ?? []).map((sign) => sign.codePointAt(0) ?? 0)
   const nameOf = (sign: string) => found[(sign.codePointAt(0) ?? 0) - NAMES] ?? ' '
   return (
     plain
@@ -223,11 +251,53 @@ function sentencesOf(words: string, names: readonly string[]): Sentence[] {
       .map((sentence) => ({
         said: closed(sentence.replace(SIGNS, nameOf)),
         own: closed(sentence.replace(SIGNS, ' ')),
-        names: sentence.search(SIGNS) >= 0,
+        isNamed: sentence.search(SIGNS) >= 0,
+        names: signsOf(sentence).flatMap((sign) => found[sign - NAMES] ?? []),
+        picked: signsOf(sentence).flatMap((sign) => picked[sign - PICKED] ?? []),
       }))
       .filter(({ said }) => said !== '')
   )
 }
+
+/**
+ * Whether the sentences of a message name each of these: it was chosen from a list, its name or its id stands there, or a
+ * word of its name does, like "the login one" for "Fix the login". A sentence that leaves something out, says no or asks
+ * for the opposite names nothing. Nor does a name that is another one's: "Login page" is not "Login of the shop".
+ */
+function namesEach(
+  sentences: Sentence[],
+  targets: readonly Target[],
+  { says, against }: Pick<Wanted, 'says' | 'against'>,
+): boolean {
+  const count = sentences.filter(({ said }) => !NOT.test(said) && !LEAVES.test(said) && !against?.test(said))
+  return targets.every(({ ids, names }) => {
+    const called = [...ids, ...names].map((name) => plainly(name).trim())
+    const parts = names.flatMap(partsOf).filter((part) => !says.test(part))
+    return count.some(
+      ({ own, names, picked }) =>
+        picked.some((id) => ids.includes(id)) ||
+        names.some((name) => called.includes(name)) ||
+        [...ids.map(plainly), ...parts].some((part) => stands(part, own)),
+    )
+  })
+}
+
+/** The words of a name by which somebody may call it. Those of a few letters, or that stand in any sentence, tell nothing. */
+const partsOf = (name: string): string[] =>
+  (plainly(name).match(/[a-z0-9]+(?:\.[0-9]+)*|[\u1000-\u109f]+|\p{L}+/gu) ?? []).filter(
+    (part) => part.length >= (/^[\u1000-\u109f]/.test(part) ? 5 : 3) && !COMMON.has(part),
+  )
+const COMMON = new Set(
+  'the and for with from into that this than then when what which while who why how are was were has have had not but its our your their you all any one two new old more most some only also just can may get let set use make made task tasks chat chats project projects agent agents work works bot app'.split(
+    ' ',
+  ),
+)
+
+/** Whether a word stands in a text as a whole. Burmese goes on right after it, without a space. */
+const stands = (word: string, text: string): boolean =>
+  new RegExp(`(?<![a-z0-9])${word.replace(/[.*+?^${'$'}{}()|[\]\\]/g, String.raw`\$&`)}(?![a-z0-9]|\\.[0-9])`).test(
+    text,
+  )
 
 /** Letters like those of Burmese can be written in more than one way, and some that nobody sees stand between them. */
 const plainly = (text: string) =>
@@ -276,11 +346,13 @@ const LATER = wordsOf(
   String.raw`if|when|whenever|(?<!at )once|after|(?<!as )before|until|till|as soon as|whether|then|later|tomorrow|tonight|yet|soon|maybe|perhaps|might|should|at \d+|in (?:\d+|an?|one|two|a few) (?:sec|min|hour|day|week|moment)\w*`,
   '(?<!အ)ရင်(?!း)|လျှင်|ပါက(?!ွ)|ပြီးမှ|နောက်မှ|တော့မှ|တဲ့အခါ|သည့်အခါ|မနက်|ညနေ|ညဘက်|နောက်နေ့|နာရီ|မိနစ်|ခဏနေ|အထိ',
 )
-/** What leaves something out of everything, or says of what it is everything. */
-const LESS = wordsOf(
-  'others?|rest|remaining|only|skip|leave|leaving|exclud(?:e|es|ed|ing)',
-  'ကျန်(?!း)|ကိုထား|အပြင်|သာ(?!သာ)|(?:တ|တစ်|အ)ခြား',
+/** What leaves something out. */
+const LEAVES = wordsOf(
+  'others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)',
+  'ကျန်(?!း)|ကိုထား|အပြင်|(?:တ|တစ်|အ)ခြား',
 )
+/** The same, or what says of what it is everything. */
+const LESS = new RegExp(`${LEAVES.source}|${wordsOf('only', 'သာ(?!သာ)').source}`)
 /** What asks about it, whatever comes after it. */
 const ABOUT = new RegExp(
   String.raw`\b(?:why|how|what|which|who|where|did|does|have you|has)\b|ဘာ(?:လို့|ကြောင့်|ဖြစ်လို့)|ဘယ်(?:လို|သူ|တော့|အချိန်)`.normalize(
