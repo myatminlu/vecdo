@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { expect, test } from 'vitest'
-import { startable, systemProgram } from '../src/platform.ts'
+import { foldersIn, registeredPath, SYSTEM_FOLDERS, startable, systemProgram, withNewFolders } from '../src/platform.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // How a program that is not an .exe starts on Windows, where the helper starts nothing else: `startable` looks only at
@@ -53,4 +53,35 @@ test('any other .cmd runs in cmd.exe, but never with what cmd.exe would read as 
   expect(startable(['old'], tools)).toEqual([...cmd, join(tools, 'old.bat')])
   for (const other of ['a&b', 'a|b', '<a', 'a>', 'a^b', 'say "a"', '%PATH%', 'a!', 'a\nb'])
     expect(() => startable(['server', other], tools)).toThrow('it is a .cmd file')
+})
+
+test('what was installed since the engine started joins PATH at its end, once, and nothing else changes', () => {
+  const [old, node, python] = [temporaryFolder(), temporaryFolder(), temporaryFolder()] as [string, string, string]
+  const path = [old, python].join(delimiter)
+  const registered = ['', 'not/whole', join(old, 'gone'), `${python}/`, old.toUpperCase(), node, `${node}/`]
+  expect(withNewFolders(path, registered)).toBe([old, python, node].join(delimiter))
+  expect(withNewFolders(path, [])).toBe(path)
+})
+
+test('the folders of PATH are read as Windows says them, with the variables in them', () => {
+  const said = [
+    '',
+    'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment',
+    '    Path    REG_EXPAND_SZ    %SystemRoot%\\system32;C:\\Program Files\\nodejs\\;;%Nothing%\\bin',
+    '',
+    'HKEY_CURRENT_USER\\Environment',
+    '    Path    REG_SZ    %USERPROFILE%\\AppData\\Local\\Programs\\Python',
+    '',
+  ].join('\r\n')
+  expect(foldersIn(said, { SystemRoot: 'C:\\Windows', UserProfile: 'C:\\Users\\မြတ်မင်း' })).toEqual([
+    'C:\\Windows\\system32',
+    'C:\\Program Files\\nodejs\\',
+    '%Nothing%\\bin',
+    'C:\\Users\\မြတ်မင်း\\AppData\\Local\\Programs\\Python',
+  ])
+  expect(foldersIn('ERROR: The system was unable to find the specified registry key or value.')).toEqual([])
+})
+
+test.runIf(process.platform === 'win32')('Windows says which folders PATH has', () => {
+  expect(registeredPath().map((folder) => folder.toLowerCase())).toContain(SYSTEM_FOLDERS[0]?.toLowerCase())
 })
