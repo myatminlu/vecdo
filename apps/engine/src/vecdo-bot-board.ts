@@ -15,7 +15,7 @@ import {
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
-import { leftToThem } from './asks.ts'
+import { droppedLast, leftToThem } from './asks.ts'
 import { asksThen } from './let-do.ts'
 import { managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -218,6 +218,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       0,
       LISTED,
     ),
+    dropped: droppedLast(store, chats, now),
   }
 }
 

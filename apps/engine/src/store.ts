@@ -115,6 +115,7 @@ import {
 } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { droppedOf } from './asks.ts'
 import { DECIDE_YOURSELF } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notTheirs } from './reports.ts'
@@ -306,9 +307,11 @@ export interface AwayState {
   turnedOff: Record<string, number>
   /** The tasks that Vecdo put away by itself since then, like older runs of automations, by their ids, and when. */
   tidied: Record<string, number>
+  /** The turns that had asked the user something and still ran when their task became theirs again (asks.ts), by chat. */
+  asked: Record<string, string>
 }
 
-const NO_AWAY: AwayState = { time: null, day: null, told: null, turnedOff: {}, tidied: {} }
+const NO_AWAY: AwayState = { time: null, day: null, told: null, turnedOff: {}, tidied: {}, asked: {} }
 const awaySince = (from: number, since = from, between: AwayTime['between'] = []): AwayTime => ({
   ...{ from, since, to: null, kept: [], off: [], between, unsaid: null, problem: null },
 })
@@ -342,7 +345,7 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 /** The first thing that an answer asks the user in one line, and how many there are. `null` when it asks nothing. */
 export const todoIn = (answer: string | null) => todoOfAsks(asksIn(answer))
 
-function todoOfAsks(asks: readonly Ask[]): { text: string; count: number } | null {
+export function todoOfAsks(asks: readonly Ask[]): { text: string; count: number } | null {
   const [first] = asks
   if (first === undefined) return null
   const line = first.text.replace(/\s+/g, ' ').trim()
@@ -2064,7 +2067,26 @@ export class Store {
     return known.unasked ? { ...known.rests, todo: null } : known.rests
   }
 
-  /** What a chat asks the user while its agent only waits, also where they are not asked now. `null`: nothing. */
+  /** What of these questions waits for the user, in one line: without what they dropped. */
+  #todoOf(chatId: string, asks: readonly Ask[]): ReturnType<typeof todoOfAsks> {
+    const dropped = droppedOf(this, chatId, asks, Date.now())
+    return todoOfAsks(asks.filter((_, n) => !dropped.has(n + 1)))
+  }
+
+  /** The user dropped something of what a chat asks: while its agent only waits, clients hear what is left of it. */
+  asksDropped(chatId: string): void {
+    const known = this.#resting.get(chatId)
+    if (!known?.rests?.todo) return
+    const left = this.#todoOf(chatId, known.asks ?? [])
+    const todo = left && { ...left, at: known.rests.todo.at }
+    this.#resting.set(chatId, { ...known, rests: { ...known.rests, todo }, asked: todo })
+    this.#chatChanged(chatId)
+  }
+
+  /**
+   * What a chat asks the user while its agent only waits, also where they are not asked now, with what they dropped of
+   * it. `null`: nothing that they did not drop.
+   */
   asksAtRest(chatId: string): { turnId: string; at: number; asks: Ask[] } | null {
     const { turnId, rests, asks = [] } = this.#resting.get(chatId) ?? {}
     return turnId && rests?.todo ? { turnId, at: rests.todo.at, asks } : null
@@ -2104,7 +2126,7 @@ export class Store {
       }
       const now = Date.now()
       const asks = asksIn(lastWords(this.readTurn(turnId)))
-      const left = todoOfAsks(asks)
+      const left = this.#todoOf(chatId, asks)
       const todo = left && { ...left, at: before?.asked?.text === left.text ? before.asked.at : now }
       const unasked = todo !== null && this.withoutAsking(chatId)
       this.#resting.set(chatId, { turnId, rests: { since: now, seq, jobs, todo }, asked: todo, asks, unasked })

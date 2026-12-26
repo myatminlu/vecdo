@@ -160,6 +160,28 @@ test('a note at the end of an answer is not in the Decision Box, only unread, an
   expect(tasks.map(({ chat }) => isUnreadChat(chat))).toEqual([true, true, true])
 })
 
+test('what the user dropped on the list of what is set aside is not in the Decision Box either, on any device', () => {
+  const lastTurn = {
+    ...{ id: 'turn-dropped', status: 'finished', endedAt: 1_000 },
+    result: `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: ['When you have time', 'Merge it?', 'Which blue?'] } })}\n\`\`\``,
+  } as unknown as NonNullable<Chat['lastTurn']>
+  const asks = task('asks', null, { status: 'finished', lastTurn })
+  const box = (...dropped: number[]) =>
+    decisionBoxOf(
+      [asks],
+      [asks.chat],
+      [],
+      () => false,
+      2_000,
+      () => dropped,
+    ).map(({ need, left }) => [need, left])
+  expect(box()).toEqual([['Merge it?', 2]])
+  // By the numbers of the engine: only what asks counts, not the note before it.
+  expect(box(1)).toEqual([['Which blue?', 1]])
+  expect(box(1, 2)).toEqual([])
+  expect(box()).toEqual([['Merge it?', 2]])
+})
+
 test('something to do is told once, counts on the Dock, and goes from the screen when it is done', () => {
   const seen = (...chats: Chat[]): Seen => ({ waiting: [], chats, accounts: [], automations: [], followUps: [] })
   const works = task('Release', null).chat

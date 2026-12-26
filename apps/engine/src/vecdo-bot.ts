@@ -31,7 +31,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
-import { type Answered, asksText, dropLeft, handedBack, noteAsks, openAsks } from './asks.ts'
+import { type Answered, asksSinceBack, asksText, dropLeft, handedBack, noteAsks, openAsks } from './asks.ts'
 import { type Authority, isScript, triedBefore } from './authority.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
@@ -1195,6 +1195,7 @@ export class VecdoBot implements BotWakes {
     if (this.#closed) return
     const now = this.#now()
     this.catchUp(now)
+    asksSinceBack(this.#store, now)
     this.#letDo?.tick()
     const { chatId, seenAt, stopped, lookedAt, saw } = this.#store.getBot()
     if (!chatId || !this.#isOn()) return
@@ -1742,6 +1743,7 @@ export class VecdoBot implements BotWakes {
   /** Clients hear it now. */
   #tell(): void {
     if (this.#closed) return
+    asksSinceBack(this.#store, this.#now())
     // Before its own state, so that what the user took back waits for them again in the same moment.
     for (const chatId of this.#store.asksPassOn()) this.#wakes?.leaves(chatId)
     const bot = this.get()

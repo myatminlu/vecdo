@@ -102,7 +102,7 @@ import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
-import { answeredSince, setAside as dropLeft, useAllKept } from '../task/left-answers.ts'
+import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -1161,11 +1161,8 @@ export function Shell({ client }: { client: EngineClient }) {
   const setAside = {
     list: listedAside(bot),
     left,
-    // By the engine, so that it is gone on every device, and kept here for the Decision Box of this one.
-    dropLeft: async ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => {
-      await client.request('bot.dropLeft', { chatId, at })
-      dropLeft(chatId, 'list', at)
-    },
+    // By the engine, which tells every device, also for the Decision Box.
+    dropLeft: ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => client.request('bot.dropLeft', { chatId, at }),
     decisionOf: (decisionId: string) => everything.byBot.find(({ id }) => id === decisionId) ?? null,
     folderOf: (workspaceId: string) => allWorkspaces.find(({ id }) => id === workspaceId)?.path ?? null,
     letDo: (id: string) => client.request('decision.answer', { id, answer: PERMISSION.once }),

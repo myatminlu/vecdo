@@ -3679,6 +3679,11 @@ export const BotBoard = z.object({
   aside: z.array(BotAside).optional(),
   /** What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list. Older engines do not say it. */
   left: z.array(BotLeft).optional(),
+  /**
+   * What the user dropped there of what the last answer of a chat asks, by its number in that answer from 1 (`asksIn`), so
+   * that no device asks it again. Older engines do not say it.
+   */
+  dropped: z.array(z.object({ chatId: Id, turnId: Id, asks: z.array(z.int().positive()) })).optional(),
 })
 export type BotBoard = z.infer<typeof BotBoard>
 

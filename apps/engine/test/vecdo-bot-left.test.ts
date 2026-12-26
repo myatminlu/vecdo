@@ -48,6 +48,17 @@ const rests = (...points: (string | object)[]): Script =>
     await stopped
   }
 
+/** It leaves this and waits for the CI. Once that is over it goes on, and its turn ends so. */
+const restsUntil = (over: Promise<void>, asked: object[], then: Script): Script =>
+  async function* (input, stopped) {
+    yield { type: 'text.delta', text: answers(...asked) }
+    yield { type: 'jobs', jobs: [{ id: 'ci', title: 'CI', since: 1 }], waiting: true }
+    await over
+    yield { type: 'jobs', jobs: [], waiting: false }
+    yield { type: 'tool.started', id: 'one', kind: 'command', title: 'ls' }
+    yield* then(input, stopped)
+  }
+
 const leftOf = async ({ get }: World) =>
   ((await get()).board.left ?? []).map(({ name, asks }) => [name, ...asks.map(({ text }) => text)])
 const kindsOf = ({ wakesOf }: World) => wakesOf().flatMap(({ tasks }) => tasks.map(({ kind }) => kind))
@@ -300,6 +311,75 @@ test('what a task asked that the bot still leads stays on the list, taken back o
   expect(await leftOf(world)).toEqual(asked)
 })
 
+test('what a task of a main chat asked stays on the list too: the Decision Box leaves it to its main chat', async () => {
+  const world = await unasked()
+  const { task, plan, has, get, client } = world
+  const { handEverything, led } = hands(world)
+  plan.tasks.set('Ship', ends(RUNNER, PAY))
+  const main = await task('Main', 'Hello')
+  await has('Main', 'finished')
+  await task('Shop', 'Ship it', { leadChatId: main.id })
+  await has('Shop', 'finished')
+  await handEverything(false)
+  // Neither is led by the bot any more, so only its main chat keeps it out of the Decision Box.
+  expect(await led()).toEqual([])
+  await eventually(world, [['Shop', 'Which runner? (Vitest · Jest)', 'May it cost $10? (Yes · No)']])
+  const [left] = (await get()).board.left ?? []
+  if (!left) throw new Error('Nothing is left')
+  await client().request('bot.dropLeft', { chatId: left.chatId, at: left.at })
+  await eventually(world, [])
+})
+
+test('what a turn asked that still runs when it is taken back is not lost once it ends, or is cut off', async () => {
+  const world = await unasked()
+  const { task, plan, has } = world
+  const { handEverything } = hands(world)
+  let go = () => {}
+  const over = new Promise<void>((resolve) => {
+    go = resolve
+  })
+  // Its last word counts: by then it asks only one of them.
+  plan.tasks.set('Ship', restsUntil(over, [RUNNER, PAY], ends(PAY)))
+  plan.tasks.set(
+    'Build',
+    restsUntil(over, [DIALOG], async function* () {
+      yield { type: 'turn.failed', reason: 'invalid', message: 'It broke' }
+    }),
+  )
+  await starts(world, 'Shop', 'Ship it')
+  await task('Tests', 'Build it')
+  for (const name of ['Shop', 'Tests']) await restsNow(world, name)
+  await handEverything(false)
+  // While they only wait both stand in the Decision Box, which the list does not repeat.
+  const asks = async (name: string) => todoOf(await restsNow(world, name))?.count
+  await vi.waitFor(async () => expect([await asks('Shop'), await asks('Tests')]).toEqual([2, 1]), PATIENTLY)
+  expect(await leftOf(world)).toEqual([])
+  go()
+  await has('Shop', 'finished')
+  await has('Tests', 'failed')
+  // There is nothing of a finished task that the bot leads, nor of a turn that was cut off.
+  await vi.waitFor(
+    async () =>
+      expect((await leftOf(world)).toSorted()).toEqual([
+        ['Shop', 'May it cost $10? (Yes · No)'],
+        ['Tests', 'Allow the dialog of macOS'],
+      ]),
+    PATIENTLY,
+  )
+})
+
+test('a turn that a restart cuts off after it was taken back leaves what it asked on the list', async () => {
+  const world = await unasked()
+  const { task, plan, restart } = world
+  const { handEverything } = hands(world)
+  plan.tasks.set('Ship', rests(PAY))
+  await task('Shop', 'Ship it')
+  await restsNow(world, 'Shop')
+  await handEverything(false)
+  await restart()
+  await eventually(world, [['Shop', 'May it cost $10? (Yes · No)']])
+})
+
 test('while the bot is stopped it looks at nothing, so all that its tasks asked is on the list at once', async () => {
   const world = await unasked()
   const { task, plan, has, client } = world
@@ -381,6 +461,40 @@ test('what the user dropped is gone for every device, and nothing that the bot w
   await eventually(world, [['Shop', 'May it cost $10?', 'Allow the dialog of macOS']])
 })
 
+test('what the user dropped is asked nowhere again once everything is theirs, until they write there', async () => {
+  const world = await unasked()
+  const { task, plan, has, client, get, start } = world
+  const { handEverything } = hands(world)
+  plan.tasks.set('Ship', ends(NOTE, RUNNER, PAY))
+  plan.tasks.set('Build', rests(PAY))
+  const shop = await task('Shop', 'Ship it')
+  const { lastTurn } = await has('Shop', 'finished')
+  await task('Tests', 'Build it')
+  await restsNow(world, 'Tests')
+  await eventually(world, [
+    ['Tests', 'May it cost $10?'],
+    ['Shop', 'Which runner?', 'May it cost $10?'],
+  ])
+  for (const { chatId, at } of (await get()).board.left ?? []) await client().request('bot.dropLeft', { chatId, at })
+  await eventually(world, [])
+  // By their numbers among what asks, without the note: every device reads the answer itself.
+  const dropped = async () => (await get()).board.dropped
+  expect(await dropped()).toEqual([{ chatId: shop.id, turnId: lastTurn.id, asks: [1, 2] }])
+  await handEverything(false)
+  await settled()
+  expect(await leftOf(world)).toEqual([])
+  expect(await dropped()).toEqual([{ chatId: shop.id, turnId: lastTurn.id, asks: [1, 2] }])
+  // Nor does the task wait for them that only waits for its CI.
+  const quiet = await restsNow(world, 'Tests')
+  expect([todoOf(quiet), waitsForUser(quiet)]).toEqual([null, false])
+  // Nothing of it is told as something that is left to them either.
+  const { trouble } = (await client().request('bot.away', {})) ?? { trouble: [] }
+  expect(trouble.filter(({ name }) => name === 'Shop')).toEqual([])
+  await start(shop.id, 'Ship it')
+  await afterTurns(world, shop.id, 2)
+  await vi.waitFor(async () => expect(await dropped()).toEqual([]), PATIENTLY)
+})
+
 test('what is about money, passwords, production or a release is the user’s to answer, in whatever words around it', () => {
   const ask = (text: string, ...options: string[]) => isTheirs({ text, options })
   for (const text of [
@@ -396,6 +510,23 @@ test('what is about money, passwords, production or a release is the user’s to
     'ငွေ ၁၀,၀၀၀ ကျပ် သုံးလို့ ရမလား',
     'productionမှာ စမ်းလို့ ရမလား',
     'စကားဝှက် ဘယ်ဟာ သုံးရမလဲ',
+    'ပိုက်ဆံ ပေးရမယ့် ဟာကို သုံးရမလား',
+    'လစဉ်ကြေး ဘယ်လောက်အထိ ရမလဲ',
+    'server အသစ် ငှားရမလား',
+    'ဘယ်အကောင့် သုံးရမလဲ',
+    'ပတ်စဝါ့ဒ် ပြောင်းရမလား',
+    '0.1.8 version ထုတ်လိုက်ရမလား',
+    'ဗားရှင်းအသစ်ကို ဒီနေ့ ထုတ်ပေးရမလား',
+    'server ပေါ် တင်လိုက်ရမလား',
+    'main ထဲ merge လုပ်ရမလား',
+    'merge လုပ်ပြီး main ထဲ ထည့်ရမလား',
+    'main branch ပေါ်ကို push လုပ်ရမလား',
+    'database ကို ဖျက်ရမလား',
+    'databaseကို delete လုပ်ရမလား',
+    'ဒေတာအဟောင်းတွေ ရှင်းလိုက်ရမလား',
+    'The old backups: may I delete them?',
+    'May it go into main?',
+    'Shall we launch it?',
   ])
     expect([text, ask(text)]).toEqual([text, true])
   expect(ask('Which one?', 'The free one', 'The one for €5')).toBe(true)
@@ -406,6 +537,11 @@ test('what is about money, passwords, production or a release is the user’s to
     'In which order do they stand?',
     'Which design tokens?',
     'ဘယ်အရောင် သုံးရမလဲ',
+    'main menu ထဲ ခလုတ် ထည့်ရမလား',
+    'component ကို ဖိုင်တစ်ခုထဲ ခွဲထုတ်ရမလား',
+    'ဒီအပိုင်းကို ရှင်းပြရမလား',
+    'Shall the table have a dropdown?',
+    'Does the domain name push the title down?',
   ])
     expect([text, ask(text, 'One', 'The other')]).toEqual([text, false])
 })

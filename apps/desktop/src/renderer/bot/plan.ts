@@ -181,6 +181,8 @@ export interface BotSide {
   led: string[]
   /** Everything as it is handed over at once, for the mark on the projects that came with it. */
   everything: VecdoBot['everything']
+  /** What the user dropped of what the last answers of tasks ask, which the Decision Box leaves out. */
+  dropped: NonNullable<VecdoBot['board']['dropped']>
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
@@ -222,7 +224,8 @@ export function sideOf(
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
   const all = bot.on ? (bot.everything ?? null) : null
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
+  const dropped = bot.board?.dropped ?? []
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, dropped, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */

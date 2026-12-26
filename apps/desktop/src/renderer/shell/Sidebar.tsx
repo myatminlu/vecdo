@@ -194,6 +194,9 @@ export const Sidebar = memo(function Sidebar({
     data.waiting,
     // Vecdo Bot reads what the tasks that it leads left.
     ({ id, workspaceId, lastTurn }) => led.has(workspaceId) || answeredSince(answers, id, lastTurn?.endedAt ?? 0),
+    undefined,
+    ({ id, lastTurn }) =>
+      data.bot?.dropped.find(({ chatId, turnId }) => chatId === id && turnId === lastTurn?.id)?.asks ?? [],
   )
   const leftCount = waiting.filter(({ left }) => left !== undefined).length
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
