@@ -1,4 +1,5 @@
-; What the uninstaller of Vecdo on Windows does besides what electron-builder does (`nsis.include` in scripts/win.mjs).
+; What the uninstaller of Vecdo on Windows does besides what electron-builder does. win-install.nsh, which has what the
+; installer does, includes it.
 ;
 ; The one-click uninstaller has no pages: once the user has said yes, its window just goes, and the user cannot tell
 ; whether it worked. So when the user removes Vecdo, it says so at the end, and where Vecdo's own data stays, which it
@@ -13,8 +14,14 @@
 ; missing (the uninstall in windows-setup on 2026-12-12). So this is electron-builder's own check, after taking
 ; PSModulePath out of the environment, so that each Windows PowerShell it starts takes its own modules.
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro vecdoGetReady
+  !endif
   System::Call 'kernel32::SetEnvironmentVariableW(w "PSModulePath", p 0)'
   !insertmacro IS_POWERSHELL_AVAILABLE
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro vecdoAskToClose
+  !endif
   !insertmacro _CHECK_APP_RUNNING
 !macroend
 ; What electron-builder's check needs, which it includes only without customCheckAppRunning.
