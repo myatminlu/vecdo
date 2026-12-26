@@ -747,8 +747,7 @@ export class VecdoBot implements BotWakes {
       throw new BotRefused(`The owner chose who manages the tasks of ${name}, and only they change it.`)
     const cannot = who === 'main' ? notWoken(this.#store, main) : null
     if (cannot) throw new BotRefused(`${name} cannot manage its tasks: ${cannot}. So you do.`)
-    if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(pausedNote(name))
+    if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(name))
     if (this.#store.countBotLog(['manage'], dayStart(this.#now()), chat.id) >= MANAGES_A_DAY)
       throw new BotRefused(`Who manages the tasks of ${name} changed ${MANAGES_A_DAY} times today. Leave it as it is.`)
     this.#log(

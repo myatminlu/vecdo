@@ -548,8 +548,7 @@ export class BotTools {
     const main = mainOf(this.#store, task.workspace) ?? task
     const name = `"${inLine(main.workspace.name, 80)}"`
     if (main.workspace.archivedAt !== null) throw new BotRefused(`${name} is archived.`)
-    if (main.chat.status === 'paused' || this.#store.held(main.chat.id))
-      throw new BotRefused(pausedNote(name))
+    if (main.chat.status === 'paused' || this.#store.held(main.chat.id)) throw new BotRefused(pausedNote(name))
     return main
   }
 
@@ -590,8 +589,7 @@ export class BotTools {
     if (message.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
-    if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(pausedNote(`"${workspace.name}"`))
+    if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
     if (chat.status === 'waiting')
       throw new BotRefused(
         this.#gate.isAnswering(chat.id)
