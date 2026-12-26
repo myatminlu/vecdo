@@ -16,7 +16,7 @@ const RUNS = {
     '.\\x.ps1', 'scripts\\x.ps1', 'scripts/x.ps1', '. scripts\\x.ps1', '& "scripts\\x.ps1"', '.\\x', 'scripts\\x', '. "$PWD\\x.ps1"',
     'scripts\\y.cmd', '.\\y', 'cmd /c y', 'pwsh x.ps1', 'pwsh -File x.ps1', 'powershell scripts\\x', 'powershell x.ps1', 'x.ps1', 'Import-Module .\\x.psm1', 'Import-Module x.psm1',
     'using module .\\x.psm1', 'Import-Module .\\mod', 'Import-Module .\\man', 'Import-Module .\\man\\man.psd1', 'Import-Module mod\\mod.psm1', 'Import-Module mod/mod.psm1', 'Import-Module Pester',
-    '.\\z.sh', './z.sh', 'scripts\\z.sh', 'ii .\\y.bat', 'Invoke-Item y.bat', 'Start-Process .\\y.bat', 'Start-Process y.bat', 'saps scripts\\y.cmd -Wait', 'explorer.exe .\\y.bat', 'ii .\\z.sh',
+    '.\\z.sh', './z.sh', 'scripts\\z.sh', 'ii .\\y.bat', 'Invoke-Item y.bat', 'Start-Process .\\y.bat', 'Start-Process y.bat', 'Start-Process y', 'Invoke-Item y', 'y', 'y.bat', 'ii scripts\\y.cmd', 'saps scripts\\y.cmd -Wait', 'explorer.exe .\\y.bat', 'ii .\\z.sh',
   ],
   cmd: ['scripts\\y.cmd', 'scripts\\y', 'y', 'call y', 'y.bat a', 'powershell scripts\\x.ps1', 'scripts/y', 'x.ps1', '.\\z.sh', 'z.sh', 'start z.sh', 'start y.bat', 'start "" scripts\\y.cmd', 'explorer y.bat'],
   sh: ['cmd //c y', 'cmd //c "y"', 'cmd.exe //d //s //c "y"', 'cmd /c y', 'pwsh scripts/x.ps1', 'scripts/y.cmd', './y.bat', './y', 'powershell.exe -File scripts/x.ps1'],

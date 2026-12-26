@@ -31,9 +31,9 @@ $all = foreach ($line in $lines) {
       Set-Location -LiteralPath $Task
       $global:Seen = New-Object System.Collections.ArrayList
       function global:Remove-Item {
-        [CmdletBinding()] param(
-          [Parameter(Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)][string[]]$Path,
-          [Parameter(ValueFromPipelineByPropertyName = $true)][Alias('PSPath', 'LP')][string[]]$LiteralPath,
+        [CmdletBinding(DefaultParameterSetName = 'Path')] param(
+          [Parameter(ParameterSetName = 'Path', Mandatory = $true, Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)][string[]]$Path,
+          [Parameter(ParameterSetName = 'LiteralPath', Mandatory = $true, ValueFromPipelineByPropertyName = $true)][Alias('PSPath', 'LP')][string[]]$LiteralPath,
           [string]$Filter, [string[]]$Include, [string[]]$Exclude, [switch]$Recurse, [switch]$Force, $Credential, [string[]]$Stream, [switch]$Confirm, [switch]$WhatIf)
         process {
           foreach ($p in @($Path) + @($LiteralPath)) {
