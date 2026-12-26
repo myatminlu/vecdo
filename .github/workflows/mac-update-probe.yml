@@ -45,13 +45,17 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security default-keychain -d user -s "$keychain"
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
-          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.pem
           rm -f key.pem cert.p12
-          security find-identity -v -p codesigning
-      # A certificate that is not Apple's has no team, by which the hardened runtime lets an app load its own parts.
-      - name: The parts of the app load without a team
+          security find-identity -p codesigning
+          # Whether it signs and verifies at all, before the long build.
+          cp /bin/echo signed && codesign --force --sign "Developer ID Application: Vecdo Probe (PROBE00000)" --timestamp signed
+          codesign --verify --strict --verbose=2 signed && codesign -d -r- signed
+      # A certificate that is not Apple's has no team, by which the hardened runtime lets an app load its own parts, and
+      # macOS does not trust it, so the scripts take it without asking for that. Nothing else of them changes.
+      - name: The scripts take a certificate that is not Apple's
         run: |
+          sed -i '' "s/'find-identity', '-v', /'find-identity', /" apps/desktop/scripts/dmg.mjs apps/desktop/scripts/update-test.mjs
+          sed -i '' 's/        continueOnError: false,/        continueOnError: false, identityValidation: false,/' apps/desktop/scripts/dmg.mjs
           /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' apps/desktop/scripts/entitlements.plist
           sed -i '' 's/              : {},/              : { entitlements: NODE_ENTITLEMENTS },/' apps/desktop/scripts/dmg.mjs
           git diff
