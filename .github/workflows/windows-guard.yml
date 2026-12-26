@@ -4,27 +4,6 @@ name: Windows guard
 # GitHub has. It runs only for pull requests that change the guard, its helper or what the engine copies in the guard, and
 # by hand, so that it never holds up other pull requests or shows on main. Not a required check.
 on:
-  pull_request:
-    paths:
-      - apps/engine/native/windows/**
-      - apps/engine/src/guard.ts
-      - apps/engine/src/as-agent.ts
-      - apps/engine/src/attachments.ts
-      - apps/engine/src/windows-helper.ts
-      - apps/engine/src/network.ts
-      - apps/engine/test/windows-network.test.ts
-      - apps/engine/test/windows-helper.test.ts
-      - apps/engine/src/platform.ts
-      - apps/engine/test/windows-stop.test.ts
-      - apps/engine/src/adapters/antigravity.ts
-      - apps/engine/src/runner.ts
-      - apps/engine/src/engine.ts
-      - apps/engine/test/windows-antigravity.test.ts
-      - apps/engine/test/powershell-modules.test.ts
-      - apps/engine/src/no-debugger.ts
-      - apps/engine/test/no-debugger.test.ts
-      - apps/engine/test/guard-history.test.ts
-      - .github/workflows/windows-guard.yml
   workflow_dispatch:
 
 permissions:
@@ -33,7 +12,7 @@ permissions:
 jobs:
   windows-guard:
     runs-on: windows-11-arm
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -56,3 +35,30 @@ jobs:
           apps/engine/test/guard-history.test.ts
         env:
           VECDO_EXPECT_GUARD: "1"
+
+  changed:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Rust is on this image. Built in its folder, whose .cargo/config.toml keeps the telemetry of MXC off.
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - name: Developer mode off, as on the computer of a user
+        shell: pwsh
+        run: Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -Name AllowDevelopmentWithoutDevLicense -Value 0 -Type DWord
+      - run: >-
+          pnpm vitest run apps/engine/test/windows-network.test.ts apps/engine/test/task-caches.test.ts
+          apps/engine/test/windows-programs.test.ts apps/engine/test/long-paths.test.ts apps/engine/test/skill-install.test.ts
+          apps/engine/test/skills.test.ts apps/engine/test/context.test.ts apps/engine/test/mcp-tools.test.ts
+          apps/engine/test/network.test.ts apps/engine/test/agent-process.test.ts --reporter=verbose
+        env:
+          VECDO_EXPECT_GUARD: "1"
+      - if: always()
+        run: pnpm vitest run apps/engine/test/adapters.test.ts -t "claude" --reporter=verbose
