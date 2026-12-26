@@ -38,6 +38,7 @@ import {
   pullWord,
   sideOf,
   stoppedWords,
+  taskWord,
   typedNumber,
   whileBotLooks,
   withoutBot,
@@ -401,6 +402,11 @@ test('the board has a row for what is paused only while something is, or while t
   expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
   const one = { name: 'x' } as BotTask
   expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
+  expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
+    ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
+  ])
+  const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
+  expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
   const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
   expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
   expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')

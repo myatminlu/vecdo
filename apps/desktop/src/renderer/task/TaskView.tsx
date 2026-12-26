@@ -879,6 +879,7 @@ export function TaskView({
                   folder={task.workspace.path}
                   computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
                   onContinue={goOn}
+                  lined={chat.lined ?? null}
                   onRun={runInTerminal}
                   onReply={replyTo}
                   places={places}

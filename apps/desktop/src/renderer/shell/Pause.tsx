@@ -7,7 +7,16 @@ import { Confirm } from '../parts/Confirm.tsx'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button } from '../parts/parts.tsx'
 import styles from './Pause.module.css'
-import { bannerWords, isPaused, isWorking, jobsWords, type PauseView, pausedWords, pauseView } from './pause-plan.ts'
+import {
+  bannerWords,
+  isPaused,
+  isWorking,
+  jobsWords,
+  type PauseView,
+  pausedWords,
+  pauseView,
+  workingWords,
+} from './pause-plan.ts'
 import type { Task } from './plan.ts'
 
 // Pause all, Pause selected and Resume all, as the owner decided on 2026-12-18 (design B1): a row at the bottom of the
@@ -151,6 +160,7 @@ export function usePause({
     setChosen(next)
   }
 
+  const working = workingWords(view)
   const row = (
     <>
       {isPaused(view) && (
@@ -191,17 +201,19 @@ export function usePause({
           </button>
         </div>
       ) : (
-        view.working.length > 0 && (
+        working && (
           <div className={styles.row} data-pause="working">
-            <span className={styles.words}>{view.working.length} working</span>
-            <button
-              type="button"
-              className={styles.action}
-              title="Choose which tasks to pause"
-              onClick={() => setChosen(new Set())}
-            >
-              Select
-            </button>
+            <span className={styles.words}>{working}</span>
+            {view.working.length > 0 && (
+              <button
+                type="button"
+                className={styles.action}
+                title="Choose which tasks to pause"
+                onClick={() => setChosen(new Set())}
+              >
+                Select
+              </button>
+            )}
             <button
               type="button"
               className={`${styles.action} ${styles.secondary}`}
@@ -236,7 +248,10 @@ export function usePause({
     const { title, lines } = jobsWords(withJobs)
     const except = withJobs.map(({ chatId }) => chatId)
     // Without them nothing is left to pause, when only such tasks were chosen.
-    const others = chatIds === null ? view.working.length > except.length : chatIds.some((id) => !except.includes(id))
+    const others =
+      chatIds === null
+        ? view.working.length + view.soon.length > except.length
+        : chatIds.some((id) => !except.includes(id))
     dialog = (
       <Confirm
         key="jobs"
@@ -331,7 +346,7 @@ export function usePause({
 
   return {
     view,
-    row: isPaused(view) || view.pausing.length > 0 || view.working.length > 0 || chosen ? row : null,
+    row: isPaused(view) || view.pausing.length > 0 || working || chosen ? row : null,
     banner,
     dialog,
     selection: chosen ? { chosen, toggle } : null,

@@ -6,7 +6,9 @@ import {
   type Decision,
   EFFORT_NAMES,
   type Job,
+  type Lined,
   letDoLine,
+  linedWords,
   type News,
   pausedBy,
   problemsIn,
@@ -164,6 +166,7 @@ export function Conversation({
   folder,
   computer = false,
   onContinue,
+  lined = null,
   onRun,
   onReply,
   places = [],
@@ -212,6 +215,8 @@ export function Conversation({
   computer?: boolean
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
+  /** While the task waits for its turn to go on by itself: where it is in that line. */
+  lined?: Lined | null
   /** Runs a command of an answer in the terminal of the task. */
   onRun?: (command: string) => void
   /** Starts an answer to a point that the user decides, from the status at the end of an answer. */
@@ -840,6 +845,7 @@ export function Conversation({
           }
           return null
         })}
+        {lined && !turn && <Note>{linedWords(lined)}</Note>}
         {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
       </div>
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}

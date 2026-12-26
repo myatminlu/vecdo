@@ -1548,6 +1548,17 @@ export function goesOnAt(until: number | null, now = Date.now()): string {
   return `It goes on by itself ${day ? 'at ' : 'on '}${when}, when the limit resets.`
 }
 
+/** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */
+export const GOES_ON_SOON = 'Goes on soon'
+
+/** The same in a sentence, for its chat. */
+export function linedWords({ before, waitsFor }: Pick<Lined, 'before' | 'waitsFor'>): string {
+  const busy = waitsFor === 'computer' ? ' This computer is very busy, so that takes longer.' : ''
+  if (before === 0) return busy ? `It goes on by itself in a few minutes.${busy}` : 'It goes on by itself in a moment.'
+  const first = before === 1 ? 'one other task' : `${before} other tasks`
+  return `It goes on by itself after ${first}.${busy}`
+}
+
 /** The words of a turn that waits for what its agent runs in the background (`jobs`), the same in every client. */
 export function waitingFor(jobs: Job[]): string {
   const [only] = jobs
@@ -3014,6 +3025,19 @@ export const Rests = z.object({
 })
 export type Rests = z.infer<typeof Rests>
 
+/**
+ * A task that goes on by itself, like after a shutdown or when its limit has reset, and waits for its turn: they start
+ * one after the other, so that many at once do not slow the computer down. What the user starts never waits.
+ */
+export const Lined = z.object({
+  since: z.int(),
+  /** How many go on before it. */
+  before: z.int().min(0),
+  /** `turn`: a while after the one before. `computer`: it is very busy, so that takes longer, but never for ever. */
+  waitsFor: z.enum(['turn', 'computer']),
+})
+export type Lined = z.infer<typeof Lined>
+
 export const Chat = z.object({
   id: Id,
   workspaceId: Id,
@@ -3040,6 +3064,8 @@ export const Chat = z.object({
    * Older engines do not say it.
    */
   rests: Rests.nullable().optional(),
+  /** While it waits for its turn to go on by itself. Older engines do not say it. */
+  lined: Lined.optional(),
   /** When a turn last started or ended, or a decision was asked or answered. For "2m ago" in a list. */
   updatedAt: z.int(),
   /** The newest `context.updated` of the chat, so that a list or a late client does not read the whole chat. */
@@ -3542,6 +3568,8 @@ export const BotTask = z.object({
   asksBot: z.literal(true).optional(),
   /** Whose agent stopped it, where it was not the user: one of another task, or Vecdo Bot. */
   stoppedBy: z.enum(['task', 'bot']).optional(),
+  /** While it waits for its turn to go on by itself, see `Lined`. */
+  lined: Lined.optional(),
   /** When something of it last changed. */
   at: z.int(),
 })
@@ -3641,6 +3669,8 @@ export const BotBoard = z.object({
   tasks: z.int().min(0),
   projects: z.int().min(0),
   working: z.array(BotTask),
+  /** They go on by themselves, one after the other (`Lined`), in that order. Older engines do not say it. */
+  lined: z.array(BotTask).optional(),
   paused: z.array(BotTask),
   waiting: z.array(BotTask),
   /** Since midnight. */

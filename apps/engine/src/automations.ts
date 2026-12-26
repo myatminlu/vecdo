@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import {
   type Automation,
   type AutomationRun,
+  type Chat,
   isPaused,
   latestDue,
   type News,
@@ -467,7 +468,8 @@ export class Automations {
   }
 
   /** Whether a chat still goes on: it works, waits for the user, or waits for its limit to reset to go on by itself. */
-  #going(chat: { status: string; lastTurn: { failure: { reason: string } | null } | null }): string | null {
+  #going(chat: Pick<Chat, 'status' | 'lastTurn' | 'lined'>): string | null {
+    if (chat.lined) return 'The run before still waited for its turn to go on.'
     if (chat.status === 'running') return 'The run before still worked.'
     if (chat.status === 'waiting') return 'The run before still waited for you.'
     if (chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit' && this.#store.getSettings().goOnAtReset)

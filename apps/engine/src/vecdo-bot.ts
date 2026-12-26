@@ -1449,7 +1449,8 @@ export class VecdoBot implements BotWakes {
     const bot = this.get()
     const { board, stopped } = bot
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
-    const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
+    const { working, lined = [], waiting, failed, paused, finished } = board
+    const all = [...working, ...lined, ...waiting, ...failed, ...paused, ...finished]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({

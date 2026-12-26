@@ -219,6 +219,13 @@ test('what went wrong or stands still is told with why, until somebody goes on w
   expect([of('Asks')?.detail, of('Watches')?.detail]).toEqual(['Which colour?', 'Sign in to the bank'])
   expect([of('Limit')?.until, of('Late')?.until]).toEqual([BEGAN + 10 * HOUR, null])
 
+  // It waits for its turn to go on by itself: nothing is wrong with it for now.
+  store.setLined(broke.chatId, { since: at, before: 0, waitsFor: 'computer' })
+  expect(trouble(at).filter((line) => /Broke/.test(line))).toEqual([])
+  expect(report(at).working).toBe(2)
+  store.setLined(broke.chatId, null)
+  expect(trouble(at).filter((line) => /Broke/.test(line))).toHaveLength(1)
+
   // Somebody went on with it, or put it away: it is not as it was any more.
   turn(broke.chatId, at)
   store.archiveWorkspace(mine.workspaceId, at)

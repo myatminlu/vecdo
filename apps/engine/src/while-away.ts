@@ -283,6 +283,11 @@ function troubleOf(
       else found.push({ task, is, known: is.at === still ? still + known.stuckMs : is.at })
       continue
     }
+    // It goes on by itself at its turn, so it neither stands still nor needs anyone.
+    if (chat.lined) {
+      working.add(workspace.id)
+      continue
+    }
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue

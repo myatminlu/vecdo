@@ -80,6 +80,7 @@ import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
+import type { LineTimes } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
@@ -160,6 +161,11 @@ interface Options {
    * and otherwise it never is. The times are shorter in tests.
    */
   checkQueue?: { crowded?: Crowded; patienceMs?: number; lookMs?: number }
+  /**
+   * How long tasks that go on by themselves wait for each other (`start-line.ts`). Whether the computer is very busy
+   * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
+   */
+  startLine?: LineTimes
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -485,6 +491,7 @@ export async function startEngine(
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
     retryMs: options.goOnRetryMs,
+    line: { crowded: options.checkQueue?.crowded, ...options.startLine },
   })
   // At the time that the user set, the agents of an account stop and their tasks go on with another login.
   const accountPauses = new AccountPauses({
@@ -1146,6 +1153,7 @@ export async function startEngine(
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       voice.close()
+      goingOn.rest()
       accountPauses.close()
       automations.close()
       followUps.close()

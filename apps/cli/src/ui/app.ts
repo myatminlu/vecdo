@@ -31,6 +31,7 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  GOES_ON_SOON,
   isPaused,
   LOW_LEFT,
   leftNow,
@@ -302,12 +303,14 @@ class App {
       return
     }
     const tasks = await listTasks(this.#client)
-    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status).length
+    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
+    const soon = tasks.filter(({ chat }) => chat.lined).length
     const open = count('running')
     const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
+      soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
@@ -903,7 +906,7 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = waitsForUser(chat) ? 'waiting for you' : chat.status
+      const status = waitsForUser(chat) ? 'waiting for you' : chat.lined ? GOES_ON_SOON.toLowerCase() : chat.status
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,

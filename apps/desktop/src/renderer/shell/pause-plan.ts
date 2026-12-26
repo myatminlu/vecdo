@@ -15,6 +15,8 @@ export const isWorking = ({ status }: Pick<Chat, 'status'>) => status === 'runni
 export interface PauseView {
   /** The tasks that work and are not being paused yet, which "Pause all" would pause. */
   working: Task[]
+  /** Those that wait for their turn to go on by themselves, which "Pause all" keeps from it. */
+  soon: Task[]
   /** Those whose agent still ends the step that runs. */
   pausing: Task[]
   paused: Task[]
@@ -45,6 +47,7 @@ export function pauseView(
   ]
   return {
     working: live.filter(({ chat }) => isWorking(chat) && !pause.pausing.includes(chat.id)),
+    soon: live.filter(({ chat }) => chat.lined),
     pausing,
     paused,
     since: times.length > 0 ? Math.min(...times) : null,
@@ -57,6 +60,13 @@ export function pauseView(
 export const isPaused = ({ paused, held }: PauseView) => paused.length > 0 || held
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+
+/** The row of the sidebar while tasks work, like "2 working · 5 soon", with those that go on by themselves in a while. */
+export function workingWords({ working, soon }: PauseView): string {
+  if (soon.length === 0) return working.length > 0 ? `${working.length} working` : ''
+  if (working.length > 0) return `${working.length} working · ${soon.length} soon`
+  return `${soon.length} ${soon.length === 1 ? 'goes' : 'go'} on soon`
+}
 
 /** The row of the sidebar while tasks are paused, like "3 paused · 2:02 pm". */
 export function pausedWords({ paused, since }: PauseView): string {

@@ -5,7 +5,14 @@ import { act, createElement, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test } from 'vitest'
 import { stateOf } from '../src/renderer/project/plan.ts'
-import { bannerWords, jobsWords, NO_PAUSE, pausedWords, pauseView } from '../src/renderer/shell/pause-plan.ts'
+import {
+  bannerWords,
+  jobsWords,
+  NO_PAUSE,
+  pausedWords,
+  pauseView,
+  workingWords,
+} from '../src/renderer/shell/pause-plan.ts'
 import { DEFAULT_VIEW, isUnreadChat, type Task, tabMark, taskGroups } from '../src/renderer/shell/plan.ts'
 import { applyChange, NO_DATA } from '../src/renderer/state/engine-state.ts'
 import { transcript } from '../src/renderer/task/transcript.ts'
@@ -65,6 +72,14 @@ test('what works can be paused, and what is paused says since when and what is h
   const working = pauseView([build, ask, done], NO_PAUSE)
   expect(working).toMatchObject({ working: [build, ask], pausing: [], paused: [], since: null, held: false })
 
+  expect(workingWords(working)).toBe('2 working')
+  // After a restart "Pause all" is there too while none works yet and they only wait for their turn.
+  const cutOff = task('Cut off', 'interrupted')
+  const soon = { ...cutOff, chat: { ...cutOff.chat, lined: { since: AT, before: 0, waitsFor: 'turn' as const } } }
+  expect(workingWords(pauseView([build, soon], NO_PAUSE))).toBe('1 working · 1 soon')
+  expect(workingWords(pauseView([soon, done], NO_PAUSE))).toBe('1 goes on soon')
+  expect(workingWords(pauseView([cutOff, done], NO_PAUSE))).toBe('')
+
   // While their agents end the step that runs, they are neither to pause again nor paused yet.
   const pausing = pauseView([build, ask, done], { all: AT, pausing: [build.chat.id], kept: 0 })
   expect(pausing).toMatchObject({ working: [ask], pausing: [build], held: true })
@@ -108,6 +123,11 @@ test('a paused task has its own mark, heading and words, and the engine says wha
   expect(isUnreadChat({ ...unseen, status: 'paused' })).toBe(false)
   expect(tabMark({ ...unseen, status: 'paused' }, 'red', false)).toBeNull()
   expect(isUnreadChat({ ...unseen, status: 'stopped' })).toBe(true)
+  // Nor is one that goes on by itself in a while: a restart makes nothing unread.
+  const lined = { since: AT, before: 3, waitsFor: 'computer' as const }
+  expect(isUnreadChat({ ...unseen, status: 'interrupted' })).toBe(true)
+  expect(isUnreadChat({ ...unseen, status: 'interrupted', lined })).toBe(false)
+  expect(tabMark({ ...unseen, status: 'interrupted', lined }, 'red', false)).toBeNull()
   const pause: PauseState = { all: AT, pausing: [], kept: 1 }
   expect(applyChange(NO_DATA, { kind: 'pause', pause }).pause).toEqual(pause)
   expect(jobsWords([{ title: 'Server', jobs: ['pnpm dev', 'tail -f log'] }])).toEqual({

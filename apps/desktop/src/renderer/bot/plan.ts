@@ -11,6 +11,7 @@ import {
   type Chat,
   type ChatEvent,
   type Decision,
+  GOES_ON_SOON,
   isPaused,
   lasted,
   ledTasks,
@@ -355,7 +356,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
 ]
 
 /** The colour of a state on the board, one of the status colours of the app. */
-export type Tone = 'working' | 'paused' | 'waiting' | 'done' | 'failed'
+export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'
 
 export interface BoardRow {
   key: Tone
@@ -363,25 +364,30 @@ export interface BoardRow {
   tasks: BotTask[]
 }
 
-/** The first part of the board: how many tasks of all projects do what. Paused shows only while something is. */
+/** The first part of the board: how many tasks of all projects do what. Some lines show only while something is in them. */
 export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
   const rows: BoardRow[] = [
     { key: 'working', name: 'Working', tasks: board.working },
+    { key: 'next', name: GOES_ON_SOON, tasks: board.lined ?? [] },
     { key: 'paused', name: 'Paused', tasks: board.paused },
     { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
     { key: 'done', name: 'Finished today', tasks: board.finished },
     { key: 'failed', name: 'Failed', tasks: board.failed },
   ]
-  return rows.filter(({ key, tasks }) => key !== 'paused' || tasks.length > 0 || stopped?.by === 'user')
+  return rows.filter(
+    ({ key, tasks }) =>
+      tasks.length > 0 || (key !== 'next' && key !== 'paused') || (key === 'paused' && stopped?.by === 'user'),
+  )
 }
 
 /** How a task on the board stands, in a word, and its colour. */
-export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'>): {
+export function taskWord({ status, asksBot, lined }: Pick<BotTask, 'status' | 'asksBot' | 'lined'>): {
   text: string
   tone: Tone | null
 } {
   // What only the bot is asked waits for nobody yet, as in the lines of the board.
   if (status === 'running' || asksBot) return { text: 'Working', tone: 'working' }
+  if (lined) return { text: GOES_ON_SOON, tone: 'next' }
   switch (status) {
     case 'waiting':
       return { text: 'Waits for you', tone: 'waiting' }
@@ -401,7 +407,7 @@ export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'
 }
 
 /** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'paused', 'done']
+const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'paused', 'done']
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
 export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {

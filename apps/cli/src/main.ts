@@ -1015,13 +1015,20 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
       for (const workspace of inProject) {
         const chat = chats.findLast((c) => c.workspaceId === workspace.id)
         const turn = chat?.lastTurn
-        const status = chat && waitsForUser(chat) ? 'waiting' : (chat?.status ?? 'new')
+        const status = chat && waitsForUser(chat) ? 'waiting' : chat?.lined ? 'goes on' : (chat?.status ?? 'new')
         const account = accounts.find((a) => a.id === turn?.accountId)
         const who = account ? `${account.family} ${account.label}` : ''
         console.log(`  ${taskName(workspace).padEnd(width)}  ${status.padEnd(11)}  ${dim(who)}`)
       }
     }
-    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted')) {
+    const soon = chats.filter(({ lined }) => lined).length
+    if (soon > 0)
+      console.log(
+        dim(
+          `\n${soon} ${soon === 1 ? 'goes' : 'go'} on by ${soon === 1 ? 'itself' : 'themselves'}, one after the other.`,
+        ),
+      )
+    if (chats.some((chat) => chat.lastTurn?.status === 'interrupted' && !chat.lined)) {
       console.log(dim('\nGo on with what was interrupted: vecdo continue'))
     }
     if (chats.some((chat) => chat.status === 'paused')) console.log(dim('\nGo on with what is paused: vecdo resume'))

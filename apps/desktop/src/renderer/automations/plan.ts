@@ -5,6 +5,7 @@ import {
   type AutomationTrigger,
   type Chat,
   GithubEvent,
+  GOES_ON_SOON,
   type McpServer,
   type News,
   nextDue,
@@ -57,6 +58,7 @@ export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; 
   const chat = chats.find(({ id }) => id === run.chatId)
   if (!chat) return { state: 'stopped', words: 'Its task was deleted' }
   if (waitsForUser(chat)) return { state: 'waiting', words: 'Waits for you' }
+  if (chat.lined) return { state: 'stopped', words: GOES_ON_SOON }
   switch (chat.status) {
     case 'new':
     case 'running':

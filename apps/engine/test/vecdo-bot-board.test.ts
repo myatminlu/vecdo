@@ -75,6 +75,23 @@ test('the board tells what it leads apart from the rest, and no words of a task'
   expect(text).not.toContain('Boom')
 })
 
+test('those that go on by themselves have a part of their own, which says to leave them', () => {
+  const lined = { since: 0, before: 0, waitsFor: 'turn' as const }
+  const mine = task(1, { status: 'interrupted', name: 'Mine', lined })
+  const theirs = task(2, { status: 'failed', name: 'Theirs', led: false, lined: { ...lined, before: 1 } })
+  const text = boardText(board({ tasks: 2, projects: 1, lined: [mine, theirs] }))
+  const [led = '', others = ''] = text.split("## The owner's own")
+  const heading = 'Go on by themselves, one after the other, so leave them (1):'
+  expect(led).toContain(heading)
+  expect(led).toContain('"Mine"')
+  expect(others).toContain(heading)
+  expect(others).toContain('"Theirs"')
+  expect(text).not.toContain('Failed (')
+  expect(todoText(`# Shop\n- [ ] It (${mine.chatId.slice(0, 8)})`, [mine])).toContain(
+    'ENGINE: goes on by itself at its turn',
+  )
+})
+
 test('the todo list shows the true state of each task, whatever is ticked', () => {
   const done = task(1, { status: 'failed', name: 'API' })
   const id = done.chatId.slice(0, 8)

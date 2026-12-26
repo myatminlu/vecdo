@@ -15,6 +15,7 @@ import {
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
 import type { Decisions } from './decisions.ts'
+import { GOES_ON_ITSELF } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
@@ -167,7 +168,7 @@ export class VoiceTools {
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
     const words = wants ? ` It wants ${wants.what}: ${own(wants.words)}` : said
     const kept = wants ? ` It wants ${wants.what}.` : ''
-    const now = `${NOW[wants ? 'waiting' : status]}, ${agoOf(sinceOf(chat), this.#now())}`
+    const now = `${wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : NOW[status]}, ${agoOf(sinceOf(chat), this.#now())}`
     return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}.${quiet ? kept : words}`
   }
 

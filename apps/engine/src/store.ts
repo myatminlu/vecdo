@@ -53,6 +53,7 @@ import {
   type LetDo,
   type LimitCheck,
   type LimitWindow,
+  type Lined,
   lastStatusJson,
   leadsProject,
   ledTasks,
@@ -408,6 +409,8 @@ export class Store {
   readonly #changeListeners = new Set<(change: Change) => void>()
   /** The running turns whose agent has ended an answer and waits for its commands, or did, with what it asked last. */
   readonly #resting = new Map<string, { turnId: string; rests: Rests | null; asked: Rests['todo'] }>()
+  /** The chats that wait for their turn to go on by themselves, as `start-line.ts` has them. */
+  readonly #lined = new Map<string, Lined>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
   readonly #stops = new Map<string, StoppedByAgent | null>()
   /** When old checks of limits were last removed. */
@@ -2065,6 +2068,13 @@ export class Store {
     return before.rests !== null
   }
 
+  /** Where a chat is in the line of those that go on by themselves (`start-line.ts`), `null` when it is not in it. */
+  setLined(id: string, lined: Lined | null): void {
+    if (lined) this.#lined.set(id, lined)
+    else if (!this.#lined.delete(id)) return
+    if (this.findChat(id)) this.#chatChanged(id)
+  }
+
   /** By the user, or by its agent after the first answer. Either way the agent does not write another one. */
   renameChat(id: string, title: string): Chat {
     this.getChat(id)
@@ -2189,7 +2199,9 @@ export class Store {
     // Only for the one chat that needs it, because it reads the events of the turn.
     const isBot = lastTurn !== null && chat.id === this.getBot().chatId
     const byUser = isBot ? { byUser: this.#userWroteLast(eq(events.turnId, lastTurn.id)) !== null } : {}
+    const lined = this.#lined.get(chat.id)
     return {
+      ...(lined ? { lined } : {}),
       ...{ ...chat, ...byUser, context, lastTurn, lastSeq: last?.seq ?? 0, status, waitingFor: waiting ?? null },
       rests: status === 'running' ? this.#restsOf(chat.id, lastTurn?.id) : null,
       ...{ updatedAt: Math.max(...times.map((time) => time ?? 0)), continues: about },

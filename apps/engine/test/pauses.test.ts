@@ -67,7 +67,12 @@ async function setup({ pauseGraceMs }: { pauseGraceMs?: number } = {}) {
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 50,
+          startLine: { gapMs: 0 },
+        },
         ...(pauseGraceMs === undefined ? {} : { pauseGraceMs }),
         online: async () => net.online,
         automations: { tickMs: 40, now: () => clock.now },
