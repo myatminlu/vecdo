@@ -46,7 +46,18 @@ interface Names {
   moves: boolean
   /** Where it begins to set variables in ways that Vecdo does not follow. */
   unsure: number
+  /** What the drives that it makes stand for, by their names in small letters. */
+  drives: Map<string, string>
+  /** It goes to a place that is no folder, like a key of the registry, `maybe` where Vecdo cannot tell it. */
+  goes: 'no' | 'maybe' | 'yes'
+  /** Where the blocks begin in which it goes anywhere. */
+  moving: Set<number>
+  /** A block that may run later, like that of a function, goes to such a place. */
+  goesLater: boolean
 }
+
+/** Where a command runs: in a folder, in another place, like a key of the registry, or `null` where Vecdo cannot tell. */
+type Where = 'folder' | { place: string } | null
 
 /** The home folder and the folder of the line inside of values, until it is known where in a word they stand. */
 const HOME = '\ue000'
@@ -106,7 +117,14 @@ const ALIASES: Record<string, string> = {
   ...{ sal: 'set-alias', nal: 'new-alias', sajb: 'start-job', icm: 'invoke-command', tee: 'tee-object' },
   ...{ cd: 'set-location', chdir: 'set-location', sl: 'set-location', pushd: 'push-location', popd: 'pop-location' },
   ...{ icim: 'invoke-cimmethod', iwmi: 'invoke-wmimethod', ipmo: 'import-module' },
+  ...{ sp: 'set-itemproperty', cpp: 'copy-itemproperty', mp: 'move-itemproperty', rnp: 'rename-itemproperty' },
+  ...{ cpi: 'copy-item', cp: 'copy-item', copy: 'copy-item', mi: 'move-item', mv: 'move-item', move: 'move-item' },
+  ...{ rni: 'rename-item', ren: 'rename-item', ndr: 'new-psdrive', mount: 'new-psdrive' },
 }
+
+/** What a place begins with that is a folder, whatever else is in the word. */
+const IN_FOLDERS =
+  /^(?:[\\/~\ue000\ue001]|[a-z]:|\$\{?(?:PSScriptRoot|PWD|HOME|env:(?:temp|tmp|home|userprofile|appdata|localappdata|programdata|programfiles|systemroot|windir|systemdrive|public|onedrive|github_workspace))\b)/i
 
 /** The parameters with a value that every command of PowerShell has, with their short names. */
 const COMMON =
@@ -117,6 +135,18 @@ const VALUED: Record<string, string> = {
   'clear-content': 'path literalpath lp pspath filter include exclude credential stream',
   'clear-item': 'path literalpath lp pspath filter include exclude credential',
   'remove-itemproperty': 'path literalpath lp pspath name filter include exclude credential',
+  'set-itemproperty': 'path literalpath lp pspath name value type inputobject filter include exclude credential',
+  'new-itemproperty': 'path literalpath lp pspath name value propertytype type filter include exclude credential',
+  'copy-itemproperty': 'path literalpath lp pspath destination name filter include exclude credential',
+  'move-itemproperty': 'path literalpath lp pspath destination name filter include exclude credential',
+  'rename-itemproperty': 'path literalpath lp pspath name newname filter include exclude credential',
+  'copy-item': 'path literalpath lp pspath destination filter include exclude credential fromsession tosession',
+  'move-item': 'path literalpath lp pspath destination filter include exclude credential',
+  'rename-item': 'path literalpath lp pspath newname credential',
+  'set-location': 'path literalpath lp pspath stackname',
+  'push-location': 'path literalpath lp pspath stackname',
+  'pop-location': 'stackname',
+  'new-psdrive': 'name psprovider root description scope credential',
   'get-childitem': 'path literalpath lp pspath filter include exclude depth attributes',
   'get-item': 'path literalpath lp pspath filter include exclude credential stream',
   'resolve-path': 'path literalpath lp pspath relativebasepath credential',
@@ -147,6 +177,15 @@ const ALONE: Record<string, string> = {
   'get-item': 'force',
   'split-path': 'parent leaf leafbase qualifier noqualifier extension resolve isabsolute',
   'new-item': 'force',
+  'set-itemproperty': 'force passthru',
+  'new-itemproperty': 'force',
+  'copy-item': 'force recurse container passthru',
+  'move-item': 'force passthru',
+  'rename-item': 'force passthru',
+  'set-location': 'passthru',
+  'push-location': 'passthru',
+  'pop-location': 'passthru',
+  'new-psdrive': 'persist',
   'import-module': 'force global passthru ascustomobject noclobber disablenamechecking skipeditioncheck',
   'select-object': 'unique wait',
   'sort-object': 'descending unique stable',
@@ -161,7 +200,6 @@ const AUTOMATIC = new Set(
 
 /** What passes on what a pipe gives it, or some of it. */
 const PASSES_ON = new Set(['where-object', 'sort-object', 'select-object', 'get-unique', 'tee-object'])
-const CHANGES_FOLDER = new Set(['set-location', 'push-location', 'pop-location'])
 /** What has the names of files and folders as they are, of a file that PowerShell found. */
 const NAMES_ITSELF = /^(fullname|pspath|path|providerpath|literalpath|resolvedpath)$/i
 /** The drives of PowerShell that have no files, and nothing that stays after the line. */
@@ -179,7 +217,10 @@ const isAbsolute = (path: string) => /^(?:[\\/~\ue000]|[a-z]:)/i.test(path)
 /** The calls of a line of PowerShell, in the order in which their words end. */
 export function readPowerShell(text: string): Call[] {
   if (PLACES.test(text)) throw new UnreadableLine('The line has letters that Vecdo uses itself.')
-  const none = (): Names => ({ sets: new Map(), aliases: new Map(), moves: false, unsure: Number.POSITIVE_INFINITY })
+  const none = (): Names => ({
+    ...{ sets: new Map(), aliases: new Map(), moves: false, unsure: Number.POSITIVE_INFINITY },
+    ...{ drives: new Map(), goes: 'no', moving: new Set(), goesLater: false },
+  })
   const names = none()
   // The folder of .NET, which is another than that of PowerShell.
   if (/\bcurrentdirectory\s*=|\bsetcurrentdirectory\b/i.test(text)) names.moves = true
@@ -206,6 +247,12 @@ class Reader {
   #item: Value | null = null
   /** The block runs in a folder that Vecdo does not know, like one of Start-Job. */
   #away = false
+  /** Where the next command runs, and where Pop-Location goes back to. */
+  #where: Where = 'folder'
+  #left: Where[] = []
+  /** Where the blocks around it begin, and whether one of them may run later. */
+  #blocks: number[] = []
+  #later = false
 
   constructor(text: string, names: Names, before: Names | null) {
     this.#text = text
@@ -347,7 +394,7 @@ class Reader {
         this.#space(true)
         if (this.#char() === '(') this.#parameters()
         this.#space(true)
-        this.#block(null)
+        this.#block(null, 'later')
         return null
       }
       case 'foreach':
@@ -368,7 +415,7 @@ class Reader {
           this.#scope(() => this.#statements(')'))
           this.#space(true)
         }
-        if (this.#char() === '{') this.#block(keyword === 'catch' || keyword === 'trap' ? null : this.#item)
+        if (this.#char() === '{') this.#block(keyword === 'catch' || keyword === 'trap' ? null : this.#item, 'here')
         return unknown(this.#since(from))
       }
     }
@@ -387,7 +434,7 @@ class Reader {
       this.#expect(')')
       this.#set(name[1] ?? name[2] ?? '', { ...value, each: true })
       this.#space(true)
-      this.#block(this.#item)
+      this.#block(this.#item, 'here')
     })
   }
 
@@ -413,7 +460,7 @@ class Reader {
         if (c === '') throw new UnreadableLine('The line ends too early.')
         const from = this.#at
         if (c === ';') this.#at++
-        else if (c === '{') this.#block(null)
+        else if (c === '{') this.#block(null, 'here')
         else if (startsValue(c)) this.#operand()
         else this.#bare('')
         if (this.#at === from) throw new UnreadableLine('Vecdo cannot follow the switch.')
@@ -432,17 +479,89 @@ class Reader {
       this.#unset(braced ?? name ?? '')
   }
 
-  /** A script block { … }: its commands are read here, wherever it runs. */
-  #block(item: Value | null): Value {
+  /** A script block { … }: its commands are read here, wherever it runs, `here` for one that a statement runs in its place. */
+  #block(item: Value | null, runs: 'here' | 'later' = 'later'): Value {
     if (this.#char() !== '{') throw new UnreadableLine('The line has no { where one belongs.')
-    this.#at++
-    const outer = this.#item
+    const from = this.#at++
+    const outer = { item: this.#item, where: this.#where, left: this.#left, later: this.#later }
+    const goes = this.#before !== null && this.#before.goes !== 'no'
+    const somewhere: Where = goes ? null : 'folder'
     this.#item = item
+    // Another round of a loop, or one that runs later, may begin anywhere where the line goes.
+    if (runs === 'later' || this.#before?.moving.has(from)) this.#where = somewhere
+    this.#left = [...this.#left]
+    this.#later ||= runs === 'later'
+    this.#blocks.push(from)
     try {
       return { words: ['{}'], block: this.#scope(() => this.#statements('}')) }
     } finally {
-      this.#item = outer
+      this.#blocks.pop()
+      const moved = this.#names.moving.has(from)
+      this.#item = outer.item
+      this.#where = moved ? somewhere : outer.where
+      this.#left = moved ? [] : outer.left
+      this.#later = outer.later
     }
+  }
+
+  // Places.
+
+  /**
+   * The word of a path with the key of the registry, or the place of another drive, that it means: a drive that the line
+   * made by what it stands for, and a name alone from where the line is. `$()` for a part that Vecdo cannot tell.
+   */
+  #placed(word: string): string {
+    const [, drive = '', rest = ''] = /^(\w+):(?!:)[\\/]?(.*)$/s.exec(word) ?? []
+    const root = drive === '' ? undefined : this.#before?.drives.get(drive.toLowerCase())
+    if (root !== undefined) return within(root, rest)
+    if (IN_FOLDERS.test(word) && word !== '~') {
+      // The place where the line is, also by its variable.
+      const [, here, more = ''] = /^(\ue001|\$PWD|\$\{PWD\})[\\/]?(.*)$/is.exec(word) ?? []
+      return here === undefined ? word : this.#from(more, word)
+    }
+    return drive !== '' || word.includes('::') || /^[$`]/.test(word) ? word : this.#from(word, word)
+  }
+
+  #from(rest: string, word: string): string {
+    const where = this.#before?.goesLater ? null : this.#where
+    if (where === 'folder') return word
+    return where === null ? within('$()', rest) : within(where.place, rest)
+  }
+
+  /** Whether the line goes to a key of the registry for sure, so that a name alone may be one. */
+  #isInKey(): boolean {
+    return this.#before?.goes === 'yes' && (this.#before.goesLater || this.#where !== 'folder')
+  }
+
+  /** Goes where a command like Set-Location goes: the word of the place where it is no folder. */
+  #goTo(name: string, target: Value | undefined, stack: boolean): string | undefined {
+    this.#names.moves = true
+    for (const block of this.#blocks) this.#names.moving.add(block)
+    const [word, ...others] = target ? this.#final(target) : []
+    let place: string | undefined
+    if (name === 'pop-location')
+      this.#where =
+        (stack ? undefined : this.#left.pop()) ??
+        (this.#before === null || this.#before.goes === 'no' ? 'folder' : null)
+    else {
+      if (name === 'push-location') this.#left.push(stack ? null : this.#where)
+      if (word === undefined && name === 'push-location') return undefined
+      const to = word === undefined ? '' : this.#placed(word)
+      if (word === undefined || others.length > 0 || /^[-+]\d*$/.test(word))
+        this.#where = this.#where === 'folder' && word === undefined ? 'folder' : null
+      else if (IN_FOLDERS.test(to)) this.#where = 'folder'
+      else if (/^[$`]/.test(to)) this.#where = null
+      else if (/^\w{2,}:|::/.test(to)) {
+        this.#where = { place: to }
+        place = to
+      } else this.#where = 'folder'
+    }
+    if (this.#where !== 'folder') {
+      const sure = this.#where !== null && /^(?:hk\w+:|(?:[\w.]+\\)?registry::)/i.test(this.#where.place)
+      if (sure || this.#names.goes === 'no') this.#names.goes = sure ? 'yes' : 'maybe'
+      if (this.#later) this.#names.goesLater = true
+    }
+    return place
   }
 
   // Variables.
@@ -842,8 +961,15 @@ class Reader {
     else if (/^delete(?:file|folder|directory)$/.test(method)) this.#deletes(first)
     else if (/^deletesubkey(?:tree)?$/.test(method)) this.#push(['Remove-ItemProperty', ...this.#final(first)])
     // A key of the registry that is opened to write in it, or made: what goes in there is not in this call.
-    else if (method === 'createsubkey' || (method === 'opensubkey' && more.length > 0))
-      this.#push(['Set-ItemProperty', ...this.#final(first), '$()', '$()'])
+    else if (method === 'createsubkey' || (method === 'opensubkey' && more.length > 0)) {
+      const keys = this.#final(first)
+      this.#push(['Set-ItemProperty', ...keys, '$()', '$()'])
+      return { words: keys.map((key) => `Registry::${key}`), kind: 'path' }
+    }
+    // Of a key of the registry, like (Get-Item HKCU:\\…).SetValue('name', 'value').
+    else if (method === 'setvalue' && more.length > 0) this.#writesKey(value, first, more[0])
+    // Of $ExecutionContext.SessionState.Path.
+    else if (/^(?:set|push|pop)\w*location$/.test(method)) this.#goTo('set-location', first, false)
     // Of WScript.Shell, whose shortcut is written by Save, and of System.Net.WebClient.
     else if (method === 'createshortcut') this.#push(['Set-Content', ...this.#final(first), '$()'])
     else if (/^downloadfile(?:async|taskasync)?$/.test(method))
@@ -886,7 +1012,11 @@ class Reader {
     } else if (/scriptblock$/.test(type) && method === 'create') this.#runs(first)
     else if (type === 'microsoft.win32.registry' && method === 'setvalue')
       this.#push(['Set-ItemProperty', ...given.slice(0, 3).flatMap((each) => this.#final(each))])
-    else if (type === 'environment' && method === 'getfolderpath' && /^(?:common)?startup$/i.test(first.words[0] ?? ''))
+    else if (
+      type === 'environment' &&
+      method === 'getfolderpath' &&
+      /^(?:(?:common)?startup|7|24)$/i.test(first.words[0] ?? '')
+    )
       return { words: ['$env:APPDATA\\Microsoft\\Windows\\Start Menu\\Programs\\Startup'], kind: 'path' }
     else if (type === 'environment' && method === 'setenvironmentvariable') {
       this.#push(['Set-Item', ...this.#final(first).map((name) => `env:${name}`), ...this.#final(second)])
@@ -1187,10 +1317,16 @@ class Reader {
       case 'clear-content': {
         const all = together([paths(), ...splat, ...(pipe ? [pipe.value] : [])])
         const given = all.words.length > 0 || (!pipe && places.length === 0 && named.size === 0) ? all : NOTHING_SAID
-        const words = this.#final(given).map((word) =>
-          word.replace(/^(?:microsoft\.powershell\.core\\)?filesystem::/i, ''),
-        )
-        const others = words.filter((word) => OTHER_DRIVE.test(word) && !HARMLESS_DRIVE.test(word))
+        const words = this.#final(given)
+          .map((word) => word.replace(/^(?:microsoft\.powershell\.core\\)?filesystem::/i, ''))
+          .map((word) => {
+            const placed = this.#placed(word)
+            return placed.startsWith('$()') && !this.#isInKey() ? word : placed
+          })
+        // No file has what Clear-Item clears, so one that Vecdo cannot tell may be a key.
+        const isOther = (word: string) =>
+          name === 'clear-item' && /^\$/.test(word) ? !IN_FOLDERS.test(word) : OTHER_DRIVE.test(word)
+        const others = words.filter((word) => isOther(word) && !HARMLESS_DRIVE.test(word))
         const own = words.filter((word) => !others.includes(word))
         // Like a key of the registry.
         if (others.length > 0) this.#push(['Remove-ItemProperty', ...others])
@@ -1268,12 +1404,14 @@ class Reader {
       case 'set-item':
       case 'new-item': {
         const path = paths()
-        // An alias, like Set-Item alias:g git.
-        const [alias] = path.words
-        if (alias !== undefined && /^alias:/i.test(alias))
-          this.#alias(alias.replace(/^alias:[\\/]?/i, ''), named.get('value') ?? places[1])
         const child = named.get('name')
         const result = push(this.#flat(program, given))
+        const [own, ...others] = places
+        const key =
+          named.get('path') ?? named.get('literalpath') ?? named.get('lp') ?? named.get('pspath') ?? pipe?.value ?? own
+        const at = key && child && name === 'new-item' ? joined(key, child) : (key ?? child)
+        const text = named.get('value') ?? (name === 'set-item' ? (key === own ? others : places)[0] : undefined)
+        if (at && text) this.#writesKey(at, { words: ['(default)'] }, text, pipe !== null)
         const value = child && path.words.length > 0 ? joined(path, child) : (child ?? path)
         if (name === 'set-item' || value.words.length === 0) return result
         return { ...result, value: { words: value.words, kind: 'path', maybe: true } }
@@ -1293,15 +1431,101 @@ class Reader {
       case 'invoke-wmimethod':
         this.#push(['Invoke-Expression', '$()'])
         return push(this.#flat(program, given))
+      case 'set-itemproperty':
+      case 'new-itemproperty': {
+        const result = push(this.#flat(program, given), this.#fed(pipe))
+        const { key, rest } = this.#keyOf(named, places, splat, pipe)
+        const property = named.get('name') ?? rest.shift()
+        const text =
+          named.get('value') ?? rest[0] ?? (splat.length > 0 || named.has('inputobject') ? NOTHING_SAID : undefined)
+        this.#writesKey(key, property ?? NOTHING_SAID, text, pipe !== null || text === NOTHING_SAID)
+        return result
+      }
+      case 'copy-itemproperty':
+      case 'move-itemproperty':
+      case 'rename-itemproperty':
+      case 'copy-item':
+      case 'move-item':
+      case 'rename-item': {
+        const result = push(this.#flat(program, given), this.#fed(pipe))
+        const { key, rest } = this.#keyOf(named, places, splat, pipe)
+        const renames = name.startsWith('rename')
+        const property = named.get('name') ?? (name.endsWith('property') ? rest[renames ? 0 : 1] : undefined)
+        const to = renames
+          ? name === 'rename-item'
+            ? joined(joined(key, { words: ['..'] }), named.get('newname') ?? rest[0] ?? NOTHING_SAID)
+            : key
+          : (named.get('destination') ?? rest[0])
+        const written = name === 'rename-itemproperty' ? (named.get('newname') ?? rest.at(-1)) : property
+        // What stood there before is not in the line.
+        if (to) this.#writesKey(to, written ?? NOTHING_SAID, NOTHING_SAID, false, name.endsWith('item'))
+        return result
+      }
+      case 'new-psdrive': {
+        const [drive, provider, root] = ['name', 'psprovider', 'root'].map((each, n) => {
+          const before = ['name', 'psprovider', 'root'].slice(0, n).filter((one) => named.has(one)).length
+          return named.get(each) ?? places[n - before]
+        })
+        const [word = '$()'] = root ? this.#final(root) : []
+        const place = this.#placed(word)
+        const whole =
+          provider?.words.length === 1 && /registry$/i.test(provider.words[0] ?? '') && !/^hk\w+:|::/i.test(place)
+            ? `Registry::${place}`
+            : place
+        for (const each of drive ? this.#final(drive) : []) {
+          const key = each.toLowerCase()
+          this.#names.drives.set(key, this.#names.drives.has(key) || splat.length > 0 ? '$()' : whole)
+        }
+        return push(this.#flat(program, given))
+      }
+      case 'set-location':
+      case 'push-location':
+      case 'pop-location': {
+        const target =
+          named.get('path') ?? named.get('literalpath') ?? named.get('lp') ?? named.get('pspath') ?? places[0]
+        const place = this.#goTo(name, target ?? splat[0] ?? pipe?.value, named.has('stackname'))
+        // With the whole name of the place, as the policy goes along with a folder only.
+        return push(place === undefined ? this.#flat(program, given) : [program, place], this.#fed(pipe))
+      }
       case 'import-module':
         this.#module(together([...[named.get('name')].flatMap((each) => each ?? []), ...places, ...splat]))
         return push([program])
       case 'start-process':
         return push(this.#flat(program, given, ','))
       default: {
-        if (CHANGES_FOLDER.has(name)) this.#names.moves = true
         const result = push(this.#flat(program, given), this.#fed(pipe))
         return PASSES_ON.has(name) && pipe && !named.has('expandproperty') ? { ...result, value: pipe.value } : result
+      }
+    }
+  }
+
+  /** The key or the folder that a command names, from its words or from its pipe, and what stands after it. */
+  #keyOf(named: Map<string, Value>, places: Value[], splat: Value[], pipe: Pipe | null): { key: Value; rest: Value[] } {
+    const own = ['literalpath', 'path', 'pspath', 'lp'].flatMap((each) => named.get(each) ?? [])[0]
+    if (own) return { key: own, rest: [...places] }
+    if (pipe) return { key: pipe.value.words.length > 0 ? pipe.value : NOTHING_SAID, rest: [...places] }
+    const [first, ...rest] = places
+    return { key: first ?? (splat.length > 0 ? NOTHING_SAID : { words: [] }), rest }
+  }
+
+  /**
+   * What a command writes into a key of the registry, by the whole name of the key, where its own words say less: a name
+   * alone after Set-Location, a drive of the line, or what comes through a pipe. `item`: only where the place is a key.
+   */
+  #writesKey(key: Value, name: Value, text: Value | undefined, always = true, item = false): void {
+    if (text === undefined) return
+    for (const word of this.#final(key)) {
+      const placed = this.#placed(word)
+      const [value, property] = [this.#final(text).join(' '), this.#final(name)[0] ?? '$()']
+      // An alias, like Set-Item alias:g git, and another drive that is no registry, like env:.
+      const alias = /^alias:[\\/]*(.+)$/is.exec(placed)?.[1]
+      if (alias !== undefined) this.#alias(alias, text)
+      else if (/^(?:env|variable|function):/i.test(placed)) {
+        if (placed !== word) this.#push(['Set-Item', placed.replace(/:[\\/]+/, ':'), value])
+      } else if (!item || /^(?:hk\w+:|(?:[\w.]+\\)?registry::)/i.test(placed)) {
+        if (always || placed !== word || item) this.#push(['Set-ItemProperty', placed, property, value])
+        // What stands below it, as Get-ChildItem gives it.
+        if (key.maybe && !IN_FOLDERS.test(placed)) this.#push(['Set-ItemProperty', `${placed}\\$()`, property, value])
       }
     }
   }
@@ -1461,6 +1685,17 @@ function joined(folder: Value, child: Value): Value {
     child.words.map((below) => sized(`${above.replace(/[\\/]+$/, '')}\\${below.replace(/^[\\/]+/, '')}`)),
   )
   return { ...folder, words: words.length <= MAX_WORDS ? words : ['$()'], kind: 'path' }
+}
+
+/** A path from a place, without its . and .., like HKCU:\\Software\\X for ..\\X from HKCU:\\Software\\Y. */
+function within(place: string, rest: string): string {
+  const [first = '', ...more] = place.split(/[\\/]+/)
+  const parts = more
+  for (const part of rest.split(/[\\/]+/)) {
+    if (part === '..') parts.pop()
+    else if (part !== '' && part !== '.') parts.push(part)
+  }
+  return sized([first, ...parts].join('\\'))
 }
 
 /** The words of a text as a program gets them from Windows. */

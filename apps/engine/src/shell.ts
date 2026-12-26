@@ -661,15 +661,21 @@ export function powerShellRuns(args: readonly string[]): { line?: string; file?:
 
 /**
  * What cmd.exe runs by its arguments: all that comes after /c, /k or /r, also in the same word, like /crd or /d/s/c.
- * In Git Bash each / is written twice, like cmd //c rd //s, so that it is no path of Git Bash. `null` where it runs what
- * comes in.
+ * In Git Bash each / is written twice, like cmd //c rd //s, so that it is no path of Git Bash. A word with a space gets
+ * its quotes again, as every shell gives them to cmd, but where the first has one, because cmd then takes quotes away;
+ * and one quote alone groups nothing here, because what it groups in cmd nobody can say. `null` where it runs what comes
+ * in.
  */
 export function cmdLine(args: readonly string[]): string | null {
   for (const [n, arg] of args.entries()) {
     const found = /^(?:\/{1,2}[a-z](?::\w*)?)*?\/{1,2}[ckr](?!:)(.*)$/is.exec(arg)
     if (!found) continue
     const words = [found[1] ?? '', ...args.slice(n + 1)].filter(Boolean)
-    return (arg.startsWith('//') ? words.map((word) => word.replace(/^\/\/(?=[a-z?]+(?::|$))/i, '/')) : words).join(' ')
+    const plain = arg.startsWith('//') ? words.map((word) => word.replace(/^\/\/(?=[a-z?]+(?::|$))/i, '/')) : words
+    if (plain.length < 2) return plain.join(' ')
+    if (plain.some((word) => word.split('"').length % 2 === 0)) return plain.join(' ').replaceAll('"', '')
+    const quotes = !/[\s"]/.test(plain[0] ?? '')
+    return plain.map((word) => (quotes && /\s/.test(word) && !word.includes('"') ? `"${word}"` : word)).join(' ')
   }
   return null
 }

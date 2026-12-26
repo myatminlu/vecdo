@@ -16,8 +16,9 @@ export type Kept = { line: string | null } | { file: string; text: Written }
 
 /** Words that name none of these, so that most calls end at one look. */
 const MAY_KEEP =
-  /profile|start ?menu|\bstart-?up\b|\.(?:zsh|zlog|bash|k?shrc|mkshrc|t?cshrc|fish|log(?:in|out)\b)|currentversion|winlogon|command processor|\\(services|environment|shell|shellex|session manager|installed components)\b|server32|execution options|processexit|binpath|command=|notifycmdline|\.reg\b/i
-const SERVICES = /^(new-service|nssm|register-scheduledjob)$/
+  /profile|start ?menu|\bstart-?up\b|\.(?:zsh|zlog|bash|k?shrc|mkshrc|t?cshrc|fish|log(?:in|out)\b)|currentversion|winlogon|command processor|\\(services|environment|shell|shellex|session manager|installed components)\b|server32|execution options|processexit|binpath|command=|notifycmdline|\.reg\b|getfolderpath/i
+const ALWAYS =
+  /^(new-service|nssm|register-scheduledjob|reg|((set|new|copy|move|rename)-itemproperty)|sp|cpp|mp|rnp|(set|new)-item|si|ni)$/
 
 /** A word that is the profile of PowerShell by its variable, like $PROFILE or $($PROFILE.CurrentUserAllHosts). */
 const PROFILE_WORD =
@@ -42,27 +43,61 @@ export function startsByPlace(word: string): Language | null | undefined {
 }
 
 /**
- * The keys of the registry whose values Windows starts, each with the names of the values where only some do. `loads`:
- * a library or a list of programs, which is no command line that Vecdo reads.
+ * The same for a name alone in a folder that Vecdo cannot tell, by what the line says of these places anywhere, like cd
+ * (Split-Path $PROFILE) before Add-Content profile.ps1.
  */
-const STARTING_KEYS: { key: RegExp; name?: RegExp; loads?: true }[] = [
-  { key: /\\(?:currentversion|explorer)\\run(?:once|onceex|services|servicesonce)?(?:\\|$)/i },
-  { key: /\\command processor$/i, name: /^autorun$/i },
-  { key: /\\winlogon(?:\\|$)/i, name: /^(?:shell|userinit|taskman|vmapplet|appsetup|dllname)$/i, loads: true },
-  { key: /\\windows nt\\currentversion\\windows$/i, name: /^(?:load|run)$/i },
-  { key: /\\windows nt\\currentversion\\windows$/i, name: /^appinit_dlls$/i, loads: true },
+export function startsSomewhere(name: string, line: string): Language | null | undefined {
+  if (PROFILE_NAME.test(name)) return 'powershell'
+  if (/^(?:.*[\\/])?start-?up[\\/][^\\/]+$/i.test(name))
+    return startsByPlace(`\\Start Menu\\Programs\\${name.replace(/^.*[\\/](?=start-?up[\\/])/i, '')}`)
+  return /[\\/]start menu[\\/]programs[\\/]start-?up\b|\bshell:(?:common )?startup\b|GetFolderPath\(\s*['"]?(?:(?:Common)?Startup|7|24)\b/i.test(
+    line,
+  )
+    ? startsByPlace(`\\Start Menu\\Programs\\Startup\\${name}`)
+    : undefined
+}
+
+/**
+ * The keys of the registry whose values Windows starts, each with the names of the values where only some do. `loads`:
+ * a library or a list of programs, which is no command line that Vecdo reads. `ends`: the last name of such a key, by
+ * which one counts whose beginning Vecdo cannot tell; without it any may be one.
+ */
+const STARTING_KEYS: { key: RegExp; ends?: RegExp; name?: RegExp; loads?: true }[] = [
+  {
+    key: /\\(?:currentversion|explorer)\\run(?:once|onceex|services|servicesonce)?(?:\\|$)/i,
+    ends: /^run(?:once|onceex|services|servicesonce)?$/i,
+  },
+  { key: /\\command processor$/i, ends: /^command processor$/i, name: /^autorun$/i },
+  {
+    key: /\\winlogon(?:\\|$)/i,
+    ends: /^winlogon$/i,
+    name: /^(?:shell|userinit|taskman|vmapplet|appsetup|dllname)$/i,
+    loads: true,
+  },
+  { key: /\\windows nt\\currentversion\\windows$/i, ends: /^windows$/i, name: /^(?:load|run)$/i },
+  { key: /\\windows nt\\currentversion\\windows$/i, ends: /^windows$/i, name: /^appinit_dlls$/i, loads: true },
   { key: /\\image file execution options\\/i, name: /^(?:debugger|verifierdlls)$/i },
   { key: /\\silentprocessexit\\/i, name: /^monitorprocess$/i },
   { key: /\\services\\[^\\]+(?:\\parameters)?$/i, name: /^(?:imagepath|application|appparameters)$/i },
   { key: /\\services\\[^\\]+(?:\\parameters)?$/i, name: /^servicedll$/i, loads: true },
   { key: /\\active setup\\installed components\\/i, name: /^stubpath$/i },
-  { key: /(?:^|\\)environment$/i, name: /^userinitmprlogonscript$/i },
-  { key: /\\explorer\\(?:user )?shell folders$/i, name: /^(?:common )?startup$/i, loads: true },
-  { key: /\\session manager$/i, name: /^(?:bootexecute|setupexecute|execute)$/i, loads: true },
+  { key: /(?:^|\\)environment$/i, ends: /^environment$/i, name: /^userinitmprlogonscript$/i },
+  {
+    key: /\\explorer\\(?:user )?shell folders$/i,
+    ends: /shell folders$/i,
+    name: /^(?:common )?startup$/i,
+    loads: true,
+  },
+  {
+    key: /\\session manager$/i,
+    ends: /^session manager$/i,
+    name: /^(?:bootexecute|setupexecute|execute)$/i,
+    loads: true,
+  },
   // What Windows runs when the user opens a file or an address, and what a program asks for by its class.
-  { key: /\\shell\\[^\\]+\\command$/i },
-  { key: /\\localserver32$/i },
-  { key: /\\inprocserver32$/i, loads: true },
+  { key: /\\shell\\[^\\]+\\command$/i, ends: /^command$/i },
+  { key: /\\localserver32$/i, ends: /^localserver32$/i },
+  { key: /\\inprocserver32$/i, ends: /^inprocserver32$/i, loads: true },
 ]
 /** The same keys in the text of a file of the registry, whose \ stand alone in the names of its keys. */
 const STARTING_FILE =
@@ -74,14 +109,28 @@ export function registersStart(text: string): boolean {
   return STARTING_FILE.test(text.replaceAll('\0', ''))
 }
 
+/** What Set-ItemProperty sets of a file. */
+const OF_FILES = /^(?:isreadonly|attributes|(?:creation|lastaccess|lastwrite)time(?:utc)?)$/i
+
 /** What a value of the registry starts, `undefined` when it starts nothing. */
 function ofKey(key: string, name: string | undefined, value: string | undefined): Kept | undefined {
-  const own = key.replace(/[\\/]+$/, '').replaceAll('/', '\\')
+  // A key alone, or an empty value, starts nothing, nor does yes or no, like for IsReadOnly of a file.
+  if (value === undefined || /^\s*(?:\$(?:true|false|null))?\s*$/i.test(value)) return undefined
+  // HKCU:Run, without a \, is one where that drive is, which an earlier line may have changed.
+  const own = key
+    .replace(/[\\/]+$/, '')
+    .replaceAll('/', '\\')
+    .replace(/^hk\w+:(?=[^\\])/i, '$$\\')
+  // One whose beginning Vecdo cannot tell counts as any that ends so, but for what only files have.
+  const [unknown, last = ''] = [/[$%]/.test(own), own.split('\\').at(-1)]
+  if (unknown && OF_FILES.test(name ?? '')) return undefined
+  const ends = (pattern: RegExp | undefined) => !pattern || /[$%]|^\.*$/.test(last) || pattern.test(last)
   const found = STARTING_KEYS.find(
-    (each) => each.key.test(own) && (!each.name || (name !== undefined && (/[$%]/.test(name) || each.name.test(name)))),
+    (each) =>
+      (each.key.test(own) || (unknown && ends(each.ends))) &&
+      (!each.name || (name !== undefined && (/[$%]/.test(name) || each.name.test(name)))),
   )
-  // A key alone, or an empty value, starts nothing.
-  if (!found || value === undefined || value.trim() === '') return undefined
+  if (!found) return undefined
   return { line: found.loads ? null : value }
 }
 
@@ -203,8 +252,9 @@ export function keptForLater(
   args: readonly string[],
   outputs: readonly string[],
   language: Language,
+  where = '',
 ): Kept[] {
-  if (!SERVICES.test(program) && ![...args, ...outputs].some((word) => MAY_KEEP.test(word))) return []
+  if (!ALWAYS.test(program) && ![where, ...args, ...outputs].some((word) => MAY_KEEP.test(word))) return []
   const kept: Kept[] = outputs.map((file) => ({ file, text: { from: 'prints' } }))
   const add = (one: Kept | undefined) => {
     if (one) kept.push(one)
@@ -250,22 +300,34 @@ export function keptForLater(
   }
   const { named, places } = taken(args)
   const path = PATHS.flatMap((each) => named.get(each) ?? [])[0]
-  const [key = '', ...rest] = path === undefined ? places : [path, ...places]
+  const [first = '', ...rest] = path === undefined ? places : [path, ...places]
+  // Only a key has values, so one by a name alone is in a place that an earlier line may have gone to.
+  const key = /^(?:\w+:|[\\/~$%`]|.*::)/.test(first) ? first : `$\\${first}`
   if (/^(set-itemproperty|sp|new-itemproperty)$/.test(program)) {
     const name = named.get('name') ?? rest.shift()
     // A value that is not there is none of a key that only is made, and what nobody can tell otherwise.
     add(ofKey(key, name, named.get('value') ?? rest[0]))
     return kept
   }
-  if (/^(copy|move|rename)-itemproperty$|^(cpp|mp|rnp)$/.test(program)) {
-    add(ofKey(named.get('destination') ?? rest[0] ?? '', '$', '$'))
+  if (/^(copy|move)-itemproperty$|^(cpp|mp)$/.test(program)) {
+    add(ofKey(named.get('destination') ?? rest[0] ?? '', named.get('name') ?? rest[1] ?? '$', '$'))
     return kept
   }
-  if (/^(set-item|si|new-item|ni)$/.test(program) && /^(?:registry::|hk\w+:)/i.test(key)) {
-    const child = named.get('name')
-    const whole = child !== undefined && /^n/.test(program) ? inFolder(key, child) : key
-    add(ofKey(whole, '', named.get('value') ?? (/^s/.test(program) ? rest[0] : undefined)))
+  if (/^(rename-itemproperty|rnp)$/.test(program)) {
+    add(ofKey(key, named.get('newname') ?? rest.at(-1), '$'))
     return kept
+  }
+  // The value of a key without a name.
+  if (/^(set-item|si|new-item|ni)$/.test(program)) {
+    const [makes, child, text] = [/^n/.test(program), named.get('name'), named.get('value')]
+    const whole = child !== undefined && makes ? inFolder(key, child) : key
+    if (/^(?:.*\\)?registry::|^hk\w+:/i.test(key)) {
+      add(ofKey(whole, '', text ?? (makes ? undefined : rest[0])))
+      return kept
+    }
+    // One that Vecdo cannot tell. Set-Item writes no file, and what New-Item writes is one by its type or a longer text.
+    const file = makes && (named.has('itemtype') || named.has('type') || /[\n$%`]/.test(text ?? ''))
+    if (key.startsWith('$') && !file) add(ofKey(whole, '', text ?? (makes ? undefined : rest[0])))
   }
   return [...kept, ...filesOf(program, args, language)]
 }
