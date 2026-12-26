@@ -230,7 +230,7 @@ test('the board says how the computer is, right under its tasks, in the colour o
   const { holder, asked } = await shown()
   const parts = [...holder.querySelectorAll('aside section')].map((part) => part.getAttribute('aria-label'))
   expect(parts.slice(0, 3)).toEqual([
-    ...['BOARD · 2 tasks in 1 projects', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
+    ...['BOARD · 2 tasks in 1 project', 'COMPUTER · 18 cores, 48 GB', 'ACCOUNTS · kept for you 20%'],
   ])
   const part = holder.querySelector('section[aria-label^="COMPUTER"]')
   const lines = [...(part?.querySelectorAll('button') ?? [])]

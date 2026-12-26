@@ -614,8 +614,8 @@ function BotChat({
           </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
-            Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
-            fails. A task you already have, or a whole project, comes under it with “Hand to Vecdo Bot” in its menu.
+            Tell it a goal for any project, and it starts tasks and watches them until it is done. All else in Vecdo it
+            does for you too, like “rename these tasks”, “lead Shop until tomorrow” or “turn the light theme on”.
           </p>
         </div>
       ) : (
