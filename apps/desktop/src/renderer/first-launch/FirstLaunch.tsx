@@ -67,6 +67,12 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     }
   })
 
+  // Every task needs git, so a Windows without it gets it at once, like the agents, and nobody has to know of it.
+  const getGit = useEffectEvent(() => {
+    setNoGit(true)
+    void installIt('git')
+  })
+
   useEffect(() => {
     let gone = false
     const fail = (error: unknown) => !gone && setProblem(messageOf(error))
@@ -76,7 +82,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       installMissing(found)
     }, fail)
     client.request('settings.get', {}).then((settings) => !gone && setAskBefore(settings.askBefore), fail)
-    if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && setNoGit(path === null), fail)
+    if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && path === null && getGit(), fail)
     // Looking through the chats of the CLIs takes a moment, so the rest is shown first.
     client.request('import.scan', {}).then((found) => !gone && setProjects(projectChoices(found)), fail)
     return () => {
@@ -114,8 +120,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   }
 
   /**
-   * Installs a CLI, or git, with the installer of its maker, as the owner chose on 2026-12-10, and looks for the CLIs
-   * again. Windows may ask for the password of an administrator for git.
+   * Installs a CLI, or git, from its maker, as the owner chose on 2026-12-10, and looks for the CLIs again.
    */
   const installIt = async (what: 'git' | 'claude' | 'codex' | 'antigravity') => {
     begin(what)
@@ -200,14 +205,16 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
               <div className={styles.agentContent}>
                 <div className={styles.agentText}>
                   <p className={styles.agentName}>Git for Windows</p>
-                  <p className={styles.agentDetail}>Not installed</p>
+                  <p className={styles.agentDetail}>
+                    {busy.has('git') ? 'Vecdo gets it now. You need not wait for it.' : 'Not installed'}
+                  </p>
                 </div>
                 <Button
                   look="secondary"
                   onClick={() => void installIt('git')}
                   disabled={busy.has('git') || busy.has('start')}
                 >
-                  {busy.has('git') ? 'Installing…' : 'Install'}
+                  {busy.has('git') ? 'Installing…' : failed.has('git') ? 'Retry' : 'Install'}
                 </Button>
               </div>
               <RowProblem text={failed.get('git')} />
@@ -319,7 +326,6 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             !agents ||
             !projects ||
             busy.has('start') ||
-            busy.has('git') ||
             agents.some((agent) => agent.state === 'sign-in' && busy.has(agent.family))
           }
         >

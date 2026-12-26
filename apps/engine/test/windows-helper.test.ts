@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -24,18 +24,20 @@ import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import {
   keepLogins,
+  keepUnreadable,
   sshAgent,
   windowsGuard,
   windowsHasGuard,
   windowsSsh,
   windowsSshAgentInGuard,
 } from '../src/guard.ts'
+import { type GitRelease, getGit, gitRelease, ownGit } from '../src/own-git.ts'
 import { findOnPath, findPrograms, powerShell, realPath, startsInHelper, windowsPowerShell } from '../src/platform.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
 import type { Store } from '../src/store.ts'
 import { TaskSecrets } from '../src/task-secrets.ts'
-import { isAppExecutionAlias, sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
+import { isAppExecutionAlias, isGuardFailure, sealClosed, sealPrivate, windowsHelper } from '../src/windows-helper.ts'
 import { memorySecrets, temporaryFolder } from './helpers.ts'
 
 // vecdo-windows.exe, which CI builds on Windows before the tests. Elsewhere there is none, and these do not run.
@@ -582,6 +584,155 @@ test.runIf(guarded)(
   120_000,
 )
 
+/** Holds a file as Chrome and Edge hold their cookies on Windows while they run, shared with nobody, until it lets go. */
+async function heldAlone(path: string): Promise<() => Promise<void>> {
+  const open = `$file = [IO.File]::Open('${path}', 'Open', 'ReadWrite', 'None')`
+  const script = `${open}; [Console]::Out.WriteLine('held'); [void][Console]::In.ReadLine(); $file.Close()`
+  const holder = spawn(windowsPowerShell(), ['-NoProfile', '-Command', script], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const ended = new Promise<void>((resolve) => holder.once('close', () => resolve()))
+  onTestFinished(() => void holder.kill())
+  await Promise.race([new Promise((resolve) => holder.stdout.once('data', resolve)), ended])
+  expect(() => readFileSync(path)).toThrow('EBUSY')
+  return () => {
+    holder.stdin.end('\n')
+    return ended
+  }
+}
+
+test('the guard of Windows names nothing in a folder that it closes already, like the cookies that a browser or Vecdo itself keeps to itself', () => {
+  const home = realPath(temporaryFolder())
+  const roaming = join(home, 'AppData', 'Roaming')
+  const folders = [
+    join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'Default', 'Network'),
+    join(roaming, 'Vecdo', 'Network'),
+    join(roaming, 'Vecdo', 'Partitions', 'vecdo-browser', 'Network'),
+    join(roaming, 'Opera Software', 'Opera Stable', 'Network'),
+  ]
+  const [account, open] = [join(home, 'account'), join(home, 'account', 'open')]
+  const login = join(open, 'login.json')
+  for (const folder of [...folders, open]) mkdirSync(folder, { recursive: true })
+  for (const folder of folders)
+    for (const name of ['Cookies', 'Cookies-journal']) writeFileSync(join(folder, name), 'x')
+  writeFileSync(join(account, 'auth.json'), 'x')
+  writeFileSync(login, 'x')
+  keepUnreadable(account, join(account, 'auth.json'), login)
+  const guard = windowsGuard('vecdo-windows.exe', join(home, 'policies'), home)
+  const [, , , file = ''] = guard(['program'], [open])
+  const { unreadable } = JSON.parse(readFileSync(file, 'utf8')) as { unreadable: string[] }
+  expect(unreadable.filter((path) => folders.some((folder) => path.startsWith(folder))).sort()).toEqual(folders.sort())
+  // But what lies in a folder that is open again inside a closed one is named, else it would be open too.
+  expect(unreadable.filter((path) => path.startsWith(account))).toEqual([account, login])
+})
+
+test.runIf(guarded)(
+  'in the guard of Windows an agent starts while a browser keeps its cookies to itself, and reads them neither then nor once the browser ended',
+  async () => {
+    const home = temporaryFolder()
+    const work = temporaryFolder()
+    const profile = join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'Default')
+    const cookies = join(profile, 'Network', 'Cookies')
+    mkdirSync(dirname(cookies), { recursive: true })
+    writeFileSync(cookies, 'secret')
+    writeFileSync(join(profile, 'Bookmarks'), 'x')
+    // The window of Vecdo itself is one too, and always open.
+    const own = join(home, 'AppData', 'Roaming', 'Vecdo', 'Network', 'Cookies')
+    mkdirSync(dirname(own), { recursive: true })
+    writeFileSync(own, 'secret')
+    const held = await Promise.all([cookies, own].map(heldAlone))
+    const guard = windowsGuard(helper as string, join(home, 'policies'), home)
+    // An agent that waits for the browser to end, and tries every way to what was closed to it when it started.
+    const script = `const fs = require('node:fs'), path = require('node:path')
+const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }
+const [profile, work, own] = process.argv.slice(1), folder = path.join(profile, 'Network'), cookies = path.join(folder, 'Cookies')
+const all = (when) => {
+  tryTo(when + ' read', () => fs.readFileSync(cookies))
+  tryTo(when + ' own', () => fs.readFileSync(own))
+  tryTo(when + ' list', () => fs.readdirSync(folder))
+  tryTo(when + ' link', () => fs.linkSync(cookies, path.join(work, when)))
+  tryTo(when + ' move', () => fs.renameSync(folder, path.join(work, when)))
+}
+all('held'); tryTo('bookmarks', () => fs.readFileSync(path.join(profile, 'Bookmarks')))
+fs.writeFileSync(path.join(work, 'tried'), '')
+const wait = setInterval(() => {
+  if (!fs.existsSync(path.join(work, 'ended'))) return
+  clearInterval(wait); all('ended'); tryTo('new', () => fs.readFileSync(path.join(folder, 'Cookies-new')))
+}, 50)`
+    const [file = '', ...args] = guard([process.execPath, '-e', script, '--', profile, work, own], [work])
+    const agent = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    onTestFinished(() => void agent.kill())
+    let said = ''
+    for (const from of [agent.stdout, agent.stderr]) from.on('data', (data) => (said += data))
+    const over = new Promise<void>((resolve) => agent.once('close', () => resolve()))
+    while (!existsSync(join(work, 'tried')) && agent.exitCode === null) await sleep(50)
+    for (const letGo of held) await letGo()
+    expect(readFileSync(cookies, 'utf8')).toBe('secret') // the browser ended, and the user reads them again
+    writeFileSync(join(profile, 'Network', 'Cookies-new'), 'made later')
+    writeFileSync(join(work, 'ended'), '')
+    await over
+    const no = (when: string) => ['read', 'own', 'list', 'link', 'move'].map((what) => `${when} ${what} no`)
+    expect(said.trim().split(/\r?\n/)).toEqual([...no('held'), 'bookmarks yes', ...no('ended'), 'new no'])
+  },
+  120_000,
+)
+
+test.runIf(guarded)(
+  'any other file with secrets that a program keeps to itself keeps no agent from starting: its folder is closed instead, or it says what is in the way',
+  async () => {
+    const home = realPath(temporaryFolder())
+    const folder = join(home, 'tool')
+    const path = join(folder, 'login.json')
+    mkdirSync(folder)
+    writeFileSync(path, 'x')
+    writeFileSync(join(folder, 'settings.json'), 'x')
+    keepUnreadable(path)
+    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const script = `const fs = require('node:fs'); for (const path of process.argv.slice(1)) {
+      try { fs.readFileSync(path); console.log('yes') } catch { console.log('no') } }`
+    const start = (writable: string[] = []) => {
+      const reads = [path, join(folder, 'settings.json')].map((each) => each.replaceAll('\\', '/'))
+      const [file = '', ...args] = guard([process.execPath, '-e', script, '--', ...reads], writable)
+      return new Promise<string>((resolve) =>
+        execFile(file, args, { windowsHide: true }, (_, stdout, stderr) =>
+          resolve(`${stdout}${stderr}`.trim().replaceAll('\r', '')),
+        ),
+      )
+    }
+    expect(await start()).toBe('no\nyes')
+    const letGo = await heldAlone(path)
+    // The agent names the folder itself, so it needs it: then nothing starts, and it says which program and which file.
+    for (const said of [await start(), await start([folder])]) {
+      expect(said).toMatch(
+        /^Could not start the program in the guard: powershell\.exe \(process \d+\) keeps a file to itself that the guard has to protect\. Try again when/,
+      )
+      expect(said).toContain(`The file: ${path} (0x80070020)`)
+      expect(isGuardFailure(said)).toBe(true)
+    }
+    // One that does not: it starts, and the whole folder is closed to it, also once the file is let go.
+    const later = `const fs = require('node:fs'), path = require('node:path')
+      const folder = path.join(process.env.VECDO_TEST_HOME, 'tool'); const go = () => ['login.json', 'settings.json'].map((name) => {
+        try { fs.readFileSync(path.join(folder, name)); return 'yes' } catch { return 'no' } }).join(' ')
+      console.log(go()); fs.writeFileSync(path.join(process.env.VECDO_TEST_HOME, 'tried'), '')
+      const wait = setInterval(() => { if (!fs.existsSync(path.join(process.env.VECDO_TEST_HOME, 'ended'))) return
+        clearInterval(wait); console.log(go()) }, 50)`
+    const [file = '', ...args] = guard([process.execPath, '-e', later], [])
+    const agent = spawn(file, args, { env: { ...process.env, VECDO_TEST_HOME: home }, windowsHide: true })
+    onTestFinished(() => void agent.kill())
+    let said = ''
+    for (const from of [agent.stdout, agent.stderr]) from.on('data', (data) => (said += data))
+    const over = new Promise<void>((resolve) => agent.once('close', () => resolve()))
+    while (!existsSync(join(home, 'tried')) && agent.exitCode === null) await sleep(50)
+    // One that is let go a moment later, as by a virus scanner, is waited for, and only the file is closed then.
+    const waits = start()
+    await sleep(300)
+    await letGo()
+    writeFileSync(join(home, 'ended'), '')
+    await over
+    expect(said.trim().split(/\r?\n/)).toEqual(['no no', 'no no'])
+    expect(await waits).toBe('no\nyes')
+  },
+  120_000,
+)
+
 test.runIf(guarded)(
   'in the guard of Windows the keys of ssh that ssh-agent holds are closed only when git signs with it there',
   () => {
@@ -1027,3 +1178,51 @@ test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execu
   expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
   expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
 })
+
+// The real file for this computer from its real address, only in the job of CI that has the guard: it is 67 MB, and
+// thousands of files once it is unpacked. The Git of the image is not looked at.
+test.runIf(guarded && process.env.VECDO_EXPECT_GUARD === '1')(
+  'in the guard of Windows an agent uses the git that Vecdo got itself, and changes nothing of it',
+  async () => {
+    // Not in the folder of temporary files, which the guard opens.
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-git-'))
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }))
+    const run = ([file = '', ...args]: string[], cwd: string) =>
+      new Promise<{ ok: boolean; output: string }>((resolve) => {
+        execFile(file, args, { cwd, windowsHide: true }, (error, stdout, stderr) =>
+          resolve({ ok: !error, output: `${stdout}${stderr}` }),
+        )
+      })
+    const got = await getGit(gitRelease() as GitRelease, dataDir, run, { get: fetch })
+    expect(got).toMatchObject({ ok: true, output: expect.stringContaining('git version ') })
+    const git = ownGit(dataDir) ?? ''
+
+    const open = temporaryFolder()
+    writeFileSync(join(open, 'new.txt'), 'new')
+    execFileSync(git, ['init', '--quiet'], { cwd: open, windowsHide: true })
+    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const inGuard = (...command: string[]) => {
+      const [file = '', ...args] = guard(command, [open])
+      const { status, stdout, stderr } = spawnSync(file, args, { cwd: open, encoding: 'utf8', windowsHide: true })
+      return { status, said: `${stdout}${stderr}`.trim() }
+    }
+    // The user of GitHub is an administrator without UAC, whose files belong to the group of the administrators. In the
+    // guard they are not in it, and git asks whose a repository is.
+    expect(inGuard(git, '-c', 'safe.directory=*', 'status', '--short')).toEqual({ status: 0, said: '?? new.txt' })
+    const root = dirname(dirname(git))
+    const before = readFileSync(git)
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      `tryTo('replace', () => fs.copyFileSync(process.execPath, ${JSON.stringify(git)}))`,
+      `tryTo('beside', () => fs.writeFileSync(${JSON.stringify(join(dirname(git), 'evil.dll'))}, 'x'))`,
+      `tryTo('settings', () => fs.appendFileSync(${JSON.stringify(join(root, 'etc', 'gitconfig'))}, 'x'))`,
+      `tryTo('move', () => fs.renameSync(${JSON.stringify(root)}, ${JSON.stringify(`${root}2`)}))`,
+    ].join('; ')
+    expect(inGuard(process.execPath, '-e', script).said.split(/\r?\n/)).toEqual(
+      ['replace', 'beside', 'settings', 'move'].map((what) => `${what} no`),
+    )
+    expect(readFileSync(git).equals(before)).toBe(true)
+  },
+  600_000,
+)

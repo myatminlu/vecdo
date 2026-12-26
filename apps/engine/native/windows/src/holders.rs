@@ -74,14 +74,12 @@ pub fn print(folder: &OsString) -> Result<(), String> {
             holders.insert(pid, Holder { name: exe, path });
         }
     }
-    for pid in with_open_files(folder) {
+    let mut files = Vec::new();
+    collect_files(folder, &mut files);
+    for pid in with_open_files(&files) {
         if pid != own && !holders.contains_key(&pid) {
             let path = image_of(pid);
-            let name = path
-                .as_deref()
-                .and_then(|image| Path::new(image).file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let name = path.as_deref().map(name_of).unwrap_or_default();
             holders.insert(pid, Holder { name, path });
         }
     }
@@ -92,18 +90,34 @@ pub fn print(folder: &OsString) -> Result<(), String> {
     Ok(())
 }
 
+/// The programs that have one of these files open, each by its name and its id, like `msedge.exe (process 4711)`.
+pub fn of_files(files: &[PathBuf]) -> Vec<String> {
+    with_open_files(files)
+        .into_iter()
+        .map(|pid| match image_of(pid) {
+            Some(image) => format!("{} (process {pid})", name_of(&image)),
+            None => format!("process {pid}"),
+        })
+        .collect()
+}
+
+/// The name of a program by its path, like `msedge.exe`.
+fn name_of(image: impl AsRef<Path>) -> String {
+    image.as_ref().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// Whether a path is the folder or in it, the way Windows compares names: without regard to case, and with the long
 /// names of both, as a program may have been started in C:\Users\RUNNER~1.
-struct Inside {
+pub(crate) struct Inside {
     folder: String,
 }
 
 impl Inside {
-    fn new(folder: &Path) -> Self {
+    pub(crate) fn new(folder: &Path) -> Self {
         Self { folder: comparable(folder) }
     }
 
-    fn has(&self, path: &Path) -> bool {
+    pub(crate) fn has(&self, path: &Path) -> bool {
         let path = comparable(path);
         path == self.folder || path.starts_with(&format!("{}\\", self.folder))
     }
@@ -331,10 +345,8 @@ fn read_path(process: &Opened, address: usize, bytes: usize) -> Option<PathBuf> 
     (ok != FALSE && done == bytes).then(|| PathBuf::from(OsString::from_wide(&letters)))
 }
 
-/// The processes that have a file of the folder open, as the Restart Manager finds them, for at most MOST_FILES files.
-fn with_open_files(folder: &Path) -> Vec<u32> {
-    let mut files = Vec::new();
-    collect_files(folder, &mut files);
+/// The processes that have one of the files open, as the Restart Manager finds them.
+fn with_open_files(files: &[PathBuf]) -> Vec<u32> {
     if files.is_empty() {
         return Vec::new();
     }
@@ -514,7 +526,9 @@ mod tests {
             .spawn()
             .unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let found = with_open_files(&folder);
+        let mut files = Vec::new();
+        collect_files(&folder, &mut files);
+        let found = with_open_files(&files);
         let _ = Command::new(Path::new(&system).join("System32").join("taskkill.exe"))
             .args(["/PID", &program.id().to_string(), "/T", "/F"])
             .output();

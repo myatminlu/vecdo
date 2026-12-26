@@ -547,7 +547,7 @@ export class AntigravityAdapter implements AgentAdapter {
             : code !== 0
               ? new RequestError(
                   'unauthorized',
-                  `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`,
+                  `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again${opened ? ', and finish it in the browser' : ''}.`,
                 )
               : null)
     // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.

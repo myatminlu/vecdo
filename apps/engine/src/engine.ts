@@ -55,7 +55,7 @@ import {
 import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
-import { type CliFamily, ensureCliReady, install } from './install.ts'
+import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -67,6 +67,7 @@ import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
+import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
 import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
@@ -173,6 +174,8 @@ interface Options {
   watchLimits?: boolean
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
+  /** The git that the engine gets by itself where a task needs one and there is none (own-git.ts). None in tests. */
+  ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs' | 'free'>
   /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */
@@ -303,8 +306,10 @@ export async function startEngine(
   // Nor, in the minimum guard, where everything else of the computer is open, the programs of Vecdo itself, which run
   // outside every guard.
   keepPrograms(...ownPrograms())
-  // The git that the engine runs itself, by its whole path, found before any agent runs.
+  // The git that the engine runs itself, by its whole path, found before any agent runs. Also the one that Vecdo got
+  // itself on a Windows without one.
   findPrograms()
+  findGit(dataDir)
   // Every PowerShell that it starts, and the CLIs, checks and terminals that it starts, takes the modules of its own,
   // also when a terminal of PowerShell 7 started Vecdo and left its modules first.
   if (process.platform === 'win32') {
@@ -436,10 +441,15 @@ export async function startEngine(
     })
   }
   // Adding skills, as the owner chose on 2026-12-10: into the folder for every project, with the list of npx skills.
-  const installer = new SkillInstaller({ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard })
+  const installer = new SkillInstaller({
+    ...{ user: userSkills, staging: join(dataDir, 'skill-staging'), store, guard },
+    haveGit: () => haveGit(),
+  })
   // What was copied to be looked at before the engine last ended is not used again. It never keeps the engine from
   // starting, whatever was left there.
   await installer.forgetStaged()
+  // Nor an older git that Vecdo got itself, or one that broke off. Now that this engine has the data folder alone.
+  tidyOwnGits(dataDir)
   const skills = new Skills(userSkills, {
     ...{ linkDir: join(dataDir, 'skills'), off: () => store.getSettings().skillsOff },
     others: skillSources,
@@ -874,6 +884,7 @@ export async function startEngine(
       .then(() => {
         beforeChange()
         return install(params, {
+          ...options.ownGit,
           adapters,
           dataDir,
           signal: stopInstalls.signal,
@@ -910,6 +921,22 @@ export async function startEngine(
       .finally(() => installing.delete(what))
     installing.set(what, work)
     return work
+  }
+  /**
+   * Waits until this computer has a git, which every task needs, as the owner decided on 2026-12-26: on a Windows
+   * without one Vecdo gets it by itself, once for all who wait. Fails with why it could not, and what the user can do.
+   */
+  const haveGit = async () => {
+    if (options.ownGit?.git && !findGit(dataDir).path) {
+      const { ok, output, help } = await manageCli({ what: 'git' })
+      if (!ok) throw new RequestError('not_found', ['Every task needs Git.', output, help].filter(Boolean).join(' '))
+    }
+    needGit(dataDir)
+  }
+  workspaces.useGit(haveGit)
+  // One that Vecdo got before comes anew with a Vecdo that has a newer one, for the next start of the engine.
+  if (options.ownGit?.git && isOldGit(dataDir, options.ownGit.git)) {
+    void manageCli({ what: 'git', update: true }).catch((error) => console.warn('Git could not be updated', error))
   }
   /** The CLIs with what an update of each waits for, or how its last one ended. */
   const agents = async (params: Params<'agent.list'>): Promise<Result<'agent.list'>> => {
@@ -995,7 +1022,7 @@ export async function startEngine(
       taskSecrets,
     },
     ...{ addAccount, changeAccount, removeAccount, separateAccount },
-    ...{ install: manageCli, cancelUpdate, agents },
+    ...{ install: manageCli, cancelUpdate, agents, findGit: () => findGit(dataDir) },
     service: options.service ?? noService,
     voice,
     github,
