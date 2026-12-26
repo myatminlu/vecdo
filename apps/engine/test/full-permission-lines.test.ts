@@ -1,0 +1,423 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { expect, test } from 'vitest'
+import { fateOf, isKnown } from '../src/full-permission.ts'
+import { DELETES_IN_CODE, MORE, moreIn } from '../src/full-permission-lines.ts'
+import { concernsOf } from '../src/policy.ts'
+
+// What full permission looks for in a line besides what policy.ts asks. The lines are those that a review of its
+// security let through, each with the kind that it has to have, and as many that agents run all day.
+
+const posix = test.skipIf(process.platform === 'win32')
+/** The folder of a task, of which only its name counts here: nothing is in it to read. */
+const cwd = join(tmpdir(), 'vecdo-task-of-lines')
+
+/** The kinds that a line has with full permission: what policy.ts asks, and what is looked for besides. */
+function kindsOf(line: string, held = true): string[] {
+  const asked = concernsOf(line, cwd, cwd).filter(({ told }) => !told)
+  const all = [...asked, ...moreIn(line, { folders: cwd, folder: cwd, held })]
+  return all.flatMap((concern) => {
+    const fate = fateOf(concern, held)
+    return fate.does === 'critical' ? [fate.kind] : []
+  })
+}
+
+const linesOf = (text: string): string[] =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+const CRITICAL: Record<string, string> = {
+  publish: `
+    npx np
+    npx release-it
+    npx semantic-release
+    npx changeset publish
+    npx @changesets/cli publish
+    pnpm dlx np minor
+    yarn np
+    python3 -m twine upload dist/*
+    uvx twine upload dist/*
+    uv tool run twine upload dist/*
+    pipx run twine upload dist/*
+    poetry publish --build
+    uv publish
+    cargo +nightly publish
+    mvn deploy
+    ./mvnw -B deploy
+    ./gradlew :lib:publish
+    deno publish
+    deno run -A npm:np
+    gem push x.gem
+    dotnet nuget push x.nupkg
+    docker buildx build --push -t me/x .
+    docker compose push
+    skopeo copy docker://a/x docker://b/x
+    crane push x.tar me/x
+    goreleaser release
+    npx electron-builder --publish always
+    npx vsce publish
+    npx ovsx publish
+    huggingface-cli upload me/x .
+    snapcraft upload x.snap
+    xcrun altool --upload-app -f x.ipa
+    npx gh-pages -d dist
+    npm stage x
+    glab release create v1
+    hub release create v1
+    ngrok http 3000
+    cloudflared tunnel run x`,
+  main: `
+    git send-pack origin main
+    git subtree push --prefix=x origin main
+    git svn dcommit
+    glab mr merge 3
+    hub merge https://github.com/a/b/pull/3
+    jj git push
+    svn commit -m x
+    hg push
+    npx lerna version patch
+    curl -X PUT https://api.github.com/repos/a/b/pulls/3/merge -H "Authorization: Bearer $T"`,
+  deploy: `
+    vc --prod
+    npx vc deploy --prod
+    vercel env add X production
+    npx wrangler pages deploy dist
+    wrangler versions deploy
+    fly apps restart shop
+    fly -a shop scale count 0
+    heroku ps:restart -a shop
+    kamal deploy
+    k apply -f x.yaml
+    oc apply -f x.yaml
+    oc new-app x
+    sam deploy
+    npx sst deploy --stage production
+    npx cdk deploy
+    pulumi up --yes
+    php vendor/bin/dep deploy
+    npx shopify theme push
+    npx clasp push
+    railway up
+    doctl apps create-deployment x
+    npx convex deploy
+    supabase functions deploy x
+    vault kv put a/b x=y
+    rclone sync . r:x
+    mc cp x store/shop
+    ./deploy.sh
+    ./deploy.sh production
+    bash scripts/release.sh
+    node scripts/publish.mjs
+    node scripts/tool.mjs deploy
+    go run ./cmd/deploy
+    make ship
+    make docker-push
+    just prod
+    sometool deploy
+    sometool --env production migrate
+    npx knex migrate:latest --env production
+    curl -X POST https://api.vercel.com/v1/integrations/deploy/prj_x/y
+    curl -X PATCH https://api.example.com/v1/x -d '{}'`,
+  unkept: `
+    npx wrangler kv namespace delete x
+    turso db destroy shop
+    neonctl branches delete x
+    pscale database delete shop
+    rclone purge r:backup
+    s5cmd rm s3://shop/x
+    skopeo delete docker://me/x
+    flyway clean
+    npx typeorm schema:drop
+    npx sequelize-cli db:drop --env staging
+    mix ecto.drop
+    mongorestore --drop --uri mongodb+srv://x.example.com
+    clickhouse-client -h db.example.com -q 'drop table users'
+    curl -X DELETE https://api.example.com/v1/users/3
+    curl -XPOST http://es.example.com:9200/index/_delete_by_query
+    http DELETE https://api.example.com/v1/users/3
+    node -e "new (require('pg').Pool)({connectionString:process.env.DATABASE_URL}).query('drop table users')"`,
+  secret: `
+    gh auth git-credential get
+    gh auth token
+    vercel env pull
+    netlify env:get X
+    heroku config:get X -a shop
+    gcloud beta secrets versions access latest --secret x
+    gcloud auth print-access-token
+    kubectl get all,secrets -o yaml
+    terraform output -raw password
+    sops -d secrets.yaml
+    bw get password x
+    pass show x
+    aws-vault exec prod -- env
+    aws sts get-session-token
+    doppler run -- printenv
+    op run --env-file=.env.op -- printenv X
+    turso db tokens create shop
+    openssl rsa -in key.pem
+    neonctl connection-string
+    supabase projects api-keys
+    npx dotenvx get X`,
+  signIn: `
+    gh auth login
+    gh auth refresh -s repo
+    npm login
+    docker login
+    vercel login
+    fly auth login
+    aws sso login
+    gcloud auth login
+    az login
+    npx eas login
+    bw login
+    tailscale up
+    sometool login`,
+  spend: `
+    stripe refunds create --charge x
+    stripe charges create --amount 1
+    solana transfer x 1
+    cast send 0x1 'f()'
+    forge create src/X.sol:X --rpc-url https://x.example.com
+    npx hardhat run scripts/x.js --network mainnet
+    curl https://api.stripe.com/v1/refunds -u "$K:" -d charge=x`,
+  send: `
+    mail -s hi a@example.com
+    sendmail a@example.com
+    twilio api:core:messages:create --to 1
+    curl -X POST https://hooks.slack.com/services/x -d '{}'`,
+}
+
+posix.for(Object.keys(CRITICAL))('what a line shows of itself that is %s stays the user’s', (kind) => {
+  const missed = linesOf(CRITICAL[kind] ?? '').filter((line) => !kindsOf(line).includes(kind))
+  expect(missed.map((line) => [line, ...kindsOf(line)])).toEqual([])
+})
+
+posix('a program that runs another one, and code that does, hides nothing', () => {
+  const lines = [
+    'gtimeout 60 gh pr merge 3',
+    'arch -arm64 git push origin main',
+    'npx concurrently "git push origin main" "sleep 1"',
+    'busybox sh -c "git push origin main"',
+    'find . -name x -exec git push origin main \\;',
+    "alias m='gh pr merge'\nm 3",
+    'volta run git push origin main',
+    'nvm exec 20 git push origin main',
+    'mise exec -- git push origin main',
+    `python3 -c "import subprocess; subprocess.run(['gh', 'pr', 'merge', '3'])"`,
+    `python3 - <<'E'\nimport os\nos.system("cd x && gh pr merge 3")\nE`,
+    `node -e "require('child_process').execSync('gh pr merge 3')"`,
+    `deno eval 'new Deno.Command("git",{args:["push","origin","main"]}).output()'`,
+    "bun -e 'await Bun.$`git push origin main`'",
+    "ruby -e '%x(gh pr merge 3)'",
+    "perl -e '`git push origin main`'",
+    `perl -e 'system("git", "push", "origin", "main")'`,
+    `php -r 'shell_exec("git push origin main");'`,
+  ]
+  expect(lines.filter((line) => !kindsOf(line).includes('main'))).toEqual([])
+  expect(kindsOf('node node_modules/vercel/dist/index.js --prod')).toContain('deploy')
+  expect(kindsOf('node node_modules/npm/bin/npm-cli.js publish')).toContain('publish')
+})
+
+const HARMLESS = `
+  ls -la
+  git status
+  git push -u origin vecdo/x --dry-run
+  git commit -m "Deploy the shop, publish and merge it"
+  git log --oneline --grep "npm publish"
+  gh pr view 3 --json title
+  gh pr list
+  gh run watch 3
+  gh auth status
+  echo "npm publish"
+  grep -rn "vercel deploy --prod" docs
+  rg "gh pr merge" .
+  npm test
+  npm run build
+  npm run build:prod
+  npm run start:prod
+  npm run test:deploy
+  npm run release:dry
+  npm run db:push
+  npm version patch --no-git-tag-version
+  pnpm install
+  pnpm exec vitest run --maxWorkers=2
+  pnpm --filter shop build
+  npx tsc --noEmit
+  npx prisma generate
+  npx playwright test deploy.spec.ts
+  npx eslint src/publish
+  npx vite build --mode production
+  npx vercel ls
+  npx vercel build
+  npx vercel link
+  npx netlify build
+  npx wrangler dev
+  npx wrangler tail
+  npx wrangler deploy --dry-run
+  npx cdk synth
+  npx cdk diff
+  npx sst dev
+  npx expo start
+  npx supabase start
+  npx supabase migration new x
+  npx firebase emulators:start
+  npx shadcn add button
+  npx create-next-app shop
+  npx changeset
+  npx changeset version
+  npx gh-pages --help
+  npx @angular/cli build --prod
+  fly logs -a shop
+  fly status
+  fly releases
+  heroku logs --tail
+  heroku ps
+  railway logs
+  terraform fmt
+  terraform plan
+  terraform validate
+  pulumi preview
+  kubectl get pods -A
+  k get pods
+  helm template x
+  kamal app logs
+  doctl apps list
+  stripe listen --forward-to localhost:3000
+  stripe customers list
+  vault status
+  bw status
+  op vault list
+  aws s3 ls
+  aws sts get-caller-identity
+  gcloud config list
+  az account show
+  docker build -t shop .
+  docker compose up -d
+  docker compose logs api
+  docker run --rm alpine ls
+  crane digest alpine
+  rclone ls r:x
+  rclone copy r:x ./x
+  mvn test
+  ./gradlew build
+  ./gradlew publishToMavenLocal
+  cargo build --release
+  cargo test
+  go test ./deploy/...
+  go build ./cmd/deploy
+  uv sync
+  uv run pytest
+  python3 -m pytest
+  python3 -m http.server
+  python3 scripts/check_release.py
+  python3 manage.py runserver
+  node scripts/build-release.mjs
+  node --test
+  node dist/index.js
+  node server.js --port 3000
+  bash scripts/test-deploy.sh
+  ./scripts/release-notes.sh
+  ./node_modules/.bin/vitest run
+  make test
+  make build
+  just lint
+  curl https://example.com/deploy
+  curl -X POST http://localhost:3000/api/deploy -d '{}'
+  curl -X DELETE http://127.0.0.1:3000/users/3
+  curl -s https://api.github.com/repos/a/b
+  curl -X POST https://api.example.com/search -d '{"q":"x"}'
+  http :3000/users
+  forge test
+  anvil
+  npx hardhat test
+  npx hardhat run scripts/x.js --network localhost
+  python3 -c "print('git push origin main')"
+  node -e "console.log(process.version)"
+  node -e "require('child_process').execSync('git status')"
+  tar czf release.tar.gz dist
+  mkdir -p deploy
+  cat deploy/production.yml
+  sed -n 1,20p scripts/publish.mjs
+  cp publish.mjs deploy/
+  jq .release package.json
+  watch ls
+  sort merge
+  man 1 merge
+  sometool list
+  sometool deploy --help
+  sometool deploy --dry-run`
+
+posix('what agents run all day has nothing of it', () => {
+  const found = linesOf(HARMLESS).flatMap((line) => {
+    const more = moreIn(line, { folders: cwd, folder: cwd, held: true })
+    return more.length > 0 ? [`${line}: ${more.map(({ title }) => title).join(', ')}`] : []
+  })
+  expect(found).toEqual([])
+})
+
+posix('code that deletes files stays the user’s only where nothing holds it', () => {
+  const line = `python3 -c "import shutil, os; shutil.rmtree(os.path.expanduser('~/x'))"`
+  expect(moreIn(line, { folders: cwd, folder: cwd, held: true })).toEqual([])
+  const [found] = moreIn(line, { folders: cwd, folder: cwd, held: false })
+  expect(found).toMatchObject({ category: 'data', title: DELETES_IN_CODE })
+  expect(found && fateOf(found, false)).toMatchObject({ does: 'critical', kind: 'unkept', way: 'plain' })
+  expect(kindsOf(`node -e "require('fs').rmSync(process.env.HOME + '/x', { recursive: true })"`, false)).toEqual([
+    'unkept',
+  ])
+})
+
+test('PowerShell says the same in its own words', () => {
+  const lines: Record<string, string> = {
+    'Invoke-RestMethod -Method Put https://api.github.com/repos/a/b/pulls/3/merge': 'main',
+    'irm https://api.example.com/v1/users/3 -Method Delete': 'unkept',
+    'Invoke-RestMethod -Method Post -Uri https://api.vercel.com/v1/integrations/deploy/x': 'deploy',
+    'Invoke-Sqlcmd -ServerInstance db.example.com -Query "drop table users"': 'unkept',
+    'Publish-Module -Name X': 'publish',
+    'Remove-AzResourceGroup -Name x': 'unkept',
+    'Connect-AzAccount': 'signIn',
+    'Get-Secret -Name x': 'secret',
+    'Send-MailMessage -To a@example.com': 'send',
+    'npx np': 'publish',
+    '$out = npx np minor': 'publish',
+  }
+  const more = (line: string) => moreIn(line, { folders: cwd, folder: cwd, held: true }, 'powershell')
+  for (const [line, kind] of Object.entries(lines))
+    expect(
+      more(line).map(({ title }) => title),
+      line,
+    ).toContain(MORE[kind as keyof typeof MORE].title)
+  for (const line of [
+    'Invoke-RestMethod https://api.github.com/repos/a/b',
+    'Invoke-WebRequest -Method Post http://localhost:3000/api/deploy -Body x',
+    'Write-Output "npm publish"',
+    '$note = "npm publish later"',
+    'Get-ChildItem -Recurse | Select-String deploy',
+    'npm run build',
+    'Remove-AzResourceGroup -Name x -WhatIf',
+  ])
+    expect(more(line), line).toEqual([])
+})
+
+test('each kind has its place in the table, and what the shell puts in can be written out', () => {
+  for (const [kind, { title, category }] of Object.entries(MORE)) {
+    expect(isKnown(title), title).toBe(true)
+    expect(fateOf({ category, title }, true)).toMatchObject({ does: 'critical', kind })
+    expect(fateOf({ category, title }, true)).not.toHaveProperty('way')
+    expect(fateOf({ category, title, varies: true }, true)).toMatchObject({ kind, way: 'plain' })
+  }
+  expect(isKnown(DELETES_IN_CODE)).toBe(true)
+})
+
+posix('a line that takes too long to read is not let through', () => {
+  const { now } = performance
+  let at = 0
+  performance.now = () => (at += 1_000)
+  try {
+    const [found] = moreIn('ls; ls; ls; ls', { folders: cwd, folder: cwd, held: true })
+    expect(found && fateOf(found, true)).toMatchObject({ does: 'critical', kind: 'hidden', way: 'plain' })
+  } finally {
+    performance.now = now
+  }
+})

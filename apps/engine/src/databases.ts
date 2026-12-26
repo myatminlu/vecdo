@@ -828,6 +828,8 @@ export function clientTargets(
         const hosts = /^mongodb:\/\/(?:[^@/]*@)?([^/?]*)/i.exec(address)?.[1] ?? ''
         return hosts.split(',').map((part) => hostTarget(part, '27017'))
       }
+      // An address that the shell puts in when it runs, like "$MONGO_URL".
+      if (args.some((arg) => /^["']?[$`]/.test(arg))) return [{ kind: 'unknown' }]
       const port = lastOption(args, [], ['--port']) ?? '27017'
       if (/[$`]/.test(port)) return [{ kind: 'unknown' }]
       const host = lastOption(args, [], ['--host'])

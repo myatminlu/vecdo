@@ -34,6 +34,37 @@ test('a tool that starts a workflow or a pipeline is the user’s, like gh workf
     expect(kindOf(toolFate(name, {})), name).toBe('runs')
 })
 
+test('a name of a tool says what it does without a verb that Vecdo knows, and other words for the same', () => {
+  const theirs: Record<string, string[]> = {
+    deploy: ['deploy', 'deploy_to_vercel', 'vercel__deploy', 'deploySite'],
+    publish: ['release', 'github__release', 'ship_version'],
+    main: ['accept_merge_request', 'gitlab__accept_mr_merge', 'force_push'],
+    spend: ['register_domain', 'renew_domain', 'execute_trade', 'place_trade'],
+    unkept: ['empty_bucket', 'empty_trash', 'prune_images', 'deactivate_user', 'close_account'],
+    secret: ['reveal', 'decrypt', 'decrypt_file', 'get_service_role_key', 'get_connection_string', 'show_admin_key'],
+    send: ['make_call', 'place_call', 'schedule_message'],
+    signIn: ['login', 'authenticate', 'github_logout'],
+  }
+  for (const [kind, names] of Object.entries(theirs))
+    for (const name of names) expect(kindOf(toolFate(name, {})), name).toBe(kind)
+  for (const name of [
+    'deploy_status',
+    'deploy_logs',
+    'release_notes',
+    'releases',
+    'get_deploy',
+    'list_releases',
+    'check_empty_folders',
+    'create_merge_request',
+    'domain_info',
+    'get_design_tokens',
+    'resolve_library_id',
+    'browser_click',
+    'take_screenshot',
+  ])
+    expect(kindOf(toolFate(name, {})), name).toBe('runs')
+})
+
 test('a button on a site that says what nobody takes back is the user’s', () => {
   const theirs: Record<string, string[]> = {
     main: ['Merge pull request', 'Squash and merge', 'Confirm merge', 'Enable auto-merge'],
@@ -77,6 +108,32 @@ test('a button on a site that says what nobody takes back is the user’s', () =
     'Reset filters',
     'Show more',
     'Edit',
+  ])
+    expect(kindOf(pressFate(button)), button).toBe('runs')
+})
+
+test('a button says the same in other words and other languages, and what Vecdo cannot read is not pressed', () => {
+  const theirs: Record<string, string[]> = {
+    spend: ['Issue refund', 'Withdraw', 'Place bid', 'Renew', 'Kaufen', 'Comprar ahora', 'Satın al', 'Bayar'],
+    unkept: [
+      ...['Transfer repository', 'Transfer this project', 'Drop table', 'Truncate', 'Empty trash', 'Leave team'],
+      ...['Löschen', 'Supprimer le projet', 'Eliminar', 'Excluir conta', 'Usuń', 'Hapus', 'Xóa'],
+    ],
+    publish: ['Submit to App Store', 'Submit build for review', 'Distribute', 'Veröffentlichen', 'Publicar'],
+    deploy: ['Launch instance', 'Start rollout', 'Bereitstellen'],
+    main: ['Force push', 'Zusammenführen'],
+    secret: ['Generate key', 'Create new key', 'Add key', 'Rotate keys'],
+    send: ['Senden', 'Envoyer', 'Kirim'],
+    asUser: ['Grant access', 'Sign document', 'Genehmigen'],
+    signIn: ['Log out', 'Sign out'],
+    // Also harmless ones, but for the few that Vecdo knows: nobody can tell them from the others.
+    hidden: ['ဖျက်မည်', '删除', '削除する', 'Удалить', '삭제', 'حذف', '🗑', '🚀'],
+  }
+  for (const [kind, buttons] of Object.entries(theirs))
+    for (const button of buttons) expect(kindOf(pressFate(button)), button).toBe(kind)
+  for (const button of [
+    ...['ရှာရန်', '搜索', '次へ', 'Далее', '취소', '×', '›', '2', '⋯', '+'],
+    ...['Suchen', 'Weiter', 'Retour', 'Siguiente', 'Fermer', 'Create keyboard shortcut', 'Launch demo'],
   ])
     expect(kindOf(pressFate(button)), button).toBe('runs')
 })

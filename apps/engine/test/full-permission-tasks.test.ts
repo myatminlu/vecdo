@@ -29,6 +29,7 @@ import {
   RAN,
   type Script,
   SET_ASIDE,
+  settled,
   setup,
   stateOf,
   times,
@@ -182,6 +183,25 @@ test('what only the user decides is left out with why, and the task does the res
   expect(await world.asked()).toMatchObject([{ detail: RELEASE, bot: null }])
 })
 
+test('what the policy does not know is looked for only with full permission, and is left out', async () => {
+  const world = await free()
+  const { client, task, has, start } = world
+  const lines = ['stripe refunds create --charge ch_1', 'npx semantic-release', 'glab mr merge 3']
+  const shop = await task('Shop', together(...lines.map((line) => `run ${line}`), 'run npx eslint .', 'The rest.'))
+  await has('Shop', 'finished')
+  expect((await leftOutOf(world)).map(({ detail, category }) => [detail, category])).toEqual([
+    [lines[0], 'spend'],
+    [lines[1], 'publish'],
+    [lines[2], 'push'],
+  ])
+  expect(await logOf(world, shop.id)).toEqual([])
+  // Without it, they are commands of the project like any other, as before.
+  await client().request('settings.set', { fullPermission: false })
+  await start(shop.id, together(...lines.map((line) => `run ${line}`)))
+  await afterTurns(world, shop.id, 2)
+  expect((await askedOf(world, shop.id)).map(({ aside }) => aside?.times)).toEqual([1, 1, 1])
+})
+
 test('a task is told once in a turn how it goes without the user, and then it is left out', async () => {
   const world = await free()
   const hidden = 'git $(echo push) origin main'
@@ -263,6 +283,62 @@ test('what stood on the list is left out once full permission is on, and comes b
   await client().request('bot.handEverything', { to: false })
   await start(shop.id, `run ${DEPLOY}`)
   expect(await asked()).toMatchObject([{ detail: DEPLOY }])
+})
+
+/** Makes a database what Vecdo 0.1.8 left, from before full permission: without its columns, its log and its settings. */
+function asBefore(data: string): void {
+  writeDatabase(data, (db) => {
+    for (const sql of [
+      'ALTER TABLE decision DROP COLUMN way',
+      'ALTER TABLE project DROP COLUMN full_permission',
+      'DROP TABLE passed',
+      "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
+    ])
+      db.prepare(sql).run()
+    const { changes } = db
+      .prepare("DELETE FROM __drizzle_migrations WHERE name LIKE '%_full-permission' OR name LIKE '%_passed-words'")
+      .run()
+    expect(changes).toBe(2)
+  })
+}
+
+test('an update turns nothing on, changes no setting of the user, and lets nothing go that stood on the list', async () => {
+  const world = await unasked()
+  const { client, data, restart, start, project, asked, answer } = world
+  // Stricter than Vecdo starts with.
+  const strict = { push: true, publish: true, branch: true, backedUp: true, unread: true }
+  await client().request('settings.set', { askBefore: strict, goOnAtReset: false })
+  const shop = await aside(world, 'Shop', DEPLOY)
+  const other = await aside(world, 'Other', RELEASE)
+  const settings = () => client().request('settings.get', {})
+  const before = await settings()
+
+  await restart(() => asBefore(data))
+  expect(await settings()).toEqual({ ...before, fullPermission: null, answerAfter: null })
+  expect((await settings()).askBefore).toMatchObject(strict)
+  expect((await client().request('project.list', {})).find(({ id }) => id === project.id)?.fullPermission).toBeNull()
+  // The list is as it was, and nobody pressed anything.
+  expect((await listOf(world)).map(({ detail }) => detail).toSorted()).toEqual([RELEASE, DEPLOY].toSorted())
+  const passed = async () => (await client().request('passed.list', {})).passed
+  expect(await passed()).toEqual([])
+
+  // Turned on, they are left out: not one of them runs, and no agent is told to go on with it.
+  const turnsOf = async (id: string) => ofType(await world.eventsOf(id), 'turn.started').length
+  const turns = await Promise.all([shop, other].map(({ id }) => turnsOf(id)))
+  await client().request('settings.set', { fullPermission: true })
+  await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
+  await settled()
+  for (const { row } of [shop, other]) expect(await stateOf(world, row)).toMatchObject({ state: 'left', times: 1 })
+  expect(await passed()).toEqual([])
+  expect(await Promise.all([shop, other].map(({ id }) => turnsOf(id)))).toEqual(turns)
+
+  // Turned off again, the user is asked as strictly as they had it.
+  await client().request('settings.set', { fullPermission: false })
+  await client().request('bot.handEverything', { to: false })
+  expect((await settings()).askBefore).toMatchObject(strict)
+  await start(shop.id, `run ${SCRIPT}`)
+  expect(await asked()).toMatchObject([{ detail: SCRIPT }])
+  await answer(PERMISSION.no)
 })
 
 test('a step that is not needed any more its task closes itself, with why, and only its own', async () => {

@@ -21,14 +21,15 @@ export const SKILL_FATE = critical('asUser', 'Every agent in every project would
 
 /**
  * Work for another task, a new one or one that is there. `key`: with an API key that the agent chose, which only the user
- * does. `freer`: nothing holds the agent that gets it, and the data guard holds this one: what a page wrote would get
- * further with it than here.
+ * does. `freer`: nothing holds the agent that gets it, and the data guard holds this one, so no agent gets further by
+ * asking another one.
  */
 export function handsOnFate({ key, freer, outside }: { key: boolean; freer: boolean; outside: string | null }): Fate {
   if (key) return critical('spend', 'It would work with an API key, which costs money, and only you choose one.')
-  return freer && outside
-    ? critical('outside', `${readFromOutside(outside)} The data guard does not hold the other task.`)
-    : OF_VECDO
+  if (!freer) return OF_VECDO
+  // Not only for a task that is marked: a script can read a page unseen, so nothing rests on the mark alone.
+  const why = 'The data guard holds this task and not the other one, which would let this one do more than it may.'
+  return critical('outside', outside ? `${readFromOutside(outside)} ${why}` : why)
 }
 
 /**

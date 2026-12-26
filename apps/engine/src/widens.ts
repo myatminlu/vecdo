@@ -29,7 +29,7 @@ const GIVES = [
 export const OF_VECDO: readonly string[] = [
   ...['aside', 'authority', 'backups', 'bot-scripts', 'browser', 'checker', 'code', 'confirmations', 'databases'],
   ...['decider', 'decisions', 'device-key', 'devices', 'docker-build', 'docker-filter', 'docker-rules'],
-  ...['full-permission', 'full-permission-own', 'goes-live', 'guard', 'hub', 'in-their-place'],
+  ...['full-permission', 'full-permission-lines', 'full-permission-own', 'goes-live', 'guard', 'hub', 'in-their-place'],
   ...['in-their-place-table', 'instructions', 'learned', 'let-do', 'levels', 'merging', 'outside-text', 'own-merges'],
   ...['policy', 'preferences', 'secret-paths', 'secrets', 'set-aside', 'shell', 'sql', 'their-words'],
   ...['vecdo-bot-owner', 'vecdo-bot-rules', 'vecdo-bot-tools', 'vecdo-bot-words', 'weakens-checks', 'widens'],
