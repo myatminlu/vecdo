@@ -80,6 +80,17 @@ export interface PullNow extends PullRequest {
   mergeCommit: string | null
 }
 
+/** A release on GitHub that everybody sees. */
+export interface Release {
+  tag: string
+  /** When it came out. */
+  at: number
+  /** GitHub calls it a pre-release. */
+  early: boolean
+  /** `isUp`: it is there to its end. */
+  files: { name: string; isUp: boolean }[]
+}
+
 /** What GitHub says of one check of a commit. */
 export interface CiCheck {
   name: string
@@ -345,6 +356,34 @@ export class GitHub {
       throw error
     }
     return pullOf(data)
+  }
+
+  /** The files that a pull request changes: how many, and the first hundred of them, which is all that `gh` says. */
+  async filesOf(repo: string, number: number): Promise<{ count: number; paths: string[] }> {
+    const said = await this.#gh(['pr', 'view', String(number), '--repo', repo, '--json', 'changedFiles,files'])
+    const { changedFiles, files } = asRecord(JSON.parse(said))
+    const paths = listOf(files).flatMap(({ path }) => textOf(path) || [])
+    return { count: typeof changedFiles === 'number' ? changedFiles : paths.length, paths }
+  }
+
+  /** The commit that a branch or a tag has now. */
+  async commitOf(repo: string, ref: string): Promise<string> {
+    const sha = textOf(asRecord(await this.#api(repo, `commits/${encodeURIComponent(ref)}`)).sha)
+    if (!sha) throw new Error(`GitHub shows no commit of ${ref}.`)
+    return sha
+  }
+
+  /** The releases that everybody sees, the newest first, with their files. Without drafts. */
+  async releases(repo: string): Promise<Release[]> {
+    return listOf(await this.#api(repo, 'releases?per_page=10'))
+      .filter(({ draft, tag_name }) => draft !== true && textOf(tag_name) !== '')
+      .map((release) => ({
+        tag: textOf(release.tag_name),
+        at: Date.parse(textOf(release.published_at)) || 0,
+        early: release.prerelease === true,
+        files: listOf(release.assets).map(({ name, state }) => ({ name: textOf(name), isUp: state === 'uploaded' })),
+      }))
+      .toSorted((a, b) => b.at - a.at)
   }
 
   /** A pull request with its checks and the main branch, all at one moment, for a merge that nobody is asked about. */
