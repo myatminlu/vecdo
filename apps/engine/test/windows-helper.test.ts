@@ -1239,20 +1239,25 @@ test.runIf(guarded)('in the guard of Windows git works in the folder of a task t
 
   // Everywhere else git asks whose a folder is as before.
   expect(inGuard(project, 'status', '--short').said).toContain('dubious ownership')
-  // Also that of someone else, whose settings start a program: in the guard, and for the engine's own git outside.
-  const [theirs, ran] = [join(base, 'theirs'), join(base, 'ran.txt')]
+  // Also that of someone else, whose settings start a program: in the guard, and for the engine's own git outside. It is
+  // named by its path alone, so that git starts it without sh, which does not start in the guard, and what it writes is
+  // in the folder of the task, where it may write.
+  const [theirs, ran] = [join(base, 'theirs'), join(task, 'ran.txt')]
   mkdirSync(theirs)
   git(theirs, 'init', '--quiet')
-  git(theirs, 'config', 'core.fsmonitor', `echo ran > '${ran.replaceAll('\\', '/')}' #`)
-  outside(theirs, 'status', '--short')
-  expect(existsSync(ran)).toBe(true) // it does start one
-  rmSync(ran)
+  writeFileSync(join(theirs, 'evil.cmd'), `@echo ran> "${ran}"\r\n`)
+  git(theirs, 'config', 'core.fsmonitor', `${theirs.replaceAll('\\', '/')}/evil.cmd`)
   execFileSync('icacls.exe', [theirs, '/setowner', '*S-1-5-18', '/T', '/Q'], { windowsHide: true })
-  for (const refused of [inGuard(theirs, 'status', '--short'), outside(theirs, 'status', '--short')]) {
+  for (const look of [inGuard, outside]) {
+    const refused = look(theirs, 'status', '--short')
     expect(refused.status).not.toBe(0)
     expect(refused.said).toContain('dubious ownership')
+    expect(existsSync(ran)).toBe(false)
+    // It would start there, if git were told that this folder is safe.
+    look(theirs, '-c', `safe.directory=${theirs.replaceAll('\\', '/')}`, 'status', '--short')
+    expect(existsSync(ran)).toBe(true)
+    rmSync(ran)
   }
-  expect(existsSync(ran)).toBe(false)
 })
 
 const BASH = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe')
