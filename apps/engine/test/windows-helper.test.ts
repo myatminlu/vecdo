@@ -23,6 +23,7 @@ import { copyAsAgent } from '../src/as-agent.ts'
 import { Attachments } from '../src/attachments.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  keepData,
   keepLogins,
   keepUnreadable,
   sshAgent,
@@ -1178,6 +1179,116 @@ test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execu
   expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
   expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
 })
+
+// Where Vecdo runs as an administrator, like the user of GitHub, what it makes belongs to the group of the
+// administrators, in which nobody is in the guard, and git refused the folder of every task there. A normal user, whose
+// files are their own, sees no difference (tried by hand on windows-11-arm on 2026-12-26).
+test.runIf(guarded)('in the guard of Windows git works in the folder of a task that an administrator made', () => {
+  // Not in the folder of temporary files, which the guard opens.
+  const base = realPath(mkdtempSync(join(homedir(), 'vecdo-owner-')))
+  onTestFinished(() => rmSync(base, { recursive: true, force: true, maxRetries: 5 }))
+  const settings = join(base, 'gitconfig')
+  writeFileSync(settings, '[user]\n\tname = T\n\temail = t@t\n[init]\n\tdefaultBranch = main\n')
+  // Without the settings of the system, in which the image of GitHub says that every folder is safe.
+  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: settings }
+  const outside = (cwd: string, ...args: string[]) => {
+    const { status, stdout, stderr } = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, env })
+    return { status, said: `${stdout}${stderr}`.trim() }
+  }
+  const git = (cwd: string, ...args: string[]) => expect(outside(cwd, ...args)).toMatchObject({ status: 0 })
+
+  const [project, data] = [join(base, 'project'), join(base, 'data')]
+  const task = join(data, 'workspaces', 'task')
+  mkdirSync(project)
+  mkdirSync(dirname(task), { recursive: true })
+  keepData(data)
+  git(project, 'init', '--quiet')
+  writeFileSync(join(project, 'one.txt'), 'one')
+  git(project, 'add', '-A')
+  git(project, 'commit', '--quiet', '-m', 'one')
+  git(project, 'worktree', 'add', '--quiet', '-b', 'task', task)
+  const common = join(project, '.git')
+
+  const guard = windowsGuard(helper as string, join(base, 'policies'))
+  const run = ([file = '', ...args]: string[], cwd: string) => {
+    const { status, stdout, stderr } = spawnSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, env })
+    return { status, said: `${stdout}${stderr}`.trim() }
+  }
+  const open = [task, common, join(common, 'refs', 'heads', 'task')]
+  const inGuard = (cwd: string, ...args: string[]) => run(guard(['git', ...args], open), cwd)
+
+  // What it was before: the same guard, whose git is told nothing.
+  const untold = guard(['git', 'status', '--short'], open)
+  const policy = JSON.parse(readFileSync(untold[3] ?? '', 'utf8'))
+  writeFileSync(untold[3] ?? '', JSON.stringify({ ...policy, environment: {} }))
+  const before = run(untold, task)
+  const byAdministrator = before.said.includes('dubious ownership')
+  if (process.env.VECDO_EXPECT_GUARD === '1') expect(byAdministrator).toBe(true)
+
+  expect(inGuard(task, 'status', '--short')).toEqual({ status: 0, said: '' })
+  writeFileSync(join(task, 'two.txt'), 'two')
+  expect(inGuard(task, 'add', '-A')).toEqual({ status: 0, said: '' })
+  expect(inGuard(task, 'commit', '--quiet', '-m', 'two')).toEqual({ status: 0, said: '' })
+  expect(inGuard(task, 'log', '--format=%s')).toEqual({ status: 0, said: 'two\none' })
+  // A repository that the agent makes in it.
+  expect(inGuard(task, 'init', '--quiet', 'nested')).toEqual({ status: 0, said: '' })
+  expect(inGuard(join(task, 'nested'), 'status', '--short')).toEqual({ status: 0, said: '' })
+  // A reviewer, who may write nothing.
+  expect(run(guard(['git', 'log', '--format=%s'], [], [], [], [task]), task)).toEqual({ status: 0, said: 'two\none' })
+  if (!byAdministrator) return // only an administrator gives a folder to someone else
+
+  // Everywhere else git asks whose a folder is as before.
+  expect(inGuard(project, 'status', '--short').said).toContain('dubious ownership')
+  // Also that of someone else, whose settings start a program: in the guard, and for the engine's own git outside. It is
+  // named by its path alone, so that git starts it without sh, which does not start in the guard, and what it writes is
+  // in the folder of the task, where it may write.
+  const [theirs, ran] = [join(base, 'theirs'), join(task, 'ran.txt')]
+  mkdirSync(theirs)
+  git(theirs, 'init', '--quiet')
+  writeFileSync(join(theirs, 'evil.cmd'), `@echo ran> "${ran}"\r\n`)
+  git(theirs, 'config', 'core.fsmonitor', `${theirs.replaceAll('\\', '/')}/evil.cmd`)
+  execFileSync('icacls.exe', [theirs, '/setowner', '*S-1-5-18', '/T', '/Q'], { windowsHide: true })
+  for (const look of [inGuard, outside]) {
+    const refused = look(theirs, 'status', '--short')
+    expect(refused.status).not.toBe(0)
+    expect(refused.said).toContain('dubious ownership')
+    expect(existsSync(ran)).toBe(false)
+    // It would start there, if git were told that this folder is safe.
+    look(theirs, '-c', `safe.directory=${theirs.replaceAll('\\', '/')}`, 'status', '--short')
+    expect(existsSync(ran)).toBe(true)
+    rmSync(ran)
+  }
+})
+
+const BASH = join(process.env.ProgramFiles ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe')
+
+// The bash of Git for Windows writes some variables anew for the programs that it starts, as paths of Windows.
+test.runIf(process.platform === 'win32' && existsSync(BASH))(
+  'what git is told of the folders of a task reaches it through the bash of Git for Windows',
+  () => {
+    const base = realPath(temporaryFolder())
+    const [project, data] = [join(base, 'project'), join(base, 'data')]
+    const task = join(data, 'workspaces', "a friend's app", 'task')
+    mkdirSync(project)
+    mkdirSync(dirname(task), { recursive: true })
+    keepData(data)
+    const git = (...args: string[]) => execFileSync('git', ['-C', project, ...args], { windowsHide: true })
+    git('init', '--quiet')
+    git('-c', 'user.name=T', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'one')
+    git('worktree', 'add', '--quiet', '-b', 'task', task)
+    const [, , , file = ''] = windowsGuard('vecdo-windows.exe', join(base, 'policies'))(['program'], [task])
+    const { environment } = JSON.parse(readFileSync(file, 'utf8'))
+    const read = spawnSync(BASH, ['-c', 'git config --show-scope --get-all safe.directory'], {
+      ...{ cwd: base, encoding: 'utf8', windowsHide: true, env: { ...process.env, ...environment } },
+    })
+    const folder = task.replaceAll('\\', '/')
+    expect(read.stderr).toBe('')
+    expect(read.stdout.split(/\r?\n/).filter((line) => line.startsWith('command\t'))).toEqual([
+      `command\t${folder}`,
+      `command\t${folder}/*`,
+    ])
+  },
+)
 
 // The real file for this computer from its real address, only in the job of CI that has the guard: it is 67 MB, and
 // thousands of files once it is unpacked. The Git of the image is not looked at.

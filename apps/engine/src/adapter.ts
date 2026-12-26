@@ -337,13 +337,13 @@ export function guardFor(
   if (input.readOnly) {
     const mac = process.platform === 'darwin'
     const looks = mac ? guard : withDocker(throughProxy(guard, input.network), input.docker)
-    // On macOS with the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`,
-    // which it could not take away again. Without a folder to read, and every other argument as it is, also those that
-    // the guard gets later.
+    // With the folder that it looks at: on macOS it makes nothing in its git folder, like the lock of a `git status`,
+    // which it could not take away again, and on Windows git takes it for the user's own (`safeTasks`). Without a folder
+    // to read, and every other argument as it is, also those that the guard gets later.
     return (command, writable, closed = [], logins = [], looked = [], docker = null, _readable = [], ...later) =>
       (looks as (command: string[], ...rest: unknown[]) => string[])(
         mac ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command,
-        ...[writable, closed, logins, mac ? [...looked, input.cwd] : looked, docker, [], ...(later as unknown[])],
+        ...[writable, closed, logins, [...looked, input.cwd], docker, [], ...(later as unknown[])],
       )
   }
   const open = input.unguarded
