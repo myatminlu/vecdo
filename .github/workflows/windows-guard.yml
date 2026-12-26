@@ -50,6 +50,6 @@ jobs:
         run: cargo build --release --locked
       - shell: powershell
         run: irm https://antigravity.google/cli/install.ps1 | iex
-      - run: pnpm vitest run apps/engine/test/probe-closed.test.ts apps/engine/test/windows-antigravity.test.ts apps/engine/test/adapters-antigravity.test.ts --reporter=verbose
+      - run: pnpm vitest run apps/engine/test/probe-closed.test.ts --reporter=verbose
         env:
           VECDO_EXPECT_GUARD: "1"

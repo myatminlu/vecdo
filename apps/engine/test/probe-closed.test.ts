@@ -59,7 +59,7 @@ async function signIn(reachedWithinMs?: number) {
 }
 
 test('nobody outside gets in: Vecdo finds it by itself, and the code reaches agy', { timeout: 200_000 }, async () => {
-  vi.stubEnv('VECDO_PROBE_NET', 'no loopback')
+  vi.stubEnv('PROBE_NET', 'no loopback')
   onTestFinished(() => void vi.unstubAllEnvs())
   expect(await signIn()).toMatch(/token exchange failed/)
 })
