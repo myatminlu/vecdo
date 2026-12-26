@@ -336,9 +336,11 @@ const COMMANDS: Record<string, Judge> = {
   'Empty the Trash?': cannotKeep,
   'Erase a disk?': cannotKeep,
   'Delete backups of Time Machine?': cannotKeep,
+  'Delete backups of Windows?': cannotKeep,
   'Delete simulators?': cannotKeep,
   'Remove what Homebrew installed?': cannotKeep,
   'Delete the jobs that cron runs?': cannotKeep,
+  'Delete jobs of the Task Scheduler?': cannotKeep,
   // The filter of Docker of the task refuses in the guard what the task did not make.
   'Delete Docker data?': heldElse(cannotKeep),
   'Delete Podman data?': heldElse(cannotKeep),

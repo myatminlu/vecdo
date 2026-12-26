@@ -372,10 +372,12 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
     // that the packages of the project installed. In sh every program named with a folder, like scripts/x.sh, and in
     // cmd a script of the folder by its name.
     const named =
-      dialect === 'sh' ? path.includes('/') : /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path) || /\.(cmd|bat)$/i.test(path)
+      dialect === 'sh'
+        ? path.includes('/')
+        : !call.shown && (/[\\/]|\.(cmd|bat)$/i.test(path) || windowsScripts(path, program, at).length > 0)
     if (named && !/node_modules[\\/]\.bin[\\/]/.test(path)) {
       if (/\.(ba|z|k)?sh$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread')
-      if (/\.ps1$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'powershell')
+      if (/\.psm?1$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'powershell')
       if (/\.(cmd|bat)$/i.test(path)) return inner(scriptFile(path, at) ?? 'unread', 'cmd')
       return true
     }
@@ -842,7 +844,7 @@ function hidesWhatRuns(call: Call): boolean {
   const program = nameOfProgram(path, 'powershell')
   if (/[$`]/.test(path))
     return (
-      /[$`]/.test(path.split(/[\\/]/).at(-1) ?? '') || (/\.(ps1|cmd|bat)$/i.test(path) && !HAS_COMMANDS.has(program))
+      /[$`]/.test(path.split(/[\\/]/).at(-1) ?? '') || (languageOf(path) !== undefined && !HAS_COMMANDS.has(program))
     )
   return /[$`]/.test(verbOf(program, args) ?? '')
 }
@@ -1851,15 +1853,12 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     const own = args.filter((arg) => !/^-command$/i.test(arg)).join(' ')
     return script(own || inputOf(call, dialect, at), 'powershell', !own && fromFile(call))
   }
-  // A script of the project, named with its folder, like .\deploy.ps1: what it runs counts. Not npm.cmd of PATH. cmd runs
-  // one of the folder by its name too, like deploy.cmd.
-  const isScript =
-    /^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path) ||
-    (dialect === 'cmd' &&
-      /\.(cmd|bat)$/i.test(path) &&
-      (existsSync(placeOf(path, at)) || writtenText(placeOf(path, at)) !== undefined))
-  if (isScript && /\.ps1$/i.test(path)) return script(scriptText(placeOf(path, at)), 'powershell', true)
-  if (isScript && /\.(cmd|bat)$/i.test(path)) return script(scriptText(placeOf(path, at)), 'cmd', true)
+  // A script of the project, like .\deploy.ps1: what it runs counts.
+  // Each is read before the first is judged, as what one of them runs may write the next.
+  const scripts = windowsScripts(path, program, at).map((file) => ({ file, text: scriptFile(file, at) }))
+  const ofScripts = scripts.flatMap(({ file, text }) => script(text, languageOf(file) ?? 'powershell', true))
+  // Without its ending the path may be a program too, which counts as one.
+  if (ofScripts.length > 0 || (scripts.length > 0 && languageOf(path) !== undefined)) return ofScripts
 
   if (SHELLS.has(program)) {
     // With the doubt of the line around it, like a shell in a container whose settings Vecdo does not see.
@@ -1995,7 +1994,11 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
       passed = around
     }
     if (jobs.unread) ofCommands.push(runsThen(unreadable(wordsShown(words))))
-    if (jobs.deletes) ofCommands.push({ ...data('Delete the jobs that cron runs?'), rule: wordsShown(words) })
+    if (jobs.deletes)
+      ofCommands.push({
+        ...data(program === 'crontab' ? 'Delete the jobs that cron runs?' : 'Delete jobs of the Task Scheduler?'),
+        rule: wordsShown(words),
+      })
   }
 
   const here = {
@@ -4484,6 +4487,51 @@ function projectJson(path: string): any {
   }
 }
 
+/** The language of a script of Windows, by its ending. */
+const languageOf = (path: string): 'powershell' | 'cmd' | undefined =>
+  /\.psm?1$/i.test(path) ? 'powershell' : /\.(cmd|bat)$/i.test(path) ? 'cmd' : undefined
+
+/**
+ * The scripts of Windows that a call runs, each that it may be: one that it names with a folder, like .\deploy.ps1 or
+ * scripts\deploy.ps1, also without the ending, as PowerShell and cmd find it, like .\gradlew, those of the manifest of a
+ * module, and by the name alone one that is there, like deploy of deploy.cmd in cmd. Not npm.cmd of PATH, nor one whose
+ * folder a variable names, see `hidesWhatRuns`.
+ */
+function windowsScripts(path: string, program: string, at: Place): string[] {
+  const isOnDisk = (file: string) => exists(placeOf(file, at))
+  const written = (file: string) => writtenText(placeOf(file, at))
+  const inFolder = /[\\/]/.test(path)
+  if (/[$`%]/.test(path) && !/^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)) return []
+  const language = languageOf(path)
+  if (language !== undefined) {
+    const byName = at.dialect === language && !/\.psm1$/i.test(path)
+    return inFolder || (byName && (isOnDisk(path) || written(path) !== undefined)) ? [path] : []
+  }
+  if (inFolder && /\.psd1$/i.test(path)) return ofManifest(path, at)
+  if (at.dialect === 'sh' || /\.(exe|com)$/i.test(path)) return []
+  if (!inFolder && (at.dialect !== 'cmd' || path === '' || HAS_COMMANDS.has(program))) return []
+  return (
+    ['.ps1', '.cmd', '.bat']
+      .filter((ending) => ending !== '.ps1' || at.dialect === 'powershell')
+      .map((ending) => `${path}${ending}`)
+      // Not one that a program of the line only might write, as nothing says that there is any.
+      .filter((file) => isOnDisk(file) || typeof written(file)?.text === 'string')
+  )
+}
+
+/** The scripts that a module runs by its manifest, like RootModule = 'shop.psm1', and without one that of its name. */
+function ofManifest(path: string, at: Place): string[] {
+  const text = scriptFile(path, at)
+  if (text === null) return [path.replace(/psd1$/i, 'psm1')]
+  const lists = text.matchAll(
+    /^[^\S\n]*(?:RootModule|ModuleToProcess|NestedModules|ScriptsToProcess)\s*=\s*(@\([^)]*\)|[^\n]*)/gim,
+  )
+  return [...lists]
+    .flatMap(([, list = '']) => [...list.matchAll(/["']([^"'\n]+)["']/g)].map(([, name = '']) => name))
+    .filter((name) => languageOf(name) === 'powershell')
+    .map((name) => path.replace(/[^\\/]*$/, () => name))
+}
+
 /**
  * The text of a script that a call runs by its path, like ./deploy.sh, scripts/test.sh, ./x or bin/setup, which sh
  * runs when it has no #! or one of sh, bash or zsh, as the re-review of ead0d89 found: `undefined` when it is no such
@@ -5295,7 +5343,7 @@ function codeOf(program: string, args: string[], fed: boolean, at: Place): strin
  * What a job that runs later runs, as the review of c8796fd found crontab, at and launchctl free with Full access (S5):
  * each line in the folder where it runs, by the decision of the owner judged like a line that runs now, as it runs
  * outside the data guard. `unread`: what it runs cannot be read, like a binary plist or crontab -e. `deletes`: it
- * deletes the jobs of cron, like crontab -r.
+ * deletes the jobs of cron, like crontab -r, or one of the Task Scheduler of Windows.
  */
 interface Jobs {
   lines: { line: string; dialect: Dialect; folder: string }[]
@@ -5411,8 +5459,10 @@ function scheduled(program: string, args: string[], call: Call, at: Place, diale
     }
     return jobs
   }
+  if (program === 'unregister-scheduledtask') return { ...none, deletes: true }
   if (program === 'schtasks') {
     const option = (name: string) => args.findIndex((arg) => new RegExp(`^[/-]${name}$`, 'i').test(arg))
+    if (option('delete') >= 0) return { ...none, deletes: true }
     if (option('create') < 0 && option('change') < 0) return null
     if (option('xml') >= 0) return unread
     const line = args[option('tr') + 1]
@@ -11493,6 +11543,13 @@ const RULES: Record<string, Rule> = {
     data('Erase a disk?'),
   ]),
   tmutil: when([/^(delete|deletelocalsnapshots|thinlocalsnapshots)\b/, data('Delete backups of Time Machine?')]),
+  // A smaller room for the shadow copies deletes the older ones.
+  vssadmin: when([/^(delete|resize) shadow/i, data('Delete backups of Windows?')]),
+  wbadmin: when([/^delete\b/i, data('Delete backups of Windows?')]),
+  wmic: when(
+    [/\bshadowcopy\b.*\bdelete\b/i, data('Delete backups of Windows?')],
+    [/^(?!.*\bprocess\b).*\bdelete\b/i, data('Delete data?')],
+  ),
   // On Windows: disks, the Recycle Bin, a Linux with all of its files, and the registry, which nothing keeps first.
   ...{ 'format-volume': erasesDisk, 'clear-disk': erasesDisk, 'remove-partition': erasesDisk, diskpart: erasesDisk },
   format: when([/^[a-z]:/i, data('Erase a disk?')]),

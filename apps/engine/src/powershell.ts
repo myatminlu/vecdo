@@ -105,7 +105,7 @@ const ALIASES: Record<string, string> = {
   ...{ '%': 'foreach-object', iex: 'invoke-expression', saps: 'start-process', start: 'start-process' },
   ...{ sal: 'set-alias', nal: 'new-alias', sajb: 'start-job', icm: 'invoke-command', tee: 'tee-object' },
   ...{ cd: 'set-location', chdir: 'set-location', sl: 'set-location', pushd: 'push-location', popd: 'pop-location' },
-  ...{ icim: 'invoke-cimmethod', iwmi: 'invoke-wmimethod' },
+  ...{ icim: 'invoke-cimmethod', iwmi: 'invoke-wmimethod', ipmo: 'import-module' },
 }
 
 /** The parameters with a value that every command of PowerShell has, with their short names. */
@@ -134,6 +134,8 @@ const VALUED: Record<string, string> = {
   'invoke-expression': 'command',
   'set-alias': 'name value description option scope',
   'new-alias': 'name value description option scope',
+  'import-module':
+    'name fullyqualifiedname prefix function cmdlet variable alias requiredversion minimumversion version maximumversion argumentlist assembly moduleinfo pssession cimsession scope',
   'start-job': 'name filepath literalpath scriptblock initializationscript argumentlist',
   'invoke-command':
     'computername cn session scriptblock filepath argumentlist args credential throttlelimit jobname hostname username keyfilepath vmname vmid containerid connectionuri uri',
@@ -145,6 +147,7 @@ const ALONE: Record<string, string> = {
   'get-item': 'force',
   'split-path': 'parent leaf leafbase qualifier noqualifier extension resolve isabsolute',
   'new-item': 'force',
+  'import-module': 'force global passthru ascustomobject noclobber disablenamechecking skipeditioncheck',
   'select-object': 'unique wait',
   'sort-object': 'descending unique stable',
 }
@@ -329,6 +332,7 @@ class Reader {
         this.#take(/[\w$]+/y)
         return null
       case 'using':
+        if (this.#take(/module[^\S\n]+/iy)) this.#module(this.#argument())
         this.#take(/[^\n;]*/y)
         return null
       case 'param':
@@ -1071,11 +1075,11 @@ class Reader {
 
   /** The programs that a name may be, with those that an alias of the line stands for. */
   #programs({ words }: Value): string[] {
-    return words.flatMap((word) => {
+    return this.#final({ words }).flatMap((word) => {
       const aliased = this.#before?.aliases.get(word.toLowerCase())
       // A name with a * of Get-Command may be any.
       if (/^[a-z]*-?[a-z]*[*?][\w*?-]*$/i.test(word) && word.length > 1) return ['$()']
-      return aliased ? [...aliased] : [word]
+      return aliased ? this.#final({ words: [...aliased] }) : [word]
     })
   }
 
@@ -1267,6 +1271,9 @@ class Reader {
       case 'invoke-wmimethod':
         this.#push(['Invoke-Expression', '$()'])
         return push(this.#flat(program, given))
+      case 'import-module':
+        this.#module(together([...[named.get('name')].flatMap((each) => each ?? []), ...places, ...splat]))
+        return push([program])
       case 'start-process':
         return push(this.#flat(program, given, ','))
       default: {
@@ -1341,6 +1348,18 @@ class Reader {
 
   #deletes(value: Value): void {
     this.#push(['Remove-Item', ...this.#final(value.words.length > 0 ? value : NOTHING_SAID)])
+  }
+
+  /** A module that the line loads by its path, whose file runs like a script. One by its name, like Pester, is installed. */
+  #module(value: Value): void {
+    for (const word of this.#final(value)) {
+      if (/\.ps[md]?1$/i.test(word)) this.#push([/[\\/]/.test(word) ? word : `.\\${word}`])
+      // A folder, or what Vecdo cannot tell. A library of .NET is a program, like one that the project built.
+      else if (/[\\/$]/.test(word) && !/\.(?:dll|cdxml)$/i.test(word)) {
+        const folder = word.replace(/[\\/]+$/, '')
+        this.#push([`${folder}\\${folder.split(/[\\/]/).at(-1)}.psd1`])
+      }
+    }
   }
 
   /** A text that runs as PowerShell. */

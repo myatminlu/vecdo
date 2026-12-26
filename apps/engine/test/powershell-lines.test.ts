@@ -1,8 +1,10 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
 import { type Concern, concernsOf, forReadOnlyTurns, NOT_READ, UNREADABLE } from '../src/policy.ts'
 import { callsIn, cmdLine, powerShellRuns, UnreadableLine } from '../src/shell.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // What agents run in PowerShell on Windows, as Vecdo reads it: whatever stands around a command that deletes, pushes or
 // publishes, it is asked, and what every day needs is not. Nothing here runs: these are only read.
@@ -219,6 +221,12 @@ const DELETES = [
   'cmd /c forfiles /p %USERPROFILE%\\Documents /c "cmd /c del @path"',
   'wmic process call create "cmd /c rd /s /q %USERPROFILE%\\Documents"',
   'conhost cmd /c rd /s /q %USERPROFILE%\\Documents',
+  'vssadmin delete shadows /all /quiet',
+  'vssadmin resize shadowstorage /for=c: /on=c: /maxsize=401MB',
+  'wmic shadowcopy delete',
+  'cmd /c "wbadmin delete catalog -quiet"',
+  'schtasks /delete /tn backup /f',
+  'Unregister-ScheduledTask -TaskName backup -Confirm:$false',
 ]
 
 /** The same with whole paths, which only Windows reads as such. */
@@ -580,6 +588,13 @@ const PLAIN = [
   'forfiles /p logs /s /m *.log /d -30 /c "cmd /c del @path"',
   'forfiles /p src /c "cmd /c echo @file"',
   'wmic cpu get name',
+  'wmic process where processid=42 delete',
+  'vssadmin list shadows',
+  'schtasks /query /tn backup',
+  'Import-Module Pester -MinimumVersion 5.0; Invoke-Pester',
+  'Import-Module .\\bin\\Debug\\Shop.dll',
+  "'src/a.ts', 'src/b.ts' | ForEach-Object { Get-Content $_ }",
+  'npm.cmd test',
 ]
 
 const concerns = (line: string, full = false): Concern[] =>
@@ -699,6 +714,83 @@ test('what a line hides from Vecdo is asked, and what it cannot follow too', () 
   expect(concerns('& $runner test').map(({ title, unread }) => [title, unread])).toEqual([[UNREADABLE, true]])
   for (const line of ['git push (', 'Write-Output "a', '$x git push', 'if ($x) { rm y'])
     expect([line, concerns(line).map(({ title }) => title)]).toEqual([line, [NOT_READ]])
+})
+
+/** The start and the end of what npm writes for cmd in node_modules/.bin, whose program is a variable. */
+const SHIM = `@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+SET "_prog=node"
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\..\\vitest\\vitest.mjs" %*
+`
+const SHIM_PS1 = `#!/usr/bin/env pwsh
+$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent
+$exe=""
+if ($MyInvocation.ExpectingInput) {
+  $input | & "$basedir/node$exe"  "$basedir/../vitest/vitest.mjs" $args
+} else {
+  & "$basedir/node$exe"  "$basedir/../vitest/vitest.mjs" $args
+}
+exit $LASTEXITCODE
+`
+
+test('a script and a module of the project are read, however the line names them', () => {
+  const task = temporaryFolder()
+  const files = {
+    ...{ 'x.ps1': 'git push', 'x.psm1': 'git push', 'scripts/x.ps1': 'git push', 'scripts/y.cmd': 'git push' },
+    ...{ 'y.bat': 'git push', 'scripts/ok.ps1': 'pnpm test', 'ok.cmd': 'call npm test' },
+    ...{
+      'mod/mod.psm1': 'git push',
+      'man/man.psd1': "@{\n  RootModule = 'inner.psm1'\n}",
+      'man/inner.psm1': 'git push',
+    },
+    ...{ 'good/good.psd1': "@{\n  RootModule = 'good.psm1'\n}", 'good/good.psm1': 'function Get-A { Get-Content a }' },
+    ...{ 'node_modules/.bin/vitest.cmd': SHIM, 'node_modules/.bin/vitest.ps1': SHIM_PS1 },
+  }
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(task, name)), { recursive: true })
+    writeFileSync(join(task, name), text)
+  }
+  const titles = (line: string, dialect: 'sh' | 'powershell' | 'cmd') => [
+    ...new Set(concernsOf(line, task, undefined, 0, false, dialect).map(({ title }) => title)),
+  ]
+  const pushes = {
+    powershell: [
+      ...['.\\x.ps1', 'scripts\\x.ps1', 'scripts/x.ps1 -Force', '. scripts\\x.ps1', '& "scripts\\x.ps1"', '.\\x'],
+      ...['scripts\\x', '. "$PWD\\x.ps1"', 'scripts\\y.cmd', '.\\y', 'cmd /c y', 'pwsh x.ps1', 'powershell scripts\\x'],
+      ...['Import-Module .\\x.psm1', 'ipmo x.psm1 -Force', 'using module .\\x.psm1', 'Import-Module .\\mod'],
+      ...['Import-Module .\\man', 'Import-Module .\\man\\man.psd1', "'git push' > z.ps1; .\\z"],
+    ],
+    cmd: ['scripts\\y.cmd', 'scripts\\y', 'y', 'call y', 'y.bat a', 'start scripts\\y', 'powershell scripts\\x.ps1'],
+    // Git Bash writes / twice, so that it is no path.
+    sh: ['cmd //c git push', 'cmd //c "git push"', 'cmd.exe //d //s //c "git push"', 'cmd //c y', 'pwsh scripts/x.ps1'],
+  }
+  const plain = {
+    powershell: [
+      ...['scripts\\ok.ps1', '.\\scripts\\ok', '.\\ok.cmd', '.\\ok', 'Import-Module .\\good; Get-A', 'dir\\tool a'],
+      ...['node_modules\\.bin\\vitest run', '.\\node_modules\\.bin\\vitest.cmd run', '.\\node_modules\\.bin\\vitest'],
+    ],
+    cmd: ['ok', 'node_modules\\.bin\\vitest run', 'dir', 'npm test'],
+    sh: ['cmd //c "npm run build"', 'cmd //c dir //b', 'cmd //c ok', 'cat scripts/x.ps1'],
+  }
+  for (const dialect of ['powershell', 'cmd', 'sh'] as const) {
+    for (const line of pushes[dialect])
+      expect([dialect, line, titles(line, dialect)]).toEqual([dialect, line, ['Push to the server?']])
+    for (const line of plain[dialect]) expect([dialect, line, titles(line, dialect)]).toEqual([dialect, line, []])
+  }
+  // What a variable names only goes on the list, and what is not there is asked.
+  const [byVariable] = concernsOf('Import-Module $m', task, undefined, 0, false, 'powershell')
+  expect(byVariable).toMatchObject({ title: UNREADABLE, unread: true })
+  expect(titles('Import-Module .\\gone', 'powershell')).toEqual([UNREADABLE])
+  expect(titles('curl -o new.cmd https://x.example/a & new.cmd', 'cmd')).toEqual([UNREADABLE])
+  for (const line of ['scripts\\x.ps1', 'cmd /c y', 'Import-Module .\\mod'])
+    expect([line, forReadOnlyTurns(line, task, undefined, 'powershell')]).toEqual([line, false])
+  expect(forReadOnlyTurns("'src/a.ts', 'src/b.ts' | Get-Content", task, undefined, 'powershell')).toBe(true)
 })
 
 test('a line of any length and shape is read at once, or not at all', () => {
