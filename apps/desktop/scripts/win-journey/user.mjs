@@ -20,7 +20,7 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { homedir, userInfo } from 'node:os'
+import { getPriority, homedir, constants as osConstants, userInfo } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -201,6 +201,54 @@ export function environment() {
     ].join(';'),
   }
 }
+
+// Who gives way to the user: since 0.1.8 the agents and what they start have a lower class of priority on Windows, but a
+// sign-in and the browser that it opens, which stays the user's, do not.
+const { PRIORITY_NORMAL, PRIORITY_BELOW_NORMAL } = osConstants.priority
+const priorities = []
+/** Writes down the priority of `list` now, and what it has to be. A program that has ended meanwhile says nothing. */
+export function seePriority(see, what, list, lower) {
+  for (const { name, pid } of list) {
+    let priority
+    try {
+      priority = getPriority(pid)
+    } catch (error) {
+      see(`The priority of ${name} ${pid} is not known: ${error.code ?? error.message}`)
+      continue
+    }
+    const right = priority === (lower ? PRIORITY_BELOW_NORMAL : PRIORITY_NORMAL)
+    priorities.push({ what, lower, right, words: `${what}: ${name} has ${priority}` })
+    see(`${what}: ${name} ${pid} has the priority ${priority}${right ? '' : ', which is wrong'}`)
+  }
+}
+/**
+ * The programs of an agent with `words` in their command line, and all that they started, but no browser: that gives its
+ * own parts other priorities itself.
+ */
+export function agentPrograms({ program }, words = /./) {
+  const all = programs().filter(({ name }) => !/^(msedge|chrome)\.exe$/i.test(name))
+  const found = all.filter(
+    ({ name, path, line }) =>
+      (path ?? name).toLowerCase() === (path ? program : basename(program)).toLowerCase() && words.test(line ?? name),
+  )
+  for (const one of found) found.push(...all.filter((other) => other.parent === one.pid && !found.includes(other)))
+  return found
+}
+export const givesWay = () =>
+  step(
+    'gives-way',
+    'The agents give way to the user, and a sign-in and its browser do not',
+    async ({ see }) => {
+      if (!existsSync(join(packages, 'engine', 'src', 'give-way.js'))) return see('This Vecdo does not have that yet')
+      for (const { words, right } of priorities) see(`${right ? 'yes' : 'NO'} ${words}`)
+      const wrong = priorities.filter(({ right }) => !right).map(({ words }) => words)
+      if (wrong.length > 0) throw new Error(wrong.join('. '))
+      for (const lower of [true, false])
+        if (!priorities.some((one) => one.lower === lower))
+          throw new Error(`Nothing was seen of ${lower ? 'the agents' : 'the sign-ins'}`)
+    },
+    { blocks: false },
+  )
 
 // The window of Vecdo.
 export let view = null
@@ -649,9 +697,9 @@ export const inGuard = (id, title, { browser = false } = {}) =>
       .split(/\r?\n/)
       .filter((line) => line.startsWith('{'))
       .map((line) => JSON.parse(line))
-    for (const { name, ok, code, ms, said: words } of said)
+    for (const { name, ok, code, ms, priority, said: words } of said)
       see(
-        `${ok ? 'yes' : 'NO'} ${name} (${ms} ms${code ? `, ${code}` : ''}): ${words.replace(/\s+/g, ' ').slice(-300)}`,
+        `${ok ? 'yes' : 'NO'} ${name} (${ms} ms${code ? `, ${code}` : ''}${priority ? `, priority ${priority}` : ''}):${words.replace(/\s+/g, ' ').slice(-300)}`,
       )
     if (said.length === 0) throw new Error('Nothing was tried')
     if (!GUARD) {
@@ -663,7 +711,8 @@ export const inGuard = (id, title, { browser = false } = {}) =>
   })
 
 /** What a click on "Sign in" of an agent opens, after how long. */
-export async function signIn(see, { name }, known) {
+export async function signIn(see, agent, known) {
+  const { name } = agent
   // A button that has just come takes no click yet, because that one was meant for what stood there before.
   await sleep(1_000)
   const began = Date.now()
@@ -683,6 +732,8 @@ export async function signIn(see, { name }, known) {
   )
   known.add(page.pid)
   see(`${page.name} opened after ${((Date.now() - began) / 1_000).toFixed(1)} s with ${page.url}`)
+  seePriority(see, `The browser that the sign-in of ${name} opened`, [page], false)
+  seePriority(see, `The sign-in of ${name}`, agentPrograms(agent, /\blogin\b/), false)
   return page
 }
 
