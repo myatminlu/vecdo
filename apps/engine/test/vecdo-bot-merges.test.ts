@@ -53,6 +53,8 @@ jobs: { check: { runs-on: ubuntu-latest, steps: [{ run: pnpm test }] } }
 const MERGE = 'gh pr merge 12'
 const DONE = 'Vecdo has merged pull request #12 into main itself'
 const FIRST = 'Nothing of this has run, and nothing has been merged.'
+/** What its agent is told of what the user took off their list. */
+const NOT_WANTED = 'they took it off the list of what they decide'
 /** How its agent is told to say all of it, where the merge is the user's. */
 const WHOLE = 'Ask for it once more with exactly this line: '
 
@@ -519,13 +521,18 @@ test('a task that comes back with one new commit after the other is told what to
       const one = await input.permit(MERGE)
       said.push(one.allowed ? RAN : one.message)
     }
+    const last = await input.permit(world.whole())
+    said.push(last.allowed ? RAN : last.message)
     yield { type: 'text.delta', text: said.join('\n') }
     yield { type: 'turn.finished' }
   })
   await startOwn(own.id, 'Again')
   await has('Shop', 'finished')
   const said = textOf(await eventsOf(own.id))
-  expect([times(said, FIRST), times(said, SET_ASIDE), times(said, RAN)]).toEqual([6, 1, 0])
+  expect(times(said, 'It conflicts with main. Merge origin/main')).toBe(6)
+  // Then it is the user's, and still not without all of it in its line.
+  expect([times(said, WHOLE), times(said, SET_ASIDE), times(said, RAN)]).toEqual([1, 1, 0])
+  expect(await listOf(world)).toMatchObject([{ detail: world.whole() }])
   expect(await why()).toBe('It conflicts with main.')
   expect(merged()).toEqual([])
 })
@@ -664,7 +671,7 @@ test('what the user lets its task do from their list is theirs, once, and what t
   )
   const after = await afterTurns(world, own.id, 3)
   expect(times(after, RAN)).toBe(1)
-  expect(after).toContain('they took it off the list of what they decide')
+  expect(after).toContain(NOT_WANTED)
   expect((await listOf(world)).map(({ detail, why }) => [detail, why])).toEqual([
     [whole('rebase'), 'You said no to this merge before, and wrote nothing in its chat since.'],
   ])
@@ -738,29 +745,32 @@ test('to say all of it in the line is no second try with the independent check',
   expect(await does(`run ${MERGE}`)).toContain(DONE)
 })
 
-test('a line on the list that does not say how it merges is not used up for nothing', async () => {
+test.each([
+  ['how it merges', MERGE],
+  ['which commit', `${MERGE} --merge`],
+])('a line on the list that does not say %s does not run, and is not used up for nothing', async (_, less) => {
   const world = await shop()
   const { plan, github, does, own, whole } = world
   github({ hooks: 1 })
   // Its agent does not do what it is told, so that this stands there in the end, like what older versions put there.
-  const asks = Array.from({ length: 7 }, () => `run ${MERGE}`)
+  const asks = Array.from({ length: 7 }, () => `run ${less}`)
   const said = await does(...asks)
   expect([times(said, WHOLE), times(said, SET_ASIDE)]).toEqual([6, 1])
-  const row = await rowOf(world, MERGE)
-  plan.tasks.set(LET, uses(`run ${MERGE}`, `run ${whole()}`))
+  const row = await rowOf(world, less)
+  plan.tasks.set(LET, uses(`run ${less}`, `run ${whole()}`))
   await decide(world, row)
   const after = await afterTurns(world, own.id, 2)
   expect(ranIn(after)).toEqual([])
   expect(after).toContain('What the user let you do is not used up')
-  expect(await linesOf(world)).toEqual(expect.arrayContaining([MERGE, whole()]))
-  expect((await rowOf(world, MERGE)).why).toContain('although you let it')
+  expect(await linesOf(world)).toEqual(expect.arrayContaining([less, whole()]))
+  expect((await rowOf(world, less)).why).toContain('although you let it')
 
   // Taken off the list, it is not put there again in other words.
-  for (const line of [MERGE, whole()]) await decide(world, await rowOf(world, line), PERMISSION.no)
-  const again = tool('message_task', { task: 'Shop', message: together(`run ${MERGE}`, `run ${whole()}`) })
+  for (const line of [less, whole()]) await decide(world, await rowOf(world, line), PERMISSION.no)
+  const again = tool('message_task', { task: 'Shop', message: together(`run ${less}`, `run ${whole()}`) })
   await world.tell('Go on', again)
   const last = await afterTurns(world, own.id, 3)
-  expect(times(last, 'they took it off the list of what they decide')).toBe(2)
+  expect(times(last, NOT_WANTED)).toBe(2)
   expect(times(last, WHOLE)).toBe(6)
   expect(await listOf(world)).toEqual([])
 })
@@ -789,6 +799,81 @@ test('what changes what agents may do is looked at once more, alone, and goes in
   expect(checks().map(({ instructions }) => instructions === WIDENS_INSTRUCTIONS)).toEqual([true, true, false])
   expect(stepsOf((await cards()).at(-1)).review).toBe('ok: found nothing, also for what agents may do')
 }, 60_000)
+
+test('a merge that the user dropped is not on their list again for the next commit, until they write there', async () => {
+  const world = await shop()
+  const { plan, github, push, does, whole, own, start, tell, merged } = world
+  github({ hooks: 1 })
+  const first = whole()
+  expect(await does(`run ${first}`)).toContain(SET_ASIDE)
+  await decide(world, await rowOf(world, first), PERMISSION.no)
+  // Nothing else speaks against it any more, and its agent pushes and asks again in a turn that they did not begin.
+  github({ hooks: 0 })
+  push({ 'more.ts': '1' })
+  const outside = tool('run_outside_guard', { command: whole(), why: 'The guard is in the way' })
+  const again = together(`run ${MERGE}`, `run ${whole()}`, `run ${first}`, outside)
+  await tell('Go on', tool('message_task', { task: 'Shop', message: again }))
+  const said = await afterTurns(world, own.id, 2)
+  expect([times(said, NOT_WANTED), times(said, WHOLE), times(said, FIRST)]).toEqual([4, 0, 0])
+  expect([await listOf(world), merged()]).toEqual([[], []])
+  plan.checks.push(says('yes'))
+  await start(own.id, `run ${MERGE}`)
+  expect(await afterTurns(world, own.id, 3)).toContain(DONE)
+})
+
+test('the line for the newest commit stays on the list when the user drops only the one before', async () => {
+  const world = await shop()
+  const { plan, github, push, does, whole, own, tell } = world
+  github({ hooks: 1 })
+  const first = whole()
+  await does(`run ${first}`)
+  push({ 'more.ts': '1' })
+  await does(`run ${whole()}`)
+  await decide(world, await rowOf(world, first), PERMISSION.no)
+  await tell('Go on', tool('message_task', { task: 'Shop', message: `run ${whole()}` }))
+  const said = await afterTurns(world, own.id, 3)
+  expect([times(said, SET_ASIDE), times(said, NOT_WANTED)]).toEqual([3, 0])
+  expect(await linesOf(world)).toEqual([whole()])
+  plan.tasks.set(LET, uses(`run ${whole()}`))
+  await decide(world, await rowOf(world, whole()))
+  expect(ranIn(await afterTurns(world, own.id, 4))).toEqual([whole()])
+})
+
+test('what the user writes after its agent was told the line in full counts for that line', async () => {
+  const world = await shop()
+  const { plan, does, start, tell, own, merged, checks, asked, startOwn, push, whole } = world
+  const { handEverything } = hands(world)
+  /** Asks with less, then the user writes into the same turn, and its agent asks for all of it. */
+  const writes = (words: string): Script =>
+    async function* (input) {
+      const less = await input.permit(MERGE)
+      await start(own.id, words)
+      const all = await input.permit(whole())
+      yield { type: 'text.delta', text: [less, all].map((one) => (one.allowed ? RAN : one.message)).join('\n') }
+      yield { type: 'turn.finished' }
+    }
+  // The independent check said no, and reads the new words before it says anything again.
+  plan.tasks.set('Ask', writes('I have seen the login. Merge it.'))
+  plan.checks.push(says('no', 'You want to see it first.'), says('no', 'Not on a Friday.'))
+  expect(times(await does('Ask'), WHOLE)).toBe(1)
+  expect(checks().map(({ text }) => text.includes('I have seen the login.'))).toEqual([false, true])
+  expect(await world.why()).toBe('The independent check said no: Not on a Friday.')
+
+  // They said no themselves, and then something else.
+  push({})
+  await handEverything(false)
+  await startOwn(own.id, `run ${whole()}`)
+  await asked()
+  await world.answer(PERMISSION.no)
+  await world.has('Shop', 'finished')
+  await handEverything(true)
+  plan.tasks.set('Once more', writes('Merge it after all.'))
+  plan.checks.push(says('yes'))
+  await tell('Go on', tool('message_task', { task: 'Shop', message: 'Once more' }))
+  const said = await afterTurns(world, own.id, 3)
+  expect([times(said, WHOLE), times(said, DONE)]).toEqual([2, 1])
+  expect(merged()).toHaveLength(1)
+})
 
 test('what the user writes while it is checked is read by the independent check before anything is merged', async () => {
   const world = await shop()

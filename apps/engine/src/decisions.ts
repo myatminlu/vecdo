@@ -637,7 +637,7 @@ export class Decisions {
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
     if (merged && 'told' in merged) return { allowed: false, message: merged.told, instead: 'way' }
-    const unmerged = merged?.aside ?? null
+    const { aside: unmerged = null, dropped } = merged ?? {}
     // Looked at for each command, and after a merge that may take an hour, so that turning it on or off counts at once.
     const full = this.#store.fullPermissionIn(turn.chatId)
     const unread = this.#unreadOf(turn, guarded)
@@ -751,7 +751,7 @@ export class Decisions {
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
     try {
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
-        ...{ afterRefusal: others, parts, folder: at, id, theirs },
+        ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped },
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = await this.#provenOf(id)
@@ -1112,7 +1112,7 @@ export class Decisions {
     // The engine merges outside every guard itself, so nothing has to run there for it.
     const merged = await this.#mergeOf(turn, command, concerns, null, 'sh')
     if (merged && 'told' in merged) return { refused: merged.told }
-    const unmerged = merged?.aside ?? null
+    const { aside: unmerged = null, dropped } = merged ?? {}
     const full = this.#store.fullPermissionIn(turn.chatId)
     const line = this.#judge(turn, command, full ? concerns : concerns.map(asBefore), {
       ...{ held: full ? false : null, unmerged },
@@ -1186,7 +1186,7 @@ export class Decisions {
     const { category, title, detail } = decision
     const inside = line.open.map((one) => ({ category: one.category, title: one.title, rule: one.rule ?? detail }))
     const asked = [{ category, title, rule: detail }, ...this.#hidden(turn, inside, IN_SHELL)]
-    const lesson = { asked, folder: null, tried }
+    const lesson = { asked, folder: null, tried, dropped }
     if (goes) this.#taken.set(id, { goes, taking })
     try {
       const answer = await this.#wait(turn, { ...decision, options, multiple: false }, parts, id, lesson, theirs)
@@ -1477,7 +1477,7 @@ export class Decisions {
     asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
     { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID(), ...more }: Asking,
   ): Promise<Permission> {
-    const { exact, cut, theirs = null } = more
+    const { exact, cut, dropped, theirs = null } = more
     const projectId = this.#store.projectOf(turn.chatId)
     // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
     // never has one, and what the app signs for "Always" is exactly the rule that is kept.
@@ -1537,7 +1537,7 @@ export class Decisions {
       options.splice(options.length - 1, 0, everything)
     }
     const lasting: Decision['lasting'] = canAlways ? { [PERMISSION.always]: rules } : {}
-    const lesson = { asked, folder, exact, cut }
+    const lesson = { asked, folder, exact, cut, dropped }
     const answer = await this.#wait(turn, { ...decision, options, multiple: false, lasting }, parts, id, lesson, theirs)
     // Vecdo Bot says once or no (authority.ts). Whatever else came in its name would allow nothing.
     if (this.#store.getDecision(id).byBot && answer !== PERMISSION.once) {
@@ -1617,7 +1617,7 @@ export class Decisions {
     id: string = randomUUID(),
     /** What it asks to allow, by which an answer of the user teaches something. `null`: nothing. */
     lesson:
-      | (Pick<Lesson, 'asked' | 'folder'> & Pick<Asking, 'exact' | 'cut'> & { tried?: TriedInGuard | null })
+      | (Pick<Lesson, 'asked' | 'folder'> & Pick<Asking, 'exact' | 'cut' | 'dropped'> & { tried?: TriedInGuard | null })
       | null = null,
     /**
      * Why it is the user's also with full permission. This is the one place where such a permission does not wait for
@@ -1634,10 +1634,14 @@ export class Decisions {
       const { chatId } = turn
       const authority = this.#gate?.judge(chatId, parts) ?? null
       const line = decision.detail ?? null
-      const { asked, folder, exact, cut, tried } = lesson ?? { asked: [], folder: null }
+      const { asked, folder, exact, cut, tried, dropped } = lesson ?? { asked: [], folder: null }
       const learned = lesson && this.#gate?.teaches(chatId, { asked, folder, parts, line }, authority)
       const teaches: Teaches | null = learned
-        ? { ...learned, folder, ...(exact ? { exact } : {}), ...(cut ? { cut } : {}), ...(tried ? { tried } : {}) }
+        ? {
+            ...{ ...learned, folder },
+            ...{ ...(exact ? { exact } : {}), ...(cut ? { cut } : {}) },
+            ...{ ...(tried ? { tried } : {}), ...(dropped ? { dropped } : {}) },
+          }
         : null
       // As the store has them, so that a command with a secret of the task is the same command again.
       const step = this.#store.quoted(chatId, { ...decision, detail: line })
@@ -1806,6 +1810,8 @@ interface Asking {
   cut?: boolean | undefined
   /** Why it is the user's also with full permission. */
   theirs?: IsTheirs | null
+  /** What the user took off their list already that this is too, in other words, see `Teaches`. */
+  dropped?: string | undefined
 }
 
 /**

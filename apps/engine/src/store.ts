@@ -3539,10 +3539,13 @@ export class Store {
 
   /**
    * That the user does not want exactly this step of this task: they dropped it from their list, or refused it when it
-   * was asked again. Until they write something new there, which may change what they want of it.
+   * was asked again. Until they write something new there, which may change what they want of it. Also where the engine
+   * found that it is the same in other words (`Teaches.dropped`), unless exactly this waits on their list.
    */
   droppedAside(decision: Decision): Decision | undefined {
-    const dropped = this.#sameAside(decision, ['dropped'])
+    const { dropped: id } = this.teachesOf(decision.id) ?? {}
+    const inOtherWords = id !== undefined && !this.#sameAside(decision) ? this.findDecision(id) : undefined
+    const dropped = inOtherWords ?? this.#sameAside(decision, ['dropped'])
     return dropped && this.#isDropped(dropped) ? dropped : undefined
   }
 

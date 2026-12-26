@@ -1514,8 +1514,8 @@ export const MERGE_ALONE =
 export const askInFull = (line: string | null): string =>
   `This merge is the user's to decide, and what they let you do runs exactly as it stands. Your line does not say all of it: gh merges nothing where a line does not name one way to merge that the repository allows, because nobody answers it there, and without the commit in full it would merge whatever was pushed by then. Ask for it once more with ${line ? `exactly this line: ${line}` : 'all of it in the line, like gh pr merge 12 --merge --match-head-commit <commit>, with the newest commit of that pull request, as gh pr view 12 --json headRefOid says it.'}`
 
-/** Before `askInFull`, where the user let its task do a line from their list that cannot merge anything. */
-export const notUsedUp = 'What the user let you do is not used up, because that line cannot merge anything.'
+/** Before `askInFull`, where the user let its task do a line from their list that does not say all of the merge. */
+export const notUsedUp = 'What the user let you do is not used up, because that line did not run.'
 
 /** Before anything can be merged. */
 export const OPEN_FIRST =
