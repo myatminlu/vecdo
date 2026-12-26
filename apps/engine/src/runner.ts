@@ -1247,11 +1247,8 @@ export class Runner {
     const running = this.#running.get(turnId)
     if (!running) {
       // Nothing of it runs any more, like after an error of Vecdo, or not yet: it is paused all the same.
-      if (turn.status === 'running' || this.#store.goesOnSoon(turn)) {
-        this.#decisions.cancel(turnId)
-        this.#store.pauseTurn(turn, by, false, why)
-      }
-      return this.#store.findTurn(turnId) ?? turn
+      if (turn.status === 'running' || this.#store.goesOnSoon(turn)) return this.pauseAtRest(turn, by, why)
+      return turn
     }
     // The user's own pause counts more than one of Vecdo, and both more than that of an account, after which the task
     // would go on with another one.
@@ -1267,6 +1264,13 @@ export class Runner {
     }
     await running.done
     return this.#store.findTurn(turnId) ?? turn
+  }
+
+  /** Pauses a turn of which nothing runs now, like one that waited for its turn to go on by itself. */
+  pauseAtRest(turn: Turn, by: 'user' | 'account', why?: string): Turn {
+    this.#decisions.cancel(turn.id)
+    this.#store.pauseTurn(turn, by, false, why)
+    return this.#store.findTurn(turn.id) ?? turn
   }
 
   /**

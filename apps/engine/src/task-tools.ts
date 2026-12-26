@@ -1000,7 +1000,14 @@ export class TaskTools {
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user', 'task')
+    // Meanwhile it may have ended, or gone on by itself at its turn, which is the same work in a new turn.
+    const now = this.#store.findChat(chat.id)
+    const last = now?.lastTurn
+    if (!last || (last.status !== 'running' && !now?.lined))
+      return `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`
+    if (last.id !== turn.id && !startedByVecdo(this.#store, last))
+      return `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`
+    await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 
@@ -1439,6 +1446,12 @@ const withTheirGit = (folders: string[]): string[] =>
   })
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** Whether Vecdo began a turn by itself, to go on with what was cut off or waited for a limit. */
+const startedByVecdo = (store: Store, turn: Turn): boolean => {
+  const [started] = store.readTurn(turn.id)
+  return started?.type === 'turn.started' && started.byVecdo === true
+}
 
 const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()

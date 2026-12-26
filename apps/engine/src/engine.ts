@@ -955,6 +955,7 @@ export async function startEngine(
       for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
       for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
     },
+    (going) => goingOn.leaving(going.flatMap(({ id }) => store.listChats(id).map((chat) => chat.id))),
   )
   const moves = new Moves({
     ...{ store, workspaces, context, adapters, afterMs: options.moveAfterMs },

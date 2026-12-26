@@ -128,9 +128,9 @@ export class GoingOn {
       start: () => {
         // What a limit stopped looks again whether it may: others that waited for the same went on before it.
         if (setting === 'goOnAtReset') {
-          // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
+          // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other, and not for a limit.
           if (isFull(this.#store, chatId)) {
-            this.#planAgain(turn, null)
+            this.#plan(turn, null)
             return false
           }
           const account = this.#store.getAccount(turn.accountId)
@@ -153,6 +153,17 @@ export class GoingOn {
    */
   inTurn(chatId: string, parts: Parameters<StartLine['enter']>[1]): void {
     this.#line.enter(chatId, parts)
+  }
+
+  /**
+   * The folders of tasks are about to go, like when one is archived: meanwhile nothing goes on in them, or an agent would
+   * start in a folder that is half gone. Gives what ends that: a task whose folders had to stay waits on in its place.
+   */
+  leaving(chatIds: string[]): () => void {
+    for (const chatId of chatIds) this.#line.hold(chatId)
+    return () => {
+      for (const chatId of chatIds) this.#line.release(chatId)
+    }
   }
 
   /** Whether nothing else happened in the chat of a turn since, and nothing holds or ended its task. */
@@ -238,7 +249,7 @@ export class GoingOn {
     this.#plan(turn, until)
   }
 
-  /** The time of a plan has come and it cannot go on yet: it waits for another time, which the chat says. */
+  /** The time of a plan has come and its limit has not reset: it waits for another time, which the chat says. */
   #planAgain(turn: Turn, until: number | null): void {
     const told = this.#store.readTurn(turn.id).findLast((event) => event.type === 'turn.waits')
     if (told?.type === 'turn.waits' && told.until !== until)
@@ -278,8 +289,8 @@ export class GoingOn {
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
-    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
-    if (isFull(this.#store, turn.chatId)) return this.#planAgain(turn, null)
+    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other, and not for a limit.
+    if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
       return this.#planAgain(turn, checked ? resetOf(checked, turn.model) : null)

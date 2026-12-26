@@ -44,6 +44,8 @@ export class StartLine {
   readonly #changed: (chatId: string, lined: Lined | null) => void
   /** In the order in which they start. */
   #waiting: Waiting[] = []
+  /** Those that keep their place and do not start meanwhile, nor hold up the ones after them. */
+  readonly #held = new Set<string>()
   #startedAt = Number.NEGATIVE_INFINITY
   #timer: NodeJS.Timeout | null = null
   /** Whether it looks now: what a start changes looks no second time meanwhile. */
@@ -85,6 +87,15 @@ export class StartLine {
     this.look()
   }
 
+  /** Until `release` this one does not start, whether it waits here already or comes now. The others go on. */
+  hold(chatId: string): void {
+    this.#held.add(chatId)
+  }
+
+  release(chatId: string): void {
+    if (this.#held.delete(chatId)) this.look()
+  }
+
   has(chatId: string): boolean {
     return this.#waiting.some((waiting) => waiting.chatId === chatId)
   }
@@ -111,7 +122,8 @@ export class StartLine {
   }
 
   #move(busy: boolean): void {
-    for (let first = this.#waiting[0]; first; first = this.#waiting[0]) {
+    const next = () => this.#waiting.find(({ chatId }) => !this.#held.has(chatId))
+    for (let first = next(); first; first = next()) {
       const now = performance.now()
       if (now - this.#startedAt < this.#gapMs) break
       if (busy && now - Math.max(this.#startedAt, first.entered) < this.#patienceMs) break

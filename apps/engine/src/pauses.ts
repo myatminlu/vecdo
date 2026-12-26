@@ -136,11 +136,15 @@ export class Pauses {
   #begin(turns: Turn[], by: 'user' | 'account', all: number | null): Promise<Turn>[] {
     const paused = this.#store.getPause()
     const pausing = { ...paused.pausing }
+    // Those that wait for their turn to go on, looked up before anything is held: what is held leaves that line at once,
+    // also when only the first of them is paused, and would look like one that nothing goes on with.
+    const soon = new Set(turns.filter((turn) => this.#store.goesOnSoon(turn)).map(({ id }) => id))
     for (const { chatId } of turns) pausing[chatId] = { by, at: Date.now() }
     this.#store.setPause({ all: paused.all ?? all, pausing })
+    const pause = async (turn: Turn) =>
+      soon.has(turn.id) ? this.#runner.pauseAtRest(turn, by) : this.#runner.pause(turn.id, by)
     return turns.map((turn) =>
-      this.#runner
-        .pause(turn.id, by)
+      pause(turn)
         .catch((error) => {
           console.error(`Turn ${turn.id} could not be paused`, error)
           return turn
