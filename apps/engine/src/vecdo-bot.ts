@@ -180,6 +180,8 @@ export class VecdoBot implements BotWakes {
   #starting = 0
   /** The wake-up that is due waited for the look at the computer already. */
   #measured = false
+  /** The messages of the user in the turn that runs now which came from a terminal while an app of theirs is known. */
+  readonly #fromTerminal = new Set<string>()
   #switching: Promise<unknown> = Promise.resolve()
   #closed = false
 
@@ -806,14 +808,17 @@ export class VecdoBot implements BotWakes {
    * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses, by what the user set for it
    * (`BotSettings.worksOn`): the login and model of the message are not looked at, so that a client never makes it work
    * with another model or with a key. What happened meanwhile and was not told yet comes along, and so does what the
-   * user chose from the lists of "@" and "/" (references.ts).
+   * user chose from the lists of "@" and "/" (references.ts). `fromTerminal`: from `vecdo` in a terminal, while an app of
+   * the user is known.
    */
-  say(params: Params<'turn.start'>): Turn {
+  say(params: Params<'turn.start'>, fromTerminal = false): Turn {
     const { chatId } = params
     const known = this.#store.findTurn(params.id) ?? this.#store.findMessage(chatId, params.id)
     if (known) return known
     if (!this.#isOn())
       throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings › Vecdo Bot to write to it.')
+    // Before its agent has the words, so that no tool of it is asked for without this.
+    if (fromTerminal) this.#fromTerminal.add(params.id)
     const { stopped } = this.#store.getBot()
     const last = this.#store.getChat(chatId).lastTurn
     const named = namedText(this.#named(params))
@@ -858,6 +863,11 @@ export class VecdoBot implements BotWakes {
     })
   }
 
+  /** Whether a message of the turn that runs now came from a terminal, which may do less than an app (levels.ts). */
+  wroteInTerminal(messageId: string): boolean {
+    return this.#fromTerminal.has(messageId)
+  }
+
   /** What the user chose from the lists in a message of theirs. */
   #named(message: Parameters<typeof namedIn>[0]): Named[] {
     return namedIn(message, { store: this.#store, skills: this.#skills })
@@ -884,7 +894,10 @@ export class VecdoBot implements BotWakes {
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
     if (!this.is(chatId)) return
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+    const ended = event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped'
+    // Only what it does while its turn runs goes by where a message came from.
+    if (ended || event.type === 'turn.paused') this.#fromTerminal.clear()
+    if (ended) {
       // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
       const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
       const idle = looked && this.#working().length === 0
