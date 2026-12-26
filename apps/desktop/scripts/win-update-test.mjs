@@ -2,23 +2,34 @@
 // a runner of GitHub Actions (windows-setup.yml, by hand with `update`), because it installs Vecdo for the user that
 // runs it and uses ~\vecdo.
 //
-// The job builds Vecdo 0.1.1 like a release, with latest.yml, the installer and its blockmap, and Vecdo 0.1.0, both with
-// VECDO_UPDATE_URL, a setting only for this test, so that electron-updater reads its versions from a server of this
-// computer. The test serves the release of 0.1.1 there and installs 0.1.0 as a user does. It gives 0.1.0 an account, so
-// that the window shows the sidebar, and checks that Vecdo finds 0.1.1, downloads it, and that the sha512 matches. The
-// card in the sidebar must say that 0.1.1 is ready. Its Restart stops the engine and runs the installer, and the new
-// version starts by itself, with the data kept.
+// It needs a new version, made like a release with latest.yml, the installer and its blockmap, and the installer of an
+// earlier one: a version built here with VECDO_UPDATE_URL, a setting only for this test, so that electron-updater reads
+// its versions from a server of this computer, or a real release of Vecdo, in whose app-update.yml this test writes that
+// server. The test serves the new release there and installs the earlier one as a user does. That one is quit while it
+// is still in its setup, opened again, and "Start using Vecdo" ends the setup, so that the window shows the sidebar. Then
+// Vecdo has to find the new version and to download it, and the sha512 has to match. The card in the sidebar must say
+// that it is ready. Its Restart stops the engine and runs the installer, of which nothing may show, and the new version
+// starts by itself, with the data kept.
 //
-//   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-0.1.0.exe> <folder of the release of 0.1.1>
+//   node apps/desktop/scripts/win-update-test.mjs <folder of Vecdo-Setup-<earlier>.exe> <folder of the new release>
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { EngineClient } from '@vecdo/client'
+import { picture, quit, watch, windows } from './win-windows.mjs'
 
 if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   throw new Error(
@@ -27,15 +38,24 @@ if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
 }
 const [beforeFolder, releaseFolder] = process.argv.slice(2)
 if (!beforeFolder || !releaseFolder) {
-  throw new Error('usage: node win-update-test.mjs <folder of Vecdo-Setup-0.1.0.exe> <folder of the release of 0.1.1>')
+  throw new Error('usage: node win-update-test.mjs <folder of the earlier installer> <folder of the new release>')
 }
-const [BEFORE, AFTER] = ['0.1.0', '0.1.1']
-const DEBUG_PORT = 9333
+const latest = readFileSync(join(releaseFolder, 'latest.yml'), 'utf8')
+const AFTER = /^version: (\S+)$/m.exec(latest)?.[1]
+const BEFORE = readdirSync(beforeFolder)
+  .map((name) => /^Vecdo-Setup-(.+)\.exe$/.exec(name)?.[1])
+  .find((version) => version && version !== AFTER)
+if (!BEFORE || !AFTER) throw new Error(`No two versions in ${beforeFolder} and ${releaseFolder}`)
+/** The server of this computer that electron-updater reads instead of GitHub. */
+const FEED = 'http://127.0.0.1:45873/'
+/** Where the window answers. Each start has a port of its own: see whoListens. */
+let debugPort = 9333
 const installed = join(process.env.LOCALAPPDATA, 'Programs', 'vecdo')
 const pendingFolder = join(process.env.LOCALAPPDATA, 'vecdo-updater', 'pending')
 const userData = join(process.env.APPDATA, 'Vecdo')
 const data = join(homedir(), 'vecdo')
 const marker = join(data, 'update-test-marker.txt')
+const dist = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist')
 const step = (text) => console.log(`\n▸ ${text}`)
 const at = () => new Date().toISOString().slice(11, 23)
 
@@ -67,15 +87,25 @@ async function until(what, check, seconds) {
   throw new Error(`Waited ${seconds} s for ${what}`)
 }
 
-/** The window of the app, which was started with --remote-debugging-port: a function of this file runs in it. */
+const start = () => spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${++debugPort}`], { stdio: 'ignore' })
+
+/** Who still has the port of the window after Vecdo was closed: its engine goes on, and may have got it from the app. */
+function whoListens(closed) {
+  const said = execFileSync('netstat.exe', ['-ano', '-p', 'TCP'], { encoding: 'utf8' })
+  const line = said.split(/\r?\n/).find((one) => one.includes(`:${debugPort} `) && one.includes('LISTENING'))
+  const engine = JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')).pid
+  console.log(`  Port ${debugPort}: ${line?.trim() ?? 'nobody listens'}`)
+  console.log(`  Vecdo was process ${closed}, and its engine, which goes on, is process ${engine}`)
+}
+
+/** The window of the app that `start` started: a function of this file runs in it. */
 async function windowOf() {
   const target = await until(
     'the window of Vecdo',
     async () => {
-      const targets = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then(
-        (response) => response.json(),
-        () => [],
-      )
+      const targets = await fetch(`http://127.0.0.1:${debugPort}/json/list`, { signal: AbortSignal.timeout(5000) })
+        .then((response) => response.json())
+        .catch(() => [])
       return targets.find((target) => target.type === 'page' && target.url.includes('index.html'))
     },
     90,
@@ -84,6 +114,7 @@ async function windowOf() {
   await new Promise((resolve, reject) => {
     socket.onopen = resolve
     socket.onerror = reject
+    setTimeout(() => reject(new Error('The window does not answer')), 30_000).unref()
   })
   const answers = new Map()
   socket.onmessage = ({ data }) => {
@@ -116,6 +147,15 @@ async function windowOf() {
 // What runs in the window.
 const updateStatus = () => window.vecdo.updates.status()
 const sidebarShown = () => document.querySelector('nav[aria-label="Sidebar"]') !== null
+const setupShown = () =>
+  [...document.querySelectorAll('button')].some((one) => one.textContent.trim() === 'Start using Vecdo')
+/** Presses "Start using Vecdo" in the setup, once it can be pressed. */
+function startUsing() {
+  const button = [...document.querySelectorAll('button')].find((one) => one.textContent.trim() === 'Start using Vecdo')
+  if (!button || button.disabled) return false
+  button.click()
+  return true
+}
 const shown = () => `${location.href}\n${document.body.textContent.slice(0, 1500)}`
 function readyCard() {
   const card = [...document.querySelectorAll('[role=status]')].find((card) => card.textContent.includes('is ready'))
@@ -134,7 +174,6 @@ function clickRestart() {
   return Boolean(button)
 }
 
-const latest = readFileSync(join(releaseFolder, 'latest.yml'), 'utf8')
 const wanted = /^sha512: (\S+)$/m.exec(latest)?.[1]
 console.log(`The release of ${AFTER}: ${readdirSync(releaseFolder).join(', ')}`)
 console.log(latest.trim().replace(/^/gm, '  latest.yml: '))
@@ -156,43 +195,48 @@ let window = null
 let ok = false
 try {
   step(`Vecdo ${BEFORE}, installed as a user does`)
+  const earlier = join(installed, 'Uninstall Vecdo.exe')
+  if (existsSync(earlier)) execFileSync(earlier, ['/S'])
+  await until('an earlier Vecdo of a test to go', () => !existsSync(installed), 120)
+  for (const folder of [data, userData, pendingFolder]) rmSync(folder, { recursive: true, force: true, maxRetries: 5 })
   execFileSync(join(beforeFolder, `Vecdo-Setup-${BEFORE}.exe`), ['/S'], { stdio: 'inherit' })
   await until('the install', () => versionOf() === BEFORE, 120)
   console.log(`  installed: ${versionOf()} in ${installed}`)
-  const where = readFileSync(join(installed, 'resources', 'app-update.yml'), 'utf8')
+  const updateConfig = join(installed, 'resources', 'app-update.yml')
+  if (/^provider: github$/m.test(readFileSync(updateConfig, 'utf8'))) {
+    console.log(`  ${BEFORE} is a real release: only where it looks for updates is changed`)
+    writeFileSync(updateConfig, `provider: generic\nurl: ${FEED}\nupdaterCacheDirName: vecdo-updater\n`)
+  }
+  const where = readFileSync(updateConfig, 'utf8')
   console.log(where.trim().replace(/^/gm, '  app-update.yml: '))
   const url = /^url: (http:\/\/127\.0\.0\.1:(\d+)\/)$/m.exec(where)
   if (!/^provider: generic$/m.test(where) || !url) throw new Error('The app does not read a server of this computer')
   mkdirSync(data, { recursive: true })
   writeFileSync(marker, 'kept')
 
-  // Like a user who signed in at the first start and opens Vecdo again later. The server is not there yet, so this
-  // start finds nothing to download.
-  step('The first start, which gets an account; then Vecdo is closed')
-  app = spawn(join(installed, 'Vecdo.exe'), [], { stdio: 'ignore' })
-  const engine = await until(
-    'the engine of Vecdo',
-    async () => {
-      try {
-        return await EngineClient.connect(JSON.parse(readFileSync(join(data, 'engine.json'), 'utf8')))
-      } catch {
-        return null // not yet
-      }
-    },
-    90,
-  )
-  await engine.request('account.add', { id: crypto.randomUUID(), family: 'echo', label: 'Test' })
-  engine.close()
-  app.kill()
-  spawnSync('taskkill.exe', ['/IM', 'Vecdo.exe', '/F'], { stdio: 'ignore' }) // its helpers; the engine goes on
-  await until('Vecdo to be closed', () => vecdos() === 0, 60)
+  // What a user is told who is stuck in the setup of an old version: quit Vecdo, open it again, "Start using Vecdo", and
+  // then Restart in the card. The server is not there yet, so this start finds nothing to download.
+  step('The first start: Ctrl+Q while the setup is still there')
+  app = start()
+  window = await windowOf()
+  await until('the setup', () => window.run(setupShown), 180)
+  await until('the engine', () => existsSync(join(data, 'engine.json')), 60)
+  window.close()
+  window = null
+  const isWindow = (one) => one.kind === 'Chrome_WidgetWin_1' && one.title === 'Vecdo'
+  quit(await until('the window of Vecdo on the screen', () => windows().find(isWindow), 60))
+  await until('Vecdo to end by itself', () => app.exitCode !== null && vecdos() === 0, 60)
+  console.log(`  Vecdo ended by itself with ${app.exitCode}`)
+  whoListens(app.pid)
 
-  step(`The release of ${AFTER} on the server, and Vecdo started again`)
+  step(`The release of ${AFTER} on the server, and Vecdo opened again, where "Start using Vecdo" ends the setup`)
   await new Promise((resolve) => server.listen(Number(url[2]), '127.0.0.1', resolve))
   console.log(`  served at ${url[1]}`)
-  app = spawn(join(installed, 'Vecdo.exe'), [`--remote-debugging-port=${DEBUG_PORT}`], { stdio: 'ignore' })
+  app = start()
   window = await windowOf()
-  await until('the sidebar', () => window.run(sidebarShown), 90)
+  // Only the app itself may do this: the engine takes it from nobody who has just the key in engine.json.
+  await until('"Start using Vecdo"', () => window.run(startUsing), 180)
+  await until('the sidebar after the setup', () => window.run(sidebarShown), 90)
   console.log('  The window shows the sidebar.')
 
   step(`It finds ${AFTER}, downloads it and checks its sha512`)
@@ -231,6 +275,7 @@ try {
     throw new Error('Not the card of the update')
 
   step('Restart in the card: the engine stops, the installer runs, and Vecdo starts again')
+  const watching = await watch()
   if (!(await window.run(clickRestart))) throw new Error('The card has no Restart')
   await until('the app to quit', () => app.exitCode !== null || app.signalCode !== null, 90)
   console.log(`  ${at()} the app quit (${app.exitCode ?? app.signalCode})`)
@@ -239,15 +284,29 @@ try {
   await until(`${AFTER} to start by itself`, () => lastVersion() === AFTER, 120)
   console.log(`  ${at()} ${AFTER} started: updates.json says lastVersion ${lastVersion()}`)
   console.log(`  Vecdo.exe processes: ${vecdos()}`)
+  await sleep(5000)
+  const looks = await watching.stop()
+  const there = new Set(looks[0].windows.map((one) => one.handle))
+  const isVecdo = (one) => one.program.toLowerCase() === join(installed, 'Vecdo.exe').toLowerCase()
+  const others = looks
+    .flatMap(({ windows }) => windows)
+    .filter((one) => !there.has(one.handle) && !isVecdo(one))
+    .map((one) => `${one.program} "${one.title}"`)
+  if (others.length > 0) throw new Error(`The update showed windows: ${[...new Set(others)].join('; ')}`)
+  if (!looks.at(-1).windows.some(isVecdo)) throw new Error('The new version shows no window')
+  console.log(`  In ${looks.length} looks no window but Vecdo's own, which is there again`)
   console.log(`  The data in ~\\vecdo kept: ${existsSync(marker)}`)
   if (!existsSync(marker)) throw new Error('The data in ~\\vecdo is gone')
   ok = true
   console.log(`\n✓ Vecdo ${BEFORE} updated itself to ${AFTER} from latest.yml, checked its sha512, and started again.`)
 } catch (error) {
-  // What the window showed, in the log and as a picture of the job.
+  // What the screen and the window showed, in the log and as pictures of the job.
+  try {
+    picture(join(dist, 'update-test-screen.png'))
+  } catch {}
   if (window && app?.exitCode === null) {
     console.log(`\nThe window showed: ${await window.run(shown)}`)
-    await window.shot(join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'update-test.png'))
+    await window.shot(join(dist, 'update-test.png'))
   }
   throw error
 } finally {
