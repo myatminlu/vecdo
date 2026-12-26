@@ -29,4 +29,4 @@ jobs:
         working-directory: apps/engine/native/windows
         run: cargo build --release --locked
       - shell: cmd
-        run: node apps/desktop/scripts/shell-probe/mend.mjs
+        run: node apps/desktop/scripts/shell-probe/background.mjs
