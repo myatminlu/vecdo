@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Skill, SkillOrigin } from '@vecdo/protocol'
 import type { SkillSource } from './adapter.ts'
-import { readItself, readOwn } from './own-files.ts'
+import { readItself, readOwn, renameOver } from './own-files.ts'
 import { linkFolder } from './platform.ts'
 
 /**
@@ -175,7 +175,7 @@ export class Skills {
     const making = mkdtempSync(join(this.#linkDir, '.making-'))
     for (const { link, path } of chosen) linkFolder(path, join(making, link))
     try {
-      renameSync(making, folder)
+      renameOver(making, folder)
     } catch {
       rmSync(making, { recursive: true, force: true }) // made by another turn meanwhile
     }

@@ -69,15 +69,17 @@ import { OpenHere } from './open-here.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { OwnMerges } from './own-merges.ts'
 import { Pauses } from './pauses.ts'
-import { realPath, systemProgram, withoutModulesOfPowerShell7 } from './platform.ts'
+import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } from './platform.ts'
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
 import { StorageOfData } from './storage.ts'
@@ -311,6 +313,10 @@ export async function startEngine(
     const modules = withoutModulesOfPowerShell7(process.env.PSModulePath)
     if (modules === undefined) delete process.env.PSModulePath
     else process.env.PSModulePath = modules
+    // Its own git, and that of the CLIs, checks and terminals.
+    process.env.GIT_CONFIG_PARAMETERS = withLongPaths()
+    // What is installed while the engine of the app runs, like Node.js, is found too.
+    if (options.maintainClis === true) followPath()
   }
   const logDir = join(dataDir, 'logs')
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
@@ -692,6 +698,7 @@ export async function startEngine(
     }
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
+    runner.signIns.stop(id)
     automations.accountRemoved(id)
     const { reviewer, vecdoBot: bot } = store.getSettings()
     if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
@@ -704,9 +711,7 @@ export async function startEngine(
    * A first login of the computer shares the folder of the user's own CLI. With a sign-in of its own in a folder of its
    * own, its agents never reach the user's settings. Its conversations come along.
    */
-  /** The kinds of agent whose CLI signs an account in in a folder of its own now. */
-  const separating: Family[] = []
-  const separateAccount = async ({ id }: Params<'account.separate'>): Promise<Account> => {
+  const separateAccount = async ({ id }: Params<'account.separate'>, by: Asker): Promise<Account> => {
     const account = store.usableAccount(id)
     if (account.home) return account // a repeated request
     const adapter = adapters[account.family]
@@ -721,25 +726,21 @@ export async function startEngine(
     const folder = join(dataDir, 'accounts', id)
     mkdirSync(folder, { recursive: true, mode: 0o700 })
     const moved = { ...account, home: folder }
-    separating.push(account.family)
-    let info: Awaited<ReturnType<typeof adapter.check>>
-    try {
-      try {
-        await adapter.login(moved)
-      } finally {
-        sealPrivate([folder])
-      }
-      info = await adapter.check(moved, null)
-    } finally {
-      separating.splice(separating.indexOf(account.family), 1)
-    }
-    if (!info.signedIn) throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
-    // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the terminal's
-    // other login, and the user sees in the list who it is now.
-    adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
-    store.moveAccount(id, folder)
-    // Signed in on purpose in its own folder: that login is who the account is now.
-    return store.saveAccountInfo(id, info, true)
+    return runner.signIns.start(moved, by, {
+      fresh: true,
+      async finish(signal) {
+        const info = await adapter.check(moved, null)
+        signal.throwIfAborted() // cancelled meanwhile: it stays where it was
+        if (!info.signedIn)
+          throw new RequestError('unauthorized', `${account.label} is not signed in in its own folder`)
+        // Whoever signs in is who it is from now on: the email Vecdo had for a login of the terminal may be the
+        // terminal's other login, and the user sees in the list who it is now.
+        adapter.moveSessions?.(account, moved, store.sessionsOf(id, account.family))
+        store.moveAccount(id, folder)
+        // Signed in on purpose in its own folder: that login is who the account is now.
+        return store.saveAccountInfo(id, info, true)
+      },
+    })
   }
   const token = randomBytes(32).toString('base64url')
   const importer = new Importer({ store, workspaces, adapters, dataDir, defaultLogins })
@@ -755,12 +756,7 @@ export async function startEngine(
     const { turns, other } = runner.cliWork(family)
     return {
       turns: counted ? turns.filter((id) => counted.has(id)).length : turns.length,
-      other:
-        other ||
-        checker.runs(family) ||
-        separating.includes(family) ||
-        mcp.busyWith(family) ||
-        importer.busyWith(family),
+      other: other || checker.runs(family) || mcp.busyWith(family) || importer.busyWith(family),
     }
   }
   const cliBusy = (family: CliFamily, counted: Counted) => {

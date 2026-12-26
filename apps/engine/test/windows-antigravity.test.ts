@@ -230,7 +230,7 @@ test.runIf(guarded && existsSync(agy))(
     // agy waits for the browser, until the engine ends.
     expect((await fetch(backOf(pages[0] ?? ''))).status).toBe(400)
     stop.abort()
-    await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+    await expect(stopped).rejects.toThrow('The sign-in of Antigravity was stopped')
     await expect(fetch(backOf(pages[0] ?? ''))).rejects.toThrow()
 
     await expect(adapter.login(one)).rejects.toThrow(/^The sign-in of Antigravity waited 1 minute for the browser/)

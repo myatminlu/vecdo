@@ -2,6 +2,9 @@ import type { EngineClient } from '@vecdo/client'
 import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
+import { runInstall } from '../accounts/installs.ts'
+import { SignInButtons, Since } from '../accounts/SigningIn.tsx'
+import { cancelSignIn, NEEDS, runSignIn, type SignIn, useSignIns, WAITING_HELP } from '../accounts/sign-ins.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -9,6 +12,8 @@ import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
+import { UpdateCard } from '../shell/UpdateCard.tsx'
+import { useCuts } from '../shell/use-cuts.ts'
 import styles from './FirstLaunch.module.css'
 import {
   type AgentChoice,
@@ -19,12 +24,15 @@ import {
   projectChoices,
   readyNote,
   reservedLocalFamilies,
+  rowDetail,
   SHOWN_PROJECTS,
   selectedNote,
   shortPath,
   signIn,
+  startNote,
   startUsing,
   withAddedLogin,
+  withKnownLogins,
   withPicked,
 } from './plan.ts'
 
@@ -33,10 +41,13 @@ const WINDOWS = bridge?.platform === 'win32'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const listAgents = (client: EngineClient) => client.request('agent.list', {})
+/** So long Start waits for what is on this computer at most. A CLI that hangs, or a slow disk, keeps nobody here. */
+const LOOKING_MS = 15_000
 
 /**
  * The first screen of the app, when the engine has no accounts yet: the agents of this computer, the projects with old
- * chats, and when to ask.
+ * chats, and when to ask. Nothing on it holds the user: every sign-in can be cancelled, whatever its browser and its
+ * program do, and Start waits for none of them, because one agent is enough and all of it can be done later.
  */
 export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: () => void }) {
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
@@ -44,11 +55,20 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   const [adding, setAdding] = useState(false)
   const [showAll, setShowAll] = useState(false)
+  /** The agents could not be looked for: the user can start all the same, or look again. */
+  const [notFound, setNotFound] = useState(false)
+  const [looks, setLooks] = useState(0)
+  /** Looking takes longer than anybody waits. */
+  const [late, setLate] = useState(false)
+  /** What signs in now, each row by itself. */
+  const signIns = useSignIns(client)
+  const cuts = useCuts(client)
+  const signInOf = ({ id }: AgentChoice) => signIns.find((one) => one.id === id)
   /**
-   * What signs in or is installed now, each by itself: agents, "git", or "start". Two installs run at once, like those of
-   * Claude Code and Codex, and each row shows its own.
+   * What is installed now, or "start", and since when. Two installs run at once, like those of Claude Code and Codex, and
+   * each row shows its own.
    */
-  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  const [busy, setBusy] = useState<ReadonlyMap<string, number>>(new Map())
   /**
    * What went wrong with a row, shown under it until that row is started again: like the install of Claude Code that the
    * antivirus stopped, with how to install it yourself, which stays while Codex installs.
@@ -67,20 +87,45 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     }
   })
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `looks` is the user who looks for the agents again
+  useEffect(() => {
+    let gone = false
+    setNotFound(false)
+    const known = client.request('account.list', {}).catch(() => [])
+    Promise.all([listAgents(client), known]).then(
+      ([found, accounts]) => {
+        if (gone) return
+        const rows = withKnownLogins(agentChoices(found), accounts)
+        setAgents(rows)
+        installMissing(found)
+        // Signed in while the app was closed: the engine does not know it yet.
+        for (const { id, added } of rows) {
+          if (added && !accounts.find((account) => account.id === id)?.info?.signedIn)
+            void client.request('account.check', { id }).catch(() => {})
+        }
+      },
+      (error: unknown) => {
+        if (gone) return
+        setNotFound(true)
+        setProblem(messageOf(error))
+      },
+    )
+    return () => {
+      gone = true
+    }
+  }, [client, looks])
+
   useEffect(() => {
     let gone = false
     const fail = (error: unknown) => !gone && setProblem(messageOf(error))
-    listAgents(client).then((found) => {
-      if (gone) return
-      setAgents(agentChoices(found))
-      installMissing(found)
-    }, fail)
+    const timer = setTimeout(() => setLate(true), LOOKING_MS)
     client.request('settings.get', {}).then((settings) => !gone && setAskBefore(settings.askBefore), fail)
     if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && setNoGit(path === null), fail)
     // Looking through the chats of the CLIs takes a moment, so the rest is shown first.
     client.request('import.scan', {}).then((found) => !gone && setProjects(projectChoices(found)), fail)
     return () => {
       gone = true
+      clearTimeout(timer)
     }
   }, [client])
 
@@ -93,23 +138,25 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       else next.delete(what)
       return next
     })
-  const begin = (what: string) => setBusy((now) => new Set(now).add(what))
+  const begin = (what: string) => setBusy((now) => new Map(now).set(what, Date.now()))
   const end = (what: string) =>
     setBusy((now) => {
-      const left = new Set(now)
+      const left = new Map(now)
       left.delete(what)
       return left
     })
 
+  /** Signs in, or once more with a new page in the browser, which ends the one before. */
   const signInTo = async (agent: AgentChoice) => {
-    begin(agent.family)
     failedAt(agent.family, null)
     try {
-      change(await signIn(client, agent))
+      const signed = await runSignIn(client, agent.id, 'account.login', (signal) => signIn(client, agent, signal))
+      if (!signed) return // cancelled
+      change(signed)
+      if (signed.state !== 'ready')
+        failedAt(agent.family, `The sign-in ended, but ${AGENT_NAMES[agent.family]} is not signed in yet. Try again.`)
     } catch (error) {
       failedAt(agent.family, messageOf(error))
-    } finally {
-      end(agent.family)
     }
   }
 
@@ -121,7 +168,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     begin(what)
     failedAt(what, null)
     try {
-      const { ok, output, help } = await client.request('agent.install', { what })
+      const { ok, output, help } = await runInstall(client, what)
       // Its name, the last line of its installer, and what the user can do then.
       const name = what === 'git' ? 'Git for Windows' : AGENT_NAMES[what]
       const last = output.split('\n').filter(Boolean).at(-1)
@@ -154,14 +201,16 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     }
   }
 
+  /** Before it is known what is here, a start would leave out the logins that work. It is no longer waited for if late. */
+  const looking = (!agents && !notFound && !late) || (!projects && !late)
   const start = async () => {
-    if (!agents || !projects) return
+    if (looking) return
     begin('start')
     setProblem(null)
     try {
       await startUsing(client, {
-        agents,
-        projects,
+        agents: agents ?? [],
+        projects: projects ?? [],
         askBefore,
         onAgentAdded: (id) => setAgents((all) => all?.map((a) => (a.id === id ? { ...a, added: true } : a)) ?? null),
         onAgentRemoved: (id, nextId) =>
@@ -176,6 +225,9 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     }
   }
 
+  const waiting = (agents ?? []).filter(signInOf)
+  const installs = [...busy.keys()].filter((what) => what !== 'start')
+
   const found = projects ?? []
   const reserved = reservedLocalFamilies(agents)
   // Folders that were picked are always shown, the rest up to a few until "Show more".
@@ -189,18 +241,24 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
       <Mark className={styles.mark} />
       <p className={styles.title}>Set up Vecdo</p>
       <p className={styles.intro}>
-        Vecdo checks this computer and installs missing agents. You can sign in when they are ready.
+        Vecdo works with the agents below. Sign in to one that you have an account for, and add the others at any time.
+        Vecdo installs those that are missing.
       </p>
+      <div className={styles.update}>
+        <UpdateCard goOnAfterRestart cuts={cuts} />
+      </div>
 
       {noGit && (
         <>
           <Heading title="Git" note="Every task needs it" />
           <div className={styles.list}>
-            <div className={rowClass(failed.has('git'))}>
+            <div className={styles.agent}>
               <div className={styles.agentContent}>
                 <div className={styles.agentText}>
                   <p className={styles.agentName}>Git for Windows</p>
-                  <p className={styles.agentDetail}>Not installed</p>
+                  <p className={styles.agentDetail}>
+                    <InstallDetail since={busy.get('git')} detail="Not installed" />
+                  </p>
                 </div>
                 <Button
                   look="secondary"
@@ -216,21 +274,58 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         </>
       )}
 
-      <Heading title="Environment" note={agents ? readyNote(agents) : ''} />
+      <Heading title="Agents" detail="One is enough" note={agents ? readyNote(agents) : ''} />
       <div className={styles.list}>
-        {agents === null && <p className={styles.projectsNote}>Looking for the agents on this computer…</p>}
+        {agents === null && (
+          <div className={styles.projectsNote}>
+            <p className={styles.looking}>
+              {notFound
+                ? 'Vecdo could not look for the agents on this computer.'
+                : late
+                  ? 'Still looking for the agents on this computer. You need not wait for it.'
+                  : 'Looking for the agents on this computer…'}
+            </p>
+            {notFound && (
+              <Button
+                look="ghost"
+                onClick={() => {
+                  setProblem(null)
+                  setLooks(looks + 1)
+                }}
+              >
+                Look again
+              </Button>
+            )}
+          </div>
+        )}
         {(agents ?? []).map((agent, n) => (
           <Agent
             key={agent.family}
             agent={agent}
             first={n === 0}
-            busy={busy.has(agent.family)}
+            signIn={signInOf(agent)}
+            installs={busy.get(agent.family)}
             problem={failed.get(agent.family)}
             onChange={change}
             onSignIn={() => void signInTo(agent)}
+            onCancel={() => cancelSignIn(client, agent.id)}
             onInstall={installerOf(agent)}
+            onSkip={() => failedAt(agent.family, null)}
           />
         ))}
+        {waiting.length > 0 && (
+          // One for all rows, below them, so that no button moves away under a user who clicks one after the other.
+          <div className={styles.help} role="status">
+            <p>{WAITING_HELP}</p>
+            <ul className={styles.needs}>
+              {waiting.map(({ family }) => (
+                <li key={family}>
+                  <span className={styles.needsName}>{AGENT_NAMES[family]}</span> {NEEDS[family]}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <button type="button" className={styles.addAccount} disabled={agents === null} onClick={() => setAdding(true)}>
           <Icon src={iconPlus} />
           Add another account or an API key
@@ -310,19 +405,10 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
           </p>
         ) : (
           <p className={styles.footerNote}>
-            Your old chats stay where they are. You can change the rest later in Settings.
+            {startNote({ agents, signingIn: waiting.length > 0, installing: installs.length > 0 })}
           </p>
         )}
-        <Button
-          onClick={() => void start()}
-          disabled={
-            !agents ||
-            !projects ||
-            busy.has('start') ||
-            busy.has('git') ||
-            agents.some((agent) => agent.state === 'sign-in' && busy.has(agent.family))
-          }
-        >
+        <Button onClick={() => void start()} disabled={looking || busy.has('start')}>
           Start using Vecdo
         </Button>
       </div>
@@ -342,9 +428,6 @@ function Heading({ title, detail, note }: { title: string; detail?: string; note
   )
 }
 
-/** A row of the list, taller when what went wrong with it shows under it. */
-const rowClass = (problem: boolean) => (problem ? `${styles.agent} ${styles.withProblem}` : styles.agent)
-
 /** What went wrong with a row, under it, where it can be selected and copied, like the command to install it yourself. */
 function RowProblem({ text }: { text: string | undefined }) {
   if (!text) return null
@@ -355,30 +438,49 @@ function RowProblem({ text }: { text: string | undefined }) {
   )
 }
 
+/** That an installer runs, and for how long: its makers say no more, so neither does Vecdo. */
+function InstallDetail({ since, detail }: { since: number | undefined; detail: string }) {
+  if (since === undefined) return detail
+  return (
+    <>
+      Its installer runs, <Since at={since} />. It can take a few minutes, and nothing waits for it.
+    </>
+  )
+}
+
 function Agent({
   agent,
   first,
-  busy,
+  signIn,
+  installs,
   problem,
   onChange,
   onSignIn,
+  onCancel,
   onInstall,
+  onSkip,
 }: {
   agent: AgentChoice
   first: boolean
-  /** Whether it signs in or is installed now. */
-  busy: boolean
+  /** Its sign-in, while it waits for the browser. */
+  signIn: SignIn | undefined
+  /** Since when it is being installed, when it is. */
+  installs: number | undefined
   /** What went wrong when it was last installed or signed in. */
   problem: string | undefined
   onChange: (agent: AgentChoice) => void
   onSignIn: () => void
+  onCancel: () => void
   /** Installs it with the installer of its maker. */
   onInstall: (() => void) | null
+  /** Leaves out an install that failed. */
+  onSkip: () => void
 }) {
+  const busy = installs !== undefined
   const name = AGENT_NAMES[agent.family]
   const install = INSTALL_PAGES[agent.family]
   return (
-    <div className={rowClass(problem !== undefined)}>
+    <div className={styles.agent}>
       {!first && <div className={styles.line} />}
       <div className={styles.agentContent}>
         <CheckBox
@@ -390,7 +492,15 @@ function Agent({
         <AgentLogo family={agent.family} />
         <div className={styles.agentText}>
           <p className={styles.agentName}>{name}</p>
-          {!(busy && agent.state === 'install') && <p className={styles.agentDetail}>{agent.detail}</p>}
+          <p className={styles.agentDetail}>
+            {signIn && agent.state === 'sign-in' ? (
+              <>
+                Waiting for your browser, <Since at={signIn.since} />. An error there? Cancel or try again.
+              </>
+            ) : (
+              <InstallDetail since={agent.state === 'install' ? installs : undefined} detail={rowDetail(agent)} />
+            )}
+          </p>
         </div>
         {agent.state === 'ready' && (
           <>
@@ -407,14 +517,15 @@ function Agent({
             </label>
           </>
         )}
-        {agent.state === 'sign-in' && (
-          <Button look="secondary" onClick={onSignIn} disabled={busy}>
-            {busy ? 'Signing in…' : 'Sign in'}
-          </Button>
-        )}
+        {agent.state === 'sign-in' && <SignInButtons signIn={signIn} onSignIn={onSignIn} onCancel={onCancel} />}
         {agent.state === 'install' && onInstall && (
           <Button look="secondary" onClick={onInstall} disabled={busy}>
             {busy ? 'Installing…' : problem ? 'Retry' : 'Install'}
+          </Button>
+        )}
+        {agent.state === 'install' && onInstall && problem && !busy && (
+          <Button look="ghost" title="Leave it out for now. You can install it later under Accounts." onClick={onSkip}>
+            Skip
           </Button>
         )}
         {agent.state === 'install' && onInstall && problem && install && !WINDOWS && (

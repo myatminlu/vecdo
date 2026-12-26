@@ -8,7 +8,14 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, cutOff, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import {
+  askedAbout,
+  cutOff,
+  GIT_SHELL_IN_WINDOWS_GUARD,
+  instructions,
+  LINKS_IN_WINDOWS_GUARD,
+  STYLE_EVERYWHERE,
+} from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -594,6 +601,14 @@ test('in the guard of Windows an agent is told what to do when git cannot start 
   const onWindows = process.platform === 'win32'
   expect(instructions(null, none).includes(GIT_SHELL_IN_WINDOWS_GUARD)).toBe(onWindows)
   expect(instructions(null, none, [], null, [], 'full')).not.toContain(GIT_SHELL_IN_WINDOWS_GUARD)
+})
+
+// Windows lets nothing in a container link folders, so every install of pnpm and of the workspaces of npm fails there.
+test('in the guard of Windows an agent is told how to install what links folders', () => {
+  const none = { all: '', project: '', style: '' }
+  expect(LINKS_IN_WINDOWS_GUARD).toContain('Run exactly that command with run_outside_guard')
+  expect(instructions(null, none).includes(LINKS_IN_WINDOWS_GUARD)).toBe(process.platform === 'win32')
+  expect(instructions(null, none, [], null, [], 'full')).not.toContain(LINKS_IN_WINDOWS_GUARD)
 })
 
 test('in a repository without a server and without main or master, the agent is not told of a server', async () => {

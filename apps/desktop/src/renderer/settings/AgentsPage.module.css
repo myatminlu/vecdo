@@ -207,6 +207,12 @@
   padding: 2px 16px 14px 54px;
 }
 
+/* It waits for the browser: what to do there, a new page, and Cancel. */
+.signingIn {
+  padding: 10px 0;
+  border-top: 1px solid var(--line-card);
+}
+
 /* Settings / Detail */
 .detail {
   display: flex;

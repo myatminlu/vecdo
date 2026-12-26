@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Agent, Family, Settings } from '@vecdo/protocol'
 import { useEffect, useRef, useState } from 'react'
+import { runInstall } from './installs.ts'
 
 export type CliAction = 'install' | 'update'
 type CliFamily = Exclude<Family, 'echo'>
@@ -78,7 +79,9 @@ export function useCliPrograms(client: EngineClient, paths: Settings['cliPaths']
     setMaintenance((now) => ({ ...now, [family]: action }))
     setCliProblems((now) => ({ ...now, [family]: undefined }))
     try {
-      const { ok, output, help } = await client.request('agent.install', { what: family, update: action === 'update' })
+      const { ok, output, help } = await (action === 'install'
+        ? runInstall(client, family)
+        : client.request('agent.install', { what: family, update: true }))
       if (!ok) {
         const reason = [output.split('\n').filter(Boolean).at(-1), help].filter(Boolean).join(' ')
         throw new Error(reason || 'The installer stopped before finishing.')
