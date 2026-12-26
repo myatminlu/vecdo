@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import type { EngineClient } from '@vecdo/client'
-import type { Confirmation, Turn } from '@vecdo/protocol'
+import type { Turn } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { InTheirPlace } from '../src/in-their-place.ts'
 import { connect, isEnd } from './helpers.ts'
-import { PATIENTLY, type Script, says, setup, type World } from './vecdo-bot-setup.ts'
+import { agreed, PATIENTLY, type Script, says, setup, type World, windowOf } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot does in the place of the user, with a whole engine: their app signs what they write, and signs what they
 // asked for with it without a press. The table and the decision itself are in in-their-place.test.ts.
@@ -16,9 +16,6 @@ async function world(options: Parameters<typeof setup>[0] = {}) {
   const made = await setup({ ...options, settings: { fullPermission: true, ...options.settings } })
   return { ...made, place: () => used.mock.contexts.at(-1) as InTheirPlace }
 }
-
-/** The check agrees, and says which words of theirs ask for it. */
-const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
 
 type Wanted = (place: InTheirPlace, turn: Turn) => Promise<unknown>
 
@@ -39,23 +36,6 @@ async function wants(
   await send({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
   await vi.waitFor(() => expect(chat.events.some((one) => one.turnId === id && isEnd(one))).toBe(true), PATIENTLY)
   return came
-}
-
-/** The window of an app, which says yes to what was asked for in a message that was written in it (TerminalAsks.tsx). */
-async function windowOf(client: EngineClient) {
-  const cards: Confirmation[] = []
-  await client.watchEngine((change) => {
-    if (change.kind !== 'confirmations') return
-    for (const one of change.confirmations) {
-      if (cards.some(({ id }) => id === one.id)) continue
-      cards.push(one)
-      if (!one.asked || !client.wrote(one.asked.messageId)) continue
-      void client
-        .signFor(one.method, one.params)
-        .then((proof) => client.request('confirmation.answer', { id: one.id, yes: true, ...(proof ? { proof } : {}) }))
-    }
-  })
-  return cards
 }
 
 const accessOf = async ({ client, project }: Pick<World, 'client' | 'project'>) =>

@@ -27,10 +27,12 @@ import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { afterOwner, isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { cardTool } from './vecdo-bot-words.ts'
 
-// The cards that Vecdo Bot prepares and the user presses, as the owner decided on 2026-12-23 (D1), for what the bot may
-// not change itself. It proposes a change of a known kind with typed values. The kind (cards/kind.ts) finds what that
-// means and writes the words, the engine keeps both, and only a press in an app of the user does it, whose signature
-// covers the words that they saw. What an attack on it would try, and what stands against it:
+// The cards that Vecdo Bot prepares and the user presses, as the owner decided on 2026-12-23 (D1). It proposes a change of
+// a known kind with typed values. The kind (cards/kind.ts) finds what that means and writes the words, and the engine keeps
+// both. With full permission there is nothing to press, as the owner asked on 2026-12-26: the same card is made and used at
+// once when in-their-place.ts finds that the user's own words ask for it, and the log says so. Without it only a press in
+// an app of the user does it, whose signature covers the words that they saw. What an attack on it would try, and what
+// stands against it:
 //
 // - Text of a page or an issue makes the bot propose something. A card comes only after words that the user wrote in that
 //   turn, a few for each message, of a kind on a fixed list, with values that its kind checks. None of its words is from

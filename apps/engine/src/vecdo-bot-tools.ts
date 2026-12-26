@@ -44,9 +44,11 @@ import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
 // start, write to and stop tasks without a question, as the owner decided on 2026-12-19 (R2), because its brakes hold
-// instead, which are asked here before anything happens. None of them changes a setting, a brake, an account or the
-// access of a project, or runs anything itself. The one that answers a question of a task (R1) goes through the gate in
-// authority.ts, which goes by what the engine knows of the question, never by what the bot says of it.
+// instead, which are asked here before anything happens. What changes something of the app, like a setting, a brake or the
+// access of a project, or a task that the user leads themselves, goes through in-their-place.ts, as the owner asked on
+// 2026-12-26: that alone decides whether the user asked for it, and no tool here looks at that itself. The one that
+// answers a question of a task (R1) goes through the gate in authority.ts, which goes by what the engine knows of the
+// question, never by what the bot says of it.
 
 /** How long what the bot writes to a task may be. */
 const MESSAGE_LETTERS = 20_000
@@ -420,9 +422,10 @@ export class BotTools {
 
   /**
    * The card with which the user hands over tasks or whole projects that they asked the bot to lead, as the owner chose
-   * on 2026-12-23, where full permission is off: else they are handed over at once. It grants nothing: the press of its button does, which their app signs. The engine writes it, so of
-   * what the bot says only the time is on it, as a choice that the user sees and can change, and it comes only after
-   * words of the user in this turn, so that no task or page brings one up by itself.
+   * on 2026-12-23, where full permission is off: else they are handed over at once. It grants nothing: the press of its
+   * button does, which their app signs. The engine writes it, so of what the bot says only the time is on it, as a choice
+   * that the user sees and can change, and it comes only after words of the user in this turn, so that no task or page
+   * brings one up by itself.
    */
   async #askToLead(turn: Turn, asked: Record<string, unknown>, when: string): Promise<string> {
     this.#bot.mayAct()
@@ -502,7 +505,7 @@ export class BotTools {
     const [ofTasks, ofProjects] = [names(asked.tasks), names(asked.projects)]
     if (ofTasks.length + ofProjects.length === 0) throw new BotRefused('Say which tasks or projects.')
     if (ofTasks.length + ofProjects.length > LEAD_AT_ONCE)
-      throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks and projects on one card.`)
+      throw new BotRefused(`At most ${LEAD_AT_ONCE} tasks and projects at once.`)
     // Named twice, by the id and the name, it is still one.
     const projects = [
       ...new Map(ofProjects.map((name) => projectNamed(this.#store, name)).map((one) => [one.id, one])).values(),

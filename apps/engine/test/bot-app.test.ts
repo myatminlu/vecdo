@@ -8,8 +8,8 @@ import { NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS } from '../src/vecdo-bot-words.ts'
-import { isEnd, temporaryFolder, textOf } from './helpers.ts'
-import { PATIENTLY, type Script, setup, tool, type World, works } from './vecdo-bot-setup.ts'
+import { temporaryFolder } from './helpers.ts'
+import { agreed, PATIENTLY, type Script, setup, tool, works, write } from './vecdo-bot-setup.ts'
 
 // All of the app for Vecdo Bot with four tools over the list of the app itself (bot-app.ts): that nothing of the app is
 // missing there, that names, times and ids are what the user means, and what is done with a whole engine. Whether the bot
@@ -279,20 +279,6 @@ test('every place of the app opens by its name, and one that is not there is ref
 
 // ---- With a whole engine ----
 
-const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
-/**
- * They write it in their app, which signs it, and the bot does this. In a turn of its own: one that Vecdo has just woken
- * takes a message in and has its own things to do.
- */
-async function write({ client, plan, chat, idOf, has }: World, text: string, does: string): Promise<string> {
-  await has('Vecdo Bot', 'finished').catch(() => null)
-  const id = randomUUID()
-  plan.owner = [does]
-  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
-  const own = () => chat.events.filter(({ turnId }) => turnId === id)
-  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
-  return textOf(own())
-}
 const doing = (request: string, params: object = {}) => tool('do_in_vecdo', { request, params })
 
 test('in a whole engine the user says what they want, and it is read, changed and asked of their app', async () => {

@@ -10,7 +10,8 @@ import { BotRefused } from './vecdo-bot.ts'
 // - Text of a task, a page, a file or an issue makes the bot call such a tool. In a turn in which the user wrote nothing
 //   it is refused. Where the bot has words from outside before it as well, a card asks them, and only their press counts.
 // - The bot does it by its own judgment, or because of a note that it kept from such a text. A sentence of the user has to
-//   ask for it, in words that the engine knows itself. What it cannot tell for sure is a card, never a guess.
+//   ask for it, in words that the engine knows itself or that the independent check copies out of them (in-their-place.ts).
+//   What neither can tell for sure is not done, never a guess.
 // - It is done to something else than they meant, perhaps because an agent called a task so that their words fit it. What
 //   it is done to has to stand in the sentence that asks for it, by something that fits nothing else (`Wanted.to`).
 // - Words of before count for now. Only this turn counts, and only what they wrote after they did the opposite, so that

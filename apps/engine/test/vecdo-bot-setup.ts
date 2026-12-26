@@ -6,6 +6,7 @@ import {
   type BotAside,
   type BotSettings,
   type ChatEvent,
+  type Confirmation,
   type Decision,
   PERMISSION,
   type Project,
@@ -495,6 +496,46 @@ const saying = (what: string | Script): Script =>
     : what
 
 export type World = Awaited<ReturnType<typeof setup>>
+
+/** The window of an app, which says yes to what was asked for in a message that was written in it (TerminalAsks.tsx). */
+export async function windowOf(client: EngineClient) {
+  const cards: Confirmation[] = []
+  await client.watchEngine((change) => {
+    if (change.kind !== 'confirmations') return
+    for (const one of change.confirmations) {
+      if (cards.some(({ id }) => id === one.id)) continue
+      cards.push(one)
+      if (!one.asked || !client.wrote(one.asked.messageId)) continue
+      void client
+        .signFor(one.method, one.params)
+        .then((proof) => client.request('confirmation.answer', { id: one.id, yes: true, ...(proof ? { proof } : {}) }))
+    }
+  })
+  return cards
+}
+
+/** What the independent check says of what the user asked for in these words of theirs, which it copies. */
+export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/**
+ * The user writes it in their app, which signs it, and the bot does this. In a turn of its own: one that Vecdo has just
+ * woken takes a message in and has its own things to do.
+ */
+export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+  const { client, plan, chat, idOf } = world
+  await vi.waitFor(() => {
+    const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
+    expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
+  }, PATIENTLY)
+  const id = randomUUID()
+  const [first, ...later] = does
+  plan.owner = first === undefined ? [] : [first]
+  plan.bot.unshift(...later)
+  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  const own = () => chat.events.filter(({ turnId }) => turnId === id)
+  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
+  return textOf(own())
+}
 
 /** How a question waits: for the owner, because the bot left it to them, or first for the bot. */
 export const waits = ({ status }: Decision) => status === 'waiting'
