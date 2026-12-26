@@ -35,6 +35,7 @@ import { answeredSince, setAside, useAllKept } from '../task/left-answers.ts'
 import { decisionBoxOf, familyQuestions, type Member } from './lead.ts'
 import { MarkOrCheck } from './Pause.tsx'
 import {
+  boxCount,
   DEFAULT_VIEW,
   filteredTasks,
   type Grouping,
@@ -114,6 +115,7 @@ export const Sidebar = memo(function Sidebar({
   projectActions,
   onShowProject,
   finished = 0,
+  aside = 0,
   onCleanUp,
   notice,
   pause,
@@ -142,6 +144,8 @@ export const Sidebar = memo(function Sidebar({
   onShowProject: (projectId: string) => void
   /** How many tasks are finished and still have folders, for the row that offers to clean them up. 0: no row. */
   finished?: number
+  /** How much is set aside for the user, which waits in the Decision Box while its tasks go on. */
+  aside?: number
   onCleanUp?: () => void
   /** A card above Settings, like a new version of Vecdo that is ready. */
   notice?: ReactNode
@@ -194,6 +198,9 @@ export const Sidebar = memo(function Sidebar({
     data.waiting,
     // Vecdo Bot reads what the tasks that it leads left.
     ({ id, workspaceId, lastTurn }) => led.has(workspaceId) || answeredSince(answers, id, lastTurn?.endedAt ?? 0),
+    undefined,
+    ({ id, lastTurn }) =>
+      data.bot?.dropped.find(({ chatId, turnId }) => chatId === id && turnId === lastTurn?.id)?.asks ?? [],
   )
   const leftCount = waiting.filter(({ left }) => left !== undefined).length
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
@@ -343,10 +350,16 @@ export const Sidebar = memo(function Sidebar({
           <span className={styles.boxTitle}>Decision Box</span>
           <span
             className={styles.boxCount}
-            title={leftCount > 0 ? `${leftCount} left to you by finished tasks` : undefined}
+            title={
+              [
+                leftCount > 0 ? `${leftCount} left to you by finished tasks` : '',
+                aside > 0 ? `${aside} set aside for you, while their tasks go on` : '',
+              ]
+                .filter(Boolean)
+                .join('\n') || undefined
+            }
           >
-            {waiting.length - leftCount}
-            {leftCount > 0 && ` · ${leftCount} left`}
+            {boxCount({ waiting: waiting.length - leftCount, left: leftCount, aside })}
           </span>
           <button
             type="button"
@@ -854,7 +867,13 @@ function ProjectRows({
                           <MarkOrCheck
                             workspaceId={member.workspace.id}
                             chat={member.chat}
-                            mark={<TaskMark status={markStatus(member.chat)} colour={colourOf(member.chat)} />}
+                            mark={
+                              <TaskMark
+                                status={markStatus(member.chat)}
+                                next={!!member.chat.lined}
+                                colour={colourOf(member.chat)}
+                              />
+                            }
                           />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
@@ -935,7 +954,7 @@ function TaskRow({
         <MarkOrCheck
           workspaceId={workspace.id}
           chat={chat}
-          mark={<TaskMark status={markStatus(chat)} colour={colour} />}
+          mark={<TaskMark status={markStatus(chat)} next={!!chat.lined} colour={colour} />}
         />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>

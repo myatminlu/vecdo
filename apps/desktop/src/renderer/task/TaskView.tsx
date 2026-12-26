@@ -57,6 +57,7 @@ import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
+import { PermissionChip } from '../permission/FullPermission.tsx'
 import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
@@ -109,10 +110,13 @@ function TaskFiles({
   )
 }
 
-/** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
+/** The account, model and effort of the next message of a task: those chosen for it, or of its last turn, else what a new task starts with. */
 export function nextTurnOf(task: Task, data: EngineData): Choice | null {
-  const last = task.chat.lastTurn
-  const running = task.chat.status === 'running' || last?.status === 'running'
+  const running = task.chat.status === 'running' || task.chat.lastTurn?.status === 'running'
+  const nextUp = task.chat.next
+  // What the user chose since, like with their words to Vecdo Bot, unless that login is gone.
+  const chosen = !running && nextUp && data.accounts.some(({ id }) => id === nextUp.accountId) ? nextUp : null
+  const last = chosen ?? task.chat.lastTurn
   const account =
     last &&
     (data.accounts.find((a) => a.id === last.accountId) ??
@@ -363,10 +367,12 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
+  /** `typed`: the user wrote it in the box, and it was not put together for them (`EngineClient.write`). */
   const say = async (
     message: Outgoing,
     account: Account | null = next?.account ?? null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     if (!next || !account) {
       throw new Error(
@@ -376,22 +382,23 @@ export function TaskView({
       )
     }
     turnId.current ??= crypto.randomUUID()
-    await client.request('turn.start', {
+    const params = {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     turnId.current = null
     setAbout(null)
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
   const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
-    const last = member.task.chat.lastTurn
+    const last = member.task.chat.next ?? member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) throw new Error('Choose an available account and model first.')
-    await client.request('turn.start', {
+    await client.write({
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
@@ -431,7 +438,7 @@ export function TaskView({
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other, reply)
+        await say(message, other, reply, true)
         if (!running) setPicked(null)
       }
       setText('')
@@ -742,8 +749,11 @@ export function TaskView({
   }
 
   const goOn =
-    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does.
-    chat.status === 'interrupted' || (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
+    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on
+    // by itself in a while, for whoever wants that now.
+    chat.lined ||
+    chat.status === 'interrupted' ||
+    (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
       ? () => {
           setProblem(null)
           say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
@@ -879,6 +889,7 @@ export function TaskView({
                   folder={task.workspace.path}
                   computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
                   onContinue={goOn}
+                  lined={chat.lined ?? null}
                   onRun={runInTerminal}
                   onReply={replyTo}
                   places={places}
@@ -1030,6 +1041,7 @@ export function TaskView({
                       running={running}
                       onSend={() => void send()}
                       onStop={stop}
+                      permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       mentions={mentions}
                       to={
                         members.length > 0 && !decision

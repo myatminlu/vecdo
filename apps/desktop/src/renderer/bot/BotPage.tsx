@@ -42,6 +42,7 @@ import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task
 import { transcript } from '../task/transcript.ts'
 import { AsideList } from './AsideList.tsx'
 import { AwayCard } from './AwayCard.tsx'
+import { SetAside } from './aside.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -114,7 +115,7 @@ interface PageProps {
   onOpenProject: (projectId: string) => void
   onSettings: () => void
   /** Shows a part of what the bot did, one by one. */
-  onSeeLog?: (part: LogPart) => void
+  onSeeLog?: (part: LogPart | 'done') => void
 }
 
 /**
@@ -415,7 +416,7 @@ function BotChat({
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
-  const asides = listedAside(bot)?.length ?? 0
+  const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
@@ -448,24 +449,27 @@ function BotChat({
 
   /**
    * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
-   * composer is kept, so what is named here only says which ones the window showed.
+   * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
+   * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
    */
   const say = async (
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
     if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
-    await client.request('turn.start', {
+    const params = {
       ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     following.current = true
     happened.fold(true)
   }
@@ -480,7 +484,7 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply)
+      await say(turnId.current, message, null, reply, true)
       turnId.current = null
       setText('')
       setReply(null)

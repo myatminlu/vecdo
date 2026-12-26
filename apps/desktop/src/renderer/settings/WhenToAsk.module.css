@@ -28,6 +28,10 @@
   background: var(--status-waiting);
 }
 
+.aside {
+  background: var(--status-running);
+}
+
 .never {
   background: var(--status-danger);
 }

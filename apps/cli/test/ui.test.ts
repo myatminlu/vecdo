@@ -54,6 +54,7 @@ async function setup({
   accounts = ['Parrot', 'Magpie'],
   claude = echoAdapter({ delayMs }) as AgentAdapter,
   crowded = (): boolean => false,
+  startLine = {} as { gapMs?: number },
 } = {}) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-ui-')))
   const repository = join(folder, 'shop')
@@ -77,7 +78,7 @@ async function setup({
   writeFileSync(join(userSkills, 'review/SKILL.md'), '---\nname: review\ndescription: Reviews a change.\n---\n')
   // Checks run without the data guard here, because it only exists on macOS.
   const checkQueue = { crowded, lookMs: 20 }
-  const options = { secrets, userSkills, checkQueue, guard: (command: string[]) => command }
+  const options = { secrets, userSkills, checkQueue, startLine, guard: (command: string[]) => command }
   const start = () => startEngine(join(folder, 'data'), { echo, claude, codex: echo, antigravity: echo }, options)
   const engines = [await start()]
   onTestFinished(async () => {
@@ -169,6 +170,15 @@ test('questions are answered with the arrows, a number or own words', async () =
   await sees(/Deploy\?\s+Also in this command: Publish a package\? · Push to the server\?\s+git push origin main/)
   await send('1')
   await sees('I would run it now: git push origin main && npm publish && vercel deploy --prod')
+})
+
+test('a command that would run outside the guard says how it ended in it', async () => {
+  const { open } = await setup()
+  const { sees, send } = await open()
+  await send('run touch it — fails: Operation not permitted')
+  await sees(/I would run it now: touch it\s+Done in/)
+  await send(`tool run_outside_guard ${JSON.stringify({ command: 'touch it', why: 'It is blocked' })}`)
+  await sees(/the guard seems to have stopped it\. It\s+printed:\s+“Operation\s+not\s+permitted”/)
 })
 
 test('the clock of a turn stands still while it waits for an answer, and the question says how long it waited', async () => {
@@ -391,6 +401,81 @@ test('another account, another model and another task are chosen from lists', as
   await sees('There is no /nonsense')
 })
 
+test('a new task starts with the login that is set for it now, and with what the user chose here for it', async () => {
+  const { open, connect } = await setup()
+  const { sees, send } = await open()
+  const client = await connect()
+  const magpie = (await client.request('account.list', {})).find(({ label }) => label === 'Magpie')?.id ?? ''
+  await sees('Echo Parrot · Echo')
+  await send('first')
+  await sees('Done in')
+  // Set in the app while this screen is open. The open task keeps its login.
+  await client.request('settings.set', { startsOn: magpie })
+  await send('more')
+  await sees(/❯ more\s+more\s+Done in/)
+  await send('/new second')
+  await sees(/── second ─.*Echo Magpie, echo\s+second\s+Done in/s)
+  await send('/account parrot')
+  await sees(/Echo Parrot · Echo +second/)
+  await send('/new third')
+  await sees(/── third ─.*Echo Parrot, echo\s+third\s+Done in/s)
+  // That was for this one task.
+  await send('/new')
+  await sees(/Echo Magpie · Echo +new task/)
+  // One that the user paused meanwhile is not taken by itself.
+  await client.request('account.pause', { id: magpie, pause: { from: Date.now(), until: null } })
+  await send('/new fourth')
+  await sees(/── fourth ─.*Echo Parrot, echo\s+fourth\s+Done in/s)
+  // One that was removed keeps its name where it worked.
+  await client.request('account.remove', { id: magpie })
+  await send('/new')
+  await sees(/Echo Parrot · Echo +new task/)
+  await send('/tasks second')
+  await sees(/── second ─.*Echo Magpie, echo\s+second\s+Done in/s)
+})
+
+test('/new takes no login that has nothing left, nor that of a task which is opened while it waits', async () => {
+  const echo = echoAdapter({ delayMs: 0 })
+  const cli = { ms: 0, used: 0 }
+  const claude: AgentAdapter = {
+    ...echo,
+    check: async (account) => {
+      await new Promise((resolve) => setTimeout(resolve, cli.ms))
+      const limit = { period: 'week' as const, model: null, usedPercent: cli.used, resetsAt: null, minutes: 10_080 }
+      return { ...(await echo.check(account, null)), limits: [limit] }
+    },
+  }
+  const { open, add, connect } = await setup({ accounts: [], claude })
+  for (const [family, label] of [
+    ['claude', 'Magpie'],
+    ['echo', 'Cody'],
+  ] as const)
+    await add(family, label)
+  const client = await connect()
+  const magpie = (await client.request('account.list', {})).find(({ label }) => label === 'Magpie')?.id ?? ''
+  const uses = async (percent: number) => {
+    cli.used = percent
+    await client.request('account.check', { id: magpie })
+  }
+  await client.request('settings.set', { startsOn: magpie })
+  const one = await open()
+  await one.sees('Claude Magpie · Echo')
+  await one.send('/account cody')
+  await one.sees('Echo Cody · Echo')
+  await one.send('first')
+  await one.sees('Done in')
+  await uses(100)
+  await one.send('/new second')
+  await one.sees(/── second ─.*Echo Cody, echo\s+second\s+Done in/s)
+  await uses(0)
+  // The other task opens while the CLIs still say what they have.
+  cli.ms = 1500
+  const other = await open()
+  await other.send('/new third')
+  await other.send('/tasks first')
+  await other.sees(/── third ─.*Claude Magpie, echo\s+third\s+Done in/s)
+})
+
 test('in a folder that cannot be a project, the user chooses one', async () => {
   const { folder, open } = await setup()
   const lost = await open({ in: folder }) // it holds the data of Vecdo
@@ -431,6 +516,33 @@ test('a folder without git works in copies, and /apply puts the changes of a tas
   expect(existsSync(join(plain, 'plan.md'))).toBe(false)
 })
 
+test('the next message takes what was chosen elsewhere for the open task, but not over a choice made here', async () => {
+  const { open, connect } = await setup({ accounts: ['Parrot', 'Magpie', 'Finch'] })
+  const { sees, send } = await open()
+  await sees(/Echo Parrot · Echo +new task/)
+  await send('ask Which day? | Monday')
+  await sees('❯ 1  Monday')
+  const client = await connect()
+  /** Like in the app, or by Vecdo Bot: the turn is stopped before it goes there, so this screen hears nothing of it. */
+  const elsewhere = async (name: string) => {
+    const accountId = (await client.request('account.list', {})).find(({ label }) => label === name)?.id ?? ''
+    const id = (await client.request('chat.list', {}))[0]?.lastTurn?.id ?? ''
+    await client.request('turn.switch', { id, accountId, model: 'echo', effort: null })
+    await client.request('turn.stop', { id })
+  }
+  await elsewhere('Magpie')
+  await sees('What next?')
+  await send('ask Which size? | Small')
+  await sees(/Echo Magpie, echo.*❯ 1 {2}Small/s)
+
+  await send('/account parrot')
+  await sees(/Echo Parrot · Echo/)
+  await elsewhere('Finch')
+  await sees('What next?')
+  await send('the last one')
+  await sees(/❯ the last one\s+Echo Parrot, echo/)
+})
+
 test('work that was cut off is offered, and rules can be changed', async () => {
   const { open, restart, connect } = await setup()
   // Cut off, it is offered here. That it goes on by itself is tested in the engine.
@@ -457,6 +569,40 @@ test('work that was cut off is offered, and rules can be changed', async () => {
   terminal.type('?')
   await sees(/\/exit +leave, tasks keep running \(also quit\)/)
   expect(await text(true)).toMatch(/shift\+enter +new line/) // the help is longer than the screen
+})
+
+test('/stop and esc also end the waiting of a task that goes on after others', async () => {
+  const { open, restart, connect } = await setup({ startLine: { gapMs: 60 * 60_000 } })
+  const first = await open()
+  for (const name of ['alpha', 'beta', 'gamma']) {
+    await first.send('/new')
+    await first.sees('❯ What should be done?')
+    await first.send(`ask ${name} | Monday`)
+    await first.sees(new RegExp(`── ask-${name}-monday ─[^]*❯ 1 +Monday`))
+  }
+  await restart()
+  await expect(first.left).rejects.toThrow('The engine was stopped')
+
+  const client = await connect()
+  const lined = async () => {
+    const names = (await client.request('workspace.list', {})).map(({ id, name }) => [id, name] as const)
+    const chats = (await client.request('chat.list', {})).filter((chat) => chat.lined)
+    return chats.map(({ workspaceId }) => new Map(names).get(workspaceId)).sort()
+  }
+  // The newest went on at once.
+  await vi.waitFor(async () => expect(await lined()).toEqual(['ask alpha | Monday', 'ask beta | Monday']))
+  const { terminal, sees, send } = await open()
+  await send('/tasks ask-alpha')
+  await sees(/── ask-alpha-monday ─/)
+  await send('/stop')
+  await sees('Stopped. It does not go on by itself.')
+  expect(await lined()).toEqual(['ask beta | Monday'])
+  await send('/stop')
+  await sees('Nothing is running.')
+  await send('/tasks ask-beta')
+  await sees(/── ask-beta-monday ─/)
+  terminal.type(ESC)
+  await vi.waitFor(async () => expect(await lined()).toEqual([]))
 })
 
 test.each([12, 30, 49, 200])('a terminal that is %i columns wide works', async (columns) => {

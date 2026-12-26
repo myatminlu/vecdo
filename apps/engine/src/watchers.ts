@@ -18,6 +18,8 @@ const exec = promisify(execFile)
 
 /** How often a watcher looks. */
 export const WATCH_MS = 15 * 60_000
+/** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
+export const RUNS_A_DAY = 10
 /** How many keys of what was seen are kept, the newest. */
 const SEEN = 500
 /** How many changed files one look gives at most. */

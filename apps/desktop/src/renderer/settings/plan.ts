@@ -73,6 +73,15 @@ export function statusOf(account: Account): { text: string; connected: boolean }
   return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
 }
 
+/**
+ * Whether the user set an account as the one that new tasks start on. `null`: it cannot be, like a key, which costs money,
+ * or a login that is not signed in, or the engine is older and knows no such setting.
+ */
+export function startsHere(settings: Settings | null, { id, kind, info }: Account): boolean | null {
+  if (kind !== 'login' || !settings || settings.startsOn === undefined) return null
+  return settings.startsOn === id || (info?.signedIn ? false : null)
+}
+
 /** The second line of an account: the email of a login, or which API and the end of a key. */
 export function secondLine(account: Account): string {
   if (account.kind === 'key') {
@@ -284,13 +293,14 @@ export const signInProblem = (login: McpLogin, cli: string): string | null =>
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
-/** Like "5 tools, 2 ask first". */
-export function toolsNote(server: McpServer): string {
+/** Like "5 tools, 2 ask first", or with full permission, when none asks, "5 tools, 2 may change something". */
+export function toolsNote(server: McpServer, fullPermission = false): string {
   const count = server.tools.length
   const asking = server.tools.filter((tool) => tool.asks).length
   const tools = count === 1 ? '1 tool' : `${count} tools`
   if (asking === 0) return tools
-  return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
+  const what = fullPermission ? 'may change something' : 'ask first'
+  return `${tools}, ${asking === count && count > 1 ? 'all' : asking} ${what}`
 }
 
 /**

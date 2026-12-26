@@ -269,6 +269,8 @@ export interface ComposerProps {
   to?: { label: string; number: number | null; onChoose: (anchor: HTMLElement) => void }
   /** Stands in the place of the account and what is left, for words that no agent gets now, like an idea. */
   instead?: ReactNode
+  /** Beside the account: whether the agents here stop for a permission, like "Full permission". */
+  permission?: ReactNode
 }
 
 /**
@@ -303,6 +305,7 @@ export function Composer({
   mentions,
   to,
   instead,
+  permission,
 }: ComposerProps) {
   const editor = useRef<EditorHandle>(null)
   const section = useRef<HTMLElement>(null)
@@ -1145,6 +1148,7 @@ export function Composer({
             }}
           />
         )}
+        {permission}
         <span className={styles.space} />
         {dictate?.button}
         {talk?.button}

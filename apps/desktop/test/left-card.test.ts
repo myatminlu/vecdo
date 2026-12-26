@@ -371,7 +371,7 @@ test('in the chat, an answer given in the Decider card comes to the card that as
   const work = crypto.randomUUID()
   const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
   const PB = 'GitHub Pro ဝယ်မလား'
-  const PC = 'Login ခလုတ်ရဲ့ အရောင်'
+  const PC = 'Login ခလုတ်က ဘယ်အရောင်လဲ'
   const item = (what: string, point: string) => ({
     ...{ what, why: 'it is yours.', leaning: null, reason: '', sure: null, options: [], point },
   })

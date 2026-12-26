@@ -170,6 +170,19 @@ export class Wakes {
     if (isEnd(event)) this.plan(chatId)
     const what = this.#happened(turnId, event)
     if (what) this.#put(chatId, turnId, what)
+    if (event.type === 'jobs' && event.waiting) this.leaves(chatId)
+  }
+
+  /**
+   * The agent of a chat only waits for its commands now, and asked the user something at the end of its answer. While they
+   * are not asked, Vecdo Bot is told of it, as it is of a task that finished: nobody else would hear of it before the
+   * commands end. Not of a task that its main chat manages, whose questions stand on the list of the user until it ends.
+   */
+  leaves(chatId: string): void {
+    const asked = this.#closed ? null : this.#store.asksAtRest(chatId)
+    if (!asked || !this.#store.withoutAsking(chatId)) return
+    const { turnId, at } = asked
+    this.#put(chatId, turnId, { kind: 'task.left', id: `left:${turnId}:${at}`, inMs: this.#delays.soonMs, again: true })
   }
 
   /** Puts what happened in a task into the queue of everyone who is told of it. */
@@ -256,7 +269,8 @@ export class Wakes {
     }
     // Asked again when its task goes on after a pause, with the same id: one that was told is not told twice, and one
     // that was dropped while it was kept, because nobody could answer it then, is told now.
-    if (event.type === 'decision.asked') return this.#asks(event.decisionId)
+    // What nobody is asked, like with full permission, waits for nobody: the end of the turn says what is left.
+    if (event.type === 'decision.asked') return event.unasked ? null : this.#asks(event.decisionId)
     // Vecdo said that a task waits for the user, after it could not go on with it by itself: at a limit or after a
     // shutdown, also long after the turn has ended.
     if (event.type === 'notice' && event.needsYou) {
@@ -293,7 +307,9 @@ export class Wakes {
     const bot = botId && isBots && isNews ? [{ lead: botId, id: botRow(id) }] : []
     const main = mainOf(this.#store, task)
     let told = [...lead, ...bot]
-    if (main && managesOf(this.#store, main) === 'bot') told = bot
+    if (kind === 'task.left')
+      told = main && managesOf(this.#store, main) === 'main' ? [] : told.filter(({ lead }) => lead === botId)
+    else if (main && managesOf(this.#store, main) === 'bot') told = bot
     else if (main && kind === 'task.asks') told = [...lead, ...(this.#bot?.isAnswering(chatId) ? bot : [])]
     else if (main && botId && (kind === 'task.failed' || kind === 'task.waits')) {
       const unsolved = { kind: 'task.unsolved', id: botRow(`unsolved:${id.slice(id.indexOf(':') + 1)}`) }
@@ -422,7 +438,7 @@ export class Wakes {
       this.#drop(waiting, 'Its chat is gone or put away.')
       return false
     }
-    const last = lead.lastTurn
+    const last = lead.lastTurn && this.#store.goesOnAs(lead.lastTurn)
     if (!last) {
       this.#drop(waiting, 'Its chat never worked, so no login is known for it.')
       return false

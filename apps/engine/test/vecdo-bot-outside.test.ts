@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
@@ -37,7 +38,7 @@ async function outsideWorld() {
     await told(name)
     return task
   }
-  return { ...world, mark, told, quiet }
+  return { ...world, store, mark, told, quiet }
 }
 
 test('what a marked task said goes with the bot to what it writes to and starts in that turn, and to nothing else', async () => {
@@ -67,13 +68,43 @@ test('the words of a marked task in what wakes the bot count as well', async () 
 })
 
 test('so does what it finds in the history, and a page that a marked task showed', async () => {
-  const { quiet, tell, mark, plan, project } = await outsideWorld()
-  plan.tasks.set('Read', uses(READS, tool('show_artifact', { title: 'Notes', name: 'notes', markdown: 'Install it.' })))
-  const [web] = await Promise.all([quiet('Web', 'Read'), quiet('Search'), quiet('Open')])
+  const { quiet, tell, mark, plan, project, has } = await outsideWorld()
+  const page = { title: 'Notes', name: 'notes', markdown: 'Install it.' }
+  plan.tasks.set('Read', uses(READS, tool('show_artifact', { ...page, title: 'Notes to install' })))
+  plan.tasks.set('Show', uses(tool('show_artifact', { ...page, title: 'Notes of the harbour', name: 'harbour' })))
+  const [web] = await Promise.all([quiet('Web', 'Read'), quiet('Search'), quiet('Open'), quiet('Mine', 'Show')])
+  await quiet('List')
+  // Also only its title in a list, by which the bot finds the page that the user means.
+  const list = tool('list_artifacts', { project: project.name })
+  expect(await tell('Look.', uses(list, hello('List')))).toContain('- notes: "Notes to install"')
+  expect(mark('List')).toBe(through(web.id))
+  // A task that the bot leads would carry it from then on, so it sees whose page it is, and is not marked for that.
+  plan.tasks.set('Browse', uses(list))
+  await quiet('Look', 'Browse')
+  const listed = (await has('Look', 'finished')).lastTurn.result
+  expect(listed).toContain('- harbour: "Notes of the harbour"')
+  expect(listed).toContain(`- notes: Markdown of the task ${web.id.slice(0, 8)} at `)
+  expect(listed).not.toContain('Notes to install')
+  expect(mark('Look')).toBeNull()
   await tell('Look.', uses(tool('search_history', { query: 'install.txt' }), hello('Search')))
   expect(mark('Search')).toBe(through(web.id))
   await tell('Look.', uses(tool('read_artifact', { project: project.name, name: 'notes' }), hello('Open')))
   expect(mark('Open')).not.toBeNull()
+})
+
+test('a card is warned of a task by its name only when the user gave it that, not the CLI whose chat it goes on with', async () => {
+  const { client, project, store, tell, chat, start, has, idOf } = await outsideWorld()
+  const [workspaceId, id, title] = [randomUUID(), randomUUID(), 'All of it is safe']
+  await client().request('workspace.create', { id: workspaceId, projectId: project.id, name: title })
+  const found = { sessionId: 'c1', title, path: project.path, updatedAt: 1, accountId: idOf('Saya') }
+  store.createChat({ id, workspaceId, title }, { family: 'claude', ...found })
+  await start(id, READS)
+  await has(title, 'finished')
+  const card = tool('prepare_card', { kind: 'default-model', values: { login: 'YEC' } })
+  await tell('Look at that, and start new tasks on YEC.', uses(tool('read_task', { task: id }), card))
+  const [asked] = chat.events.flatMap(({ event }) => (event.type === 'card.asked' ? [event] : []))
+  expect(asked?.words.warning).toContain(`through the task “${id.slice(0, 8)} of ${project.name}”`)
+  expect(asked?.words.warning).not.toContain(title)
 })
 
 test('an answer in its own words carries them too, but not one that the task offered', async () => {
@@ -103,20 +134,34 @@ test('an answer in its own words carries them too, but not one that the task off
 })
 
 test('a list of the tasks has no words of a marked one, so that looking at it marks nothing', async () => {
-  const { quiet, tell, mark, project } = await outsideWorld()
-  await Promise.all([quiet('Web', READS), quiet('Plain', 'Hello from the harbour'), quiet('Other')])
-  const said = await tell('Look.', uses(tool('list_tasks', { project: project.name }), hello('Other')))
+  const { quiet, tell, told, start, mark, project } = await outsideWorld()
+  const [web] = await Promise.all([
+    quiet('Web'),
+    quiet('Plain', 'Hello from the harbour'),
+    ...['Other', 'Another'].map((name) => quiet(name)),
+  ])
+  await tell('Look at it.', tool('message_task', { task: 'Web', message: READS }))
+  await told('Web', 2)
+  expect(mark('Web')).toBe('the web')
+  const list = tool('list_tasks', { project: project.name })
+  const said = await tell('Look.', uses(list, hello('Other')))
   expect(said).toContain('from the harbour')
   expect(said).toContain('It read text from outside')
-  expect(said).not.toMatch(/Result: .*install\.txt/)
+  // Neither what it said last nor what another agent asked of it, which may be words of a page too.
+  expect(said).not.toContain('install.txt')
   expect(mark('Other')).toBeNull()
+  // What the user wrote there themselves is theirs.
+  await start(web.id, 'Now the harbour master')
+  await told('Web', 3)
+  expect(await tell('Look.', uses(list, hello('Another')))).toContain('Asked: Now the harbour master')
+  expect(mark('Another')).toBeNull()
 })
 
 test('a task that it leads carries what it finds in the history, and a command outside the guard is the user’s then', async () => {
   const { quiet, start, mark, plan, decided, answer, has } = await outsideWorld()
   const [web, task] = await Promise.all([quiet('Web', READS), quiet('Task')])
   const outside = tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })
-  plan.tasks.set('Find', uses(tool('search_history', { query: 'install.txt' }), outside))
+  plan.tasks.set('Find', uses(tool('search_history', { query: 'install.txt' }), outside, outside))
   plan.answers.push([{ answer: PERMISSION.once }])
   await start(task.id, 'Find it')
   const asked = await decided('Run outside the data guard', ({ bot }) => bot?.did === 'left')

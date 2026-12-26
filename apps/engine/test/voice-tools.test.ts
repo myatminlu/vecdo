@@ -239,7 +239,8 @@ test('a task that only watches for what the user does waits for them, first in t
   // It asks for more than one thing, and the words are its own: not in the list once it has read text from outside.
   const turn = (await now())?.lastTurn
   if (!turn) throw new Error('It does not work')
-  const left = JSON.stringify({ decide: { items: ['Sign in to GitHub', 'Then allow it'] } })
+  const items = ['Sign in to GitHub', 'Then allow it'].map((text) => ({ text, waits: true }))
+  const left = JSON.stringify({ decide: { items } })
   store.append(turn, { type: 'text.delta', text: `\n\n\`\`\`vecdo-status\n${left}\n\`\`\`` })
   store.append(turn, { type: 'jobs', jobs: [{ id: 'more', title: 'Another', since: 1 }], waiting: true })
   expect((await listed())[0]).toContain('It wants the user to do 2 things: first, Sign in to GitHub')
@@ -269,8 +270,17 @@ test('what may not be done is said, and nothing of it comes to the screen', asyn
   await refused('message_task', { task: 'Login page', words: 'password=hunter2hunter2' }, 'looks like a password')
   await refused('allow', { task: 'Login page' }, 'There is no tool allow')
   await client.request('pause.start', { id: randomUUID(), chatIds: null })
-  await refused('message_task', { task: 'Login page', words: 'Go on' }, 'is paused')
+  const goOn = { task: 'Login page', words: 'Go on' }
+  await refused('message_task', goOn, 'is paused. Only a click lets it go on: "Resume all".')
   await refused('new_task', { name: 'New', words: 'Go on' }, 'Everything is paused')
+  // The stop of Vecdo Bot has a button of its own, so with both the user hears of both.
+  const stopped = { at: 1, by: 'user' as const, chatIds: [login.chat.id] }
+  const spies = [
+    vi.spyOn(store, 'heldWithBot').mockReturnValue(true),
+    vi.spyOn(store, 'getBot').mockReturnValue({ ...store.getBot(), stopped }),
+  ]
+  await refused('message_task', goOn, 'Only a click lets it go on: "Resume all" and "Resume the bot".')
+  for (const spy of spies) spy.mockRestore()
   await client.request('pause.resume', { id: randomUUID(), chatIds: null, offline: true })
   expect(startedIn(login.events)).toHaveLength(1)
 

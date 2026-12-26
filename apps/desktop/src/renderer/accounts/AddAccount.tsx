@@ -190,7 +190,7 @@ export function AddAccount({
         )}
         <p className={styles.how}>
           {kind === 'key'
-            ? 'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.'
+            ? 'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends. With full permission it asks only when the monthly limit is used up.'
             : kind === 'antigravity'
               ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
               : isAdditional

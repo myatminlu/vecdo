@@ -1,14 +1,15 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { EngineClient } from '@vecdo/client'
-import type { Params } from '@vecdo/protocol'
+import { type Automation, type Params, RequestError } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Automations } from '../src/automations.ts'
 import { startEngine } from '../src/engine.ts'
 import { Store } from '../src/store.ts'
 import { addAccount, collect, connect, ended, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
@@ -96,6 +97,9 @@ async function setup(dataDir = join(temporaryFolder(), 'data'), clock = { now: a
     runs,
     /** From where the task of a run has text that anyone may have written, as the engine marked it. */
     outside: (chatId: string | null | undefined) => store.outsideOf(chatId ?? '')?.what ?? null,
+    /** Vecdo Bot had text from outside before it when it wrote the words of an automation (cards/automation.ts). */
+    wroteWith: (id: string, outside: string) =>
+      store.saveAutomation({ ...store.getAutomation(id), prompt: 'Did what the issue says.', outside }),
     github,
     githubApi,
     githubCalls,
@@ -114,6 +118,74 @@ function githubRepositoryAt(name: string): string {
   gitIn(folder, 'remote', 'set-head', 'origin', 'main')
   return folder
 }
+
+/**
+ * The clock of the automations alone, which the test turns by hand. Of each run it is known with which name its task was
+ * to be made, and nothing comes of it. `opened`: until then no task is made. `why`: what stands in its way then. `events`:
+ * what a calendar says that it has.
+ */
+function byHand({
+  opened = Promise.resolve(),
+  why = 'busy' as 'busy' | 'invalid',
+  events = [] as { id: string; summary: string; start: { dateTime: string } }[],
+} = {}) {
+  const store = new Store(join(temporaryFolder(), 'data.db'))
+  onTestFinished(() => store.close())
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => void vi.restoreAllMocks())
+  const clock = { now: at(9, 8) }
+  const gh = temporaryFolder()
+  const made: string[] = []
+  const automations = new Automations({
+    ...{ store, now: () => clock.now, runner: {} as never, gate: { readOutside() {} } },
+    githubCommand: [process.execPath, FAKE_GH, gh],
+    workspaces: {
+      async create({ name }: { name: string }) {
+        made.push(name)
+        await opened
+        throw new RequestError(why, 'Not in this test')
+      },
+    } as never,
+    servers: { tools: async () => [], call: async () => ({ content: [], structuredContent: { events } }) },
+  })
+  onTestFinished(() => automations.close())
+  const account = store.addAccount({ id: randomUUID(), family: 'claude', label: 'Saya', home: temporaryFolder() })
+  const folder = githubRepositoryAt('shop')
+  const project = store.addProject({ id: randomUUID(), name: 'Shop', path: folder, git: true, branch: 'main' })
+  const save = (changes: Partial<Automation>) =>
+    store.saveAutomation(
+      {
+        ...{ id: randomUUID(), projectId: project.id, name: 'Check', prompt: 'Look.', schedule: WEEKDAYS },
+        ...{ trigger: { kind: 'schedule' }, mode: 'ask', from: null, repositories: [], accountId: account.id },
+        ...{ model: 'sonnet', effort: null, branch: null },
+        ...changes,
+      },
+      clock.now,
+    )
+  /** What GitHub says of its issues from now on, by their numbers, and that it says so only later (`true`). */
+  const issues = (numbers: number[], hold = false) => {
+    const body = numbers.map((number) => ({ number, title: `Issue ${number}` }))
+    const api = { 'repos/octo/shop/issues': { etag: `"${numbers.join()}"`, body } }
+    writeFileSync(join(gh, 'github.json'), JSON.stringify({ api }))
+    if (hold) writeFileSync(join(gh, 'hold'), '')
+    else rmSync(join(gh, 'hold'), { force: true })
+  }
+  const asked = () => (existsSync(join(gh, 'calls.log')) ? readFileSync(join(gh, 'calls.log'), 'utf8') : '')
+  /** A look of the clock a quarter of an hour later, until GitHub is asked: what this returns lets it answer. */
+  const looking = async (numbers: number[]) => {
+    clock.now += 15 * 60_000
+    const before = asked().length
+    issues(numbers, true)
+    const ticking = automations.tick()
+    await vi.waitFor(() => expect(asked().length).toBeGreaterThan(before), PATIENTLY)
+    return () => {
+      issues(numbers)
+      return ticking
+    }
+  }
+  return { store, clock, automations, made, save, issues, looking }
+}
+const ISSUES = { kind: 'github' as const, event: 'issueOpened' as const, branch: null, label: null }
 
 /** Starts a run now and waits until its turn has ended. */
 async function runNow(client: EngineClient, id: string) {
@@ -166,6 +238,236 @@ test('an automation runs at its times as a task of its own, and once for all the
   // The list says what ran last.
   const [listed] = await client.request('automation.list', {})
   expect(listed?.lastRun?.id).toBe(second?.id)
+})
+
+test('each automation runs as it is at its turn, also when the user changed it while one before it began', async () => {
+  let open = () => {}
+  const { store, clock, automations, made, save } = byHand({
+    opened: new Promise((resolve) => (open = resolve)),
+  })
+  save({ name: 'First' })
+  const [off, later, gone, other] = ['Off', 'Later', 'Gone', 'Other'].map((name) => save({ name }))
+  if (!off || !later || !gone || !other) throw new Error('Not made')
+  clock.now = at(9, 9, 1)
+  const ticking = automations.tick()
+  await vi.waitFor(() => expect(made).toEqual(['First dec 9']), PATIENTLY)
+  automations.switch(off.id, false)
+  save({ ...later, schedule: { days: [1, 2, 3, 4, 5], times: ['23:00'] } })
+  store.removeAutomation(gone.id)
+  save({ ...other, name: 'Another' })
+  open()
+  await ticking
+  expect(made).toEqual(['First dec 9', 'Another dec 9'])
+})
+
+test('what a look finds counts only for one that still waits for the same', async () => {
+  const { store, clock, automations, made, save, issues, looking } = byHand()
+  const { id } = save({ name: 'Triage', trigger: ISSUES })
+  issues([1])
+  await automations.tick()
+  const seen = () => store.getWatch(id)?.seen
+  expect(seen()).toEqual(['#1'])
+
+  // Turned off while GitHub is asked: nothing runs, and what it found is not noted as seen.
+  let answers = await looking([2, 1])
+  automations.switch(id, false)
+  await answers()
+  expect([made, seen()]).toEqual([[], ['#1']])
+  // On again, it counts from now, like one that runs at times: what is there by then is no news.
+  automations.switch(id, true)
+  expect(store.getWatch(id)).toBeNull()
+  await automations.tick()
+  expect([made, seen()]).toEqual([[], ['#2', '#1']])
+
+  // It waits for something else meanwhile, which begins with a first look of its own.
+  answers = await looking([3, 2, 1])
+  save({ ...store.getAutomation(id), trigger: { ...ISSUES, event: 'issueLabeled', label: 'bug' } })
+  await answers()
+  expect([made, store.getWatch(id)]).toEqual([[], null])
+  await automations.tick()
+  expect([made, seen()]).toEqual([[], ['#3', '#2', '#1']])
+  // Another name is no reason to miss something, and the run has it.
+  answers = await looking([4, 3, 2, 1])
+  save({ ...store.getAutomation(id), name: 'Bugs' })
+  await answers()
+  expect(made).toEqual(['Bugs dec 9'])
+
+  // Where Vecdo turned it off itself, what came meanwhile is still news, also what waits for a run already.
+  store.stopAutomation(id, 'Saya was removed.')
+  clock.now += 15 * 60_000
+  issues([5, 4, 3, 2, 1])
+  automations.switch(id, true)
+  await automations.tick()
+  expect(made).toEqual(['Bugs dec 9', 'Bugs dec 9'])
+  expect(store.listAutomationRuns(id, 1)[0]?.news.map(({ key }) => key)).toEqual(['#4', '#5'])
+})
+
+test('after a first look that failed the next one is still the first, which only notes what is there', async () => {
+  const { store, clock, automations, made, save, issues } = byHand()
+  const { id } = save({ name: 'Triage', trigger: ISSUES })
+  const again = save({ name: 'Bugs', trigger: ISSUES }).id
+  // GitHub does not answer.
+  await automations.tick()
+  expect([store.getAutomation(id).on, store.getWatch(id), store.getWatch(again)]).toEqual([true, null, null])
+  // It is not asked again at every look of the clock, but at once for one that the user turns on again.
+  issues([1])
+  clock.now += 30_000
+  await automations.tick()
+  expect([store.getWatch(id), store.getWatch(again)]).toEqual([null, null])
+  automations.switch(again, false)
+  automations.switch(again, true)
+  await automations.tick()
+  expect([store.getWatch(id), store.getWatch(again)?.seen]).toEqual([null, ['#1']])
+  automations.switch(again, false)
+  issues([2, 1])
+  clock.now += 15 * 60_000
+  await automations.tick()
+  expect([made, store.getWatch(id)?.seen]).toEqual([[], ['#2', '#1']])
+  // Later ones keep what was seen.
+  issues([])
+  rmSync(join(store.getProject(store.getAutomation(id).projectId).path, '.git'), { recursive: true })
+  clock.now += 15 * 60_000
+  await automations.tick()
+  expect(store.getWatch(id)).toMatchObject({ checkedAt: clock.now, seen: ['#2', '#1'] })
+})
+
+test('one that waits for files is watched from the moment that it is on, also while the clock looks for another', async () => {
+  const { store, automations, made, save, issues, looking } = byHand()
+  const [bills, notes] = [temporaryFolder(), temporaryFolder()]
+  save({ name: 'Triage', trigger: ISSUES })
+  const { id } = save({ name: 'Bills', trigger: { kind: 'folder', path: bills } })
+  const other = save({ name: 'Notes' })
+  automations.switch(id, false)
+  issues([1])
+  await automations.tick()
+  const answers = await looking([1])
+  automations.switch(id, true)
+  save({ ...other, trigger: { kind: 'folder', path: notes } })
+  await answers()
+  const states = store.listAutomations().map(({ name, on, stopped }) => [name, on, stopped])
+  expect(states).toEqual([
+    ['Triage', true, null],
+    ['Bills', true, null],
+    ['Notes', true, null],
+  ])
+  expect(made).toEqual([])
+})
+
+test('nothing that a look finds starts a run while everything is paused, and it waits for the next one', async () => {
+  const { store, clock, automations, made, save, issues, looking } = byHand()
+  const { id } = save({ name: 'Triage', trigger: ISSUES })
+  issues([1])
+  await automations.tick()
+  const answers = await looking([2, 1])
+  store.setPause({ all: clock.now, pausing: {} })
+  await answers()
+  const waiting = () => store.getWatch(id)?.waiting.map(({ key }) => key)
+  expect([made, waiting()]).toEqual([[], ['#2']])
+  store.setPause({ all: null, pausing: {} })
+  clock.now += 15 * 60_000
+  await automations.tick()
+  expect(made).toEqual(['Triage dec 9'])
+})
+
+test.each([
+  // It takes what waits while GitHub is asked: what that look knew is not so any more, so another one finds the rest.
+  { waited: ['#2'], waits: [] },
+  // Its folder is still being made when the look ends: what that found waits.
+  { waited: [], waits: ['#3', '#2'] },
+])('no second run begins beside "Run now", nor gets the same, when $waited waited', async ({ waited, waits }) => {
+  let open = () => {}
+  const { store, automations, made, save, issues, looking } = byHand({
+    opened: new Promise((resolve) => (open = resolve)),
+  })
+  const { id } = save({ name: 'Triage', trigger: ISSUES })
+  issues([1])
+  await automations.tick()
+  const watch = store.getWatch(id)
+  if (!watch) throw new Error('No look')
+  store.setWatch(id, { ...watch, waiting: waited.map((key) => ({ key, title: key, url: null, at: 1 })) })
+  const answers = await looking([3, 2, 1])
+  const running = automations.runNow({ id, runId: randomUUID() })
+  await answers()
+  expect(made).toEqual(['Triage dec 9'])
+  expect(store.getWatch(id)?.waiting.map(({ key }) => key)).toEqual(waits)
+  open()
+  await running
+  expect(store.listAutomationRuns(id, 5)).toHaveLength(1)
+})
+
+test('what the user changes while a run is made counts also when that run could not begin', async () => {
+  let open = () => {}
+  const triage = byHand({ opened: new Promise((resolve) => (open = resolve)) })
+  const { id } = triage.save({ name: 'Triage', trigger: ISSUES })
+  triage.issues([1])
+  await triage.automations.tick()
+  triage.clock.now += 15 * 60_000
+  triage.issues([2, 1])
+  let ticking = triage.automations.tick()
+  await vi.waitFor(() => expect(triage.made).toHaveLength(1), PATIENTLY)
+  triage.automations.switch(id, false)
+  triage.automations.switch(id, true)
+  open()
+  await ticking
+  // Off and on again it counts from now, so what this run had is no news any more, nor is all that was there before.
+  expect(triage.store.getWatch(id)).toBeNull()
+
+  // The user puts right what stopped it, and it stays on.
+  const daily = byHand({ opened: new Promise((resolve) => (open = resolve)), why: 'invalid' })
+  const [fixed, broken] = [daily.save({ name: 'Fixed', from: 'old' }), daily.save({ name: 'Broken', from: 'old' })]
+  daily.clock.now = at(9, 9, 1)
+  ticking = daily.automations.tick()
+  await vi.waitFor(() => expect(daily.made).toHaveLength(1), PATIENTLY)
+  daily.save({ ...fixed, from: null })
+  open()
+  await ticking
+  expect(daily.store.getAutomation(fixed.id)).toMatchObject({ on: true, stopped: null })
+  expect(daily.store.getAutomation(broken.id)).toMatchObject({
+    ...{ on: false, stopped: 'The run could not start: Not in this test' },
+  })
+})
+
+test.each([
+  { what: 'had its run', waits: false, runs: 1 },
+  { what: 'only waited for one', waits: true, runs: 2 },
+])('an event of the calendar that $what is known as that when its automation is turned off and on', async (one) => {
+  const start = { dateTime: new Date(at(9, 8, 40)).toISOString() }
+  const { store, clock, automations, made, save } = byHand({ events: [{ id: 'standup', summary: 'Standup', start }] })
+  const { id: serverId } = store.addMcpServer({
+    ...{ id: randomUUID(), name: 'Calendar', command: null, url: 'https://calendar.example.com' },
+    ...{ headers: {}, env: {} },
+  } as never)
+  const { id } = save({
+    name: 'Brief me',
+    trigger: { kind: 'service', serverId, event: 'calendarSoon', where: null },
+  })
+  await automations.tick()
+  expect(made).toEqual(['Brief me dec 9'])
+  // Its run could not begin, so it waits for the next one, unless that has begun.
+  const watch = store.getWatch(id)
+  expect(watch?.waiting).toHaveLength(1)
+  if (watch && !one.waits) store.setWatch(id, { ...watch, waiting: [] })
+  clock.now += 10 * 60_000
+  automations.switch(id, false)
+  automations.switch(id, true)
+  await automations.tick()
+  expect(made).toHaveLength(one.runs)
+})
+
+test('one that is made or changed is on or off at once, never first the other', () => {
+  const { store, clock, save } = byHand()
+  const kept = vi.spyOn(store as never as { getAutomation: Store['getAutomation'] }, 'getAutomation')
+  const { id, since } = store.saveAutomation({ ...save({ name: 'One' }), id: randomUUID(), name: 'Two', on: false })
+  const states = () => kept.mock.results.map(({ value }) => (value as Automation).on)
+  expect(states()).toEqual([true, false])
+  clock.now += 60_000
+  expect(store.saveAutomation({ ...store.getAutomation(id), prompt: 'Look twice.' }, clock.now)).toMatchObject({
+    ...{ on: false, prompt: 'Look twice.', since },
+  })
+  store.stopAutomation(id, 'Saya was removed.')
+  expect(store.saveAutomation({ ...store.getAutomation(id), on: true }, clock.now)).toMatchObject({
+    ...{ on: true, stopped: null, since: clock.now },
+  })
 })
 
 test('a time is skipped while the run before waits for the user, and "Run now" starts one anyway, once', async () => {
@@ -277,6 +579,19 @@ test('a run whose task was being made when the engine ended is made with the sam
   expect(await runs(automation.id)).toEqual([expect.objectContaining({ id: ids.run, workspaceId: ids.workspace })])
   const [chat] = await client.request('chat.list', { workspaceId: ids.workspace })
   expect(chat).toMatchObject({ id: ids.chat, title: 'Dependency check', lastTurn: { id: ids.turn } })
+})
+
+test('the runs of an automation whose words may come from outside are marked with that, for good', async () => {
+  const { client, save, runs, outside, wroteWith } = await setup()
+  const { id } = await save()
+  await runNow(client, id)
+  wroteWith(id, 'a1b2c3d4-0000-4000-8000-000000000000')
+  await runNow(client, id)
+  // What the user writes in it later takes nothing back, as with the mark of a task.
+  await save({ id, prompt: 'Did it again.' })
+  await runNow(client, id)
+  const from = 'through Vecdo Bot, from the task a1b2c3d4'
+  expect((await runs(id)).map(({ chatId }) => outside(chatId))).toEqual([from, from, null])
 })
 
 test('a project that Vecdo forgets takes its automations along', async () => {

@@ -1,11 +1,11 @@
 import {
   type Account,
   ago,
+  asksIn,
   type Chat,
   type GithubRepo,
-  lastStatusJson,
+  GOES_ON_SOON,
   type Project,
-  readStatus,
   searchWords,
   todoOf,
   type Workspace,
@@ -36,8 +36,11 @@ export type Route =
   | { kind: 'bot' }
   /** `adding`: with Add an account open. */
   | { kind: 'accounts'; adding: boolean }
-  /** What was decided, and what is always allowed. What waits is in the sidebar. `log`: a part of what the bot did. */
-  | { kind: 'decisions'; log?: LogPart }
+  /**
+   * What was decided, and what is always allowed. What waits is in the sidebar. `tab`: with what is set aside for the
+   * user, or the log of what was done without asking, of one chat or of all. `log`: a part of what the bot did.
+   */
+  | { kind: 'decisions'; tab?: 'aside' | 'done'; chatId?: string | null; log?: LogPart }
   /** A page of Settings, which has a sidebar of its own. `skill`: a skill to open there, like one that an agent used. */
   | { kind: 'settings'; page: SettingsPage; skill?: string }
   /** A new conversation in a tab beside the open tasks of its project. */
@@ -87,23 +90,37 @@ export interface LeftToUser {
 const leftIn = new Map<string, LeftToUser | null>()
 
 /**
- * What the last answer of a chat left to the user in its status, `null` for nothing. Only while nothing came after it:
+ * What the last answer of a chat asks the user in its status, `null` for nothing. Only while nothing came after it:
  * any turn that starts closes the points, like in the chat, and so does skipping them (`answeredSince`). While its turn
- * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol).
+ * still runs and only waits, the engine says what there is to do instead (`todoOf` of the protocol). `dropped`: the
+ * numbers of those that they dropped on the list of what is set aside, on any device (`BotBoard.dropped`).
  */
-export function leftToUser({ status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>): LeftToUser | null {
+export function leftToUser(
+  { status, lastTurn }: Pick<Chat, 'status' | 'lastTurn'>,
+  dropped: readonly number[] = [],
+): LeftToUser | null {
   if (status !== 'finished' || !lastTurn?.result || lastTurn.endedAt === null) return null
-  const known = leftIn.get(lastTurn.id)
+  const key = [lastTurn.id, ...dropped].join(' ')
+  const known = leftIn.get(key)
   if (known !== undefined) return known
-  // The last status counts, as in the engine (`todoIn`): an agent that heard more of the user writes another one.
-  const json = lastStatusJson(lastTurn.result)
-  const points = (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
-  const [first] = points
-  const left = first ? { text: inOneLine(first), count: points.length, at: lastTurn.endedAt } : null
+  // As in the engine (`todoIn`): what asks them something. A note is only in the answer, which is unread until then.
+  const asks = asksIn(lastTurn.result).filter((_, n) => !dropped.includes(n + 1))
+  const [first] = asks
+  const left = first ? { text: inOneLine(first.text), count: asks.length, at: lastTurn.endedAt } : null
   // The newest thousand are enough for the chats of a sidebar.
   if (leftIn.size >= 1_000) leftIn.delete(leftIn.keys().next().value ?? '')
-  leftIn.set(lastTurn.id, left)
+  leftIn.set(key, left)
   return left
+}
+
+/**
+ * What stands beside "Decision Box": how many wait, what finished tasks left to the user, and what is set aside for them.
+ * There is room for a dozen letters, so nothing stands beside "4 set aside" while nothing waits.
+ */
+export function boxCount({ waiting, left, aside }: { waiting: number; left: number; aside: number }): string {
+  if (aside > 0 && waiting === 0 && left === 0) return `${aside} set aside`
+  const counts = [String(waiting), left > 0 ? `${left} left` : '', aside > 0 ? `${aside} aside` : '']
+  return counts.filter(Boolean).join(' · ')
 }
 
 /** A point as one line of a list: without its address, and without the marks of Markdown. */
@@ -347,8 +364,10 @@ export interface TaskGroup {
 }
 
 /** The headings by what the tasks do, in this order. Those that wait for the user are in the Decision Box. */
-const STATUS_GROUPS: { name: string; statuses: Chat['status'][] }[] = [
+const STATUS_GROUPS: { name: string; statuses: Chat['status'][] | 'lined' }[] = [
   { name: 'Working', statuses: ['running'] },
+  // Whatever stopped them before, they wait for their turn to go on by themselves.
+  { name: GOES_ON_SOON, statuses: 'lined' },
   { name: 'Paused', statuses: ['paused'] },
   { name: 'Stopped by a problem', statuses: ['failed'] },
   { name: 'Done', statuses: ['finished'] },
@@ -378,7 +397,9 @@ export function taskGroups(tasks: Task[], view: SidebarView, now = Date.now()): 
   const order = taskOrder(view)
   if (view.group === 'status')
     return STATUS_GROUPS.flatMap(({ name, statuses }) => {
-      const own = shown.filter(({ chat }) => statuses.includes(chat.status))
+      const own = shown.filter(({ chat: { lined, status } }) =>
+        lined || statuses === 'lined' ? lined && statuses === 'lined' : statuses.includes(status),
+      )
       return own.length > 0 ? [{ key: name, name, tasks: own.toSorted(order) }] : []
     })
   if (view.group === 'date') {
@@ -404,7 +425,7 @@ export const markStatus = (chat: Pick<Chat, 'status' | 'rests'>): Chat['status']
 export const isRunning = (chat: Chat) => markStatus(chat) === 'running'
 
 /** What says whether the user has read a chat. */
-type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests'>
+type ReadSide = Pick<Chat, 'status' | 'lastSeq' | 'readSeq' | 'rests' | 'lined'>
 
 /**
  * Whether the agent of a chat has ended an answer that asks nothing of the user, and its turn runs on only for its
@@ -414,11 +435,11 @@ const hasAnswered = ({ status, rests }: ReadSide): boolean => status === 'runnin
 
 /**
  * Whether a completed chat, or one that has answered and only waits for its commands, has activity the user has not read
- * yet (matches `tabMark`'s `'answer'` rule). Not one that the user paused: it is not done, and pausing many tasks should
- * not fill the unread ones with all of them.
+ * yet (matches `tabMark`'s `'answer'` rule). Not one that the user paused, nor one that waits for its turn to go on by
+ * itself: it is not done, and pausing many tasks, or a restart, should not fill the unread ones with all of them.
  */
 export function isUnreadChat(chat: ReadSide, seen = false): boolean {
-  if (seen || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
+  if (seen || chat.lined || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return false
   // Only up to its answer: that one of its commands ended after it is nothing to read.
   if (hasAnswered(chat)) return chat.readSeq < (chat.rests?.seq ?? 0)
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new' && chat.status !== 'paused'
@@ -426,7 +447,7 @@ export function isUnreadChat(chat: ReadSide, seen = false): boolean {
 
 /** Whether a chat can be toggled between read and unread from menus. */
 export function canToggleRead(chat: ReadSide): boolean {
-  if (chat.readSeq === undefined || chat.lastSeq <= 0) return false
+  if (chat.lined || chat.readSeq === undefined || chat.lastSeq <= 0) return false
   if (hasAnswered(chat)) return true
   return chat.status !== 'running' && chat.status !== 'waiting' && chat.status !== 'new'
 }
@@ -461,7 +482,8 @@ export type TabMark = { kind: 'working'; colour: string } | { kind: 'answer' } |
 export function tabMark(chat: ReadSide, colour: string, seen: boolean): TabMark {
   if (todoOf(chat)) return { kind: 'question' }
   if (chat.status === 'running' && !isUnreadChat(chat, seen)) return { kind: 'working', colour }
-  if (seen || chat.status === 'paused' || chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
+  if (seen || chat.lined || chat.status === 'paused') return null
+  if (chat.readSeq === undefined || chat.lastSeq <= chat.readSeq) return null
   return { kind: chat.status === 'waiting' ? 'question' : 'answer' }
 }
 

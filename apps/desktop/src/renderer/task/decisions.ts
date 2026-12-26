@@ -1,4 +1,4 @@
-import { type Decision, PERMISSION, withNote } from '@vecdo/protocol'
+import { type Decision, LEAVE_IT, PERMISSION, withHiddenShown, withNote } from '@vecdo/protocol'
 import type { DeciderAdviceInfo } from '../decider/plan.ts'
 import { onMac, thisComputer } from '../where.ts'
 import { withoutFolder } from './transcript.ts'
@@ -21,7 +21,7 @@ const START_CHARS = 600
  * request, starts with its first lines.
  */
 export function commandOf(detail: string, folder: string | null) {
-  const text = withoutFolder(detail, folder)
+  const text = withHiddenShown(withoutFolder(detail, folder))
   const lines = text.split('\n')
   const start = lines.slice(0, START_LINES).join('\n').slice(0, START_CHARS)
   return { text, lines: lines.length, start: `${start}…`, cut: start.length < text.length }
@@ -61,13 +61,38 @@ export function answerOf(picked: readonly string[], words: string): string | nul
   return withNote(picks, note)
 }
 
-/** What the foot of a question with choices says: what Send will send, and that nothing went yet. */
-export function pickedNote(decision: Pick<Decision, 'multiple'>, picked: readonly string[], words: string): string {
+/**
+ * What becomes of a question that nobody answers in time, as the engine does it (`Settings.answerAfter`): its agent goes
+ * on with what it recommends, or decides it itself where full permission (`full`) is on. `null` where it waits.
+ */
+export function unansweredNote(
+  { options, multiple }: Pick<Decision, 'options' | 'multiple'>,
+  { minutes, full }: { minutes: number | null | undefined; full: boolean },
+): string | null {
+  const recommended = options.filter((option) => option.recommended).length
+  const isClear = recommended === 1 || (multiple && recommended > 1)
+  if (!minutes || !(full || isClear)) return null
+  const then = options.some(({ label }) => label === LEAVE_IT)
+    ? 'Vecdo leaves it as it is'
+    : `its agent ${isClear ? 'goes on with what it recommends' : 'decides it itself'}`
+  return `Without an answer in ${minutes === 1 ? 'a minute' : `${minutes} minutes`}, ${then}.`
+}
+
+/**
+ * What the foot of a question with choices says: what Send will send, and that nothing went yet. `unanswered`: what
+ * becomes of it without an answer.
+ */
+export function pickedNote(
+  decision: Pick<Decision, 'multiple'>,
+  picked: readonly string[],
+  words: string,
+  unanswered: string | null = null,
+): string {
   const note = words.trim() !== ''
   if (picked.length === 0)
     return note
       ? 'Your own words. Not sent yet.'
-      : `Pick ${decision.multiple ? 'one or more' : 'one'}, then Send. Nothing goes before that.`
+      : `Pick ${decision.multiple ? 'one or more' : 'one'}, then Send. ${unanswered ?? 'Nothing goes before that.'}`
   const what = picked.length === 1 ? `“${picked[0]}”` : `${picked.length} picked`
   return `${what}${note ? ' with your note' : ''}. Not sent yet.`
 }

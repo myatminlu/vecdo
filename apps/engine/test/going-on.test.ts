@@ -1,12 +1,22 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { type AccountInfo, type AgentEvent, type ChatEvent, CONTINUE } from '@vecdo/protocol'
+import {
+  type AccountInfo,
+  type AgentEvent,
+  type ChatEvent,
+  CONTINUE,
+  type LetDo,
+  type Turn,
+  type Woke,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Awake, resetOf } from '../src/going-on.ts'
+import { type Awake, goesOnFrom, resetOf } from '../src/going-on.ts'
+import type { LineTimes } from '../src/start-line.ts'
+import { Store } from '../src/store.ts'
 import { addAccount, collect, connect, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 const SECOND = 1_000
@@ -27,7 +37,13 @@ function fakeAwake() {
  * An engine whose agent stops at a limit while `limited`, and whose CLI says how much of the limit is used and when it
  * resets. `hang`: the agent works until it is stopped, like when the engine shuts down.
  */
-async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
+async function setup({
+  folder = temporaryFolder(),
+  plan = newPlan(),
+  /** How long tasks that go on by themselves wait for each other, and whether the computer is very busy. */
+  line = { gapMs: 0, lookMs: 20 } as LineTimes,
+  crowded = (): boolean => false,
+} = {}) {
   const adapter: AgentAdapter = {
     ...echoAdapter(),
     keyPattern: /^sk-ant-[\w-]+$/,
@@ -66,7 +82,10 @@ async function setup({ folder = temporaryFolder(), plan = newPlan() } = {}) {
     startEngine(
       join(folder, 'data'),
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
-      { guard: (command) => command, secrets: memorySecrets(), awake, goOnRetryMs: 300 },
+      {
+        ...{ guard: (command) => command, secrets: memorySecrets(), awake, goOnRetryMs: 300 },
+        ...{ startLine: line, checkQueue: { crowded } },
+      },
     )
   const engine = await start()
   onTestFinished(() => engine.close())
@@ -313,6 +332,160 @@ test('a task that keeps being cut off after it went on by itself waits for the u
   expect(plan.told).toHaveLength(3)
 })
 
+/** Tasks whose agents all work until they are stopped, in the order they were made, and an engine that starts again. */
+async function several(names: string[], parts: Parameters<typeof setup>[0] = {}) {
+  const plan = parts.plan ?? { ...newPlan(), limited: false, hang: true }
+  const first = await setup({ ...parts, plan })
+  const chats = new Map<string, string>()
+  for (const name of names) {
+    const { chat } = await newChat(first.client)
+    chats.set(name, chat.id)
+    const [id, chatId] = [randomUUID(), chat.id]
+    await first.client.request('turn.start', { id, chatId, accountId: first.accountId, model: 'm1', text: name })
+  }
+  await vi.waitFor(() => expect(plan.told).toHaveLength(names.length), { timeout: 10_000 })
+  let engine = first.engine
+  let client = first.client
+  const restart = async () => {
+    await engine.close()
+    engine = await first.start()
+    client = await connect(engine)
+  }
+  onTestFinished(() => engine.close())
+  const list = () => client.request('chat.list', {})
+  const nameOf = (id: string) => [...chats].find(([, chatId]) => chatId === id)?.[0] ?? id
+  /** Which work now, and where the others are in the line. */
+  const now = async () => {
+    const found = (await list()).filter(({ id }) => [...chats.values()].includes(id))
+    const lined = found.flatMap(({ id, lined }) => (lined ? [{ name: nameOf(id), ...lined }] : []))
+    return {
+      works: found.filter(({ status }) => status === 'running').map(({ id }) => nameOf(id)),
+      waits: lined.toSorted((a, b) => a.before - b.before).map(({ name, waitsFor }) => `${name} ${waitsFor}`),
+    }
+  }
+  const turnsOf = async (name: string) => {
+    const events = await collect(client, chats.get(name) ?? '')
+    return events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : []))
+  }
+  const say = (name: string, text: string) =>
+    client.request('turn.start', {
+      ...{ id: randomUUID(), chatId: chats.get(name) ?? '', accountId: first.accountId, model: 'm1', text },
+    })
+  return { ...first, chats, restart, now, turnsOf, say, client: () => client }
+}
+
+test('after a shutdown the tasks go on one after the other, and one that the user writes to at once', async () => {
+  const line = { gapMs: 60 * SECOND, lookMs: 20 }
+  const { restart, now, say, turnsOf, held, chats, client } = await several(['a', 'b', 'c', 'd'], { line })
+  await restart()
+  // What began last goes on first.
+  expect(await now()).toEqual({ works: ['d'], waits: ['c turn', 'b turn', 'a turn'] })
+  // The computer stays awake for all of them.
+  expect([...held].filter((key) => key.startsWith('wait:'))).toHaveLength(3)
+
+  await say('a', 'What about the tests?')
+  expect(await now()).toEqual({ works: ['a', 'd'], waits: ['c turn', 'b turn'] })
+  expect((await turnsOf('a')).map(({ text }) => text)).toEqual(['a', 'What about the tests?'])
+
+  // Put away before its turn: it leaves, and is not told that it could not go on.
+  const { workspaceId } = (await client().request('chat.list', {})).find(({ id }) => id === chats.get('b')) ?? {}
+  await client().request('workspace.archive', { id: workspaceId ?? '' })
+  await vi.waitFor(async () => expect((await now()).waits).toEqual(['c turn']), { timeout: 5_000 })
+
+  // It is paused with the others, although its agent does not work yet, and is not told as cut off meanwhile.
+  const statusOf = async (name: string) =>
+    (await client().request('chat.list', {})).find(({ id }) => id === chats.get(name))?.status
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+  expect(await now()).toMatchObject({ waits: [] })
+  expect(await statusOf('c')).toBe('paused')
+  await vi.waitFor(async () => expect(await statusOf('a')).toBe('paused'), { timeout: 10_000 })
+  const { resumed } = await client().request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect(resumed).toContain(chats.get('c'))
+})
+
+test('one that waits for its turn can be paused and stopped by itself, and its files stay as they are', async () => {
+  const line = { gapMs: 60 * SECOND, lookMs: 20 }
+  const { restart, now, chats, client, held } = await several(['a', 'b', 'c'], { line })
+  await restart()
+  expect(await now()).toEqual({ works: ['c'], waits: ['b turn', 'a turn'] })
+  const chatOf = async (name: string) =>
+    (await client().request('chat.list', {})).find(({ id }) => id === chats.get(name))
+  const turnOf = async (name: string) => (await chatOf(name))?.lastTurn?.id ?? ''
+
+  // Undone, it would do the same again at its turn.
+  await expect(client().request('turn.undo', { id: await turnOf('a') })).rejects.toThrow('Stop the task first')
+  const { tasks } = await client().request('pause.look', { chatIds: [chats.get('b') ?? ''] })
+  expect(tasks).toMatchObject([{ chatId: chats.get('b'), jobs: [] }])
+  await client().request('pause.start', { id: randomUUID(), chatIds: [chats.get('b') ?? ''] })
+  expect(await now()).toEqual({ works: ['c'], waits: ['a turn'] })
+  await client().request('turn.stop', { id: await turnOf('a') })
+  expect(await now()).toEqual({ works: ['c'], waits: [] })
+  expect([(await chatOf('a'))?.status, (await chatOf('b'))?.status]).toEqual(['stopped', 'paused'])
+  expect([...held].filter((key) => key.startsWith('wait:'))).toEqual([])
+
+  // Neither goes on after another restart.
+  await restart()
+  expect(await now()).toEqual({ works: ['c'], waits: [] })
+})
+
+test('the task that the user wrote in last stays the first, however often it is cut off', async () => {
+  const times = { gapMs: 0, lookMs: 20 }
+  const { restart, now, say } = await several(['a', 'b', 'c'], { line: times })
+  await say('a', 'And the tests')
+  // All go on by themselves once: from then on no turn that is cut off begins with words of the user.
+  await restart()
+  await vi.waitFor(async () => expect((await now()).works).toHaveLength(3), { timeout: 10_000 })
+  times.gapMs = 60 * SECOND
+  await restart()
+  expect(await now()).toEqual({ works: ['a'], waits: ['c turn', 'b turn'] })
+})
+
+test('a task that only waited for its turn when the engine ended again has not been cut off once more', async () => {
+  let [gapMs, busy] = [60 * SECOND, true]
+  const line = {
+    get gapMs() {
+      return gapMs
+    },
+    lookMs: 20,
+  }
+  const { restart, now, turnsOf } = await several(['a', 'b'], { line, crowded: () => busy })
+  for (const _ of [1, 2, 3]) {
+    await restart()
+    expect(await now()).toEqual({ works: [], waits: ['b computer', 'a computer'] })
+  }
+  busy = false
+  gapMs = 0
+  await restart()
+  await vi.waitFor(async () => expect((await now()).works.toSorted()).toEqual(['a', 'b']), { timeout: 10_000 })
+  expect((await turnsOf('a')).map(({ text }) => text)).toEqual(['a', CONTINUE])
+})
+
+test('when a limit resets, those that wait for it go on one after the other', async () => {
+  const plan = newPlan()
+  plan.hang = true
+  plan.resetsAt = null
+  const line = { gapMs: 60 * SECOND, lookMs: 20 }
+  const { now, client, chats, held } = await several(['a', 'b', 'c'], { plan, line })
+  const failed = async () => (await client().request('chat.list', {})).filter(({ status }) => status === 'failed')
+  await vi.waitFor(async () => expect(await failed()).toHaveLength(chats.size), { timeout: 10_000 })
+  plan.limited = false
+  plan.used = 0
+  await vi.waitFor(
+    async () => {
+      const { works, waits } = await now()
+      expect(works).toHaveLength(1)
+      expect(waits).toHaveLength(2)
+    },
+    { timeout: 10_000 },
+  )
+  expect([...held].filter((key) => key.startsWith('wait:'))).toHaveLength(2)
+  // Used up again before their turn: they wait for the limit, and not in the line for nothing.
+  plan.used = 100
+  plan.resetsAt = Date.now() + LATER
+  await client().request('settings.set', { goOnAtReset: false })
+  await vi.waitFor(async () => expect((await now()).waits).toEqual([]), { timeout: 5_000 })
+})
+
 test('the reset of a login is the last of its used-up limits that count for the model', () => {
   const now = 1_000_000
   const account = (limits: { model: string | null; usedPercent: number; resetsAt: number | null }[]) =>
@@ -331,4 +504,47 @@ test('the reset of a login is the last of its used-up limits that count for the 
   ).toBe(now + 9_000)
   expect(resetOf(account([{ model: null, usedPercent: 100, resetsAt: null }]), 'm', now)).toBeNull()
   expect(resetOf(account([]), 'm', now)).toBeNull()
+})
+
+test('only a turn that goes on with exactly the one before, and brings nothing new, is the same work', () => {
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now++)
+  onTestFinished(() => void vi.restoreAllMocks())
+  const accountId = store.addAccount({
+    id: randomUUID(),
+    family: 'claude',
+    label: 'Work',
+    home: '/tmp/work',
+  } as never).id
+  const place = { id: randomUUID(), name: 'shop', path: '/tmp/shop', git: true, branch: 'main', computer: false }
+  const projectId = store.addProject(place as never).id
+  /** A chat with a turn that was cut off, and then the others. Whether the last goes on with the first. */
+  const goesOn = (...then: ((chatId: string) => Turn)[]) => {
+    const id = randomUUID()
+    const task = { id, projectId, name: 'Task', branch: `vecdo/${id}`, path: `/tmp/${id}`, base: null, copy: false }
+    store.addWorkspace({ ...task, leadChatId: null })
+    const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: 'Task' }).id
+    const first = starts('user', 'Build it')(chatId)
+    const last = then.map((start) => start(chatId)).at(-1) ?? first
+    return goesOnFrom(store, last, first.id)
+  }
+  const starts =
+    (by: 'user' | 'vecdo' | 'letDo', text: string, more: { woke?: Woke; letDo?: LetDo } = {}) =>
+    (chatId: string) => {
+      const params = { id: randomUUID(), chatId, accountId, model: 'm1', text }
+      const turn = store.startTurn(params, [], by, [], [], [], more.woke ?? null, null, more.letDo ?? null)
+      store.append(turn, { type: 'turn.stopped', by: 'engine' })
+      return turn
+    }
+  const goingOn = starts('vecdo', CONTINUE)
+  expect(goesOn(goingOn)).toBe(true)
+  // The user wrote, and it was cut off again: what goes on then is what they wrote.
+  expect(goesOn(starts('user', 'Now the tests'), goingOn)).toBe(false)
+  expect(goesOn(starts('user', CONTINUE))).toBe(false)
+  expect(goesOn(starts('vecdo', 'The checks failed'))).toBe(false)
+  expect(goesOn(starts('vecdo', CONTINUE, { woke: { tasks: [] } as unknown as Woke }))).toBe(false)
+  const letDo = { decisionId: randomUUID(), what: 'git push', asks: false }
+  expect(goesOn(starts('letDo', CONTINUE, { letDo }))).toBe(false)
 })

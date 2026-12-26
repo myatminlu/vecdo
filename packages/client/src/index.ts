@@ -8,6 +8,7 @@ import {
   isProven,
   type Level,
   type Method,
+  MOST_WORDS,
   methods,
   type Params,
   PROTOCOL_VERSION,
@@ -16,6 +17,8 @@ import {
   type Result,
   ServerMessage,
   type Subject,
+  type Turn,
+  WORDS,
   type Workspace,
 } from '@vecdo/protocol'
 
@@ -48,6 +51,8 @@ export class EngineClient {
   readonly #lasting = new Map<string, Record<string, Subject[]>>()
   #nextId = 1
   #signer: DeviceSigner | null = null
+  /** The messages that the user wrote in this app since it started, also over a connection that is gone. */
+  static readonly #wrote = new Set<string>()
   #level: Level = 'read'
   #device: Device | null = null
   #standsIn = false
@@ -138,6 +143,27 @@ export class EngineClient {
       return this.signFor(method, said).then((proof) => this.#send(method, said, proof))
     }
     return this.#send(method, params)
+  }
+
+  /**
+   * Sends a message that the user wrote themselves in the box of an app, with the signature of the app over their words
+   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Never for a message that the app puts together
+   * for them, like the answers of a card, because that has words of agents in it: `request` sends that one.
+   */
+  async write(params: Params<'turn.start'>): Promise<Turn> {
+    const { id, chatId, text } = params
+    if (!this.#signer || this.#level !== 'app' || text.length > MOST_WORDS) return this.request('turn.start', params)
+    const at = Date.now()
+    // One that cannot be signed is sent all the same, and only allows less.
+    const signature = await this.#signer.sign(at, WORDS, { id, chatId, text }).catch(() => null)
+    if (signature === null) return this.request('turn.start', params)
+    EngineClient.#wrote.add(id)
+    return this.request('turn.start', { ...params, signed: { at, signature } })
+  }
+
+  /** Whether the user wrote this message in this app, so that what it asks for needs no other yes of theirs. */
+  wrote(messageId: string): boolean {
+    return EngineClient.#wrote.has(messageId)
   }
 
   /**

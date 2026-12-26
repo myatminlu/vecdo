@@ -31,6 +31,7 @@ import {
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import { notCommitted } from './not-committed.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -124,7 +125,8 @@ export class Context {
    * Brings the notes of a task up to date. Agents may only change those in `writable`. `more`: the checks of the other
    * repositories that the task may change, by repository. `linked`: what `link` gave, when it has run already. `skills`:
    * the names of the skills of Vecdo that its agent has now, as Vecdo wrote them (`Skills.own`). `chatId`: the chat whose
-   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task.
+   * agent it is for, which is told how it runs: in a guard also with Full access where Vecdo Bot leads the task, and
+   * whether nothing waits for a permission. `readOnly`: it only reads and reports.
    */
   async prepare(
     workspaceId: string,
@@ -133,6 +135,7 @@ export class Context {
     linked: Notes | null = null,
     skills: ReadonlySet<string> = new Set(),
     chatId: string | null = null,
+    readOnly = false,
   ): Promise<{ instructions: string; notes: Notes; writable: string[] }> {
     const { workspace, project, folders } = this.#find(workspaceId)
     await this.refresh(workspaceId)
@@ -154,10 +157,10 @@ export class Context {
     // The branch that the Changes compare the task with, which its agent compares with too.
     const main = folder || computer ? null : await mainOf(workspace.path).catch(() => null)
     const rules = this.#rules(project)
-    const { access, led, unasked } = toldAccess(this.#store, project.id, chatId)
+    const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
     const place = [folder, repositories, access, computer, main] as const
     return {
-      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked),
+      instructions: instructions(notes, rules, checks, ...place, skills, led, unasked, free),
       notes,
       writable: [folders.task, ...(kept ? [kept] : [])],
     }
@@ -239,8 +242,12 @@ export class Context {
     )
     replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, byVecdo, quotes), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
-    const changedIn = async (path: string) =>
-      (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
+    // One file is one line, whatever its name is.
+    const named = (name: string) => (/\p{Cc}/u.test(name) ? JSON.stringify(name) : name)
+    const changedIn = async (folder: string) =>
+      (await notCommitted(folder).catch(() => []))
+        .slice(0, 50)
+        .map(({ state, path, from }) => `${state} ${from ? `${named(from)} -> ` : ''}${named(path)}`)
     const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
     const there = workspace.repositories.filter(({ path }) => existsSync(path))
     const others = await Promise.all(
@@ -258,7 +265,10 @@ export class Context {
     const decisions = this.#decisions(project.id)
     replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
     const workspaces = this.#store.listWorkspaces(project.id)
-    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#turns(workspace.id) }))
+    const lined = new Set(this.#store.listChats().flatMap((chat) => (chat.lined ? [chat.workspaceId] : [])))
+    const tasks = workspaces.map((workspace) => {
+      return { workspace, turns: this.#turns(workspace.id), soon: lined.has(workspace.id) }
+    })
     replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
     if (!read(join(folder, 'memory.md'), this.#root))
       replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)

@@ -1,6 +1,7 @@
 // Where a task stands, at the end of every final answer of an agent: a block that clients draw as a checklist with a
 // colour for each kind, as the owner chose on 2026-12-09 (option 1 of the artifact "status-checklist"). The agent sorts
-// each point itself, in the user's language, so nothing reads its words to guess which kind a point is.
+// each point itself, in the user's language, so nothing reads its words to guess which kind a point is. Which points of
+// `decide` really ask the user something is in asks.ts.
 
 /**
  * The part of the block in which the agent names what it hands over, like the files it made and the pull request: these
@@ -39,24 +40,29 @@ export interface StatusSection {
 
 /**
  * What a point that the user decides offers: the choices, the one the agent recommends, and an MCP server that the user
- * only needs to sign in to, which Vecdo can start itself.
+ * only needs to sign in to, which Vecdo can start itself. `waits`: the agent cannot go on before the user has done it
+ * outside Vecdo, like allowed a dialog of the system, so there are no choices.
  */
 export interface StatusPoint {
   options: string[]
   recommended: string | null
   signIn: string | null
+  waits?: true
 }
 
 /** A point as the agent wrote it: words, or an object with them and what it offers. */
 function pointOf(item: unknown): { text: string; point: StatusPoint | null } | null {
   if (typeof item === 'string') return item.trim() ? { text: item.trim(), point: null } : null
   if (typeof item !== 'object' || item === null || Array.isArray(item)) return null
-  const { text, options, recommended, signIn } = item as Record<string, unknown>
+  const { text, options, recommended, signIn, waits } = item as Record<string, unknown>
   if (typeof text !== 'string' || !text.trim()) return null
   const words = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : null)
   const choices = (Array.isArray(options) ? options : []).map(words).filter((option) => option !== null)
-  const point = { options: choices.slice(0, 6), recommended: words(recommended), signIn: words(signIn) }
-  const offers = point.options.length > 0 || point.recommended !== null || point.signIn !== null
+  const point: StatusPoint = {
+    ...{ options: choices.slice(0, 6), recommended: words(recommended), signIn: words(signIn) },
+    ...(waits === true ? { waits } : {}),
+  }
+  const offers = point.options.length > 0 || point.recommended !== null || point.signIn !== null || point.waits === true
   return { text: text.trim(), point: offers ? point : null }
 }
 

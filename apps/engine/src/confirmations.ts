@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { type Confirmation, isProven, type Proof, RequestError } from '@vecdo/protocol'
+import {
+  AT_ONCE,
+  type Confirmation,
+  FULL_PERMISSION_RISK,
+  isProven,
+  notSetAside,
+  type Proof,
+  RequestError,
+  SET_ASIDE_THEN,
+  STILL_GUARDED,
+} from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 
@@ -8,6 +18,8 @@ import { clock } from './vecdo-bot-board.ts'
 
 /** How long a terminal waits for the yes. */
 const WAIT_MS = 10 * 60_000
+/** How long Vecdo Bot waits for the app that sent the message in which the user asked for it, which answers by itself. */
+const ASKED_WAIT_MS = 60_000
 /** Whose values are never shown: a key of an API, the variables and headers of a server. */
 const SECRET = /key|token|secret|password|authorization|env|headers/i
 const DETAIL_MAX = 2_000
@@ -43,9 +55,15 @@ export class Confirmations {
 
   /**
    * Waits until the user says yes in an app, and gives the app that said so, with its signature when the request needs
-   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed.
+   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed. `asked`: the
+   * user asked Vecdo Bot for it with this message (in-their-place.ts), so the app that they wrote it in says yes itself.
    */
-  ask(from: object, method: string, params: unknown): Promise<{ by: string; proof: Proof | undefined }> {
+  ask(
+    from: object,
+    method: string,
+    params: unknown,
+    asked?: Confirmation['asked'],
+  ): Promise<{ by: string; proof: Proof | undefined }> {
     const id = randomUUID()
     const { title, detail } = describe(this.#store, method, params)
     const confirmation = {
@@ -56,12 +74,19 @@ export class Confirmations {
       detail,
       proven: isProven(method),
       at: Date.now(),
+      ...(asked ? { asked } : {}),
     }
+    const late = asked
+      ? 'The app of the owner has to sign this, and none did, so it is probably closed. Nothing was changed. It is done when they write it again with the app open.'
+      : 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#drop(id)
-        reject(new RequestError('unauthorized', 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'))
-      }, this.#waitMs)
+      const timer = setTimeout(
+        () => {
+          this.#drop(id)
+          reject(new RequestError('unauthorized', late))
+        },
+        asked ? Math.min(ASKED_WAIT_MS, this.#waitMs) : this.#waitMs,
+      )
       timer.unref()
       this.#waiting.set(id, { confirmation, from, resolve, reject, timer })
       this.#changed()
@@ -122,8 +147,21 @@ const shown = (value: unknown): string => {
   return text.length > DETAIL_MAX ? `${text.slice(0, DETAIL_MAX - 1)}…` : text
 }
 
+/** The risk of full permission, told before the user turns it on, in the words that the app says it in everywhere. */
+const riskOf = (store: Store): string =>
+  [
+    `${FULL_PERMISSION_RISK.lead} ${FULL_PERMISSION_RISK.text}`,
+    ...[STILL_GUARDED, SET_ASIDE_THEN, notSetAside(store.getSettings().askBefore), AT_ONCE],
+  ]
+    .filter(Boolean)
+    .join('\n')
+
 /** How a switch is called after "From the terminal:", for the switches the user knows by name. */
 const SWITCHES: Record<string, [on: string, off: string]> = {
+  fullPermission: [
+    'turn full permission on, so that agents work without asking you first',
+    'turn full permission off, so that agents ask you first',
+  ],
   autoSwitch: ['go on with another account at a limit', 'stop going on with another account at a limit'],
   review: ['review the work of agents', 'stop reviewing the work of agents'],
   goOnAtReset: ['go on when a limit resets', 'stop going on when a limit resets'],
@@ -183,8 +221,12 @@ export function settingInWords(key: string, value: unknown): string[] {
   }
   const words = SWITCHES[key]
   if (words && typeof value === 'boolean') return [value ? words[0] : words[1]]
+  if (key === 'fullPermission') return ['let agents ask you first until you choose about full permission']
   if (key === 'answerAfter') {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
+  }
+  if (key === 'startsOn') {
+    return [value === null ? 'start new tasks on the login of your last message' : 'choose the login of new tasks']
   }
   return [`change the setting ${key}`]
 }
@@ -225,7 +267,22 @@ export function describe(store: Store, method: string, params: unknown): { title
         const changed = Object.entries(value).filter(([part, each]) => differs(each, was[part]))
         return changed.length > 0 ? settingInWords(key, Object.fromEntries(changed)) : []
       })
-    return { title: words.join(', ') || 'keep the settings as they are', detail }
+    const risks = given.fullPermission === true && now.fullPermission !== true
+    return {
+      title: words.join(', ') || 'keep the settings as they are',
+      detail: risks ? `${riskOf(store)}\n${detail}` : detail,
+    }
+  }
+  if (method === 'project.fullPermission') {
+    const name = named('project', given.project)
+    const isOn = given.on === true || (given.on === null && store.getSettings().fullPermission === true)
+    return {
+      title:
+        given.on === null
+          ? `take full permission in ${name} from the settings, where it is ${isOn ? 'on' : 'off'}`
+          : `turn full permission ${given.on ? 'on' : 'off'} in ${name}`,
+      detail: isOn ? riskOf(store) : null,
+    }
   }
   if (method === 'project.access') {
     const name = named('project', given.id)

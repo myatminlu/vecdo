@@ -69,6 +69,11 @@ export const BotAway = z.object({
   /** What Vecdo Bot allowed, how much of it had a backup first, and how much of that Undo still puts back. */
   allowed: z.object({ all: Count, kept: Count, undo: Count }),
   /**
+   * What its tasks did and nobody was asked about, not even Vecdo Bot, as the log of that has it (`Passed`), with the same
+   * numbers. Not given by an engine from before that log.
+   */
+  done: z.object({ all: Count, kept: Count, undo: Count }).optional(),
+  /**
    * The questions of tasks that were answered in the user's place: by Vecdo Bot; by Vecdo itself, because the bot did not;
    * with what the agent recommends after the time that the user set (`Settings.answerAfter`); and by the Decider, like
    * while the user had stopped the bot.
@@ -135,7 +140,7 @@ export const stillFor = (off: BotAway['off']): number => off.reduce((ms, { from,
 
 /** All of it in numbers, what went wrong first, so that a line that is cut never hides that. */
 export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): string[] {
-  const { finished, runs, working, allowed, answered, aside, spent } = away
+  const { finished, runs, working, allowed, done, answered, aside, spent } = away
   const still = stillFor(off)
   const questions = answered.bot + answered.itself + answered.late + answered.decider
   return [
@@ -147,6 +152,7 @@ export function awayWords({ bot, troubles, off, pulls, ...away }: BotAway): stri
     pullWords(pulls),
     many(working, 'task still works', 'tasks still work'),
     many(allowed.all, 'thing allowed by Vecdo Bot', 'things allowed by Vecdo Bot'),
+    many(done?.all ?? 0, 'thing done without asking', 'things done without asking'),
     many(questions, 'question answered for you', 'questions answered for you'),
     many(aside, 'set aside for you', 'set aside for you'),
     spent > 0 ? `$${spent.toFixed(2)} spent with API keys` : '',

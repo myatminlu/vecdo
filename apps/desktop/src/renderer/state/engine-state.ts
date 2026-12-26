@@ -3,6 +3,7 @@ import type {
   Account,
   Automation,
   Backup,
+  BotCard,
   Change,
   Chat,
   ChatEvent,
@@ -61,6 +62,8 @@ export interface EngineData {
   fromTerminal: Decision[]
   /** What Vecdo Bot answered in the user's place, which the chat marks, with why. */
   byBot: Decision[]
+  /** What was set aside for the user in tasks that they lead themselves, with how each stands now. */
+  setAside: Decision[]
   /** What the user paused: since when everything is held, which tasks are pausing, and how many questions are kept. */
   pause: PauseState
   /** What Vecdo kept before a command took it away, for Undo, the newest first. `null` until known. */
@@ -69,6 +72,8 @@ export interface EngineData {
   localChanges: Record<string, number>
   /** Vecdo Bot with its board. `null` for an engine from before it, which knows none. */
   bot: VecdoBot | null
+  /** How the cards stand that Vecdo Bot prepared for the user, the newest first. `null` until known. */
+  cards: BotCard[] | null
 }
 
 export const NO_DATA: EngineData = {
@@ -91,10 +96,12 @@ export const NO_DATA: EngineData = {
   confirmations: [],
   fromTerminal: [],
   byBot: [],
+  setAside: [],
   pause: { all: null, pausing: [], kept: 0 },
   backups: null,
   localChanges: {},
   bot: null,
+  cards: null,
 }
 
 /** Puts `item` in place of the one with its id, or adds it at the end. */
@@ -167,6 +174,12 @@ export function applyChange(data: EngineData, change: Change): EngineData {
       return { ...data, pause: change.pause }
     case 'bot':
       return { ...data, bot: change.bot }
+    case 'card': {
+      // Until the list has come, which will have it.
+      if (!data.cards) return data
+      const known = data.cards.some(({ id }) => id === change.card.id)
+      return { ...data, cards: known ? upsert(data.cards, change.card) : [change.card, ...data.cards] }
+    }
     case 'local': {
       const { projectId } = change
       return { ...data, localChanges: { ...data.localChanges, [projectId]: (data.localChanges[projectId] ?? 0) + 1 } }
@@ -180,6 +193,9 @@ export function applyChange(data: EngineData, change: Change): EngineData {
   }
 }
 
+/** Whether Vecdo itself set it aside for the user. What the bot answered or set aside is with the rest of its answers. */
+const isSetAside = ({ aside, byBot }: Decision): boolean => Boolean(aside) && !byBot
+
 /** A decision that is asked stays until it is answered or dropped. */
 export function applyDecision(data: EngineData, decision: Decision): EngineData {
   const others = without(data.waiting, decision.id)
@@ -187,7 +203,8 @@ export function applyDecision(data: EngineData, decision: Decision): EngineData 
     // An answer from the terminal is kept, so that the chat can say where it came from.
     const fromTerminal = decision.fromTerminal ? upsert(data.fromTerminal, decision) : data.fromTerminal
     const byBot = decision.byBot ? upsert(data.byBot, decision) : data.byBot
-    return { ...data, waiting: others, fromTerminal, byBot }
+    const setAside = isSetAside(decision) ? upsert(data.setAside, decision) : data.setAside
+    return { ...data, waiting: others, fromTerminal, byBot, setAside }
   }
   return { ...data, waiting: [...others, decision].sort((a, b) => a.createdAt - b.createdAt) }
 }
@@ -366,6 +383,7 @@ export class EngineState {
     void load('skills', client.request('skill.list', {})).catch(() => {})
     void load('preferences', client.request('preference.list', {})).catch(() => {})
     void load('backups', client.request('backup.list', {})).catch(() => {})
+    void load('cards', client.request('bot.cards', {})).catch(() => {})
     void load('servers', client.request('mcp.list', {})).catch(() => {})
     // The MCP servers of the user's other agents come in by themselves as soon as the app opens. They come as changes.
     // Only as the user: an app that is not accepted asks for nothing by itself.
@@ -380,6 +398,10 @@ export class EngineState {
     void load(
       'byBot',
       answered.then((all) => all.filter((each) => each.byBot)),
+    ).catch(() => {})
+    void load(
+      'setAside',
+      answered.then((all) => all.filter(isSetAside)),
     ).catch(() => {})
     // An engine that is older than this app, like one on another computer, knows no pausing: then nothing is paused.
     const paused = client

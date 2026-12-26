@@ -94,7 +94,7 @@ export function resultOf(decision: Decision): string {
   // Nobody answered here while the user is not asked: how it stands on their list, or that it was told another way.
   const aside = asideWords(decision)
   if (aside) return `${aside.charAt(0).toUpperCase()}${aside.slice(1)}`
-  if (decision.bot?.way) return 'Told another way'
+  if (decision.bot?.way ?? decision.way) return 'Told another way'
   const answer = decision.answer ?? ''
   if (decision.category === 'question') return `Answered ${quoted(answer)}`
   // The first option signs in, like "Sign in to Figma"; the second goes on without it.

@@ -1,9 +1,10 @@
-import type { BotAside, Decision } from '@vecdo/protocol'
-import { useContext, useState } from 'react'
+import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
+import { type ReactNode, useContext, useState } from 'react'
 import { isPermission } from '../decisions/plan.ts'
 import { Button } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import { commandOf } from '../task/decisions.ts'
+import { Tried } from '../task/Tried.tsx'
 import { VecdoLine } from '../task/WakeLine.tsx'
 import styles from './AsideList.module.css'
 import {
@@ -22,24 +23,27 @@ import { useSaying } from './LearnedLine.tsx'
 const NONE: ReadonlyMap<string, BotAside> = new Map()
 
 /**
- * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24: what was set aside for them while they handed
- * over everything and are not asked, each with its whole command and why nobody did it. "Do it" lets its task do exactly
- * that, once, and "Drop" is their no. `onDecide`: the user decided one here, whose words then stand here also when
- * nothing waits any more.
+ * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24, and in the Decision Box: what was set aside for
+ * them while they handed over everything or gave full permission, and are not asked, each with its whole command and why
+ * nobody did it. "Do it" lets its task do exactly that, once, and "Drop" is their no. `onDecide`: the user decided one
+ * here, whose words then stand here also when nothing waits any more. `none`: what stands there instead when there is
+ * nothing, on a page of its own.
  */
-export function AsideList({ onDecide }: { onDecide?: () => void }) {
+export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: ReactNode }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
   const [decided, setDecided] = useState(NONE)
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
+  const left = here?.left ?? []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  if (!here || items.length === 0) return null
+  if (!here || items.length + left.length === 0) return none ?? null
+  const open = waiting + left.length
   return (
-    <div className={styles.end}>
+    <div className={none ? undefined : styles.end}>
       <section className={styles.card} aria-label="Set aside for you">
-        <p className={styles.heading}>Set aside for you · {waiting > 0 ? waiting : 'nothing waits any more'}</p>
+        <p className={styles.heading}>Set aside for you · {open > 0 ? open : 'nothing waits any more'}</p>
         {waiting > 0 && (
           <p className={styles.what}>
             Nobody does this without you. “Do it” lets its task do exactly that, once, within a day.
@@ -63,7 +67,72 @@ export function AsideList({ onDecide }: { onDecide?: () => void }) {
             Show all {waiting}
           </button>
         )}
+        {left.map((one) => (
+          <LeftRow key={one.chatId} left={one} />
+        ))}
       </section>
+    </div>
+  )
+}
+
+/**
+ * What a task asks at the end of its answer, which Vecdo Bot left to the user. They answer it in the chat of the task, in
+ * their own words or on its card: nothing here is a yes to anything.
+ */
+function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { left: BotLeft }) {
+  const here = useContext(SetAside)
+  const { busy, problem, say } = useSaying()
+  const meant = useMeant(JSON.stringify([chatId, asks]))
+  if (!here) return null
+  const task = [project, name].filter(Boolean).join(' · ')
+  return (
+    <div ref={meant} className={styles.row}>
+      <div className={styles.head}>
+        <div className={styles.words}>
+          <p>
+            <button
+              type="button"
+              className={styles.task}
+              title="Open this task"
+              data-copy="skip"
+              data-shows
+              onClick={() => here.openTask(workspaceId)}
+            >
+              {task}
+            </button>{' '}
+            asks you{' '}
+            {asks.length === 1
+              ? 'something that Vecdo Bot left to you'
+              : `${asks.length} things that Vecdo Bot left to you`}
+          </p>
+        </div>
+        <div className={styles.buttons} data-copy="skip">
+          <Button
+            look="ghost"
+            disabled={busy}
+            aria-label={`Drop: ${name}`}
+            onClick={() => say(async () => here.dropLeft?.({ chatId, at }))}
+          >
+            Drop
+          </Button>
+          <Button look="secondary" aria-label={`Answer: ${name}`} data-shows onClick={() => here.openTask(workspaceId)}>
+            Answer
+          </Button>
+        </div>
+      </div>
+      {asks.map(({ text, options, recommended }) => (
+        <div key={text} className={styles.words}>
+          <b>{text}</b>
+          {options.length > 0 && (
+            <p>{options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')}</p>
+          )}
+        </div>
+      ))}
+      {problem && (
+        <p role="alert" className={styles.problem}>
+          {problem}
+        </p>
+      )}
     </div>
   )
 }
@@ -91,7 +160,7 @@ function AsideRow({
   const detail = decision?.detail ?? aside.detail
   const facts = asideFacts(aside, decision?.authority)
   // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
-  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts]))
+  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts, aside.tried]))
   if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (
@@ -145,6 +214,7 @@ function AsideRow({
         </div>
       </div>
       {detail && (isPermission({ category }) ? <Command detail={detail} folder={folder} /> : <p>{detail}</p>)}
+      {aside.tried && <Tried tried={aside.tried} />}
       {unread && <p>Only its beginning is here. Open its task to read all of it and to let it.</p>}
       {facts.map((fact) => (
         <p key={fact}>{fact}</p>

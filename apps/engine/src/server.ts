@@ -25,12 +25,14 @@ import {
   type Skill,
   searchWords,
   type VoiceEvent,
+  WORDS,
 } from '@vecdo/protocol'
 import { type WebSocket, WebSocketServer } from 'ws'
 import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
@@ -43,6 +45,7 @@ import type { FollowUps } from './follow-ups.ts'
 import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
+import type { Because, InTheirPlace } from './in-their-place.ts'
 import { findGit } from './install.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
@@ -61,6 +64,7 @@ import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
 import type { Speaker, Voice } from './voice.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -98,7 +102,10 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   vecdoBot: VecdoBot
+  cards: Cards
   letDo: LetDo
+  switches: BotSwitches
+  inTheirPlace: InTheirPlace
   computer: Computer
   pauses: Pauses
   ideas: Ideas
@@ -161,6 +168,9 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   engine.confirmations.onChange((confirmations) => {
     for (const connection of connections) connection.publishOwn({ kind: 'confirmations', confirmations })
   })
+  // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
+  const own = new Connection(NO_SOCKET, engine, token)
+  engine.inTheirPlace.useRequests((method, params, because) => own.inTheirPlace(method, params, because))
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
@@ -183,12 +193,19 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   }
 }
 
+/** For what the engine asks itself: nobody hears anything, and nothing comes in. */
+const NO_SOCKET = {
+  ...{ OPEN: 1, readyState: 3, bufferedAmount: 0 },
+  ...{ on: () => {}, send: () => {}, close: () => {}, terminate: () => {} },
+} as unknown as WebSocket
+
 class Connection implements Viewer, Speaker {
   readonly #socket: WebSocket
   readonly #store: Store
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
+  readonly #cards: Cards
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
   readonly #vecdoBot: VecdoBot
@@ -227,7 +244,9 @@ class Connection implements Viewer, Speaker {
       automations,
       followUps,
       vecdoBot,
+      cards,
       letDo,
+      switches,
       computer,
       pauses,
       ideas,
@@ -256,6 +275,7 @@ class Connection implements Viewer, Speaker {
     this.#socket = socket
     this.#store = store
     this.#devices = devices
+    this.#cards = cards
     this.#confirmations = confirmations
     this.#letDo = letDo
     this.#vecdoBot = vecdoBot
@@ -319,6 +339,7 @@ class Connection implements Viewer, Speaker {
       'settings.get': () => store.getSettings(),
       'settings.set': (params) => {
         const settings = store.changeSettings(params)
+        if (params.fullPermission || params.answerAfter !== undefined) decisions.judgeAgain()
         const answers = params.vecdoBot?.answers
         // At once, also what it looks at or checks now.
         if (answers !== undefined) vecdoBot.answersSwitched(answers)
@@ -365,6 +386,11 @@ class Connection implements Viewer, Speaker {
       'project.connectGit': ({ id, anyway }) => workspaces.connectGit(id, anyway),
       'project.hide': ({ id, hidden }) => store.hideProject(id, hidden),
       'project.access': ({ id, access }) => store.setProjectAccess(id, access),
+      'project.fullPermission': ({ project, on }) => {
+        const changed = store.setFullPermission(project, on)
+        decisions.judgeAgain()
+        return changed
+      },
       'project.remove': ({ id }) => workspaces.removeProject(id),
       'workspace.archive': ({ id }) => workspaces.archive(id),
       'workspace.restore': ({ id }) => workspaces.restore(id),
@@ -463,7 +489,8 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       // Vecdo Bot works on the login that the engine chooses, with what happened meanwhile.
-      'turn.start': (params) => (vecdoBot.is(params.chatId) ? vecdoBot.say(params) : runner.start(params)),
+      'turn.start': (params) =>
+        vecdoBot.is(params.chatId) ? vecdoBot.say(params, this.#level() === 'terminal') : runner.start(params),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),
@@ -482,14 +509,22 @@ class Connection implements Viewer, Speaker {
       'bot.handEverything': (params) => vecdoBot.handEverything(params),
       'bot.manage': (params) => vecdoBot.manage(params),
       'bot.lend': (params) => vecdoBot.lend(params),
+      'bot.cards': () => cards.list(),
+      // Only with the signature of the user's app, see `#granting`.
+      'bot.pressCard': () => {
+        throw new RequestError('unauthorized', 'Only your app presses a card')
+      },
+      'bot.leaveCard': (params) => cards.leave(params),
       'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
+      'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
@@ -550,6 +585,7 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       'decision.list': (params) => store.listDecisions(params),
+      'passed.list': (params) => store.listPassed(params),
       'decision.answer': ({ id, answer }) => {
         // From a terminal, while an app is known, an answer counts once, whatever was picked.
         const fromTerminal = this.#level() === 'terminal'
@@ -712,10 +748,13 @@ class Connection implements Viewer, Speaker {
         this.#send({ type: 'result', id, result })
         return
       }
-      const result =
-        level === 'app' && this.#deviceId !== null
-          ? await this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
-          : await handler(parsed.data)
+      const run = async () => {
+        if (level !== 'app') return handler(parsed.data)
+        if (method === 'turn.start') return this.#written(params, parsed.data as Params<'turn.start'>, handler)
+        if (this.#deviceId === null) return handler(parsed.data)
+        return this.#granting(this.#deviceId, proof, method, params, parsed.data, handler)
+      }
+      const result = await run()
       this.#send({ type: 'result', id, result })
     } catch (error) {
       const known = error instanceof RequestError
@@ -727,6 +766,37 @@ class Connection implements Viewer, Speaker {
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }
+  }
+
+  /**
+   * Does a request for Vecdo Bot in the place of the user, which only `InTheirPlace` lets it. What needs a signature is
+   * signed by the app in which they asked for it, over exactly this request, so that it counts like one of their own.
+   */
+  async inTheirPlace(method: Method, params: unknown, because: Because): Promise<unknown> {
+    const parsed = methods[method].params.safeParse(params)
+    if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
+    const handler = this.#handlers[method] as (params: unknown) => unknown
+    if (!isProven(method) || covers(method, parsed.data).length === 0) return handler(parsed.data)
+    if (because.by !== 'words') throw new RequestError('unauthorized', 'Only the owner grants this')
+    const { messageId, words } = because
+    const said = await this.#confirmations.ask(this, method, params, { messageId, words: excerpt(words, []) })
+    return this.#granting(said.by, said.proof, method, params, parsed.data, handler)
+  }
+
+  /**
+   * Starts the turn of a message, and keeps beside it that the user wrote these words in an app of theirs, where that app
+   * signed them (`WORDS`). A message without it is one all the same, and lets nobody do anything.
+   */
+  #written(raw: unknown, params: Params<'turn.start'>, handler: (params: unknown) => unknown): unknown {
+    const { id, chatId, signed } = params
+    const { text } = raw as { text: string }
+    const words = { id, chatId, text }
+    const deviceId = this.#deviceId
+    const isKnown = this.#store.findTurn(id) ?? this.#store.findMessage(chatId, id)
+    const subjects = covers(WORDS, words)
+    if (isKnown || !signed || deviceId === null || text !== params.text || subjects.length === 0) return handler(params)
+    if (!this.#devices.verified(deviceId, signed, WORDS, words)) return handler(params)
+    return this.#devices.keeping(deviceId, signed, WORDS, words, subjects, () => handler(params))
   }
 
   /**
@@ -762,6 +832,12 @@ class Connection implements Viewer, Speaker {
       subjects = this.#devices.adoptable(subjects, deviceId)
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
+    }
+    // Its card looks at everything again first, and only then keeps the signature with what the press grants.
+    if (method === 'bot.pressCard') {
+      return this.#cards.press(params as Params<'bot.pressCard'>, (some, work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, some, work),
+      )
     }
     // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
     if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()

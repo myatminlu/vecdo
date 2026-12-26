@@ -162,7 +162,7 @@ test('the kept index of a copy gives the same tree as a fresh one, and keeps wha
   let made = 0
   const same = async () => {
     const fresh = await currentTree(repository, join(scratch, `fresh-${made++}.index`))
-    expect(await currentTree(repository, kept, true)).toBe(fresh)
+    expect(await currentTree(repository, kept, { keep: true })).toBe(fresh)
   }
   const inKept = () =>
     execFileSync('git', ['-C', repository, 'ls-files'], { env: { ...process.env, GIT_INDEX_FILE: kept } })
@@ -196,20 +196,20 @@ test('the kept index of a copy gives the same tree as a fresh one, and keeps wha
   // Written a while ago, so that git trusts what the index says about it and does not read it again.
   const earlier = new Date(Date.now() - 60_000)
   utimesSync(join(repository, 'render.mp4'), earlier, earlier)
-  await currentTree(repository, kept, true)
+  await currentTree(repository, kept, { keep: true })
   git(repository, 'gc', '--quiet', '--prune=now')
-  const after = await currentTree(repository, kept, true)
+  const after = await currentTree(repository, kept, { keep: true })
   // Git has the file again, so that the copy can be sent to the backup.
   expect(() => git(repository, 'cat-file', '-e', `${after}:render.mp4`)).not.toThrow()
   expect(after).toBe(await currentTree(repository, join(scratch, 'last.index')))
   // Also a folder of the copy that only the copies named, whose files git still has from elsewhere.
   rmSync(join(repository, 'render.mp4'))
-  await currentTree(repository, kept, true)
+  await currentTree(repository, kept, { keep: true })
   mkdirSync(join(repository, 'renders'))
   writeFileSync(join(repository, 'renders', 'take.mp4'), 'notes')
   utimesSync(join(repository, 'renders', 'take.mp4'), earlier, earlier)
-  await currentTree(repository, kept, true)
+  await currentTree(repository, kept, { keep: true })
   git(repository, 'gc', '--quiet', '--prune=now')
-  const again = await currentTree(repository, kept, true)
+  const again = await currentTree(repository, kept, { keep: true })
   expect(git(repository, 'ls-tree', '-r', '--name-only', again).split('\n')).toContain('renders/take.mp4')
 })

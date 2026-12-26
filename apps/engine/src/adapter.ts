@@ -7,9 +7,11 @@ export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple
 /**
  * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
  * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
- * the data guard blocks, claims nothing.
+ * the data guard blocks, claims nothing. `instead`: nobody was asked, so what does not run did not fail either.
  */
-export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
+export type Permission =
+  | { allowed: true; told?: string[] }
+  | { allowed: false; message: string; instead?: 'aside' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =
@@ -106,12 +108,25 @@ export interface TurnInput {
    */
   ask(question: Question, inWords?: boolean): Promise<string>
   /**
-   * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
+   * To be called before every command the agent runs. Asks the user only when it matters. `folder`: where it runs,
+   * `undefined` for the folder of the task, and `null` when the CLI does not say where, like after a `cd` that its shell
+   * keeps: never the folder of the task then, because what ran there counts (tried.ts). `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
    * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
    * with its request, so that what is told goes with exactly that tool.
    */
-  permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
+  permit(
+    command: string,
+    folder?: string | null,
+    about?: string | null,
+    shell?: Dialect,
+    tool?: string,
+  ): Promise<Permission>
+  /**
+   * How a command of the agent ended, with what it printed, as the CLI gave it to the agent, by the id that `permit` had:
+   * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
+   */
+  ended?(tool: string, ok: boolean, printed: string): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }
@@ -121,6 +136,11 @@ export interface AgentRun {
   events: AsyncIterable<AgentEvent>
   /** Asks the agent to stop. `events` must end soon after. */
   stop(): void
+  /**
+   * Whether its program has ended or never began, so that nothing of it changes a file any more, also when `events` has
+   * not ended (`Runner.stop`). A run that does not say it may still work.
+   */
+  gone?(): boolean
   /**
    * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.

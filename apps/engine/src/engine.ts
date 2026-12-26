@@ -18,8 +18,12 @@ import { Authority } from './authority.ts'
 import { Automations } from './automations.ts'
 import { Backups, type Keeping } from './backups.ts'
 import { Browser, BrowserTools } from './browser.ts'
+import type { AnyCardKind } from './cards/kind.ts'
+import { CARD_KINDS } from './cards/kinds.ts'
+import { Cards } from './cards.ts'
 import type { Crowded } from './check-queue.ts'
 import { Checker } from './checker.ts'
+import { CleanUp } from './clean-up.ts'
 import { codeOf } from './code.ts'
 import { Computer } from './computer.ts'
 import type { ComputerEyes } from './computer-look.ts'
@@ -55,6 +59,7 @@ import {
 import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
+import { InTheirPlace } from './in-their-place.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
@@ -78,8 +83,10 @@ import { keepFromAgents } from './secret-paths.ts'
 import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
+import { SetAside } from './set-aside.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
+import type { LineTimes } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
@@ -87,7 +94,9 @@ import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
 import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
+import { OwnerGate } from './vecdo-bot-owner.ts'
 import { BotPulls } from './vecdo-bot-pulls.ts'
+import { BotSwitches } from './vecdo-bot-switch.ts'
 import { BotTools } from './vecdo-bot-tools.ts'
 import { Voice, type VoiceTimes } from './voice.ts'
 import type { Google } from './voice-google.ts'
@@ -144,6 +153,8 @@ interface Options {
   online?: Online
   /** How long a pause waits for the step that runs, and how long the tries after an error wait. Shorter in tests. */
   pauseGraceMs?: number
+  /** How long a turn that was told to stop may take to end, before it ends without what works on it. Shorter in tests. */
+  stopWithinMs?: number
   retryWait?: (attempt: number) => number
   networkPollMs?: number
   /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
@@ -160,6 +171,11 @@ interface Options {
    * and otherwise it never is. The times are shorter in tests.
    */
   checkQueue?: { crowded?: Crowded; patienceMs?: number; lookMs?: number }
+  /**
+   * How long tasks that go on by themselves wait for each other (`start-line.ts`). Whether the computer is very busy
+   * they ask as the checks do, with the `crowded` of `checkQueue`. The times are shorter in tests.
+   */
+  startLine?: LineTimes
   /** How the engine starts with the user's session. Not set up in tests. */
   service?: Service
   /** What `engine.quit` does: the program of the engine ends. Only the engine closes in tests. */
@@ -223,6 +239,8 @@ interface Options {
     checkMs?: number
     sampled?: () => boolean
     minimum?: () => boolean
+    /** The kinds of cards that it can prepare (cards/kinds.ts). */
+    cards?: readonly AnyCardKind[]
   }
   /**
    * Another Google, and other times, for the voice in tests. Never from the environment: the key of the user goes there.
@@ -407,6 +425,7 @@ export async function startEngine(
   const decisions = new Decisions(store, {
     minuteMs: options.minuteMs,
     secretsOf: (chatId) => taskSecrets.folderOf(chatId),
+    minimum: options.vecdoBot?.minimum,
   })
   // Its words follow how the user wants to be talked to, like in Burmese, from the notes made below.
   const decider = new Decider(store, adapters, {
@@ -485,6 +504,7 @@ export async function startEngine(
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
     retryMs: options.goOnRetryMs,
+    line: { crowded: options.checkQueue?.crowded, ...options.startLine },
   })
   // At the time that the user set, the agents of an account stop and their tasks go on with another login.
   const accountPauses = new AccountPauses({
@@ -544,28 +564,59 @@ export async function startEngine(
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
     ...{ checkMs: options.vecdoBot?.checkMs, now: options.vecdoBot?.now },
   })
+  // A task that wants too much of what is the user's: only they let it go on.
+  const pause = (turnId: string, why: string) => {
+    runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
+  }
   const authority = new Authority({
-    ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId) },
-    pause: (turnId, why) => {
-      runner.pause(turnId, 'user', why).catch((error) => console.error(`The turn ${turnId} could not be paused`, error))
-    },
+    ...{ store, decisions, checker, bot: vecdoBot, unguarded: (turnId) => runner.isUnguarded(turnId), pause },
     ...{ now: options.vecdoBot?.now, sampled: options.vecdoBot?.sampled, minimum: options.vecdoBot?.minimum },
   })
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
+  // What Vecdo Bot does in the place of the user, decided in one place for all of its tools.
+  const inTheirPlace = new InTheirPlace({
+    ...{ store, bot: vecdoBot, authority, checker, now: options.vecdoBot?.now },
+    gate: new OwnerGate({
+      ...{ store, carries: (turnId) => authority.carries(turnId) },
+      fromTerminal: (messageId) => !store.hasWords(messageId),
+    }),
+  })
+  // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
+  const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
+  decisions.useSetAside(setAside)
+  // Whether the user asked for something themselves in their message to Vecdo Bot, for each of its tools that needs that.
+  const ownerGate = new OwnerGate({
+    ...{ store, carries: (id) => authority.carries(id), fromTerminal: (id) => vecdoBot.wroteInTerminal(id) },
+  })
+  const switches = new BotSwitches({
+    ...{ store, bot: vecdoBot, gate: ownerGate, runner, now: options.vecdoBot?.now },
+    goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
+  })
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
     dropped: (decision) => authority.learned.dropped(decision),
   })
   decisions.useLetDo(letDo)
-  vecdoBot.useLetDo(letDo)
+  vecdoBot.useLetDo({
+    tick: () => {
+      letDo.tick()
+      setAside.tick()
+    },
+  })
   const taskTools = new TaskTools({
     local: localSetup,
     ...{ store, workspaces, runner, decisions, context, attachments, dataDir, taskSecrets },
     ...{ followUps, preferences, wakes },
     ...{ trash: options.trash, network: options.network, bot: vecdoBot },
   })
+  // What the bot prepares for one press of the user, for what only they change.
+  const cards = new Cards({
+    ...{ store, bot: vecdoBot, kinds: options.vecdoBot?.cards ?? CARD_KINDS },
+    ...{ gate: authority, now: options.vecdoBot?.now },
+  })
+  vecdoBot.useCards(cards)
   hub.useTasks(taskTools)
   hub.useGate(authority)
   taskTools.useGate(authority)
@@ -574,7 +625,7 @@ export async function startEngine(
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
-      ...{ computer, attachments, skills },
+      ...{ computer, attachments, skills, cards, switches },
       now: options.vecdoBot?.now,
     }),
   })
@@ -635,7 +686,8 @@ export async function startEngine(
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.
   decider.useGoOn((ended, text) => runner.goOnBy(ended, text, 'decider'))
   // What the user wanted instead of an answer of the Decider: a message of theirs, which a running turn takes in.
-  decider.useTell(({ chatId, accountId, model, effort }, text) => {
+  decider.useTell((ended, text) => {
+    const { chatId, accountId, model, effort } = store.goesOnAs(ended)
     try {
       runner.start({ id: randomUUID(), chatId, accountId, model, effort, text }, 'correction')
     } catch (error) {
@@ -693,8 +745,9 @@ export async function startEngine(
     // Before anything waits, so that no turn can start with it in between.
     store.removeAccount(id)
     automations.accountRemoved(id)
-    const { reviewer, vecdoBot: bot } = store.getSettings()
+    const { reviewer, startsOn, vecdoBot: bot } = store.getSettings()
     if (reviewer?.accountId === id) store.changeSettings({ reviewer: null })
+    if (startsOn === id) store.changeSettings({ startsOn: null })
     if (bot?.logins.includes(id))
       store.changeSettings({ vecdoBot: { logins: bot.logins.filter((login) => login !== id) } })
     if (account.kind === 'key') await secrets.remove(id)
@@ -948,6 +1001,7 @@ export async function startEngine(
       for (const chat of store.listChats(workspace.id)) taskSecrets.forget(chat.id)
       for (const turn of store.listTurns(workspace.id)) rmSync(join(logDir, `${turn.id}.jsonl`), { force: true })
     },
+    (going) => goingOn.leaving(going.flatMap(({ id }) => store.listChats(id).map((chat) => chat.id))),
   )
   const moves = new Moves({
     ...{ store, workspaces, context, adapters, afterMs: options.moveAfterMs },
@@ -960,7 +1014,14 @@ export async function startEngine(
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
     ...(options.finished?.fetchMs === undefined ? {} : { fetchMs: options.finished.fetchMs }),
     terminalRuns: (workspaceId) => terminals.busyTask(workspaceId),
+    removed: (workspaceId) => cleaner.goes(workspaceId),
   })
+  const cleaner: CleanUp = new CleanUp({
+    ...{ store, workspaces, storage, folder: join(dataDir, 'workspaces') },
+    ...{ eyes: options.computer ?? null, docker: options.local?.containers ?? null },
+    shells: (workspaceId) => terminals.shellsOf(workspaceId),
+  })
+  cards.use({ store, workspaces, runner, automations, storage, github, dataDir, cleanUp: cleaner })
   let engine: Engine | null = null
   const parts = {
     adapters,
@@ -982,7 +1043,10 @@ export async function startEngine(
       automations,
       followUps,
       vecdoBot,
+      cards,
       letDo,
+      switches,
+      inTheirPlace,
       computer,
       pauses,
       ideas,
@@ -1035,6 +1099,7 @@ export async function startEngine(
   // After "Resume all".
   pauses.onReleased(released)
   vecdoBot.begin()
+  cards.begin()
   wakes.begin()
   // Tasks that start by themselves at the times the user set. After going on, which may need the same folders.
   automations.begin()
@@ -1146,6 +1211,7 @@ export async function startEngine(
       rmSync(file, { force: true })
       const shells = terminals.closeAll()
       voice.close()
+      goingOn.rest()
       accountPauses.close()
       automations.close()
       followUps.close()
@@ -1153,6 +1219,7 @@ export async function startEngine(
       wakes.close()
       moves.close()
       authority.close()
+      await end('a card', cards.close())
       // Before the independent check, which it may wait for, and long before the database.
       await end('a merge', ownMerges.close())
       await end('the independent check', checker.close())

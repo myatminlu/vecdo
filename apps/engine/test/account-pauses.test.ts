@@ -104,7 +104,12 @@ async function setup({ more = [] as string[], settings = {} as Partial<Settings>
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 50,
+          startLine: { gapMs: 0 },
+        },
         ...{ online: async () => true, accountPauseMs: 20, pauseGraceMs: 60_000 },
         ...{ automations: { tickMs: 20 }, wakes: { soonMs: 10, finishedMs: 10, againMs: 10, laterMs: 50 } },
       },

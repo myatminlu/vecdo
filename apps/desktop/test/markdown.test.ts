@@ -1,6 +1,8 @@
+import { askingPart, readStatus, type StatusSection } from '@vecdo/protocol'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, test } from 'vitest'
+import { agentLeft } from '../src/renderer/task/left.ts'
 import { Markdown } from '../src/renderer/task/Markdown.tsx'
 import { wordParts } from '../src/renderer/task/markdown.ts'
 
@@ -82,6 +84,25 @@ test('the status at the end of an answer is a checklist, with Reply on what the 
   // Half written, it waits; whole but not a status, it is shown as it was written.
   expect(drawn('Done.\n\n```vecdo-status\n{"done": {"items": ["Lo')).toContain('Writing where the task stands')
   expect(drawn('```vecdo-status\n{"name": "x"}\n```')).toContain('&quot;name&quot;')
+})
+
+test('with the card under the answer, the checklist keeps what is only a note for the user, and not what the card asks', () => {
+  const items = [
+    'Restart the Mac when you have time',
+    { text: 'Which runner?', options: ['Vitest', 'Jest'] },
+    'Merge it?',
+  ]
+  const text = `Done.\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { title: 'Yours', items } })}\n\`\`\``
+  const html = renderToStaticMarkup(createElement(Markdown, { text, decideApart: true }))
+  expect(html).toContain('Restart the Mac when you have time')
+  expect(html).not.toContain('Which runner?')
+  expect(html).not.toContain('Merge it?')
+  const card = agentLeft(
+    askingPart(readStatus(JSON.stringify({ decide: { items } }))?.[0] as StatusSection, true) as never,
+  )
+  expect(card?.items.map(({ what }) => what)).toEqual(['Which runner?', 'Merge it?'])
+  // Without the card, all of it stands in the answer.
+  for (const words of ['Restart the Mac', 'Which runner?', 'Merge it?']) expect(drawn(text)).toContain(words)
 })
 
 test('a text of an agent is only read again when it changes, not for every letter typed in a long chat', () => {

@@ -128,6 +128,11 @@ export class Terminals {
     return (await Promise.all(ids.map((id) => this.running(id)))).some((program) => program !== null)
   }
 
+  /** The process ids of the shells of a task, which end with its folder (`closeTask`). */
+  shellsOf(workspaceId: string): number[] {
+    return [...this.#open.values()].filter((one) => one.workspaceId === workspaceId).map(({ pty }) => pty.pid)
+  }
+
   /** Ends the shells of a task, before its folder goes. Waits until they have ended. */
   async closeTask(workspaceId: string): Promise<void> {
     const ofTask = [...this.#open].filter(([, terminal]) => terminal.workspaceId === workspaceId)

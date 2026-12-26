@@ -50,7 +50,7 @@ export interface DatabaseItems {
   old: string | null
 }
 
-/** The database that a command takes is not there, so nothing of it goes. */
+/** What a command takes is not there, like a database, a file or a branch, so nothing of it goes. */
 export class NothingThere extends NotKept {}
 
 /** What `Backups` knows, for the database of one project. */

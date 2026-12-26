@@ -1,6 +1,7 @@
 import type { DeciderMerge, MergeStep, Turn } from '@vecdo/protocol'
 import { type CiCheck, type GitHub, type MergeMethod, type PullRequest, repositoryOf } from './github.ts'
 import { andList, COMMIT_FIRST, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_END } from './instructions.ts'
+import { MERGE_PULL } from './policy.ts'
 import type { GreenForMerge, LocalCiResult } from './runner.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -271,15 +272,15 @@ export class Merging {
     // The last look before what cannot be undone.
     const late = still() ?? this.#turnedOff()
     if (late !== null) return left(late)
-    const why = await this.putIn(found, card)
+    const why = await this.putIn(turn, found, card)
     return why === null ? { kind: 'merged', merge: card.merge } : left(why)
   }
 
   /**
    * Has GitHub merge exactly the commit that was verified, never as an admin, never deleting the branch. Gives `null`
-   * once it is merged, else why it is not.
+   * once it is merged, else why it is not. Nobody was asked right before, so it is in the log of what was done.
    */
-  async putIn({ repo, pr, base, head, methods }: Found, card: MergeCard): Promise<string | null> {
+  async putIn(turn: Turn, { repo, pr, base, head, methods }: Found, card: MergeCard): Promise<string | null> {
     const { step } = card
     // A merge commit keeps every commit of the work as it is.
     const [method] = methods
@@ -287,6 +288,9 @@ export class Merging {
       step({ kind: 'merge', state: 'failed', text: 'not allowed' })
       return 'The repository allows no way to merge a pull request.'
     }
+    const detail = `gh pr merge ${pr.number} --repo ${repo} --${method} --match-head-commit ${head}`
+    // The card says it in the chat already.
+    this.#store.pass(turn, { category: 'push', title: MERGE_PULL, detail, by: 'green' }, null)
     step({ kind: 'merge', state: 'running', text: `merges into ${base}` })
     let refused: string | null = null
     try {

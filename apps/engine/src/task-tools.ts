@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
@@ -19,23 +20,29 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asidesOfTask } from './around-aside.ts'
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
+import { type Fate, OF_VECDO } from './full-permission.ts'
+import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
+import { goesOnFrom } from './going-on.ts'
 import { fullAccessGuard } from './guard.ts'
 import {
   answeredFor,
+  HELD_THERE,
   handedArtifacts,
+  handedAsides,
   repositoryComing,
   repositoryOpened,
   savedSecret,
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
-import { notByMain } from './managing.ts'
+import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
@@ -58,7 +65,9 @@ import {
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
-import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { shortId } from './vecdo-bot-lines.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -381,6 +390,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         why: words(
           'Why it has to run outside the data guard, in a sentence for the user in the language and the way they want to be talked to',
         ),
+        no_guard: {
+          type: 'boolean',
+          description:
+            'Only when the minimum guard stopped this command as well, or for what it always keeps closed, like Docker, the Simulator or Shortcuts',
+        },
       },
       required: ['command', 'why'],
     },
@@ -616,7 +630,7 @@ export class TaskTools {
       case 'change_repository':
         return this.#changeRepository(caller, text('repository'))
       case 'run_outside_guard':
-        return this.#outsideGuard(caller, text('command'), text('why'))
+        return this.#outsideGuard(caller, text('command'), text('why'), args.no_guard === true)
       case 'forward':
         return this.#forward(caller, text('host'), args.port)
       case 'move_to_trash':
@@ -676,25 +690,25 @@ export class TaskTools {
     const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
     const tasks = this.#tasks(project.id).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
-    // Vecdo Bot and what it leads look at such a list often: of a task that read text from outside it has no words, so
-    // that looking alone does not mark who looks (`Authority.spreads`).
+    // Of a task that read text from outside such a list has only what the user wrote there.
     const { chatId: asks } = caller.turn
-    const careful = (this.#bot.is(asks) || this.#bot.leads(asks)) && this.#store.outsideOf(asks) === null
+    const careful = this.#careful(caller)
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
       const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
-      const { woke, letDo } = (turn && this.#store.startOf(turn.id)) ?? {}
+      const start = turn && this.#store.startOf(turn.id)
+      const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
-        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
           (woke
             ? `  ${wokeLine(woke)}`
             : letDo
-              ? `  The user let it do a step of their list: ${short(letDo.what)}`
-              : `  Asked: ${short(turn.text)}`),
+              ? `  The user let it do a step of their list${quiet ? '' : `: ${short(letDo.what)}`}`
+              : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
@@ -702,6 +716,14 @@ export class TaskTools {
       return parts.filter(Boolean).join('\n')
     })
     return `Tasks of ${project.name}, the newest first:\n${lines.join('\n')}`
+  }
+
+  /**
+   * Whether who looks at a list gets no words of a task that read text from outside: Vecdo Bot and what it leads look often,
+   * and looking alone should not mark them (`Authority.spreads`).
+   */
+  #careful({ turn: { chatId } }: Caller): boolean {
+    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId) === null
   }
 
   #readTask(caller: Caller, { workspace, chat }: Task): string {
@@ -718,7 +740,7 @@ export class TaskTools {
     const others = workspace.repositories.map(
       ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
     )
-    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
+    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
     return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
   }
 
@@ -744,13 +766,13 @@ export class TaskTools {
   async #newTask(caller: Caller, asked: Asked): Promise<string> {
     const plan = this.#plan(caller, asked)
     if (this.#isLed(caller)) this.#bot.mayStart(1, 1)
-    const text = asked.task + this.#handed(caller, asked.artifacts)
+    const text = asked.task + this.#handed(caller, asked.artifacts) + this.#asides(caller)
     const where = plan.create.from ? `, from ${plan.create.from}` : ''
     await this.#allow(
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
       `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, [plan]) },
     )
     return `${await this.#begin(caller, plan, text)} ${this.#tells(caller)}`
   }
@@ -779,7 +801,7 @@ export class TaskTools {
       }
     })
     if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length)
-    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts))
+    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts) + this.#asides(caller))
     const lines = plans.map(
       (plan, n) =>
         `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
@@ -789,7 +811,7 @@ export class TaskTools {
       caller,
       `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
       `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, plans) },
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
@@ -907,8 +929,8 @@ export class TaskTools {
       throw new Refused(
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
-    const message = said + this.#handed(caller, artifacts)
-    const turn = chat.lastTurn
+    const message = said + this.#handed(caller, artifacts) + this.#asides(caller)
+    const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const last = turn ?? own
     // A task whose account is used up or paused goes on with who works here now, which the question says.
@@ -927,7 +949,7 @@ export class TaskTools {
     const again = turn?.status !== 'running'
     if (led) {
       this.#bot.mayTell(chat.id, workspace.name, again)
-      if (again) this.#bot.mayStart(1, 0)
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -936,14 +958,20 @@ export class TaskTools {
     }
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = led && reach === BEYOND
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
+    const { unguarded } = accessOf(this.#store, workspace.projectId, chat.id)
+    // The key, if any, is the one that the user chose for that task.
+    const fate = this.#handsOn(caller, { key: false, unguarded })
+    const about = { alsoFull, reach, fate }
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, about)
     this.#gate?.spreads(caller.turn.chatId, chat.id)
-    const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
-    const free = led && again ? this.#bot.reserve(1, 0) : null
+    // The user may have chosen another login for that task while they were asked.
+    const { accountId, model, effort } = chat.lastTurn && !instead ? this.#store.goesOnAs(chat.lastTurn) : by
+    const params = { id: randomUUID(), chatId: chat.id, accountId, model, text: message }
+    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
-      started = this.#runner.start({ ...params, effort: by.effort }, 'task')
+      started = this.#runner.start({ ...params, effort }, 'task')
     } finally {
       free?.()
     }
@@ -952,7 +980,10 @@ export class TaskTools {
       : `Sent. "${workspace.name}" works on it now.`
   }
 
-  /** Plans a look at something later, in this chat. Only one that may change something asks the user. */
+  /**
+   * Plans a look at something later, in this chat. Only one that may change something asks the user, but not with full
+   * permission.
+   */
   async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
     const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
     const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
@@ -995,11 +1026,20 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined))
+      return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user', 'task')
+    // Meanwhile it may have ended, or gone on by itself at its turn, which is the same work in a new turn. Nothing else
+    // that began there since is stopped: the yes was for what stood on the card.
+    const now = this.#store.findChat(chat.id)
+    const last = now?.lastTurn
+    if (!last || (last.status !== 'running' && !now?.lined))
+      return `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`
+    if (last.id !== turn.id && !goesOnFrom(this.#store, last, turn.id))
+      return `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`
+    await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 
@@ -1007,8 +1047,13 @@ export class TaskTools {
   async #addProject(caller: Caller, path: string, url: string, into: string): Promise<string> {
     if (url) {
       const name = basename(url.replace(/\/+$/, '')).replace(/\.git$/, '') || 'repository'
-      const target = join(into || dirname(this.#store.getProject(caller.projectId).path), name)
-      await this.#allow(caller, `Clone a repository into ${target}`, url, { alsoFull: this.#isLed(caller) })
+      const beside = dirname(this.#store.getProject(caller.projectId).path)
+      const target = join(into || beside, name)
+      const isBeside = dirname(target) === beside && beside !== homedir()
+      await this.#allow(caller, `Clone a repository into ${target}`, url, {
+        alsoFull: this.#isLed(caller),
+        fate: cloneFate({ beside: isBeside, name, outside: this.#readOutside(caller) }),
+      })
       const project = await this.#workspaces.cloneProject({ id: randomUUID(), url, path: target })
       return `Cloned ${url} into ${project.path}. It is the project ${project.name} now.`
     }
@@ -1065,11 +1110,6 @@ export class TaskTools {
   }
 
   /**
-   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
-   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
-   * after Full access this runs without asking for the rest of the turn.
-   */
-  /**
    * A port on 127.0.0.1 that leads to a host, for a program of the task in the guard of Windows that takes no proxy,
    * like the client of a database: it reaches the same hosts as through the proxy, so nobody is asked.
    */
@@ -1089,7 +1129,13 @@ export class TaskTools {
     return `127.0.0.1:${local} leads to ${host} port ${port} while this task lasts. Connect the program there, and keep checking the certificate of ${host} where it can, like psql with "host=${host} hostaddr=127.0.0.1 port=${local} sslmode=verify-full".`
   }
 
-  async #outsideGuard(caller: Caller, command: string, why: string): Promise<string> {
+  /**
+   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
+   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
+   * after Full access this runs without asking for the rest of the turn. With full permission nobody is asked: it runs in
+   * the minimum guard, or is set aside for the user. `noGuard`: its agent says that it needs what that one keeps closed.
+   */
+  async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
@@ -1105,17 +1151,21 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
-    // What Vecdo Bot allowed in the user's place runs in the minimum guard, never without any.
+    // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
     if (!unguarded || led) {
+      // Neither for another task whose step waits for the user, nor before it was tried in the guard.
+      const waits = this.#runner.waitsForUser(caller.turn, command, undefined, true)
+      if (waits) throw new Refused(waits)
+      const tries = (asks: boolean) => this.#runner.tries(caller.turn, command, shell, asks)
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
-      if (answer.byBot) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
@@ -1134,14 +1184,20 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
-    if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+    if (code === 0 && !stopped) {
+      for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+      // Done now, so it waits for the user no more, should it stand on their list.
+      this.#store.settleRun(caller.turn.chatId, command, null, true)
+    }
+    // It was not asked, so nobody could tell its agent that this guard is what stopped it.
+    const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
         : stopped === 'turn'
           ? 'It was stopped, because this turn ended.'
           : `It ended with exit code ${code}.`
-    return `${given}${end}\n${output || '(It printed nothing.)'}`
+    return `${given}${end}${isHeld ? HELD_THERE : ''}\n${output || '(It printed nothing.)'}`
   }
 
   /**
@@ -1192,6 +1248,11 @@ export class TaskTools {
     return lines.filter(Boolean).join('\n\n')
   }
 
+  /** What another task is told of the steps of this one that wait for the user, so that it does none of them for it. */
+  #asides(caller: Caller): string {
+    return this.#toldOthers(caller, handedAsides(asidesOfTask(this.#store, caller.turn.chatId)))
+  }
+
   /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
   #handed(caller: Caller, wanted: string[]): string {
     if (wanted.length === 0) return ''
@@ -1213,11 +1274,20 @@ export class TaskTools {
     const pages = this.#context.listArtifacts(project.id)
     if (pages.length === 0) return `${project.name} has no artifacts yet.`
     const chats = this.#store.listChats()
+    const careful = this.#careful(caller)
     return pages
       .map(({ name, title, kind, chatId, at }) => {
         const by = chats.find(({ id }) => id === chatId)?.title ?? 'a task that is gone'
         const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
-        return `- ${name}: "${title}", ${kind === 'html' ? 'a page' : 'Markdown'}, shown by "${by}" at ${when} UTC`
+        const what = kind === 'html' ? 'a page' : 'Markdown'
+        const isBot = this.#bot.is(caller.turn.chatId)
+        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId) !== null
+        // The bot needs the titles to know which page is meant. It has these words before it then, but only in this turn,
+        // while a task that it leads would carry them from now on.
+        if (marked && isBot) this.#gate?.spreads(chatId, caller.turn.chatId)
+        if (marked && !isBot)
+          return `- ${name}: ${what} of the task ${shortId(chatId)} at ${when} UTC, which read text from outside, so its title is not here: read_artifact shows the page`
+        return `- ${name}: "${title}", ${what}, shown by "${by}" at ${when} UTC`
       })
       .join('\n')
   }
@@ -1353,8 +1423,8 @@ export class TaskTools {
     const where = found ? `the task "${found.workspace.name}"` : `the folder of ${project.name}`
     const preview = await this.#workspaces.switchPreview(target)
     if (!preview.canSwitch) throw new Refused(preview.consequences.join(' '))
-    const alsoFull = this.#isLed(caller)
-    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), { alsoFull })
+    const about = { alsoFull: this.#isLed(caller), fate: switchFate(!found) }
+    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), about)
     await this.#workspaces.switchBranch(target)
     return `Switched ${where} to ${branch}.`
   }
@@ -1363,16 +1433,41 @@ export class TaskTools {
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
    * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself. `reach`: whether Vecdo Bot may allow
-   * it, because it stays within the tasks that it leads; without it, it reaches beyond them.
+   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `fate`: what becomes of it
+   * with full permission (full-permission-own.ts), where it runs unless it says else.
    */
   async #allow(
     caller: Caller,
     title: string,
     detail: string,
-    { alsoFull = false, reach = BEYOND }: { alsoFull?: boolean; reach?: Judged } = {},
+    { alsoFull = false, reach = BEYOND, fate = OF_VECDO }: { alsoFull?: boolean; reach?: Judged; fate?: Fate } = {},
   ): Promise<void> {
-    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach })
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
     if (!permission.allowed) throw new Refused(permission.message)
+  }
+
+  /** What the task that asks read from outside, like a page of the web. */
+  #readOutside({ turn }: Caller): string | null {
+    return this.#store.outsideOf(turn.chatId)?.what ?? null
+  }
+
+  /** What becomes of giving work to another task with full permission: `unguarded` says how that one works. */
+  #handsOn(caller: Caller, to: { key: boolean; unguarded: boolean }): Fate {
+    const own = accessOf(this.#store, caller.projectId, caller.turn.chatId)
+    return handsOnFate({
+      ...{ key: to.key, freer: to.unguarded && !own.unguarded, outside: this.#readOutside(caller) },
+    })
+  }
+
+  /** The same of new tasks, by the worst of them. The key that the user chose for this task is not a choice of its agent. */
+  #startFate(caller: Caller, plans: readonly Plan[]): Fate {
+    const { accountId } = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    const fates = plans.map(({ account, project }) =>
+      this.#handsOn(caller, {
+        ...{ key: account.kind === 'key' && account.id !== accountId, unguarded: project.access === 'full' },
+      }),
+    )
+    return fates.find(({ does }) => does === 'critical') ?? OF_VECDO
   }
 
   #tasks(projectId?: string): Task[] {
@@ -1443,6 +1538,9 @@ const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > LINE ? `${line.slice(0, LINE - 1)}…` : line
 }
+
+/** How a task is, for an agent that looks at it. */
+const statusOf = ({ status, lined }: Chat): string => (lined ? GOES_ON_ITSELF : status)
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')
 

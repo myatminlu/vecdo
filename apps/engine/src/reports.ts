@@ -1,6 +1,7 @@
 import type { Aside, Decision, Quote, Turn, TurnEvent, Workspace } from '@vecdo/protocol'
 import { answeredItself, CONTINUE, problemsIn } from '@vecdo/protocol'
-import { aboutLines, DECIDE_YOURSELF, inReplyTo } from './instructions.ts'
+import { aboutLines, inReplyTo, isLeftToAgent } from './instructions.ts'
+import { GOES_ON_ITSELF } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 
 // The notes that the engine writes from its work log. They are made anew every time, so they are never out of date.
@@ -142,6 +143,9 @@ function saidIn(events: TurnEvent[]): string[] {
     if (event.type === 'skill.used') add('tools', `- skill: ${event.name}`, '\n')
     if (event.type === 'decision.asked') add('other', `**Question to the user:** ${event.title}`)
     if (event.type === 'decision.answered') add('other', `**${answeredBy(event)}:** ${event.answer}`)
+    // With full permission nobody was asked about it. Not of what Vecdo could not read, like tests, which are hundreds.
+    if (event.type === 'passed' && !event.unread)
+      add('tools', `- nobody was asked: ${cut(oneLine(event.title), 200)}`, '\n')
     if (event.type === 'task.moved' && event.did === 'moved')
       add('other', `**Vecdo:** The task moved from the project ${event.from.name} to ${event.to.name}.`)
     if (event.type === 'message.added' && event.byVecdo) add('other', `**Vecdo, while it worked:** ${letDoIn(event)}`)
@@ -166,9 +170,10 @@ export const letDoIn = ({ letDo }: Pick<Extract<TurnEvent, { type: 'message.adde
 
 /** Who answered something, as the notes say it: what is no word of the user never stands there as one. */
 function answeredBy({ byBot, instead }: Extract<TurnEvent, { type: 'decision.answered' }>): string {
-  if (!byBot) return instead === 'let' ? 'Vecdo, as the user let it do this before, from their list' : 'User'
-  if (!instead) return 'Vecdo Bot, not the user'
-  return `Vecdo, not the user${instead === 'aside' ? ', who has not decided it' : ''}`
+  if (instead === 'let') return 'Vecdo, as the user let it do this before, from their list'
+  // Also in a task that the user leads, with full permission.
+  if (instead) return `Vecdo, not the user${instead === 'aside' ? ', who has not decided it' : ''}`
+  return byBot ? 'Vecdo Bot, not the user' : 'User'
 }
 
 /**
@@ -187,7 +192,9 @@ function reviewed({ ok, findings, unseen = '' }: Extract<TurnEvent, { type: 'rev
 
 /** The last commands with what became of them. A turn can have hundreds. */
 function commandsIn(events: TurnEvent[]): string[] {
-  const results = new Map(events.flatMap((e) => (e.type === 'tool.finished' ? [[e.id, e.ok ? 'ok' : 'failed']] : [])))
+  const became = ({ ok, instead }: Extract<TurnEvent, { type: 'tool.finished' }>) =>
+    instead === 'aside' ? 'set aside for the user' : instead ? 'not run' : ok ? 'ok' : 'failed'
+  const results = new Map(events.flatMap((e) => (e.type === 'tool.finished' ? [[e.id, became(e)]] : [])))
   return events
     .filter((event) => event.type === 'tool.started')
     .filter(({ kind }) => kind === 'command')
@@ -212,18 +219,21 @@ const ASIDE_NOW: Record<Aside['state'], string> = {
 }
 
 /** After an answer that Vecdo Bot or Vecdo itself gave, so that nobody takes it for a decision of the user. */
-export function notTheirs(decision: Pick<Decision, 'category' | 'answer' | 'byBot' | 'bot' | 'aside'>): string {
+export function notTheirs(
+  decision: Pick<Decision, 'category' | 'answer' | 'byBot' | 'byVecdo' | 'bot' | 'aside' | 'way'>,
+): string {
   // That its agent decides it itself says who says it.
-  if (!decision.byBot || decision.answer === DECIDE_YOURSELF) return ''
+  if (!(decision.byBot || decision.byVecdo) || isLeftToAgent(decision.answer)) return ''
   if (decision.aside) return ` (set aside for the user, ${ASIDE_NOW[decision.aside.state]})`
-  if (decision.bot?.way) return ' (told to do it in another way first: the user has not decided it)'
+  if (decision.bot?.way || decision.way) return ' (told to do it in another way first: the user has not decided it)'
+  if (!decision.byBot) return ''
   const who = answeredItself(decision) ? 'Vecdo, with what its agent recommended' : 'Vecdo Bot'
   return ` (answered by ${who}, not by the user, who may still decide otherwise)`
 }
 
 /** Whether a question has an answer that others go by, and not only that its agent decides it itself. */
 const isDecided = ({ status, category, answer }: Decision) =>
-  status === 'answered' && category === 'question' && answer !== DECIDE_YOURSELF
+  status === 'answered' && category === 'question' && !isLeftToAgent(answer)
 
 /**
  * What the user has decided in any task of the project, and Vecdo Bot in their place. What Vecdo went on with because
@@ -243,13 +253,13 @@ export function decisionLog(decisions: (Decision & { task: string })[]): string 
 }
 
 /** All tasks of a project, so that nothing is built twice. */
-export function taskList(tasks: { workspace: Workspace; turns: Turn[] }[]): string {
+export function taskList(tasks: { workspace: Workspace; turns: Turn[]; soon?: boolean }[]): string {
   const parts = tasks
-    .flatMap(({ workspace, turns }) => {
+    .flatMap(({ workspace, turns, soon }) => {
       const [first, last] = [turns[0], turns.at(-1)]
       if (!first || !last) return []
       const lines = [
-        `- \`${workspace.branch}\`, ${last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
+        `- \`${workspace.branch}\`, ${soon ? GOES_ON_ITSELF : last.status}, ${time(last.createdAt)}: ${cut(oneLine(first.text), 200)}`,
       ]
       const others = workspace.repositories.map(({ repository, branch }) => `${repository} on \`${branch}\``)
       if (others.length > 0) lines.push(`  Also changes ${others.join(', ')}`)

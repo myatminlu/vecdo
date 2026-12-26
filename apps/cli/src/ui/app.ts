@@ -21,6 +21,7 @@ import {
   type About,
   type Account,
   APP,
+  ASK_ME_FIRST,
   ago,
   type ChatEvent,
   type ChatStatus,
@@ -31,9 +32,13 @@ import {
   Effort,
   FAMILY_NAMES,
   type FileChange,
+  FULL_PERMISSION,
+  GOES_ON_SOON,
+  hasFullPermission,
   isPaused,
   LOW_LEFT,
   leftNow,
+  linedWords,
   modelKey,
   type Project,
   type Turn,
@@ -42,6 +47,7 @@ import {
   waitsForUser,
 } from '@vecdo/protocol'
 import { parseAnswer } from '../answer.ts'
+import { asideNote } from '../aside.ts'
 import { editText } from '../edit.ts'
 import {
   botLooks,
@@ -58,16 +64,21 @@ import {
   describeTakenOut,
   dollars,
   pauseWords,
+  triedLine,
 } from '../print.ts'
 import { focusIn, Reading } from '../reading.ts'
 import {
   createTask,
+  cutOffTasks,
   defaultModel,
+  leftOf,
   listTasks,
   ONLY_KEYS,
   pauseTasks,
   projectAt,
   resumeTasks,
+  type Start,
+  startingFamilies,
   startWith,
   type Task,
   taskName,
@@ -190,6 +201,10 @@ class App {
   #account: Account | null = null
   #model: string | null = null
   #effort: Effort | null = null
+  /** The user chose these here, and has not used them yet: a new task keeps them then. */
+  #chosen = false
+  /** The account, model and effort that the open task goes on with by itself, until another one is chosen here. */
+  #given = ''
   /** The last message of the open task, for /retry. */
   #last: { text: string; about: About | null } | null = null
   /** Resolves when it is known which account to use. */
@@ -257,9 +272,7 @@ class App {
     })
     tui.addInputListener((data) => (this.#key(data) ? { consume: true } : undefined))
     this.#client.onDecision((decision) => this.#decided(decision))
-    const everyone = await this.#client.request('account.list', { removed: true })
-    this.#accounts = everyone.filter(({ removedAt }) => removedAt === null)
-    this.#removed = everyone.filter(({ removedAt }) => removedAt !== null)
+    this.#setAccounts(await this.#client.request('account.list', { removed: true }))
     this.#waiting = await this.#client.request('decision.list', { status: 'waiting' })
     this.#ready = this.#chooseAccount()
     tui.start()
@@ -302,12 +315,14 @@ class App {
       return
     }
     const tasks = await listTasks(this.#client)
-    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status).length
+    const count = (status: ChatStatus) => tasks.filter(({ chat }) => chat.status === status && !chat.lined).length
+    const soon = tasks.filter(({ chat }) => chat.lined).length
     const open = count('running')
     const waiting = this.#waiting.filter((decision) => !botLooks(decision)).length
     const lines = [
       waiting > 0 && `${amber(`${waiting} waiting for you`)}${quiet(' · /decisions')}`,
       open > 0 && `${blue(`${open} running`)}${quiet(' · /tasks')}`,
+      soon > 0 && `${blue(`${soon} ${soon === 1 ? 'goes' : 'go'} on soon`)}${quiet(' · /tasks')}`,
       count('interrupted') > 0 && `${amber(`${count('interrupted')} cut off`)}${quiet(' · /continue')}`,
       count('paused') > 0 && `${amber(`${count('paused')} paused`)}${quiet(' · /unpause')}`,
     ].filter(Boolean)
@@ -365,6 +380,8 @@ class App {
           0,
         ).render(width)
       : []
+    // How a command that would run outside the guard ended in it.
+    const tried = decision.tried ? new Text(quiet(triedLine(decision.tried)), 1, 0).render(width).slice(0, 4) : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
     const waits = botLooks(decision) ? 'Vecdo Bot looks first' : 'Waiting for your answer'
     const waited = new Text(quiet(`${waits} · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
@@ -377,7 +394,7 @@ class App {
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
     return [
-      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup, ...bot],
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup, ...tried, ...bot],
       ...[...about, ...detail, ...options, ...several],
     ]
   }
@@ -465,9 +482,10 @@ class App {
       this.#left.resolve()
       return true
     }
-    if (matchesKey(data, 'escape') && this.#turn && !this.#prompt.isShowingAutocomplete()) {
-      this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
-      return true
+    if (matchesKey(data, 'escape') && this.#task && !this.#prompt.isShowingAutocomplete()) {
+      // Also a task that waits for its turn to go on, which only the engine knows. Nothing is said when nothing runs.
+      this.#stop(true).catch((error) => this.#complain(error))
+      return this.#turn !== null
     }
     if (matchesKey(data, 'ctrl+l')) {
       this.#clear()
@@ -528,7 +546,7 @@ class App {
         const project = await this.#findProject()
         if (!project) return this.#prompt.setText(text)
         await this.#open(await createTask(this.#client, project, text))
-      }
+      } else if (!this.#turn) await this.#takeSwitch(this.#task)
       const chatId = this.#task?.chat.id ?? ''
       const turn = {
         id: randomUUID(),
@@ -540,6 +558,8 @@ class App {
         about,
       }
       await this.#client.request('turn.start', turn)
+      this.#chosen = false
+      this.#given = this.#picked()
     } catch (error) {
       this.#complain(error)
       if (!this.#prompt.getText()) this.#prompt.setText(text) // so that nothing has to be written again
@@ -552,8 +572,12 @@ class App {
     try {
       this.#project = await projectAt(this.#client, this.#folder)
       if (this.#project.computer) {
+        const settings = await this.#client.request('settings.get', {})
+        const asks = hasFullPermission(settings, this.#project)
+          ? 'has full permission here, so it changes and deletes without asking'
+          : 'asks before it changes or deletes something'
         this.#transcript.say(
-          'This computer: talk about anything, and about this computer itself. The agent reads everything, keeps its own files in a folder of Vecdo, and asks before it changes or deletes something.',
+          `This computer: talk about anything, and about this computer itself. The agent reads everything, keeps its own files in a folder of Vecdo, and ${asks}.`,
         )
       } else if (!this.#project.git) {
         const where = this.#project.path.replace(homedir(), '~')
@@ -588,9 +612,13 @@ class App {
     const { lastTurn } = task.chat
     this.#worker = this.#accounts.find((a) => a.id === lastTurn?.accountId)
     // An account that was chosen here and not used was meant for something else, like a new task.
-    const account = this.#accounts.find((a) => a.id === lastTurn?.accountId)
-    if (account && lastTurn) this.#use(account, lastTurn.model, lastTurn.effort)
-    else this.#use(this.#account, this.#model)
+    const next = task.chat.next ?? lastTurn
+    const account = this.#accounts.find((a) => a.id === next?.accountId)
+    if (account && next) {
+      this.#use(account, next.model, next.effort)
+      this.#chosen = false
+    } else this.#use(this.#account, this.#model)
+    this.#given = this.#picked()
     this.#last = null
 
     let history: ChatEvent[] | null = []
@@ -607,6 +635,7 @@ class App {
     for (const record of history.slice(from)) this.#add(record)
     const last = history.at(-1)
     if (last) this.#reading.shown(task.chat.id, last.seq, true)
+    if (task.chat.lined) this.#transcript.say(linedWords(task.chat.lined))
     history = null
   }
 
@@ -620,7 +649,9 @@ class App {
     this.#reading.shown(chatId, record.seq, now)
     // The next message goes on with the account that has taken over at a limit.
     if (event.type === 'account.switched' && this.#account?.id === event.from) {
-      this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, this.#model, this.#effort)
+      const { model = this.#model, effort = this.#effort } = event
+      this.#use(this.#accounts.find((a) => a.id === event.to) ?? null, model, effort)
+      this.#given = this.#picked()
     }
     if (!this.#turn && this.#account) this.#check(this.#account.id)
     this.#tui.requestRender()
@@ -672,21 +703,19 @@ class App {
 
   // ---- Accounts ----
 
-  /** Asks all CLIs what is left, and takes the best account of the same agent as the first one. */
-  /** The login, model and effort of the last message again, while that login has something left. */
+  /**
+   * Asks all CLIs what is left, and takes the login that the user set for new tasks, else that of the last message, by
+   * the rule of `startWith`.
+   */
   async #chooseAccount(): Promise<void> {
     if (this.#accounts.length === 0) return
     const checks = this.#accounts.map(({ id }) => ({ id, done: this.#check(id) }))
     this.#checked = Promise.all(checks.map(({ done }) => done))
     try {
       const settings = await this.#client.request('settings.get', {})
-      const { lastUsed } = settings
       this.#modelOrder = settings.modelOrder
       // Only the agents it may choose from have to answer first.
-      const families = new Set([
-        ...usualAccounts(this.#accounts).map(({ family }) => family),
-        ...Object.values(lastUsed).flatMap((use) => this.#accounts.find((a) => a.id === use?.accountId)?.family ?? []),
-      ])
+      const families = startingFamilies(this.#accounts, settings)
       const needed = this.#accounts.filter((a) => a.kind === 'login' && families.has(a.family)).map(({ id }) => id)
       await Promise.all(checks.filter(({ id }) => needed.includes(id)).map(({ done }) => done))
       // The user may have opened a task or chosen an account in the meantime.
@@ -700,6 +729,50 @@ class App {
     }
     this.#tui.requestRender()
   }
+
+  #setAccounts(everyone: Account[]): void {
+    this.#accounts = everyone.filter(({ removedAt }) => removedAt === null)
+    this.#removed = everyone.filter(({ removedAt }) => removedAt !== null)
+  }
+
+  /**
+   * With what the next new task starts, as in the app: what is set for that can be something else than when this screen
+   * was opened, and the open task may have worked with another login. `null`: with what this screen has now, like what the
+   * user chose here for it.
+   */
+  async #nextStart(): Promise<Start | null> {
+    if (this.#chosen) return null
+    try {
+      const [everyone, settings] = await Promise.all([
+        this.#client.request('account.list', { removed: true }),
+        this.#client.request('settings.get', {}),
+      ])
+      // One that the user paused or removed meanwhile is not taken by itself.
+      this.#setAccounts(everyone)
+      const start = startWith(this.#accounts, settings)
+      if (this.#chosen || !start.model) return null
+      // While no login has anything left, it stays where the user worked last, like on another agent or an API key.
+      const own = this.#accounts.find(({ id }) => id === this.#account?.id)
+      return leftOf(start.account, start.model) > 0 || !own || isPaused(own) ? start : null
+    } catch {
+      return null // the same without a login that can be used
+    }
+  }
+
+  /**
+   * The user may have chosen since the task was opened here with what it goes on, like in the chat of Vecdo Bot: the next
+   * message takes that, unless they chose something else here.
+   */
+  async #takeSwitch({ chat, workspace }: Task): Promise<void> {
+    const chats = await this.#client.request('chat.list', { workspaceId: workspace.id })
+    const next = chats.find(({ id }) => id === chat.id)?.next
+    const account = this.#accounts.find(({ id }) => id === next?.accountId)
+    if (!next || !account || this.#picked() !== this.#given) return
+    this.#use(account, next.model, next.effort)
+    this.#given = this.#picked()
+  }
+
+  #picked = (): string => [this.#account?.id, this.#model, this.#effort].join(' ')
 
   /** The effort stays when the model has it too. */
   #use(account: Account | null, model: string | null, effort: Effort | null = this.#effort): void {
@@ -903,7 +976,7 @@ class App {
     const projectOf = ({ projectId }: Workspace) => projects.find((p) => p.id === projectId)?.name ?? ''
     const newest = tasks.toSorted((a, b) => (b.chat.lastTurn?.createdAt ?? 0) - (a.chat.lastTurn?.createdAt ?? 0))
     return newest.map(({ chat, workspace }) => {
-      const status = waitsForUser(chat) ? 'waiting for you' : chat.status
+      const status = waitsForUser(chat) ? 'waiting for you' : chat.lined ? GOES_ON_SOON.toLowerCase() : chat.status
       const who = chat.lastTurn ? this.#nameOf(chat.lastTurn.accountId) : ''
       return {
         value: chat.id,
@@ -947,7 +1020,11 @@ class App {
       const todo = todoOf(chat)
       if (todo) items.push({ value: chat.id, label: taskName(workspace), description: todo.text })
     }
-    if (items.length === 0) return this.#transcript.say('Nobody waits for you.')
+    if (items.length === 0) {
+      const bot = await this.#client.request('bot.get', {}).catch(() => null)
+      const aside = bot?.board?.aside ?? []
+      return this.#transcript.say(`Nobody waits for you.${aside.length > 0 ? ` ${asideNote(aside.length)}` : ''}`)
+    }
     const id = await this.#pick('Waiting for you', items)
     const task = tasks.find(({ chat }) => chat.id === id)
     if (task && task.chat.id !== this.#task?.chat.id) await this.#open(task)
@@ -959,6 +1036,15 @@ class App {
     this.#turn = null
     this.#animate()
     this.#tui.terminal.setTitle(APP.name)
+    await this.#ready
+    const start = await this.#nextStart()
+    // The user may have opened another task meanwhile. That keeps its login, and these words still begin a new one.
+    if (text) {
+      this.#task = null
+      this.#turn = null
+    }
+    if (start && !this.#task) this.#use(start.account, start.model, start.effort)
+    this.#tui.requestRender()
     if (text) await this.#send(text)
   }
 
@@ -1015,6 +1101,7 @@ class App {
       )
     }
     this.#use(account, choice.model, choice.effort)
+    this.#chosen = true
     this.#check(account.id)
     this.#tui.requestRender()
   }
@@ -1039,7 +1126,10 @@ class App {
     if (items.length === 0) return this.#transcript.say('The account does not say which models it has.')
     const title = `Models of ${this.#account ? this.#nameOf(this.#account.id) : ''}`
     const id = name ? this.#one(name, items, 'model') : await this.#pick(title, items, this.#model ?? '')
-    if (id) this.#use(this.#account, id)
+    if (id) {
+      this.#use(this.#account, id)
+      this.#chosen = true
+    }
     this.#tui.requestRender()
   }
 
@@ -1070,22 +1160,29 @@ class App {
       : await this.#pick('Effort, more is better and uses up the plan faster', items, this.#effort ?? 'default')
     if (!level) return
     this.#use(this.#account, this.#model, level === 'default' ? null : Effort.parse(level))
+    this.#chosen = true
     this.#transcript.say(`Effort: ${this.#effortName() || 'what the CLI chooses'}, from the next message on.`)
     this.#tui.requestRender()
   }
 
   async #showStatus(): Promise<void> {
     const task = this.#task
-    const { autoSwitch } = await this.#client.request('settings.get', {})
+    const settings = await this.#client.request('settings.get', {})
+    const { autoSwitch } = settings
     const rows: [string, string][] = []
     if (task) {
       const { workspace } = task
       const project = (await this.#client.request('project.list', {})).find((p) => p.id === workspace.projectId)
       const [chat] = (await this.#client.request('chat.list', { workspaceId: workspace.id })).slice(-1)
-      rows.push(['Task', `${taskName(workspace)} · ${chat?.status ?? 'new'}`])
+      const status = chat?.lined ? GOES_ON_SOON.toLowerCase() : (chat?.status ?? 'new')
+      rows.push(['Task', `${taskName(workspace)} · ${status}`])
       rows.push(['Branch', workspace.branch])
       rows.push(['Folder', workspace.path.replace(homedir(), '~')])
-      if (project) rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
+      if (project) {
+        rows.push(['Project', `${project.name} · ${project.path.replace(homedir(), '~')}`])
+        const asks = hasFullPermission(settings, project) ? `${FULL_PERMISSION} · vecdo log` : ASK_ME_FIRST
+        rows.push(['Permissions', `${asks} · vecdo ask`])
+      }
       const { files } = await this.#client.request('workspace.changes', { id: workspace.id })
       rows.push(['Changed', files.length ? `${files.length} files, ${lineCount(files)} · /diff` : 'nothing yet'])
       if (chat?.context) rows.push(['Context', describeContext(chat.context)])
@@ -1151,12 +1248,18 @@ class App {
     this.#tui.requestRender()
   }
 
-  #stop(): void {
-    if (!this.#turn) {
-      this.#transcript.say('Nothing is running.')
-      return
-    }
-    this.#client.request('turn.stop', { id: this.#turn.id }).catch((error) => this.#complain(error))
+  /** Stops what runs in the open task, or what waits there for its turn to go on by itself, as the engine says it now. */
+  async #stop(quietly = false): Promise<void> {
+    const chatId = this.#task?.chat.id
+    const running = this.#turn?.id
+    const chats = running || !chatId ? [] : await this.#client.request('chat.list', {})
+    const chat = chats.find(({ id }) => id === chatId)
+    const id = running ?? (chat?.lined ? chat.lastTurn?.id : undefined)
+    if (id) {
+      await this.#client.request('turn.stop', { id })
+      if (!running) this.#transcript.say('Stopped. It does not go on by itself.')
+    } else if (!quietly) this.#transcript.say('Nothing is running.')
+    this.#tui.requestRender()
   }
 
   /** Pauses the open task, or with "all" everything that works. */
@@ -1237,13 +1340,15 @@ class App {
       const lines = await resumeTasks(this.#client, [this.#task], { anyway: false, keys: false, screen: true })
       return this.#transcript.say(lines.join('\n'))
     }
-    const cutOff = (await listTasks(this.#client)).filter(({ chat }) => chat.lastTurn?.status === 'interrupted')
-    if (cutOff.length === 0)
-      return this.#transcript.say('Nothing was cut off. Open a task with /tasks to go on with it.')
+    const { cutOff, soon } = cutOffTasks(await listTasks(this.#client))
+    if (cutOff.length === 0) {
+      const what = soon > 0 ? 'What was cut off goes on by itself.' : 'Nothing was cut off.'
+      return this.#transcript.say(`${what} Open a task with /tasks to go on with it now.`)
+    }
     const [first] = cutOff
     for (const { chat } of cutOff) {
       if (!chat.lastTurn) continue
-      const { accountId, model, effort } = chat.lastTurn
+      const { accountId, model, effort } = chat.next ?? chat.lastTurn
       const turn = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: CONTINUE }
       await this.#client.request('turn.start', turn)
     }

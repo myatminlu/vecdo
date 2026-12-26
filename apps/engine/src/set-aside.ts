@@ -1,0 +1,91 @@
+import type { Decision, Turn } from '@vecdo/protocol'
+import { noOf, WaysTold } from './aside.ts'
+import { DROPPED, NOT_THERE, THERE_MS, TOO_MUCH, TRIES_ON, WIRES } from './authority.ts'
+import type { Decisions } from './decisions.ts'
+import type { IsTheirs } from './full-permission.ts'
+import type { NewDecision, Store } from './store.ts'
+
+// What becomes of what only the user decides, in a task that they lead themselves with full permission, as the owner
+// decided on 2026-12-25: it never waits for them. The task is told how to do the same so that nobody has to be asked,
+// once in a turn for each way, else it goes on their list (aside.ts), and the task does all the rest. "Do it" and "Drop"
+// there are the same as for a task of Vecdo Bot (let-do.ts), which does this for its own tasks (authority.ts).
+//
+// It is Vecdo's no and nobody's answer: it allows nothing and teaches nothing. A task that wants too much of it is
+// paused by itself, by the same numbers as one of Vecdo Bot, and only the user lets it go on.
+
+export class SetAside {
+  readonly #store: Store
+  readonly #decisions: Pick<Decisions, 'setAsideNow'>
+  readonly #pause: (turnId: string, why: string) => void
+  readonly #now: () => number
+  readonly #ways = new WaysTold()
+  /** The turn of each chat that was paused for too much, so that it is paused once. */
+  readonly #paused = new Map<string, string>()
+
+  constructor(parts: {
+    store: Store
+    decisions: Pick<Decisions, 'setAsideNow'>
+    /** Pauses a turn, so that only the user lets its task go on, and says why in its chat. */
+    pause: (turnId: string, why: string) => void
+    now?: (() => number) | undefined
+  }) {
+    this.#store = parts.store
+    this.#decisions = parts.decisions
+    this.#pause = parts.pause
+    this.#now = parts.now ?? Date.now
+  }
+
+  /** Whether what only the user decides is set aside here in the task of a chat, and not by the gate of Vecdo Bot. */
+  takes(chatId: string): boolean {
+    return this.#store.setsAside(chatId) && !this.#store.ledByBot(chatId)
+  }
+
+  /** Keeps it, without asking anybody, and gives the answer to it, which allows nothing. */
+  put(turn: Turn, decision: NewDecision, { why, way }: IsTheirs): string {
+    const answer = noOf(decision)
+    let tooMuch: string | null = null
+    this.#store.addUnasked(turn, decision, answer, (asked) => {
+      const dropped = this.#store.droppedAside(asked) !== undefined
+      tooMuch = this.#tooMuch(turn, asked)
+      const itsWhy = dropped ? DROPPED : why
+      return {
+        why: tooMuch ? `${itsWhy} ${tooMuch}` : itsWhy,
+        way: way && !dropped && !tooMuch && this.#ways.isNew(turn.id, way) ? way : null,
+      }
+    })
+    // Once for a turn, which ends its step first and may want more until then.
+    if (tooMuch && this.#paused.get(turn.chatId) !== turn.id) {
+      this.#paused.set(turn.chatId, turn.id)
+      this.#pause(turn.id, tooMuch)
+    }
+    return answer
+  }
+
+  /**
+   * Whether a task wanted so many different things in this turn, and did not get them, that one more pauses it: why, else
+   * `null`. The same step counts once, until it is tried too often.
+   */
+  #tooMuch(turn: Turn, asked: Decision): string | null {
+    if (this.#store.triesAside(asked).here >= WIRES.row) return TRIES_ON
+    const since = Math.max(this.#now() - WIRES.rowMs, turn.createdAt)
+    const { most, why } = TOO_MUCH.wants
+    const stepOf = ({ category, title, detail }: Decision) => JSON.stringify([category, title, detail])
+    const steps = new Set(
+      this.#store
+        .listDecisions({ status: 'answered', chatId: turn.chatId })
+        .filter(({ category, byVecdo, createdAt }) => byVecdo && category !== 'question' && createdAt >= since)
+        // Not what they let it do since.
+        .filter(({ aside }) => aside?.state !== 'used' && aside?.state !== 'allowed')
+        .map(stepOf),
+    )
+    steps.delete(stepOf(asked))
+    return steps.size >= most ? why : null
+  }
+
+  /** What the user let a task ask from their list, and nobody answered for a while, stands there again. */
+  tick(): void {
+    for (const { id, chatId, aside, createdAt } of this.#store.listDecisions({ status: 'waiting' }))
+      if (aside?.state === 'allowed' && this.takes(chatId) && Math.abs(this.#now() - createdAt) >= THERE_MS)
+        this.#decisions.setAsideNow(id, NOT_THERE)
+  }
+}

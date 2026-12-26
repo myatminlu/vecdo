@@ -292,6 +292,7 @@ export class AntigravityAdapter implements AgentAdapter {
         cancel?.()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
     }
   }
 
@@ -751,6 +752,8 @@ async function* follow(
       if (!line.includes('_chunk"')) input.log(line)
       if (method !== 'session/update') return
       heard?.()
+      const result = antigravityResult(params.update)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       push(...parser.parse(params.update))
     })
     .finally(() => {
@@ -818,6 +821,19 @@ async function* follow(
 
 class UnknownModel extends Error {}
 
+/** How a tool of Antigravity ended, with what it gave the agent, as the Agent Client Protocol has it. */
+export function antigravityResult(update: Json): { tool: string; ok: boolean; printed: string } | null {
+  const { sessionUpdate, toolCallId, status, content, rawOutput } = update ?? {}
+  if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return null
+  if ((status !== 'completed' && status !== 'failed') || typeof toolCallId !== 'string') return null
+  const texts = Array.isArray(content) ? content.map((part) => part?.content?.text) : []
+  const printed = texts.filter((text) => typeof text === 'string').join('\n')
+  return { tool: toolCallId, ok: status === 'completed', printed: printed || outputIn(rawOutput) }
+}
+
+/** The output of a command where the CLI gives it only as it has it itself. */
+const outputIn = (raw: unknown): string => (typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : '')
+
 function failureOf(error: unknown): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] | null {
   if (error instanceof UnknownModel) return 'model_unavailable'
   if (!(error instanceof RpcError)) return null
@@ -841,7 +857,7 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const shell = process.platform === 'win32' ? 'powershell' : 'sh'
     const permission = await permit(
       command,
-      args?.Cwd,
+      args?.Cwd ?? null,
       about,
       shell,
       typeof toolCallId === 'string' ? toolCallId : undefined,

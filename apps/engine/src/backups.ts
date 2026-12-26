@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, type Stats, statSync } from 'node:fs'
 import { mkdir, statfs } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -23,8 +23,10 @@ import { type FindServer, TookTooLong } from './database-servers.ts'
 import { shown } from './databases.ts'
 import { type DatabaseAt, keyOfDatabase } from './databases-taken.ts'
 import { envFilesIn, stampOf } from './env-files.ts'
+import { forgetWorktree } from './forget-worktree.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
+import { notCommitted } from './not-committed.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
 import { isInside, sshCommand } from './platform.ts'
 import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
@@ -84,23 +86,146 @@ async function gitOnRefs(cwd: string, refs: string[], args: string[], more = fal
 /** Lists of a folder with many files are longer than the 1 MB that `git` takes. */
 const LISTS = 256 * 1024 * 1024
 
+type Unlooked = 'skip-worktree' | 'assume-unchanged'
+const UNLOOKED: Unlooked[] = ['skip-worktree', 'assume-unchanged']
+
+/** A file or a submodule that an index names. */
+interface Listed {
+  path: string
+  mode: string
+  /** The object that the index has of it. */
+  sha: string
+  /** The folder of another repository, of which the index has only the commit. */
+  submodule: boolean
+  /** Git was told not to look at it, by the names of `update-index`: `skip-worktree` and `assume-unchanged`. */
+  unlooked: Unlooked[]
+}
+
+/** What the index of a folder names. `env`: with another index than its own. */
+export async function listedIn(cwd: string, env: Record<string, string> = {}): Promise<Listed[]> {
+  // "H 100644 <object> 0\t<path>": S and small letters are what git does not look at.
+  return (await gitWith(cwd, ['--no-optional-locks', 'ls-files', '--stage', '-v', '-z'], '', env))
+    .split('\0')
+    .flatMap((entry) => {
+      const [, tag = '', mode = '', sha = '', path = ''] = /^(\S) (\d+) (\w+) \d\t(.*)$/s.exec(entry) ?? []
+      const unlooked = UNLOOKED.filter((one) => (one === 'skip-worktree' ? /S/i : /[a-z]/).test(tag))
+      return path ? [{ path, mode, sha, submodule: mode === '160000', unlooked }] : []
+    })
+}
+
+/** How a system says that a file is where a folder of a path was. Windows only says that nothing is there. */
+const isNoFolder = (error: unknown) => ['ENOTDIR', 'ELOOP'].includes((error as NodeJS.ErrnoException).code ?? '')
+
+/** What is at a path that an index names: `null` when nothing is, and `blocked` when a file is where its folder was. */
+function lookAt(cwd: string, path: string): Stats | 'blocked' | null {
+  try {
+    return lstatSync(join(cwd, path), { throwIfNoEntry: false }) ?? null
+  } catch (error) {
+    if (isNoFolder(error)) return 'blocked'
+    throw error
+  }
+}
+function foundAt(cwd: string, path: string): Stats | null {
+  const found = lookAt(cwd, path)
+  return found === 'blocked' ? null : found
+}
+
+/**
+ * Whether something stands in the way of what git writes at a path that an index names: what is there, or a file where
+ * its folder was. Of such a file Windows says only that nothing is there, so the folders above are looked at too, each
+ * of them once (`above`).
+ */
+function isInTheWay(cwd: string, path: string, above: Map<string, boolean>): boolean {
+  return lookAt(cwd, path) !== null || isBehindFile(cwd, path, above)
+}
+
+/** Whether the nearest thing that is there above a path is no folder. */
+function isBehindFile(cwd: string, path: string, known: Map<string, boolean>): boolean {
+  const above = dirname(path)
+  if (above === '.' || above === path) return false
+  const before = known.get(above)
+  if (before !== undefined) return before
+  let behind: boolean
+  try {
+    const found = statSync(join(cwd, above), { throwIfNoEntry: false })
+    behind = found ? !found.isDirectory() : isBehindFile(cwd, above, known)
+  } catch (error) {
+    if (!isNoFolder(error)) throw error
+    behind = true
+  }
+  known.set(above, behind)
+  return behind
+}
+
+const isThere = (cwd: string, { path }: Listed): boolean => foundAt(cwd, path) !== null
+
+/**
+ * The files of a folder that differ from its index although git says that nothing changed, because it was told not to
+ * look at them, like a setting that somebody changed for themselves. One that is not there is none: a sparse checkout
+ * leaves many out in the same way.
+ */
+export async function changedUnlooked(cwd: string): Promise<string[]> {
+  const files = (await listedIn(cwd)).filter(({ unlooked, submodule }) => unlooked.length > 0 && !submodule)
+  const there = files.flatMap((file) => {
+    const found = foundAt(cwd, file.path)
+    return found ? [{ ...file, plain: found.isFile() && isOneLine(file.path) }] : []
+  })
+  const plain = there.filter((file) => file.plain)
+  if (plain.length === 0) return there.map(({ path }) => path)
+  const names = plain.map(({ path }) => `${path}\n`).join('')
+  const now = (await gitWith(cwd, ['hash-object', '--stdin-paths'], names)).split('\n')
+  const same = new Set(plain.filter(({ sha }, n) => now[n] === sha))
+  return there.filter((file) => !same.has(file)).map(({ path }) => path)
+}
+
+/**
+ * Whether git reads a path in a list of lines as it is: it takes one that begins with a quote for one that is quoted, and
+ * the last sign of `Icon\r`, as macOS names the icon of a folder, for the end of a line of Windows.
+ */
+const isOneLine = (path: string) => !/\n|\r$/.test(path) && !path.startsWith('"')
+
+/** The hash of each of these files as it is on the disk, without what the filters of git make of it. */
+async function hashesOf(cwd: string, paths: string[]): Promise<string[]> {
+  const names = paths.map((path) => `${path}\n`).join('')
+  return (await gitWith(cwd, ['hash-object', '--no-filters', '--stdin-paths'], names)).split('\n')
+}
+
 /**
  * `git add --all` of the engine, outside the guard, without the submodules of the index: git looks into each one that it
  * adds, with the settings of the git folder that its `.git` file names, which an agent can make in its workspace, like
  * a filter, whose program would run here (the review of 2026-12-11). No setting keeps `add` out of them, unlike the
  * other commands (`UNGUARDED_GIT`). A submodule whose commit a task changed is added by the agent itself.
+ *
+ * With the files that git was told not to look at, when they are there: what changed in one is in no commit, and nobody
+ * is told of it. `env` names an index of the engine's own, so that the one of the folder still leaves them alone. And with
+ * those that a sparse checkout leaves out and that are there all the same, which `add` passes over without a word.
  */
-export async function addAll(cwd: string, env: Record<string, string>): Promise<void> {
-  const submodules = (await gitWith(cwd, ['ls-files', '--stage', '-z'], '', env))
-    .split('\0')
-    .filter((entry) => entry.startsWith('160000 '))
-    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-  const paths = ['.', ...submodules.map((path) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
-  await gitWith(cwd, ['add', '--all', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+export async function addAll(cwd: string, env: { GIT_INDEX_FILE: string } & Record<string, string>): Promise<void> {
+  const listed = await listedIn(cwd, env)
+  const unlooked = listed.filter((file) => file.unlooked.length > 0 && isThere(cwd, file))
+  await tellToLook(cwd, unlooked, true, env)
+  const submodules = listed.filter(({ submodule }) => submodule)
+  const paths = ['.', ...submodules.map(({ path }) => `:(exclude,literal)${path}`)].map((path) => `${path}\0`).join('')
+  await gitWith(cwd, ['add', '--all', '--sparse', '--pathspec-from-file=-', '--pathspec-file-nul'], paths, env)
+}
+
+/** Has an index look at these files again, or leave them alone as it did before. */
+async function tellToLook(
+  cwd: string,
+  files: Listed[],
+  look: boolean,
+  env: Record<string, string> = {},
+): Promise<void> {
+  // Git does only one of the two at a time.
+  for (const one of UNLOOKED) {
+    const names = files.filter(({ unlooked }) => unlooked.includes(one)).map(({ path }) => `${path}\0`)
+    if (names.length > 0)
+      await gitWith(cwd, ['update-index', `--${look ? 'no-' : ''}${one}`, '-z', '--stdin'], names.join(''), env)
+  }
 }
 
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
-function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
+export function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const command = [...unguardedGit(cwd), ...args]
     const options = { env: gitEnv({ ...process.env, ...env }), maxBuffer: LISTS }
@@ -150,14 +275,23 @@ export async function keepPlain(repository: string): Promise<void> {
  * track, like the videos an agent made, are then not read again before every message, only those that changed: git read
  * about 1.6 s per GB of them each time. It starts again from the index of the worktree when what that tracks has
  * changed, and leaves out again what git leaves out now, so that the tree is the same as one made afresh.
+ *
+ * `whole`: every file is read, for the last copy of a folder that goes. Git takes a file whose size and time are those in
+ * its index for the one that the index names, and an index can say so of a file that is another one. One that is as git
+ * checked it out stays as it was committed, see `asCheckedOut`.
  */
-export async function currentTree(path: string, index: string, keep = false): Promise<string> {
+export async function currentTree(
+  path: string,
+  index: string,
+  { keep = false, whole = false }: { keep?: boolean; whole?: boolean } = {},
+): Promise<string> {
   try {
-    return await treeOf(path, index, keep)
+    if (whole) forgetTree(index)
+    return await treeOf(path, index, keep, whole)
   } catch (error) {
     if (!keep) throw error
     forgetTree(index) // made afresh, as the next copy would be
-    return treeOf(path, index, keep)
+    return treeOf(path, index, keep, whole)
   }
 }
 
@@ -184,7 +318,7 @@ export async function treeAfresh(path: string, index: string): Promise<string> {
  */
 const INDEX_LIMIT = 256 * 1024 * 1024
 
-async function treeOf(path: string, index: string, keep: boolean): Promise<string> {
+async function treeOf(path: string, index: string, keep: boolean, whole: boolean): Promise<string> {
   const current = resolve(path, await git(path, ['rev-parse', '--git-path', 'index']))
   const tracked = keep ? await gitWith(path, ['ls-files', '--stage', '-z'], '') : ''
   const seed = `${index}.tracked`
@@ -198,11 +332,14 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     rmSync(index, { force: true })
     // Only the changed files have to be read again. Only from the file itself and as a new file, never through a link
     // put in the place of either, and never waiting for a pipe: the agent may write the folder of its worktree.
-    copyOwn(current, index, { limit: INDEX_LIMIT })
+    if (whole) await namedAnew(path, index)
+    else copyOwn(current, index, { limit: INDEX_LIMIT })
   }
   const own = { ...US, GIT_INDEX_FILE: index }
+  const named = whole ? await listedIn(path, own) : []
   try {
     await addAll(path, own)
+    if (whole) await asCheckedOut(path, index, named)
     if (keep) await leaveOutIgnored(path, index, tracked)
     const tree = await git(path, ['write-tree'], own)
     // Git builds the tree of a kept index from what it remembers of the last one, which may be cleaned up meanwhile.
@@ -211,6 +348,87 @@ async function treeOf(path: string, index: string, keep: boolean): Promise<strin
     return tree
   } finally {
     if (!keep) rmSync(index, { force: true })
+  }
+}
+
+/**
+ * Makes an index that names what that of a folder names, and knows nothing of the files themselves, so that git reads each
+ * of them. What a sparse checkout left out stays named, as if it were there.
+ */
+async function namedAnew(path: string, index: string): Promise<void> {
+  const own = { GIT_INDEX_FILE: index }
+  const named = await gitWith(path, ['--no-optional-locks', 'ls-files', '--stage', '-z'], '')
+  await gitWith(path, ['update-index', '-z', '--index-info'], named, own)
+  const out = (await listedIn(path)).filter((file) => file.unlooked.length > 0 && !isThere(path, file))
+  const names = out.map((file) => `${file.path}\0`).join('')
+  if (names) await gitWith(path, ['update-index', '--skip-worktree', '-z', '--stdin'], names, own)
+}
+
+/**
+ * A file that is not as the commit has it is compared with what git makes of that in a checkout up to this size: line
+ * ends and the like are of texts.
+ */
+const CHECKED_OUT_BYTES = 10 * 1024 * 1024
+
+/**
+ * Has an index name the files that are as git checked them out as it did before, `named`. Git would commit some of them
+ * otherwise although nobody changed them, and `git status` says so too: a `gradlew.bat` that was committed with the line
+ * ends of Windows before `.gitattributes` had `eol=crlf`, or a notebook from before the filter that empties it. They are
+ * the same when a checkout of the commit makes the very bytes that are there now. That the commit has these bytes is not
+ * enough: where the task has new attributes since, a checkout makes others of them, or fails.
+ */
+async function asCheckedOut(path: string, index: string, named: Listed[]): Promise<void> {
+  const own = { ...US, GIT_INDEX_FILE: index }
+  const now = new Map((await listedIn(path, own)).map((file) => [file.path, file]))
+  const others = named.flatMap((file) => {
+    const other = now.get(file.path)
+    if (!other || other.sha === file.sha || file.submodule || !isOneLine(file.path)) return []
+    const found = foundAt(path, file.path)
+    return found?.isFile() ? [{ ...file, mode: other.mode, size: found.size }] : []
+  })
+  if (others.length === 0) return
+  const hashes = await hashesOf(
+    path,
+    others.map((file) => file.path),
+  )
+  const files = others
+    .map((file, n) => ({ ...file, here: hashes[n] ?? '' }))
+    .filter(({ here, sha, size }) => here === sha || size <= CHECKED_OUT_BYTES)
+  const same = await sameInCheckout(path, index, files)
+  if (same.length === 0) return
+  await gitWith(path, ['update-index', '-z', '--index-info'], entriesOf(same), own)
+}
+
+const entriesOf = (files: Pick<Listed, 'mode' | 'sha' | 'path'>[]) =>
+  files.map(({ mode, sha, path }) => `${mode} ${sha} 0\t${path}\0`).join('')
+
+/** A file of a folder, with the hash of its bytes as they are there now. */
+type Here = Listed & { here: string }
+
+/**
+ * Those of the files that are byte for byte what git makes of the commit, once it has checked them out elsewhere. None
+ * when git cannot, like with a filter that fails: they stay as `add` read them.
+ */
+async function sameInCheckout(path: string, index: string, files: Here[]): Promise<Here[]> {
+  if (files.length === 0) return []
+  const [names, folder] = [`${index}.named`, `${index}.out`]
+  // The filter of git-lfs asks no server for a file that is not here.
+  const own = { ...US, GIT_INDEX_FILE: names, GIT_LFS_SKIP_SMUDGE: '1' }
+  try {
+    rmSync(names, { force: true })
+    await gitWith(path, ['update-index', '-z', '--index-info'], entriesOf(files), own)
+    await gitWith(path, ['checkout-index', '--all', '--quiet', `--prefix=${folder}/`], '', own)
+    const made = await hashesOf(
+      path,
+      files.map((file) => join(folder, file.path)),
+    )
+    return files.filter(({ here }, n) => made[n] === here)
+  } catch (error) {
+    console.error(`Vecdo could not see what git makes of the files of ${path}`, error)
+    return []
+  } finally {
+    rmSync(names, { force: true })
+    rmSync(folder, { recursive: true, force: true })
   }
 }
 
@@ -259,6 +477,62 @@ async function stillThere(path: string, index: string, tracked: string): Promise
   return !/ missing$/m.test(answers)
 }
 
+/** Puts a branch and the files of its folder to what a commit of `save` has. */
+async function putBack(path: string, branch: string, commit: string): Promise<void> {
+  // The branch itself on that commit first: a task could have made it name another branch, like main, which checkout
+  // and reset would then move instead.
+  const ref = `refs/heads/${branch}`
+  const before = await git(path, ['rev-parse', '--verify', '--quiet', ref]).catch(() => null)
+  await vecdoChanges(path, ref)
+  try {
+    await gitOnRefs(path, [ref], ['update-ref', '--no-deref', ref, commit])
+    await gitOnRefs(path, [ref], ['checkout', '--quiet', '--force', branch], true)
+    await gitOnRefs(path, [ref], ['reset', '--quiet', '--hard', commit], true)
+    await git(path, ['clean', '--quiet', '-d', '--force'])
+    await writeLeftOut(path, commit)
+    // What was not committed then is not committed now.
+    await gitOnRefs(path, [ref], ['reset', '--quiet', '--mixed', `${commit}^`], true)
+  } catch (error) {
+    // The branch is not left on a commit of Vecdo's own, which has what was never committed: the next Restore would take
+    // it for work of the task, and a push would send it. Only while it is still there.
+    if (before)
+      await gitOnRefs(path, [ref], ['update-ref', '--no-deref', ref, before, commit]).catch((again) => {
+        if (!(again instanceof NotKept)) console.error(`${branch} may be on a commit of Vecdo's own`, again)
+      })
+    if (error instanceof NotKept) throw new RequestError('invalid', `It could not be put back: ${error.message}`)
+    throw error
+  }
+}
+
+/**
+ * Writes what a commit of `save` has beyond the one before it where a sparse checkout leaves it out: git passes over it
+ * without a word, and nothing would say that work of the task is not back.
+ */
+async function writeLeftOut(path: string, commit: string): Promise<void> {
+  const listed = await listedIn(path)
+  if (!listed.some(({ unlooked }) => unlooked.includes('skip-worktree'))) return
+  const changed = ['diff-tree', '-r', '-z', '--name-only', '--no-renames', '--diff-filter=d', `${commit}^`, commit]
+  const names = await gitWith(path, changed, '')
+  if (!names) return
+  const write = ['checkout', '--quiet', '--force', '--ignore-skip-worktree-bits', '--pathspec-from-file=-']
+  await gitWith(path, [...write, '--pathspec-file-nul', commit], names, { GIT_LITERAL_PATHSPECS: '1' })
+}
+
+/** Has the index of a folder leave these files alone again, as far as it still names them. Never throws. */
+async function leaveAlone(path: string, files: Listed[]): Promise<void> {
+  if (files.length === 0) return
+  try {
+    const named = new Set((await listedIn(path)).map((file) => file.path))
+    await tellToLook(
+      path,
+      files.filter((file) => named.has(file.path)),
+      false,
+    )
+  } catch (error) {
+    console.error(`Git may look again at files of ${path} that it was told to leave alone`, error)
+  }
+}
+
 /**
  * A folder of a task whose copies are kept: its own, or its folder of another repository of its project.
  */
@@ -304,12 +578,12 @@ export class Backups {
 
   /**
    * Keeps all branches, and the files of the folder as they are now, also the ones that were never committed. Returns
-   * the tree of the files.
+   * the tree of the files. `whole`: see `currentTree`.
    */
-  async save(kept: Kept, name: string): Promise<string> {
+  async save(kept: Kept, name: string, { whole = false }: { whole?: boolean } = {}): Promise<string> {
     const backup = await this.#repository(kept)
     const { path } = kept
-    const tree = await currentTree(path, this.#indexOf(kept), kept.plain)
+    const tree = await currentTree(path, this.#indexOf(kept), { keep: kept.plain, whole })
     // The copy before, as a second parent: git then sends the backup only what is new. Else it sent every file that the
     // worktree does not track again each time, like all the videos an agent had made. Undo goes by the first parent.
     const before = await this.#latest(kept, backup, path)
@@ -354,20 +628,17 @@ export class Backups {
       throw new RequestError('not_found', 'Nothing was kept for this turn')
     }
     const commit = await git(path, ['rev-parse', 'FETCH_HEAD'])
-    // The branch itself on that commit first: a task could have made it name another branch, like main, which checkout
-    // and reset would then move instead.
-    const ref = `refs/heads/${kept.branch}`
-    await vecdoChanges(path, ref)
+    // What git was told not to look at was kept too, and stands in the way of what comes in its place, as does a file
+    // where its folder was.
+    const above = new Map<string, boolean>()
+    const unlooked = (await listedIn(path)).filter(
+      (file) => file.unlooked.length > 0 && isInTheWay(path, file.path, above),
+    )
     try {
-      await gitOnRefs(path, [ref], ['update-ref', '--no-deref', ref, commit])
-      await gitOnRefs(path, [ref], ['checkout', '--quiet', '--force', kept.branch], true)
-      await gitOnRefs(path, [ref], ['reset', '--quiet', '--hard', commit], true)
-      await git(path, ['clean', '--quiet', '-d', '--force'])
-      // What was not committed then is not committed now.
-      await gitOnRefs(path, [ref], ['reset', '--quiet', '--mixed', `${commit}^`], true)
-    } catch (error) {
-      if (error instanceof NotKept) throw new RequestError('invalid', `It could not be put back: ${error.message}`)
-      throw error
+      await tellToLook(path, unlooked, true)
+      await putBack(path, kept.branch, commit)
+    } finally {
+      await leaveAlone(path, unlooked)
     }
   }
 
@@ -376,6 +647,20 @@ export class Backups {
     const backup = join(this.#root, `${kept.backup}.git`)
     if (!existsSync(backup)) return null
     return git(backup, ['rev-parse', '--verify', '--quiet', `${refOf(kept, name)}^`]).catch(() => null)
+  }
+
+  /**
+   * Brings the commits of what `save` kept under this name into `repository` when git has cleaned them up there, like
+   * those of a branch that was deleted since, so that the branch can start there again.
+   */
+  async bring(kept: Kept, name: string, repository: string): Promise<void> {
+    const head = await this.headOf(kept, name)
+    if (!head) return
+    const there = await git(repository, ['cat-file', '-e', `${head}^{commit}`]).then(
+      () => true,
+      () => false,
+    )
+    if (!there) await git(repository, ['fetch', '--quiet', '--no-tags', this.folderOf(kept.backup), refOf(kept, name)])
   }
 
   /**
@@ -1099,7 +1384,7 @@ export class Backups {
       ({ path }, n) =>
         !named.some((other, m) => m !== n && isInside(other.path, path) && (other.path !== path || m < n)),
     )
-    if (tops.length === 0) throw new NotKept('nothing of it is there')
+    if (tops.length === 0) throw new NothingThere('nothing of it is there')
     let bytes = 0
     let entries = 0
     let folders = 0
@@ -1215,7 +1500,7 @@ export class Backups {
       if (!sha) throw new NotKept(`there is no branch ${goes.renamed}`)
       renamed = { name: goes.renamed, sha, to: names[0] ?? '', ...(await upstreamOf(folder, goes.renamed)) }
     }
-    if (branches.length === 0 && !renamed) throw new NotKept('there is no such branch')
+    if (branches.length === 0 && !renamed) throw new NothingThere('there is no such branch')
     const shas = [...branches, ...(renamed ? [renamed] : [])].map(({ sha }) => sha)
     const bytes = await onlyBytes(folder, shas, await this.#known(repository, folder))
     // What is on no other branch here and on no server: only that would be lost.
@@ -1305,10 +1590,10 @@ export class Backups {
     const { folder } = goes
     const repository = await this.#repositoryOf(folder, taking)
     const list = await stashOf(folder)
-    if (list.length === 0) throw new NotKept('nothing is stashed')
+    if (list.length === 0) throw new NothingThere('nothing is stashed')
     const taken = goes.entries === 'all' ? list.map((_, n) => n) : goes.entries
     const missing = taken.find((n) => !list[n])
-    if (missing !== undefined) throw new NotKept(`there is no stash entry ${missing}`)
+    if (missing !== undefined) throw new NothingThere(`there is no stash entry ${missing}`)
     // All of them are kept, not only the one that is named: its number is another's when one was added or dropped
     // between this look and the command.
     const shas = list.map(({ sha }) => sha)
@@ -1366,10 +1651,7 @@ export class Backups {
     // temporary one. Any other may be one that the user made, with work of theirs in it.
     const own = isInside(realOf(repository.path) ?? repository.path, path) || isTemporary(path)
     const { head, branch } = found
-    const changed = (await gitWith(path, ['status', '--porcelain', '-z', '--untracked-files=all'], ''))
-      .split('\0')
-      .filter(Boolean)
-      .map((line) => line.slice(3))
+    const changed = (await notCommitted(path, 'all')).map((file) => file.path)
     const ignored = (
       await gitWith(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], '')
     )
@@ -1450,7 +1732,7 @@ export class Backups {
     const all = lists.flatMap(({ list }, n) => list.map((entry) => ({ ...entry, path: `${n}/${entry.path}` })))
     if (digestOf(all) !== items.digest) throw new NotKept('what was kept has changed')
     await this.#bring(row, items.repository, cwd, 0, snapshot)
-    await git(cwd, ['worktree', 'prune'])
+    await forgetWorktree(resolve(cwd, await git(cwd, ['rev-parse', '--git-common-dir'])), path)
     await git(cwd, ['worktree', 'add', '--quiet', '--detach', path, head])
     // On its branch again, when that is where it was and no other folder is on it.
     const at = branch ? await shaOf(cwd, `refs/heads/${branch}`) : ''

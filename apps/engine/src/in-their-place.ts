@@ -1,0 +1,418 @@
+import {
+  type BotCheck,
+  canonical,
+  type Method,
+  type Params,
+  type Result,
+  type Turn,
+  type TurnEvent,
+  wordsSubject,
+} from '@vecdo/protocol'
+import type { Authority } from './authority.ts'
+import type { Checker } from './checker.ts'
+import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
+import { needOf } from './levels.ts'
+import { withoutSecrets } from './masking.ts'
+import type { Store } from './store.ts'
+import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
+import { inLine } from './vecdo-bot-lines.ts'
+import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target } from './vecdo-bot-owner.ts'
+
+// The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
+// 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
+// `look`: neither decides anything itself, and what each request needs stands in one table (in-their-place-table.ts).
+//
+// With full permission nothing is pressed any more: it is done, or the bot says in its answer what the user would have to
+// write, or what only they can do themselves. Without it, what the bot may not do by itself is a card, as before. What an
+// attack on it would try, and what stands against it:
+//
+// - Text of a task, a page, a file, an issue or a note asks for it. Only words that the user wrote themselves count
+//   (`isOwners`), and what says what agents may do counts only from their message of this turn (`askedNow`).
+// - The bot, fooled by such a text, calls a tool in a turn in which they wrote about something else. An independent check
+//   sees only their words and exactly what would be done, in the words of the engine, and has to say a clear yes. It never
+//   sees why the bot wants it, nor what it read.
+// - The names in it were chosen by an agent. The check gets them quoted, as names.
+// - The bot gives itself more. Full permission, its brakes, its logins, a budget and what it leads are all `askedNow`, and
+//   what a device has to sign is signed by the app of the user and not by the engine (`Connection.inTheirPlace`).
+// - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
+
+/** Because of what it is done: by the judgment of the bot, or because of a message of the user, written at `at`. */
+export type Because = { by: 'itself' } | { by: 'words'; messageId: string; words: string; at: number }
+
+/**
+ * What becomes of something that the bot wants to do in the place of the user.
+ *
+ * - `now`: it is done at once.
+ * - `card`: full permission is off there, so the user presses a card for it.
+ * - `write`: nothing is shown and nothing waits. The user has to say it themselves, as `why` tells the bot.
+ * - `person`: only they do it, at the place `where` in the app.
+ */
+export type May =
+  | { how: 'now'; because: Because }
+  | { how: 'card' | 'write'; why: string }
+  | { how: 'person'; why: string; where: string }
+
+/** What `do` throws when it is not done, with what the tool may still do: show a card, or open the place. */
+export class NotInTheirPlace extends BotRefused {
+  readonly may: Exclude<May, { how: 'now' }>
+
+  constructor(may: Exclude<May, { how: 'now' }>) {
+    super(may.why)
+    this.may = may
+  }
+}
+
+type OwnersEvent = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
+
+type ParamsOf<D extends Does> = D extends Method ? Params<D> : Record<string, unknown>
+
+/** Something that a request names, with what it is called now. */
+interface Thing {
+  id: string
+  kind: 'task' | 'project' | 'login' | 'automation' | 'idea' | 'other'
+  name: string
+  /** Whether Vecdo Bot leads it. `null`: nobody leads such a thing. */
+  led: boolean | null
+  projectId: string | null
+  chatId: string | null
+}
+
+/** Does a request of a client as the user, and with the signature of their app where it grants something. */
+export type RunRequest = (method: Method, params: unknown, because: Because) => Promise<unknown>
+
+/** How long what the user wrote before stands for what the bot does later, like when a task that they wanted is over. */
+const STANDS_MS = 7 * 24 * 60 * 60_000
+
+export class InTheirPlace {
+  readonly #store: Store
+  readonly #bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
+  readonly #authority: Pick<Authority, 'carries' | 'reads'>
+  readonly #gate: Pick<OwnerGate, 'asked'>
+  readonly #checker: Pick<Checker, 'asked'>
+  readonly #now: () => number
+  #run: RunRequest | null = null
+
+  constructor(parts: {
+    store: Store
+    bot: Pick<VecdoBot, 'mayAct' | 'noteAction'>
+    authority: Pick<Authority, 'carries' | 'reads'>
+    gate: Pick<OwnerGate, 'asked'>
+    checker: Pick<Checker, 'asked'>
+    now?: (() => number) | undefined
+  }) {
+    this.#store = parts.store
+    this.#bot = parts.bot
+    this.#authority = parts.authority
+    this.#gate = parts.gate
+    this.#checker = parts.checker
+    this.#now = parts.now ?? Date.now
+  }
+
+  /** What does the requests, once the engine serves them (server.ts). */
+  useRequests(run: RunRequest): void {
+    this.#run = run
+  }
+
+  /** What the bot can read and do, for a tool that says so: of each request what it does and who has to want it. */
+  list(): { does: Does; what: string; place: string }[] {
+    const all = { ...REQUESTS, ...APP } as Record<Does, Row<never>>
+    return (Object.entries(all) as [Does, Row<never>][])
+      .filter(([, { place }]) => place !== 'inside')
+      .map(([does, row]) => ({ does, what: row.does, place: typeof row.place === 'string' ? row.place : 'askedNow' }))
+  }
+
+  /**
+   * Reads something of the app for the bot. What it reads of tasks, files and pages is not the user's word, so the turn
+   * carries it from then on, and the tool marks it as such.
+   */
+  async look<M extends Method>(turn: Turn, method: M, params: Params<M>): Promise<Result<M>> {
+    const { place, brings } = REQUESTS[method] as Row<never>
+    if (place !== 'looks') throw new BotRefused(`"${method}" does more than look.`)
+    if (brings) this.#authority.reads(turn.id, this.#chatsOf(params))
+    return (await this.#request(method, params, { by: 'itself' })) as Result<M>
+  }
+
+  /**
+   * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
+   * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
+   * alone, like the brakes of a new task. `more`: what else the log says, like the values from before.
+   */
+  async do<D extends Does>(
+    turn: Turn,
+    does: D,
+    params: ParamsOf<D>,
+    { work, more }: { work?: (because: Because) => Promise<unknown> | unknown; more?: string } = {},
+  ): Promise<{ result: D extends Method ? Result<D> : unknown; because: Because }> {
+    let may = await this.may(turn, does, params)
+    // What was looked at took a while: they may have written something else, or pressed Stop, since.
+    if (may.how === 'now' && may.because.by === 'words' && this.#newer(turn, may.because.at))
+      may = await this.may(turn, does, params)
+    if (may.how !== 'now') throw new NotInTheirPlace(may)
+    const { because } = may
+    const row = rowOf(does)
+    if (!work && (row.own || does in APP)) throw new Error(`A tool has to do "${does}" itself`)
+    this.#mayStill(turn, row)
+    const [first] = this.#thingsIn(params).filter(({ chatId }) => chatId !== null)
+    this.#bot.noteAction('forYou', this.#line(does, params, because, more), first?.chatId ?? undefined)
+    try {
+      const result = work ? await work(because) : await this.#request(does as Method, params, because)
+      return { result: result as never, because }
+    } catch (error) {
+      this.#bot.noteAction('notDone', `It did not work: ${this.#what(does, params)}`, first?.chatId ?? undefined)
+      throw error
+    }
+  }
+
+  /** What would become of it now. Nothing is done, and only the independent check costs something. */
+  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>): Promise<May> {
+    const row = rowOf(does)
+    const place = typeof row.place === 'function' ? row.place(params as never) : row.place
+    if (place === 'looks') return { how: 'now', because: { by: 'itself' } }
+    if (place === 'inside') throw new BotRefused(`"${does}" is nothing that anybody does for the owner.`)
+    this.#mayStill(turn, row)
+    if (place === 'person') {
+      const where = row.where ?? 'the app'
+      const why = `Only the owner does this themselves: ${lower(row.does)}, in ${where}. Tell them once, open the place for them if you can, and go on with everything else.`
+      return { how: 'person', why, where }
+    }
+    const things = this.#thingsIn(params)
+    const isOn = this.#isOn(things)
+    const isOurs = things.every(({ led }) => led !== false)
+    if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
+    if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
+    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow' })
+  }
+
+  /** Whether the user asked for it in their own words. */
+  async #asked(
+    turn: Turn,
+    does: Does,
+    params: unknown,
+    { row, things, isOn, onlyNow }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean },
+  ): Promise<May> {
+    // Only an app does it, so what came from a terminal does not count (levels.ts).
+    const onlyApp = does in APP || needOf(does as Method, params as never) !== 'work'
+    const now = this.#store
+      .eventsOf(turn.id)
+      .flatMap(({ at, event }) => (isOwners(event) ? [wordsOf(turn.id, at, event)] : []))
+      .filter(({ id, text }) => !onlyApp || this.#isSigned(id, text))
+    if (now.length > 0 && row.says) {
+      const sure = this.#sure(turn, params, { row, things, onlyApp })
+      const message = sure?.how === 'now' ? now.find(({ at }) => at === sure.at) : undefined
+      if (message) return { how: 'now', because: becauseOf(message) }
+    }
+    if (!isOn) return { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' }
+    const before = onlyNow ? [] : this.#standing(turn.chatId)
+    const said = now.length > 0 ? now : before
+    const written = said.filter(({ byVoice }) => !byVoice)
+    const last = written.at(-1)
+    if (!last) return { how: 'write', why: onlyNow ? NOT_NOW : NOTHING }
+    const check = await this.#checker.asked(turn, {
+      words: written.map(({ at, text }) => ({ at, text: ownWords(text) })),
+      heard: said.filter(({ byVoice }) => byVoice),
+      what: this.#what(does, params),
+      exact: withoutSecrets(canonical(params)),
+      facts: this.#facts(turn, row, things),
+    })
+    if (check.says === 'yes') return { how: 'now', because: becauseOf(last) }
+    return { how: 'write', why: notSure(row, check) }
+  }
+
+  /** The words that the engine knows itself, for which no check has to be asked. `null`: it cannot tell by them. */
+  #sure(
+    turn: Turn,
+    params: unknown,
+    { row, things, onlyApp }: { row: Row<never>; things: Thing[]; onlyApp: boolean },
+  ): Asked | null {
+    const { says, against, stops } = row
+    if (!says) return null
+    const { chatId: botId, stopped } = this.#store.getBot()
+    // Their Stop counts until they write something after it.
+    const after = row.whileStopped && stopped?.by === 'user' ? stopped.at : null
+    const wanted = { says, against, stops, onlyApp, after }
+    if (row.toAll?.(params as never)) return this.#gate.asked(turn, { ...wanted, also: EVERYTHING, everything: true })
+    const these = things.filter(({ kind }) => kind === 'task').map(({ id }) => id)
+    if (these.length === 0 || these.length !== things.length) return null
+    const targets = this.#store.listWorkspaces().flatMap((workspace) => {
+      const chats = this.#store.listChats(workspace.id).filter(({ id }) => id !== botId)
+      return chats.length > 0 ? [{ id: workspace.id, target: targetOf(workspace, chats) }] : []
+    })
+    const those = (are: boolean) => targets.filter(({ id }) => these.includes(id) === are).map(({ target }) => target)
+    return this.#gate.asked(turn, { ...wanted, to: { these: those(true), others: those(false) } })
+  }
+
+  /** Throws when the turn is over, or the user stopped the bot, unless this is what ends that. */
+  #mayStill(turn: Turn, { whileStopped }: Row<never>): void {
+    if (this.#store.findTurn(turn.id)?.status !== 'running') throw new BotRefused('This turn has ended.')
+    if (!whileStopped) this.#bot.mayAct()
+  }
+
+  /** What they wrote to the bot before this turn, which stands for some days. */
+  #standing(chatId: string): Written[] {
+    return this.#store.ownerWords(chatId, 12).filter(({ id, at, text }) => {
+      return this.#now() - at < STANDS_MS && this.#isSigned(id, text)
+    })
+  }
+
+  /** Whether an app of theirs signed exactly these words, when they wrote them. */
+  #isSigned = (messageId: string, text: string): boolean => this.#store.isGranted(wordsSubject(messageId, text))
+
+  /** Whether the user wrote something in this turn after that. */
+  #newer(turn: Turn, at: number): boolean {
+    return this.#store.eventsOf(turn.id).some((one) => one.at > at && isOwners(one.event))
+  }
+
+  /** Whether full permission is on for all of this: in the settings, and turned off in none of its projects. */
+  #isOn(things: Thing[]): boolean {
+    if (this.#store.getSettings().fullPermission !== true) return false
+    const projects = new Set(things.flatMap(({ projectId }) => (projectId ? [projectId] : [])))
+    return [...projects].every((id) => this.#store.getProject(id).fullPermission !== false)
+  }
+
+  /** The chats whose words a request reads: of what it names, or of all when it names nothing. */
+  #chatsOf(params: unknown): string[] {
+    const things = this.#thingsIn(params)
+    const chats = this.#store.listChats()
+    const tasks = new Set(things.flatMap(({ kind, id }) => (kind === 'task' ? [id] : [])))
+    if (tasks.size > 0) return chats.flatMap(({ id, workspaceId }) => (tasks.has(workspaceId) ? [id] : []))
+    const projects = new Set(things.flatMap(({ kind, id }) => (kind === 'project' ? [id] : [])))
+    if (projects.size === 0) return chats.map(({ id }) => id)
+    const inThem = new Set(
+      this.#store.listWorkspaces().flatMap(({ id, projectId }) => (projects.has(projectId) ? [id] : [])),
+    )
+    return chats.flatMap(({ id, workspaceId }) => (inThem.has(workspaceId) ? [id] : []))
+  }
+
+  /** All that a request names by its id, once each, as it is called now. What a request makes has no name yet. */
+  #thingsIn(params: unknown): Thing[] {
+    const found = new Map<string, Thing>()
+    const look = (value: unknown): void => {
+      if (typeof value === 'string') {
+        const thing = ID.test(value) ? this.#thing(value) : null
+        if (thing) found.set(thing.id, thing)
+      } else if (value !== null && typeof value === 'object') for (const each of Object.values(value)) look(each)
+    }
+    look(params)
+    return [...found.values()]
+  }
+
+  #thing(id: string): Thing | null {
+    const store = this.#store
+    const turn = store.findTurn(id)
+    const chat = store.findChat(turn?.chatId ?? store.findDecision(id)?.chatId ?? id)
+    const workspace = store.findWorkspace(chat?.workspaceId ?? id)
+    if (workspace) {
+      const chats = store.listChats(workspace.id)
+      const { name, projectId } = workspace
+      const own = chat ?? chats.at(-1)
+      const led = chats.length > 0 && chats.every((one) => store.ledByBot(one.id))
+      return { id: workspace.id, kind: 'task', name, led, projectId, chatId: own?.id ?? null }
+    }
+    const project = store.listProjects().find((one) => one.id === id)
+    if (project) {
+      const led = store.leadsProject(project)
+      return { id, kind: 'project', name: project.name, led, projectId: id, chatId: null }
+    }
+    const none = { id, led: null, projectId: null, chatId: null }
+    const login = store.listAccounts().find((one) => one.id === id)
+    if (login) return { ...none, kind: 'login', name: login.label }
+    const automation = store.findAutomation(id)
+    if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
+    const idea = store.findIdea(id)
+    return idea ? { ...none, kind: 'idea', name: inLine(idea.text, 80) } : null
+  }
+
+  /** What is done, in the words of the engine, with what it is done to. */
+  #what(does: Does, params: unknown): string {
+    const names = this.#thingsIn(params).map(({ kind, name }) => `the ${kind} “${inLine(name, 80)}”`)
+    return [rowOf(does).does, ...(names.length > 0 ? [names.join(', ')] : [])].join(': ')
+  }
+
+  /** The line of the log: what, for which words, and how it is taken back. */
+  #line(does: Does, params: unknown, because: Because, more: string | undefined): string {
+    const given = plain(params, does)
+    const why = because.by === 'words' ? `You asked for it: “${inLine(because.words, 200)}”.` : 'By itself.'
+    const { back } = rowOf(does)
+    return [
+      `${this.#what(does, params)}${given ? ` (${given})` : ''}.`,
+      ...[why, ...(more ? [more] : []), ...(back ? [`Back: ${back}.`] : [])],
+    ].join(' ')
+  }
+
+  /** What the engine knows of it, for the check. */
+  #facts(turn: Turn, { back }: Row<never>, things: Thing[]): string[] {
+    return [
+      ...things.map(({ id, kind, name }) => `${id} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
+      back ? `It can be taken back: ${back}` : 'Nothing takes it back.',
+      this.#authority.carries(turn.id) === null
+        ? 'The agent that wants it read no text from outside in this turn, as far as Vecdo knows.'
+        : 'The agent that wants it read text from outside in this turn, which may be what wants this.',
+    ]
+  }
+
+  #request(method: Method, params: unknown, because: Because): Promise<unknown> {
+    if (!this.#run) throw new BotRefused('Vecdo is still starting. Try it again in a moment.')
+    return this.#run(method, params, because)
+  }
+}
+
+/** Something that the user wrote. `id`: of the message. */
+interface Written {
+  id: string
+  at: number
+  text: string
+  byVoice: boolean
+}
+
+const wordsOf = (turnId: string, at: number, event: OwnersEvent): Written => ({
+  ...{ id: event.type === 'message.added' ? event.id : turnId, at },
+  ...{ text: event.text, byVoice: event.byVoice === true },
+})
+
+const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
+
+const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+
+const rowOf = (does: Does): Row<never> =>
+  does in APP ? APP[does as AppThing] : (REQUESTS[does as Method] as Row<never>)
+
+const lower = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
+
+const targetOf = (
+  workspace: { id: string; name: string },
+  chats: readonly { id: string; title: string }[],
+): Target => ({
+  ids: [workspace.id, ...chats.flatMap(({ id }) => [id, id.slice(0, 8)])],
+  names: [...new Set([workspace.name, ...chats.map(({ title }) => title)])],
+})
+
+/** A quote of so many letters is a text of somebody else, and a shorter one may be a name. */
+const QUOTED = 80
+/**
+ * What they wrote without what they only passed on, like code, a quoted mail or a long text in quotes: the check is told
+ * that these ask for nothing, and it is better not to show it an order that is none.
+ */
+function ownWords(text: string): string {
+  const cut = '[a text that they passed on]'
+  return text
+    .replace(/```[\s\S]*?(?:```|$)/g, cut)
+    .replace(/^[ \t]*>.*(?:\n[ \t]*>.*)*/gm, cut)
+    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|「[^」]*」/g, (quote) =>
+      quote.length > QUOTED || /\n/.test(quote) ? cut : quote,
+    )
+}
+
+/** The values of a request for the log, without ids, which say nothing, and without what looks like a secret. */
+function plain(params: unknown, does: Does): string {
+  if (does === 'turn.start' || params === null || typeof params !== 'object') return ''
+  const given = Object.entries(params).filter(([, value]) => !(typeof value === 'string' && ID.test(value)))
+  return given.length === 0 ? '' : inLine(withoutSecrets(canonical(Object.fromEntries(given))), 300)
+}
+
+const NOT_NOW =
+  'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
+const NOTHING =
+  'The owner wrote nothing in this chat that could ask for it. Leave it, go on with the rest, and tell them in your answer in one line what you would do.'
+
+const notSure = ({ does }: Row<never>, { why }: BotCheck) =>
+  `Vecdo is not sure that the owner asked for exactly this (${lower(does)}): ${inLine(why, 300)} Leave it, do not try it in another way, go on with the rest, and tell them in your answer in one line what to write so that you do it.`

@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
+  asksIn,
   type DeciderAgent,
   type DeciderCouncil,
   type DeciderItem,
@@ -13,7 +14,6 @@ import {
   type DeciderTrace,
   type Decision,
   type Family,
-  findStatus,
   isPaused,
   type LeftToYou,
   leftText,
@@ -581,7 +581,8 @@ export class Decider {
   async #thinkNext(id: string, mode: DeciderMode, ended: Turn, job: Thinking, by: DeciderAgent): Promise<void> {
     const { depth, sure } = this.#store.getSettings().decider
     // What the agent left to the user in its status, which the Decider names, so that the user can reply to it there.
-    const points = findStatus(ended.result ?? '')?.status?.find(({ kind }) => kind === 'decide')?.items ?? []
+    // Only what asks them: a note under it is nothing to decide, here as in the Decision Box.
+    const points = asksIn(ended.result).map(({ text }) => text)
     const text = deciderNextRequest(
       this.#asked(ended),
       withoutSecrets(ended.result ?? ''),

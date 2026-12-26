@@ -5,6 +5,7 @@ import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { MOST } from '../src/bot-scripts.ts'
 import { Store } from '../src/store.ts'
+import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import {
   does,
@@ -528,6 +529,28 @@ posix('what it was asked in a turn that a restart ended is asked anew, and nothi
   expect(await log('script')).toEqual([])
   expect(readFileSync(join(await pathOf(shop), 'build.sh'), 'utf8')).toBe('echo hello\n')
   await card(() => true)
+})
+
+posix('with full permission it runs at once, and only without it the bot and the check look at it', async () => {
+  const made = await world({ settings: { fullPermission: true } })
+  const { client, project, shop, run, plan, card, has, checks, log } = made
+  await run()
+  expect((await has('Shop', 'finished')).lastTurn.result).toContain(`${RAN}: ${LINE}`)
+  expect(await client().request('decision.list', { chatId: shop.id })).toEqual([])
+  expect([checks(), await log('script')]).toEqual([[], []])
+  // The log of what was done has it, with that nobody could read it first.
+  expect(await logOf(made, shop.id)).toMatchObject([{ detail: LINE, by: 'fullPermission', unread: true }])
+
+  // Where the project says no to it, it is as without it, also in the same task.
+  await client().request('project.fullPermission', { project: project.id, on: false })
+  plan.answers.push([yes])
+  plan.checks.push(says('yes'))
+  await run()
+  expect(await card(isAnswered)).toMatchObject({ byBot: true, answer: ONCE, detail: LINE })
+  await has('Shop', 'finished')
+  expect(checks()).toHaveLength(1)
+  expect(await log('script')).toHaveLength(1)
+  expect(await logOf(made, shop.id)).toHaveLength(1)
 })
 
 posix('while the owner is not asked, its task tries plain commands first, and only then the bot looks', async () => {

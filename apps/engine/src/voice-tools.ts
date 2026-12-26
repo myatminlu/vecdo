@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import {
   type Account,
+  buttonsOf,
   type Chat,
   type ChatStatus,
   type Decision,
+  holdingOf,
   isPaused,
   methods,
   type Params,
   type Project,
+  RESUME_ALL,
   todoOf,
   type VoiceAction,
   type VoiceHere,
@@ -15,11 +18,12 @@ import {
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
 import type { Decisions } from './decisions.ts'
+import { GOES_ON_ITSELF } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
-import { inLine, shortId, UNSEEN } from './vecdo-bot-lines.ts'
+import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -167,7 +171,7 @@ export class VoiceTools {
     const said = lastTurn?.result && status !== 'running' ? ` Said last: ${own(lastTurn.result)}` : ''
     const words = wants ? ` It wants ${wants.what}: ${own(wants.words)}` : said
     const kept = wants ? ` It wants ${wants.what}.` : ''
-    const now = `${NOW[wants ? 'waiting' : status]}, ${agoOf(sinceOf(chat), this.#now())}`
+    const now = `${wants ? NOW.waiting : chat.lined ? GOES_ON_ITSELF : NOW[status]}, ${agoOf(sinceOf(chat), this.#now())}`
     return `- ${name} in "${project.name}" (id ${shortId(chat.id)}): ${now}.${quiet ? kept : words}`
   }
 
@@ -209,7 +213,7 @@ export class VoiceTools {
       .trim()
     const begins = () => {
       if (this.#store.held()) {
-        throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
+        throw new VoiceRefused(`Everything is paused. Nothing new starts before a click on "${RESUME_ALL}".`)
       }
       if (here.start) return this.#turn(here.start, words)
       throw new VoiceRefused('No login is chosen for new tasks.', {
@@ -266,7 +270,7 @@ export class VoiceTools {
     const task = this.#task(textIn(args, 'task'), here)
     const name = this.#called(task)
     const working = ({ chat }: Task) => {
-      if (chat.lastTurn?.status === 'running') return chat.lastTurn
+      if (chat.lastTurn && (chat.lastTurn.status === 'running' || chat.lined)) return chat.lastTurn
       throw new VoiceRefused(`${name} does not work now: it ${NOW[chat.status]}.`)
     }
     working(task)
@@ -318,7 +322,11 @@ export class VoiceTools {
       throw new VoiceRefused(`${name} is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      throw new VoiceRefused(`${name} is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
+      // "Pause all" and the stop of Vecdo Bot each have a button of their own, and one does not end the other.
+      const bot = this.#store.heldWithBot(chat.id) ? this.#store.getBot() : null
+      const buttons = buttonsOf(holdingOf(this.#store.getPause(), bot)).map((button) => `"${button}"`)
+      const button = buttons.join(' and ') || 'Continue in its chat'
+      throw new VoiceRefused(`${name} is paused. Only a click lets it go on: ${button}.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)
@@ -331,7 +339,8 @@ export class VoiceTools {
       const hint = 'Tell the user to write to it there.'
       throw new VoiceRefused(`${name} has no login yet.`, { hint, open: workspace.id })
     }
-    return this.#turn(last, words, chat.lastTurn?.status === 'running')
+    const goesOn = chat.lastTurn ? this.#store.goesOnAs(chat.lastTurn) : last
+    return this.#turn(goesOn, words, chat.lastTurn?.status === 'running')
   }
 
   #turn(
@@ -445,7 +454,7 @@ function wordsIn(args: Record<string, unknown>, key: string): string {
  * was heard, so it is hardly right.
  */
 function clean(said: string): string {
-  const text = said.replace(UNSEEN, '')
+  const text = withoutUnseen(said)
   if (withoutSecrets(text) === text) return text
   throw new VoiceRefused(
     'This has what looks like a password, a key or a token. Tell the user to give it to the task in its own chat, and say it without.',

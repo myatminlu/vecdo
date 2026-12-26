@@ -26,6 +26,8 @@ import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, Icon, projectIcon, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { PermissionChip } from '../permission/FullPermission.tsx'
+import { onComputerWords } from '../permission/plan.ts'
 import { shortPath } from '../settings/plan.ts'
 import { recentProjects } from '../shell/plan.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
@@ -122,6 +124,8 @@ export function AutomationEditor({
   const git = !form.computer && (project?.git ?? false)
   // A folder without git has no branch for code.
   const mode = git || form.mode !== 'code' ? form.mode : 'ask'
+  // One that asks first does so also with full permission, and one that only reports changes nothing.
+  const asks = mode !== 'code'
   // Only logins run automations, never an API key (6A).
   const logins = data.accounts.filter(({ kind }) => kind === 'login')
   const choice = activeChoice(form.picked, logins, () => startChoice(logins, data.settings))
@@ -710,6 +714,7 @@ export function AutomationEditor({
             low={choice ? isLow(choice.account, choice.model) : false}
             onSend={() => void save()}
             sendless
+            permission={!asks && <PermissionChip project={form.computer ? computer : project} />}
             picker={
               data.settings
                 ? {
@@ -754,9 +759,7 @@ export function AutomationEditor({
               </button>
             )}
             {(form.computer || project?.computer) && (
-              <span className={styles.noGit}>
-                No folder, no git · it reads this computer, and asks before it changes it
-              </span>
+              <span className={styles.noGit}>{onComputerWords(data.settings, asks ? null : computer)}</span>
             )}
             {project && !project.computer && !form.computer && !git && (
               <span className={styles.noGit}>No git · each run works in a copy</span>

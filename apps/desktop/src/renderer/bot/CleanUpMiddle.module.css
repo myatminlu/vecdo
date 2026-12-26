@@ -1,0 +1,124 @@
+/* The tasks on the card of Vecdo Bot that cleans up: a tick, what each is, and what gets free in one column. */
+.list {
+  display: flex;
+  flex-direction: column;
+  margin: 2px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.all,
+.task {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 7px 0;
+}
+
+.all {
+  align-items: center;
+  border-bottom: 1px solid var(--line-card);
+}
+
+.task + .task {
+  border-top: 1px solid var(--line-card);
+}
+
+/* The tick stands in the middle of the first line. */
+.task > input {
+  margin-top: 2px;
+}
+
+.many {
+  composes: ui soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.frees {
+  composes: uiMedium main from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+}
+
+.words {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Never cut: the user sees all of what goes. */
+.name {
+  composes: ui main from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.detail {
+  composes: meta quiet from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.note {
+  composes: meta soft from "../type.module.css";
+  overflow-wrap: anywhere;
+}
+
+.hint {
+  composes: meta from "../type.module.css";
+  color: var(--status-waiting);
+}
+
+.sizes {
+  composes: meta quiet from "../type.module.css";
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  font-variant-numeric: tabular-nums;
+}
+
+.size {
+  composes: ui main from "../type.module.css";
+}
+
+.outcome {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-control);
+}
+
+.goes {
+  background: color-mix(in srgb, var(--status-running) 14%, transparent);
+  color: var(--status-running);
+}
+
+.gone {
+  background: color-mix(in srgb, var(--status-done) 14%, transparent);
+  color: var(--status-done);
+}
+
+.stays {
+  background: color-mix(in srgb, var(--status-waiting) 16%, transparent);
+  color: var(--status-waiting);
+}
+
+.unknown {
+  composes: ui soft from "../type.module.css";
+  margin: 0;
+}
+
+/* Narrow, like beside the board: the sizes stand under the words. */
+@container (width < 360px) {
+  .task {
+    flex-wrap: wrap;
+  }
+
+  .sizes {
+    flex: 1 0 100%;
+    flex-direction: row;
+    gap: 8px;
+    padding-left: 26px;
+  }
+}

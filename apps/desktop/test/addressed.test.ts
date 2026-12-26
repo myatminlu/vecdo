@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { inserted, typedAt } from '../src/renderer/composer/mentions.ts'
 import type { Member } from '../src/renderer/shell/lead.ts'
-import { addressedIn, taskRows, withTasks } from '../src/renderer/task/addressed.ts'
+import { addressedIn, stateOf, taskRows, withTasks } from '../src/renderer/task/addressed.ts'
 
 // "@4" in a main chat, as the owner chose on 2026-12-23: at the start of a message it goes straight to that task, and
 // anywhere else it names the task for the agent of the main chat.
@@ -34,6 +34,9 @@ test('"@" offers the tasks by number and title, not one that is archived, and sa
   expect(rows('@ဝင်').rows.map(({ name }) => name)).toEqual(['3 · ဝင်ရောက်မှု မျက်နှာပြင်'])
   expect(rows('@api').rows[0]?.detail).toBe('Send it straight to this task · works now')
   expect(rows('Look at @api').rows[0]?.detail).toBe('works now')
+  // One that Vecdo goes on with in a while neither failed nor is it left to anyone.
+  expect(stateOf({ status: 'failed' })).toBe('failed')
+  expect(stateOf({ status: 'failed', lined: { since: 0, before: 1, waitsFor: 'turn' } })).toBe('goes on soon')
 })
 
 test('at the start a pick is the number alone, elsewhere the number with its title for the agent of the main chat', () => {

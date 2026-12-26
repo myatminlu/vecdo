@@ -48,8 +48,24 @@ addEventListener('resize', () => window.resizes++)</script></body></html>`
 /** Like a big first script of a dev server: the page is busy for some seconds while it loads. */
 const BUSY = '<script>{ const until = Date.now() + 3000; while (Date.now() < until) {} }</script>'
 
+/** What an agent may click on a site that the user did not allow themselves, and what else would get the click there. */
+const PRESSED = `<!doctype html><title>Pressed</title><style>body > * { position: absolute; left: 10px }</style>
+<button id="plain" style="top: 10px">Plain</button>
+<button id="under" style="top: 60px">Harmless</button><button id="over" style="top: 60px; width: 300px">Merge pull request</button>
+<div id="card" tabindex="0" style="top: 110px; width: 200px; height: 40px">Card <button id="inner" style="width: 100%; height: 100%">Delete</button></div>
+<button id="icon" style="top: 160px"><svg width="16" height="16" aria-label="Delete"><rect width="16" height="16" /></svg></button>
+<button id="bare" style="top: 210px"><svg width="16" height="16"><rect width="16" height="16" /></svg></button>
+<a id="link" href="/green" data-method="delete" style="top: 260px">Green</a><a id="hash" href="#" style="top: 310px">Hash</a>
+<label style="top: 360px">Search <input id="field" value="Send"></label>
+<label style="top: 410px">Transfer to <input id="to" placeholder="Search people"></label>
+<button id="tick" role="checkbox" style="top: 460px">Delete all</button><div id="list" role="combobox" tabindex="0" style="top: 510px">Merge pull request</div>
+<div id="editor" contenteditable="true" aria-label="Comment" style="top: 560px">Please merge this</div>
+<button id="far" style="top: 4000px">Far</button>
+<script>window.got = []; addEventListener('click', (event) => window.got.push(event.target.id), true)</script>`
+
 const server = createServer((request, response) => {
   response.setHeader('content-type', 'text/html')
+  if (request.url === '/pressed') return response.end(PRESSED)
   const page = request.url === '/green' ? PAGE('rgb(0,200,0)', 'Green') : PAGE('rgb(230,0,0)', 'Red')
   response.end(request.url === '/busy' ? page.replace('<body>', `<body>${BUSY}`) : page)
 })
@@ -130,6 +146,76 @@ async function run() {
     shot?.blue > 0 && shot.red === 0 && shot.width === 1280,
     JSON.stringify(shot),
   )
+
+  // On a site that the user did not allow themselves, a script only reads: Chromium stops what would do more.
+  const read = (script) => agent('shop', { action: 'read', script })
+  const rows = await read("[...document.querySelectorAll('button')].map((one) => ({ says: one.innerText }))")
+  check('a script that reads gives what it found', rows.ok && JSON.parse(rows.text)[0].says === 'Counted 1', rows.error)
+  const none = await read('document.querySelector(".none").innerText')
+  check('one that fails says why', !none.ok && none.error.includes('reading'), none.error)
+  const press = "document.querySelector('button').click()"
+  for (const script of [
+    press,
+    `(async () => ({ then() { ${press} } }))()`,
+    `[HTMLElement.prototype.click].map((get) => get.call(document.querySelector('button')))`,
+    `0)) } catch {} return ({ get x() { ${press} } }); try { ((1`,
+    "fetch('/green', { method: 'POST' })",
+    "location.href = '/green'",
+    "document.querySelector('button').textContent = 'Cancel'",
+    'window.count',
+  ]) {
+    const stopped = await read(script)
+    await wait(50)
+    const after = await agent('shop', {
+      action: 'run',
+      script: "document.title + document.querySelector('button').innerText",
+    })
+    const nothing = (!stopped.ok || stopped.text === 'undefined') && after.text === '"RedCounted 1"'
+    check(`only read: ${script}`, nothing, nothing ? '' : JSON.stringify([stopped, after.text]))
+  }
+
+  // Before a click there the app says all that an element says, and then the click goes to it alone, or to nothing.
+  const page = await agent('pressed', { action: 'open', url: `${base}/pressed` })
+  const shown = [...(page.ok ? page.text : '').matchAll(/\[(e\d+)\]/g)].map(([, ref]) => ref)
+  const inPage = 'plain under over card inner icon bare link hash field to tick list editor far'.split(' ')
+  const refOf = (name) => shown[inPage.indexOf(name)]
+  const told = async (name) => {
+    const reply = await agent('pressed', { action: 'about', ref: refOf(name) })
+    return reply.ok ? reply.text : reply.error
+  }
+  for (const [name, says, to] of [
+    ['plain', ['Plain'], null],
+    ['icon', ['Delete'], null],
+    ['bare', [], null],
+    ['link', ['Green', 'Delete'], `${base}/green`],
+    ['hash', ['Hash'], null],
+    ['field', ['Search'], null],
+    ['to', ['Transfer to', 'Search people'], null],
+    ['tick', ['Delete all'], null],
+    ['list', ['Merge pull request'], null],
+    ['editor', ['Comment'], null],
+  ]) {
+    const { says: said, to: leads } = JSON.parse(await told(name))
+    const same = JSON.stringify([said, leads]) === JSON.stringify([says, to])
+    check(`what "${name}" says`, same, same ? '' : JSON.stringify([said, leads]))
+  }
+  const got = async () => JSON.parse((await agent('pressed', { action: 'run', script: 'window.got.splice(0)' })).text)
+  for (const [name, gets, why] of [
+    ['plain', ['plain'], ''],
+    ['far', ['far'], ''],
+    ['under', [], '"Merge pull request" would get the click'],
+    ['card', [], '"Delete" would get the click'],
+    ['inner', ['inner'], ''],
+  ]) {
+    const reply = await agent('pressed', { action: 'click', ref: refOf(name), about: await told(name) })
+    const went = await got()
+    const right = JSON.stringify(went) === JSON.stringify(gets) && (reply.ok ? why === '' : reply.error.includes(why))
+    check(`a click on "${name}" goes to ${gets[0] ?? 'nothing'}`, right, right ? '' : JSON.stringify([went, reply]))
+  }
+  const earlier = await told('plain')
+  await agent('pressed', { action: 'run', script: "document.querySelector('#plain').textContent = 'Delete'" })
+  const changed = await agent('pressed', { action: 'click', ref: refOf('plain'), about: earlier })
+  check('an element that changed is not clicked', !changed.ok && (await got()).length === 0, changed.error)
 
   // The user opens the Browser tab: the page takes the size of the panel while they look at it.
   browsers.place('shop', PANEL)

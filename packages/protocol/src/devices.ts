@@ -66,6 +66,11 @@ export const Confirmation = z.object({
   detail: z.string().nullable(),
   /** Whether the answer has to be signed (`PROVEN`), with `requestText` of exactly this method and these params. */
   proven: z.boolean(),
+  /**
+   * The message of the user to Vecdo Bot that asked for it (`words`). The app that sent it says yes by itself, because
+   * they said it there already. Without it a terminal asks.
+   */
+  asked: z.object({ messageId: z.uuid(), words: z.string() }).optional(),
   at: z.int(),
 })
 export type Confirmation = z.infer<typeof Confirmation>
@@ -103,6 +108,7 @@ export const requestText = (deviceId: string, at: number, method: string, params
  */
 export const PROVEN = [
   'project.access',
+  'project.fullPermission',
   'settings.set',
   'decision.answer',
   'grant.adopt',
@@ -114,9 +120,19 @@ export const PROVEN = [
   'bot.handEverything',
   'bot.lend',
   'bot.handOver',
+  'bot.pressCard',
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
+
+/**
+ * What an app signs of a message that the user writes, beside the message itself (`turn.start`), so that the engine knows
+ * later that they wrote it in an app of theirs: their words are what lets Vecdo Bot and the tasks do what they asked for.
+ */
+export const WORDS = 'turn.words'
+/** A longer message is mostly what somebody passes on, and asks for nothing that needs this. */
+export const MOST_WORDS = 4_000
+export const wordsSubject = (messageId: string, text: string): Subject => ({ what: `words ${messageId}`, value: text })
 
 /**
  * The settings that say what agents, the Decider and Vecdo may do by themselves. Changing one needs an app, and a value
@@ -124,6 +140,7 @@ export const isProven = (method: string): method is Proven => (PROVEN as readonl
  * of the model menu, are only how the app looks.
  */
 export const GOVERNING = [
+  'fullPermission',
   'autoSwitch',
   'review',
   'goOnAtReset',
@@ -137,6 +154,7 @@ export const GOVERNING = [
   'cliAutoUpdate',
   'askBefore',
   'answerAfter',
+  'startsOn',
   'defaults',
   'splitDefaults',
   'decider',
@@ -173,6 +191,15 @@ export const botAnswersSubject = (answers: boolean): Subject => ({
 
 /** A project with Full access. */
 export const accessSubject = (projectId: string): Subject => ({ what: `access ${projectId}`, value: 'full' })
+
+/**
+ * Full permission of one project: on, off, or as in the settings (`null`), so that the newest of them is what a device
+ * of the user said. Only `true` grants something by itself.
+ */
+export const fullPermissionSubject = (projectId: string, on: boolean | null): Subject => ({
+  what: `full permission ${projectId}`,
+  value: canonical(on),
+})
 
 /** A command or a tool that is always allowed in a project. */
 export const allowedSubject = (
@@ -225,6 +252,16 @@ export const lentSubject = (accountId: string, until: number): Subject => ({
   value: String(until),
 })
 
+/** A card that Vecdo Bot prepared, whose button the user pressed. */
+export const cardSubject = (cardId: string): Subject => ({ what: `card ${cardId}`, value: 'yes' })
+
+/**
+ * The settings that a card can change (`CardWords.settings`): with what new tasks of the user start. Never one of the
+ * brakes of Vecdo Bot, of what is kept of a login, of what is asked or of the Decider: those the user changes in Settings
+ * alone.
+ */
+export const CARD_SETTINGS = ['startsOn', 'defaults'] as const
+
 /** An answer to a question, as given. */
 export const answerSubject = (decisionId: string, answer: string): Subject => ({
   what: `answer ${decisionId}`,
@@ -246,6 +283,11 @@ export function covers(method: string, params: unknown): Subject[] {
   const subjects = (list: unknown): Subject[] => z.array(Subject).catch([]).parse(list)
   if (method === 'project.access') {
     return given.access === 'full' && typeof given.id === 'string' ? [accessSubject(given.id)] : []
+  }
+  if (method === 'project.fullPermission') {
+    const { project, on } = given
+    const says = on === null || typeof on === 'boolean'
+    return says && typeof project === 'string' ? [fullPermissionSubject(project, on)] : []
   }
   if (method === 'settings.set') {
     return Object.entries(given)
@@ -274,11 +316,23 @@ export function covers(method: string, params: unknown): Subject[] {
     const { accountId, until } = given
     return typeof accountId === 'string' && Number.isSafeInteger(until) ? [lentSubject(accountId, Number(until))] : []
   }
+  if (method === 'bot.pressCard') {
+    if (typeof given.id !== 'string') return []
+    const { settings = {} } = (given.words ?? {}) as { settings?: Record<string, unknown> }
+    const changed = CARD_SETTINGS.filter((key) => settings[key] !== undefined)
+    return [cardSubject(given.id), ...changed.flatMap((key) => settingSubjects(key, settings[key]))]
+  }
   if (method === 'bot.handOver') {
     const { projectId, category, title, rule, covers: read } = given
     const words = [category, title, rule, read].every((each) => typeof each === 'string')
     if (!words || (projectId !== null && typeof projectId !== 'string')) return []
     return [learnedSubject({ projectId, category, title, rule, covers: read } as LearnedKey)]
+  }
+  if (method === WORDS) {
+    const { id, text } = given
+    return typeof id === 'string' && typeof text === 'string' && text.length <= MOST_WORDS
+      ? [wordsSubject(id, text)]
+      : []
   }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {
