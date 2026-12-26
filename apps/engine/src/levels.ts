@@ -42,6 +42,12 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'account.check': 'work',
   'account.pause': 'authority',
   'account.login': 'authority',
+  // Only ends what waits for the browser, and grants nothing.
+  'account.stopLogin': 'work',
+  'account.signInState': 'read',
+  // Only the app in which the user signs in, and never through a list of what waits for a yes, where a code would stand.
+  'account.signInByCode': 'app',
+  'account.signInCode': 'app',
   'account.follow': 'authority',
   'account.separate': 'authority',
   'project.add': 'work',

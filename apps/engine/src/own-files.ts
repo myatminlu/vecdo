@@ -268,13 +268,25 @@ function writeAll(fd: number, bytes: Buffer): true {
  * open, like a virus scanner that looks at every new file, so there it tries again for about a second.
  */
 export function renameOver(from: string, to: string): void {
+  moveWhile(from, to, () => true)
+}
+
+/**
+ * Moves the folder `from` to `to`, where nothing is. Tried again like `renameOver`, but not when something has taken the
+ * place meanwhile: Windows says the same of that, and a folder is not moved over another one however long it waits.
+ */
+export function renameInto(from: string, to: string): void {
+  moveWhile(from, to, () => lstatSync(to, { throwIfNoEntry: false }) === undefined)
+}
+
+function moveWhile(from: string, to: string, again: () => boolean): void {
   for (let tries = 1; ; tries++) {
     try {
       renameSync(from, to)
       return
     } catch (error) {
       const busy = ['EPERM', 'EACCES', 'EBUSY'].includes((error as NodeJS.ErrnoException).code ?? '')
-      if (process.platform !== 'win32' || !busy || tries === 10) throw error
+      if (process.platform !== 'win32' || !busy || tries === 10 || !again()) throw error
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * tries)
     }
   }
