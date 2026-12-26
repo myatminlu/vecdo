@@ -255,6 +255,10 @@ export class ClaudeAdapter implements AgentAdapter {
           env: {
             ...env(input.account),
             ...envOf(input),
+            // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
+            // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
+            // "Exit code 8", also those that worked (measured with 2.1.310 to 2.1.358 on 2026-12-26). This leaves it out.
+            ...(inWindowsGuard(input) ? { CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER: '1' } : {}),
             CLAUDE_CODE_TMPDIR: scratch,
             CLAUDE_CODE_SUBAGENT_MODEL: input.model,
             // It says when it is idle, so when nothing comes any more after an answer (`Background`).
@@ -1452,6 +1456,9 @@ function skillOf(input: Record<string, unknown>): string | null {
   return typeof name === 'string' && name.trim() ? name.trim() : null
 }
 
+/** Whether a turn runs in the guard of Windows, as a reviewer also does with Full access. */
+const inWindowsGuard = (input: TurnInput) => ON_WINDOWS && (!input.unguarded || input.readOnly)
+
 /**
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
@@ -1467,7 +1474,7 @@ const NO_TOOLS = ['--tools', '']
 
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
-    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...(inWindowsGuard(input) ? ['Bash'] : []),
     ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
   ]
   return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
