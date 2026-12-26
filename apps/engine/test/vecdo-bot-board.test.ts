@@ -266,6 +266,7 @@ function pullOfOne() {
     fails: false,
     mergeable: 'MERGEABLE',
     isDraft: false,
+    repo: 'cafe-app',
     /** The branch that Vecdo made for the task has one, #7. */
     hasFirst: true,
     /** Those of other branches, by their name. */
@@ -275,7 +276,7 @@ function pullOfOne() {
   const open = () =>
     new BotPulls({
       store,
-      origin: async () => 'https://github.com/owner/cafe-app.git',
+      origin: async () => `https://github.com/owner/${github.repo}.git`,
       isAllIn: async (_workspaceId: string, commit: string) => {
         folder.read++
         return commit === folder.commit
@@ -393,10 +394,13 @@ function pullsOfOne(hasFirst: boolean) {
   const one = pullOfOne()
   const { chat, github, made } = one
   Object.assign(github, { hasFirst, checks: 'pass' })
-  const pulls = one.open()
+  let pulls = one.open()
   let at = 2_000
   return {
     ...one,
+    restart: () => {
+      pulls = one.open()
+    },
     /** The task goes on, and then GitHub is asked. */
     look: async () => {
       chat.updatedAt = at++
@@ -415,46 +419,57 @@ function pullsOfOne(hasFirst: boolean) {
 }
 const MERGED = { state: 'MERGED' }
 
-test('once its first pull request is merged, the next one of the task is shown and told, and never the first again', async () => {
+test('once its first pull request is merged, the next one of the task is shown, and never the first again', async () => {
   const { github, heard, made, look, makes, pull } = pullsOfOne(true)
-  // The first is still open: that is the one.
   pull(8, 'next')
   pull(20, 'other')
   makes('next')
   made.push({ path: '/elsewhere', branch: 'other', since: 9 })
   expect(await look()).toEqual(['7 green'])
+  expect(heard.splice(0)).toEqual(['c one green', 'c sha-8 green'])
   // It is merged while the next one is open already: its merge is told all the same.
   github.state = 'MERGED'
   expect(await look()).toEqual(['8 green'])
-  expect(heard).toEqual(['c one green', 'c one merged', 'c sha-8 green'])
+  expect(heard.splice(0)).toEqual(['c one merged'])
   pull(8, 'next', MERGED)
   expect(await look()).toEqual(['8 merged'])
-  // Its branch is gone here, or a newer one has none yet or only one of a fork: the one that is known stays.
+  expect(heard.splice(0)).toEqual(['c sha-8 merged'])
+  // Its branch is gone here, or a newer one has none yet, only one of a fork, or a name that is a number to gh.
   makes()
   expect(await look()).toEqual(['8 merged'])
   makes('third')
   expect(await look()).toEqual(['8 merged'])
   pull(30, 'third', { isCrossRepository: true })
   expect(await look()).toEqual(['8 merged'])
-  expect(heard.slice(3)).toEqual(['c sha-8 merged'])
+  pull(12, 'of-another-task')
+  github.others['12'] = github.others['of-another-task'] as never
+  makes('third', '12')
+  expect(await look()).toEqual(['8 merged'])
+  expect(heard).toEqual([])
   pull(9, 'third')
   expect(await look()).toEqual(['9 green'])
 })
 
-test('a pull request that is known is followed to its end, also when its branch is gone here and there never was a first', async () => {
+test('a pull request that is open is followed to its end, also when its branch is gone here and there never was a first', async () => {
   const { heard, look, makes, pull } = pullsOfOne(false)
   pull(8, 'a')
-  makes('a')
+  pull(9, 'b')
+  makes('a', 'b')
   expect(await look()).toEqual(['8 green'])
   makes()
   expect(await look()).toEqual(['8 green'])
+  expect(heard.splice(0)).toEqual(['c sha-8 green', 'c sha-9 green'])
+  // Also the one that is not shown.
+  pull(9, 'b', MERGED)
+  expect(await look()).toEqual(['8 green'])
+  expect(heard.splice(0)).toEqual(['c sha-9 merged'])
   pull(8, 'a', MERGED)
   expect(await look()).toEqual(['8 merged'])
   expect(await look()).toEqual(['8 merged'])
-  expect(heard).toEqual(['c sha-8 green', 'c sha-8 merged'])
+  expect(heard).toEqual(['c sha-8 merged'])
 })
 
-test('an older pull request that was merged never takes the place of the newest one', async () => {
+test('an older pull request that was merged never takes the place of the one that ended last', async () => {
   const { github, heard, look, makes, pull } = pullsOfOne(true)
   github.state = 'MERGED'
   pull(8, 'a', MERGED)
@@ -466,33 +481,62 @@ test('an older pull request that was merged never takes the place of the newest 
   // Only the branch of the newest one is gone here.
   makes('a')
   expect(await look()).toEqual(['9 merged'])
+  // What was merged before Vecdo looked at the task for the first time is no news.
   expect(heard).toEqual(['c sha-9 green', 'c sha-9 merged'])
 })
 
-test('pull requests of a task that are open at once are followed one after the other, and none hides behind one that ended', async () => {
+test('a newer pull request that was merged before an older one is told once, also after a restart', async () => {
+  const { github, heard, look, makes, pull, restart } = pullsOfOne(true)
+  pull(5, 'a')
+  makes('a')
+  expect(await look()).toEqual(['5 green'])
+  github.state = 'MERGED'
+  expect(await look()).toEqual(['5 green'])
+  expect(heard.splice(0)).toEqual(['c sha-5 green', 'c one green', 'c one merged'])
+  restart()
+  pull(5, 'a', MERGED)
+  expect(await look()).toEqual(['5 merged'])
+  expect(await look()).toEqual(['5 merged'])
+  restart()
+  expect(await look()).toEqual(['5 merged'])
+  expect(heard).toEqual(['c sha-5 merged'])
+})
+
+test('of pull requests that are open at once each is told, and none hides behind one that ended', async () => {
   const { github, heard, look, makes, pull } = pullsOfOne(false)
   pull(8, 'a')
   pull(9, 'b', MERGED)
   makes('a', 'b')
   // A newer one that was merged does not hide the one that is open.
   expect(await look()).toEqual(['8 green'])
+  expect(heard.splice(0)).toEqual(['c sha-8 green'])
   pull(10, 'c')
-  pull(11, 'd')
+  // Opened and merged between two looks.
+  pull(11, 'd', MERGED)
   makes('a', 'b', 'c', 'd')
-  // While that is so, GitHub is asked for no more than it and the branch that Vecdo made.
   const { asked } = github
   expect(await look()).toEqual(['8 green'])
-  expect(github.asked - asked).toBe(2)
+  expect(heard.splice(0)).toEqual(['c sha-10 green', 'c sha-11 merged'])
+  // GitHub is asked once for each branch, and for none of these by its number too.
+  expect(github.asked - asked).toBe(5)
   pull(8, 'a', MERGED)
   expect(await look()).toEqual(['10 green'])
   pull(10, 'c', { state: 'CLOSED' })
-  expect(await look()).toEqual(['11 green'])
-  pull(11, 'd', MERGED)
-  expect(await look()).toEqual(['11 merged'])
-  expect(heard).toEqual([
-    ...['c sha-8 green', 'c sha-8 merged', 'c sha-10 green', 'c sha-10 closed'],
-    ...['c sha-11 green', 'c sha-11 merged'],
-  ])
+  expect(await look()).toEqual(['10 closed'])
+  expect(heard).toEqual(['c sha-8 merged', 'c sha-10 closed'])
+})
+
+test('in another repository a number is another pull request, and what was merged there before is no news', async () => {
+  const { github, heard, look, makes, pull } = pullsOfOne(true)
+  pull(8, 'a')
+  makes('a')
+  expect(await look()).toEqual(['7 green'])
+  heard.length = 0
+  github.repo = 'moved'
+  github.state = 'MERGED'
+  pull(8, 'a', { state: 'MERGED', headRefOid: 'there' })
+  expect(await look()).toEqual(['8 merged'])
+  expect(heard).toEqual(['c there merged'])
 })
 
 test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {

@@ -405,9 +405,13 @@ export interface RoundState {
 
 const NO_ROUND: RoundState = { told: {}, away: {}, longAgo: 0 }
 
-/** The pull requests that the engine looked at, and since when GitHub gives no answer, `null` while it does. */
+/**
+ * The pull requests that the engine looked at, one for each task, and since when GitHub gives no answer, `null` while it
+ * does. `others`: what it knows of the other ones of these tasks, by which each is told once (vecdo-bot-pulls.ts).
+ */
 export interface KnownPulls {
   list: KnownPull[]
+  others?: KnownPull[]
   silent: number | null
 }
 
