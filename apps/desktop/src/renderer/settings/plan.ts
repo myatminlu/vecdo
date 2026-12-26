@@ -11,30 +11,14 @@ import {
   type McpServer,
   type Model,
   type Settings,
+  type SettingsPlace,
   type Skill,
 } from '@vecdo/protocol'
 
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage =
-  | 'general'
-  | 'appearance'
-  | 'notifications'
-  | 'voice'
-  | 'storage'
-  | 'usage'
-  | 'shortcuts'
-  | 'agents'
-  | 'instructions'
-  | 'about'
-  | 'bot'
-  | 'models'
-  | 'decider'
-  | 'skills'
-  | 'when'
-  | 'devices'
-  | `project:${string}`
+export type SettingsPage = SettingsPlace | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'

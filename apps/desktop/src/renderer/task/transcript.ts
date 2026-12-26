@@ -213,6 +213,8 @@ export type Block =
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
   /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
   | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
+  | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
   | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
@@ -608,6 +610,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'lend.asked':
       case 'card.asked':
         blocks.push({ ...event, key })
+        break
+      case 'app.asked':
+        blocks.push({ ...event, key, at })
         break
       case 'tasks.switched': {
         // One of which nothing could be given back is not taken back.

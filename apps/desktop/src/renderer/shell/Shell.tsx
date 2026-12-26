@@ -1,5 +1,6 @@
 import { createTask, type EngineClient } from '@vecdo/client'
 import {
+  type AppPlace,
   BOT_DEFAULTS,
   type BotLeft,
   type Chat,
@@ -27,6 +28,7 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
+import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
@@ -1186,6 +1188,21 @@ export function Shell({ client }: { client: EngineClient }) {
     },
     back: (switchId: string) => client.request('bot.switchBack', { id: crypto.randomUUID(), switchId }),
   }
+  // What Vecdo Bot asks of this window, because the user wrote so.
+  const appAsked = {
+    go,
+    isThere: (place: AppPlace) =>
+      place.kind === 'task'
+        ? allWorkspaces.some(({ id }) => id === place.workspaceId)
+        : place.kind === 'project' || (place.kind === 'settings' && place.projectId !== undefined)
+          ? data.projects.some(({ id }) => id === place.projectId)
+          : place.kind !== 'automation' || data.automations.some(({ id }) => id === place.id),
+    mayOpen: () => {
+      const wrote = bot?.chatId ? readDraft(`chat:${bot.chatId}`) : ''
+      return botChat !== undefined && document.hasFocus() && !covered && wrote.trim() === ''
+    },
+    works: botChat?.status === 'running',
+  }
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
@@ -1650,9 +1667,11 @@ export function Shell({ client }: { client: EngineClient }) {
                 <PreparedCards value={prepared}>
                   <SetAside value={setAside}>
                     <Switching value={switching}>
-                      <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                        <VoiceContext value={voice}>{screen}</VoiceContext>
-                      </BotMood>
+                      <AppAsked value={appAsked}>
+                        <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                        </BotMood>
+                      </AppAsked>
                     </Switching>
                   </SetAside>
                 </PreparedCards>

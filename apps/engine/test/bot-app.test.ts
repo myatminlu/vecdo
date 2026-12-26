@@ -47,12 +47,13 @@ const LOGIN = { id: id(12), family: 'claude', label: 'YEC', removedAt: null, inf
 const NIGHTLY = { id: id(40), name: 'Nightly', projectId: SHOP.id }
 
 /** The tools without an engine. `reads`: what a request gives. `refuses`: why nothing is done. */
-function tools({ reads = {} as unknown, refuses = null as Error | null } = {}) {
+function tools({ reads = {} as unknown, refuses = null as Error | null, woken = false } = {}) {
   const did: { does: string; params: unknown; more?: string | undefined; hasWork: boolean }[] = []
   const looked: { method: string; params: unknown }[] = []
   const said: { type: string }[] = []
   const folder = temporaryFolder()
   const store = {
+    eventsOf: () => [{ event: { type: 'turn.started', text: 'Show me', ...(woken ? { byVecdo: true } : {}) } }],
     append: (_: unknown, event: { type: string }) => void said.push(event),
     listProjects: () => [SHOP],
     getProject: () => SHOP,
@@ -258,13 +259,20 @@ test('every place of the app opens by its name, and one that is not there is ref
   await open('settings', 'usage')
   await open('settings', 'Shop')
   expect(said.slice(-6)).toMatchObject([
-    { ask: { do: 'open', place: { kind: 'task', workspaceId: TASK.workspace.id } }, text: 'Open “Fix the login”.' },
+    {
+      ask: { do: 'open', place: { kind: 'task', workspaceId: TASK.workspace.id }, asked: true },
+      text: 'Open “Fix the login”.',
+    },
     { ask: { place: { kind: 'project', projectId: SHOP.id } }, text: 'Open the project “Shop”.' },
     { ask: { place: { kind: 'automation', id: NIGHTLY.id } }, text: 'Open the automation “Nightly”.' },
     { ask: { place: { kind: 'settings', page: 'general' } }, text: 'Open Settings › General.' },
     { ask: { place: { kind: 'settings', page: 'usage' } }, text: 'Open Settings › Usage.' },
     { ask: { place: { kind: 'settings', page: null, projectId: SHOP.id } }, text: 'Open the settings of “Shop”.' },
   ])
+  // Nothing opens by itself in front of a user who wrote nothing.
+  const waked = tools({ woken: true })
+  expect(await waked.open('ideas')).not.toContain('by itself')
+  expect(waked.said).toMatchObject([{ ask: { do: 'open', asked: false } }])
   await expect(open('settings', 'bank')).rejects.toThrow('There is no project "bank"')
   await expect(open('https://example.com')).rejects.toThrow(`Places: ${PLACES.join(', ')}`)
 })

@@ -47,6 +47,7 @@ import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
+import { AppAskedLine } from '../bot/AppAskedLine.tsx'
 import { InsteadLine } from '../bot/AsideList.tsx'
 import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
@@ -586,6 +587,8 @@ export function Conversation({
                   text={block.text}
                 />
               )
+            case 'app.asked':
+              return <AppAskedLine key={block.key} id={block.id} at={block.at} ask={block.ask} text={block.text} />
             case 'tasks.switched': {
               const { key, type: _, ...switched } = block
               return <SwitchedLine key={key} {...switched} />

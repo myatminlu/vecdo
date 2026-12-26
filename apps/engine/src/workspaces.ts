@@ -1160,7 +1160,8 @@ export class Workspaces {
     if ((await this.head(workspaceId)) !== commit) return false
     for (const { repository, path, base } of this.#parts(workspaceId)) {
       if (!repository) continue
-      if ((await git(path, 'rev-parse', 'HEAD')) !== base || (await statusOf(path)) !== '') return false
+      if ((await git(path, 'rev-parse', 'HEAD')) !== base) return false
+      if ((await notCommitted(path, 'all')).length > 0) return false
     }
     const { head, clean } = await this.committed(workspaceId)
     return clean && head === commit

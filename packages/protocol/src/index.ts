@@ -729,7 +729,8 @@ export type AppSettings = z.infer<typeof AppSettings>
 
 /** What only an app does and no request reaches, see `app.asked`. */
 export const AppAsk = z.discriminatedUnion('do', [
-  z.object({ do: z.literal('open'), place: AppPlace }),
+  /** `asked`: the user wrote in that turn, so it may open by itself. Else it is only a button. */
+  z.object({ do: z.literal('open'), place: AppPlace, asked: z.boolean() }),
   z.object({ do: z.literal('settings'), settings: AppSettings }),
   /** The newest version, and a start with it. `when`: once no task works, or also while some do, which go on after it. */
   z.object({ do: z.literal('update'), when: z.enum(['idle', 'now']) }),

@@ -29,6 +29,7 @@ import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
 import { ANSWER_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 
 // All of the app for Vecdo Bot, as the owner asked on 2026-12-26: they only say what they want, and the bot knows what
@@ -197,8 +198,10 @@ export class BotApp {
     const there = this.#placeOf(place, which, task)
     const may = await this.#place.may(turn, 'app.open', { place: there })
     if (may.how !== 'now') throw new BotRefused(may.why)
-    this.#asksApp(turn, { do: 'open', place: there })
-    return 'The owner has a button for it in this chat now, and when they look at the chat it opens by itself. Say in a sentence what they find there.'
+    // Nothing moves in front of somebody who wrote nothing, like when a task woke the bot.
+    const asked = this.#store.eventsOf(turn.id).some(({ event }) => isOwners(event))
+    this.#asksApp(turn, { do: 'open', place: there, asked })
+    return `The owner has a button for it in this chat now${asked ? ', and when they look at the chat it opens by itself' : ''}. Say in a sentence what they find there.`
   }
 
   #placeOf(place: string, which: string, task: (which: string) => Task): AppPlace {
