@@ -6,8 +6,11 @@ import { setTimeout as sleep } from 'node:timers/promises'
 /** How long a button has to stand in its place before a click, as for a user who first has to see it. */
 const STANDS_MS = 700
 
-/** The window whose debugging port is `port`, or `null` when there is none within `seconds`. */
-export async function windowOf(port, seconds) {
+/**
+ * The window whose debugging port is `port`, or `null` when there is none within `seconds`. `forward` brings it before all
+ * others, as a user does with the taskbar.
+ */
+export async function windowOf(port, seconds, forward) {
   let target
   for (const end = Date.now() + seconds * 1_000; !target && Date.now() < end; await sleep(200)) {
     const targets = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5_000) }).then(
@@ -62,7 +65,7 @@ export async function windowOf(port, seconds) {
         // Under the browser that a sign-in opened, a user first brings Vecdo forward. It takes no click meanwhile, because
         // nobody sees what they would click there.
         const hidden = await run(() => document.hidden)
-        if (hidden) await send('Page.bringToFront')
+        if (hidden) forward()
         const before = hidden ? null : found
         found = await run(findShown, what)
         const stands = before && found && Math.hypot(found.x - before.x, found.y - before.y) < 2
@@ -85,8 +88,6 @@ export async function windowOf(port, seconds) {
       await mouse('mousePressed', found)
       await mouse('mouseReleased', found)
     },
-    /** As a user does with a click on the taskbar. */
-    front: () => send('Page.bringToFront'),
     type: (text) => send('Input.insertText', { text }),
     async key(key, code) {
       const words = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code }

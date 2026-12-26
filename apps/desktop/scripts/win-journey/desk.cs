@@ -29,12 +29,16 @@ public static class Desk {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out Rect rect);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int left, int top, int width, int height, uint flags);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
   const uint WM_SETTEXT = 0x000C, WM_GETTEXT = 0x000D, WM_CLOSE = 0x0010, BM_CLICK = 0x00F5, ABORT_IF_HUNG = 2;
+  // Neither its place nor its size changes.
+  const uint SWP_STAYS = 0x0001 | 0x0002;
+  static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
 
   static string TextOf(IntPtr window) {
     var text = new StringBuilder(8192);
@@ -160,6 +164,11 @@ public static class Desk {
       case "browsers": said = Browsers(long.Parse(args[1])); break;
       case "click": PostMessage(window, BM_CLICK, IntPtr.Zero, IntPtr.Zero); break;
       case "text": SendMessageTimeout(window, WM_SETTEXT, IntPtr.Zero, args[2], ABORT_IF_HUNG, 5000, out result); break;
+      // Over all others, as after a click on the taskbar, also where Windows lets no program take the front by itself.
+      case "front":
+        foreach (var after in new[] { HWND_TOPMOST, HWND_NOTOPMOST }) SetWindowPos(window, after, 0, 0, 0, 0, SWP_STAYS);
+        SetForegroundWindow(window);
+        break;
       case "close": PostMessage(window, WM_CLOSE, IntPtr.Zero, IntPtr.Zero); break;
       case "keys":
         SetForegroundWindow(window);
