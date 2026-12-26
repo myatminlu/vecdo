@@ -79,6 +79,8 @@ export async function windowOf(port, seconds) {
       await mouse('mousePressed', found)
       await mouse('mouseReleased', found)
     },
+    /** As a user does with a click on the taskbar: a window that others cover takes five seconds for each press. */
+    front: () => send('Page.bringToFront'),
     type: (text) => send('Input.insertText', { text }),
     async key(key, code) {
       const words = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code }
