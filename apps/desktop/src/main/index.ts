@@ -641,7 +641,11 @@ function notify(sender: Electron.WebContents, note: Note): void {
   })
   shown.on('action', (details) => answer({ kind: 'action', index: details.actionIndex }))
   shown.on('reply', (details) => answer({ kind: 'reply', text: details.reply }))
-  shown.on('close', () => notes.delete(note.id))
+  shown.on('close', () => {
+    // Windows says it after a few seconds, when it only moves to the Action Center: there it is still pressed, and has
+    // to be taken away once its question was answered elsewhere.
+    if (process.platform !== 'win32') notes.delete(note.id)
+  })
   notes.set(note.id, shown)
   shown.show()
 }
