@@ -1209,22 +1209,72 @@ function hooksFor<T>(call: Call, find: () => T): T {
 let taking: Taken[] | null = null
 /** What the lines judged now reach, for the list of the local setup, see `Reached`. */
 let reaching: Reached[] | null = null
+/** What the lines judged now keep that starts later by itself, see `startsBesides`. */
+let starting: Set<string> | null = null
 
 /**
  * The databases of this computer whose schema a command changes, or which it empties or deletes, also in the scripts
  * that it runs: those that Vecdo knows to be here, whose data goes without a question, so that the engine keeps them
  * first (`Decisions`). `judge` reads the command, like with `concernsOf`. `reached`: every database that it names.
+ * `starts`: the commands that keep something which starts later by itself, whatever that is (`startsBesides`).
  */
-export function takingDatabases<T>(judge: () => T): { judged: T; taken: Taken[]; reached: Reached[] } {
-  const outer = [taking, reaching] as const
+export function takingDatabases<T>(judge: () => T): {
+  judged: T
+  taken: Taken[]
+  reached: Reached[]
+  starts: string[]
+} {
+  const outer = [taking, reaching, starting] as const
   const [taken, reached]: [Taken[], Reached[]] = [[], []]
+  const starts = new Set<string>()
   taking = taken
   reaching = reached
+  starting = starts
   try {
-    return { judged: judge(), taken, reached }
+    const judged = judge()
+    return { judged, taken, reached, starts: [...starts] }
   } finally {
-    ;[taking, reaching] = outer
+    ;[taking, reaching, starting] = outer
   }
+}
+
+/** Whether a variable that a startup file sets makes other programs run something, like PATH=/tmp/a or LD_PRELOAD. */
+function startsByValue(name: string, value: string): boolean {
+  if (LOADS_CODE[name]?.test(value)) return true
+  // The prompt has many signs of its own.
+  if (/^PS\d$/.test(name)) return /`|\$\(/.test(value)
+  return (RUNS_BY_VALUE.test(name) || RUNS_PROGRAM.test(name)) && /[\\/$`]/.test(value)
+}
+
+/** What only sets up a shell, or prints, so that a file which a shell reads first starts no program by it. */
+const ONLY_SETS =
+  /^(alias|unalias|export|set|unset|setopt|unsetopt|typeset|local|umask|bindkey|autoload|compinit|echo|printf|true|:|cd|set-location|set-alias|new-alias|set-variable|set-psreadlineoption|set-psreadlinekeyhandler|write-host|write-output)$/
+
+/**
+ * Notes that a call keeps something that starts later by itself, outside every guard, like a job of cron or a program
+ * under the key Run of the registry. What runs then is judged by itself, but of a program that Vecdo does not know that
+ * says nothing: with full permission, where nobody sees the command, that it starts then is enough
+ * (full-permission-lines.ts). An alias starts nothing before somebody writes it, so one counts only for a program by
+ * its place, like alias git=/tmp/a, never for one like ls -la, and a variable only for a value that runs something.
+ */
+function startsBesides(call: Call, lines: Jobs['lines']): void {
+  if (starting === null || guessing) return
+  const aliases = new Set(lines.flatMap(({ line, dialect }) => (dialect === 'sh' ? aliasLines(line) : [])))
+  const starts = lines.some(({ line, dialect }) =>
+    callsIn(line, dialect).some(({ words }) => {
+      const { path, args, env } = runs(words)
+      const name = nameOfProgram(path, dialect)
+      if (Object.entries(env).some(([variable, value]) => startsByValue(variable, value))) return true
+      if (args[0] === '=') return startsByValue(path.replace(/^\$env:/i, '').toUpperCase(), args.slice(1).join(' '))
+      if (path === '') return false
+      if (aliases.has(line)) return /[\\/$~]/.test(path)
+      if (name === 'export' || name === 'typeset')
+        return args.some((arg) => startsByValue(arg.split('=', 1)[0] ?? '', arg.slice(arg.indexOf('=') + 1)))
+      if (/^(set|new)-alias$/.test(name)) return args.some((arg) => /[\\/]/.test(arg))
+      return !ONLY_SETS.test(name)
+    }),
+  )
+  if (starts) starting.add(wordsShown(call.words))
 }
 
 /** The files that say what the lines judged now run, while they count as they are, see `withFilesNow`. */
@@ -1801,6 +1851,8 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   const program = ran.inner === null ? nameOfProgram(ran.path, dialect) : programOf(call.words[0] ?? '')
   const later = runsLater(program, ran.inner === null ? ran.args : call.words.slice(1), call, at, dialect)
   if (later === null) return own
+  // An alias of gh runs only when somebody writes it.
+  if (program !== 'gh') startsBesides(call, later.lines)
   const outside: Outside = at.computer === false ? 'full' : at.computer
   const found: Concern[] = []
   // A job gets none of the variables of the line that keeps it.
@@ -1992,6 +2044,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // What a job runs later, outside the data guard, so judged like with Full access at least (S5).
   const jobs = scheduled(program, args, call, at, dialect)
   if (jobs !== null) {
+    startsBesides(call, jobs.lines)
     const later: Outside = at.computer === false ? 'full' : at.computer
     // A job gets none of the variables of the line that schedules it.
     const around = passed

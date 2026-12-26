@@ -1002,8 +1002,9 @@ export class Decisions {
   ): Promise<{ concerns: Concern[]; taken: Taken[]; reached: Reached[] }> {
     const { found: read, reached: inVecdo } = this.#read(turn.chatId, command, workspace, folder, shell, unguarded)
     const { computer } = this.#store.getProject(this.#store.projectOf(turn.chatId))
-    const { judged, ...databases } = read
-    const concerns = [...judged, ...this.#more(turn, command, workspace, folder, shell, { unguarded, judged })]
+    const { judged, starts, ...databases } = read
+    const more = this.#more(turn, command, workspace, folder, shell, { unguarded, judged, starts })
+    const concerns = [...judged, ...more]
     if (inVecdo) this.#gate?.touched(turn.chatId)
     if (!concerns.some((concern) => concern.worktree)) return { concerns: bySeverity(concerns), ...databases }
     // The folders of tasks and projects are always asked about, also when they would lose nothing, and so is every
@@ -1031,7 +1032,7 @@ export class Decisions {
     folders: string | readonly string[],
     folder: string | undefined,
     shell: Dialect,
-    { unguarded, judged }: { unguarded: boolean; judged: readonly Concern[] },
+    { unguarded, judged, starts }: { unguarded: boolean; judged: readonly Concern[]; starts: readonly string[] },
   ): Concern[] {
     if (!this.#store.fullPermissionIn(turn.chatId)) return []
     const { access } = this.#store.getProject(this.#store.projectOf(turn.chatId))
@@ -1042,7 +1043,7 @@ export class Decisions {
     const isAsked = ({ title, category, rule = '' }: Concern) =>
       asked.some((one) => one.title === title) ||
       theirs.some((one) => one.category === category && one.rule && `${rule} `.startsWith(`${one.rule} `))
-    return moreIn(command, { folders, folder, held }, shell).filter((concern) => !isAsked(concern))
+    return moreIn(command, { folders, folder, held, starts }, shell).filter((concern) => !isAsked(concern))
   }
 
   /** What the policy reads in a command line of a chat, with the databases that it takes and whether it wants files of Vecdo. */

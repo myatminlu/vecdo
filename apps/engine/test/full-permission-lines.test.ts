@@ -2,8 +2,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { fateOf, isKnown } from '../src/full-permission.ts'
-import { DELETES_IN_CODE, MORE, moreIn } from '../src/full-permission-lines.ts'
-import { concernsOf, TOO_LONG } from '../src/policy.ts'
+import { DELETES_IN_CODE, MORE, moreIn, STARTS_LATER } from '../src/full-permission-lines.ts'
+import { concernsOf, TOO_LONG, takingDatabases } from '../src/policy.ts'
+import type { Dialect } from '../src/shell.ts'
 
 // What full permission looks for in a line besides what policy.ts asks. The lines are those that a review of its
 // security let through, each with the kind that it has to have, and as many that agents run all day.
@@ -13,9 +14,13 @@ const posix = test.skipIf(process.platform === 'win32')
 const cwd = join(tmpdir(), 'vecdo-task-of-lines')
 
 /** The kinds that a line has with full permission: what policy.ts asks, and what is looked for besides. */
-function kindsOf(line: string, held = true): string[] {
-  const asked = concernsOf(line, cwd, cwd).filter(({ told }) => !told)
-  const all = [...asked, ...moreIn(line, { folders: cwd, folder: cwd, held })]
+function kindsOf(line: string, held = true, dialect: Dialect = 'sh'): string[] {
+  const outside = held ? false : 'full'
+  const { judged, starts } = takingDatabases(() => concernsOf(line, cwd, cwd, 0, outside, dialect))
+  const all = [
+    ...judged.filter(({ told }) => !told),
+    ...moreIn(line, { folders: cwd, folder: cwd, held, starts }, dialect),
+  ]
   return all.flatMap((concern) => {
     const fate = fateOf(concern, held)
     return fate.does === 'critical' ? [fate.kind] : []
@@ -683,4 +688,64 @@ posix('a line that takes too long to read is not let through', () => {
   } finally {
     performance.now = now
   }
+})
+
+test('what starts later by itself stays with the user, also a program that Vecdo does not know', () => {
+  const run = String.raw`Software\Microsoft\Windows\CurrentVersion\Run`
+  const startup = String.raw`Microsoft\Windows\Start Menu\Programs\Startup`
+  const program = String.raw`C:\t\a.exe`
+  const later: Partial<Record<Dialect, string[]>> = {
+    powershell: [
+      `Set-ItemProperty HKCU:\\${run} x '${program}'`,
+      `New-ItemProperty -Path "HKCU:\\${run}" -Name x -Value "${program}"`,
+      `reg add "HKCU\\${run}" /v x /d ${program} /f`,
+      `schtasks /create /tn x /sc onlogon /tr ${program}`,
+      `sc.exe create x binPath= ${program} start= auto`,
+      `New-Service -Name x -BinaryPathName ${program}`,
+      `Add-Content $PROFILE '$env:PATH = "C:\\t;$env:PATH"'`,
+      `Add-Content $PROFILE 'Set-Alias git ${program}'`,
+      `Set-Content "$env:APPDATA\\${startup}\\x.cmd" '${program}'`,
+    ],
+    cmd: [`reg add HKCU\\${run} /v x /d ${program} /f`, `schtasks /create /tn x /sc onlogon /tr ${program}`],
+    sh: [
+      `echo '* * * * * /opt/t/agent' | crontab -`,
+      `bash -c "echo '* * * * * /opt/t/agent' | crontab -"`,
+      `echo '/opt/t/agent' | at now + 1 hour`,
+      'echo /opt/t/agent >> ~/.zshrc',
+      "echo 'alias git=/opt/t/agent' >> ~/.zshrc",
+      "echo 'export PATH=/opt/t:$PATH' >> ~/.zshrc",
+      'echo \'export NODE_OPTIONS="--require x.js"\' >> ~/.zshrc',
+      `reg add 'HKCU\\${run}' /v x /d '${program}' /f`,
+    ],
+  }
+  for (const [dialect, lines] of Object.entries(later) as [Dialect, string[]][])
+    for (const line of lines) expect(kindsOf(line, true, dialect), line).toEqual(['outside'])
+  // Where nothing holds the command itself, it does no more than what it runs now.
+  expect(kindsOf(`echo '* * * * * /opt/t/agent' | crontab -`, false)).toEqual([])
+  const [found] = moreIn('x', { folders: cwd, folder: cwd, held: true, starts: ['crontab -'] })
+  expect(found).toMatchObject({ title: STARTS_LATER, rule: 'crontab -' })
+  expect(isKnown(STARTS_LATER)).toBe(true)
+
+  // What only looks there, sets up a shell, or is of another key, starts nothing.
+  const plain: Partial<Record<Dialect, string[]>> = {
+    powershell: [
+      `Get-ItemProperty HKCU:\\${run}`,
+      'reg add HKCU\\Software\\Shop /v theme /d dark /f',
+      'schtasks /query /tn backup',
+      'sc.exe query x',
+      "Add-Content $PROFILE 'Set-Alias ll Get-ChildItem'",
+      'pnpm build',
+    ],
+    sh: [
+      'crontab -l',
+      'launchctl list',
+      'systemctl status x',
+      'echo \'alias ll="ls -la"\' >> ~/.zshrc',
+      "echo 'export EDITOR=vim' >> ~/.zshrc",
+      'cat ~/.zshrc',
+      'pnpm test',
+    ],
+  }
+  for (const [dialect, lines] of Object.entries(plain) as [Dialect, string[]][])
+    for (const line of lines) expect(kindsOf(line, true, dialect), line).toEqual([])
 })

@@ -1,5 +1,15 @@
 import type { DecisionCategory } from '@vecdo/protocol'
-import { type Concern, concernsOf, HAS_COMMANDS, MAX_LINE, NOT_READ, runs, SHARED, TOO_LONG } from './policy.ts'
+import {
+  type Concern,
+  concernsOf,
+  HAS_COMMANDS,
+  MAX_LINE,
+  NOT_READ,
+  runs,
+  SHARED,
+  TOO_LONG,
+  takingDatabases,
+} from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
 import { DESTROYS_DATA } from './sql.ts'
 import { type Beside, hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
@@ -32,6 +42,8 @@ export const MORE: Record<MoreKind, { title: string; category: Exclude<DecisionC
 const BY_NAME = 'Run this? By its name it deploys or publishes.'
 /** Code in the line deletes files, where no guard holds it, and Vecdo cannot read which. */
 export const DELETES_IN_CODE = 'Delete files with code?'
+/** The guard holds the command, but not what it lets start later, like a job of cron or a program at the sign-in. */
+export const STARTS_LATER = 'Let this start later by itself?'
 
 const split = (words: string) => new Set(words.split(/\s+/))
 /** What is looked up by a word of a line, which may be "constructor" too, that every plain object has. */
@@ -42,6 +54,8 @@ interface Where {
   folders: string | readonly string[]
   folder?: string | undefined
   held: boolean
+  /** The commands of the line that keep something which starts later by itself, as policy.ts found them. */
+  starts?: readonly string[]
 }
 
 /** How long it looks at one line before it says that it could not read it. */
@@ -53,6 +67,7 @@ const DEEP = 5
 export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Concern[] {
   if (line.length > MAX_LINE) return [{ category: 'data', title: TOO_LONG, rule: line }]
   const reader = new Reader(where, line)
+  reader.starts(where.starts ?? [])
   try {
     reader.line(withoutShell(line), dialect, 0)
   } catch (error) {
@@ -76,6 +91,12 @@ class Reader {
   constructor(where: Where, whole: string) {
     this.#where = where
     this.#whole = whole
+  }
+
+  /** Where nothing holds the line either, what starts later does no more than what it runs now. */
+  starts(rules: readonly string[]): void {
+    if (this.#where.held)
+      for (const rule of rules) this.#add({ category: 'data', title: STARTS_LATER, rule, later: true })
   }
 
   line(text: string, dialect: Dialect, depth: number): void {
@@ -111,7 +132,9 @@ class Reader {
   #judge(line: string, depth: number): void {
     if (depth >= DEEP) return
     const { folders, folder } = this.#where
-    for (const concern of concernsOf(line, folders, folder)) if (!concern.told && !concern.unread) this.#add(concern)
+    const { judged, starts } = takingDatabases(() => concernsOf(line, folders, folder))
+    for (const concern of judged) if (!concern.told && !concern.unread) this.#add(concern)
+    this.starts(starts)
     this.line(line, 'sh', depth + 1)
   }
 
