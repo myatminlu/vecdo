@@ -226,7 +226,7 @@ const ASIDE_NOW: Record<Aside['state'], string> = {
   used: 'who let its task do it',
   dropped: 'who does not want it',
   left: 'who is not asked',
-  closed: 'and not needed any more',
+  closed: 'closed since, and not done',
 }
 
 /** After an answer that Vecdo Bot or Vecdo itself gave, so that nobody takes it for a decision of the user. */
@@ -235,7 +235,7 @@ export function notTheirs(
 ): string {
   // That its agent decides it itself says who says it.
   if (!(decision.byBot || decision.byVecdo) || isLeftToAgent(decision.answer)) return ''
-  if (decision.aside?.state === 'left') return ' (left out with full permission: nobody asked the user)'
+  if (decision.aside?.state === 'left') return ' (left out: nobody asked the user, who has not decided it)'
   if (decision.aside) return ` (set aside for the user, ${ASIDE_NOW[decision.aside.state]})`
   if (decision.bot?.way || decision.way) return ' (told to do it in another way first: the user has not decided it)'
   if (!decision.byBot) return ''

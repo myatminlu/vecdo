@@ -94,7 +94,8 @@ export const turningOn = ({ answerAfter }: Pick<Settings, 'answerAfter'>): Parti
   answerAfter === null ? { fullPermission: true, answerAfter: GO_ON_AFTER } : { fullPermission: true }
 
 /** When it takes effect, for what the user can still answer themselves before (`Decisions.judgeAgain` of the engine). */
-export const AT_ONCE = 'It counts at once: what waits for you now goes on too, or is left out.'
+export const AT_ONCE =
+  'It counts at once: what waits for you now goes on too, or is left out. Nothing of what is set aside for you runs by this.'
 
 /** What becomes of the questions of agents once it is on. */
 export const questionsThen = ({ answerAfter }: Pick<Settings, 'answerAfter'>): string =>

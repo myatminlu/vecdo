@@ -951,10 +951,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
    *
    * `day`: what happened since the last one, once a day while everything is handed over, and at its end (`BotAway`). It
    * asks for nothing and names nothing but in its `text`.
+   *
+   * `left`: full permission holds now where steps still stood on the list of the user, so all of them were left out and
+   * none ran. Said once, however many they were.
    */
   z.object({
     type: z.literal('handed'),
-    did: z.enum(['ended', 'week', 'soon', 'day']),
+    did: z.enum(['ended', 'week', 'soon', 'day', 'left']),
     text: z.string(),
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),

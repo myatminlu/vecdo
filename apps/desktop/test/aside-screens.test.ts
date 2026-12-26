@@ -15,6 +15,7 @@ import { act, type ComponentProps, createElement, type ReactNode, useState } fro
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { SetAside } from '../src/renderer/bot/aside.ts'
+import { HandedLine } from '../src/renderer/bot/HandedLine.tsx'
 import { actionName, daySummary, logDetail, sideOf, whoAnswered } from '../src/renderer/bot/plan.ts'
 import { resultOf } from '../src/renderer/decisions/plan.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -171,6 +172,8 @@ test('the chat of the bot ends with the list, also while the bot is off, and its
     [false, 4],
     [true, 0],
   ] as const) {
+    // As an app that nobody opened the list in: how they left it is kept (aside-list.test.ts).
+    localStorage.clear()
     const { data: all, bot, aside, led } = world({ on })
     const data = { ...all, chats: all.chats.map((chat) => (chat.id === bot.chatId ? { ...chat, lastSeq } : chat)) }
     const opened: string[] = []
@@ -372,9 +375,41 @@ test('the Decision Box says how it stands, and by whom nobody was asked', async 
   expect(whoAnswered(own)).toBe('by the bot')
 })
 
+test('the Decision Box leaves the list when it ends, like when full permission is turned on while it is open', async () => {
+  const { led, data, aside } = world({}, 3)
+  const client = engine({ 'decision.list': [setAside(led.chat, 'left')], 'allowed.list': [] })
+  const state = new EngineState(client)
+  const page = (full: boolean) => {
+    const settings = { fullPermission: full } as EngineData['settings']
+    const now = { ...data, settings }
+    return deciding(full ? [] : aside, [], createElement(app.DecisionsPage, { state, data: now, onOpen: () => {} }))
+  }
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => root.render(page(false)))
+  const tab = () => holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+  expect(tab()).toBe('Set aside 3')
+  await act(async () => root.render(page(true)))
+  expect(tab()).toBe('Decided 1')
+  expect(holder.textContent).toContain('Left out')
+  expect(holder.textContent).not.toContain('Set aside')
+})
+
+test('that the list ended is one quiet line in the chat of the bot', async () => {
+  const text = 'Full permission has no list to press, so 85 steps of 2 tasks that stood on it were left out.'
+  const holder = await draw(
+    createElement(HandedLine, { did: 'left', text, projectIds: [], last: [] } as ComponentProps<typeof HandedLine>),
+  )
+  expect(holder.textContent).toBe(`left out${text}`)
+  expect(holder.querySelectorAll('button')).toHaveLength(0)
+})
+
 test('the log has a name for all that happens while the user is not asked, and says how each stands', () => {
   const kinds = [
     ...['soon', 'chose', 'way', 'aside', 'unseen', 'unwanted', 'flood', 'letDo', 'done', 'notDone', 'dropped'],
+    ...['closed', 'leftOut'],
     ...['lent', 'unlent'],
   ]
   expect(kinds.map(actionName)).not.toContain('Did')

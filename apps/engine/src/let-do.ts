@@ -11,7 +11,7 @@ import {
   RequestError,
 } from '@vecdo/protocol'
 import type { GateOfBot } from './authority.ts'
-import { letDoWords } from './instructions.ts'
+import { letDoWords, unreadIn } from './instructions.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Teaches } from './schema.ts'
@@ -29,10 +29,14 @@ import { inLine } from './vecdo-bot-lines.ts'
 //
 // It ends in one of three ways, so that the same step never comes back again and again, as the owner asked on 2026-12-26:
 // it was done, they dropped it, or it is closed. Its task closes a step that is not needed any more itself, with why
-// (`notNeeded`). Neither a time nor a number ends what they let it do, as they asked that day too: a yes counts until its
-// task ends its answer, and when that did not do the step, it stands on the list with why, only because they had pressed.
+// (`notNeeded`), and one that it was told of and ended its answer without is closed too, as they asked on 2026-12-27: the
+// task looked and did not do it, so to list it again asks for the same press without an end. Their yes goes with it, so
+// what the task still needs is a new step, judged as any. Neither a time nor a number ends what they let it do: a yes
+// counts until its task ends its answer. Back on the list comes only what its task did not decide: they stopped it, undid
+// it or moved it, or it never heard of their yes.
 
-const MISSED = 'Its task ended its answer without doing this, although you let it. Its chat may say why.'
+const MISSED = 'Its task ended its answer without doing this, although you let it. Its chat says why.'
+const NOT_HEARD = 'Its task ended its answer before it heard that you let it do this.'
 const NO_FOLDER = 'The folder in which it would run is gone.'
 /**
  * What the user is asked about when its task comes to it, because each time is a decision of its own: how much, which
@@ -248,8 +252,8 @@ export class LetDo {
   }
 
   /** Every event that the engine has stored: a task that ended its answer without the step does not do it any more. */
-  heard({ chatId, event }: ChatEvent): void {
-    if (event.type === 'turn.finished') this.#again(MISSED, chatId)
+  heard({ chatId, turnId, event }: ChatEvent): void {
+    if (event.type === 'turn.finished') this.#ended(chatId, turnId)
     if (event.type === 'turn.stopped' && event.by === 'user')
       this.#again('Its task was stopped before it did this, although you let it.', chatId)
     // Where, and on whose files, the same line would do something else.
@@ -262,7 +266,7 @@ export class LetDo {
   tick(): void {
     const now = this.#now()
     for (const decision of this.#store.listOpenSteps()) if (this.#isGone(decision)) this.#close(decision, NO_FOLDER)
-    this.#again('A day went by without its task doing this, although you let it.', undefined, (aside) =>
+    this.#again('A day went by without its task doing this, although you let it.', undefined, ({ aside }) =>
       isOver(aside, now),
     )
   }
@@ -280,9 +284,18 @@ export class LetDo {
     return this.#store.listLetDo(chatId).filter(({ status }) => status !== 'waiting' && status !== 'held')
   }
 
-  #again(why: string, chatId?: string, when: (aside: Aside | null) => boolean = () => true): void {
+  /** A task ended its answer: what it was let do and did not is closed, but what it was not told of yet. */
+  #ended(chatId: string, turnId: string): void {
+    const those = this.#letNow(chatId)
+    if (those.length === 0) return
+    const unread = unreadIn(this.#store.readTurn(turnId)).flatMap(({ letDo }) => (letDo ? [letDo.decisionId] : []))
+    this.#again(NOT_HEARD, chatId, ({ id }) => unread.includes(id))
+    for (const decision of those) if (!unread.includes(decision.id)) this.#close(decision, MISSED)
+  }
+
+  #again(why: string, chatId?: string, when: (decision: Decision) => boolean = () => true): void {
     for (const decision of this.#letNow(chatId)) {
-      if (!when(decision.aside ?? null)) continue
+      if (!when(decision)) continue
       this.#store.changeAside(decision.id, { state: 'open', why })
       this.#note('notDone', (name) => `Not done, and on your list again, from ${name}`, decision)
     }

@@ -731,7 +731,7 @@ export class Authority {
   #leave(decision: Decision, bot: BotAnswer, left: string): string {
     if (this.#unasked(decision)) {
       if (!this.#without(decision, left, { bot })) throw new BotRefused(GONE)
-      const then = this.#store.fullPermissionIn(decision.chatId) ? 'left out' : 'set aside for them'
+      const then = this.#store.leavesOut(decision.chatId) ? 'left out' : 'set aside for them'
       return `This is not yours to allow: ${left} The owner is not asked now, so it is ${then}, and the task was told to go on with the rest. Do not try to reach the same in another way.`
     }
     this.#note(decision, { ...bot, did: 'left', left }, 'left')
@@ -749,7 +749,7 @@ export class Authority {
     const name = this.#nameOf(decision.chatId)
     const files = this.#decisions.scriptOf(decision.id)?.shown.files.map((file) => file.name) ?? []
     // With full permission nothing stands on a list of theirs (`Store.leaveOut`).
-    const aside = this.#store.fullPermissionIn(decision.chatId) ? 'Left out' : 'Set aside for you'
+    const aside = this.#store.leavesOut(decision.chatId) ? 'Left out' : 'Set aside for you'
     const texts: Record<string, string> = {
       answer: `Answered "${name}": ${what} → ${inLine(answer ?? '', 120)}`,
       allow: `Allowed once for "${name}": ${what}`,

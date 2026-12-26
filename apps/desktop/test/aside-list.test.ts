@@ -36,6 +36,7 @@ const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
   document.body.replaceChildren()
+  localStorage.clear()
 })
 
 const row = (n: number, more: Partial<BotAside> = {}): BotAside => ({
@@ -142,10 +143,9 @@ test('each one says whose it is, why nobody did it, and its whole command, and i
   ]
   const { said, press, asked, opened, holder, openAll } = await show([first, second])
   // Nothing of it waits for them, so it is one line until they want to look.
-  expect(said()).toContain('Set aside · 2')
-  expect(said()).toContain('You need not do anything')
-  expect(said()).not.toContain(DEPLOY)
+  expect(said()).toBe('Set aside · 2')
   await openAll()
+  expect(said()).toContain('You need not do anything')
   expect(said()).toContain('Shop · Task 1 · wanted 3 times · It goes live.')
   expect(said()).toContain(`${DEPLOY} 1`)
   expect(said()).toContain('It runs in web.')
@@ -188,7 +188,7 @@ test('what its task could not be told stays open, with why, and what was not don
   await press('Do it')
   expect(asked).toHaveLength(2)
   expect(said()).toContain('You let its task do it next.')
-  const why = 'Its task ended its answer without doing this, although you let it. Its chat may say why.'
+  const why = 'Its task was stopped before it did this, although you let it.'
   await change({ list: [{ ...one, why }], known: [decision(one)] })
   expect(said()).toContain('Set aside · 1')
   await openAll()
@@ -198,6 +198,87 @@ test('what its task could not be told stays open, with why, and what was not don
   expect(asked).toHaveLength(3)
   await change({ known: engine.known.map((each) => ({ ...each, aside: { state: 'used', at: 1, times: 1 } })) })
   expect(said()).toContain('Deploy 1 · Done, as you let it.')
+  // One that its task left is closed, and says so in the words of the engine. It is not on the list again.
+  const left = 'Its task ended its answer without doing this, although you let it. Its chat says why.'
+  await change({
+    known: engine.known.map((each) => ({ ...each, aside: { state: 'closed', at: 1, times: 1, why: left } })),
+  })
+  expect(said()).toContain(`Deploy 1 · Not done, and closed. ${left}`)
+  expect(said()).toContain('Nothing waits any more.')
+})
+
+test('how the user left the list it stays, also after the app starts again, and folding it tells the engine nothing', async () => {
+  const fold = (holder: HTMLElement) =>
+    act(async () => holder.querySelector<HTMLButtonElement>('button[aria-expanded]')?.click())
+  const first = await show([row(1), row(2)])
+  expect(first.said()).toBe('Set aside · 2')
+  await fold(first.holder)
+  expect(first.rows()).toEqual(['Deploy 1', 'Deploy 2'])
+  // The window is made anew each time, as after a restart: only what this computer keeps is still there.
+  const second = await show([row(1), row(2), row(3)])
+  expect(second.rows()).toEqual(['Deploy 1', 'Deploy 2', 'Deploy 3'])
+  await fold(second.holder)
+  expect(second.said()).toBe('Set aside · 3')
+  // One more changes the number and opens nothing.
+  await second.change({ list: [row(1), row(2), row(3), row(4)] })
+  expect(second.said()).toBe('Set aside · 4')
+  expect((await show([row(1)])).said()).toBe('Set aside · 1')
+  for (const { asked } of [first, second]) expect(asked).toEqual([])
+  // Something else in its place is not taken for an open one.
+  for (const kept of ['{', '"yes"', '1', 'null']) {
+    localStorage.setItem('vecdo.aside-open', kept)
+    expect((await show([row(1)])).said()).toBe('Set aside · 1')
+  }
+})
+
+test('all of them are dropped with one more press, only those that stood there then, and nothing is let', async () => {
+  const rows = Array.from({ length: 8 }, (_, n) => row(n + 1))
+  const { said, press, pressNow, asked, change, engine, openAll } = await show(rows)
+  await openAll()
+  const dialog = () => document.querySelector('[role="dialog"], [role="alertdialog"]')
+  const inDialog = async (name: string) => {
+    const found = [...(dialog()?.querySelectorAll('button') ?? [])].find((one) => one.textContent === name)
+    await act(async () => found?.click())
+  }
+  await press('Drop all 8…')
+  expect(dialog()?.textContent).toContain('Drop all 8 steps?')
+  expect(dialog()?.textContent).toContain('None of them is done.')
+  // The second click of a double one is no answer, and neither is the way out.
+  await inDialog('Drop all 8')
+  expect(asked).toEqual([])
+  await inDialog('Keep them')
+  expect(dialog()).toBeNull()
+  expect(asked).toEqual([])
+
+  await pressNow('Drop all 8…')
+  // Meanwhile one was decided somewhere else, and another one came.
+  await change({ list: [...engine.list.filter(({ decisionId }) => decisionId !== 'd3'), row(9)] })
+  later += MEANT_MS + 1
+  await inDialog('Drop all 8')
+  expect(asked).toEqual([1, 2, 4, 5, 6, 7, 8].map((n) => ['drop', `d${n}`]))
+  expect(dialog()).toBeNull()
+  expect(said()).toContain('Set aside · 1')
+  expect(said()).toContain('You dropped 7 of them. Their tasks do not do that.')
+  expect(said()).toContain('Deploy 9')
+  // One alone has its own button.
+  expect(said()).not.toContain('Drop all')
+})
+
+test('when one of them cannot be dropped, the dialog says why, and what went is told', async () => {
+  const { said, press, asked, openAll } = await show([row(1), row(2), row(3)], { fails: (id) => id === 'd2' })
+  await openAll()
+  await press('Drop all 3…')
+  later += MEANT_MS + 1
+  await act(async () =>
+    [...document.querySelectorAll('button')].find((one) => one.textContent === 'Drop all 3')?.click(),
+  )
+  expect(asked).toEqual([
+    ['drop', 'd1'],
+    ['drop', 'd2'],
+  ])
+  expect(document.body.textContent).toContain('Its task is paused.')
+  expect(said()).toContain('Set aside · 2')
+  expect(said()).toContain('You dropped it.')
 })
 
 test('nobody lets a task do a command that they could not read to its end', async () => {
@@ -339,6 +420,7 @@ test('one that would run outside the guard says how it ended in it, and what it 
     known: [known],
     part: () => inChat(known, { instead: 'aside', answer: PERMISSION.no }, 'Run outside the data guard'),
   })
+  await chat.openAll()
   expect(chat.said()).toContain(
     'and it failed there, maybe for another reason than the guard. It printed:1 test failed',
   )
@@ -352,7 +434,11 @@ test('in the chat of its task the user decides it too, and else a quiet line say
   const one = row(1)
   const aside = { instead: 'aside', answer: PERMISSION.no }
   let now: Decision | null = decision(one)
-  const { said, press, asked, change, buttons, holder } = await show([one], { part: () => inChat(now, aside) })
+  const { said, press, asked, change, buttons, holder, openAll } = await show([one], { part: () => inChat(now, aside) })
+  // Folded, a line says which it is, and nothing can be pressed by mistake.
+  expect(said()).toBe(`Set aside for you${`Deploy 1 · ${DEPLOY} 1`}`)
+  expect(buttons('Do it')).toEqual([])
+  await openAll()
   expect(said()).toContain('Set aside for you')
   expect(said()).toContain(`${DEPLOY} 1`)
   // It is this task: its name leads nowhere.
@@ -409,6 +495,7 @@ test('what tasks ask at the end of an answer stands there too, with its choices,
   // Alone, it is the whole list.
   await change({ list: [], known: [] })
   expect(said()).toContain('Set aside · 1')
+  await openAll()
   expect(said()).toContain('Tasks asked this at the end of an answer')
   await press('Drop')
   expect(said()).toBe('')
@@ -419,14 +506,27 @@ test('with full permission what tasks ask is only told: no button, and nothing c
     ...{ workspaceId: 'w5', chatId: 'c5', name: 'Task 5', project: 'Shop', at: 5, told: true },
     asks: [{ text: 'May it cost $10?', options: ['Yes', 'No'], recommended: 'No' }],
   }
-  const { said, buttons, openAll } = await show([], { left: [left] })
-  expect(said()).toContain('Open questions · 1')
-  expect(said()).toContain('Nothing waits for a press: write here what you want')
+  const { said, buttons, openAll, asked, change, press, holder } = await show([], { left: [left] })
+  // No card and no paragraph: a quiet line.
+  expect(said()).toBe('Open questions · 1Got it')
+  expect(holder.querySelector('section[aria-label="Set aside for you"]')).toBeNull()
   await openAll()
+  expect(said()).toContain('Nothing waits for a press: write here what you want')
   expect(said()).toContain('Shop · Task 5 askedMay it cost $10?Yes · No (recommended)')
   for (const name of ['Drop', 'Answer', 'Do it']) expect(buttons(name)).toEqual([])
   const { told: _, ...waits } = left
   expect(waitingLeft([left, waits])).toEqual([waits])
+
+  // "Got it" puts away what is there now, here and after a restart, and tells the engine nothing.
+  await press('Got it')
+  expect(said()).toBe('')
+  expect(asked).toEqual([])
+  expect((await show([], { left: [left] })).said()).toBe('')
+  // What a task asks later is there again, and what waits for them never goes that way.
+  await change({ left: [{ ...left, at: 6 }] })
+  expect(said()).toContain('Open questions · 1')
+  await change({ left: [waits] })
+  expect(said()).toContain('Set aside · 1')
 })
 
 test('a question that the engine did not take off the list stays there, and says why', async () => {
@@ -461,21 +561,23 @@ test('a line says who answered in the place of the user, and never the bot where
   expect(asideWords({ ...at('allowed'), trash })).toBe('you are asked when its task comes to it')
   const again = at('same', { of: 'd0' })
   expect(insteadWords(aside, again, at('open'))).toContain('It is on your list already.')
+  // Of a list that ended since, nothing says that it is there.
+  expect(insteadWords(aside, again, at('left'))).toContain('Left out, and nobody is asked.')
+  expect(insteadWords(aside, again, at('closed'))).toBe('Not done, and closed.')
   expect(insteadWords(aside, again, at('dropped'))).toBe('You dropped this before. The task goes on without it.')
   expect(insteadWords({ instead: 'chose', answer: 'Vitest' }, null)).toBe('Vecdo answered for you: Vitest')
   expect(insteadWords({ instead: 'let', answer: PERMISSION.once }, null)).toContain('as you let it do this')
   // An answer of the user, or of the bot itself, is none of these.
   expect(insteadWords({ answer: 'Vitest' }, null)).toBeNull()
 
-  // With full permission nothing waits, and what is not needed any more is closed with why.
+  // With full permission nothing waits, and what its task closed says why.
   const left = { instead: 'left', answer: PERMISSION.no }
   expect(insteadWords(left, at('left'))).toBe('Left out, and nobody is asked. The task goes on with the rest.')
   expect(insteadWords(aside, at('left'))).toBe('Left out, and nobody is asked. The task goes on with the rest.')
   const why = 'Its task says that it is not needed any more: The preview was enough.'
-  for (const how of [left, aside])
-    expect(insteadWords(how, at('closed', { why }))).toBe(`Not done, and not needed any more. ${why}`)
+  for (const how of [left, aside]) expect(insteadWords(how, at('closed', { why }))).toBe(`Not done, and closed. ${why}`)
   expect(asideWords(at('left'))).toBe('left out')
-  expect(asideWords(at('closed'))).toBe('closed, not needed any more')
+  expect(asideWords(at('closed'))).toBe('closed, not done')
 
   expect(asideWords(at('open'))).toBe('waits on your list')
   expect(asideWords(at('used'))).toBe('done, as you let it')

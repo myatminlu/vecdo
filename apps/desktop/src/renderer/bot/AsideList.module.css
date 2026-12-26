@@ -22,6 +22,7 @@
 
 .heading {
   composes: uiStrong main from "../type.module.css";
+  flex: none;
 }
 
 /* In the chat all of it is one line, which opens. */
@@ -34,6 +35,41 @@
   border: none;
   background: transparent;
   text-align: left;
+}
+
+/* The same in the chat of a task, where it also says which one it is. */
+.foldWhole {
+  composes: fold;
+  align-self: stretch;
+}
+
+.foldWhich {
+  composes: ui quiet from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* With full permission: only told, so it is no card. */
+.quiet {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 14px;
+}
+
+.quietHeading {
+  composes: ui quiet from "../type.module.css";
+}
+
+.quietHead,
+.ways {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 
 .chevron {
@@ -117,7 +153,7 @@
 }
 
 /* The one row of a task's own chat stands under its heading without a line between them. */
-.heading + .row {
+.foldWhole + .row {
   margin-top: 4px;
   padding-top: 0;
   border-top: none;
@@ -213,6 +249,7 @@
 
 .task:focus-visible,
 .fold:focus-visible,
+.foldWhole:focus-visible,
 .line:focus-visible,
 .more:focus-visible {
   outline: 2px solid var(--line-focus);

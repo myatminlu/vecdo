@@ -108,6 +108,7 @@ import {
   isOwnQuestion,
   isTakenUp,
   keptThen,
+  leftOutWords,
   manySecrets,
   mentionsIn,
   mergeReviewRequest,
@@ -1329,7 +1330,8 @@ export class Runner {
   waitsForUser(turn: Turn, command: string, folder?: string | null, outside = false): string | null {
     const { id, chatId } = turn
     const waits = outside || this.isUnguarded(id) ? null : waitsOutside(this.#store, chatId, command, folder)
-    if (waits) return waits === 'dropped' ? DROPPED_WORDS : asideWords(false)
+    if (waits === 'dropped') return DROPPED_WORDS
+    if (waits) return this.#store.leavesOut(chatId) ? leftOutWords(false, false) : asideWords(false)
     return waitsElsewhere(this.#store, turn, command, folder)
   }
 

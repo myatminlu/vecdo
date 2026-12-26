@@ -1917,6 +1917,16 @@ export class Store {
     return hasFullPermission(this.getSettings(), this.getProject(task.projectId))
   }
 
+  /**
+   * Whether what only the user decides is left out in the task of a chat, and not put on a list of theirs. So it is with
+   * full permission there, and so it is everywhere while it is on in the settings, as they asked on 2026-12-27: also in a
+   * task that asks first of its own, like a run of an automation with "Ask first" while everything is handed over. This
+   * says only where it is written down. It lets nothing go, and such a task asks again once they are asked.
+   */
+  leavesOut(chatId: string): boolean {
+    return this.getSettings().fullPermission === true || this.fullPermissionIn(chatId)
+  }
+
   #taskOf(chatId: string): Workspace | undefined {
     const chat = this.#db.select({ workspaceId: chats.workspaceId }).from(chats).where(eq(chats.id, chatId)).get()
     return chat && this.findWorkspace(chat.workspaceId)
@@ -3252,7 +3262,7 @@ export class Store {
 
   /** How a chat says what became of a permission that nobody gave: it waits on the list of the user, or it was left out. */
   #asideNow(id: string): 'aside' | 'left' {
-    return this.fullPermissionIn(this.getDecision(id).chatId) ? 'left' : 'aside'
+    return this.leavesOut(this.getDecision(id).chatId) ? 'left' : 'aside'
   }
 
   #insertDecision(
@@ -3466,7 +3476,7 @@ export class Store {
     const folder = this.teachesOf(id)?.folder
     const row = { at, times: 1, ...(folder ? { folder } : {}) }
     const dropped = this.droppedAside(decision)
-    const state = this.fullPermissionIn(decision.chatId) ? 'left' : 'open'
+    const state = this.leavesOut(decision.chatId) ? 'left' : 'open'
     const first = this.#sameAside(decision)
     const isSame = !dropped && first?.aside?.state === state && this.#sameFacts(first, decision)
     if (isSame) this.asideAgain(decision, why, at)
@@ -3623,13 +3633,19 @@ export class Store {
 
   /**
    * With full permission nothing waits on the list of the user, so what stands there of such a task was left out, also
-   * when they turned it on only now. It stays written down, and what its task still needs it tries again. How many.
+   * when they turned it on only now. It stays written down, and what its task still needs it tries again. Which.
    */
-  leaveOut(): number {
+  leaveOut(): Decision[] {
     const open = this.#db.select().from(decisions).where(eq(ASIDE_STATE, 'open')).all()
-    const those = open.filter(({ chatId }) => this.fullPermissionIn(chatId))
+    const there = new Map<string, boolean>()
+    const isThere = (chatId: string) => {
+      const known = there.get(chatId) ?? this.leavesOut(chatId)
+      there.set(chatId, known)
+      return known
+    }
+    const those = open.filter(({ chatId }) => isThere(chatId))
     for (const { id, aside } of those) if (aside) this.#setAside(id, { ...aside, state: 'left' })
-    return those.length
+    return those.map(({ id }) => this.getDecision(id))
   }
 
   /** The signature that let a task do something from the list counts once: it goes with the state that it made. */
@@ -3650,7 +3666,7 @@ export class Store {
       // Back on the list it stands for itself, whatever let it be asked before. The same step may stand there already,
       // which its task wanted once more meanwhile: once only. With full permission there is no list.
       const { of: _, ...before } = aside
-      const itself: Aside = { ...before, state: this.fullPermissionIn(decision.chatId) ? 'left' : 'open' }
+      const itself: Aside = { ...before, state: this.leavesOut(decision.chatId) ? 'left' : 'open' }
       const there = this.#sameAside(decision)
       aside = there ? { ...itself, state: 'same', of: there.id } : itself
     }

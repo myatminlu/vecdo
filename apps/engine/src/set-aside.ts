@@ -4,6 +4,7 @@ import { COUNTS_MS, DROPPED, NOT_THERE, THERE_MS, TOO_MUCH, TRIES, TRIES_ON } fr
 import type { Decisions } from './decisions.ts'
 import type { IsTheirs } from './full-permission.ts'
 import type { NewDecision, Store } from './store.ts'
+import { count } from './vecdo-bot-lines.ts'
 
 // What becomes of what only the user decides, in a task that they lead themselves with full permission, as the owner
 // decided on 2026-12-25: it never waits for them. The task is told how to do the same so that nobody has to be asked,
@@ -14,10 +15,18 @@ import type { NewDecision, Store } from './store.ts'
 // It is Vecdo's no and nobody's answer: it allows nothing and teaches nothing. A task that wants too much of it is
 // paused by itself, by the same numbers as one of Vecdo Bot, and only the user lets it go on.
 
+/** What the user reads when their list ends, because full permission holds there now. */
+const leftOutLine = (steps: number, tasks: number): string => {
+  const [were, none, they] =
+    steps === 1 ? ['was', 'It has not run', 'It stays'] : ['were', 'None of them has run', 'They stay']
+  return `Full permission has no list to press, so ${count(steps, 'step')} of ${count(tasks, 'task')} that stood on it ${were} left out. ${none}. ${they} written down in the Decision Box, under Decided. If you want one after all, write that to its task.`
+}
+
 export class SetAside {
   readonly #store: Store
   readonly #decisions: Pick<Decisions, 'setAsideNow'>
   readonly #pause: (turnId: string, why: string) => void
+  readonly #tell: (text: string) => void
   readonly #now: () => number
   readonly #ways = new WaysTold()
   /** The turn of each chat that was paused for too much, so that it is paused once. */
@@ -28,11 +37,14 @@ export class SetAside {
     decisions: Pick<Decisions, 'setAsideNow'>
     /** Pauses a turn, so that only the user lets its task go on, and says why in its chat. */
     pause: (turnId: string, why: string) => void
+    /** Tells the user in the chat of Vecdo Bot and writes it into its log. */
+    tell: (text: string) => void
     now?: (() => number) | undefined
   }) {
     this.#store = parts.store
     this.#decisions = parts.decisions
     this.#pause = parts.pause
+    this.#tell = parts.tell
     this.#now = parts.now ?? Date.now
   }
 
@@ -84,11 +96,22 @@ export class SetAside {
   }
 
   /**
+   * What stands on the list of the user where there is none any more, like in the moment that they turn full permission
+   * on: all of it is left out, and told to them once, in one line, however much it is. None of it runs by that.
+   */
+  leaveOut(): void {
+    const left = this.#store.leaveOut()
+    if (left.length === 0) return
+    const tasks = new Set(left.map(({ chatId }) => this.#store.getChat(chatId).workspaceId)).size
+    this.#tell(leftOutLine(left.length, tasks))
+  }
+
+  /**
    * What the user let a task ask from their list, and nobody answered for a while, stands there again, or is left out with
    * full permission, where nothing stands on it any more.
    */
   tick(): void {
-    this.#store.leaveOut()
+    this.leaveOut()
     for (const { id, chatId, aside, createdAt } of this.#store.listDecisions({ status: 'waiting' }))
       if (aside?.state === 'allowed' && this.takes(chatId) && Math.abs(this.#now() - createdAt) >= THERE_MS)
         this.#decisions.setAsideNow(id, NOT_THERE)

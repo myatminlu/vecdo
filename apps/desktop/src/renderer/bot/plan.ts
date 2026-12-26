@@ -270,7 +270,9 @@ export function haltedWords(
   { at, why }: NonNullable<VecdoBot['halted']>,
   unasked = false,
 ): { strong: string; rest: string } {
-  const asks = unasked ? 'Vecdo itself answers what its tasks ask, or leaves it out' : 'what its tasks ask comes to you'
+  const asks = unasked
+    ? 'Vecdo itself answers what its tasks ask, or leaves it undone'
+    : 'what its tasks ask comes to you'
   return {
     strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
     rest: `${why.charAt(0).toUpperCase()}${why.slice(1)} That may mean that something is wrong, so ${asks}.`,
@@ -301,14 +303,12 @@ export const BY_THE_BOT = 'by the bot'
 
 /**
  * Who answered in the user's place, in the Decision Box. While they are not asked it is Vecdo itself that tells a task to
- * do something another way or answers its question, and what is set aside for them nobody answered.
+ * do something another way, answers its question or leaves a step out, and what is set aside for them nobody answered.
  */
 export const whoAnswered = (decision: Decision): string =>
-  decision.aside
-    ? decision.aside.state === 'left'
-      ? 'left out'
-      : 'set aside'
-    : decision.bot?.way || answeredItself(decision)
+  decision.aside && decision.aside.state !== 'left'
+    ? 'set aside'
+    : decision.aside || decision.bot?.way || answeredItself(decision)
       ? 'by Vecdo'
       : BY_THE_BOT
 
@@ -655,6 +655,9 @@ const ACTIONS: Record<string, string> = {
   done: 'Done once',
   notDone: 'Not done',
   dropped: 'You dropped',
+  closed: 'Closed',
+  // Their list ended, because full permission holds there now.
+  leftOut: 'Left out',
   // What a task asked at the end of its answer: what the bot answered, what it left to the user, what they dropped of it,
   // and that it left nothing any more.
   replied: 'Answered for you',
