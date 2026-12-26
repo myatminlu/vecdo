@@ -1,0 +1,66 @@
+name: Mac update probe
+
+# Never merged. The update test of the Mac from start to end, as the Release workflow runs it, before a release: signed
+# with a certificate that this run makes itself and that is gone with it. It has no secret, and nothing is published.
+on:
+  push:
+    branches: [vecdo/mac-update-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        how: ["", "--full"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: A certificate of this run only
+        run: |
+          csrutil status || true
+          cd "$RUNNER_TEMP"
+          printf '%s\n' '[req]' 'distinguished_name=dn' 'x509_extensions=ext' 'prompt=no' '[dn]' \
+            'CN=Developer ID Application: Vecdo Probe (PROBE00000)' '[ext]' 'basicConstraints=critical,CA:false' \
+            'keyUsage=critical,digitalSignature' 'extendedKeyUsage=critical,codeSigning' > cert.cnf
+          password=$(openssl rand -hex 16)
+          /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout key.pem -out cert.pem -config cert.cnf
+          /usr/bin/openssl pkcs12 -export -inkey key.pem -in cert.pem -out cert.p12 -passout "pass:$password"
+          keychain="$RUNNER_TEMP/probe.keychain-db"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import cert.p12 -k "$keychain" -P "$password" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$keychain"
+          sudo security authorizationdb write com.apple.trust-settings.admin allow
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign -k /Library/Keychains/System.keychain cert.pem
+          rm -f key.pem cert.p12
+          security find-identity -v -p codesigning
+      # A certificate that is not Apple's has no team, by which the hardened runtime lets an app load its own parts.
+      - name: The parts of the app load without a team
+        run: |
+          /usr/libexec/PlistBuddy -c 'Add :com.apple.security.cs.disable-library-validation bool true' apps/desktop/scripts/entitlements.plist
+          sed -i '' 's/              : {},/              : { entitlements: NODE_ENTITLEMENTS },/' apps/desktop/scripts/dmg.mjs
+          git diff
+      - name: An update works, from start to end
+        run: node apps/desktop/scripts/update-test.mjs ${{ matrix.how }} --shots "$RUNNER_TEMP/shots"
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shots-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: ignore
+          retention-days: 3
