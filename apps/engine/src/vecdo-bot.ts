@@ -1143,17 +1143,17 @@ export class VecdoBot implements BotWakes {
     this.#touch()
   }
 
-  /** Writes down what the bot does. Before it does it, see `bot_log`. `decisionId`: the question that it is about. */
-  noteAction(kind: string, text: string, chatId?: string, decisionId?: string): void {
-    this.#log(kind, text, chatId, randomUUID(), decisionId)
-  }
-
   /** What its message to a task leaves to the user of what the task asks them, all at one time (asks.ts). */
   noteAsks(chatId: string, asked: Parameters<typeof staysAfter>[2]): void {
     const at = this.#now()
     for (const { kind, text } of staysAfter(this.#store, chatId, asked, at))
       this.#store.logBot({ id: randomUUID(), kind, text: withoutSecrets(text), chatId, decisionId: null, at })
     this.#touch()
+  }
+
+  /** Writes down what the bot does. Before it does it, see `bot_log`. `decisionId`: the question that it is about. */
+  noteAction(kind: string, text: string, chatId?: string, decisionId?: string): void {
+    this.#log(kind, text, chatId, randomUUID(), decisionId)
   }
 
   // ---- The clock ----

@@ -15,7 +15,7 @@ import {
   type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
-import { asksText, needsHands, openAsks } from './asks.ts'
+import { asksText, needsHands, openAsks, staysNote } from './asks.ts'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
 import type { Computer } from './computer.ts'
@@ -33,7 +33,7 @@ import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
-import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, staysNote, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They

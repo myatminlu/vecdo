@@ -3765,11 +3765,14 @@ export const BotAction = z.object({
    * of its tasks: `answer`, `allow`, `script` for what Vecdo could not read first and the bot allowed once, `deny`,
    * `prepared`, `left`, `refused`, `halted`, `answers`, while the user is not asked `chose` for an answer of Vecdo itself,
    * `way`, `aside`, `flood` when a task was paused for wanting too much and `merged` for a pull request that Vecdo merged, of
-   * what was set aside for them `letDo`, `done`, `notDone`, `dropped` and `unwanted` when its task wanted that once more, of
-   * what a task asks at the end of an answer `replied` for each thing that it answered, `stays` for each that it left to them
-   * and `settled` when it left none, and of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * what was set aside for them `letDo`, `done`, `notDone`, `dropped` and `unwanted` when its task wanted that once more, and
+   * of what it learned: `learned`, `offered`, `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
    */
   kind: z.string(),
+  /**
+   * In words. Of what a task asks at the end of an answer there is a row for each question that the bot answered
+   * (`replied`) and each that it left to the user (`stays`), and one when it left none any more (`settled`).
+   */
   text: z.string(),
   /** The chat that it is about. */
   chatId: Id.nullable(),

@@ -121,6 +121,13 @@ export function staysAfter(
   return before.length > 0 ? [...replied, { kind: 'settled', text: 'Answered what it had left to you.' }] : replied
 }
 
+/** What Vecdo adds to a message of the bot, for the agent of the task: what of its questions that does not answer. */
+export function staysNote(asks: readonly Pick<Ask, 'text'>[]): string {
+  if (asks.length === 0) return ''
+  const which = asks.map(({ text }) => `- ${text.replace(/\s+/g, ' ').trim()}`).join('\n')
+  return `\n\n(Added by Vecdo, the app: this message does not answer what you asked the user here. It stays theirs, on their list, and nobody has allowed it:\n${which}\nDo all that goes without it, and ask it again under "decide" at the end of your answer, in the same words.)`
+}
+
 /** Whether someone who is told of a turn has not had it yet: it waits to be told, or works on what it was told now. */
 function isLooked(store: Store, turnId: string): boolean {
   return store
