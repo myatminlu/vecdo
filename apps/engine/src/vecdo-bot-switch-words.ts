@@ -54,9 +54,13 @@ export function readSwitch(
   { accounts, projects, tasks, names: taskNames }: Known,
 ): { login: Account | null; from: Account | null; effort: Effort | null } {
   const { model } = asked
+  if (asked.everything && asked.tasks.length + asked.projects.length > 0)
+    throw new BotRefused('Set everything, or give only the tasks and projects that they mean, never both.')
+  // Tasks that nobody names one by one: then their words may not say that only some of them are meant.
+  const takesAll = asked.everything || asked.projects.length > 0
   const models = accounts.flatMap(({ info }) => info?.models ?? [])
   const names = [...accounts.flatMap(namesOf), ...[...models, ...projects].map(({ name }) => name)]
-  const all = plain(asking(ownWords(message, names), asked.everything, taskNames))
+  const all = asking(ownWords(message, names), asked.everything, taskNames).map(plain).filter(Boolean).join(' , ')
   if (!all) throw new BotRefused(`Their sentence that asks for it names nothing. ${HOW}`)
   let words = without(all, tasks)
   if (asked.tasks.length > MOST_BY_NAME && !EVERYTHING.test(all))
@@ -94,7 +98,7 @@ export function readSwitch(
 
   const named = loginsIn(words, accounts)
   const sources = named.filter(({ place }) => place === 'from')
-  const from = sourceOf(asked, sources, words, accounts)
+  const from = sourceOf(asked, takesAll, sources, words, accounts)
   const login = targetOf(asked, named, words, picksOf(message.chips))
   if (login && namesOf(login).some((name) => partly.includes(plain(name))))
     throw new BotRefused(
@@ -104,7 +108,7 @@ export function readSwitch(
   words = without(words, [...accounts.map(({ label }) => label), ...named.map(({ name }) => name)])
 
   const found = modelsIn(words, models, model)
-  if (found.some(({ place }) => place === 'from') && asked.tasks.length === 0)
+  if (found.some(({ place }) => place === 'from') && takesAll)
     throw new BotRefused(
       'The owner named a model as what the tasks have now, and Vecdo does not choose tasks by that. Name each of these tasks in tasks.',
     )
@@ -118,13 +122,10 @@ export function readSwitch(
       throw new BotRefused(`The owner did not name the model "${inLine(model, 60)}". ${HOW}`)
   } else if (targets[0]) throw new BotRefused(`The owner named the model ${targets[0]}: give it in model.`)
 
-  words = without(
-    words,
-    models.map(({ name }) => modelWords(name)),
-  )
+  words = without(words, [...models.map(({ name }) => modelWords(name)), ...found.map(({ plainly }) => plainly)])
   // A word like "high" may only say which tasks they mean.
   const rest = words.replace(EFFORT_OF_TASKS, ' , ')
-  if (asked.tasks.length === 0) {
+  if (takesAll) {
     const some = someOf(without(words, partly), asked)
     if (some) throw new BotRefused(some)
     if (rest !== words)
@@ -163,15 +164,14 @@ const WORKS = new RegExp(wordsOf(`(?:(?:that|which) (?:are |is )?(?:still |now |
 /** What means only those in some other state, or leaves some out, like "all others". */
 const LESS = wordsOf(
   `${RESTS}|others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)`,
-  'ရပ်ထား|နားထား|စောင့်နေ|ပြီးသား|ကျန်(?!း)|ကိုထား|အပြင်|ခြား|ထဲက',
+  'ရပ်ထား|နားထား|စောင့်နေ|ပြီးသား|ကျန်(?!း)|ကိုထား|အပြင်|ခြား',
 )
 const ONLY = wordsOf('only', 'သာ(?!သာ)')
 /** What says more of the tasks, like "tasks that …" and "… တဲ့ task", but not "ရှိတဲ့ task", which are all that there are. */
 const WHICH = wordsOf(
-  '(?:tasks?|projects?|agents?|ones|everything) (?:that|which|whose|where|since)',
-  '(?<!ရှိ|ရှိနေ)(?:တဲ့|သော|သည့်)|တာ(?:တွေ|များ| ?အားလုံး| ?အကုန်)',
+  String.raw`(?<!\bso )that|which|whose|where|since|about`,
+  '(?<!ရှိ|ရှိနေ|အားလုံး|အကုန်လုံး)(?:တဲ့|သော|သည့်)|တာ(?:တွေ|များ| ?အားလုံး| ?အကုန်)|(?<!(?:,|projects?) )ထဲ(?:က|မှာ)',
 )
-const INSIDE = wordsOf('(?:tasks?|agents?|ones|everything) (?:of|in) (?!(?:every|all|any)\\b)', 'ထဲမှာ')
 /** What says that these are meant as well: "all tasks, including the paused ones". */
 const AS_WELL = new RegExp(
   wordsOf(
@@ -180,34 +180,84 @@ const AS_WELL = new RegExp(
   ),
   'gu',
 )
-/** "All" with what stands between it and "tasks". Only these words there leave them all. */
-const ALL_TASKS = /\ball ((?:[a-z0-9]+ ){1,5})(?:tasks?|projects?|agents?|ones)\b/g
-const PLAIN_WORDS = new Set('of my the our these those and task tasks project projects agent agents'.split(' '))
-/** Then "all" stands by itself, like in "Switch all to effort high for my tasks". */
-const GOES_ON = /\b(?:to|onto|into|on|with|from|for|at)\b/
+/** Words that say nothing of which tasks are meant. Any other one may, like "release" in "release tasks". */
+const PLAIN_WORDS = new Set(
+  [
+    'a an the my mine our of course this it its me us i we you them they and or both all every each everything one ones',
+    'task tasks project projects agent agents to onto into on in with at from off for over away back now once right',
+    'immediately please thanks go also too as well just same can could would will want need here app vecdo bot',
+    'login logins account accounts model models effort efforts reasoning level low medium high max extra x xhigh',
+    'claude anthropic codex chatgpt gpt openai antigravity gemini google switch change move use using set put keep',
+  ].flatMap((some) => some.split(' ')),
+)
+const isPlain = (word: string) => PLAIN_WORDS.has(word) || !/[a-z]/.test(word)
+const isBurmese = (word: string) => /^[\u1000-\u109f]/.test(word)
+const TASKS = /^(?:tasks?|projects?|agents?|ones)$/
+const ALL_BURMESE = /အားလုံး|အကုန်/
+/** Where a word may follow that says which tasks are meant. */
+const LEADS = /^(?:all|everything|tasks?|projects?|agents?|ones|them|in|of|for|under)$/
+/** What makes the word before it say whose or which tasks, like "release အတွက် task". */
+const BELONGS = /^(?:က(?![\u102b-\u103e])|မှာ|ပေါ်|ထဲ|ရဲ့|နဲ့|အတွက်|အကြောင်း|ဆိုင်|တွေ|များ)/
+/** How what stands before "task အားလုံး" ends when it says nothing of which tasks are meant. */
+const BEFORE_TASKS = new RegExp(
+  `(?:${[
+    '^(?:တွေ|များ|က|ကနေ|ထဲက|ရဲ့|မှာ)?',
+    '(?:အားလုံး|အကုန်(?:လုံး)?)(?:က|ရဲ့|မှာ|သော)?',
+    '(?:အလုပ်|တာဝန်|ပရောဂျက်)(?:တွေ|များ)?',
+    '(?:ကျွန်တော့်|ကျွန်တော်|ကျွန်မ|ငါ|ငါ့|တို့)(?:ရဲ့)?',
+    'ကို|နဲ့|ပြီး|မို့|လို့|ကြောင့်|မယ်|ပြီ|တယ်|ပါ|ရေ|ခု|ပဲ|ချင်း|ဆို|သမျှ|ရှိတဲ့|ရှိနေတဲ့',
+  ].join('|')})$`.normalize('NFC'),
+  'u',
+)
+
+/** Whether a word beside "all" or "tasks" says which of them. After them it counts up to where the tasks go. */
+function saysWhich(words: string): boolean {
+  const said = words.split(' ')
+  return said.some((word, at) => {
+    const [next = '', then = ''] = said.slice(at + 1)
+    if (isBurmese(word)) {
+      const all = word.search(ALL_BURMESE)
+      return (all > 0 && !BEFORE_TASKS.test(word.slice(0, all))) || (TASKS.test(next) && !BEFORE_TASKS.test(word))
+    }
+    const all = next.search(ALL_BURMESE)
+    if (!isPlain(word)) {
+      if (TASKS.test(next) || all === 0) return true
+      if (BELONGS.test(next) && (all > 0 || TASKS.test(then))) return true
+    }
+    if (!LEADS.test(word)) return false
+    const rest = said.slice(at + 1)
+    const end = rest.findIndex(
+      (one, index) =>
+        isBurmese(one) ||
+        /^(?:to|onto|into)$/.test(one) ||
+        // A name stood here. That of where they come from is not yet where they go.
+        (one === ',' && !rest.slice(0, index).some((before) => /^(?:from|off)$/.test(before))),
+    )
+    return !rest.slice(0, end < 0 ? rest.length : end).every(isPlain)
+  })
+}
 
 /**
  * Why not all tasks are meant, or not all of the projects, although the bot says so: `null` when they are. A word that
  * is not known here says which of them, so the bot has to name those: never the other way around.
  */
-function someOf(all: string, { everything, working, from }: Named): string | null {
+function someOf(all: string, { working, from }: Named): string | null {
   // Burmese has no spaces between its words, and everybody puts some where they like.
-  let words = all.replace(/(?<=[\u1000-\u109f]) (?=[\u1000-\u109f])/g, '').replace(AS_WELL, ' ')
+  const closed = all.replace(/ +/g, ' ').replace(/(?<=[\u1000-\u109f]) (?=[\u1000-\u109f])/g, '')
+  let words = closed.replace(AS_WELL, ' ')
   // "Working on YEC" says no more than from where they come.
   if (from) words = words.replace(new RegExp(`(?:မှာ|နဲ့)${DOING}`.normalize('NFC'), 'gu'), ' ')
   const works = words.search(WORKS) >= 0
   if (working && !works)
     return 'The owner did not write that they mean only those that work. Leave out working, or give those that they mean in tasks.'
-  if (working) words = words.replace(WORKS, ' ').replace(ONLY, ' ').replace(/ +/g, ' ')
-  const between = [...words.matchAll(ALL_TASKS)].map(([, said = '']) => said)
-  const some =
-    (works && !working) ||
-    [LESS, ONLY, WHICH, ...(everything ? [INSIDE] : [])].some((is) => is.test(words)) ||
-    between.some(
-      (said) => !GOES_ON.test(said) && said.split(' ').some((one) => /[a-z]/.test(one) && !PLAIN_WORDS.has(one)),
-    )
-  return some
-    ? 'Their words say which tasks they mean, so not all of them. Give those in tasks, or set working where they mean those that work now or go on by themselves.'
+  if (working)
+    words = words
+      .replace(WORKS, ' ')
+      .replace(ONLY, ' ')
+      .replace(/\b(?:these|those)\b/g, ' ')
+  words = words.replace(/ +/g, ' ').trim()
+  return (works && !working) || [LESS, ONLY, WHICH].some((is) => is.test(words)) || saysWhich(words)
+    ? 'Their words say which tasks they mean, so not all of them. Give only those in tasks, without everything and projects, or set working where they mean those that work now or go on by themselves.'
     : null
 }
 
@@ -262,11 +312,11 @@ function toldApart(found: Found[], words: string, anywhere: boolean): Account[] 
 }
 
 /** The login that the tasks have to come from. It leaves tasks out, so what the user wrote of it may not be missed. */
-function sourceOf(asked: Named & { tasks: string[] }, sources: Found[], words: string, accounts: Account[]) {
+function sourceOf(asked: Named, takesAll: boolean, sources: Found[], words: string, accounts: Account[]) {
   const named = toldApart(sources, words, false)
   const [first, ...more] = named
   if (!asked.from) {
-    if (first && asked.tasks.length === 0)
+    if (first && takesAll)
       throw new BotRefused(`The owner named ${loginName(first)} as where the tasks come from: give it in from.`)
     return null
   }
@@ -366,7 +416,7 @@ export const isModel = ({ id, name }: { id: string; name: string }, wanted: stri
  * The models that the words name, each once, and how. "Opus" alone is the newest one of that name. `asked`: what the bot
  * names, because a word like "GPT" may also say of which kind a login is.
  */
-function modelsIn(words: string, models: Model[], asked: string): { name: string; place: Place }[] {
+function modelsIn(words: string, models: Model[], asked: string): { plainly: string; name: string; place: Place }[] {
   const names = [...new Map(models.map(({ name }) => [modelWords(name), name]))]
   const whole = names.flatMap(([plainly, name]) => {
     const place = placeOf(words, plainly)
@@ -438,7 +488,7 @@ function ownWords({ text, chips = [] }: { text: string; chips?: TextChip[] | und
  * The sentences that ask for a switch, as `OwnerGate` reads them. What stands in another one, like in "Do not switch to
  * …", is not asked for, and a name with the end of a sentence in it makes none of its own.
  */
-function asking(text: string, everything: boolean, names: string[]): string {
+function asking(text: string, everything: boolean, names: string[]): string[] {
   const lower = (words: string) => words.normalize('NFC').toLowerCase().replace(UNSEEN, '')
   return (
     names
@@ -454,7 +504,6 @@ function asking(text: string, everything: boolean, names: string[]): string {
         const one = said.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '')
         return SWITCH.test(one) && (!everything || EVERYTHING.test(one)) && !asksNothing(said)
       })
-      .join(' ')
   )
 }
 

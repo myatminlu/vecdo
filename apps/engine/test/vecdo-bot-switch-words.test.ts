@@ -218,11 +218,23 @@ test('"all" is all of them only when nothing says which', () => {
     'Switch all your tasks to effort high',
     'Switch all tasks that began today to effort high',
     'Switch all tasks in the release to effort high',
+    'Switch all tasks about the release to effort high',
+    'Switch all tasks started today to effort high',
+    'Switch all tasks from yesterday to effort high',
+    'Switch all these tasks to effort high',
+    'Switch everything under review to effort high',
+    'Switch to effort high all tasks started today',
+    'Use effort high for all release tasks',
+    'Release tasks: switch all to effort high',
     'Switch everything that is finished to effort high',
     'ကျန်တာ အားလုံးကို effort high ပြောင်းပေးပါ',
     'ရပ်ထားတဲ့ task အားလုံးကို effort high ပြောင်းပေးပါ',
     'ပြီး သွား တာတွေ အားလုံးကို effort high ပြောင်းပေးပါ',
     'task အားလုံးထဲက ပြီးသားကို effort high ပြောင်းပေးပါ',
+    'release task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'release အတွက် task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'အသံ task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'ဒီနေ့ဟာအားလုံးကို effort high ပြောင်းပေးပါ',
   ]) {
     for (const working of [false, true]) expect(() => read(text, { ...high, working }), text).toThrow('in tasks')
     expect(read(text, { ...high, tasks: ['a', 'b'] }), text).toEqual({ effort: 'high' })
@@ -233,13 +245,32 @@ test('"all" is all of them only when nothing says which', () => {
     'Switch all to effort high for my tasks',
     'Switch all tasks and agents to effort high',
     'Switch every task in every project to effort high',
+    'Of course, please switch all my tasks over to effort high now',
+    'Switch all tasks to effort high because the release is near',
+    'Switch all tasks to effort high so that they finish',
+    'ကျွန်တော့် task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'project အားလုံးက task တွေ အကုန် effort high ပြောင်းပေးပါ',
+    'limit ကုန်တော့မယ်မို့ task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'အလုပ်တွေ အားလုံးကို effort high ပြောင်းပေးပါ',
     'ရှိတဲ့ task အားလုံးကို effort high ပြောင်းပေးပါ',
     'ရပ်ထားတာတွေ အပါအဝင် task အားလုံးကို effort high ပြောင်းပေးပါ',
   ])
     expect(read(text, high), text).toEqual({ effort: 'high' })
-  // The same of all tasks of a project.
+  // The same of all tasks of a project, also where the bot names some of them beside it.
   const shop = { ...high, projects: [{ name: 'Shop' }] }
-  expect(() => read('Switch all paused tasks of Shop to effort high', shop)).toThrow('in tasks')
+  for (const more of [{}, { tasks: ['a'] }])
+    expect(() => read('Switch all paused tasks of Shop to effort high', { ...shop, ...more })).toThrow('in tasks')
+  expect(read('Shop project ထဲက task အားလုံးကို effort high ပြောင်းပေးပါ', shop)).toEqual({ effort: 'high' })
+  // Nor does a login that they come from end what says which.
+  const from = { ...high, from: 'Saya' }
+  expect(() => read('Switch all tasks from claude Saya started today to effort high', from)).toThrow('in tasks')
+  expect(read('Switch all tasks from claude Saya to effort high', from).from).toBe(SAYA.id)
+  // Everything beside some of them would be everything.
+  const both = [{ tasks: ['a'] }, { projects: [{ name: 'Shop' }] }]
+  for (const more of both)
+    expect(() => read('Switch all paused tasks to effort high', { ...high, everything: true, ...more })).toThrow(
+      'never both',
+    )
   expect(read('Switch all tasks of Shop to effort high', shop)).toEqual({ effort: 'high' })
   expect(read('Switch all shop tasks to effort high', shop)).toEqual({ effort: 'high' })
 })

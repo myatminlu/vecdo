@@ -498,7 +498,10 @@ export const BOT_TOOLS: Tool[] = [
           items: words('The name of a project, or its id'),
           description: 'Each project of which they mean all tasks',
         },
-        everything: { type: 'boolean', description: 'true when they said all tasks, of every project' },
+        everything: {
+          type: 'boolean',
+          description: 'true when they said all tasks, of every project. Never with tasks or projects',
+        },
         working: {
           type: 'boolean',
           description: 'true when they mean only those that work now or go on by themselves. Else finished ones too',
