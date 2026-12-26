@@ -32,6 +32,7 @@ import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
+import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
 
@@ -876,13 +877,14 @@ export class McpServers {
         ),
       )
       const settings = server.command.some(isChromeDevtools) ? chromeSettings(env) : null
-      const [command = '', ...args] = this.#options.guard(
-        withoutBrowserWindow(
-          withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
-          settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
-        ),
-        [folder, ...server.folders],
+      const program = withoutBrowserWindow(
+        withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
+        settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
       )
+      const [command = '', ...args] = this.#options.guard(isWindows ? startable(program, env.PATH) : program, [
+        folder,
+        ...server.folders,
+      ])
       const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
       transport.stderr?.on('data', (data) => {
