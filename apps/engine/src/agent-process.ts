@@ -181,10 +181,13 @@ export function finishedLogin(name: string, { code, said, waited }: LoginEnd): v
 export const waitedInVain = (name: string, ms: number): string =>
   `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
 
-/** With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets. */
-export function didNotFinish(name: string, said: string): string {
+/**
+ * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
+ * `opened`: whether its page was opened, because without one there is nothing to finish in the browser.
+ */
+export function didNotFinish(name: string, said: string, opened = true): string {
   const words = lastWords(said)
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${opened ? ', and finish it in the browser' : ''}.`
 }
 
 export const lastWords = (said: string): string =>

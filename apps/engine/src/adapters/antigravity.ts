@@ -575,7 +575,7 @@ export class AntigravityAdapter implements AgentAdapter {
           : ended === 'stopped'
             ? new RequestError('busy', 'The sign-in of Antigravity was stopped')
             : code !== 0
-              ? new RequestError('unauthorized', didNotFinish('Antigravity', words))
+              ? new RequestError('unauthorized', didNotFinish('Antigravity', words, opened !== null))
               : null)
     // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.
     const agySaid = `agy ended with ${code}${words ? `: ${words}` : ''}`

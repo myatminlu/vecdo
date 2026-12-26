@@ -128,6 +128,21 @@ test('antigravity on Windows: a sign-in that is cancelled, or a page that is not
   expect(opened).toHaveLength(1) // only the first page
 })
 
+test('antigravity on Windows: a sign-in whose agy never started says why, and nothing of a browser', async () => {
+  const why =
+    'Could not start the program in the guard: msedge.exe keeps a file to itself. The file: C:\\x (0x80070020)'
+  const home = join(temporaryFolder(), 'account')
+  mkdirSync(home)
+  const says = `console.error(${JSON.stringify(why)}); process.exit(1)`
+  const guard = () => [process.execPath, '-e', says]
+  const adapter = new AntigravityAdapter({ guard, rootDir: home, command: ['agy'], platform: 'win32' })
+  const account = { id: 'a', family: 'antigravity', label: 'a', kind: 'login', home } as Account
+  await expect(adapter.login(account)).rejects.toThrow(
+    `The sign-in of Antigravity did not finish: ${why}. Try again.`, // and not "and finish it in the browser"
+  )
+  await expect(adapter.check(account)).rejects.toThrow(why)
+})
+
 // macOS and Linux keep agy as it was: its own login in the keychain, no app data folder of Vecdo, no variable for the file.
 test.each(['darwin', 'linux'] as const)(
   'antigravity on %s: agy as before, with its own login, and a turn that cannot sign in renews it once',
