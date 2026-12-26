@@ -46,7 +46,6 @@ import type { GitHub } from './github.ts'
 import type { Ideas } from './ideas.ts'
 import type { Importer } from './importer.ts'
 import type { Because, InTheirPlace } from './in-their-place.ts'
-import { findGit } from './install.ts'
 import type { LetDo } from './let-do.ts'
 import { may, needOf, refusal } from './levels.ts'
 import type { LocalSetup } from './local-setup.ts'
@@ -57,6 +56,7 @@ import type { Preferences } from './preferences.ts'
 import { problemOf } from './problems.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
+import type { Asker } from './sign-ins.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
@@ -122,9 +122,10 @@ interface Parts {
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
-  separateAccount(params: Params<'account.separate'>): Promise<Account>
+  separateAccount(params: Params<'account.separate'>, by: Asker): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
+  findGit(): Result<'git.find'>
   /** Takes back an update of a CLI that waits for its agents. */
   cancelUpdate(params: Params<'agent.cancelUpdate'>): Result<'agent.cancelUpdate'>
   /** The CLIs on this computer, with what an update of each waits for. */
@@ -180,6 +181,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
       engine.browser.leave(connection)
       engine.voice.leave(connection)
       engine.confirmations.left(connection)
+      engine.runner.signIns.left(connection)
     })
   })
   return {
@@ -361,10 +363,17 @@ class Connection implements Viewer, Speaker {
       },
       'account.check': ({ id }) => runner.check(id),
       'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
-      'account.login': ({ id }) => runner.login(id),
+      'account.login': ({ id }) => runner.login(id, this),
+      'account.stopLogin': ({ id }) => {
+        runner.signIns.stop(id)
+        return {}
+      },
+      'account.signInState': ({ id }) => runner.signInState(id),
+      'account.signInByCode': ({ id }) => runner.signInByCode(id),
+      'account.signInCode': ({ id, code }) => runner.signInCode(id, code),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
-        const separate = await separateAccount(params)
+        const separate = await separateAccount(params, this)
         mcp.accountsChanged(params.id) // its new folder has signed in to nothing yet
         return separate
       },
@@ -533,7 +542,7 @@ class Connection implements Viewer, Speaker {
       'agent.list': (params) => engine.agents(params),
       'agent.install': (params) => engine.install(params),
       'agent.cancelUpdate': (params) => engine.cancelUpdate(params),
-      'git.find': () => findGit(),
+      'git.find': () => engine.findGit(),
       'import.scan': () => importer.scan(),
       'import.chats': ({ projectId }) => importer.chats(projectId),
       'import.open': (params) => importer.open(params),

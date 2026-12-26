@@ -16,6 +16,7 @@ import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from
 import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
+import { gitRelease } from './own-git.ts'
 import { hostService } from './service.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
 
@@ -80,6 +81,7 @@ const engine = await startEngine(dataDir, adapters, {
   local: localEyes,
   computer: computerEyes(),
   maintainClis: true,
+  ownGit: { git: gitRelease() },
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
   quit: () => void stop(),

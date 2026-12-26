@@ -29,6 +29,7 @@ import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
 import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
+import { giveWay, givingWay } from './give-way.ts'
 import { goesOnFrom } from './going-on.ts'
 import { fullAccessGuard } from './guard.ts'
 import {
@@ -1566,9 +1567,10 @@ export function runOutside(
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
     const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
-    const [shell = '', ...args] = within ? within(line) : line
+    const [shell = '', ...args] = givingWay(within ? within(line) : line)
     // In a group of its own, so that a stop also ends what it started.
     const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
+    giveWay(child.pid)
     let output = ''
     const keep = (chunk: Buffer) => {
       output = (output + chunk.toString('utf8')).slice(-OUTSIDE_OUTPUT * 2)

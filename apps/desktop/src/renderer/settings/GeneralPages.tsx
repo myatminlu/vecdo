@@ -1,3 +1,4 @@
+import type { EngineClient } from '@vecdo/client'
 import { type Account, FAMILY_NAMES, type Project, type Settings, turningOn } from '@vecdo/protocol'
 import { useContext, useEffect, useRef, useState } from 'react'
 import iconAgents from '../assets/icon-agents.svg'
@@ -11,6 +12,7 @@ import { OwnWordRow } from '../permission/OwnWordRow.tsx'
 import { knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
+import { useCuts } from '../shell/use-cuts.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import { setKeepKeyboard, useKeepKeyboard } from './keyboard.ts'
 import page from './page.module.css'
@@ -251,7 +253,7 @@ export function GeneralPage({
           />
         )}
         {problem && <p className={page.problem}>{problem}</p>}
-        <UpdatesSection goOnAfterRestart={settings.goOnAfterRestart} />
+        <UpdatesSection client={state.client} goOnAfterRestart={settings.goOnAfterRestart} />
         <HelpSection state={state} />
       </div>
     </div>
@@ -369,8 +371,8 @@ function HelpSection({ state }: { state: EngineState }) {
 const CHECKING_MS = 700
 
 /** Updates: the version of Vecdo, a new one that is ready, and whether Vecdo looks for them by itself. Only in the app. */
-function UpdatesSection({ goOnAfterRestart }: { goOnAfterRestart: boolean }) {
-  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart)
+function UpdatesSection({ client, goOnAfterRestart }: { client: EngineClient; goOnAfterRestart: boolean }) {
+  const { status, restart, dialog, problem } = useUpdateRestart(goOnAfterRestart, useCuts(client))
   const refreshed = useRef(false)
   useEffect(() => {
     if (refreshed.current) return

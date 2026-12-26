@@ -205,13 +205,17 @@ const before = engineOfUser()
 let app = null
 
 try {
-  step(`A data folder for the test apps in ${home}, with an account${options.busy ? ' and a task' : ''}`)
+  step(
+    `A data folder for the test apps in ${home}, past the setup, with an account${options.busy ? ' and a task' : ''}`,
+  )
   let accountId
   let chatId
   {
     const { openEngine, stopEngine } = await testEngine()
     const client = await openEngine({ node: process.execPath })
     accountId = (await client.request('account.add', { id: crypto.randomUUID(), family: 'echo', label: 'Test' })).id
+    // Who gets an update is past the setup. An account that nobody signed in to does not end it (needsSetup).
+    await client.request('settings.set', { cliSetupDone: true })
     if (options.busy) chatId = await taskIn(client)
     client.close()
     await stopEngine()

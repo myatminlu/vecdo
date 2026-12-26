@@ -89,6 +89,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
     file: 'docker by the whole path that program found, a program of the system by systemProgram, or Windows PowerShell of inPowerShell',
   },
   'processes.ts': { program: 'what its caller gives, which this test looks at where that calls it' },
+  'registered-path.ts': { file: 'the shell of inShell, whose line has chcp.com and reg.exe of systemProgram' },
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
   'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },

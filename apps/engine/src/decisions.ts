@@ -79,6 +79,7 @@ import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
+import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirStep, TheirWords } from './their-words.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
@@ -646,6 +647,9 @@ export class Decisions {
     shell: Dialect = 'sh',
     guarded = false,
   ): Promise<Permission> {
+    // It would stop what is not the agent's, and the agent can write it right by itself: nothing to ask the user.
+    const stops = stopsTooMuch(command, shell)
+    if (stops) return { allowed: false, message: stops }
     const { concerns: found, taken, reached } = await this.#concernsOf(turn, command, workspace, folder, shell)
     const at = placeIn(workspace, folder)
     const merged = run === 'report' ? null : await this.#mergeOf(turn, command, found, at, shell)
@@ -1145,6 +1149,8 @@ export class Decisions {
     noGuard = false,
     tries: (asks: boolean) => string | TriedInGuard | null = () => null,
   ): Promise<{ ran: 'once' | 'full'; told: string[]; minimum: boolean } | { refused: string }> {
+    const stops = stopsTooMuch(command)
+    if (stops) return { refused: stops }
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     const { unguarded } = accessOf(this.#store, project.id, turn.chatId)
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.

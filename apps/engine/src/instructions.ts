@@ -48,6 +48,17 @@ export const NOTHING_NEW =
 export const onlyReports = (what: string) =>
   `This run only reads and reports, as it was set up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
+/**
+ * Why a pkill or pgrep with an option after its pattern does not run on a Mac, where each word after the pattern is one
+ * more pattern (`stops-processes.ts`).
+ */
+export const patternsLast = (program: string, option: string) =>
+  `Nothing of this command has run. On macOS every word after the pattern of ${program} is one more pattern, so ${option} here does not limit it: it matches every program with "${option}" anywhere in its command line, like Vecdo itself, Docker and the browser of the user. Put all options before the pattern, like ${program} -u "$(id -u)" -f 'pattern', and run it again.`
+
+/** Why a command that would stop Vecdo itself does not run. `what`: the process of Vecdo that it matches. */
+export const stopsVecdo = (program: string, what: string) =>
+  `Nothing of this command has run. This ${program} also matches ${what} of the app Vecdo, in which you and the other agents work, and would stop it. Stop only what you started: kill it by the process id you got when you started it, or use pkill -f with the whole path of your own workspace.`
+
 /** A list in words, like "a.png, b.png and c.pdf". */
 const listed = (names: string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
@@ -467,13 +478,21 @@ const withoutGuardThen = (full: boolean, deletes: string) =>
     : `Vecdo still asks the user before you delete ${deletes}, rewrite history of git that it could not keep first, spend money or show a password, a key or a token.`
 
 /**
+ * What fails in the data guard of Windows because it links folders: Windows lets nothing in a container make a junction,
+ * which every other program may, and a symbolic link only in its Developer Mode. Tried in the guard with npm 11 and pnpm
+ * 11 on 2026-12-26: what was installed outside runs in the guard, and an install that finds all of it there is fine.
+ */
+export const LINKS_IN_WINDOWS_GUARD =
+  ' Nothing in it can make a junction, and a symbolic link only while the Developer Mode of Windows is on, so an install that links folders fails there with "EPERM: operation not permitted, symlink": pnpm install and pnpm add without Developer Mode, and npm install in a project with workspaces always. Run exactly that command with run_outside_guard, nothing else in the same line, and say why, also later when pnpm says ERR_PNPM_UNEXPECTED_STORE because of it; then go on in the guard, where the build and the tests find what it installed.'
+
+/**
  * What the data guard keeps an agent from, and the way out that the user decides, so that an agent is never stuck and
  * never weakens tests to get around it, as the owner decided on 2026-12-09.
  */
 const guardNote = (full: boolean) => `# The data guard
 Vecdo runs you in a data guard: you cannot change or delete files outside this task and its folders, start a sandbox inside it, use programs like ps that need more rights, or change the settings of apps, the keychain, a simulator or what brew and global installs write.${CONTAINERS}${SECRETS}${OTHER_APPS}${UNMADE}${SOCKETS}${WINDOWS_IN_GUARD}${NETWORK} When a command fails because of it, like with "Operation not permitted", "sandbox_apply" or "deny", do not work around it, and never skip or weaken a test to get past it: run the command with run_outside_guard of ${HUB}, with why it is needed. ${outsideThen(full, 'the project')}, after which you work without the guard.${
   process.platform === 'win32'
-    ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${GIT_SHELL_IN_WINDOWS_GUARD}`
+    ? ` On Windows the guard is a container of Windows: Git Bash does not run in it, so use PowerShell, and where Remove-Item, del or Rename-Item are denied in the folders of the task, [System.IO.File]::Delete, [System.IO.Directory]::Delete and [System.IO.File]::Move do the same.${LINKS_IN_WINDOWS_GUARD}${GIT_SHELL_IN_WINDOWS_GUARD}`
     : ''
 }`
 

@@ -7,7 +7,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -22,6 +21,7 @@ import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, keepPrivate, macGuard } from '../src/guard.ts'
+import { linkTargetOf } from '../src/platform.ts'
 import { gitSource, hostPath, SkillInstaller, skillFolders, unzip } from '../src/skill-install.ts'
 import { Skills } from '../src/skills.ts'
 import type { Store } from '../src/store.ts'
@@ -195,7 +195,8 @@ test('a folder of the user is linked, so that its changes count at once, and rem
   expect(added.map(({ name }) => name)).toEqual(['figma-rules'])
   const link = join(user, 'figma-rules')
   expect(lstatSync(link).isSymbolicLink()).toBe(true)
-  expect(readlinkSync(link)).toBe(join(design, 'figma-rules'))
+  // On Windows by a junction, which needs no rights of an administrator.
+  expect(linkTargetOf(link)).toBe(join(design, 'figma-rules'))
   expect(added[0]?.origin).toMatchObject({ kind: 'folder', by: 'vecdo' })
   // Twice is once.
   await client.request('skill.add', { id, names: ['figma-rules'] })

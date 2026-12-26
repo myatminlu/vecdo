@@ -114,6 +114,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     back: 'the same switch',
   },
   'account.login': person('Sign in to a login', 'Settings › Accounts'),
+  'account.stopLogin': asked('Stop a sign-in that waits', 'sign in again, which only they do'),
+  'account.signInState': looks('See whether a sign-in waits for the browser or for a code'),
+  'account.signInByCode': person('Go on with a sign-in by a code', 'Settings › Accounts'),
+  'account.signInCode': person('Paste the code of a sign-in', 'Settings › Accounts'),
   'account.follow': person('Follow the login of the CLI', 'Settings › Accounts'),
   'account.separate': person('Give a login a folder of its own, which signs in anew', 'Settings › Accounts'),
 
