@@ -42,6 +42,17 @@ export const NOTHING_NEW =
 export const onlyReports = (what: string) =>
   `This run only reads and reports, as it was set up, so it cannot ${what}. Nothing of it has run. Say in your answer what you would do, and the user decides.`
 
+/**
+ * Why a pkill or pgrep with an option after its pattern does not run on a Mac, where each word after the pattern is one
+ * more pattern (`stops-processes.ts`).
+ */
+export const patternsLast = (program: string, option: string) =>
+  `Nothing of this command has run. On macOS every word after the pattern of ${program} is one more pattern, so ${option} here does not limit it: it matches every program with "${option}" anywhere in its command line, like Vecdo itself, Docker and the browser of the user. Put all options before the pattern, like ${program} -u "$(id -u)" -f 'pattern', and run it again.`
+
+/** Why a command that would stop Vecdo itself does not run. `what`: the process of Vecdo that it matches. */
+export const stopsVecdo = (program: string, what: string) =>
+  `Nothing of this command has run. This ${program} also matches ${what} of the app Vecdo, in which you and the other agents work, and would stop it. Stop only what you started: kill it by the process id you got when you started it, or use pkill -f with the whole path of your own workspace.`
+
 /** A list in words, like "a.png, b.png and c.pdf". */
 const listed = (names: string[]) =>
   names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
