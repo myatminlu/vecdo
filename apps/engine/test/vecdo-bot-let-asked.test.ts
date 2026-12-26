@@ -5,8 +5,9 @@ import { fileURLToPath } from 'node:url'
 import { type ChatEvent, type Decision, PERMISSION, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { LetDo } from '../src/let-do.ts'
-import { temporaryFolder } from './helpers.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 import {
+  afterTurns,
   aside,
   decide,
   does,
@@ -168,6 +169,37 @@ test('a tool passes only with all that they could read of it, and is asked where
   expect(await listOf(world)).toEqual([])
 })
 
+test('of a tool that they let run it is told how it ended, whether Vecdo hears it back or an error comes', async () => {
+  const world = await unasked()
+  const { plan, client, task } = world
+  await client().request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
+  const folder = temporaryRepository()
+  const note = (text: string) => tool('notes__add_note', { text })
+  const project = (path: string) => tool('add_project', { path })
+  for (const [index, [line, ended]] of (
+    [
+      [note('Ship it'), 'well'],
+      [note('says no'), 'failed'],
+      [note('answers with an error'), 'failed'],
+      // Nobody knows what it did before that.
+      [note('is gone'), undefined],
+      // What Vecdo does itself.
+      [project(folder), 'well'],
+      [project(join(folder, 'nowhere')), 'failed'],
+    ] as const
+  ).entries()) {
+    const name = `Task ${index}`
+    plan.tasks.set(name, uses(line))
+    const { id } = await task(name, name)
+    const row = await theOne(world, name)
+    plan.tasks.set(LET, uses(line, 'All went well.'))
+    await decide(world, row)
+    await afterTurns(world, id, 2)
+    const now = await stateOf(world, row)
+    expect([line, now?.state, now?.ended]).toEqual([line, 'used', ended])
+  }
+})
+
 test('a skill that has something else in it now is not the one that they let it add', async () => {
   const userSkills = join(temporaryFolder(), 'skills')
   const world = await unasked({ userSkills })
@@ -200,6 +232,7 @@ test('a skill that has something else in it now is not the one that they let it 
   await vi.waitFor(() => expect(existsSync(join(userSkills, 'release', 'do.sh'))).toBe(true), PATIENTLY)
   await has('Shop', 'finished')
   expect(await listOf(world)).toEqual([])
+  expect(await stateOf(world, now)).toMatchObject({ state: 'used', ended: 'well' })
 })
 
 test('what is not done stands on the list again, or is closed where its task ended its answer, but not while they are asked', () => {

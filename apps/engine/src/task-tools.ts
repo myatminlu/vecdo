@@ -109,6 +109,8 @@ type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'failsNote
 export interface Caller {
   turn: Turn
   projectId: string
+  /** What stood on the list of the user and one call of a tool does now, of which its end is written down. */
+  used?: string[]
 }
 
 /** What an agent reads of another task. The newest part counts. */
@@ -570,7 +572,16 @@ export class TaskTools {
 
   /** What the agent can do something about fails as a whole, and the hub gives it the reason. */
   async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    return { content: [{ type: 'text', text: await this.#call(caller, name, args) }] }
+    // Each call has its own, because an agent may use several at once.
+    const own = { ...caller, used: [] as string[] }
+    try {
+      const text = await this.#call(own, name, args)
+      this.#store.endAside(own.used, 'well')
+      return { content: [{ type: 'text', text }] }
+    } catch (error) {
+      this.#store.endAside(own.used, 'failed')
+      throw error
+    }
   }
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
@@ -1035,10 +1046,19 @@ export class TaskTools {
     // that began there since is stopped: the yes was for what stood on the card.
     const now = this.#store.findChat(chat.id)
     const last = now?.lastTurn
+    // Neither done nor failed: there was nothing to stop.
+    const nothing = (why: string) => {
+      caller.used = []
+      return why
+    }
     if (!last || (last.status !== 'running' && !now?.lined))
-      return `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`
+      return nothing(
+        `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`,
+      )
     if (last.id !== turn.id && !goesOnFrom(this.#store, last, turn.id))
-      return `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`
+      return nothing(
+        `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`,
+      )
     await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
@@ -1450,6 +1470,7 @@ export class TaskTools {
   ): Promise<void> {
     const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
     if (!permission.allowed) throw new Refused(permission.message)
+    caller.used?.push(...(permission.used ?? []))
   }
 
   /** What the task that asks read from outside, like a page of the web. */

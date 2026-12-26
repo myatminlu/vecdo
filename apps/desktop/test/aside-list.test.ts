@@ -205,7 +205,9 @@ test('what its task could not be told stays open, with why, and what was not don
   expect(said()).toContain('Deploy 1 · Its task came to it, as you let it. Vecdo has not seen how it ended.')
   expect(said()).not.toContain('Done')
   await used({ ended: 'failed' })
-  expect(said()).toContain('Deploy 1 · It failed. It ran once, as you let it, and Vecdo does not try it again.')
+  expect(said()).toContain(
+    'Deploy 1 · It failed. Its task tried it once, as you let it, and Vecdo does not try it again.',
+  )
   expect(said()).not.toContain('Done')
   await used({ ended: 'well' })
   expect(said()).toContain('Deploy 1 · Done, as you let it.')

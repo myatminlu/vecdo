@@ -140,7 +140,7 @@ export function decidedWords(
 ): string | null {
   if (state === 'allowed') return asks ? 'You are asked when its task comes to it.' : 'You let its task do it next.'
   if (state === 'used') {
-    if (ended === 'failed') return 'It failed. It ran once, as you let it, and Vecdo does not try it again.'
+    if (ended === 'failed') return 'It failed. Its task tried it once, as you let it, and Vecdo does not try it again.'
     if (asks) return 'Its task came to it.'
     return isWell({ ended }) ? 'Done, as you let it.' : `Its task came to it, as you let it. ${NOT_SEEN}`
   }

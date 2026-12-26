@@ -9,6 +9,11 @@ import {
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
+  ProtocolError,
+  ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
   type StoredOAuthClientInformation,
   type StoredOAuthTokens,
   StreamableHTTPClientTransport,
@@ -206,6 +211,28 @@ class ServerTransport extends StdioClientTransport {
     await super.start()
     giveWay(this.pid)
   }
+}
+
+/** A tool of a server that surely did not work: it was never called, or its server said so. */
+export class ToolFailed extends Error {}
+
+const failed = (error: unknown): never => {
+  throw new ToolFailed(error instanceof Error ? error.message : String(error), { cause: error })
+}
+
+/** The codes with which the SDK also says itself that an answer does not fit the schema of its tool. */
+const OF_ANSWERS: number[] = [ProtocolErrorCode.InvalidParams, ProtocolErrorCode.InvalidRequest]
+
+/**
+ * Whether an error of a tool says that it surely failed: its server answered with an error, or did not take the call.
+ * Not when no answer came, in time or before the connection closed, nor where the answer may only not fit the schema of
+ * the tool (`hasSchema`): it may have done all of its work then.
+ */
+function saysFailed(error: unknown, hasSchema: boolean): boolean {
+  if (error instanceof ProtocolError) return !(hasSchema && OF_ANSWERS.includes(error.code))
+  if (error instanceof SdkHttpError) return error.status >= 400 && error.status < 500 && error.status !== 408
+  if (error instanceof SdkError) return error.code === SdkErrorCode.NotConnected
+  return error instanceof UnauthorizedError
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -737,17 +764,23 @@ export class McpServers {
     return this.#options.adapters[family].mcpLogin ? [] : this.direct()
   }
 
+  /** Uses a tool of a server. With `ToolFailed` it surely did not work; any other error leaves open what it did. */
   async call(name: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const server = this.#options.store.listMcpServers().find((s) => s.name === name)
-    if (!server) throw new Error(`There is no server ${name} any more`)
+    if (!server) throw new ToolFailed(`There is no server ${name} any more`)
     let { client } = this.#liveOf(server.id)
     if (!client) {
-      await this.#connect(server)
+      await this.#connect(server).catch(failed)
       client = this.#liveOf(server.id).client
     }
-    if (!client) throw new Error(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
+    if (!client) throw new ToolFailed(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
     const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
-    return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
+    try {
+      return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
+    } catch (error) {
+      const hasSchema = this.#liveOf(server.id).tools.some((one) => one.name === tool && one.outputSchema)
+      return saysFailed(error, hasSchema) ? failed(error) : Promise.reject(error)
+    }
   }
 
   async close(): Promise<void> {
