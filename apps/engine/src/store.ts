@@ -354,6 +354,8 @@ export interface KnownGoal {
   since: number
   /** When the bot last changed its steps. */
   moved: number
+  /** When something last went on in its tasks, also in one that was put away or deleted since. */
+  wentOn?: number
   steps: KnownStep[]
   /** Steps that the bot took out before they were done. */
   left: string[]
