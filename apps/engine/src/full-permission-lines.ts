@@ -1,5 +1,5 @@
 import type { DecisionCategory } from '@vecdo/protocol'
-import { type Concern, concernsOf, HAS_COMMANDS, NOT_READ, runs, SHARED } from './policy.ts'
+import { type Concern, concernsOf, HAS_COMMANDS, MAX_LINE, NOT_READ, runs, SHARED, TOO_LONG } from './policy.ts'
 import { type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
 import { DESTROYS_DATA } from './sql.ts'
 import { type Beside, hostOf, WEB, type WebRequest, webRequests } from './web-requests.ts'
@@ -49,8 +49,9 @@ const BUDGET_MS = 1_500
 /** Commands run commands. Deeper than this is not followed. */
 const DEEP = 5
 
-/** What `line` does elsewhere besides what policy.ts asks. What takes too long to read counts as not read. */
+/** What `line` does elsewhere besides what policy.ts asks. What is too long, or takes too long, counts as not read. */
 export function moreIn(line: string, where: Where, dialect: Dialect = 'sh'): Concern[] {
+  if (line.length > MAX_LINE) return [{ category: 'data', title: TOO_LONG, rule: line }]
   const reader = new Reader(where, line)
   try {
     reader.line(withoutShell(line), dialect, 0)
@@ -1141,19 +1142,18 @@ const VARIES = /^["']?[$`]/
 /** What a request over the web does that is the user's: by where it goes, how, and whether as somebody. */
 function onTheWeb(program: string, args: readonly string[], beside: Beside): MoreKind | null {
   // The most severe of all that one line asks for.
-  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, args.join(' ')))
+  const isOfVault = args.some((arg) => /x-vault-token/i.test(arg))
+  const kinds = webRequests(program, args, beside).map((request) => ofRequest(request, isOfVault))
   return kinds.find((kind) => kind !== null && kind !== 'deploy') ?? kinds.find((kind) => kind !== null) ?? null
 }
 
-function ofRequest({ addresses, method, signed }: WebRequest, text: string): MoreKind | null {
+function ofRequest({ addresses, method, signed }: WebRequest, isOfVault: boolean): MoreKind | null {
   const known = addresses.filter((address) => !VARIES.test(address))
   const away = known.filter((address) => !isHere(hostOf(address)))
-  // Without an address that it says itself, it is a variable: only what changes something counts then.
-  const varies = known.length === 0 && addresses.length > 0
-  if (away.length === 0 && !varies) return null
+  // One that is a variable may be anywhere, also beside one of this computer: only what changes something counts then.
+  if (away.length === 0 && known.length === addresses.length) return null
   if (away.some((address) => HOOK.test(address))) return 'deploy'
-  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS')
-    return /x-vault-token/i.test(text) ? 'secret' : null
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return isOfVault ? 'secret' : null
   const [, of] = HOSTS.find(([pattern]) => away.some((address) => pattern.test(hostOf(address)))) ?? []
   if (of) return of
   if (

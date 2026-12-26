@@ -545,7 +545,7 @@ export function concernsOf(
  * engine's own thread, which a busy computer does not stretch, as the re-review of 65dbce5 found of the clock (L-2), and
  * at most `WAIT_MS` of the clock, also waiting for git.
  */
-const MAX_LINE = 64 * 1024
+export const MAX_LINE = 64 * 1024
 const BUDGET_MS = 3000
 const WAIT_MS = 10_000
 export const TOO_LONG = 'Run this? It is longer than Vecdo reads first.'
