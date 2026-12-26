@@ -1086,21 +1086,27 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
   const parts = new Set<Part>()
   /** The call before: the part in which it stands, and whether it goes well for sure, which is looked at only then. */
   let last: { within: Part | null; goesWell: () => boolean } | undefined
-  /** The folders that mkdir -p of the line makes. */
+  /** The folders that mkdir of the line makes, and whether something else in it may have made any. */
   const made = new Set<string>()
-  const isThere = ({ folder }: Place) => made.has(folder) || start.workspace.includes(folder) || isFolder(folder)
+  let mayMake = false
+  const looked = new Map<string, boolean>()
+  const isOnDisk = (folder: string) => {
+    const known = looked.get(folder) ?? isFolder(folder)
+    looked.set(folder, known)
+    return known
+  }
+  const isThere = ({ folder }: Place) => made.has(folder) || start.workspace.includes(folder) || isOnDisk(folder)
   const isOutside = ({ folder }: Place) => !start.workspace.some((path) => isWithin(path, folder))
+  /** Nothing is where it goes, so that it stays: told where Vecdo sees that, or where staying is outside of the task. */
+  const mayFail = (from: Place, to: Place) =>
+    !to.unsure && to !== from && !isThere(to) && (isOutside(from) || (!mayMake && isOnDisk(from.folder)))
 
   const end = () => {
     const ended = open.pop()
     if (!ended) return
     const { part } = ended
     parts.delete(part)
-    if (part.loops)
-      found.again.set(
-        part,
-        spots.filter(({ at }) => !at.unsure),
-      )
+    if (part.loops) found.again.set(part, spots)
     if (part.runs === 'later' && eitherOf(ended.before, spots) !== ended.before)
       found.strays = eitherOf(found.strays, spots)
     if (ended.leaves) spots = ended.before
@@ -1136,9 +1142,7 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
       const from = spots
       spots = from.flatMap((spot) => {
         const next = movedBy(move, spot)
-        // A folder that is not there, where staying would be outside of the task.
-        const fails = !next.at.unsure && next.at !== spot.at && isOutside(spot.at) && !isThere(next.at)
-        return fails || move.maybe ? [next, spot] : [next]
+        return move.maybe || mayFail(spot.at, next.at) ? [next, spot] : [next]
       })
       spots = eitherOf([], spots)
       if (before && !open.some((each) => each.part.runs === 'later')) spots = eitherOf(spots, before.strays)
@@ -1147,11 +1151,13 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     for (const each of open) if (each.part.tries) each.during = eitherOf(each.during, spots)
 
     const name = dialect === 'sh' ? program : nameOfProgram(program, dialect)
-    const makes = dialect === 'sh' && name === 'mkdir' && args.some((arg) => /^-\w*p|^--parents$/.test(arg))
+    const makes = dialect === 'sh' && name === 'mkdir'
     if (makes)
       for (const { at } of spots) for (const arg of args) if (!arg.startsWith('-')) made.add(inFolder(at, arg).folder)
+    if (!move && !KEEPS_FILES.has(name)) mayMake = true
+    const isMade = makes && args.some((arg) => /^-\w*p|^--parents$/.test(arg))
     const there = spots
-    const goesWell = () => (move ? there.every(({ at }) => !at.unsure && isThere(at)) : makes || GOES_WELL.has(name))
+    const goesWell = () => (move ? there.every(({ at }) => !at.unsure && isThere(at)) : isMade || GOES_WELL.has(name))
     last = call.part?.runs === 'surely' ? { within: call.part.within, goesWell } : undefined
     if (LEAVES.has(name)) {
       const left = open.findLast((each) => !each.sure)
@@ -1207,7 +1213,7 @@ function movedBy({ name, rest }: Move, { at, left }: Spot): Spot {
  */
 function placedIn(calls: Call[], start: Place): Placed[] {
   let along = goAlong(calls, start)
-  if (along.returns && along.all.length > 1) along = goAlong(calls, start, along)
+  if (along.returns && along.all.some(({ at }) => at !== start)) along = goAlong(calls, start, along)
   if (!standing)
     return calls.map((call, n) => {
       const [first, ...others] = along.spots[n] ?? []

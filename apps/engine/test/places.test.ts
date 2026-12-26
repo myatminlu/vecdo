@@ -1,3 +1,4 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -207,11 +208,33 @@ test('a command that may run in two places is asked once', () => {
   for (const line of lines) expect([line, titles(line, 'sh')]).toEqual([line, ['Delete files?']])
 })
 
+test('a folder that is not there, and that nothing in the line makes, is not gone to', () => {
+  // Beside this file, as the temporary folders are free to delete in.
+  const task = mkdtempSync(join(import.meta.dirname, '.places-'))
+  try {
+    mkdirSync(join(task, 'web'))
+    const asked = (line: string) =>
+      concernsOf(line, task, undefined, 0, 'full', 'sh').filter(({ told, unread }) => !told && !unread).length > 0
+    for (const line of ['cd nope; cd ..; rm -rf x', 'cd nope && ls; cd ..; rm -rf x', 'mkdir a; cd b; cd ..; rm -rf x'])
+      expect([line, asked(line)]).toEqual([line, true])
+    for (const line of [
+      'cd web; cd ..; rm -rf x',
+      'cd web && npm test; cd ..; rm -rf x',
+      'mkdir build; cd build; cmake ..; cd ..; rm -rf build',
+      'mkdir -p build && cd build && cmake .. && make; cd ..; rm -rf build',
+      'npm run build; cd dist; ls; cd ..; rm -rf dist',
+    ])
+      expect([line, asked(line)]).toEqual([line, false])
+  } finally {
+    rmSync(task, { recursive: true, force: true })
+  }
+})
+
 test('many turns of a line end in a place that is not known', () => {
   const turns = Array.from({ length: 12 }, (_, n) => `[ -d a${n} ] && cd a${n}`).join('; ')
   expect(titles(`${turns}; rm -rf x`, 'sh')).toEqual(['Delete files?'])
-  const deep = `${'(cd a; '.repeat(3000)}ls${')'.repeat(3000)}; rm -rf x`
+  const deep = `${'(cd a; '.repeat(1000)}ls${')'.repeat(1000)}; rm -rf x`
   const started = performance.now()
-  expect(titles(deep, 'sh').length).toBeGreaterThan(0)
-  expect(performance.now() - started).toBeLessThan(20_000)
+  expect(titles(deep, 'sh')).toEqual(['Delete files?'])
+  expect(performance.now() - started).toBeLessThan(process.platform === 'win32' ? 10_000 : 3_000)
 })
