@@ -18,38 +18,63 @@ import { stateOf } from './vecdo-bot-pulls.ts'
 const DAY_MS = 24 * 60 * 60_000
 /** What has not happened by then is told as that. */
 const LONGEST_MS = 30 * DAY_MS
-/** So many at once, which nobody needs, and which GitHub is asked about every few minutes. */
-export const MOST_WAITS = 100
+/** The latest time that it may wait for: what is later than this nobody means. */
+export const FURTHEST_MS = 366 * DAY_MS
+/** So many GitHub is asked about at one look, those first that were not for the longest, so that no number holds them. */
+const AT_A_LOOK = 30
 
 /** What it waits for: a time, a pull request, or the next release of a repository after `tag`. */
-export type For =
+export type WaitFor =
   | { at: number }
   | { pull: number; repo: string; is: 'merged' | 'green' }
   | { release: true; repo: string; tag: string | null }
 
+/** The same as the bot asks for it: which release is the newest now the engine finds out. */
+export type WaitAsked = Exclude<WaitFor, { release: true }> | { release: true; repo: string }
+
 export interface Wait {
   id: string
   since: number
-  for: For
+  for: WaitFor
   /** What the bot wants to do then, in its words. */
   why: string
 }
 
 type Sees = Pick<GitHub, 'pullRequestOf' | 'ci' | 'releases'>
 
+/** A time as a person says it, because the user reads what happened too, like "Dec 28, 8:00 AM". */
+export const personTime = (at: number): string =>
+  new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+
 /** What it waits for, in words. */
-export function waitWords(what: For): string {
+export function waitWords(what: WaitFor): string {
   if ('at' in what) return clock(what.at)
   const repo = inLine(what.repo, 80)
   if ('release' in what) return `the next release of ${repo}`
   return `#${what.pull} of ${repo} is ${what.is === 'green' ? 'green, merged or closed' : 'merged or closed'}`
 }
 
+/** All of it as the bot reads it each time. `''`: it waits for nothing. */
+export const waitsText = (waits: readonly Wait[]): string =>
+  waits.length === 0
+    ? ''
+    : `- You wait for this, and Vecdo wakes you (wake_me_when):\n${waits
+        .slice(0, SHOWN)
+        .map((wait) => `  - [${wait.id}] ${waitWords(wait.for)}: ${inLine(wait.why, 160)}`)
+        .join('\n')}${waits.length > SHOWN ? `\n  - and ${waits.length - SHOWN} more` : ''}`
+const SHOWN = 20
+
+/** Whether both are the same, so that it does not wait twice. */
+const isSame = (one: WaitFor, other: WaitFor): boolean =>
+  JSON.stringify(Object.entries(one).toSorted()) === JSON.stringify(Object.entries(other).toSorted())
+
 export class BotWaits {
   readonly #store: Store
   readonly #github: Sees
   /** Wakes the bot for one, with what happened. */
   readonly #tells: (wait: Wait, happened: string) => void
+  /** When GitHub was asked about each. */
+  readonly #askedAt = new Map<string, number>()
   #looking: Promise<void> | null = null
   #closed = false
 
@@ -67,10 +92,27 @@ export class BotWaits {
     return this.#store.getWaits()
   }
 
-  add(what: For, why: string, now: number): Wait {
+  /**
+   * Waits for something from now on, or says that it is so already. One that waits for the same takes the place of the one
+   * before. Throws when GitHub does not know it, or for a release when it gives no answer, because nobody could tell then
+   * which one is the next.
+   */
+  async add(asked: WaitAsked, why: string, now: number): Promise<{ wait: Wait } | { already: string }> {
+    let what: WaitFor
+    if ('release' in asked) {
+      const [newest] = await this.#github.releases(asked.repo)
+      what = { ...asked, tag: newest?.tag ?? null }
+    } else what = asked
+    if ('pull' in what) {
+      const { pull, repo } = what
+      const found = await this.#github.pullRequestOf(repo, pull).catch(() => undefined)
+      if (found === null) throw new Error(`GitHub knows no pull request #${pull} in ${inLine(repo, 80)}.`)
+      const already = found && (await this.#seen(what).catch(() => null))
+      if (already) return { already }
+    }
     const wait = { id: randomUUID().slice(0, 8), since: now, for: what, why }
-    this.#store.setWaits([...this.list(), wait])
-    return wait
+    this.#store.setWaits([...this.list().filter((one) => !isSame(one.for, what)), wait])
+    return { wait }
   }
 
   /** `undefined`: there is none with this id. */
@@ -85,23 +127,32 @@ export class BotWaits {
   tick(now: number): void {
     for (const wait of this.list()) {
       if ('at' in wait.for) {
-        if (wait.for.at <= now) this.#happened(wait, `It is ${clock(wait.for.at)}`)
+        if (wait.for.at <= now) this.#happened(wait, `${personTime(wait.for.at)} has come`)
       } else if (now - wait.since > LONGEST_MS)
-        this.#happened(wait, `Nothing happened there since ${clock(wait.since)}`)
+        this.#happened(wait, `Not yet: ${waitWords(wait.for)}, since ${personTime(wait.since)}`)
     }
   }
 
   /** Asks GitHub about the others. */
-  look(): Promise<void> {
-    this.#looking ??= this.#look().finally(() => {
+  look(now: number): Promise<void> {
+    this.#looking ??= this.#look(now).finally(() => {
       this.#looking = null
     })
     return this.#looking
   }
 
-  async #look(): Promise<void> {
-    for (const wait of this.list()) {
+  async #look(now: number): Promise<void> {
+    const all = this.list()
+    for (const id of this.#askedAt.keys()) if (!all.some((one) => one.id === id)) this.#askedAt.delete(id)
+    const askedAt = ({ id }: Wait) => this.#askedAt.get(id) ?? 0
+    const some = all
+      .filter((wait) => !('at' in wait.for))
+      .toSorted((a, b) => askedAt(a) - askedAt(b))
+      .slice(0, AT_A_LOOK)
+    for (const wait of some) {
+      if (this.#closed) return
       if ('at' in wait.for) continue
+      this.#askedAt.set(wait.id, now)
       const happened = await this.#seen(wait.for).catch(() => null) // asked again at the next look
       if (this.#closed) return
       // The bot may have dropped it meanwhile.
@@ -109,7 +160,7 @@ export class BotWaits {
     }
   }
 
-  async #seen(what: Exclude<For, { at: number }>): Promise<string | null> {
+  async #seen(what: Exclude<WaitFor, { at: number }>): Promise<string | null> {
     const repo = inLine(what.repo, 80)
     if ('release' in what) {
       const [newest] = await this.#github.releases(what.repo)

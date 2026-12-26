@@ -482,10 +482,16 @@ export const MANAGERS: { who: Manages; name: string; title: string }[] = [
 ]
 
 /** What a pull request of one of its tasks is, in a word, and its colour. */
-export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; tone: Tone | null } {
+export function pullWord({ state, conflicts, draft, line }: Pick<BotPull, 'state' | 'conflicts' | 'draft' | 'line'>): {
+  text: string
+  tone: Tone | null
+} {
+  if (conflicts) return { text: 'conflicts', tone: 'failed' }
   switch (state) {
-    case 'green':
-      return { text: 'green', tone: 'done' }
+    case 'green': {
+      const where = draft ? 'draft' : line?.after ? `after #${line.after}` : line?.place === 1 ? 'next' : null
+      return { text: where ? `green · ${where}` : 'green', tone: 'done' }
+    }
     case 'red':
       return { text: 'red', tone: 'failed' }
     case 'running':
@@ -497,6 +503,28 @@ export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; ton
     default:
       return { text: 'no checks', tone: null }
   }
+}
+
+/** All that is known of where it stands among the others, under its title, for a pointer that rests on it. */
+export function pullHint({
+  title,
+  conflicts,
+  base,
+  line,
+}: Pick<BotPull, 'title' | 'conflicts' | 'base' | 'line'>): string {
+  const into = base ?? 'its branch'
+  const { place = null, after = null, shares = [] } = line ?? {}
+  const others = shares.map(({ number, files }) => `#${number} (${files})`).join(', ')
+  return [
+    title,
+    conflicts && `It conflicts with ${into}, which its task has to take in first.`,
+    after !== null && `It is built on #${after}, which goes in first.`,
+    place === 1 && `The best one to go into ${into} next. This is advice: Vecdo merges nothing because of it.`,
+    place !== null && place > 1 && `Number ${place} of those that can go into ${into} now, the small ones first.`,
+    others && `Changes some of the same files as ${others}.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** When something ends, like "8:00 am" today, else with its day, like "Dec 30, 8:00 am". */
@@ -621,6 +649,7 @@ const ACTIONS: Record<string, string> = {
   resumed: 'Resumed',
   on: 'On',
   off: 'Off',
+  putAway: 'Nothing left there',
   handed: 'Handed over',
   taken: 'Taken back',
   ended: 'Time is over',

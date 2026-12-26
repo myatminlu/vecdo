@@ -18,6 +18,7 @@ import {
   RequestError,
 } from '@vecdo/protocol'
 import { droppedLast, leftToThem } from './asks.ts'
+import { placeWords } from './bot-pull-line.ts'
 import { asksThen } from './let-do.ts'
 import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -116,13 +117,15 @@ export function dayStart(now: number): number {
 
 /** What the engine knows of the pull requests and the brakes, besides the database. */
 export interface BoardParts {
+  /** What it waits for (bot-waits.ts). */
+  waits?: BotBoard['waits']
   pulls: BotPull[]
   brakes: BotBoard['brakes']
   todo: string
 }
 
 /** The board of all projects, from the database. */
-export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now = Date.now()): BotBoard {
+export function makeBoard(store: Store, { pulls, brakes, todo, waits = [] }: BoardParts, now = Date.now()): BotBoard {
   const { chatId: botChat } = store.getBot()
   const projects = new Map(store.listProjects().map(({ id, name }) => [id, name]))
   const workspaces = new Map(
@@ -197,6 +200,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       .toSorted((a, b) => familyUrgency(a) - familyUrgency(b) || b.main.at - a.main.at)
       .slice(0, FAMILIES),
     pulls,
+    waits,
     logins: loginsOf(store, now),
     brakes,
     goals: goalsOf(todo, all),
@@ -498,9 +502,10 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part(LINED, lined, false),
     ...part('Finished today', finished, false),
   ]
-  const ofPulls = pulls.map(
-    ({ number, project, state, url }) => `- #${number} of ${inLine(project, 40)}: ${state} · ${inLine(url, 120)}`,
-  )
+  const ofPulls = pulls.map(({ number, project, state, conflicts, draft, base, line: place, url }) => {
+    const is = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place)].filter(Boolean)
+    return `- #${number} of ${inLine(project, 40)}: ${is.join(', ')} · ${inLine(url, 120)}`
+  })
   const lines = [
     `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,
     '## Yours, which you lead',

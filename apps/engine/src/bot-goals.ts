@@ -157,7 +157,7 @@ export class BotGoals {
     if (this.#store.getGoals() !== null) return
     this.#store.setGoals({ list: [], news: null, untold: NOTHING })
     this.wrote(todo, now)
-    const list = this.#look(known, now).map(({ goal }) => taken(goal, now))
+    const list = this.#look(known, now).map(({ goal }) => ({ ...taken(goal, now), theirs: true }))
     this.#store.setGoals({ list, news: null, untold: NOTHING })
   }
 
@@ -287,6 +287,15 @@ export class BotGoals {
       return [{ ...goal, gone: { at: now, asked: by.asked } }]
     })
     return [...gone, ...goals.map(({ title, steps }, index) => withSteps(found.get(index), title, steps, now, by))]
+  }
+
+  /**
+   * Whether the goal with this title is one of the user, as far as Vecdo can tell: it stood on the list in a turn in which
+   * they wrote, or they wrote the list themselves. One that the bot wrote while they said nothing is an idea of its own.
+   */
+  isTheirs(title: string): boolean {
+    const goal = this.#store.getGoals()?.list.find((one) => !one.gone && same(one.title) === same(title))
+    return goal?.theirs !== false
   }
 
   // ---- How it stands ----
@@ -717,7 +726,8 @@ function withSteps(
   const left = [...(goal?.left ?? []), ...dropped].filter((text) => !words.has(same(text))).slice(-MOST_LEFT)
   const isSame = goal && !goal.gone && old.size === 0 && steps.every(({ moved }) => moved !== now)
   const known = goal ?? { id: randomUUID(), since: now, saidAt: null, stuckAt: null, reportedAt: null }
-  return { ...known, title, steps, left, moved: isSame ? goal.moved : now, gone: null }
+  const theirs = 'user' in by || (goal ? goal.theirs !== false : by.asked)
+  return { ...known, title, steps, left, moved: isSame ? goal.moved : now, gone: null, theirs }
 }
 
 /** What goes on in a goal by all of its tasks, and what holds it up that ends by itself or that the user knows of. */

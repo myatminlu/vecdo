@@ -1,5 +1,6 @@
 import type { BotPull } from '@vecdo/protocol'
-import { type CiCheck, type GitHub, repositoryOf } from './github.ts'
+import { pullLine } from './bot-pull-line.ts'
+import { type CiCheck, type GitHub, type PullRequest, repositoryOf } from './github.ts'
 import type { KnownPull, KnownPulls, Store } from './store.ts'
 
 // The pull requests of the tasks that Vecdo Bot leads, which the engine looks at itself with the GitHub CLI, every few
@@ -10,6 +11,12 @@ import type { KnownPull, KnownPulls, Store } from './store.ts'
 const LOOKED_AT_MS = 3 * 24 * 60 * 60_000
 /** How many tasks are looked at in a round at most, the newest first, so that GitHub is not asked all the time. */
 const MOST = 20
+/**
+ * And so many of all the others in turn, each again only after a while: one that waits for a week, or that nobody looked
+ * at yet, like in a task that was handed over, is what the round of the bot is for (bot-rounds.ts).
+ */
+const MOST_OTHERS = 5
+const OTHERS_AGAIN_MS = 6 * 60 * 60_000
 /** After a round that only failed, like without the internet or `gh`, the next ones wait longer, up to this many. */
 const MOST_SKIPPED = 6
 /** One that was merged or closed is known for this long. */
@@ -29,12 +36,12 @@ const isOver = ({ state }: Pick<BotPull, 'state'>) => state === 'merged' || stat
 
 export class BotPulls {
   readonly #store: Store
-  readonly #github: Pick<GitHub, 'pullRequestOf' | 'ci'>
+  readonly #github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'filesOf'>
   readonly #origin: (workspaceId: string) => Promise<string | null>
   /** Whether a commit is all that a task has done in its folders. */
   readonly #isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
   /** The checks of a pull request have ended, or it was merged or closed. */
-  readonly #ended: (pull: BotPull, chatId: string) => void
+  readonly #ended: (pull: KnownPull, chatId: string) => void
   readonly #known: Map<string, KnownPull>
   /** When GitHub was last asked for the pull request of a task, also where there is none. */
   readonly #asked = new Map<string, number>()
@@ -42,6 +49,8 @@ export class BotPulls {
   readonly #more = new Map<string, string>()
   /** Since when GitHub gives no answer. */
   #silent: number | null
+  /** When each of the others was looked at, by its workspace. */
+  readonly #lookedAt = new Map<string, number>()
   #looking: Promise<void> | null = null
   #failed = 0
   #skip = 0
@@ -49,10 +58,10 @@ export class BotPulls {
 
   constructor(parts: {
     store: Store
-    github: Pick<GitHub, 'pullRequestOf' | 'ci'>
+    github: Pick<GitHub, 'pullRequestOf' | 'ci' | 'filesOf'>
     origin: (workspaceId: string) => Promise<string | null>
     isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
-    ended: (pull: BotPull, chatId: string) => void
+    ended: (pull: KnownPull, chatId: string) => void
   }) {
     this.#store = parts.store
     this.#github = parts.github
@@ -69,15 +78,31 @@ export class BotPulls {
     this.#closed = true
   }
 
-  /** Those that are open, and those that ended since a time, the newest look first. */
+  /**
+   * Those that are open, and those that ended since a time, the newest look first, with the order in which they go in
+   * best (bot-pull-line.ts).
+   */
   list(from: number): BotPull[] {
-    return [...this.#known.values()]
-      .filter((pull) => {
-        if (this.#store.findWorkspace(pull.workspaceId)?.archivedAt !== null) return false
-        return !isOver(pull) || pull.since >= from
-      })
+    const shown = [...this.#known.values()].filter((pull) => {
+      if (this.#store.findWorkspace(pull.workspaceId)?.archivedAt !== null) return false
+      return !isOver(pull) || pull.since >= from
+    })
+    const line = pullLine(shown)
+    return shown
       .toSorted((a, b) => b.number - a.number)
-      .map(({ since: _since, passed: _passed, covers: _covers, ...pull }) => pull)
+      .map((pull) => {
+        const {
+          since: _since,
+          passed: _passed,
+          covers: _covers,
+          repo: _repo,
+          branch: _branch,
+          files: _files,
+          ...is
+        } = pull
+        const place = line.get(pull.url)
+        return place ? { ...is, line: place } : is
+      })
   }
 
   /** All that it knows, also of tasks that were put away since, each with since when it is so. */
@@ -103,7 +128,7 @@ export class BotPulls {
   }
 
   async #round(chatIds: string[], now: number): Promise<void> {
-    const tasks = chatIds
+    const all = chatIds
       .flatMap((chatId) => {
         const chat = this.#store.findChat(chatId)
         const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
@@ -111,29 +136,38 @@ export class BotPulls {
         const known = this.#known.get(workspace.id)
         // One that ended is looked at again only when its task went on after it, maybe with another one.
         if (known && isOver(known) && chat.updatedAt <= known.at) return []
-        return known || now - chat.updatedAt <= LOOKED_AT_MS ? [{ chat, workspace }] : []
+        return [{ chat, workspace, moves: known !== undefined || now - chat.updatedAt <= LOOKED_AT_MS }]
       })
       .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
-      .slice(0, MOST)
+    const newest = all.filter(({ moves }) => moves).slice(0, MOST)
+    const lookedAt = ({ workspace }: (typeof all)[number]) => this.#lookedAt.get(workspace.id) ?? 0
+    const others = all
+      .filter((task) => !newest.includes(task) && now - lookedAt(task) >= OTHERS_AGAIN_MS)
+      .toSorted((a, b) => lookedAt(a) - lookedAt(b))
+      .slice(0, MOST_OTHERS)
+    const tasks = [...newest, ...others]
     let worked = 0
     let failed = 0
     for (const { chat, workspace } of tasks) {
       if (this.#closed) return
+      this.#lookedAt.set(workspace.id, now)
       try {
         const pull = await this.#one(workspace.id, workspace.projectId, workspace.branch, now)
         worked++
         this.#asked.set(workspace.id, now)
         if (!pull) continue
         const before = this.#known.get(workspace.id)
-        const same = before?.sha === pull.sha && before.state === pull.state
+        const isSame = before?.sha === pull.sha && before.state === pull.state
+        const same = isSame && (before.conflicts ?? false) === (pull.conflicts ?? false)
         const wasGreen = before?.sha === pull.sha && (before.state === 'green' || before.passed === true)
         // One that was not known yet may be so for long: not later than its task last did something.
         const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
         const passed = pull.state === 'merged' ? wasGreen || pull.passed : pull.state === 'green'
         const covers = passed ? await this.#covers(chat.id, pull, before) : undefined
         if (this.#closed) return
-        this.#known.set(workspace.id, { ...pull, since, passed, ...(covers ? { covers } : {}) })
-        if (!same && pull.state !== 'running' && pull.state !== 'none') this.#ended(pull, chat.id)
+        const is = { ...pull, since, passed, ...(covers ? { covers } : {}) }
+        this.#known.set(workspace.id, is)
+        if (!isSame && pull.state !== 'running' && pull.state !== 'none') this.#ended(is, chat.id)
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
         failed++
@@ -178,7 +212,7 @@ export class BotPulls {
     projectId: string,
     branch: string,
     now: number,
-  ): Promise<(BotPull & { passed: boolean }) | null> {
+  ): Promise<Omit<KnownPull, 'since'> | null> {
     const origin = await this.#origin(workspaceId)
     const repository = origin && repositoryOf(origin)
     if (!repository) return null
@@ -190,11 +224,26 @@ export class BotPulls {
         : found.state === 'CLOSED'
           ? 'closed'
           : stateOf(await this.#github.ci(repository, found.headRefOid))
-    const { number, title, url, headRefOid: sha } = found
+    const { number, title, url, headRefOid: sha, isDraft: draft, mergeable, baseRefName: base } = found
     // Merged before Vecdo saw its checks: whether they passed is asked once, and not known when GitHub does not say it.
     const checks = state === 'merged' ? await this.#github.ci(repository, sha).catch(() => []) : []
     const passed = state === 'green' || stateOf(checks) === 'green'
-    const project = this.#store.getProject(projectId).name
-    return { workspaceId, project, number, title, url, state, sha, at: now, passed }
+    // GitHub finds it out only when somebody asks, and says so meanwhile: until then it is as it was for this commit.
+    const before = this.#known.get(workspaceId)
+    const conflicts =
+      mergeable === 'UNKNOWN' ? before?.sha === sha && before.conflicts === true : mergeable === 'CONFLICTING'
+    const { name: project } = this.#store.getProject(projectId)
+    const is = isOver({ state }) ? {} : { ...(conflicts ? { conflicts } : {}), ...(draft ? { draft } : {}) }
+    const files = isOver({ state }) ? undefined : await this.#files(repository, found, before)
+    return {
+      ...{ workspaceId, project, number, title, url, state, ...is, sha, at: now, passed },
+      ...{ repo: repository, base, branch: found.headRefName, ...(files ? { files } : {}) },
+    }
+  }
+
+  /** What it changes, asked once for a commit. Without it, only the order in which they go in is not as good. */
+  async #files(repo: string, now: PullRequest, before: KnownPull | undefined): Promise<KnownPull['files']> {
+    if (before?.files && before.sha === now.headRefOid && before.base === now.baseRefName) return before.files
+    return this.#github.filesOf(repo, now.number).catch(() => undefined)
   }
 }

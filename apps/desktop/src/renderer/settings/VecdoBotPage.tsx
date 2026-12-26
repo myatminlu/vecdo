@@ -1,4 +1,4 @@
-import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
+import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Settings } from '@vecdo/protocol'
 import { useContext, useRef, useState } from 'react'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
 import { useHanded } from '../bot/Everything.tsx'
@@ -132,6 +132,22 @@ export function VecdoBotPage({
             }
             control={
               <Toggle on={answers} label="Vecdo Bot answers for you" onChange={(on) => void change({ answers: on })} />
+            }
+          />
+          <SettingsRow
+            name="Looks around by itself"
+            wrap
+            detail={
+              looksAround(own)
+                ? 'It looks for what was left open or unanswered, says when the same work would begin twice, and looks once more after a merge or a release. It goes on only with what you asked for, and tells you its own ideas. Vecdo looks without a model, and wakes it only when there is something new.'
+                : 'Off: it hears only when a task of it finishes, asks, fails or stands still, and of what it waits for.'
+            }
+            control={
+              <Toggle
+                on={looksAround(own)}
+                label="Vecdo Bot looks around by itself"
+                onChange={(on) => void change({ looksAround: on })}
+              />
             }
           />
           <BotEverything />

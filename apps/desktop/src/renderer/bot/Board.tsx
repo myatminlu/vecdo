@@ -20,7 +20,7 @@ import { Families } from './Families.tsx'
 import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord, waitingLeft } from './plan.ts'
+import { boardRows, loginWord, numbersOf, pullHint, pullWord, type Tone, untilWord, waitingLeft } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
@@ -139,7 +139,7 @@ export function Board({
                 key={`${pull.url}`}
                 type="button"
                 className={styles.line}
-                title={pull.title}
+                title={pullHint(pull)}
                 onClick={() => onOpenLink(pull.url)}
               >
                 <span className={styles.name}>
@@ -151,6 +151,20 @@ export function Board({
               </button>
             )
           })}
+        </Part>
+      )}
+
+      {(board.waits ?? []).length > 0 && (
+        <Part title="WAITS FOR">
+          {(board.waits ?? []).slice(0, SHOWN).map((wait) => (
+            <div key={wait.id} className={styles.line} title={wait.why}>
+              <span className={styles.name}>{wait.what ?? wait.why}</span>
+              {wait.at !== null && <span className={styles.word}>{untilWord(wait.at)}</span>}
+            </div>
+          ))}
+          {(board.waits ?? []).length > SHOWN && (
+            <span className={styles.more}>and {(board.waits ?? []).length - SHOWN} more</span>
+          )}
         </Part>
       )}
 

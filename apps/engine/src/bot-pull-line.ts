@@ -1,18 +1,10 @@
+import type { PullPlace } from '@vecdo/protocol'
 import type { KnownPull } from './store.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 // In which order the open pull requests of a project go into the same branch best, as the owner asked on 2026-12-27, so
 // that nobody has to work it out and each does not have to take in the others again and again. Vecdo Bot and the user read
 // it. It is advice and merges nothing: what may go in, own-merges.ts and the user decide.
-
-/** Where a pull request stands in the line of its branch. */
-export interface PullPlace {
-  /** 1: it can go in now, before the others. `null`: something about it comes first, so it is in no place yet. */
-  place: number | null
-  /** The pull request that it is built on, which goes in before it. */
-  after: number | null
-  /** Those that change some of the same files, the most first: whichever goes in later has to take the other one in. */
-  shares: { number: number; files: number }[]
-}
 
 /** How many of those that change the same files are named. */
 const NAMED = 3
@@ -65,8 +57,8 @@ const nth = (place: number): string => {
 }
 
 /** The same in words for Vecdo Bot. `''`: there is nothing to say of it. */
-export function placeWords({ base }: Pick<KnownPull, 'base'>, { place, after, shares }: PullPlace): string {
-  const into = base ? ` into ${base}` : ''
+export function placeWords(base: string | undefined, { place, after, shares }: PullPlace): string {
+  const into = base ? ` into ${inLine(base, 60)}` : ''
   return [
     after !== null && `goes in after #${after}, on which it is built`,
     place !== null && `the ${nth(place)} to go${into}`,

@@ -35,6 +35,7 @@ import {
   lookOf,
   noteName,
   problemHere,
+  pullHint,
   pullWord,
   sideOf,
   stoppedWords,
@@ -425,6 +426,15 @@ test('the board has a row for what is paused only while something is, or while t
   expect(
     (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
   ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
+  // One that cannot go in says that first, and the others which goes next.
+  const line = { place: 1, after: null, shares: [{ number: 9, files: 2 }] }
+  expect(pullWord({ state: 'green', conflicts: true, line }).text).toBe('conflicts')
+  expect(pullWord({ state: 'green', line }).text).toBe('green · next')
+  expect(pullWord({ state: 'green', line: { ...line, place: 2 } }).text).toBe('green')
+  expect(pullWord({ state: 'green', line: { ...line, place: null, after: 7 } }).text).toBe('green · after #7')
+  expect(pullHint({ title: 'Shop', base: 'main', line })).toBe(
+    'Shop\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
+  )
 })
 
 test('a login says what is left, and that what is left is kept for the user, in words to the user', () => {

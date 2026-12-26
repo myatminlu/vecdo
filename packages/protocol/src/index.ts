@@ -535,6 +535,8 @@ export const Woke = z.object({
   projects: z.array(z.string()).optional(),
   /** Only for Vecdo Bot: the user has handed everything to it at once, and is not asked. */
   everything: z.boolean().optional(),
+  /** Only for Vecdo Bot: what it waited for and has come, like "#12 of shop was merged", in words of the engine. */
+  waited: z.array(z.string()).optional(),
   /** Only for Vecdo Bot: nothing happened, it looks at the open work by itself, like every half hour. */
   heartbeat: z.boolean().optional(),
 })
@@ -551,12 +553,15 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.round': ['task writes to others on and on', 'tasks write to others on and on'],
   'task.handed': ['task was handed over', 'tasks were handed over'],
   'task.managed': ['main chat to manage directly', 'main chats to manage directly'],
+  'task.open': ['task was left open', 'tasks were left open'],
   'pull.red': ['pull request is red', 'pull requests are red'],
   'pull.green': ['pull request is green', 'pull requests are green'],
+  'main.red': ['branch is red after a merge', 'branches are red after a merge'],
+  'release.red': ['release needs a look', 'releases need a look'],
 }
 
 /** A wake-up in a line, as every client says it, like "Vecdo woke this chat: 3 tasks finished, 1 asks". */
-export function wokeLine({ tasks, away, projects = [], everything, heartbeat }: Woke): string {
+export function wokeLine({ tasks, away, projects = [], everything, waited = [], heartbeat }: Woke): string {
   const counts = new Map<string, number>()
   for (const { kind } of tasks) counts.set(kind, (counts.get(kind) ?? 0) + 1)
   const known = Object.keys(WOKE_WORDS).filter((kind) => counts.has(kind))
@@ -566,6 +571,10 @@ export function wokeLine({ tasks, away, projects = [], everything, heartbeat }: 
     return `${count} ${WOKE_WORDS[kind]?.[count === 1 ? 0 : 1]}`
   })
   if (others > 0) parts.push(`${others} with news`)
+  if (waited.length > 0)
+    parts.push(
+      waited.length === 1 ? 'what it waited for has come' : `${waited.length} things that it waited for have come`,
+    )
   if (projects.length > 0) {
     parts.unshift(`${projects.length} ${projects.length === 1 ? 'project was' : 'projects were'} handed over`)
   }
@@ -596,19 +605,28 @@ const WOKE_WORD: Record<string, string> = {
   'task.round': 'many messages',
   'task.handed': 'was handed over',
   'task.managed': 'its tasks are for Vecdo Bot to manage',
+  'task.open': 'left open',
   'pull.red': 'pull request is red',
   'pull.green': 'pull request is green',
+  'main.red': 'its branch is red after the merge',
+  'release.red': 'its release needs a look',
 }
+
+/** Whose detail says itself what it is, in words of the engine. */
+const WHOLE = ['task.open', 'main.red', 'release.red']
 
 /** What a wake-up says of one task, after its name, like "finished" or "asks: Which runner?". */
 export function wokeTaskLine({ kind, detail }: Pick<WokeTask, 'kind' | 'detail'>): string {
+  if (WHOLE.includes(kind) && detail) return detail
   const word = WOKE_WORD[kind] ?? 'has news'
   return detail ? `${word}: ${detail}` : word
 }
 
 /** The tasks of a wake-up, a line each, for a client that shows them as text, like the terminal. */
-export function wokeTasks({ tasks }: Woke): string {
-  return tasks.map((task) => `  ${task.name}: ${wokeTaskLine(task)}`).join('\n')
+export function wokeTasks({ tasks, waited = [] }: Woke): string {
+  return [...tasks.map((task) => `  ${task.name}: ${wokeTaskLine(task)}`), ...waited.map((what) => `  ${what}`)].join(
+    '\n',
+  )
 }
 
 /**
@@ -2548,6 +2566,12 @@ export const BotSettings = z.object({
    */
   answers: z.boolean().optional(),
   /**
+   * Whether it looks around by itself, as the owner asked on 2026-12-27: for what was left open in its tasks, and how a
+   * merge and a release of theirs went. Missing is on, for who had Vecdo before too: it asks nothing more and may nothing
+   * more by it. Off, it is still woken for what happens and for what it waits for.
+   */
+  looksAround: z.boolean().optional(),
+  /**
    * With what it works itself, as the user chose it in its composer or its settings: one of the ticked logins of Claude,
    * an Opus of it, and how much it thinks. `null` or missing: the login with the most left and its newest Opus. It
    * counts from its next turn on. While nothing may start on it, like below what is kept, it works on the others, and
@@ -2559,6 +2583,10 @@ export const BotSettings = z.object({
     .optional(),
 })
 export type BotSettings = z.infer<typeof BotSettings>
+
+/** Whether Vecdo Bot looks around by itself while it is on (`BotSettings.looksAround`). */
+export const looksAround = (settings: Pick<BotSettings, 'looksAround'> | null | undefined): boolean =>
+  settings?.looksAround !== false
 
 /** Whether Vecdo Bot itself may work with a model, as the owner decided on 2026-12-19: an Opus of Claude. */
 export const isBotModel = ({ id, name }: Pick<Model, 'id' | 'name'>): boolean => /\bopus\b/i.test(`${id} ${name}`)
@@ -4018,6 +4046,17 @@ export const BotFamily = z.object({
 })
 export type BotFamily = z.infer<typeof BotFamily>
 
+/** Where an open pull request stands in the order in which those of one branch go in best. It is advice, and merges nothing. */
+export const PullPlace = z.object({
+  /** 1: it can go in now, before the others. `null`: something about it comes first, so it is in no place yet. */
+  place: z.int().min(1).nullable(),
+  /** The number of the one that it is built on, which goes in before it. */
+  after: z.int().nullable(),
+  /** Those that change some of the same files, the most first: whichever goes in later has to take the other one in. */
+  shares: z.array(z.object({ number: z.int(), files: z.int().min(1) })),
+})
+export type PullPlace = z.infer<typeof PullPlace>
+
 /** A pull request of a task that Vecdo Bot leads, as GitHub said it at the last look. */
 export const BotPull = z.object({
   workspaceId: Id,
@@ -4027,6 +4066,13 @@ export const BotPull = z.object({
   url: z.string(),
   /** `none`: it has no checks. `merged` and `closed` ones are told until the end of the day. */
   state: z.enum(['green', 'red', 'running', 'none', 'merged', 'closed']),
+  /** It cannot go into its branch as it is, so GitHub does not check it any more either. Older engines do not say it. */
+  conflicts: z.boolean().optional(),
+  draft: z.boolean().optional(),
+  /** The branch that it goes into. */
+  base: z.string().optional(),
+  /** In which order the open ones of that branch go in best, as advice. Older engines do not say it. */
+  line: PullPlace.optional(),
   /** The commit it was looked at. */
   sha: z.string(),
   at: z.int(),
@@ -4128,6 +4174,17 @@ export type BotLeftOut = z.infer<typeof BotLeftOut>
 /** `of`: `null` where no number holds it. */
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0).nullable() })
 
+/** Something that Vecdo Bot put off until a time (`at`), or until something happens on GitHub (`what`, in words). */
+export const BotWaitsFor = z.object({
+  id: z.string(),
+  since: z.int(),
+  at: z.int().nullable(),
+  what: z.string().nullable(),
+  /** What it wants to do then, in its words. */
+  why: z.string(),
+})
+export type BotWaitsFor = z.infer<typeof BotWaitsFor>
+
 /** What Vecdo Bot sees of all projects, made by the engine from its database, never from what an agent claims. */
 export const BotBoard = z.object({
   at: z.int(),
@@ -4164,6 +4221,8 @@ export const BotBoard = z.object({
    * when the user asks for it in their own words. Older engines do not say it.
    */
   leftOut: z.array(BotLeftOut).optional(),
+  /** What it waits for and goes on with then. Older engines do not say it. */
+  waits: z.array(BotWaitsFor).optional(),
 })
 export type BotBoard = z.infer<typeof BotBoard>
 

@@ -928,6 +928,10 @@ export interface WakeAbout {
   projectId?: string
   /** For Vecdo Bot: the card that the user pressed, after which it goes on with something (`bot.card`). */
   cardId?: string
+  /** For Vecdo Bot: what is wrong after a merge or a release (`main.red`, `release.red`, bot-after.ts). */
+  trouble?: string
+  /** For Vecdo Bot: what it waited for and why, in its words (`bot.waited`, bot-waits.ts). */
+  waited?: { what: string; why: string }
   /** For Vecdo Bot: the tasks that write to each other on and on (`task.round`, to-and-fro.ts). */
   round?: { is: 'round' | 'oneWay'; times: number; chatIds: string[] }
 }

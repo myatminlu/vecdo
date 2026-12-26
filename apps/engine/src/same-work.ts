@@ -38,8 +38,13 @@ function wordsOf(text: string): Map<string, number> {
   const words = new Map<string, number>()
   const add = (word: string) => words.set(word, (words.get(word) ?? 0) + 1)
   // Letters with their marks, numbers, and what holds the parts of a path or a name together.
-  for (const [run] of text.slice(0, LETTERS).toLowerCase().matchAll(/#\d+|[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}_./-]*/gu)) {
-    for (const [part] of run.matchAll(/#\d+|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}_./-]+|[\p{L}\p{M}]+/gu)) {
+  for (const [run] of text
+    .slice(0, LETTERS)
+    .toLowerCase()
+    .matchAll(/#\d+|[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N}_./-]*/gu)) {
+    for (const [part] of run.matchAll(
+      /#\d+|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}_./-]+|[\p{L}\p{M}]+/gu,
+    )) {
       if (/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}_./#-]/u.test(part)) {
         const word = part.replace(/^[_./-]+|[_./-]+$/g, '')
         if (word.length >= SHORTEST || word.startsWith('#')) add(word)
@@ -92,7 +97,9 @@ export function sameWork<T extends Work>(work: Work, others: readonly T[], most 
   const seen = new Map<string, number>()
   for (const { text } of [mine, ...theirs]) for (const word of text.keys()) seen.set(word, (seen.get(word) ?? 0) + 1)
   const all = theirs.length + 1
-  const weight = (word: string) => Math.log(1 + all / (seen.get(word) ?? 1))
+  // What stands in each of several, like the rules with which every task begins, is about none of them.
+  const isEverywhere = (word: string) => all > 2 && seen.get(word) === all
+  const weight = (word: string) => (isEverywhere(word) ? 0.1 : Math.log(1 + all / (seen.get(word) ?? 1)))
   return others
     .map((one, at) => {
       const its = theirs[at]

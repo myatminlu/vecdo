@@ -565,6 +565,8 @@ export async function startEngine(
       }
       return new BotPulls({ store, github, ended, ...folders })
     },
+    github,
+    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no',
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.

@@ -22,8 +22,11 @@ const TONE: Record<string, string | undefined> = {
   'task.waits': styles.waiting,
   'task.stuck': styles.waiting,
   'task.round': styles.waiting,
+  'task.open': styles.waiting,
   'pull.red': styles.failed,
   'pull.green': styles.done,
+  'main.red': styles.failed,
+  'release.red': styles.failed,
 }
 
 // The squares of the mark of Vecdo (docs/brand), row by row: those that are lit make its "V".
@@ -94,8 +97,9 @@ export function WakeLine({
   // Vecdo Bot after the computer slept: a short card of what that time was, as the owner chose on 2026-12-19.
   const away = woke.away ? awayLines({ ...woke, away: woke.away }) : null
   const words = away ? away.title : wokeLine(woke)
+  const { tasks, waited = [] } = woke
   // A look at the open work tells of no task, so there is nothing to open.
-  const opens = woke.tasks.length > 0
+  const opens = tasks.length + waited.length > 0
   return (
     <div className={away ? styles.away : styles.wake} data-copy-text={away ? [words, ...away.lines].join('\n') : words}>
       <button type="button" className={styles.line} aria-expanded={opens && open} disabled={!opens} onClick={onToggle}>
@@ -115,7 +119,12 @@ export function WakeLine({
       ))}
       {opens && open && (
         <div className={styles.tasks}>
-          {woke.tasks.map((task) => (
+          {waited.map((what) => (
+            <p key={what} className={styles.awayLine}>
+              {what}
+            </p>
+          ))}
+          {tasks.map((task) => (
             <button
               key={`${task.chatId} ${task.kind}`}
               type="button"

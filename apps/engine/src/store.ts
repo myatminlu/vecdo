@@ -61,6 +61,7 @@ import {
   type LimitCheck,
   type LimitWindow,
   type Lined,
+  lastStatusJson,
   leadsProject,
   ledTasks,
   lentSubject,
@@ -79,8 +80,10 @@ import {
   RequestError,
   type Rests,
   type Result,
+  readStatus,
   Settings,
   type SharedFolder,
+  type StatusKind,
   type StepNow,
   type Subject,
   searchWords,
@@ -119,6 +122,7 @@ import {
   lt,
   lte,
   max,
+  min,
   ne,
   not,
   notInArray,
@@ -130,6 +134,8 @@ import {
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { droppedOf } from './asks.ts'
+import type { AfterState } from './bot-after.ts'
+import type { Wait } from './bot-waits.ts'
 import { isLeftToAgent } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
 import { notTheirs } from './reports.ts'
@@ -237,6 +243,10 @@ const AWAY = 'vecdoBotAway'
 const PULLS = 'vecdoBotPulls'
 /** The key of what the engine knows of the goals of Vecdo Bot and has told of them. */
 const GOALS = 'vecdoBotGoals'
+/** What the bot was told of what was left open, what the engine looks at after merges and releases, and what it waits for. */
+const ROUND = 'vecdoBotRound'
+const AFTER = 'vecdoBotAfter'
+const WAITS = 'vecdoBotWaits'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
 
@@ -368,8 +378,28 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
  * A pull request as GitHub said it at the last look, and since when it is so. `passed`: its checks were green on this
  * commit, which its state does not say any more once it is merged. `covers`: the last turn of its task, when the folders
  * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
+ * `repo` and `branch`: where it is and from what branch. `files`: what it changes (bot-pull-line.ts).
  */
-export type KnownPull = BotPull & { since: number; passed?: boolean; covers?: string }
+export type KnownPull = BotPull & {
+  since: number
+  passed?: boolean
+  covers?: string
+  repo?: string
+  branch?: string
+  files?: { count: number; paths: string[] }
+}
+
+/** What the engine keeps of the rounds of Vecdo Bot (bot-rounds.ts), so that a restart tells it nothing twice. */
+export interface RoundState {
+  /** What it was told, by what it stays although its task went on: what exactly it was, how often, and when last. */
+  told: Record<string, { key: string; times: number; at: number }>
+  /** What it put away. */
+  away: Record<string, { key: string; at: number }>
+  /** When it was told last of what is left from long ago. */
+  longAgo: number
+}
+
+const NO_ROUND: RoundState = { told: {}, away: {}, longAgo: 0 }
 
 /** The pull requests that the engine looked at, and since when GitHub gives no answer, `null` while it does. */
 export interface KnownPulls {
@@ -411,6 +441,8 @@ export interface KnownGoal {
   saidAt: number | null
   stuckAt: number | null
   reportedAt: number | null
+  /** The user wrote in the turn in which the bot wrote it first, or they wrote it. Not known of older ones. */
+  theirs?: boolean
   /** The bot took it off its list. `asked`: in a turn in which the user wrote. */
   gone: { at: number; asked: boolean } | null
 }
@@ -452,6 +484,16 @@ export function todoOfAsks(asks: readonly Ask[]): { text: string; count: number 
 
 /** How long the point of `todoIn` is at most: it is for one line of a list, and goes with every change of its chat. */
 const TODO_CHARS = 300
+
+/**
+ * What the status of an answer says of these kinds, point by point. The last status counts: an agent that goes on without
+ * a tool, like after a message of the user, writes its next answer behind the one before.
+ */
+export function pointsOf(answer: string | null, kinds: readonly StatusKind[]): string[] {
+  const json = lastStatusJson(answer ?? '')
+  const sections = json === null ? null : readStatus(json)
+  return (sections ?? []).flatMap(({ kind, items }) => (kinds.includes(kind) ? items : []))
+}
 
 /** A turn that only waits for commands of its agent, or did before in this turn. */
 interface Resting {
@@ -729,6 +771,35 @@ export class Store {
 
   setGoals(goals: KnownGoals): void {
     this.#keep(GOALS, goals)
+  }
+
+  getRound(): RoundState {
+    const value = this.#db.select().from(settings).where(eq(settings.key, ROUND)).get()?.value
+    return { ...NO_ROUND, ...(value as Partial<RoundState> | undefined) }
+  }
+
+  setRound(round: RoundState): void {
+    this.#keep(ROUND, round)
+  }
+
+  /** What the engine still looks at after merges and releases (bot-after.ts). */
+  getAfter(): AfterState {
+    const value = this.#db.select().from(settings).where(eq(settings.key, AFTER)).get()?.value
+    return { merges: [], releases: {}, ...(value as Partial<AfterState> | undefined) }
+  }
+
+  setAfter(after: AfterState): void {
+    this.#keep(AFTER, after)
+  }
+
+  /** What Vecdo Bot waits for (bot-waits.ts). */
+  getWaits(): Wait[] {
+    const value = this.#db.select().from(settings).where(eq(settings.key, WAITS)).get()?.value
+    return (value as Wait[] | undefined) ?? []
+  }
+
+  setWaits(waits: Wait[]): void {
+    this.#keep(WAITS, waits)
   }
 
   #keep(key: string, value: unknown): void {
@@ -4694,6 +4765,19 @@ export class Store {
     return this.#userWroteLast(eq(events.chatId, chatId))
   }
 
+  /** With what each of these tasks began, by its workspace: the beginning of what it was asked first. */
+  askedFirst(workspaceIds: string[]): Map<string, string> {
+    const rows = this.#db
+      // SQLite gives the text of the row with the smallest time.
+      .select({ id: chats.workspaceId, text: sql<string>`substr(${turns.text}, 1, 4000)`, at: min(turns.createdAt) })
+      .from(turns)
+      .innerJoin(chats, eq(chats.id, turns.chatId))
+      .where(inArray(chats.workspaceId, workspaceIds))
+      .groupBy(chats.workspaceId)
+      .all()
+    return new Map(rows.map(({ id, text }) => [id, text]))
+  }
+
   /** The events that are words of the user themselves, also those that they only said. */
   #byUser(): SQL | undefined {
     const type = sql`json_extract(${events.event}, '$.type')`
@@ -4879,6 +4963,26 @@ export class Store {
       .where(and(inArray(events.chatId, [...chatIds]), gte(events.at, since), or(...kinds)))
       .orderBy(asc(events.at))
       .all()
+  }
+
+  /**
+   * Of these turns, which have ended, those in which the agent said nothing after the last words of the user, with when
+   * the user wrote them.
+   */
+  unanswered(turnIds: readonly string[]): Map<string, number> {
+    const found = new Map<string, number>()
+    const last = { turnId: events.turnId, seq: max(events.seq), at: max(events.at) }
+    for (let first = 0; first < turnIds.length; first += 500) {
+      const some = inArray(events.turnId, turnIds.slice(first, first + 500))
+      const says = sql`${events.event} like ${'{"type":"text.delta"%'}`
+      const [asked, said] = [this.#byUser(), says].map((which) =>
+        this.#db.select(last).from(events).where(and(some, which)).groupBy(events.turnId).all(),
+      )
+      const saidAt = new Map(said?.map(({ turnId, seq }) => [turnId, seq ?? 0]))
+      for (const { turnId, seq, at } of asked ?? [])
+        if (seq !== null && at !== null && seq > (saidAt.get(turnId) ?? 0)) found.set(turnId, at)
+    }
+    return found
   }
 
   /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */

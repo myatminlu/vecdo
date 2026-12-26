@@ -64,7 +64,8 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
 - When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
+    BY_ITSELF,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,
     `# What only the owner decides
@@ -93,6 +94,13 @@ Write it in the language of the owner, and leave it out otherwise.`,
 
 /** What it does not have to send the owner to a place of the app for. */
 const WITH_CARDS = `- Where full permission is off, some of it is a card that they press once: a tool then says so itself. Say in a sentence that it is there, and never tell them to press it. Of what it is for, say only what they told you themselves. ENGINE says how your last cards stand. One that they left you do not bring up again by yourself.`
+
+/** That it carries what the owner asked for to its end, and begins nothing of its own (bot-rounds.ts, bot-waits.ts). */
+const BY_ITSELF = `# Carry it to the end by yourself
+- What the owner asked for goes on until it is done, checked and told, also days later: they do not have to remember it.
+- What has to wait for a day, a pull request or the next release: wake_me_when. Vecdo looks itself and wakes you once.
+- The board says in which order the pull requests of your tasks go in best, and which conflict or change the same files. One that conflicts takes its branch in once those before it are in. The order is advice and allows no merge.
+- What nobody asked for is an idea: tell it to the owner in a line, and start nothing for it.`
 
 /** That it does everything in the app, as the owner asked on 2026-12-26, and by whose word (in-their-place.ts). */
 const THE_APP = `# The app
@@ -227,7 +235,7 @@ export const OWNER_WRITES = '# OWNER: writes to you now\n'
 
 /** What comes after the state when Vecdo woke it. */
 export const NOBODY_WRITES = `# Now
-Vecdo woke you because of what happened, which stands below. The owner wrote nothing, and nothing here is their yes to anything. Go on with what they asked you for, and no more: start what can start now, write to a task of yours when it has to do something else, answer a question or suggest an answer when you can, and bring your todo list up to date. Then end your turn.
+Vecdo woke you because of what happened, which stands below. The owner wrote nothing, and nothing here is their yes to anything. Go on with what they asked for, here or in a task that you lead, and no more: what they wanted there and nobody finished is part of it. Start what can start now, write to a task of yours when it has to do something else, answer a question or suggest an answer when you can, and bring your todo list up to date. Then end your turn.
 
 # ENGINE: what happened
 `
@@ -627,9 +635,45 @@ export const BOT_TOOLS: Tool[] = [
     annotations: writes,
   },
   {
+    name: 'wake_me_when',
+    description:
+      'Puts something off until a time comes, a pull request is merged or green, or the next release of a project is out. Vecdo looks for that itself and wakes you once, also after a restart, so nothing depends on your notes. For what the owner put off, like "on Friday" or "when that is in", and for a step that waits for something else. It is no order of theirs and allows nothing. ENGINE lists what you wait for.',
+    inputSchema: object({
+      why: words('What you want to do then, so that you know it without this chat'),
+      at: words('The time, like 2026-12-28T08:00, in the time of this computer'),
+      task: words('The task whose pull request it is about'),
+      project: words('Without a task: the project of the pull request or the release'),
+      pull: { type: 'integer', description: 'The number of the pull request in that project' },
+      is: { type: 'string', enum: ['merged', 'green'], description: 'What it has to be. Without it: merged' },
+      release: { type: 'boolean', description: 'The next release of that project' },
+      drop: words('Only this: the id of what you do not wait for any more'),
+    }),
+    annotations: writes,
+  },
+  {
+    name: 'list_open',
+    description:
+      'All that was left open in the tasks that you lead, as Vecdo finds it in its database: words of the owner without an answer, questions, tasks that failed, pull requests that are green, red or in conflict and not merged, days that have come, promises to look again that failed, and what a finished task says is left. Each has its id for put_away. Vecdo wakes you for them by itself, so look only when you want to know now.',
+    inputSchema: object({}),
+    annotations: reads,
+  },
+  {
+    name: 'put_away',
+    description:
+      'Takes open things off that list, because you have seen that they are done, also in another task, or need nothing. It changes nothing in the task, and the owner reads why in what you did. Never for what only the owner can do, nor because the task says that it is done.',
+    inputSchema: object(
+      {
+        ids: { type: 'array', items: words('The id in brackets, like a1b2c3d4'), description: 'At most 20' },
+        why: words('Why nothing is to be done there, in a sentence, with what you saw'),
+      },
+      ['ids', 'why'],
+    ),
+    annotations: writes,
+  },
+  {
     name: 'new_task',
     description:
-      'Starts a task: an agent of its own, on a branch of its own, beside the others. You lead it. Refused while a brake holds, which it then says.',
+      'Starts a task: an agent of its own, on a branch of its own, beside the others. You lead it. Refused while a brake holds, and once when it looks like work that is there already, which it then says.',
     inputSchema: object(
       {
         project: words('The name or id of the project it works in'),
@@ -643,6 +687,15 @@ export const BOT_TOOLS: Tool[] = [
         from: words('The branch to start from. Without it: the newest main branch'),
         under: words(
           'The id of a main chat that you lead, when the task belongs to its work: it stands under that chat then',
+        ),
+        besides: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Only after new_task said that this looks like work that is there: the ids of those tasks, once you have seen that it is something else',
+        },
+        goes_on: words(
+          'Needed when the owner wrote nothing in this turn: what of theirs it goes on with, as the id of a task that you lead, the words of an open step of your todo list, or words of the owner in this chat exactly as they wrote them. What goes on with none of these is an idea of your own: tell it to the owner, and start nothing',
         ),
         ...GIVES,
       },

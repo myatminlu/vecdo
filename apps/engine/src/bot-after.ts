@@ -167,10 +167,7 @@ export class BotAfter {
     if (age < LONGEST_MS && (state === 'running' || age < FILES_MS)) return
     const before = releases.find((one) => one !== newest && one.early === newest.early)
     const failed = checks.filter((check) => check.state === 'failed').map(({ name }) => name)
-    const wrong = [
-      ...(state === 'red' ? [`its checks failed: ${named(failed)}`] : []),
-      ...wrongWith(newest, before),
-    ]
+    const wrong = [...(state === 'red' ? [`its checks failed: ${named(failed)}`] : []), ...wrongWith(newest, before)]
     if (wrong.length > 0)
       this.#tells({
         ...{ id: `after:${repo}:release:${newest.tag}`, kind: 'release.red', chatId },
