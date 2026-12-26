@@ -268,6 +268,13 @@ export class Pauses {
    * and ends, and for what its other logins have left. Between its last look at the task and its start nothing waits.
    */
   async #goOn(chatId: string, { id, began, all, byName, result, looked }: Each): Promise<void> {
+    const title = this.#store.findChat(chatId)?.title ?? ''
+    const stays = (reason: Failed['reason'], why: string, until: number | null = null) =>
+      void result.failed.push({ chatId, title, reason, why, ...(until === null ? {} : { until }) })
+    // The newer press counts, also for a task that still ends its step. So this comes before any pause is taken back, and
+    // once more after what is waited for here.
+    const isPausedSince = () => (this.#pressOf(chatId)?.n ?? 0) > began
+    if (isPausedSince()) return stays('again', PAUSED_SINCE)
     // One that still ends a step is not paused after all: it works on. One whose agent is stopped already is paused
     // first, and goes on like the others.
     if (chatId in this.#store.getPause().pausing) {
@@ -292,10 +299,7 @@ export class Pauses {
     const turn = chat?.lastTurn
     // Something else happened there meanwhile, like a message of the user.
     if (!chat || !turn || chat.status !== 'paused') return
-    const { title } = chat
-    const stays = (reason: Failed['reason'], why: string, until: number | null = null) =>
-      void result.failed.push({ chatId, title, reason, why, ...(until === null ? {} : { until }) })
-    if ((this.#pressOf(chatId)?.n ?? 0) > began) return stays('again', 'You paused it once more meanwhile.')
+    if (isPausedSince()) return stays('again', PAUSED_SINCE)
     if (all && this.#store.heldWithBot(chatId)) return stays('bot', WITH_BOT)
     if (this.#runner.hangs(chatId)) return stays('hangs', STILL_THERE)
     const own = this.#store.getAccount(turn.accountId)
@@ -371,5 +375,7 @@ interface Each {
   looked: Map<string, Promise<void>>
 }
 
+/** Why a task stays that the user paused after they asked for this, whether it was paused before or worked. */
+const PAUSED_SINCE = 'You paused it meanwhile.'
 /** Why "Resume all" leaves a task to Vecdo Bot. */
 const WITH_BOT = `You stopped Vecdo Bot, which leads it. It goes on with "${RESUME_BOT}".`

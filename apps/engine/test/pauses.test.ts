@@ -618,11 +618,11 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   await moment()
   await pause(null)
   release()
-  expect(await resuming).toMatchObject({
-    resumed: [],
-    failed: names.map((title) => ({ title, reason: 'again' })),
-    pause: { all: expect.any(Number) },
-  })
+  const { resumed, failed, pause: held } = await resuming
+  expect(resumed).toEqual([])
+  expect(held.all).toEqual(expect.any(Number))
+  // In any order: both tasks were made at once.
+  expect(failed.map(({ title, reason }) => `${title}: ${reason}`).toSorted()).toEqual(['One: again', 'Two: again'])
 
   // Pause of one: only that one stays, and nothing else is held any more.
   release = holding()
@@ -638,6 +638,39 @@ test('what the user pauses while a resume is at work stays paused, and a newer P
   expect(await two.status()).toBe('paused')
   expect(await client.request('pause.get', {})).toMatchObject({ pausing: [] })
 })
+
+test.each(['Pause all', 'Pause'])(
+  '%s while a resume looks for the internet counts for a task that still ends its step too',
+  async (press) => {
+    const { net, task, pause, resume } = await setup()
+    // One that is paused already, so that the resume has something to go on with.
+    const asks = await task('Asks')
+    await asks.start('ask Which one? | Red')
+    await vi.waitFor(async () => expect(await asks.status()).toBe('waiting'), PATIENTLY)
+    await pause([asks.chat.id])
+    await ended(asks.events)
+    const builds = await task('Builds')
+    const { script, release } = step()
+    await builds.start('Build it', script)
+    await builds.has('tool.started')
+
+    let look = () => {}
+    net.looking = new Promise((resolve) => (look = resolve))
+    const resuming = resume()
+    await moment()
+    expect((await pause(press === 'Pause all' ? null : [builds.chat.id])).pausing).toEqual([builds.chat.id])
+    look()
+    const { workOn, failed, pause: held } = await resuming
+    expect(workOn).toEqual([])
+    expect(failed).toContainEqual(expect.objectContaining({ chatId: builds.chat.id, reason: 'again' }))
+    expect(held.pausing).toEqual([builds.chat.id])
+    // Its step ends, and then it is paused, as they pressed.
+    release()
+    await ended(builds.events)
+    expect(lastOf(builds.events)).toEqual({ type: 'turn.paused', by: 'user', kept: 0 })
+    expect(await builds.status()).toBe('paused')
+  },
+)
 
 test('the engine that ends while an agent does not leaves nothing pausing behind', async () => {
   const { client, task, restart } = await setup({ stopWithinMs: 60_000 })

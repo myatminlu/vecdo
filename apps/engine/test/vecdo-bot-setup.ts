@@ -160,6 +160,8 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
+  online = async () => true,
   /** The folder of the project, a temporary one unless a test wants another. */
   repository = undefined as string | undefined,
   /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
@@ -268,7 +270,7 @@ export async function setup({
           secrets: memorySecrets(),
           keeping: { servers },
           goOnRetryMs,
-          online: async () => true,
+          online,
           retryWait: () => 1,
         },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },

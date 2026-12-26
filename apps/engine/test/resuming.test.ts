@@ -88,6 +88,46 @@ test('the bot resumed under Pause all names its tasks as held by that, until Res
   await has('Led', 'running')
 })
 
+test('Stop the bot always counts, also for a task that still ends its step while its resume looks for the internet', async () => {
+  let looks = 0
+  let looking = Promise.resolve()
+  const online = () => {
+    looks++
+    return looking.then(() => true)
+  }
+  const world = await setup({ online })
+  const { plan, led, has, get, eventsOf } = world
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  const building: Script = async function* (_, stopped) {
+    yield { type: 'tool.started', id: 's1', kind: 'command', title: 'pnpm build' }
+    await released
+    yield { type: 'tool.finished', id: 's1', ok: true }
+    await stopped
+  }
+  plan.tasks.set('Build', building)
+  const build = await led('Build', 'Build')
+  await vi.waitFor(async () => {
+    expect((await eventsOf(build.id)).some(({ event }) => event.type === 'tool.started')).toBe(true)
+  }, PATIENTLY)
+  await stopBot(world)
+
+  let look = () => {}
+  looking = new Promise((resolve) => (look = resolve))
+  const before = looks
+  const resuming = resumeBot(world)
+  await vi.waitFor(() => expect(looks).toBeGreaterThan(before), PATIENTLY)
+  await stopBot(world)
+  look()
+  const { bot, resumed } = await resuming
+  expect(bot.stopped).toMatchObject({ by: 'user' })
+  expect(resumed).toMatchObject({ resumed: [], workOn: [], failed: [{ chatId: build.id, reason: 'again' }] })
+  // Its step ends, and it is paused, as they pressed.
+  release()
+  await has('Build', 'paused')
+  expect((await get()).stopped).toMatchObject({ by: 'user' })
+})
+
 test('Stop the bot always counts, also while its resume waits for an agent that does not end', async () => {
   const world = await setup()
   const { client, plan, led, has, get, working, eventsOf } = world

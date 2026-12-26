@@ -34,9 +34,9 @@ export const buttonsOf = ({ all, bot }: Holding): string[] => [
  * Why a task does not work after it was resumed, for clients that say it or offer what helps. `login`: its login is
  * paused or gone, and no other one goes on. `limit`: its login is at its limit. `card`: it waits for an answer of the
  * user. `hangs`: its last agent did not end when it was told to, and may still change files. `bot`: the user stopped
- * Vecdo Bot, which leads it. `all`: everything is paused. `again`: the user paused it once more meanwhile. `key`: it
- * works with an API key, which costs money. `turn`: others go on first, so that the computer is not too busy. `other`:
- * as its words say.
+ * Vecdo Bot, which leads it. `all`: everything is paused. `again`: the user paused it meanwhile, and the newer press
+ * counts. `key`: it works with an API key, which costs money. `turn`: others go on first, so that the computer is not too
+ * busy. `other`: as its words say.
  */
 export const NotYet = z.enum(['login', 'limit', 'card', 'hangs', 'bot', 'all', 'again', 'key', 'turn', 'other'])
 export type NotYet = z.infer<typeof NotYet>
