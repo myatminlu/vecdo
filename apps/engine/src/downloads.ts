@@ -129,6 +129,8 @@ export async function getFile(
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const isDiskProblem = (error: Error) => ['ENOSPC', 'EDQUOT', 'EACCES', 'EPERM', 'EIO'].includes(String(codeOf(error)))
 
+export const isDiskFull = (error: unknown) => ['ENOSPC', 'EDQUOT'].includes(String(codeOf(causeOf(error))))
+
 const NOT_REACHED = new Set([
   ...['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN'],
   ...['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_SOCKET'],
@@ -139,7 +141,7 @@ export function whyNotGot(error: unknown, { address }: Source): string {
   const { name, message } = causeOf(error)
   const code = String(codeOf(causeOf(error)))
   const host = new URL(address).hostname
-  if (code === 'ENOSPC' || code === 'EDQUOT') return 'the disk is full. Make room on it, then try again.'
+  if (isDiskFull(error)) return 'the disk is full. Make room on it, then try again.'
   if (NOT_REACHED.has(code)) return `this computer does not reach ${host}. Connect it to the internet, then try again.`
   if (/CERT|SELF_SIGNED|UNABLE_TO_/.test(code)) {
     return `the network of this computer puts itself between Vecdo and ${host}. Try again in another network.`

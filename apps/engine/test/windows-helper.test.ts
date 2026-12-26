@@ -1,4 +1,4 @@
-import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
+import { execFile, execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   existsSync,
@@ -30,6 +30,7 @@ import {
   windowsSsh,
   windowsSshAgentInGuard,
 } from '../src/guard.ts'
+import { type GitRelease, getGit, gitRelease, ownGit } from '../src/own-git.ts'
 import { findOnPath, findPrograms, powerShell, realPath, startsInHelper, windowsPowerShell } from '../src/platform.ts'
 import { testCredentials } from '../src/secrets.ts'
 import { SkillInstaller } from '../src/skill-install.ts'
@@ -1027,3 +1028,49 @@ test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execu
   expect(path.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
   expect(found.stdout.toLowerCase()).not.toContain('\\microsoft\\windowsapps')
 })
+
+// The real file for this computer from its real address, only in the job of CI that has the guard: it is 67 MB, and
+// thousands of files once it is unpacked. The Git of the image is not looked at.
+test.runIf(guarded && process.env.VECDO_EXPECT_GUARD === '1')(
+  'in the guard of Windows an agent uses the git that Vecdo got itself, and changes nothing of it',
+  async () => {
+    // Not in the folder of temporary files, which the guard opens.
+    const dataDir = mkdtempSync(join(homedir(), 'vecdo-git-'))
+    onTestFinished(() => rmSync(dataDir, { recursive: true, force: true, maxRetries: 5 }))
+    const run = ([file = '', ...args]: string[], cwd: string) =>
+      new Promise<{ ok: boolean; output: string }>((resolve) => {
+        execFile(file, args, { cwd, windowsHide: true }, (error, stdout, stderr) =>
+          resolve({ ok: !error, output: `${stdout}${stderr}` }),
+        )
+      })
+    const got = await getGit(gitRelease() as GitRelease, dataDir, run, { get: fetch })
+    expect(got).toMatchObject({ ok: true, output: expect.stringContaining('git version ') })
+    const git = ownGit(dataDir) ?? ''
+
+    const open = temporaryFolder()
+    writeFileSync(join(open, 'new.txt'), 'new')
+    execFileSync(git, ['init', '--quiet'], { cwd: open, windowsHide: true })
+    const guard = windowsGuard(helper as string, join(temporaryFolder(), 'policies'))
+    const inGuard = (...command: string[]) => {
+      const [file = '', ...args] = guard(command, [open])
+      const { status, stdout, stderr } = spawnSync(file, args, { cwd: open, encoding: 'utf8', windowsHide: true })
+      return { status, said: `${stdout}${stderr}`.trim() }
+    }
+    expect(inGuard(git, 'status', '--short')).toEqual({ status: 0, said: '?? new.txt' })
+    const root = dirname(dirname(git))
+    const before = readFileSync(git)
+    const script = [
+      "const fs = require('node:fs')",
+      "const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }",
+      `tryTo('replace', () => fs.copyFileSync(process.execPath, ${JSON.stringify(git)}))`,
+      `tryTo('beside', () => fs.writeFileSync(${JSON.stringify(join(dirname(git), 'evil.dll'))}, 'x'))`,
+      `tryTo('settings', () => fs.appendFileSync(${JSON.stringify(join(root, 'etc', 'gitconfig'))}, 'x'))`,
+      `tryTo('move', () => fs.renameSync(${JSON.stringify(root)}, ${JSON.stringify(`${root}2`)}))`,
+    ].join('; ')
+    expect(inGuard(process.execPath, '-e', script).said.split(/\r?\n/)).toEqual(
+      ['replace', 'beside', 'settings', 'move'].map((what) => `${what} no`),
+    )
+    expect(readFileSync(git).equals(before)).toBe(true)
+  },
+  600_000,
+)

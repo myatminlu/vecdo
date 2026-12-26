@@ -3,9 +3,9 @@ import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import type { Result } from '@vecdo/protocol'
-import { type FixedFile, type Getting, getFile, whyNotGot } from './downloads.ts'
+import { type FixedFile, type Getting, getFile, isDiskFull, whyNotGot } from './downloads.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
-import { foundProgram, isWindows } from './platform.ts'
+import { foundProgram, freeOn, isWindows } from './platform.ts'
 
 // The git that Vecdo gets by itself on a Windows without one, as the owner decided on 2026-12-26: every task needs git,
 // and nobody should have to know that. It is the portable Git for Windows of its maker, in Vecdo's data folder:
@@ -20,6 +20,8 @@ import { foundProgram, isWindows } from './platform.ts'
 /** A git to get: a file that unpacks itself into a folder beside it, and how it does so without asking. */
 export interface GitRelease extends FixedFile {
   version: string
+  /** How much room it takes once it is unpacked, in bytes. */
+  unpacked: number
   unpack: (file: string) => string[]
   /** What its own settings say from then on, never those of the user. */
   settings: Record<string, string>
@@ -41,6 +43,9 @@ const FILES: Partial<Record<NodeJS.Architecture, Pick<GitRelease, 'bytes' | 'sha
   },
 }
 
+/** The one for x64 took 426 MB on the Windows of GitHub on 2026-12-26. */
+const UNPACKED = 500_000_000
+
 /**
  * What the installer of Git for Windows sets, and the portable one does not: the sign-ins of its credential manager,
  * where the portable one asks in a window which to take, the certificates that Windows trusts, and the line ends that
@@ -53,7 +58,7 @@ export function gitRelease(): GitRelease | null {
   const file = isWindows ? FILES[process.arch] : undefined
   if (!file) return null
   return {
-    ...{ version: VERSION, bytes: file.bytes, sha256: file.sha256 },
+    ...{ version: VERSION, bytes: file.bytes, sha256: file.sha256, unpacked: UNPACKED },
     address: `https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/${file.name}`,
     // Where GitHub keeps the files of its releases.
     hosts: ['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'],
@@ -127,34 +132,65 @@ export function tidyOwnGits(dataDir: string): void {
 let part: number | null = null
 export const gitProgress = (): number | null => part
 
+/** Runs `work`, which gets git where there is none in one way or another, and until it ends git is one that comes. */
+export async function whileGitComes<T>(work: (progress: (now: number) => void) => Promise<T>): Promise<T> {
+  part = 0
+  try {
+    return await work((now) => {
+      part = now
+    })
+  } finally {
+    part = null
+  }
+}
+
 type Run = (command: string[], cwd: string) => Promise<Result<'agent.install'>>
+
+/** `full`: the disk has no room for it, so nothing else gets it there either. */
+type Got = Result<'agent.install'> & { full?: true }
+
+const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`
+/** With less than this a disk is full: what broke off then had no room. */
+const FULL = 50_000_000
 
 /** Gets git, tries it, and only then lets the engine find it. It never throws for what can go wrong on a computer. */
 export async function getGit(
   release: GitRelease,
   dataDir: string,
   run: Run,
-  getting: Omit<Getting, 'progress'>,
-): Promise<Result<'agent.install'>> {
+  { free = freeOn, ...getting }: Getting & { free?: typeof freeOn | undefined },
+): Promise<Got> {
+  // Before the download, which has room where the unpacking, seven times as large, has none any more. A disk that does
+  // not say how much is free is tried.
+  const needs = release.bytes + release.unpacked
+  const room = (await free(dataDir)) ?? needs
+  if (room < needs) {
+    const output = `Git needs ${megabytes(needs)} on the disk, and only ${megabytes(room)} are free. Make room on it, then try again.`
+    return { ok: false, full: true, output }
+  }
   const copy = join(dataDir, FOLDER, `${release.version}-${randomUUID().slice(0, 8)}`)
   if (!makeOwnFolder(copy, dataDir)) throw new Error(`${copy} could not be made`)
   const file = join(copy, basename(new URL(release.address).pathname))
   let whole = false
-  part = 0
   try {
     try {
-      await getFile(release, file, { ...getting, progress: (now) => (part = now) })
+      await getFile(release, file, getting)
     } catch (error) {
       if (getting.signal?.aborted) return { ok: false, output: 'Vecdo is shutting down.' }
-      return { ok: false, output: `Vecdo could not download Git: ${whyNotGot(error, release)}` }
+      const output = `Vecdo could not download Git: ${whyNotGot(error, release)}`
+      return { ok: false, output, ...(isDiskFull(error) ? { full: true } : {}) }
     }
-    part = 1
     let done = await run(release.unpack(file), copy)
     for (const [name, value] of Object.entries(release.settings)) {
       if (done.ok) done = await run([gitIn(copy), 'config', '--file', settingsIn(copy), name, value], copy)
     }
     if (done.ok) done = await run([gitIn(copy), '--version'], copy)
     if (!done.ok) {
+      // It unpacks without a word, also when another program took the room meanwhile.
+      if (((await free(dataDir)) ?? FULL) < FULL) {
+        const output = 'Vecdo downloaded Git, but the disk is full. Make room on it, then try again.'
+        return { ok: false, full: true, output }
+      }
       const said = done.output.split('\n').filter(Boolean).at(-1)
       return {
         ok: false,
@@ -165,7 +201,6 @@ export async function getGit(
     whole = true
     return { ok: true, output: done.output }
   } finally {
-    part = null
     try {
       if (whole) rmSync(file, { force: true })
       else await rm(copy, { recursive: true, force: true, maxRetries: 5 })

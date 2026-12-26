@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
@@ -6,7 +7,7 @@ import { delimiter, dirname, join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { findGit, install } from '../src/install.ts'
+import { findGit, type Installing, install } from '../src/install.ts'
 import { GIT_BY_HAND, type GitRelease, gitProgress, gitRelease, isOldGit, ownGit, tidyOwnGits } from '../src/own-git.ts'
 import { findPrograms, foundProgram, gitProgram } from '../src/platform.ts'
 import type { Adapters } from '../src/runner.ts'
@@ -56,7 +57,7 @@ else {
 function release(text = UNPACKS, more: Partial<GitRelease> = {}): GitRelease {
   return {
     ...{ version: '2.0.0.1', address: ADDRESS, hosts: ['github.com', 'files.example'] },
-    ...{ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex') },
+    ...{ bytes: Buffer.byteLength(text), sha256: createHash('sha256').update(text).digest('hex'), unpacked: 0 },
     unpack: (file) => [process.execPath, file],
     // What stands in for git on Windows knows no settings.
     settings: isWindows ? {} : { 'credential.helper': 'manager' },
@@ -195,6 +196,58 @@ test('what goes wrong is said in plain words, and another installer gets its tur
   else expect(result.output).toContain('puts itself between Vecdo and github.com')
 })
 
+test('while another installer runs git still comes, and nobody starts with half of it', async () => {
+  withoutGit()
+  const dataDir = temporaryFolder()
+  // git.exe is there before the rest of it: in a folder on PATH, where every computer looks for it.
+  const half = join(process.env.PATH ?? '', isWindows ? 'git.exe' : 'git')
+  const go = join(temporaryFolder(), 'go')
+  const installs = `
+    const { existsSync, writeFileSync } = require('node:fs')
+    writeFileSync(${JSON.stringify(half)}, '', { mode: 0o755 })
+    setInterval(() => existsSync(${JSON.stringify(go)}) && process.exit(), 20)`
+  let started = 0
+  const git = release(UNPACKS, {
+    installer: () => {
+      started++
+      return [process.execPath, '-e', installs]
+    },
+  })
+  const options = { adapters, dataDir, retryMs, git, get: failing('ENOTFOUND') }
+  const first = install({ what: 'git' }, options)
+  await vi.waitFor(() => expect(existsSync(half)).toBe(true), { timeout: 20_000 })
+  expect(findGit(dataDir)).toEqual({ path: null, getting: 1 })
+  // Who needs git now waits for the same installer.
+  const second = install({ what: 'git' }, options)
+  writeFileSync(go, '')
+  expect(await Promise.all([first, second])).toEqual(Array(2).fill({ ok: true, output: 'Git is installed.' }))
+  expect(started).toBe(1)
+  expect(findGit(dataDir)).toEqual({ path: half, getting: null })
+})
+
+test('a disk without room for git says so, before the download and after it, and no installer fills it', async () => {
+  withoutGit()
+  const dataDir = temporaryFolder()
+  const installer = vi.fn(() => null)
+  const { get, asked } = await servers(whole('process.exit(2) // it says nothing'))
+  const git = release('process.exit(2) // it says nothing', { unpacked: 500_000_000, installer })
+  const options = { adapters, dataDir, retryMs, git, get }
+  expect(await install({ what: 'git' }, { ...options, free: async () => 120_000_000 })).toEqual({
+    ok: false,
+    output: 'Git needs 500 MB on the disk, and only 120 MB are free. Make room on it, then try again.',
+  })
+  expect(asked).toEqual([])
+  // Another program takes the room while it unpacks.
+  const rooms = [600_000_000, 4096]
+  expect(await install({ what: 'git' }, { ...options, free: async () => rooms.shift() ?? null })).toEqual({
+    ok: false,
+    output: 'Vecdo downloaded Git, but the disk is full. Make room on it, then try again.',
+  })
+  expect(rooms).toEqual([])
+  expect(installer).not.toHaveBeenCalled()
+  expect(readdirSync(join(dataDir, 'git'))).toEqual([])
+})
+
 test('a newer Vecdo gets the newer git, which counts from the next start, and the older one goes then', async () => {
   withoutGit()
   const dataDir = temporaryFolder()
@@ -236,14 +289,14 @@ test.skipIf(isWindows)('on a Mac or a Linux without git Vecdo gets none', async 
 })
 
 /** An engine on a computer without git, and a folder. */
-async function setup(get: typeof fetch, text?: string) {
+async function setup(ownGit: Pick<Installing, 'git' | 'get' | 'retryMs'>) {
   withoutGit()
   const echo = echoAdapter({ delayMs: 0 })
   const dataDir = join(temporaryFolder(), 'data')
   const engine = await startEngine(
     dataDir,
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard: (command) => command, ownGit: { git: release(text), get, retryMs } },
+    { secrets: memorySecrets(), guard: (command) => command, ownGit },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -253,7 +306,7 @@ async function setup(get: typeof fetch, text?: string) {
   return { client, dataDir, folder }
 }
 
-// On Windows no git can be faked by a file of its own: there the probe of this change took the real one.
+// On Windows no git can be faked by a file of its own: there the test after this one takes the real one.
 test.skipIf(isWindows)('the first task of a computer without git gets it by itself, and starts', async () => {
   const gate = Promise.withResolvers<void>()
   const { get, asked } = await servers(async (_, response) => {
@@ -262,7 +315,7 @@ test.skipIf(isWindows)('the first task of a computer without git gets it by itse
     await gate.promise
     response.end(UNPACKS.slice(100))
   })
-  const { client, folder } = await setup(get)
+  const { client, folder } = await setup({ git: release(), get, retryMs })
   // Adding the folder already gets it, without anybody waiting.
   const { id: projectId, git } = await client.request('project.add', { id: randomUUID(), path: folder })
   expect(git).toBe(false)
@@ -281,12 +334,50 @@ test.skipIf(isWindows)('the first task of a computer without git gets it by itse
   expect(gitProgress()).toBeNull()
 })
 
+// The real file from its real address, on the Windows of the CI alone: it is 70 MB, and 426 MB once it is unpacked. The
+// git of that computer is hidden: from PATH, from where its installer puts it, and in the registry.
+test.runIf(isWindows && !!process.env.CI)(
+  'the first task of a Windows without git starts with the real one, which needs nothing else of this computer',
+  async () => {
+    const { client, dataDir, folder } = await setup({ git: gitRelease() })
+    const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: folder })
+    const id = randomUUID()
+    const began = Date.now()
+    const task = await client.request('workspace.create', { id, projectId, name: 'hi' })
+    console.log(`The first task had its git after ${Date.now() - began} ms`)
+    expect(task).toMatchObject({ id, copy: true })
+    expect(readFileSync(join(task.path, 'idea.txt'), 'utf8')).toMatch(/^A film/)
+
+    const path = ownGit(dataDir) ?? ''
+    expect(await client.request('git.find', {})).toEqual({ path, getting: null })
+    const run = (file: string, ...args: string[]) =>
+      execFileSync(file, args, { cwd: task.path, encoding: 'utf8', windowsHide: true }).trim()
+    // As the agents and the terminals find it, by its name alone.
+    expect(run('git', '--version')).toBe(`git version ${gitRelease()?.version.replace(/\.(\d+)$/, '.windows.$1')}`)
+    expect(run('git', 'rev-parse', '--is-inside-work-tree')).toBe('true')
+    const setting = (name: string) => run(path, 'config', '--system', '--get-all', name)
+    expect(['credential.helper', 'http.sslBackend', 'core.autocrlf'].map(setting)).toEqual([
+      ...['manager', 'schannel', 'true'],
+    ])
+    // Git Bash, in which Claude Code runs its commands.
+    expect(run(join(dirname(dirname(path)), 'bin', 'bash.exe'), '-c', 'echo "$MSYSTEM" && git --version')).toMatch(
+      /^MINGW64\r?\ngit version /,
+    )
+    // Over https, with the certificates that Windows trusts.
+    expect(run('git', 'ls-remote', 'https://github.com/git-for-windows/git.git', 'HEAD')).toMatch(
+      /^[0-9a-f]{40}\s+HEAD$/,
+    )
+  },
+  // The download, thousands of files, and an antivirus that looks at each.
+  600_000,
+)
+
 test('a task that gets no git says why, makes nothing, and the next try tries again', async () => {
   let online = false
   const files = await servers(whole())
   const get = ((url: URL, init?: RequestInit) =>
     online ? files.get(url, init) : failing('ENOTFOUND')(url)) as typeof fetch
-  const { client, folder, dataDir } = await setup(get)
+  const { client, folder, dataDir } = await setup({ git: release(), get, retryMs })
   vi.spyOn(console, 'error').mockImplementation(() => {})
   onTestFinished(() => void vi.restoreAllMocks())
   const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: folder })
@@ -306,9 +397,8 @@ test.skipIf(isWindows)(
   'a repository is one as soon as git is there, and a folder inside it waits for that',
   async () => {
     const { get } = await servers(whole())
-    const { client } = await setup(get)
+    const { client } = await setup({ git: release(), get, retryMs })
     const repository = temporaryFolder()
-    const { execFileSync } = await import('node:child_process')
     const run = (...args: string[]) =>
       execFileSync(git, args, { cwd: repository, stdio: 'ignore', env: { PATH: '/usr/bin:/bin' } })
     run('init', '--quiet')

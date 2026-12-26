@@ -175,7 +175,7 @@ interface Options {
   /** Let the production engine maintain installed CLIs. Tests use their own installer fixtures. */
   maintainClis?: boolean | { idleCheckMs: number }
   /** The git that the engine gets by itself where a task needs one and there is none (own-git.ts). None in tests. */
-  ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs'>
+  ownGit?: Pick<Installing, 'git' | 'get' | 'retryMs' | 'free'>
   /** How often an update of a CLI that waits looks whether its CLI rests now. Shorter in tests. */
   cliWaitMs?: number
   /** The GitHub CLI, which lists the repositories of the user and merges what the Decider decided. `gh` by default. */

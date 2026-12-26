@@ -7,11 +7,21 @@ import { cleanEnv } from './agent-process.ts'
 import { causeOf, follow, type Source } from './downloads.ts'
 import { findPrograms } from './guard.ts'
 import { createOwn, makeOwnFolder } from './own-files.ts'
-import { GIT_BY_HAND, type GitRelease, getGit, gitProgress, gitRelease, isOldGit, ownGit } from './own-git.ts'
+import {
+  GIT_BY_HAND,
+  type GitRelease,
+  getGit,
+  gitProgress,
+  gitRelease,
+  isOldGit,
+  ownGit,
+  whileGitComes,
+} from './own-git.ts'
 import {
   endsWithItsProgram,
   findOnPath,
   foundProgram,
+  type freeOn,
   isWindows,
   killTree,
   realPath,
@@ -62,6 +72,8 @@ export interface Installing {
   git?: GitRelease | null
   /** How long a download of git that broke off waits before it goes on. Shorter in tests. */
   retryMs?: number
+  /** How much room a disk has: what the system says by default. Tests give their own. */
+  free?: typeof freeOn
   signal?: AbortSignal
   /** Recheck that the engine and the chosen CLI are still idle just before starting a maintenance command. */
   beforeChange?: () => void
@@ -97,24 +109,27 @@ function newlyInstalledGit(): string | null {
 }
 
 /**
- * Where git is. On Windows also where its installer puts it when PATH of the engine does not have it yet, like right
+ * Looks for git. On Windows also where its installer puts it when PATH of the engine does not have it yet, like right
  * after it was installed, and in the end the one that Vecdo got itself into `dataDir`: its folder joins PATH then, so
  * that the engine, the agents and the terminals find it at once.
  */
-export function findGit(dataDir?: string): Result<'git.find'> {
-  const getting = gitProgress()
+function lookForGit(dataDir?: string): string | null {
   const onPath = findOnPath(isWindows ? 'git.exe' : 'git')
-  const place =
-    onPath ??
-    // The registry is not read again and again while one comes and a client asks how far it is.
-    (isWindows
-      ? (gitPlaces().find((path) => existsSync(path)) ?? (getting === null ? newlyInstalledGit() : null))
-      : null)
+  const place = onPath ?? (isWindows ? (gitPlaces().find((path) => existsSync(path)) ?? newlyInstalledGit()) : null)
   const path = place ?? (dataDir ? ownGit(dataDir) : null)
   if (path && !onPath) process.env.PATH = `${dirname(path)}${delimiter}${process.env.PATH ?? ''}`
   // The git that the engine runs itself.
   if (path && (!onPath || (isWindows && !foundProgram('git')))) findPrograms()
-  return { path, getting }
+  return path
+}
+
+/**
+ * Where git is, or how far the one is that comes. Until that has ended none is there: an installer that still writes has
+ * its git.exe there before the rest of it, and who needs git waits for all of it.
+ */
+export function findGit(dataDir?: string): Result<'git.find'> {
+  const getting = gitProgress()
+  return { path: getting === null ? lookForGit(dataDir) : null, getting }
 }
 
 /**
@@ -177,18 +192,29 @@ export function canUpdateCli(adapters: Adapters, family: CliFamily, path: string
  */
 async function installGit(
   update: boolean,
-  { dataDir, git = gitRelease(), get = fetch, retryMs, signal }: Installing,
+  { dataDir, git = gitRelease(), get = fetch, retryMs, free, signal }: Installing,
 ): Promise<Result<'agent.install'>> {
   if (update ? !isOldGit(dataDir, git) : findGit(dataDir).path) return { ok: true, output: 'Git is already installed.' }
   if (!git) throw new RequestError('invalid', 'Vecdo cannot install git on this computer. Its own page says how.')
   const start = (command: string[], cwd = homedir()) => run(command, cwd, installerEnv(), signal)
-  const own = await getGit(git, dataDir, start, { get, signal, retryMs })
-  const installer = own.ok || update || signal?.aborted ? null : git.installer()
-  if (installer) await start(installer)
-  // An update counts from the next start of the engine: agents may use the older one now.
-  if (update) return own
-  if (!findGit(dataDir).path) return { ...own, ok: false, help: GIT_BY_HAND }
-  return own.ok ? own : { ok: true, output: 'Git is installed.' }
+  const getting = { get, signal, retryMs, free }
+  // An update counts from the next start of the engine: agents use the older one now, and nobody waits for it.
+  if (update) {
+    const { ok, output } = await getGit(git, dataDir, start, getting)
+    return { ok, output }
+  }
+  return whileGitComes(async (progress) => {
+    const { full, ...own } = await getGit(git, dataDir, start, { ...getting, progress })
+    if (full) return own
+    // Not where the user installed one themselves meanwhile.
+    const installer = own.ok || signal?.aborted || lookForGit(dataDir) ? null : git.installer()
+    if (installer) {
+      progress(1)
+      await start(installer)
+    }
+    if (!lookForGit(dataDir)) return { ...own, ok: false, help: GIT_BY_HAND }
+    return own.ok ? own : { ok: true, output: 'Git is installed.' }
+  })
 }
 
 /**
