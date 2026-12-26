@@ -1685,41 +1685,82 @@ export function takingDatabases<T>(judge: () => T): {
   }
 }
 
-/** Whether a variable that a startup file sets makes other programs run something, like PATH=/tmp/a or LD_PRELOAD. */
-function startsByValue(name: string, value: string): boolean {
-  if (LOADS_CODE[name]?.test(value)) return true
-  // The prompt has many signs of its own.
-  if (/^PS\d$/.test(name)) return /`|\$\(/.test(value)
-  return (RUNS_BY_VALUE.test(name) || RUNS_PROGRAM.test(name)) && /[\\/$`]/.test(value)
+/** Options of a program, whose value says itself whether it loads code, see `LOADS_CODE`. */
+const OF_PROGRAM = /^(NODE_OPTIONS|PERL5OPT|RUBYOPT|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS)$/
+/** The prompt, which has many signs of its own, so that only a command in it counts. */
+const PROMPT = /^(R?PROMPT\d?|R?PS\d)$/
+/** What the user reads and writes with, or their shell: one by its name alone is their choice, like less or code --wait. */
+const CHOICE = /^(\w*PAGER|\w*EDITOR|VISUAL|SHELL)$/
+/** Lists of folders of zsh and fish from which they load functions and take programs. */
+const FOLDERS = /^(FPATH|FISH_USER_PATHS)$/
+
+/**
+ * Whether a variable that is set for later makes other programs run or load something, like PATH=/tmp/a, LD_PRELOAD or
+ * PROMPT_COMMAND, whatever its value is, but for those above that say more.
+ */
+function startsByValue(given: string, value: string, dialect: Dialect): boolean {
+  // Windows takes the names of variables in any letters, and zsh has path and fpath for PATH and FPATH.
+  const name = dialect !== 'sh' || /^(f?path|fish_user_paths)$/.test(given) ? given.toUpperCase() : given
+  const text = value.trim()
+  if (text === '') return false
+  if (PROMPT.test(name)) return /`|\$\(/.test(text)
+  if (OF_PROGRAM.test(name)) return LOADS_CODE[name]?.test(text) === true || /[\\/$`]/.test(text)
+  if (CHOICE.test(name)) return !/^[\w.-]+( --?[\w=-]+)*$/.test(text)
+  return RUNS_BY_VALUE.test(name) || RUNS_PROGRAM.test(name) || Object.hasOwn(LOADS_CODE, name) || FOLDERS.test(name)
+}
+
+/** Whether export, typeset, local or set sets such a variable: A=b, and set -gx A b c or set A[1] b of fish. */
+function setsStart(name: string, args: string[], dialect: Dialect): boolean {
+  const [first = '', ...values] = args.filter((arg) => !/^[-+]/.test(arg))
+  if (name === 'set' && startsByValue(first.replace(/\[.*$/, ''), values.join(' '), dialect)) return true
+  return args.some((arg) => {
+    const [, variable = '', value = ''] = ASSIGNMENT.exec(arg) ?? []
+    return startsByValue(variable, value, dialect)
+  })
+}
+
+/** Whether a call sets such a variable for all that starts later, without a file: setx, launchctl setenv, set -U of fish. */
+function setsForLater(program: string, args: string[], dialect: Dialect): boolean {
+  if (program === 'set') return args.some((arg) => /^(-\w*U|--universal$)/.test(arg)) && setsStart('set', args, dialect)
+  const words = program === 'setx' ? args : program === 'launchctl' && args[0] === 'setenv' ? args.slice(1) : []
+  return words.some((word, n) => startsByValue(word, words[n + 1] ?? '', program === 'setx' ? 'cmd' : dialect))
 }
 
 /** What only sets up a shell, or prints, so that a file which a shell reads first starts no program by it. */
 const ONLY_SETS =
   /^(alias|unalias|export|set|unset|setopt|unsetopt|typeset|local|umask|bindkey|autoload|compinit|echo|printf|true|:|cd|set-location|set-alias|new-alias|set-variable|set-psreadlineoption|set-psreadlinekeyhandler|write-host|write-output)$/
+/** Where what is written is gone, or only shown. */
+const NOWHERE = /^(\/dev\/(null|stdout|stderr|tty)|\$null|nul)$/i
+
+/** Whether a call of a line that runs later runs or changes something, or makes other programs do so. */
+function doesLater(call: Call, dialect: Dialect, alias: boolean): boolean {
+  const { path, args, env, inner } = ownWords(call).ran
+  const name = nameOfProgram(path, dialect)
+  if (inner !== null) return true
+  if (Object.entries(env).some(([variable, value]) => startsByValue(variable, value, dialect))) return true
+  // An alias starts nothing before somebody writes it: only for a program by its place, like alias git=/tmp/a.
+  if (alias) return /[\\/$~]/.test(path)
+  if ((call.outputs ?? []).some((file) => !NOWHERE.test(file))) return true
+  if (path === '') return false
+  // $env:A = b of PowerShell, whose other variables come as Set-Variable.
+  if (/^\$env:/i.test(path)) return startsByValue(path.slice('$env:'.length), args.slice(1).join(' '), dialect)
+  if (/^(export|set|typeset|local)$/.test(name)) return setsStart(name, args, dialect)
+  if (/^((set|new)-alias|autoload)$/.test(name)) return args.some((arg) => /[\\/]/.test(arg))
+  // Keys that write a line, and printf -v, which sets a variable.
+  if (name === 'bindkey' || name === 'printf') return args.includes(name === 'printf' ? '-v' : '-s')
+  return !ONLY_SETS.test(name)
+}
 
 /**
  * Notes that a call keeps something that starts later by itself, outside every guard, like a job of cron or a program
- * under the key Run of the registry. What runs then is judged by itself, but of a program that Vecdo does not know that
- * says nothing: with full permission, where nobody sees the command, that it starts then is enough
- * (full-permission-lines.ts). An alias starts nothing before somebody writes it, so one counts only for a program by
- * its place, like alias git=/tmp/a, never for one like ls -la, and a variable only for a value that runs something.
+ * under the key Run of the registry. What runs then is judged by itself, but of a program that Vecdo does not know, or
+ * of a file that echo writes, that says nothing: with full permission, where nobody sees the command, that it starts
+ * then is enough (full-permission-lines.ts).
  */
 function startsBesides(call: Call, lines: Jobs['lines']): void {
   if (starting === null || guessing) return
-  const aliases = new Set(lines.flatMap(({ line, dialect }) => (dialect === 'sh' ? aliasLines(line) : [])))
-  const starts = lines.some(({ line, dialect }) =>
-    callsIn(line, dialect).some(({ words }) => {
-      const { path, args, env } = runs(words)
-      const name = nameOfProgram(path, dialect)
-      if (Object.entries(env).some(([variable, value]) => startsByValue(variable, value))) return true
-      if (args[0] === '=') return startsByValue(path.replace(/^\$env:/i, '').toUpperCase(), args.slice(1).join(' '))
-      if (path === '') return false
-      if (aliases.has(line)) return /[\\/$~]/.test(path)
-      if (name === 'export' || name === 'typeset')
-        return args.some((arg) => startsByValue(arg.split('=', 1)[0] ?? '', arg.slice(arg.indexOf('=') + 1)))
-      if (/^(set|new)-alias$/.test(name)) return args.some((arg) => /[\\/]/.test(arg))
-      return !ONLY_SETS.test(name)
-    }),
+  const starts = lines.some(({ line, dialect, alias }) =>
+    callsIn(line, dialect).some((each) => doesLater(each, dialect, alias === true)),
   )
   if (starts) starting.add(wordsShown(call.words))
 }
@@ -2316,6 +2357,7 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   const { ran } = ownWords(call)
   const program = ran.inner === null ? nameOfProgram(ran.path, dialect) : programOf(call.words[0] ?? '')
   const later = runsLater(program, ran.inner === null ? ran.args : call.words.slice(1), call, at, dialect)
+  if (starting !== null && !guessing && setsForLater(program, ran.args, dialect)) starting.add(wordsShown(call.words))
   if (later === null) return own
   // An alias of gh runs only when somebody writes it.
   if (program !== 'gh') startsBesides(call, later.lines)
@@ -5925,7 +5967,8 @@ function codeOf(program: string, args: string[], fed: boolean, at: Place): strin
  * deletes the jobs of cron, like crontab -r, or one of the Task Scheduler of Windows.
  */
 interface Jobs {
-  lines: { line: string; dialect: Dialect; folder: string }[]
+  /** `alias`: it runs only when somebody writes the alias. */
+  lines: { line: string; dialect: Dialect; folder: string; alias?: true }[]
   unread: boolean
   deletes: boolean
 }
@@ -6171,8 +6214,9 @@ function windowsStarts(program: string, args: string[], call: Call, at: Place): 
     jobs ??= { lines: [], unread: false, deletes: false }
     if (line === null) jobs.unread = true
     else
-      for (const each of [line, ...(dialect === 'sh' ? aliasLines(line) : [])])
-        if (each.trim() !== '') jobs.lines.push({ line: each, dialect, folder: homedir() })
+      for (const [n, each] of [line, ...(dialect === 'sh' ? aliasLines(line) : [])].entries())
+        if (each.trim() !== '')
+          jobs.lines.push({ line: each, dialect, folder: homedir(), ...(n > 0 ? { alias: true } : {}) })
   }
   // Where a name alone lies, as far as Vecdo can tell.
   const where = at.unsure ? at.line : at.folder
@@ -6342,7 +6386,9 @@ function startupWrites(call: Call, at: Place, program: string): Jobs | null {
   const add = (text: string | null) => {
     jobs ??= { lines: [], unread: false, deletes: false }
     if (text === null) jobs.unread = true
-    else for (const line of [text, ...aliasLines(text)]) jobs.lines.push({ line, dialect: 'sh', folder: homedir() })
+    else
+      for (const [n, line] of [text, ...aliasLines(text)].entries())
+        jobs.lines.push({ line, dialect: 'sh', folder: homedir(), ...(n > 0 ? { alias: true } : {}) })
   }
   // A startup file that a word names, `null` for one that Vecdo cannot tell, like ~/.z*rc or "$D/.zshrc".
   const startup = (word: string, end = false): string | null | undefined => {

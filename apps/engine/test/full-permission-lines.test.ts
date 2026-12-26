@@ -749,3 +749,106 @@ test('what starts later by itself stays with the user, also a program that Vecdo
   for (const [dialect, lines] of Object.entries(plain) as [Dialect, string[]][])
     for (const line of lines) expect(kindsOf(line, true, dialect), line).toEqual([])
 })
+
+test('a job or a startup file that only writes, sets or names something starts it too, where that runs something', () => {
+  const adds = (text: string, file = '~/.zshrc') => `echo '${text}' >> ${file}`
+  const fish = '~/.config/fish/config.fish'
+  const profile = (text: string) => `Add-Content $PROFILE '${text}'`
+  const cases: [Dialect, string[], string[]][] = [
+    [
+      'sh',
+      [
+        // What only prints writes a file all the same, or empties it.
+        `echo '* * * * * echo x > ~/Documents/notes.txt' | crontab -`,
+        `echo '* * * * * : > ~/Documents/notes.txt' | crontab -`,
+        `echo '* * * * * > ~/Documents/notes.txt' | crontab -`,
+        `echo 'printf x >> ~/Documents/notes.txt' | at now + 1 hour`,
+        adds('echo x > ~/Documents/notes.txt'),
+        adds('{ echo a; echo b; } > ~/Documents/notes.txt'),
+        // What stands in the words of a job, and a wrapper that runs a line.
+        adds('echo $(agent)'),
+        adds('export X=$(agent)'),
+        `echo '* * * * * env -S "agent x"' | crontab -`,
+        // A job that has the words of an alias beside it is no alias.
+        "crontab - <<'EOF'\n* * * * * alias a=agent\n* * * * * agent\nEOF",
+        // fish sets its variables with set, and keeps those of set -U without a file.
+        adds('set -gx PATH /opt/t $PATH', fish),
+        adds('set -gx PATH /opt/t $PATH', '~/.config/fish/conf.d/a.fish'),
+        adds('set -gx LD_PRELOAD /opt/t/a.so', fish),
+        adds('set PATH[1] /opt/t', fish),
+        adds('set -gx BASH_ENV x.sh', fish),
+        adds('set -g fish_user_paths /opt/t', fish),
+        'fish -c "set -Ux PATH /opt/t"',
+        // Variables whose value runs or is loaded, whatever it is, also in the other ways to set one.
+        adds('PROMPT_COMMAND=agent', '~/.bashrc'),
+        adds('export BASH_ENV=x.sh', '~/.bashrc'),
+        adds('export ENV=x.sh', '~/.profile'),
+        adds('export PYTHONSTARTUP=x.py'),
+        adds('export PYTHONPATH=lib'),
+        adds('export ZDOTDIR=conf', '~/.zshenv'),
+        adds('export GIT_EXTERNAL_DIFF=agent'),
+        adds('export GIT_SSH_COMMAND=agent'),
+        adds('export EDITOR="sh -c agent"'),
+        adds('export PATH+=:/opt/t'),
+        adds('path+=/opt/t'),
+        adds('path=(/opt/t $path)'),
+        adds('declare -x PATH=/opt/t', '~/.bashrc'),
+        adds('typeset -x PATH=/opt/t'),
+        adds('local PATH=/opt/t'),
+        // Keys that write a command, and a function by its place.
+        adds('bindkey -s "^M" "agent^M"'),
+        adds('autoload -Uz /opt/t/a'),
+      ],
+      [
+        `echo '* * * * * echo x > /dev/null 2>&1' | crontab -`,
+        `echo '* * * * * echo x' | crontab -`,
+        adds('autoload -Uz compinit 2>/dev/null'),
+        adds('export EDITOR="code --wait"'),
+        adds('export PAGER=less'),
+        adds('export PATH'),
+        adds('export LANG=en_US.UTF-8'),
+        adds('export NODE_OPTIONS=--max-old-space-size=4096'),
+        adds('PS1="%~ %# "'),
+        adds('bindkey -v'),
+        adds('alias a=agent'),
+        adds('set -o vi', '~/.bashrc'),
+        adds('set -gx EDITOR vim', fish),
+        adds('set -g fish_greeting', fish),
+        adds('set -e PROMPT_COMMAND', fish),
+      ],
+    ],
+    [
+      'powershell',
+      [
+        profile('Write-Output x > C:\\t\\a.txt'),
+        profile('"x" > C:\\t\\a.txt'),
+        profile('$env:PATH += ";C:\\t"'),
+        profile('$env:Path = "bin"'),
+        profile('$x = agent'),
+        'setx PATH "C:\\t;%PATH%"',
+      ],
+      [
+        profile('Write-Output x > $null'),
+        profile('$x = 1'),
+        profile('$env:EDITOR = "vim"'),
+        profile('Set-PSReadLineOption -EditMode Vi'),
+        'setx SHOP_THEME dark',
+      ],
+    ],
+    [
+      'cmd',
+      [
+        'schtasks /create /tn x /sc onlogon /tr "cmd /c echo x > C:\\t\\a.txt"',
+        'schtasks /create /tn x /sc onlogon /tr "cmd /c set PATH=C:\\t"',
+        'setx PATH "C:\\t;%PATH%"',
+      ],
+      ['setx SHOP_THEME dark'],
+    ],
+  ]
+  // All of them at once, so that a failure names each line that is read otherwise.
+  const kinds = (lines: string[], dialect: Dialect) => lines.map((line) => [line, kindsOf(line, true, dialect)])
+  for (const [dialect, later, plain] of cases) {
+    expect(kinds(later, dialect)).toEqual(later.map((line) => [line, ['outside']]))
+    expect(kinds(plain, dialect)).toEqual(plain.map((line) => [line, []]))
+  }
+})
