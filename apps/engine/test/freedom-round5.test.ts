@@ -84,7 +84,8 @@ test('B2: a pipe into a shell goes on after a line break, a comment, ( and {', (
   }
   // PowerShell and cmd of Windows.
   expect(titles("echo 'git push --force' |\nInvoke-Expression", task, false, 'powershell')).toContain(PUSH)
-  expect(titles("'git push --force' |\nInvoke-Expression", task, false, 'powershell')).toContain(UNREADABLE)
+  expect(titles("'git push --force' |\nInvoke-Expression", task, false, 'powershell')).toContain(PUSH)
+  expect(titles('$line |\nInvoke-Expression', task, false, 'powershell')).toContain(UNREADABLE)
   expect(titles('echo git push --force |\ncmd', task, false, 'cmd')).toContain(PUSH)
 })
 

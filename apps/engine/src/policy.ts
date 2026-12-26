@@ -37,7 +37,7 @@ import { programFolders } from './guard.ts'
 import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
-import { ASSIGNMENT, type Call, callsIn, type Dialect, HOME_WORD, powerShellScript, programOf } from './shell.ts'
+import { ASSIGNMENT, type Call, callsIn, cmdLine, type Dialect, HOME_WORD, powerShellRuns, programOf } from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
@@ -206,7 +206,9 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   // is judged by the rests after it too.
   const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))
   if (dialect === 'cmd') {
-    if (name === 'call' || name === 'else') return as(rest)
+    // @ keeps cmd from printing the command, like @del of a script, and do is that of for %f in (…) do del %f.
+    if (first.startsWith('@')) return as([first.slice(1), ...rest].filter(Boolean))
+    if (name === 'call' || name === 'else' || name === 'do') return as(rest)
     if (name === 'start') {
       const options = (words: string[]) => {
         let n = 0
@@ -268,7 +270,7 @@ const INTERPRETERS = /^(python\d*(\.\d+)?|node|nodejs|deno|bun|ruby|perl|php|lua
 /**
  * Whether an option of a program of a language gives it code to run: -c, -e and their long names, -p of node and bun,
  * which prints what code gives, and -r of php. Not -r of node and ruby, which loads a module like a file of the project.
- * PowerShell is read itself, by `powerShellScript`, as the re-review of cc88d93 found pwsh -c refused and -Command not.
+ * PowerShell is read itself, by `powerShellRuns`, as the re-review of cc88d93 found pwsh -c refused and -Command not.
  */
 function givesCode(program: string, arg: string): boolean {
   if (/^-(c|e|x|-eval|-exec|-command)$|^--?(command|exec|eval)=/i.test(arg)) return true
@@ -415,17 +417,15 @@ function reachesIn(command: string, cwd: string, depth: number, dialect: Dialect
       return rest.length === 0 && call.piped === true ? true : inner(rest.join(' ') || call.stdin, 'powershell')
     }
     if (program === 'powershell' || program === 'pwsh') {
-      const script = powerShellScript(rest)
-      if (call.piped === true && (script === null || script.trim() === '-')) return true
-      const file = rest.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
-      const named = rest[file + 1]
-      if (file >= 0) return inner((named === undefined ? null : scriptFile(named, at)) ?? 'unread', 'powershell')
-      return inner(script ?? call.stdin, 'powershell')
+      const { line, file } = powerShellRuns(rest)
+      if (call.piped === true && (file ?? line ?? '-').trim() === '-') return true
+      if (file !== undefined) return inner(scriptFile(file, at) ?? 'unread', 'powershell')
+      return inner(line ?? call.stdin, 'powershell')
     }
     if (program === 'cmd') {
-      const option = rest.findIndex((arg) => /^\/[ck]$/i.test(arg))
-      if (option < 0 && call.piped === true) return true
-      return inner(option >= 0 ? rest.slice(option + 1).join(' ') : call.stdin, 'cmd')
+      const line = cmdLine(rest)
+      if (line === null && call.piped === true) return true
+      return inner(line ?? call.stdin, 'cmd')
     }
     // PowerShell's own way to run commands on other computers.
     if (/^(invoke-command|icm)$/.test(program)) {
@@ -587,6 +587,8 @@ function lineConcerns(
     return { ...rest, notAlone: true }
   }
   const outside = unsureOutside
+  /** What PowerShell runs by a variable, which is asked only where the line says something that is asked, as in sh. */
+  const byVariable = new Set<Concern>()
   return withCalls(placed, (each) => {
     for (const { call, at } of placed) {
       unsureOutside = at.unsure === true
@@ -603,6 +605,12 @@ function lineConcerns(
       else if (named === null && depth === 0) {
         const says = hidesAsked(call, command, at, dialect)
         found.push(alwaysAsked(unreadable(wordsShown(call.words)), says?.length === 0 ? null : { says }))
+      } else if (depth === 0 && dialect === 'powershell' && hidesWhatRuns(call)) {
+        const concern = unreadable(wordsShown(call.words))
+        const { path, args } = runs(call.words)
+        const asks = !/[$`]/.test(path) || args.some((arg) => ASKING.test(arg))
+        if (!asks) byVariable.add(concern)
+        found.push(asks ? alwaysAsked(concern, { says: null }) : concern)
       }
     }
     unsureOutside = outside
@@ -610,7 +618,8 @@ function lineConcerns(
     // Of the whole line of the agent, once all that it runs is read: what comes in from elsewhere may be what it runs.
     const [unread, asked] = [found.some((each) => each.unread), found.some(({ still, later }) => still && !later)]
     if (depth > 0 || !(unread || asked)) return found
-    const still = stillAsked(command, placed, dialect, asked)
+    const others = dialect !== 'sh' && found.some((each) => each.unread && !byVariable.has(each))
+    const still = stillAsked(command, placed, dialect, asked || others)
     return found.map((concern) => alwaysAsked(concern, still))
   })
 }
@@ -630,12 +639,13 @@ const runsThen = (concern: Concern): Concern => ({ ...alwaysAsked(concern, {}), 
 
 /**
  * Why a line in which Vecdo cannot read something is asked every time, `null` where nothing in it says so: all that it
- * shows, as with full permission each of it counts. `asked`: it is asked every time anyway.
+ * shows, as with full permission each of it counts. `asked`: it is asked every time anyway, like all that Vecdo cannot
+ * read in PowerShell and cmd but a program by a variable, like & $python -m pytest (`hidesWhatRuns`).
  */
 function stillAsked(command: string, placed: readonly Placed[], dialect: Dialect, asked: boolean): Still | null {
   const lines = [...(judging?.lineList ?? []), command]
   const [comes, live] = [comesIn(lines), namesLive(lines)]
-  const anyway = asked || comes || live || dialect !== 'sh'
+  const anyway = asked || comes || live
   // `null` where its texts are too many to read, or take longer than there is time for: they are in the line, so what they
   // say may be asked, and nobody can tell.
   let says: Concern[] | null = null
@@ -790,6 +800,24 @@ function hidesAsked(call: Call, line: string, at: Place, dialect: Dialect): Conc
   const programs = shownPrograms(ran.path, line)
   if (programs === null) return ran.args.some((arg) => ASKING.test(arg)) ? null : []
   return programs.flatMap((program) => askedIn(`${program} ${wordsShown(ran.args)}`, at))
+}
+
+/**
+ * Whether PowerShell runs something here that Vecdo cannot tell, also after it put in what the line says of its variables
+ * (`powershell.ts`): a program by a variable, like & $runner push, a script in a folder that nobody says, or the command
+ * of a program that has some to ask about, like git $args.
+ */
+function hidesWhatRuns(call: Call): boolean {
+  const [first = '', sign = ''] = call.words
+  if (call.shown || (/^\$env:/i.test(first) && /=$/.test(sign))) return false
+  const { path, args, inner } = runs(call.words)
+  if (inner !== null) return false
+  const program = nameOfProgram(path, 'powershell')
+  if (/[$`]/.test(path))
+    return (
+      /[$`]/.test(path.split(/[\\/]/).at(-1) ?? '') || (/\.(ps1|cmd|bat)$/i.test(path) && !HAS_COMMANDS.has(program))
+    )
+  return /[$`]/.test(verbOf(program, args) ?? '')
 }
 
 /** What $(which node) and the like print: the program of that name, as a shell finds it by the name alone. */
@@ -1401,7 +1429,11 @@ const WRAPPERS = new Set([
   'unbuffer',
   'chronic',
   'cross-env',
+  // The Linux of Windows.
+  'wsl',
 ])
+/** The options with which wsl works on its Linux itself, instead of running a command there. */
+const WSL_ITSELF = /^(--(?!(exec|distribution|distribution-id|user|cd|shell-type|system)$).+|-[ltv]|)$/
 /** Programs that are a runner of a package manager by another name. */
 const PACKAGE_RUNNERS: Record<string, string[]> = { npx: ['npm', 'exec'], bunx: ['bun', 'x'], pnpx: ['pnpm', 'dlx'] }
 const RUNNERS = new Set([
@@ -1574,7 +1606,7 @@ function runs(words: readonly string[]): {
     else if (assignment) {
       env[assignment[1] ?? ''] = assignment[2] ?? ''
       rest = rest.slice(1)
-    } else if (WRAPPERS.has(programOf(first))) {
+    } else if (WRAPPERS.has(programOf(first)) && !(programOf(first) === 'wsl' && WSL_ITSELF.test(second))) {
       // The options of the wrapper only, like sudo -u postgres, never those of the program after it.
       const { start, env: set, split } = withoutWrappers(rest)
       Object.assign(env, set)
@@ -1775,10 +1807,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     return [unreadable(wordsShown(words))]
   if (program === 'powershell' || program === 'pwsh') {
     // -File runs a file, and -Command - or -File -, or no command at all, what comes in.
-    const option = args.findIndex((arg) => /^[-/](f|file)$/i.test(arg))
-    const file = option >= 0 ? args[option + 1] : undefined
-    const line = option >= 0 ? null : powerShellScript(args)
-    const fromInput = file === '-' || line?.trim() === '-' || (option < 0 && line === null)
+    const { line = null, file } = powerShellRuns(args)
+    const fromInput = file === '-' || line?.trim() === '-' || (file === undefined && line === null)
     return script(
       fromInput ? inputOf(call, dialect, at) : file !== undefined ? scriptFile(file, at) : line,
       'powershell',
@@ -1786,12 +1816,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     )
   }
   if (program === 'cmd') {
-    const option = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
-    return script(
-      option >= 0 ? args.slice(option + 1).join(' ') : inputOf(call, dialect, at),
-      'cmd',
-      option < 0 && fromFile(call),
-    )
+    const line = cmdLine(args)
+    return script(line ?? inputOf(call, dialect, at), 'cmd', line === null && fromFile(call))
   }
   if (program === 'invoke-expression' || program === 'iex') {
     // Its words, or what a pipe gives it, like irm … | iex.
@@ -4188,8 +4214,9 @@ function unknownScript(text: string, dialect: Dialect, file: boolean): boolean {
   if (wholeIsUnknown(text, dialect)) return true
   if (file) return false
   if (dialect === 'sh') return callsOf(text, dialect).some((call) => namedByVariable(call, text) === null)
-  const named = dialect === 'cmd' ? /[%!]/ : /[$`]/
-  return callsOf(text, dialect).some((call) => named.test(runs(call.words).path))
+  const calls = callsOf(text, dialect)
+  if (dialect === 'powershell') return calls.some((call) => call.shown || hidesWhatRuns(call))
+  return calls.some((call) => /[%!]/.test(runs(call.words).path))
 }
 
 /** Whether one of the lines defines a function of this name, like f() { …; } or function f { …; }. */
@@ -4327,7 +4354,7 @@ function wholeIsUnknown(text: string, dialect: Dialect): boolean {
     .replace(/^"(.*)"$/s, '$1')
     .trim()
   if (dialect === 'cmd') return /^(%[^%]+%|![^!]+!)$/.test(whole)
-  if (dialect === 'powershell') return /^(\$[\w:]+|\$\{[^}]*\}|\$\(.*\)|\(.*\)|&\s*\$[\w:]+)$/s.test(whole)
+  if (dialect === 'powershell') return /^(\$[\w:]+|\$\{[^}]*\}|\$\(.*\)|&\s*\$[\w:]+)$/s.test(whole)
   return /^(\$\w+|\$\{[^}]*\}|\$\(.*\)|`[^`]*`)$/s.test(whole)
 }
 
@@ -4569,9 +4596,11 @@ const KEEPS_FILES = new Set(
   cmp md5 md5sum shasum sha1sum sha256sum sha512sum cksum echo printf realpath readlink basename dirname which type
   export declare typeset local readonly unset alias unalias set shift read true false
   command hexdump od strings touch du nl cd pushd popd mkdir source . findstr attrib icacls get-content gc
-  test-path get-item get-childitem gci dir select-string set-location sl write-output write-host unblock-file`.split(
-    /\s+/,
-  ),
+  test-path get-item get-childitem gci dir select-string set-location sl write-output write-host unblock-file
+  write-error write-warning write-verbose write-debug write-information out-null out-string out-host out-default
+  select-object sort-object where-object foreach-object measure-object group-object compare-object format-table
+  format-list format-wide get-location get-command get-date get-process get-member get-filehash resolve-path
+  convertto-json convertfrom-json set-variable push-location pop-location start-sleep`.split(/\s+/),
 )
 
 /** Programs that copy or move files to a place, which then holds what Vecdo did not read, like cp -r … ./scripts. */
@@ -10870,6 +10899,8 @@ const cloud: Rule = (args) => {
  * decided on 2026-12-10. Everything else is asked: a shell without a command, a tunnel, a command that gets something
  * through the pipe, and anything that may write, as the review of #167 asked.
  */
+const erasesDisk: Rule = () => data('Erase a disk?')
+const deletesInRegistry: Rule = () => data('Delete data?')
 const otherComputer: Rule = (args, at) => {
   const withValue = /^-[bcDEeFIiJLlmOopQRSWw]$/
   let i = 0
@@ -11429,6 +11460,13 @@ const RULES: Record<string, Rule> = {
     data('Erase a disk?'),
   ]),
   tmutil: when([/^(delete|deletelocalsnapshots|thinlocalsnapshots)\b/, data('Delete backups of Time Machine?')]),
+  // On Windows: disks, the Recycle Bin, a Linux with all of its files, and the registry, which nothing keeps first.
+  ...{ 'format-volume': erasesDisk, 'clear-disk': erasesDisk, 'remove-partition': erasesDisk, diskpart: erasesDisk },
+  format: when([/^[a-z]:/i, data('Erase a disk?')]),
+  'clear-recyclebin': () => data('Empty the Trash?'),
+  wsl: when([/^--unregister\b/, data('Delete data?')]),
+  reg: when([/^delete\b/i, data('Delete data?')]),
+  ...{ 'remove-itemproperty': deletesInRegistry, rp: deletesInRegistry, 'clear-itemproperty': deletesInRegistry },
   // Whatever its options, like security -q find-generic-password -s Vecdo -w, which reads the keys of Vecdo.
   // Also with its words from a pipe, like echo … | xargs security, as the re-review of the freedom fixes found.
   security: (args, at) =>
@@ -11556,6 +11594,16 @@ const DELETING_RULES: Record<string, Rule> = {
   // PowerShell and cmd of Windows, whose program names come here in small letters.
   'remove-item': (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
   ri: (args, at) => (deletesOutside(operands(args), at) ? data('Delete files?') : null),
+  'clear-content': (args, at) => (deletesOutside(operands(args), at) ? data('Empty files?') : null),
+  clc: (args, at) => (deletesOutside(operands(args), at) ? data('Empty files?') : null),
+  // Like rsync --delete and --remove-source-files. Git Bash writes // for the / of its options.
+  robocopy: (args, at) => {
+    const isOption = (arg: string) => /^\/{1,2}[a-z]+(:\S*)?$/i.test(arg)
+    const has = (name: RegExp) => args.some((arg) => isOption(arg) && name.test(arg.replace(/^\/+/, '')))
+    const [from = [], to = []] = args.filter((arg) => !isOption(arg)).map((path) => [path])
+    const deleting = [...(has(/^(mir|purge)$/i) ? to : []), ...(has(/^mov(e)?$/i) ? from : [])]
+    return deleting.length > 0 && deletesOutside(deleting, at) ? data('Delete files?') : null
+  },
   del: (args, at) =>
     deletesOutside(cmdOperands(args), at) ? gone(data('Delete files?'), cmdOperands(args), at) : null,
   erase: (args, at) =>
@@ -11854,7 +11902,7 @@ const CHANGES_HISTORY = 'Change or delete the git history of the project?'
 
 /** What deletes, empties, moves or writes all the paths that it names, in sh, PowerShell and cmd. */
 const CHANGES_NAMED = new Set(
-  'rm unlink rmdir srm shred truncate trash trash-put remove-item ri del erase rd mv gmv move-item mi move ren rename-item rni tee'.split(
+  'rm unlink rmdir srm shred truncate trash trash-put remove-item ri del erase rd mv gmv move-item mi move ren rename-item rni tee clear-content clc set-content add-content out-file'.split(
     ' ',
   ),
 )

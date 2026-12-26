@@ -123,6 +123,7 @@ const PROGRAM_NAMES = new Set([
  */
 const READS_COMMANDS = new Set([
   ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+  'powershell.ts',
 ])
 
 test('the engine starts no program by its name, only by a whole path', () => {
