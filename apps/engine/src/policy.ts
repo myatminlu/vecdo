@@ -39,6 +39,7 @@ import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from 
 import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { ASSIGNMENT, type Call, callsIn, cmdLine, type Dialect, HOME_WORD, powerShellRuns, programOf } from './shell.ts'
 import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
+import { keptForLater, REGISTERED, registersStart, startsByPlace, type Written } from './windows-later.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -185,6 +186,9 @@ const START_PROCESS_VALUED = [
 /** Its options that take none. */
 const START_PROCESS_SWITCHES = ['wait', 'nonewwindow', 'nnw', 'passthru', 'usenewenvironment', 'loaduserprofile', 'lup']
 
+/** The files that run when Windows opens them. */
+const OPENED_RUNS = /\.(exe|com|scr|cmd|bat|msi|vbs|vbe|jse?|wsf|hta|(ba|z)?sh)$/i
+
 /** The calls of a command line, with what a launcher runs in its place, see `launchedBy`. */
 function callsOf(command: string, dialect: Dialect): Call[] {
   return callsIn(command, dialect).flatMap((call) => launchedBy(call, dialect))
@@ -221,6 +225,9 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   const as = (words: string[]): Call[] => (words.length > 0 ? launchedBy({ ...call, words }, dialect, depth + 1) : [])
   if (name === 'conhost') return as(rest)
   if (name === 'forfiles' || name === 'wmic') return [call, ...as(namedIn(name, rest))]
+  // What Windows opens: a program or a script of cmd runs then, while other files open in their app.
+  if (name === 'invoke-item' || name === 'ii' || name === 'explorer')
+    return [call, ...rest.filter((word) => OPENED_RUNS.test(word)).flatMap((word) => as([word]))]
   // Every rest of the words as a call of its own, not followed further, so that a long line stays fast: a launcher in it
   // is judged by the rests after it too.
   const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))
@@ -1798,8 +1805,8 @@ function concernsOfCallItself(call: Call, at: Place, depth: number, dialect: Dia
   const around = passed
   passed = {}
   try {
-    for (const { line, folder } of later.lines)
-      found.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, 'sh', doubtOf(at)).map(runsThen))
+    for (const { line, dialect: language, folder } of later.lines)
+      found.push(...concernsOf(line, at.workspace, folder, depth + 1, outside, language, doubtOf(at)).map(runsThen))
   } finally {
     passed = around
   }
@@ -1934,6 +1941,8 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
   // line writes, like ./x after curl -o x …, as the re-review of ead0d89 found.
   const ownText = ownScript(path, at)
   if (ownText !== undefined) return script(ownText, 'sh', true)
+  // A program of Windows that the line brought from elsewhere, like .\tool.exe after curl.exe -o tool.exe ….
+  if (runsBrought(path, program, args, at)) return [alwaysAsked(unreadable(wordsShown(words)), { says: null })]
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) return concernsOfPackage(program, args, at, depth)
   // turbo, nx and lerna run the scripts and targets of the projects of a workspace, as the re-reviews of the freedom
   // fixes found, from any folder of it; lerna exec a program in each.
@@ -4539,7 +4548,10 @@ function ofManifest(path: string, at: Place): string[] {
  * that the line downloads. A program that the line builds, like go build -o app before ./app, is no script.
  */
 function ownScript(path: string, at: Place): string | null | undefined {
-  if (at.dialect !== 'sh' || !path.includes('/') || /[$`]/.test(path)) return undefined
+  // In PowerShell and cmd only one that says it by its ending, like .\deploy.sh, which Git for Windows opens with bash.
+  if (at.dialect !== 'sh')
+    return /[\\/][^\\/]+\.(ba|z|k|da)?sh$/i.test(path) && !/[$`%]/.test(path) ? scriptFile(path, at) : undefined
+  if (!path.includes('/') || /[$`]/.test(path)) return undefined
   if (/^~(\/|$)/.test(path) && setsHome(at)) return null
   // After cd to a folder that Vecdo cannot tell, a script by a relative name may be any, as the re-review of ad28958
   // found export CDPATH=/tmp/x; cd scripts; ./test.sh.
@@ -4563,6 +4575,48 @@ function ownScript(path: string, at: Place): string | null | undefined {
   if (!shebang) return text
   const interpreter = basename(shebang[1] ?? '') === 'env' ? (shebang[2] ?? '') : basename(shebang[1] ?? '')
   return /^(sh|bash|zsh|dash|ksh)$/.test(interpreter) ? text : undefined
+}
+
+/** Programs of Windows that run a file that they name, like a script, an installer or a library. */
+const OPENS_PROGRAM = /^(cscript|wscript|mshta|msiexec|rundll32|regsvr32)$/
+
+/**
+ * Whether a call runs a program of Windows that comes from elsewhere: one that the line itself downloads, or unpacks
+ * from what it downloads, like iwr … -OutFile a.exe; Start-Process a.exe, as curl -o tool …; ./tool is asked in sh, or
+ * one that it names by its address, like mshta https://… or regsvr32 /i:https://….
+ */
+function runsBrought(path: string, program: string, args: string[], at: Place): boolean {
+  const opens = OPENS_PROGRAM.test(program)
+  if (at.dialect === 'sh' && !opens) return false
+  if (opens && args.some((arg) => /^([/-]i:)?(https?|ftp|javascript|vbscript|script):/i.test(arg))) return true
+  const files = opens
+    ? args.filter((arg) => !/^[/-][^\\/]*$/.test(arg)).map((arg) => arg.replace(/,[^\\/]*$/, ''))
+    : [path]
+  return files.some((file) => {
+    if (file === '' || /[$`%]/.test(file)) return false
+    const names = /\.\w{2,4}$/.test(file)
+      ? [file]
+      : /[\\/]/.test(file)
+        ? ['', '.exe', '.com', '.cmd', '.bat', '.ps1'].map((ending) => `${file}${ending}`)
+        : []
+    return names.some((name) => isBrought(placeOf(name, at)))
+  })
+}
+
+/** Whether the line downloads a file, or unpacks it after a download. */
+function isBrought(path: string): boolean {
+  const context = judging
+  if (!context || findingWrites.has(path)) return false
+  const nameIn = ({ call, at }: Placed) => nameOfProgram(ownWords(call).ran.path, at.dialect)
+  if (!context.calls.some((placed) => DOWNLOADS.test(nameIn(placed)))) return false
+  const writers = writesTo(path, context)
+    .filter(({ call, write }) => write.text === null && !context.running.includes(call) && !runsAfter(call, readFor))
+    .map(({ call }) => context.calls.find((placed) => placed.call === call))
+    .flatMap((placed) => (placed ? [placed] : []))
+  return writers.some((placed) => {
+    const name = nameIn(placed)
+    return DOWNLOADS.test(name) || (name !== 'git' && changesFiles(name, ownWords(placed.call).ran.args))
+  })
 }
 
 /** Whether a path is in a temporary folder of the computer, like /tmp. */
@@ -5469,7 +5523,7 @@ function scheduled(program: string, args: string[], call: Call, at: Place, diale
     return option('tr') < 0 || line === undefined ? none : { ...none, lines: [{ line, dialect: 'cmd', folder: home }] }
   }
   // The actions of a task of PowerShell are objects that Vecdo does not follow.
-  if (program === 'register-scheduledtask' || program === 'set-scheduledtask') return unread
+  if (/^(register-scheduledtask|set-scheduledtask|register-scheduledjob)$/.test(program)) return unread
   return autostartWrites(call, at, program)
 }
 
@@ -5570,12 +5624,93 @@ function autostartWrites(call: Call, at: Place, program: string): Jobs | null {
 /**
  * What runs later in a terminal of the user, outside the data guard, by what a call keeps for it: what it writes to a
  * startup file of a shell, like echo '…' >> ~/.zshrc, and an alias of gh, as the freedom fixes A4 found both free with
- * Full access. Each a line of sh in the home folder, judged like a job (S5), with `unread` for what Vecdo cannot read
- * first. `null` when it keeps nothing for later, like cat ~/.zshrc or gh alias list.
+ * Full access. Each a line in the home folder, judged like a job (S5), with `unread` for what Vecdo cannot read first.
+ * On Windows also what `windowsStarts` finds. `null` when it keeps nothing for later, like cat ~/.zshrc or gh alias list.
  */
 function runsLater(program: string, args: string[], call: Call, at: Place, dialect: Dialect): Jobs | null {
-  if (dialect !== 'sh') return null
-  return program === 'gh' ? ghAliases(args, call, at) : startupWrites(call, at, program)
+  if (program === 'gh') return ghAliases(args, call, at)
+  const own = dialect === 'sh' ? startupWrites(call, at, program) : null
+  const windows = windowsStarts(program, args, call, at)
+  if (own === null || windows === null) return own ?? windows
+  return { lines: [...own.lines, ...windows.lines], unread: own.unread || windows.unread, deletes: false }
+}
+
+/**
+ * What a call keeps on Windows that starts later by itself, see `keptForLater`: in the profile of PowerShell, like
+ * Add-Content $PROFILE, a startup file of a shell of Git, the folder Startup, the registry or a service, which were all
+ * free in PowerShell and cmd while echo … >> ~/.zshrc was judged, as the comparison of the two found.
+ */
+function windowsStarts(program: string, args: string[], call: Call, at: Place): Jobs | null {
+  let jobs: Jobs | null = null
+  const add = (line: string | null, dialect: Dialect) => {
+    jobs ??= { lines: [], unread: false, deletes: false }
+    if (line === null) jobs.unread = true
+    else
+      for (const each of [line, ...(dialect === 'sh' ? aliasLines(line) : [])])
+        if (each.trim() !== '') jobs.lines.push({ line: each, dialect, folder: homedir() })
+  }
+  for (const kept of keptForLater(program.toLowerCase(), args, call.outputs ?? [], at.dialect)) {
+    if ('line' in kept) add(kept.line === null ? null : asWritten(kept.line, call, at), 'cmd')
+    else if (kept.file.startsWith(REGISTERED)) {
+      const text = textKept(kept.text, call, at)
+      if (text === null || registersStart(text)) add(null, 'cmd')
+    } else {
+      const language = startsHere(kept.file, at)
+      if (language !== undefined) add(language === null ? null : textKept(kept.text, call, at), language ?? 'cmd')
+    }
+  }
+  return jobs
+}
+
+/** The language of a file that starts by its place, see `startsByPlace`, but not of one in a folder of the task. */
+function startsHere(word: string, at: Place): Dialect | null | undefined {
+  const file = word.replace(/^%(?:USERPROFILE|HOME)%(?=[\\/]|$)/i, '~')
+  const known = !/[$`%]/.test(file)
+  const language = startsByPlace(file)
+  if (language !== undefined) {
+    const path = known ? placeOf(file, at) : undefined
+    return path !== undefined && at.workspace.some((folder) => isInside(path, folder)) ? undefined : language
+  }
+  // Those of sh are found by `startupWrites` in sh itself.
+  if (at.dialect === 'sh' || !STARTUP_NAME.test(file)) return undefined
+  if (!known) return null
+  return isStartupFile(placeOf(file, at)) ? 'sh' : undefined
+}
+
+/** The text that a call keeps for later, see `Written`: `null` when Vecdo cannot tell it. */
+function textKept(text: Written, call: Call, at: Place): string | null {
+  if (text === null) return null
+  if (typeof text === 'string') return asWritten(text, call, at)
+  if (text.from === 'file') return /[$`%*?[{]/.test(text.file) ? null : scriptFile(text.file, at)
+  if (at.dialect === 'sh') {
+    const own = withTextWords({ ...call, words: ownWords(call).own }, at)
+    return asText(text.from === 'prints' ? literalOf(own, 'sh', at) : inputOf(own, 'sh', at))
+  }
+  const from = text.from === 'prints' ? { ...call, words: ownWords(call).own } : call.producer
+  if (from === undefined) return call.stdin === '' ? (call.piped ? null : '') : asWritten(call.stdin, call, at)
+  const [name = '', ...words] = from.words
+  const program = nameOfProgram(name, at.dialect)
+  if (at.dialect === 'cmd') return program === 'echo' ? asWritten(words.join(' '), from, at) : null
+  if (!/^(echo|write|write-output)$/.test(program)) return null
+  const lines = words.map((word) => asWritten(word, from, at))
+  return lines.includes(null) ? null : lines.join('\n')
+}
+
+/**
+ * A text as the line has it, `null` where a variable or a command in it is only known when the line runs. In PowerShell
+ * what stands in '…' or @'…'@ is text to its last letter, also a $, as in 'Set-Alias ll $x': only where the line has it
+ * nowhere else.
+ */
+function asWritten(text: string, call: Call, at: Place): string | null {
+  if (at.dialect === 'cmd') return /[%!]/.test(text) ? null : text
+  if (!/[$`]|\(\)|\{\}/.test(text)) return text
+  if (at.dialect === 'sh') return call.literal?.get(text) === true ? text : null
+  const line = (at.line ?? '').replaceAll('\r\n', '\n')
+  const count = (part: string) => line.split(part).length - 1
+  const quoted = `'${text.replaceAll("'", "''")}'`
+  const here = `@'\n${text}\n'@`
+  const [inQuotes, inHere] = [count(quoted), count(here)]
+  return inQuotes + inHere > 0 && count(text) <= inQuotes + inHere ? text : null
 }
 
 /** The names of the startup files of the shells of the user, see `startupFiles`. */
@@ -5845,15 +5980,17 @@ function ghAliases(args: string[], call: Call, at: Place): Jobs | null {
     else if (word === '-' || !word.startsWith('-')) given.push(word)
   }
   const input = (word: string | undefined) =>
-    word === '-' ? inputOf(call, 'sh', at) : word === undefined ? null : scriptFile(word, at)
+    word === '-' ? inputOf(call, at.dialect, at) : word === undefined ? null : scriptFile(word, at)
   if (verb === 'set') {
     const [name, expansion] = given
     if (name === undefined || expansion === undefined) return null
     // What the shell puts in when the line runs, like "$X" or "!$(cat push.txt)", is not known (2g).
     // Nor $HOME where the line sets HOME, as the re-check of #267 found.
     const known =
-      !/[$`]/.test(expansion) ||
-      (call.literal?.get(expansion) === true && !(setsHome(at) && new RegExp(HOME_WORD.source).test(expansion)))
+      at.dialect === 'sh'
+        ? !/[$`]/.test(expansion) ||
+          (call.literal?.get(expansion) === true && !(setsHome(at) && new RegExp(HOME_WORD.source).test(expansion)))
+        : asWritten(expansion, call, at) !== null
     add(expansion === '-' ? input('-') : known ? expansion : null, shell)
     return jobs
   }
