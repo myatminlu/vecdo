@@ -107,6 +107,11 @@ test('a point of a status shows as it was written, with its code and what can be
     { kind: 'address', url: 'https://github.com/acme/shop/pull/31' },
     { kind: 'words', text: '။' },
   ])
+  expect(wordParts('See [the plan](docs\\plan).')).toEqual([
+    { kind: 'words', text: 'See ' },
+    { kind: 'link', label: 'the plan', target: 'docs\\plan' },
+    { kind: 'words', text: '.' },
+  ])
   expect(wordParts('Nothing to open, *as written* and _so_ on.')).toEqual([
     { kind: 'words', text: 'Nothing to open, *as written* and _so_ on.' },
   ])

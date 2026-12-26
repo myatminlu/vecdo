@@ -164,6 +164,10 @@ test('paths of Windows in an answer are links, also with a drive, and an address
   // As Markdown writes `C:\Code\a.ts` in a link.
   expect(pathOfHref('C:%5CCode%5Ca.ts', true)).toBe('C:\\Code\\a.ts')
   expect(pathOfHref('file:///C:/Users/Myat%20Min/a.pdf', true)).toBe('C:/Users/Myat Min/a.pdf')
+  // As VS Code writes an address, and as the path of one stands in a link.
+  expect(pathOfHref('file:///c%3A/Users/Myat%20Min/a.pdf', true)).toBe('c:/Users/Myat Min/a.pdf')
+  expect(pathOfHref('/C:/Code/shop/a.ts', true)).toBe('C:/Code/shop/a.ts')
+  expect(pathOfHref('/c/Code/shop/a.ts', true)).toBe('/c/Code/shop/a.ts')
   for (const other of ['file://server/share/x', 'javascript:alert(1)', 'mailto:me@example.com', '#usage']) {
     expect(pathOfHref(other, true)).toBeNull()
   }

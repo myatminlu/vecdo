@@ -128,7 +128,7 @@ export type WordPart =
  * follow a letter, so that code like handlers[i](event) stays as it was written.
  */
 const OPENS =
-  /`([^`\n]+)`|(?<![\p{L}\p{N}_])\[([^\]\n]+)\]\((https?:\/\/[^()\s]+|[^()\s]*[/.][^()\s]*)\)|https?:\/\/[^\s<>"'`]+/gu
+  /`([^`\n]+)`|(?<![\p{L}\p{N}_])\[([^\]\n]+)\]\((https?:\/\/[^()\s]+|[^()\s]*[\\/.][^()\s]*)\)|https?:\/\/[^\s<>"'`]+/gu
 
 /** What may follow an address in words that are no Markdown, and is not part of it, besides what `bareUrl` takes off. */
 const AFTER_ADDRESS = /[*_…。、，]+$/

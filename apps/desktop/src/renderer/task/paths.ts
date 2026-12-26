@@ -84,7 +84,7 @@ export function pathOfHref(href: string, windows = WINDOWS): string | null {
       return null
     }
     if (url.host && url.host !== 'localhost') return null
-    path = windows ? url.pathname.replace(/^\/(?=[a-z]:)/i, '') : url.pathname
+    path = url.pathname
   } else {
     if (SCHEME.test(withoutLine(path)) && !(windows && DRIVE.test(path))) return null
     path = path.replace(/[?#].*$/, '')
@@ -92,6 +92,8 @@ export function pathOfHref(href: string, windows = WINDOWS): string | null {
   try {
     path = decodeURIComponent(path)
   } catch {} // as it was written
+  // As an address has it, and Git and editors write it, like /C:/Users/me/shop.
+  if (windows) path = path.replace(/^\/(?=[a-z]:[\\/])/i, '')
   return path && !notInPath(windows).test(path.replaceAll(' ', '')) ? path : null
 }
 

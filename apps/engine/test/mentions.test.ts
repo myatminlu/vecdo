@@ -33,6 +33,8 @@ test('"@" finds files and the folders they are in: by their name first, then by 
     { path: 'src/app/page.tsx', kind: 'file' },
     { path: 'src/app/layout.tsx', kind: 'file' },
   ])
+  // On Windows people write the way to a file with \, and git with /.
+  if (process.platform === 'win32') expect(findPaths(files, 'app\\p')).toEqual(findPaths(files, 'app/p'))
   // Without words, what is at the top, folders first.
   expect(findPaths(files, '', 3)).toEqual([
     { path: 'docs', kind: 'folder' },

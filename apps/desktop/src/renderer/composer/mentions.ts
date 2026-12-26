@@ -165,5 +165,5 @@ export function atRows(servers: string[], found: FoundPath[], words: string): Su
   const tools = servers.map((name) => ({ kind: 'tool' as const, name, detail: 'Its tools' }))
   const paths = found.map(({ path, kind }) => ({ kind, name: path, detail: '' }))
   // A path is typed: only files and folders then.
-  return [...(wanted.includes('/') ? [] : best(tools, wanted)), ...paths].slice(0, MOST_ROWS)
+  return [...(/[\\/]/.test(wanted) ? [] : best(tools, wanted)), ...paths].slice(0, MOST_ROWS)
 }
