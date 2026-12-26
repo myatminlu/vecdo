@@ -377,10 +377,32 @@ export async function pagesWithin(seconds) {
   const { stdout } = await promisify(execFile)(join(here, 'bin', 'desk.exe'), ['browsers', String(seconds * 1_000)], {
     maxBuffer: 64 * 1024 * 1024,
   })
-  return JSON.parse(stdout).flatMap(({ name, line, at }) => {
+  const all = JSON.parse(stdout)
+  const unread = all.filter(({ line }) => !line).length
+  if (unread > 0) log(`  ${unread} of ${all.length} programs of browsers ended before their words could be read`)
+  return all.flatMap(({ name, line, at }) => {
     const url = /https?:\/\/[^\s"]+/.exec(line)?.[0]
     return url && !/--type=/.test(line) ? [{ name, url, at }] : []
   })
+}
+/**
+ * The pages of sign-ins that Edge itself has written down, closed as it is now: each by the one thing in it that is new
+ * every time. That is never shown. A browser that only hands its page to the first can end before anybody sees it.
+ */
+export function pagesInEdge() {
+  const folder = join(local, 'Microsoft', 'Edge', 'User Data', 'Default')
+  const sessions = join(folder, 'Sessions')
+  const files = [
+    ...['History', 'History-journal', 'History-wal'].map((name) => join(folder, name)),
+    ...(existsSync(sessions) ? readdirSync(sessions).map((name) => join(sessions, name)) : []),
+  ]
+  const found = new Map()
+  for (const file of files.filter(existsSync))
+    for (const [url, challenge] of readFileSync(file, 'latin1').matchAll(
+      /https:\/\/[a-z.]+\/[\w./-]*\?[\w.~%&=+-]*?code_challenge=([\w-]{43})/g,
+    ))
+      found.set(challenge, url)
+  return found
 }
 /** The browsers of the user that run now, by their first program. */
 const openNow = () =>
