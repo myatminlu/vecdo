@@ -221,7 +221,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // Where the links are, nothing in the guard writes.
         const folder = join(this.#options.linkDir, 'told')
         mkdirSync(folder, { recursive: true, mode: 0o700 })
-        told = join(folder, `${randomUUID()}.md`)
+        told ??= join(folder, `${randomUUID()}.md`)
         const [flag, text = ''] = words
         writeOwn(told, text)
         whole = command([`${flag}-file`, told])
