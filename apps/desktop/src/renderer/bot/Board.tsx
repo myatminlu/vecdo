@@ -1,4 +1,12 @@
-import type { BotAside, BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
+import {
+  type BotAside,
+  type BotGoal,
+  type BotSettings,
+  type BotTask,
+  isStepOver,
+  type Manages,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
@@ -8,6 +16,7 @@ import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
 import { Everything } from './everything.ts'
 import { Families } from './Families.tsx'
+import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
 import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord } from './plan.ts'
@@ -326,7 +335,10 @@ function keyed<T extends { text: string }>(steps: readonly T[]): (T & { key: str
   })
 }
 
-/** A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. */
+/**
+ * A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. A step has its tick
+ * from the engine: what nobody tested has another mark, and what is only said to be done has none.
+ */
 function Goal({
   goal: { title, steps },
   open,
@@ -338,22 +350,26 @@ function Goal({
   onToggle: () => void
   onOpen: (workspaceId: string) => void
 }) {
-  const done = steps.filter((step) => step.done).length
   return (
     <div>
       <button type="button" className={styles.line} aria-expanded={open} title={title} onClick={onToggle}>
         <span className={styles.name}>{title}</span>
-        <span className={styles.of}>{steps.length > 0 ? `${done}/${steps.length}` : ''}</span>
+        <span className={styles.of}>{overOf({ steps })}</span>
       </button>
       {open && steps.length > 0 && (
         <div className={styles.tasks}>
-          {keyed(steps).map(({ key, text, done: ticked, task }) => {
+          {keyed(steps).map(({ key, text, done, task, now }) => {
+            const ticked = now ? isStepOver(now.is) : done
+            const how = now ? now.what : null
             const parts = (
               <>
                 <span className={styles.tick} aria-hidden>
-                  {ticked ? '✓' : '·'}
+                  {now?.is === 'untested' ? '◌' : ticked ? '✓' : '·'}
                 </span>
-                <span>{text}</span>
+                <span>
+                  {text}
+                  {how && <span className={styles.how}>{` · ${how}`}</span>}
+                </span>
               </>
             )
             return task ? (

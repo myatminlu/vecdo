@@ -1,0 +1,418 @@
+/*
+ * How a goal of Vecdo Bot goes on (page "bot-goal-progress", design 1): its card at the end of the chat, the lines that the
+ * chat says of it, and the report at the end. Calm: only what is done, works or needs the user has a colour.
+ */
+.end {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 740px;
+  max-width: 100%;
+  margin: -34px auto 0;
+  padding-bottom: 52px;
+}
+
+.card {
+  composes: ui soft from "../type.module.css";
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  overflow-wrap: anywhere;
+}
+
+/* The colours of a step, for its mark, its piece of the bar and its words. */
+.card,
+.said,
+.line {
+  --is: var(--text-quiet);
+}
+
+[data-is="done"],
+[data-is="untested"] {
+  --is: var(--status-done);
+}
+
+[data-is="works"],
+[data-is="checks"] {
+  --is: var(--status-running);
+}
+
+[data-is="waits"],
+[data-is="look"] {
+  --is: var(--status-waiting);
+}
+
+[data-is="stuck"] {
+  --is: var(--status-danger);
+}
+
+[data-is="open"] {
+  --is: var(--text-quiet);
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.titles {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A goal of many words shows its beginning, and all of it on hover and in its report. */
+.title {
+  composes: uiStrong main from "../type.module.css";
+  display: -webkit-box;
+  overflow: hidden;
+  font-size: 14px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.count {
+  composes: meta quiet from "../type.module.css";
+  font-variant-numeric: tabular-nums;
+}
+
+.fold {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px -6px 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-quiet);
+}
+
+.fold:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+  color: var(--text-main);
+}
+
+.fold:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+
+.bar {
+  display: flex;
+  gap: 3px;
+}
+
+.piece {
+  flex: 1 1 0;
+  min-width: 2px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--is);
+}
+
+.piece[data-is="open"] {
+  background: var(--bg-control);
+}
+
+/* Not tested is never the full green: that is only for what was. */
+.piece[data-is="untested"] {
+  background: repeating-linear-gradient(135deg, var(--is) 0 3px, var(--bg-control) 3px 6px);
+}
+
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 0 10px;
+}
+
+.name {
+  color: var(--text-quiet);
+}
+
+.row[data-is] .name {
+  color: var(--is);
+}
+
+.text {
+  margin: 0;
+}
+
+.text b {
+  font-weight: 400;
+  color: var(--text-main);
+}
+
+.quiet {
+  color: var(--text-quiet);
+}
+
+.more,
+.link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line-focus);
+  text-underline-offset: 3px;
+}
+
+.more {
+  composes: meta quiet from "../type.module.css";
+  align-self: flex-start;
+  padding: 2px 0;
+}
+
+.more:hover,
+.link:hover {
+  color: var(--text-main);
+}
+
+.more:focus-visible,
+.link:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* A step, or another line of the report. One that belongs to a task opens it. */
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.open {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  margin: 0 -8px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+button.open:hover {
+  background: color-mix(in srgb, var(--bg-control) 60%, transparent);
+}
+
+button.open:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: -2px;
+}
+
+/* The number of its pull request, at the end of the line. */
+.pull {
+  composes: link;
+  flex: none;
+  margin-top: 4px;
+  font: 400 12px / 18px var(--font-ui);
+}
+
+.mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  margin-top: 6px;
+  border: 1.5px solid var(--is);
+  border-radius: 50%;
+}
+
+.mark[data-is="done"],
+.mark[data-is="waits"],
+.mark[data-is="stuck"],
+.mark[data-is="look"] {
+  background: var(--is);
+}
+
+.mark[data-is="works"],
+.mark[data-is="checks"] {
+  background: color-mix(in srgb, var(--is) 40%, transparent);
+}
+
+.mark[data-is="untested"] {
+  border-style: dashed;
+}
+
+.about {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.what {
+  composes: meta quiet from "../type.module.css";
+}
+
+/* Folded: the goal in one line. */
+.line {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px 6px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 12px;
+  background: var(--bg-raised);
+  text-align: left;
+}
+
+.line:hover {
+  color: var(--text-main);
+}
+
+.line:focus-visible {
+  outline: 2px solid var(--line-focus);
+  outline-offset: 2px;
+}
+
+.lineTitle {
+  composes: uiStrong main cut from "../type.module.css";
+  flex: 1;
+}
+
+.lineCount {
+  composes: meta quiet from "../type.module.css";
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.lineTone {
+  composes: meta from "../type.module.css";
+  flex: none;
+  color: var(--is);
+}
+
+/* What the chat says of it: a chip, its name and what happened. */
+.said {
+  composes: ui soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+}
+
+.chip {
+  composes: meta from "../type.module.css";
+  flex: none;
+  margin-top: 1px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--is) 14%, transparent);
+  color: var(--is);
+}
+
+.words {
+  flex: 1 1 240px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.words b {
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.part {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-card);
+}
+
+.partName {
+  composes: meta quiet from "../type.module.css";
+  margin: 0;
+  font-weight: 600;
+}
+
+.pictures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* As high as a picture with its title, also before it is there: a report does not grow while it is read. */
+.pictures > div {
+  min-height: 156px;
+}
+
+.pictures img {
+  max-width: 200px;
+  max-height: 130px;
+}
+
+.plain {
+  margin: 0;
+}
+
+/* Narrow, like beside the board or on a phone: a name stands over its words. */
+@container (width < 420px) {
+  .line {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .lineTitle {
+    flex: 1 0 100%;
+  }
+
+  .lineCount {
+    flex: 1;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr);
+    padding-top: 2px;
+  }
+
+  .item {
+    flex-wrap: wrap;
+  }
+
+  .open {
+    flex-basis: 100%;
+  }
+
+  .pull {
+    margin: 0 0 4px 18px;
+  }
+}

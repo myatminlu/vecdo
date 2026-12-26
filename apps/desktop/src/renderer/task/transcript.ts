@@ -205,6 +205,8 @@ export type Block =
   | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
+  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
+  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
   | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
@@ -574,6 +576,7 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'handed':
+      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
         blocks.push({ ...event, key })

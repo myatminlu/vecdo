@@ -49,6 +49,7 @@ import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
 import { isAboutAll } from '../bot/everything.ts'
+import { GoalSaidLine } from '../bot/GoalSaid.tsx'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
@@ -326,6 +327,9 @@ export function Conversation({
     blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
   ])
 
+  // Of the reports of its goals the last one is open.
+  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
+
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
   artifactNow.current = onArtifact
@@ -586,6 +590,23 @@ export function Conversation({
                   text={block.text}
                   projectIds={block.projectIds}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
+                />
+              )
+            case 'goal':
+              return (
+                <GoalSaidLine
+                  key={block.key}
+                  id={block.key}
+                  did={block.did}
+                  title={block.title}
+                  text={block.text}
+                  report={block.report}
+                  last={lastReport === block.key}
+                  picture={({ file, title }) => (
+                    <AgentFile file={file} title={title} from={null} read={readAttachment} />
+                  )}
+                  onOpenTask={onOpenTask}
+                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':

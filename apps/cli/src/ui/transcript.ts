@@ -27,6 +27,7 @@ import {
   describeAbout,
   dollars,
   forUserWords,
+  goalLine,
   keptWords,
   lastLines,
   learnedWords,
@@ -225,6 +226,9 @@ export class Transcript extends Container {
       case 'lend.asked':
       case 'handed':
         this.say(event.text, quiet)
+        break
+      case 'goal':
+        this.say(goalLine(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)

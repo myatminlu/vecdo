@@ -9,8 +9,9 @@ import type { EngineData, EngineState } from '../src/renderer/state/engine-state
 import type { Bridge } from '../src/shared/bridge.ts'
 import type { Note, NoteResponse } from '../src/shared/notes.ts'
 
-// What Vecdo Bot tells in a notification of the system, once a day and when it stopped itself, by the window as it runs:
-// what was told is known on this computer, so that neither a restart nor a second word of the engine tells it twice.
+// What Vecdo Bot tells in a notification of the system, once a day, when a goal is done or stuck and when it stopped
+// itself, by the window as it runs: what was told is known on this computer, so that neither a restart nor a second word of
+// the engine tells it twice.
 
 const NOW = new Date(2026, 11, 24, 9, 1).getTime()
 const told = { at: NOW - 60_000, title: 'Vecdo Bot: 2 failed', text: '7 tasks finished' }
@@ -73,7 +74,7 @@ async function start(lists: Partial<EngineData> = {}) {
   return {
     went,
     says: (bot: Partial<VecdoBot>, more: Partial<EngineData> = {}) => {
-      const said = { on: true, chatId: 'bot', ...bot } as VecdoBot
+      const said = { on: true, chatId: 'bot', board: { goals: [] }, ...bot } as unknown as VecdoBot
       const data = { ...NO_DATA, loaded: true, bot: said, ...lists, ...more }
       act(() => root.render(createElement(Window, { useIt, state, data, go: (route) => went.push(route) })))
       wait()
@@ -141,4 +142,46 @@ test('an answer of Vecdo in a task that was handed over with everything is not t
   says({ everything: { at: 0, until: null, kept: [] }, stopped: { at: 0, by: 'user', tasks: 0, kept: 0, events: 0 } })
   decides(answered)
   expect(shown).toHaveLength(2)
+})
+
+/** The same task as the step of a goal, as the engine says it. */
+const goalOf = (is: 'works' | 'stuck', reported = false) => {
+  const now = { is, what: 'It is so', at: NOW, until: null, pull: null }
+  const step = { text: 'The form', done: false, task: { chatId: 'chat-1', workspaceId: 'w-1' }, now }
+  const stands = { id: 'g-1', since: NOW, why: null, stuck: null, reported }
+  return { board: { goals: [{ title: 'Orders online', steps: [step], now: stands }] } } as unknown as Partial<VecdoBot>
+}
+
+test('a goal that is done is told once with a sound, also after a restart, and a click opens the chat of the bot', async () => {
+  const goalNews = {
+    at: NOW - 1_000,
+    title: 'Vecdo Bot: 1 goal done',
+    text: 'Its report is in the chat.',
+    stuck: false,
+  }
+  const first = await start()
+  first.says({ goalNews: null })
+  first.says({ goalNews })
+  first.says({ goalNews: { ...goalNews } })
+  expect(shown).toHaveLength(1)
+  expect(shown[0]).toMatchObject({ title: goalNews.title, body: goalNews.text, sound: true, whenIdle: true })
+  const second = await start()
+  second.says({ goalNews, told })
+  expect(shown.map(({ id }) => id)).toEqual([`bot:goals:${goalNews.at}`, `bot:day:${told.at}`])
+  act(() => answer({ id: `bot:goals:${goalNews.at}`, kind: 'click' }))
+  expect(second.went).toEqual([{ kind: 'bot' }])
+  second.says({ goalNews: { ...goalNews, at: NOW, title: 'Vecdo Bot: 1 goal stuck', stuck: true }, told })
+  expect(shown.at(-1)?.title).toBe('Vecdo Bot: 1 goal stuck')
+})
+
+test('a step that fails on the way to a goal calls nobody, and a task of no goal still does', async () => {
+  const { says } = await start()
+  says(goalOf('works'), chatOf('running'))
+  says(goalOf('stuck'), chatOf('failed'))
+  expect(shown).toEqual([])
+  // One whose goal was told already is a task like any other.
+  const other = await start()
+  other.says(goalOf('works', true), chatOf('running'))
+  other.says(goalOf('works', true), chatOf('failed'))
+  expect(shown.map(({ title }) => title)).toEqual(['Checkout stopped'])
 })

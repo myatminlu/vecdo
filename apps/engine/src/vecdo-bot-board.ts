@@ -11,6 +11,7 @@ import {
   type BotTask,
   type Chat,
   FAMILY_NAMES,
+  isStepOver,
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
@@ -260,9 +261,16 @@ const GOAL = /^\s*#{1,6}\s+(.*)$/
 /** The id of a task at the end of a step, as the bot writes it, or the whole one. */
 const OF_TASK = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i
 
-/** The goals of the todo list, each step with the true state of its task, so that a ticked box claims nothing. */
-export function goalsOf(todo: string, tasks: BotTask[]): BotGoal[] {
-  const goals: BotGoal[] = []
+/** A goal as the bot wrote it, with its steps. `task`: how the id of the task of a step begins, `null` without one. */
+export interface WrittenGoal {
+  title: string
+  /** `plain`: its text without the id of its task. */
+  steps: { text: string; plain: string; ticked: boolean; task: string | null }[]
+}
+
+/** The goals of the todo list as they are written there, which claims nothing of how they stand. */
+export function readTodo(todo: string): WrittenGoal[] {
+  const goals: WrittenGoal[] = []
   for (const line of todo.split(/\r?\n/)) {
     const goal = GOAL.exec(line)?.[1]?.trim()
     if (goal) {
@@ -273,16 +281,25 @@ export function goalsOf(todo: string, tasks: BotTask[]): BotGoal[] {
     if (!step) continue
     if (goals.length === 0) goals.push({ title: 'Todo', steps: [] })
     const text = step[2]?.trim() ?? ''
-    const id = OF_TASK.exec(text)?.[1]?.toLowerCase()
-    const task = id ? (tasks.find(({ chatId }) => chatId.startsWith(id)) ?? null) : null
-    goals.at(-1)?.steps.push({ text: task ? text.replace(OF_TASK, '').trim() : text, done: step[1] !== ' ', task })
+    const task = OF_TASK.exec(text)?.[1]?.toLowerCase() ?? null
+    goals.at(-1)?.steps.push({ text, plain: text.replace(OF_TASK, '').trim(), ticked: step[1] !== ' ', task })
   }
   return goals
 }
 
+/** The goals of the todo list, each step with the true state of its task, so that a ticked box claims nothing. */
+export const goalsOf = (todo: string, tasks: BotTask[]): BotGoal[] =>
+  readTodo(todo).map(({ title, steps }) => ({
+    title,
+    steps: steps.map(({ text, plain, ticked, task: id }) => {
+      const task = id ? (tasks.find(({ chatId }) => chatId.startsWith(id)) ?? null) : null
+      return { text: task ? plain : text, done: ticked, task }
+    }),
+  }))
+
 /** Whether something of the todo list is still to be done. */
 export const hasOpenSteps = (todo: string): boolean =>
-  goalsOf(todo, []).some(({ steps }) => steps.some(({ done }) => !done))
+  readTodo(todo).some(({ steps }) => steps.some(({ ticked }) => !ticked))
 
 const STATUS_WORDS: Record<string, string> = {
   running: 'working',
@@ -298,15 +315,36 @@ const STATUS_WORDS: Record<string, string> = {
 /** A task whose questions are the bot's to answer first. */
 const ASKS_BOT = 'waits for your answer'
 
-/** The todo list as the bot reads it: its own words, with the state from the database behind each step with a task. */
-export function todoText(todo: string, tasks: BotTask[]): string {
+/** What the engine says of a goal that needs nothing any more, and of a step that is ticked and not done. */
+const REPORTED = 'Vecdo showed the owner the report of this goal, so take it out of the list'
+const NOT_DONE = 'It does not count as done'
+
+/**
+ * The todo list as the bot reads it: its own words, with the state from the database behind each step with a task.
+ * `goals`: how the engine sees each of them (bot-goals.ts), in the order of the list, so that the bot learns which step it
+ * ticked although something speaks against that.
+ */
+export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal[] = []): string {
+  let goal = -1
+  let step = -1
   return todo
     .split(/\r?\n/)
     .map((line) => {
-      const id = STEP.test(line) ? OF_TASK.exec(line)?.[1]?.toLowerCase() : undefined
+      if (GOAL.exec(line)?.[1]?.trim()) {
+        goal++
+        step = -1
+        return goals[goal]?.now?.reported ? `${line} — ENGINE: ${REPORTED}` : line
+      }
+      if (!STEP.test(line)) return line
+      // Steps before the first goal are one without a name, see `readTodo`.
+      if (goal < 0) goal = 0
+      step++
+      const { done, now } = goals[goal]?.steps[step] ?? {}
+      const but = done && now && !isStepOver(now.is) ? `. ${NOT_DONE}: ${now.what}` : ''
+      const id = OF_TASK.exec(line)?.[1]?.toLowerCase()
       if (!id) return line
       const task = tasks.find(({ chatId }) => chatId.startsWith(id))
-      return `${line} — ENGINE: ${task ? statusOf(task) : 'there is no such task any more'}`
+      return `${line} — ENGINE: ${task ? statusOf(task) : 'there is no such task any more'}${but}`
     })
     .join('\n')
 }

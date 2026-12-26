@@ -1,6 +1,6 @@
 import type { TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { Transcript as Printer } from '../src/print.ts'
+import { goalLine, Transcript as Printer } from '../src/print.ts'
 import { Transcript } from '../src/ui/transcript.ts'
 
 // How long a turn worked, on the screen of vecdo: without the time it waited for the user.
@@ -131,4 +131,30 @@ test('vecdo new leaves the problems that were too many to show to the review of 
   expect(both).toMatch(
     /These problems are left:\n\s+- src\/form\.ts:42[\s\S]*2 problems were not shown to it, and are left too\./,
   )
+})
+
+test('a goal of Vecdo Bot is a line in the terminal, and its report says there what was not done', () => {
+  const step = { text: 'The mail', is: 'stuck', what: 'Failed', pull: null, workspaceId: null } as const
+  const report = {
+    ...{
+      from: 0,
+      to: MINUTE,
+      steps: [step, { ...step, text: 'The form', is: 'done' } as const],
+      pictures: [],
+      made: [],
+    },
+    ...{ decided: [], decidedOf: 0, out: 1, left: [{ text: 'Sell it', why: 'Left out', workspaceId: null }] },
+  }
+  const goal = { type: 'goal', goalId: crypto.randomUUID(), title: 'Orders online' } as const
+  expect(goalLine({ ...goal, did: 'step', text: '1 of 2 steps are over.' })).toBe(
+    'Step done: Orders online. 1 of 2 steps are over.',
+  )
+  expect(goalLine({ ...goal, did: 'dropped', text: 'It is off the list.', report }).split('\n')).toEqual([
+    'Goal given up: Orders online. It is off the list. The app has the report.',
+    '  Not done: The mail (Failed)',
+    '  Not done: Sell it (Left out)',
+  ])
+  const screen = new Transcript(() => 'Parrot')
+  screen.show({ event: { ...goal, did: 'stuck', text: 'Nothing goes on.' }, at: 0 })
+  expect(screen.render(80).join('\n')).toContain('Goal stuck: Orders online. Nothing goes on.')
 })

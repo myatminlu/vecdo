@@ -47,6 +47,11 @@ export interface Seen {
    */
   looked?: ReadonlySet<string>
   /**
+   * Those of them that work for a goal (`inGoals`), whose card says how it goes on: the user is told when the goal is
+   * done or stuck, and not of each task that failed on the way. What waits for them still calls them.
+   */
+  goals?: ReadonlySet<string>
+  /**
    * What the user handed over with everything and is not asked about: nothing of it calls them, nor do the keys that it
    * spends. They hear of it once a day (`botNotes`), and only a decision that waits for them still counts.
    */
@@ -157,7 +162,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
       show.push(todoNote(chat, todo, prefs))
     const turn = chat.lastTurn
-    if (!was || !turn || was.lastTurn?.id !== turn.id) continue
+    if (!was || !turn || was.lastTurn?.id !== turn.id || after.goals?.has(chat.id)) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
     if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
@@ -204,7 +209,8 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   if (prefs.kinds.failed) {
     const statusBefore = new Map(before.followUps.map(({ id, status }) => [id, status]))
     for (const { id, chatId, title, status, reason } of after.followUps) {
-      if (status !== 'failed' || statusBefore.get(id) !== 'waiting' || quiet?.chats.has(chatId)) continue
+      if (status !== 'failed' || statusBefore.get(id) !== 'waiting') continue
+      if (quiet?.chats.has(chatId) || after.goals?.has(chatId)) continue
       show.push({
         id: `followup:${chatId}:${id}`,
         title: `${title} could not start`,
@@ -237,6 +243,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
 export interface BotToldLast {
   day: number | null
   halted: number | null
+  goals: number | null
 }
 
 /** What is older than this is no news any more, like in an app that was closed for days. */
@@ -244,8 +251,9 @@ const OLD_MS = 24 * 60 * 60_000
 
 /**
  * What Vecdo Bot itself tells: once a day what happened while everything was handed over and the user was not asked, in
- * the numbers of the engine (`VecdoBot.told`), and at once when it stopped itself. Never with a word of a task: why it
- * stopped can name one, so that stands in its chat. Who left the window in front and went away gets it too.
+ * the numbers of the engine (`VecdoBot.told`), when goals of theirs are done or stuck (`goalNews`), and at once when it
+ * stopped itself. Never with a word of a task or a goal: why it stopped can name one, so that stands in its chat. Who left
+ * the window in front and went away gets it too.
  */
 export function botNotes(
   bot: VecdoBot | null,
@@ -253,7 +261,7 @@ export function botNotes(
   prefs: NotePrefs,
   now = Date.now(),
 ): { show: Note[]; last: BotToldLast } {
-  const [told, halted] = [bot?.told ?? null, bot?.halted ?? null]
+  const [told, halted, goals] = [bot?.told ?? null, bot?.halted ?? null, bot?.goalNews ?? null]
   const show: Note[] = []
   const isNews = (at: number, before: number | null) => at !== before && now - at < OLD_MS
   const more = { actions: [], reply: false, group: 'bot', whenIdle: true }
@@ -268,7 +276,10 @@ export function botNotes(
   }
   if (told && prefs.kinds.bot && isNews(told.at, last.day))
     show.push({ id: `bot:day:${told.at}`, title: told.title, body: short(told.text), sound: false, ...more })
-  return { show, last: { day: told?.at ?? last.day, halted: halted?.at ?? last.halted } }
+  if (goals && prefs.kinds.bot && isNews(goals.at, last.goals))
+    show.push({ id: `bot:goals:${goals.at}`, title: goals.title, body: short(goals.text), sound: prefs.sound, ...more })
+  const at = { day: told?.at ?? last.day, halted: halted?.at ?? last.halted, goals: goals?.at ?? last.goals }
+  return { show, last: at }
 }
 
 /** What waits for the user: not what the Decider still thinks about, or Vecdo Bot looks at first, and may answer. */
@@ -277,17 +288,19 @@ export const waitingFor = (decisions: Decision[]) =>
 
 /**
  * The notification when a question was answered for the user: by the Decider, or by Vecdo with the option the agent
- * recommended, because nobody answered in time. None for a task that is `unasked`.
+ * recommended, because nobody answered in time. None for a task that is `unasked`, nor for one of a goal: its report has
+ * all that was decided there.
  */
 export function decidedNote(
   decision: Decision,
   chats: Chat[],
   prefs: NotePrefs,
   unasked: Unasked | null = null,
+  goals: ReadonlySet<string> = new Set(),
 ): Note | null {
   const forUser = decision.byVecdo || decision.byDecider
   if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
-  if (unasked?.chats.has(decision.chatId)) return null
+  if (unasked?.chats.has(decision.chatId) || goals.has(decision.chatId)) return null
   return {
     id: `decided:${decision.chatId}:${decision.id}`,
     title: decision.byDecider ? 'The Decider answered for you' : 'Vecdo answered for you',

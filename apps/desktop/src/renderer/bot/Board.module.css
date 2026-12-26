@@ -253,6 +253,10 @@ button.line:enabled:hover {
   color: var(--status-done);
 }
 
+.how {
+  color: var(--text-quiet);
+}
+
 .empty {
   composes: meta quiet from "../type.module.css";
   margin: 0;
