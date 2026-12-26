@@ -46,8 +46,6 @@ export interface SwitchAsked extends Named {
   /** The ids of their chats. */
   tasks: string[]
   projects: Project[]
-  /** Only those that work now or go on by themselves. */
-  working: boolean
 }
 
 const BACK = wordsOf('back|undo|revert|restore', 'ပြန်ပြောင်း|ပြန်ထား|ပြန်လုပ်|(?:နဂို|အရင်|မူလ)(?:အတိုင်း|ဟာ|login)|undo')

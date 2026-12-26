@@ -26,7 +26,7 @@ function read(text: string, asked: Asked, known: Partial<Known> = {}, chips: Tex
   const { login, from, effort } = readSwitch(
     { text, chips },
     {
-      ...{ projects: [], everything: !asked.projects && !asked.tasks, tasks: [] },
+      ...{ projects: [], everything: !asked.projects && !asked.tasks, working: false, tasks: [] },
       ...{ from: '', login: '', model: '', effort: '', ...asked },
     },
     { accounts: ACCOUNTS, projects: PROJECTS, tasks: [], names: [], ...known },
@@ -116,7 +116,8 @@ test('an ordinary word is no login because an address begins with it', () => {
   const dev = login('Work', 'claude', 'dev@example.com')
   const main = login('Main', 'claude', 'yec@example.com')
   const accounts = [YEC, SAYA, dev]
-  expect(read('Switch all dev tasks to Opus 5.6', { model: 'Opus 5.6' }, { accounts })).toEqual({ effort: null })
+  const some = { tasks: ['a'], model: 'Opus 5.6' }
+  expect(read('Switch all dev tasks to Opus 5.6', some, { accounts })).toEqual({ effort: null })
   expect(read('Switch all tasks to dev', { login: 'Work' }, { accounts }).login).toBe(dev.id)
   expect(read('task အားလုံးကို claude dev ကို ပြောင်းပေးပါ', { login: 'Work' }, { accounts }).login).toBe(dev.id)
   for (const which of ['Main', 'YEC Technology'])
@@ -145,7 +146,7 @@ test('several logins, models or efforts are asked back', () => {
     ['Switch all tasks to YEC Technology or Saya', { login: 'Saya' }, 'several logins'],
     ['Switch all tasks to Myat Min', { login: 'Myat Min' }, 'several logins'],
     ['Switch all tasks to Opus 5.6 or Sonnet 5.5', { model: 'Opus 5.6' }, 'several models'],
-    ['Switch all tasks from low to high', { effort: 'low' }, 'several efforts'],
+    ['Switch all tasks to low or high', { effort: 'low' }, 'several efforts'],
     ['Switch all tasks from Opus 5.6 to Sonnet 5.5', { model: 'Opus 5.6' }, 'as what the tasks have now'],
     ['Switch all tasks on Opus 5.5 to YEC Technology', { login: 'YEC Technology' }, 'as what the tasks have now'],
   ]
@@ -181,6 +182,12 @@ test('where the tasks come from is never where they go, and may not be left out'
     expect(() => read(text, { login: 'Saya', from: 'Saya' }), text).toThrow('not "Saya"')
   }
   expect(() => read('Switch all tasks to YEC Technology', { ...to, from: 'Saya' })).toThrow('did not name "Saya"')
+  // The word for its agent beside a login is not that for all tasks of that agent.
+  for (const text of [
+    'Saya claude ကနေ YEC Technology claude ကို task အားလုံး ပြောင်းပါ',
+    'Switch all tasks from claude Saya to claude YEC Technology',
+  ])
+    expect(read(text, { ...to, from: 'Saya' }), text).toEqual({ login: YEC.id, from: SAYA.id, effort: null })
   const twins = 'Switch all tasks from Myat Min to YEC Technology'
   expect(() => read(twins, { ...to, from: 'Myat Min' })).toThrow('several logins')
   expect(read('Switch all tasks from Myat Min codex to YEC Technology', { ...to, from: 'Myat Min (Codex)' }).from).toBe(
@@ -200,15 +207,95 @@ test('a project has to be named, is not everything, and what it is called names 
   )
 })
 
-test('what leaves some out is not everything', () => {
+test('"all" is all of them only when nothing says which', () => {
+  const high = { effort: 'high' }
   for (const text of [
     'Switch all others to effort high',
     'Switch all tasks to effort high, skip the release',
+    'Switch all paused tasks to effort high',
+    'Switch all tasks that are paused to effort high',
+    'Paused tasks: switch all to effort high',
+    'Switch all your tasks to effort high',
+    'Switch all tasks that began today to effort high',
+    'Switch all tasks in the release to effort high',
+    'Switch everything that is finished to effort high',
     'ကျန်တာ အားလုံးကို effort high ပြောင်းပေးပါ',
+    'ရပ်ထားတဲ့ task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'ပြီး သွား တာတွေ အားလုံးကို effort high ပြောင်းပေးပါ',
+    'task အားလုံးထဲက ပြီးသားကို effort high ပြောင်းပေးပါ',
   ]) {
-    expect(() => read(text, { effort: 'high' }), text).toThrow('Give those that are meant in tasks')
-    expect(read(text, { tasks: ['a', 'b'], effort: 'high' }), text).toEqual({ effort: 'high' })
+    for (const working of [false, true]) expect(() => read(text, { ...high, working }), text).toThrow('in tasks')
+    expect(read(text, { ...high, tasks: ['a', 'b'] }), text).toEqual({ effort: 'high' })
   }
+  for (const text of [
+    'Switch all of my tasks to effort high',
+    'Switch all tasks, including the paused ones, to effort high',
+    'Switch all to effort high for my tasks',
+    'Switch all tasks and agents to effort high',
+    'Switch every task in every project to effort high',
+    'ရှိတဲ့ task အားလုံးကို effort high ပြောင်းပေးပါ',
+    'ရပ်ထားတာတွေ အပါအဝင် task အားလုံးကို effort high ပြောင်းပေးပါ',
+  ])
+    expect(read(text, high), text).toEqual({ effort: 'high' })
+  // The same of all tasks of a project.
+  const shop = { ...high, projects: [{ name: 'Shop' }] }
+  expect(() => read('Switch all paused tasks of Shop to effort high', shop)).toThrow('in tasks')
+  expect(read('Switch all tasks of Shop to effort high', shop)).toEqual({ effort: 'high' })
+  expect(read('Switch all shop tasks to effort high', shop)).toEqual({ effort: 'high' })
+})
+
+test('only those that work are meant when the user says so, and never without that', () => {
+  const to = { login: 'YEC Technology' }
+  for (const text of [
+    'Switch all running tasks to YEC Technology',
+    'Switch only the running tasks, all of them, to YEC Technology',
+    'Switch all tasks that are still working to YEC Technology',
+    'Switch all tasks that work or go on by themselves to YEC Technology',
+    'အလုပ်လုပ်နေတဲ့ task အားလုံးကို YEC Technology ကို ပြောင်းပေးပါ',
+    'အခု လုပ် နေတာတွေ အကုန် YEC Technology ကို ပြောင်းပေးပါ',
+    'run နေတဲ့ task အားလုံးကို YEC Technology ကို ပြောင်းပေးပါ',
+  ]) {
+    expect(() => read(text, to), text).toThrow('or set working')
+    expect(read(text, { ...to, working: true }).login, text).toBe(YEC.id)
+  }
+  expect(() => read('Switch all tasks to YEC Technology', { ...to, working: true })).toThrow('Leave out working')
+})
+
+test('an effort that only says which tasks are meant is none that they get', () => {
+  const to = { login: 'YEC Technology' }
+  for (const text of [
+    'Switch all high priority tasks to YEC Technology',
+    'Switch all high effort tasks to YEC Technology',
+    'Switch all tasks with high effort to YEC Technology',
+    'Switch all tasks from high to YEC Technology',
+    'high priority task အားလုံးကို YEC Technology ကို ပြောင်းပေးပါ',
+    'effort high နဲ့ လုပ်နေတဲ့ task အားလုံးကို YEC Technology ကို ပြောင်းပေးပါ',
+  ]) {
+    expect(() => read(text, { ...to, tasks: ['a'], effort: 'high' }), text).toThrow('did not name the effort')
+    expect(read(text, { ...to, tasks: ['a'] }), text).toEqual({ login: YEC.id, effort: null })
+    expect(() => read(text, to), text).toThrow('in tasks')
+  }
+  expect(read('Switch all high priority tasks to low', { tasks: ['a'], effort: 'low' })).toEqual({ effort: 'low' })
+  expect(read('Switch these tasks from low to high', { tasks: ['a'], effort: 'high' })).toEqual({ effort: 'high' })
+  for (const text of ['Put all tasks on high effort', 'Use high effort for all tasks', 'Switch to high all tasks'])
+    expect(read(text, { effort: 'high' }), text).toEqual({ effort: 'high' })
+})
+
+test('who they write to is no project that is called Vecdo', () => {
+  const projects = [{ name: 'Vecdo' }]
+  for (const text of [
+    'Vecdo Bot, switch all tasks to YEC Technology, Opus 5.6, extra high',
+    'Hey Vecdo, switch all tasks to YEC Technology, Opus 5.6, extra high',
+    'Vecdo Bot ရေ task အားလုံးကို YEC Technology opus 5.6 extra high ပြောင်းပေးပါ',
+    'Vecdo ရေ၊ task အားလုံးကို YEC Technology opus 5.6 extra high ပြောင်းပေးပါ',
+  ]) {
+    expect(read(text, TO, { projects }).login, text).toBe(YEC.id)
+    expect(() => read(text, { ...TO, projects }, { projects }), text).toThrow('did not name the project')
+  }
+  // Where they do name it, it is not everything.
+  expect(() => read('Switch all tasks of Vecdo to effort high', { effort: 'high' }, { projects })).toThrow(
+    'in projects',
+  )
 })
 
 test('what a task is called names nothing, and many tasks need a word for all', () => {

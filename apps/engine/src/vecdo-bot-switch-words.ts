@@ -24,6 +24,8 @@ export const HOW =
 export interface Named {
   projects: Pick<Project, 'name'>[]
   everything: boolean
+  /** Only those that work now or go on by themselves. */
+  working: boolean
   /** Only the tasks that go on with this login now. */
   from: string
   login: string
@@ -41,9 +43,6 @@ export interface Known {
   tasks: string[]
   names: string[]
 }
-
-/** What leaves some out of all, like "all others". */
-const LESS = wordsOf('others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)', 'ကျန်(?!း)|ကိုထား|အပြင်|ခြား')
 
 /** More tasks than this at once need a word for "all". */
 const MOST_BY_NAME = 10
@@ -64,9 +63,16 @@ export function readSwitch(
     throw new BotRefused(
       `Those are ${asked.tasks.length} tasks, and the owner wrote no word for all of them. Ask them which they mean.`,
     )
-  if (asked.everything && LESS.test(words))
-    throw new BotRefused('Their words leave some out, so not everything is meant. Give those that are meant in tasks.')
-  const kind = FAMILY_WORDS.find(([, is]) => familyFrom(is).test(words))
+  // "Saya claude" is one login.
+  const besides = accounts
+    .flatMap(namesOf)
+    .filter((name) => !new RegExp(ANY_FAMILY).test(plain(name)))
+    .reduce(
+      (rest, name) =>
+        rest.replace(new RegExp(`(?:${ANY_FAMILY} )?${finds(name).source}(?: ${ANY_FAMILY})?`, 'gu'), ' , '),
+      words,
+    )
+  const kind = FAMILY_WORDS.find(([, is]) => familyFrom(is).test(besides))
   if (asked.everything && kind)
     throw new BotRefused(`They mean only the tasks of ${FAMILY_NAMES[kind[0]]}. Give those in tasks.`)
 
@@ -79,7 +85,7 @@ export function readSwitch(
   const project = projects.find(({ name }) => plain(name).length > 2 && finds(name).test(words) && !isLoginToo(name))
   if (asked.everything && project)
     throw new BotRefused(
-      `The owner named the project "${inLine(project.name, 80)}", so not everything is meant. Give it in projects.`,
+      `The owner named the project "${inLine(project.name, 80)}", so not everything is meant. Give it in projects when they mean all of that one, else ask them.`,
     )
   const whole = asked.projects.map(({ name }) => name)
   const partly = whole.filter((name) => !finds(name).test(words)).flatMap(partsOf)
@@ -116,6 +122,15 @@ export function readSwitch(
     words,
     models.map(({ name }) => modelWords(name)),
   )
+  // A word like "high" may only say which tasks they mean.
+  const rest = words.replace(EFFORT_OF_TASKS, ' , ')
+  if (asked.tasks.length === 0) {
+    const some = someOf(without(words, partly), asked)
+    if (some) throw new BotRefused(some)
+    if (rest !== words)
+      throw new BotRefused('An effort in their words only says which tasks they mean. Give each of those in tasks.')
+  }
+  words = rest
   const effort = asked.effort ? effortOf(asked.effort) : null
   if (asked.effort && !effort) throw new BotRefused('The effort is one of: low, medium, high, xhigh, max.')
   const efforts = effortsIn(words)
@@ -134,6 +149,66 @@ export function readSwitch(
   )
     throw new BotRefused(`The owner named the effort ${EFFORT_NAMES[said]}: give it in effort.`)
   return { login, from, effort }
+}
+
+// ---- Which tasks ----
+
+const NOW =
+  'running|working|active|busy|ongoing|in progress|(?:that|which) (?:still )?(?:work|run)s?(?: now)?|go(?:es)? on by (?:itself|themselves)'
+const DOING = '(?:(?:run|work)(?:ning|ing)? ?|(?:အလုပ်)?လုပ်(?:ဆောင်)?)နေ(?:ဆဲ|တုန်း)?(?:တဲ့|သော|သည့်|တာ(?:တွေ|များ)?)?'
+const RESTS =
+  'paused|stopped|finished|completed|resting|idle|failed|waiting|stuck|blocked|queued|pending|unfinished|archived'
+/** What means only those that work. */
+const WORKS = new RegExp(wordsOf(`(?:(?:that|which) (?:are |is )?(?:still |now |currently )?)?(?:${NOW})`, DOING), 'gu')
+/** What means only those in some other state, or leaves some out, like "all others". */
+const LESS = wordsOf(
+  `${RESTS}|others?|rest|remaining|skip|leave|leaving|exclud(?:e|es|ed|ing)`,
+  'ရပ်ထား|နားထား|စောင့်နေ|ပြီးသား|ကျန်(?!း)|ကိုထား|အပြင်|ခြား|ထဲက',
+)
+const ONLY = wordsOf('only', 'သာ(?!သာ)')
+/** What says more of the tasks, like "tasks that …" and "… တဲ့ task", but not "ရှိတဲ့ task", which are all that there are. */
+const WHICH = wordsOf(
+  '(?:tasks?|projects?|agents?|ones|everything) (?:that|which|whose|where|since)',
+  '(?<!ရှိ|ရှိနေ)(?:တဲ့|သော|သည့်)|တာ(?:တွေ|များ| ?အားလုံး| ?အကုန်)',
+)
+const INSIDE = wordsOf('(?:tasks?|agents?|ones|everything) (?:of|in) (?!(?:every|all|any)\\b)', 'ထဲမှာ')
+/** What says that these are meant as well: "all tasks, including the paused ones". */
+const AS_WELL = new RegExp(
+  wordsOf(
+    `(?:including|even|also (?:the|those|what)) (?:(?:the|those|what|that|which|is|are) )*(?:${NOW}|${RESTS})`,
+    '[\u1000-\u109f]+အပါအဝင်',
+  ),
+  'gu',
+)
+/** "All" with what stands between it and "tasks". Only these words there leave them all. */
+const ALL_TASKS = /\ball ((?:[a-z0-9]+ ){1,5})(?:tasks?|projects?|agents?|ones)\b/g
+const PLAIN_WORDS = new Set('of my the our these those and task tasks project projects agent agents'.split(' '))
+/** Then "all" stands by itself, like in "Switch all to effort high for my tasks". */
+const GOES_ON = /\b(?:to|onto|into|on|with|from|for|at)\b/
+
+/**
+ * Why not all tasks are meant, or not all of the projects, although the bot says so: `null` when they are. A word that
+ * is not known here says which of them, so the bot has to name those: never the other way around.
+ */
+function someOf(all: string, { everything, working, from }: Named): string | null {
+  // Burmese has no spaces between its words, and everybody puts some where they like.
+  let words = all.replace(/(?<=[\u1000-\u109f]) (?=[\u1000-\u109f])/g, '').replace(AS_WELL, ' ')
+  // "Working on YEC" says no more than from where they come.
+  if (from) words = words.replace(new RegExp(`(?:မှာ|နဲ့)${DOING}`.normalize('NFC'), 'gu'), ' ')
+  const works = words.search(WORKS) >= 0
+  if (working && !works)
+    return 'The owner did not write that they mean only those that work. Leave out working, or give those that they mean in tasks.'
+  if (working) words = words.replace(WORKS, ' ').replace(ONLY, ' ').replace(/ +/g, ' ')
+  const between = [...words.matchAll(ALL_TASKS)].map(([, said = '']) => said)
+  const some =
+    (works && !working) ||
+    [LESS, ONLY, WHICH, ...(everything ? [INSIDE] : [])].some((is) => is.test(words)) ||
+    between.some(
+      (said) => !GOES_ON.test(said) && said.split(' ').some((one) => /[a-z]/.test(one) && !PLAIN_WORDS.has(one)),
+    )
+  return some
+    ? 'Their words say which tasks they mean, so not all of them. Give those in tasks, or set working where they mean those that work now or go on by themselves.'
+    : null
 }
 
 // ---- Which login ----
@@ -242,6 +317,8 @@ const FAMILY_WORDS: [Family, RegExp][] = [
   ['antigravity', /\b(?:antigravity|gemini|google)\b/],
 ]
 
+const ANY_FAMILY = `(?:${FAMILY_WORDS.map(([, { source }]) => source).join('|')})`
+
 /** Such a word where it only says which tasks are meant, like "Codex tasks" or "from Codex to …". */
 const familyFrom = ({ source: is }: RegExp): RegExp => {
   const source = '(?:from|off|(?:tasks?|those|ones) (?:on|at|with|using|of|in|that use)) (?:the )?'
@@ -252,11 +329,10 @@ const familyFrom = ({ source: is }: RegExp): RegExp => {
 
 /** Whether a word is written as a login: after "to" and the like, or beside a word for an agent. */
 function isMeant(words: string, name: string): boolean {
-  const kinds = FAMILY_WORDS.map(([, { source }]) => source).join('|')
   const before = String.raw`\b(?:to|onto|on|at|with|using|use|from|off|login|account) `
   const after = String.raw` ?(?:login\b|account\b|အကောင့်|ကို|နဲ့|သို့|ပေါ်|မှာ|ကနေ|(?:က|မှ)(?![\u102b-\u103e]))`
   const is = finds(name).source
-  return new RegExp(`(?:${before}|(?:${kinds}) )${is}|${is}(?:${after}| (?:${kinds}))`, 'u').test(words)
+  return new RegExp(`(?:${before}|${ANY_FAMILY} )${is}|${is}(?:${after}| ${ANY_FAMILY})`, 'u').test(words)
 }
 
 /**
@@ -266,7 +342,7 @@ function isMeant(words: string, name: string): boolean {
 function placeOf(words: string, name: string): Place | null {
   const places = [...words.matchAll(finds(name))].map(({ index, 0: found }): Place => {
     const [before, after] = [words.slice(0, index), words.slice(index + found.length)]
-    if (/\b(?:from|off|leaves?) $/.test(before) || FROM.test(after)) return 'from'
+    if (LEAVES.test(before) || FROM.test(after)) return 'from'
     // "All Saya tasks".
     if (/^ (?:login |account )?tasks?\b/.test(after)) return 'from'
     if (/\b(?:tasks?|those|ones) (?:on|at|with|using|that use) $/.test(before) && /\bto\b/.test(after)) return 'from'
@@ -274,7 +350,8 @@ function placeOf(words: string, name: string): Place | null {
   })
   return (['to', 'at', 'from'] as const).find((place) => places.includes(place)) ?? null
 }
-const AFTER = `^ ?(?:login |account |အကောင့် ?)?`
+const LEAVES = new RegExp(`\\b(?:from|off|leaves?) (?:${ANY_FAMILY} )?$`)
+const AFTER = `^ ?(?:${ANY_FAMILY} ?)?(?:login |account |အကောင့် ?)?`
 const FROM = new RegExp(`${AFTER}(?:(?:ကနေ|က|မှ|ပေါ်က)(?![\u102b-\u103e])|(?:ပေါ်)?မှာ.{0,20}?(?:တဲ့|တာ))`, 'u')
 const AT = new RegExp(`${AFTER}(?:မှာ|ပေါ်)`, 'u')
 
@@ -319,6 +396,21 @@ function effortOf(wanted: string): Effort | null {
   return known && known !== 'ultracode' ? known : null
 }
 
+const EFFORT = '(?:extra high|x high|xhigh|low|medium|high|max)'
+/** An effort, or a word like one, that only says which tasks are meant, like "high priority tasks" or "from low". */
+const EFFORT_OF_TASKS = new RegExp(
+  [
+    `\\b(?:from|off) (?:effort )?${EFFORT}\\b(?: effort)?`,
+    `\\bpriority (?:is )?${EFFORT}\\b|\\b${EFFORT} priority\\b`,
+    `\\b${EFFORT} (?:(?!(?:all|the|my|these|those|every|for|on|in|of|to|with|and)\\b)[a-z0-9]+ ){0,3}(?:tasks?|projects?|agents?|ones)\\b`,
+    `\\b(?:tasks?|those|ones) (?:(?:that|which) (?:are |have |use )?)?(?:(?:on|at|with|using|of|in) )?(?:effort )?${EFFORT}\\b(?: effort)?(?= to\\b)`,
+    `\\b${EFFORT}\\b(?: effort)? ?(?:ကနေ|(?:က|မှ)(?![\\u102b-\\u103e])|(?:နဲ့|မှာ|ဖြစ်).{0,20}?(?:တဲ့|တာ))`,
+  ]
+    .join('|')
+    .normalize('NFC'),
+  'gu',
+)
+
 /** The efforts that the words name. The "high" of "extra high" is none of its own. */
 function effortsIn(words: string): Set<Effort> {
   const rest = words.replace(/\b(?:extra high|x high|xhigh)\b/g, ' , ')
@@ -348,17 +440,22 @@ function ownWords({ text, chips = [] }: { text: string; chips?: TextChip[] | und
  */
 function asking(text: string, everything: boolean, names: string[]): string {
   const lower = (words: string) => words.normalize('NFC').toLowerCase().replace(UNSEEN, '')
-  return names
-    .map((name) => lower(name).trim())
-    .filter((name) => /[.!?]\s|[။\n]/.test(name))
-    .reduce((rest, name) => rest.replaceAll(name, ' , '), lower(text))
-    .replace(/([:,၊–-])[ \t]*\n+/g, '$1 ')
-    .split(/(?<=[.!?])(?=\s)|(?<=။)|\n+/)
-    .filter((said) => {
-      const one = said.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '')
-      return SWITCH.test(one) && (!everything || EVERYTHING.test(one)) && !asksNothing(said)
-    })
-    .join(' ')
+  return (
+    names
+      .map((name) => lower(name).trim())
+      .filter((name) => /[.!?]\s|[။\n]/.test(name))
+      .reduce((rest, name) => rest.replaceAll(name, ' , '), lower(text))
+      // Who they write to is no project of that name.
+      .replaceAll('vecdo bot', ' ')
+      .replace(/(^|[.!?။\n]\s*)(?:(?:hey|hi|hello|ok|okay) )?vecdo ?(?:,|ရေ)/g, '$1 ')
+      .replace(/([:,၊–-])[ \t]*\n+/g, '$1 ')
+      .split(/(?<=[.!?])(?=\s)|(?<=။)|\n+/)
+      .filter((said) => {
+        const one = said.replace(/(?<=[\u1000-\u109f])\s+(?=[\u1000-\u109f])/g, '')
+        return SWITCH.test(one) && (!everything || EVERYTHING.test(one)) && !asksNothing(said)
+      })
+      .join(' ')
+  )
 }
 
 /** Letters that nobody sees. */

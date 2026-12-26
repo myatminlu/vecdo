@@ -542,7 +542,7 @@ test('what the user does after they wrote counts more than their words, also whi
     await client().request('turn.switch', { id, accountId: idOf('YEC'), model: 'sonnet', effort: 'low' })
   }
   await tell(ALL, between(choose, switches(EVERYTHING)))
-  expect(last(done()).not).toEqual([{ chatId: chosen.id, why: 'was changed by the owner since' }])
+  expect(last(done()).not).toEqual([{ chatId: chosen.id, why: 'was changed by you since' }])
   expect(await goesOn('Chosen')).toEqual({ login: 'YEC', model: 'sonnet', effort: 'low' })
   expect(await goesOn('Resting')).toEqual(NEW)
 
@@ -602,4 +602,42 @@ test('a login that waits for its turn is looked at again wherever a task goes on
   await vi.waitFor(async () => expect((await now('Runs')).next).toBeUndefined(), PATIENTLY)
   expect((await now('Runs')).lastTurn).toMatchObject({ accountId: idOf('Saya'), status: 'running' })
   expect(await typesOf(running.id)).not.toContain('turn.paused')
+})
+
+test('only those that work are switched when the user says so: also one that waits for a limit, and no finished one', async () => {
+  const world = await switchWorld({ goOnRetryMs: 50 })
+  const { client, plan, idOf, tell, runs, rests, task, now, goesOn, done, typesOf } = world
+  plan.tasks.set('Limited', atLimit)
+  plan.used.set('YEC', 100)
+  await client().request('account.check', { id: idOf('YEC') })
+  const [finished, running] = [await rests('Finished'), await runs('Running')]
+  const limited = await task('Limited', 'Limited now', { account: 'YEC' })
+  await vi.waitFor(async () => expect(await typesOf(limited.id)).toContain('turn.waits'), PATIENTLY)
+  plan.tasks.set('Limited', works)
+
+  // The bot neither leaves the finished ones out by itself, nor takes them where the user did not mean them.
+  const to = { everything: true, login: 'YEC Technology' }
+  const all = 'Switch all tasks to YEC Technology'
+  expect(await tell(all, switches({ ...to, working: true }))).toContain('Leave out working')
+  const some = 'အလုပ်လုပ်နေတဲ့ task အားလုံးကို YEC Technology ကို ပြောင်းပေးပါ'
+  expect(await tell(some, switches(to))).toContain('or set working')
+  expect(done()).toEqual([])
+
+  await tell(some, switches({ ...to, working: true }))
+  const moved = () => last(done()).moved.map(({ chatId, when }) => [chatId, when])
+  expect(moved().toSorted()).toEqual(
+    [
+      [running.id, 'step'],
+      [limited.id, 'soon'],
+    ].toSorted(),
+  )
+  expect(last(done()).not).toEqual([])
+  expect(await goesOn('Finished')).toEqual(OLD)
+  await vi.waitFor(async () => expect((await now('Limited')).lastTurn?.accountId).toBe(world.tech), PATIENTLY)
+
+  // "All" are the finished ones too, which nothing starts.
+  await tell(all, switches(to))
+  expect(moved()).toEqual([[finished.id, 'next']])
+  expect(await goesOn('Finished')).toEqual({ ...OLD, login: 'YEC Technology' })
+  expect((await now('Finished')).status).toBe('finished')
 })
