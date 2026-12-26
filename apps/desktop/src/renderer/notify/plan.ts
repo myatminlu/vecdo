@@ -139,6 +139,13 @@ export function waitingNote(decisions: Decision[], chats: Chat[], prefs: NotePre
   }
 }
 
+/**
+ * The tasks of goals, which the user hears of as the goal: that it is done or stuck. Who turned these notifications off
+ * would hear nothing then, so they get those of the tasks as without a goal.
+ */
+const toldAsGoals = (goals: ReadonlySet<string> | undefined, { kinds }: NotePrefs): ReadonlySet<string> =>
+  (kinds.bot && goals) || new Set()
+
 /** What changed that the user wants to hear of, and the notifications of decisions that no longer wait. */
 export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: Note[]; close: string[] } {
   const show: Note[] = []
@@ -153,6 +160,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
   }
 
   const quiet = after.unasked ?? null
+  const goals = toldAsGoals(after.goals, prefs)
   const earlier = new Map(before.chats.map((chat) => [chat.id, chat]))
   for (const chat of after.chats) {
     const was = earlier.get(chat.id)
@@ -163,7 +171,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     if (was && todo && todo.at !== asked?.at && todo.at === chat.rests?.since && prefs.kinds.needs)
       show.push(todoNote(chat, todo, prefs))
     const turn = chat.lastTurn
-    if (!was || !turn || was.lastTurn?.id !== turn.id || after.goals?.has(chat.id)) continue
+    if (!was || !turn || was.lastTurn?.id !== turn.id || goals.has(chat.id)) continue
     const worked = was.status === 'running' || was.status === 'waiting'
     const silent = { sound: false, actions: [], reply: false, group: chat.id }
     if (worked && chat.status === 'finished' && prefs.kinds.done && !after.looked?.has(chat.id)) {
@@ -211,7 +219,7 @@ export function changesOf(before: Seen, after: Seen, prefs: NotePrefs): { show: 
     const statusBefore = new Map(before.followUps.map(({ id, status }) => [id, status]))
     for (const { id, chatId, title, status, reason } of after.followUps) {
       if (status !== 'failed' || statusBefore.get(id) !== 'waiting') continue
-      if (quiet?.chats.has(chatId) || after.goals?.has(chatId)) continue
+      if (quiet?.chats.has(chatId) || goals.has(chatId)) continue
       show.push({
         id: `followup:${chatId}:${id}`,
         title: `${title} could not start`,
@@ -315,7 +323,7 @@ export function decidedNote(
   if (decision.way) return null
   const forUser = decision.byVecdo || decision.byDecider
   if (!prefs.kinds.decided || !forUser || decision.status !== 'answered') return null
-  if (goals.has(decision.chatId)) return null
+  if (toldAsGoals(goals, prefs).has(decision.chatId)) return null
   return {
     id: `decided:${decision.chatId}:${decision.id}`,
     title: decision.byDecider ? 'The Decider answered for you' : 'Vecdo answered for you',

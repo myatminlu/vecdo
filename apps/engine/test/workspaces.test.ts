@@ -23,9 +23,11 @@ import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { findPrograms } from '../src/platform.ts'
 import { Store } from '../src/store.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import {
   addAccount,
   collect,
@@ -1402,6 +1404,43 @@ test('a task may change other repositories of its project too, each in a folder 
   const asProject = await client.request('project.add', { id: randomUUID(), path: backend })
   const branches = await client.request('project.branches', { projectId: asProject.id })
   expect(branches.find(({ name }) => name === 'vecdo/payments-2')).toMatchObject({ workspaceId: id })
+})
+
+test('a commit is all that a task did only while its folders have nothing more, also those of other repositories', async () => {
+  const data = temporaryFolder()
+  const store = new Store(join(data, 'vecdo.db'))
+  onTestFinished(() => store.close())
+  const folders = [join(data, 'workspaces'), join(data, 'folders'), data] as const
+  const workspaces = new Workspaces(store, new Backups(join(data, 'backups')), ...folders)
+  const backend = temporaryRepository()
+  const project = await workspaces.addProject({ id: randomUUID(), path: temporaryRepository(), create: false })
+  await workspaces.setRepositories(project.id, [backend])
+  const more = { name: 'Payments', repositories: [backend] }
+  const { id, path, repositories } = await workspaces.create({ id: randomUUID(), projectId: project.id, ...more })
+  const other = repositories[0]?.path ?? ''
+  const commit = (folder: string) => {
+    git(folder, 'add', '--all')
+    git(folder, 'commit', '--quiet', '-m', 'Work')
+    return git(folder, 'rev-parse', 'HEAD')
+  }
+  writeFileSync(join(path, 'pay.txt'), 'one')
+  const pushed = commit(path)
+  expect(await workspaces.isAllIn(id, pushed)).toBe(true)
+  // Not committed, also where git was told to look away, and a new file.
+  writeFileSync(join(path, 'pay.txt'), 'two')
+  git(path, 'update-index', '--assume-unchanged', 'pay.txt')
+  expect(git(path, 'status', '--porcelain')).toBe('')
+  expect(await workspaces.isAllIn(id, pushed)).toBe(false)
+  writeFileSync(join(path, 'pay.txt'), 'one')
+  writeFileSync(join(path, 'new.txt'), 'new')
+  expect(await workspaces.isAllIn(id, pushed)).toBe(false)
+  // Committed and not pushed.
+  const next = commit(path)
+  expect([await workspaces.isAllIn(id, pushed), await workspaces.isAllIn(id, next)]).toEqual([false, true])
+  writeFileSync(join(other, 'api.txt'), 'new endpoint')
+  expect(await workspaces.isAllIn(id, next)).toBe(false)
+  commit(other)
+  expect(await workspaces.isAllIn(id, next)).toBe(false)
 })
 
 test('a task changes only other repositories of its project that have git and a commit, checked before it starts', async () => {

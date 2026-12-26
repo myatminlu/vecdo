@@ -1151,6 +1151,21 @@ export class Workspaces {
     return { head, clean: files === committed }
   }
 
+  /**
+   * Whether a commit is all that a task has done: its own folder has it with exactly its files, and nothing was changed
+   * in its folders of other repositories, of which that commit says nothing.
+   */
+  async isAllIn(workspaceId: string, commit: string): Promise<boolean> {
+    // Before every file is read, which takes long in a big folder.
+    if ((await this.head(workspaceId)) !== commit) return false
+    for (const { repository, path, base } of this.#parts(workspaceId)) {
+      if (!repository) continue
+      if ((await git(path, 'rev-parse', 'HEAD')) !== base || (await statusOf(path)) !== '') return false
+    }
+    const { head, clean } = await this.committed(workspaceId)
+    return clean && head === commit
+  }
+
   /** `tree` of the task's own folder with every file read again, for where it has to be that of a commit. */
   async treeAfresh(workspaceId: string): Promise<string> {
     return this.#afresh(this.#part(workspaceId))

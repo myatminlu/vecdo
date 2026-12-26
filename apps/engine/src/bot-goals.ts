@@ -17,7 +17,7 @@ import {
 } from '@vecdo/protocol'
 import { openAsks, stillOpen } from './asks.ts'
 import { plain, reportOf, wordsOf } from './goal-report.ts'
-import { isUnderWay, membersOf } from './managing.ts'
+import { isUnderWay, type Member, membersOf } from './managing.ts'
 import type { KnownGoal, KnownGoals, KnownPull, KnownPulls, KnownStep, Store } from './store.ts'
 import { readTodo, type WrittenGoal } from './vecdo-bot-board.ts'
 import { count, upperFirst } from './vecdo-bot-lines.ts'
@@ -31,7 +31,10 @@ import { endedAs, notFine, type Stands, standsNow } from './while-away.ts'
 // - The bot ticks a step, or its task says that it is done. Neither counts by itself: the task has to have ended, nothing
 //   that the engine knows may speak against it, and without a check that passed it is "not tested" and never "done".
 // - A check of before counts for what came after. It does not once a later turn was cut off or stopped, whose work nobody
-//   checked, nor does what GitHub said before the task ended.
+//   checked. What GitHub said counts only for the last turn, also of a pull request that was merged, and only where the
+//   folder of the task then had exactly that commit and nothing besides (`KnownPull.covers`).
+// - A main chat says that it is done while a task that it split off failed, was stopped or was never tested. Each of them
+//   counts like a step of its own, whatever the main chat checked itself.
 // - The bot takes a goal or a step off its list. Then what the engine cannot prove was not done, and the report says so.
 // - The bot writes the list anew. A goal stays the same one by its name, its tasks and its steps, so that nothing is told
 //   twice, and what was told is written down before it is said, so that a restart tells it no second time.
@@ -68,6 +71,8 @@ const SLOW_MS = 5 * MINUTE
 const ASKS_MS = 15 * MINUTE
 /** Not two lines of one goal, nor two notifications of any, closer together than this. */
 export const GATHERS_MS = 10 * MINUTE
+/** GitHub is not asked about the same task again sooner, like when it gave no answer. */
+const ASKS_AGAIN_MS = MINUTE
 /** A goal that was taken off the list while something still ran in it is waited for this long. */
 const LEAVES_MS = 24 * 60 * MINUTE
 /** A goal that is over is known for this long, so that it is no new one when the bot writes it again. */
@@ -86,6 +91,8 @@ type By = { user: true } | { asked: boolean }
 
 const NOTHING = { done: 0, untested: 0, out: 0, stuck: 0, dropped: 0 }
 const OPEN: StepNow = { is: 'open', what: 'Not started', at: null, until: null, pull: null }
+/** How the tasks of a main chat hold it up, the worst first. Those that are over do not. */
+const HOLDS_UP: readonly StepNow['is'][] = ['stuck', 'look', 'waits', 'checks', 'works', 'open']
 
 /** The same text whatever its spaces and capitals are. */
 const same = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase()
@@ -114,6 +121,11 @@ export class BotGoals {
   #read: string | null = null
   /** What the checks of a chat came to, by its last turn, which does not change any more. */
   readonly #tested = new Map<string, { of: string; is: Tested['here'] }>()
+  /** Which chats split off tasks, and those tasks, read once for each look, because every step asks for its own. */
+  #leads: ReadonlySet<string | null> = new Set()
+  readonly #members = new Map<string, Member[]>()
+  /** When GitHub was last to be asked for the task of a chat. */
+  readonly #askedFor = new Map<string, number>()
 
   constructor(store: Store) {
     this.#store = store
@@ -170,17 +182,18 @@ export class BotGoals {
 
   /** The chats of the steps that are not over, whose pull requests GitHub is asked about like those of the bot's tasks. */
   chats(): string[] {
+    this.#readTasks()
     const list = this.#store.getGoals()?.list ?? []
     const open = list.filter(({ gone, reportedAt }) => !gone || reportedAt === null)
     const steps = open.flatMap((goal) => goal.steps.filter(({ now: { is } }) => !isStepOver(is)))
-    return [...new Set(steps.flatMap(({ chatId }) => chatId ?? []))]
+    return [...new Set(steps.flatMap(({ chatId }) => (chatId ? this.#withTasks(chatId) : [])))]
   }
 
   /**
    * What is new in the goals: the lines for the chat of the bot, each written down as told before it is given. Not while
-   * the bot works, because it is about to change its list then. `isUsers`: the user wrote to the bot in its last turn.
+   * the bot works, because it is about to change its list then. `wroteAt`: when the user last wrote to the bot.
    */
-  follow(todo: string, known: GoalsKnown, now: number, isUsers: boolean): GoalNews {
+  follow(todo: string, known: GoalsKnown, now: number, wroteAt: () => number | null): GoalNews {
     this.wrote(todo, now)
     const state = this.#store.getGoals()
     if (!state) return { say: [], ask: [] }
@@ -190,9 +203,7 @@ export class BotGoals {
     const looked = this.#look(known, now)
     for (const one of looked) {
       const { goal } = one
-      // What is stuck is told anew once the user said something about it.
-      if (isUsers && goal.stuckAt !== null) goal.stuckAt = null
-      const told = goal.gone ? this.#leaves(one, looked, now) : this.#goesOn(one, known, now)
+      const told = goal.gone ? this.#leaves(one, looked, now) : this.#goesOn(one, known, now, wroteAt)
       if (told !== 'forget') list.push(goal)
       if (told === 'forget' || told === null) continue
       say.push(told)
@@ -263,6 +274,7 @@ export class BotGoals {
   // ---- How it stands ----
 
   #look(known: GoalsKnown, now: number): Looked[] {
+    this.#readTasks()
     const list = this.#store.getGoals()?.list ?? []
     const pulls = new Map(known.pulls.list.map((pull) => [pull.workspaceId, pull]))
     /** The tasks of the steps that are still to be done. */
@@ -304,21 +316,25 @@ export class BotGoals {
         : { is: 'stuck', what: 'Its task was deleted', ...words }
       return { ...step, now: is }
     }
-    const turnId = chat.lastTurn?.id ?? null
+    const turnId = this.#turnsOf(chat)
+    const isSameWork = step.turnId !== null && isWithin(turnId, step.turnId)
     const pull = pulls.get(workspace.id)
     // A goal that is off the list has no ticks of its own any more: what is proven counts, and the last tick.
     const proven = isGone && !ticked ? this.#stands(chat, workspace, true, pull, known, now) : null
     const is = proven?.is === 'done' ? proven : this.#stands(chat, workspace, ticked, pull, known, now)
     if (!isStepOver(is.is)) {
       // Work that began again after its report is told again when it is done.
-      return { ...step, now: is, told: step.told && (ticked || step.turnId === null || step.turnId === turnId) }
+      return { ...step, now: is, told: step.told && (ticked || step.turnId === null || isSameWork) }
     }
     // What proved it is not there any more, like the word of GitHub, which is kept for two weeks, and nothing went on since.
-    const wasDone = step.now.is === 'done' && step.turnId === turnId && is.is === 'untested'
+    const wasDone = step.now.is === 'done' && isSameWork && is.is === 'untested'
     return { ...step, now: wasDone ? { ...step.now, pull: is.pull ?? step.now.pull } : is, turnId }
   }
 
-  /** How the step of a task stands. `ticked`: the bot says that it is done, which is needed and never enough. */
+  /**
+   * How the step of a task stands. `ticked`: the bot says that it is done, which is needed and never enough. `above`: the
+   * main chats that it is looked at for.
+   */
   #stands(
     chat: Chat,
     workspace: Workspace,
@@ -326,6 +342,7 @@ export class BotGoals {
     pull: KnownPull | undefined,
     known: GoalsKnown,
     now: number,
+    above: readonly string[] = [],
   ): StepNow {
     const { status, lastTurn: turn } = chat
     const at = turn?.endedAt ?? chat.updatedAt
@@ -370,60 +387,76 @@ export class BotGoals {
       return as(theirs || ended.until ? 'waits' : 'stuck', ended)
     }
     if (this.#store.wasUndone(chat.id)) return step('look', 'What it changed was undone')
-    if (isUnderWay(this.#store, { chat, workspace })) return step('works', 'Its tasks go on', turn.createdAt)
+    if (this.#leads.has(chat.id) && isUnderWay(this.#store, { chat, workspace }))
+      return step('works', 'Its tasks go on', turn.createdAt)
     if (pull?.state === 'closed') {
       return step('look', `Its pull request #${pull.number} was closed and not merged`, pull.since)
     }
     const against = notFine(events, at, pull, null)
     if (against) return as('look', against)
-    const tested = this.#testedOf(chat, at, pull)
+    const tested = this.#testedOf(chat, pull)
     if (tested.here === 'failed') return step('look', 'Its last checks did not pass')
     // One that was put away is not asked about any more, so what GitHub said last does not hold it up for long.
     const isAsked = workspace.archivedAt === null || (pull && now - pull.at < ASKS_MS)
     if (pull?.state === 'running' && isAsked)
       return step('checks', `GitHub still checks its pull request #${pull.number}`, pull.since)
+    const parts = this.#partsOf(chat, known, now, [...above, chat.id])
+    const [worst] = HOLDS_UP.flatMap((is) => parts.filter((part) => part.is === is))
+    if (worst) return step(worst.is, `One of its tasks: ${worst.what}`, worst.at ?? at, worst.until)
     if (!ticked) return step('open', 'Its task ended, and Vecdo Bot looks at it')
     if (this.#isAsking(chat, workspace, pull, known, now)) return step('checks', 'Vecdo asks GitHub about it')
+    const untested = parts.filter(({ is }) => is === 'untested').length
+    if (untested > 0) return step('untested', `What ${untested} of its tasks did is not tested`)
     if (tested.here === 'passed' || tested.github) {
       const where = tested.github ? (tested.here === 'passed' ? 'here and on GitHub' : 'on GitHub') : ''
       return step('done', `Checks passed${where && ` ${where}`}`)
     }
-    return this.#byItsTasks(chat, known.pulls.list) ?? step('untested', 'Not tested')
+    // A main chat that has a pull request of its own did something itself, which nothing tested.
+    if (parts.length > 0 && !pull) return step('done', 'The checks of its tasks passed')
+    return step('untested', 'Not tested')
   }
 
-  /** What came of the tasks of a main chat, which did nothing itself that was checked. `null`: that does not prove it. */
-  #byItsTasks(main: Chat, known: readonly KnownPull[]): StepNow | null {
-    const members = membersOf(this.#store, main.id)
-    if (members.length === 0) return null
-    const at = main.lastTurn?.endedAt ?? main.updatedAt
-    const all = members.map(({ chat, workspace }) => {
-      const pull = known.find(({ workspaceId }) => workspaceId === workspace.id)
-      const ended = chat.lastTurn?.endedAt ?? chat.updatedAt
-      if (chat.status !== 'finished' || !chat.lastTurn) return 'none'
-      const events = this.#store.endsOf([chat.lastTurn.id]).get(chat.lastTurn.id) ?? []
-      const { here, github } = this.#testedOf(chat, ended, pull)
-      if (here === 'failed' || notFine(events, ended, pull, null)) return 'failed'
-      return here === 'passed' || github ? 'passed' : 'none'
+  #readTasks(): void {
+    const own = this.#store.listWorkspaces().filter(({ archivedAt }) => archivedAt === null)
+    this.#leads = new Set(own.map(({ leadChatId }) => leadChatId))
+    this.#members.clear()
+  }
+
+  /** The tasks that a chat split off, as they were when this look began. */
+  #tasksOf(chatId: string): Member[] {
+    if (!this.#leads.has(chatId)) return []
+    const known = this.#members.get(chatId) ?? membersOf(this.#store, chatId)
+    this.#members.set(chatId, known)
+    return known
+  }
+
+  /** How the tasks stand that a main chat split off, each by the same rule as a step that the bot ticked. */
+  #partsOf(main: Chat, known: GoalsKnown, now: number, above: readonly string[]): StepNow[] {
+    return this.#tasksOf(main.id).flatMap(({ chat, workspace }) => {
+      if (above.includes(chat.id)) return []
+      const pull = known.pulls.list.find(({ workspaceId }) => workspaceId === workspace.id)
+      return [this.#stands(chat, workspace, true, pull, known, now, above)]
     })
-    if (all.includes('failed')) {
-      return {
-        is: 'look',
-        what: 'The checks or the review of one of its tasks did not pass',
-        at,
-        until: null,
-        pull: null,
-      }
-    }
-    if (all.includes('none')) return null
-    return { is: 'done', what: 'The checks of its tasks passed', at, until: null, pull: null }
+  }
+
+  /** A chat with all the tasks below it, however deep they go. */
+  #withTasks(chatId: string, above: readonly string[] = []): string[] {
+    if (above.includes(chatId)) return []
+    const below = this.#tasksOf(chatId).flatMap(({ chat }) => this.#withTasks(chat.id, [...above, chatId]))
+    return [chatId, ...below]
+  }
+
+  /** The last turns of a chat and of the tasks below it, by which it is known whether something went on there since. */
+  #turnsOf({ id, lastTurn }: Chat): string | null {
+    const [, ...below] = this.#withTasks(id)
+    const turns = below.flatMap((chatId) => this.#store.findChat(chatId)?.lastTurn?.id ?? [])
+    return lastTurn ? [lastTurn.id, ...turns].join(' ') : null
   }
 
   /** Whether the work of a task that ended was tested: by the checks that Vecdo ran, or by those on GitHub. */
-  #testedOf(chat: Chat, endedAt: number, pull: KnownPull | undefined): Tested {
-    // What GitHub said before the task ended says nothing of what it did after that.
-    const github =
-      pull !== undefined &&
-      (pull.state === 'merged' ? pull.passed === true : pull.state === 'green' && pull.at >= endedAt)
+  #testedOf(chat: Chat, pull: KnownPull | undefined): Tested {
+    // Also those of one that was merged say nothing of what the task did after that, nor of what it did not push.
+    const github = pull?.passed === true && pull.covers !== undefined && pull.covers === chat.lastTurn?.id
     return { here: this.#checksOf(chat), github }
   }
 
@@ -463,30 +496,35 @@ export class BotGoals {
     now: number,
   ): boolean {
     const at = lastTurn?.endedAt ?? updatedAt
-    if (archivedAt !== null || copy || pull?.state === 'merged' || now - at >= ASKS_MS) return false
+    if (archivedAt !== null || copy || now - at >= ASKS_MS) return false
     return Math.max(askedAt(id) ?? 0, pull?.at ?? 0) < at
   }
 
-  /** The chats whose steps wait for a word of GitHub. */
-  #toAsk(looked: readonly Looked[], { askedAt }: GoalsKnown, now: number): string[] {
-    const chats = looked.flatMap(({ goal }) =>
-      goal.gone && goal.reportedAt !== null
-        ? []
-        : goal.steps.flatMap(({ chatId, ticked, now: { is } }) =>
-            chatId && ticked && is === 'checks' ? [chatId] : [],
-          ),
-    )
-    return [...new Set(chats)].filter((id) => {
+  /** The chats whose steps wait for a word of GitHub, those of the tasks of a main chat too. */
+  #toAsk(looked: readonly Looked[], known: GoalsKnown, now: number): string[] {
+    const steps = looked.flatMap(({ goal }) => (goal.gone && goal.reportedAt !== null ? [] : goal.steps))
+    const chats = steps.flatMap(({ chatId, now: { is } }) => (chatId && is === 'checks' ? this.#withTasks(chatId) : []))
+    const ask = [...new Set(chats)].filter((id) => {
       const chat = this.#store.findChat(id)
-      const at = chat?.status === 'finished' ? chat.lastTurn?.endedAt : null
-      return chat && at && now - at < ASKS_MS && (askedAt(chat.workspaceId) ?? 0) < at
+      const workspace = chat?.status === 'finished' ? this.#store.findWorkspace(chat.workspaceId) : undefined
+      const pull = known.pulls.list.find(({ workspaceId }) => workspaceId === workspace?.id)
+      if (!chat || !workspace || !this.#isAsking(chat, workspace, pull, known, now)) return false
+      // What it says is followed again at once, so without this a GitHub that gives no answer would be asked all the time.
+      return now - (this.#askedFor.get(id) ?? 0) >= ASKS_AGAIN_MS
     })
+    for (const id of ask) this.#askedFor.set(id, now)
+    return ask
   }
 
   // ---- What is told ----
 
   /** What there is to say of a goal of the list. It changes the goal to one of which that was said. */
-  #goesOn({ goal, now: stands }: Looked, known: GoalsKnown, now: number): GoalEvent | null {
+  #goesOn(
+    { goal, now: stands }: Looked,
+    known: GoalsKnown,
+    now: number,
+    wroteAt: () => number | null,
+  ): GoalEvent | null {
     const { steps } = goal
     const fresh = steps.filter(({ told, now: { is } }) => !told && isStepOver(is))
     if (steps.length > 0 && steps.every(({ now: { is } }) => isStepOver(is))) {
@@ -495,12 +533,12 @@ export class BotGoals {
     }
     if (fresh.length > 0 && (goal.saidAt === null || now - goal.saidAt >= GATHERS_MS)) {
       for (const step of fresh) step.told = true
-      Object.assign(goal, { saidAt: now, stuckAt: null })
+      goal.saidAt = now
       const words = fresh.map(({ chatId, text, now: { is } }) => ({ text: this.#quoted(chatId, text), is }))
       return this.#event(goal, 'step', stepWords(words, goalCounts(steps)))
     }
     const { stuck } = stands
-    if (!stuck || goal.stuckAt !== null || now - stuck.at < known.tellStuckMs) return null
+    if (!stuck || now - stuck.at < known.tellStuckMs || !isUntold(goal, known.tellStuckMs, now, wroteAt)) return null
     goal.stuckAt = now
     return this.#event(goal, 'stuck', `Nothing has gone on here for ${lasted(now - stuck.at)}. ${stuck.what}.`)
   }
@@ -524,7 +562,7 @@ export class BotGoals {
 
   #ends(goal: KnownGoal, did: 'done' | 'dropped', now: number): GoalEvent {
     for (const step of goal.steps) step.told = true
-    Object.assign(goal, { saidAt: now, reportedAt: now, stuckAt: null })
+    Object.assign(goal, { saidAt: now, reportedAt: now })
     const counts = goalCounts(goal.steps)
     const report = reportOf(this.#store, goal, now)
     return {
@@ -544,6 +582,25 @@ export class BotGoals {
 }
 
 type GoalEvent = Extract<TurnEvent, { type: 'goal' }>
+
+/** Whether all of these turns are among those of before: nothing went on since, also when a task was put away. */
+const isWithin = (turns: string | null, before: string) =>
+  (turns ?? '').split(' ').every((id) => before.split(' ').includes(id))
+
+/** When something last went on in a goal. That the computer slept, or that the bot looked at it, is nothing of it. */
+const movedAt = ({ moved, saidAt, steps }: KnownGoal) =>
+  Math.max(moved, saidAt ?? 0, ...steps.map(({ now }) => now.at ?? 0))
+
+/**
+ * Whether the user was not told yet that nothing goes on in a goal. Told once for each time that it stands still: again
+ * only when something went on since, or when the user wrote to the bot and then nothing did for as long once more.
+ */
+function isUntold(goal: KnownGoal, tellMs: number, now: number, wroteAt: () => number | null): boolean {
+  const { stuckAt } = goal
+  if (stuckAt === null || movedAt(goal) > stuckAt) return true
+  const wrote = wroteAt()
+  return wrote !== null && wrote > stuckAt && now - wrote >= tellMs
+}
 
 /** Those that are on the list are the last ones that were taken off it. */
 const goneAt = ({ gone }: KnownGoal) => gone?.at ?? Number.MAX_SAFE_INTEGER
@@ -627,7 +684,7 @@ function goalNow(goal: KnownGoal, known: GoalsKnown, now: number): GoalNow {
     null
   const isTheirs = held !== null || waits.length > 0
   const isLater = full !== null || (problem !== null && problem.until !== null)
-  const moved = Math.max(goal.moved, known.awakeSince, ...states.map(({ at }) => at ?? 0))
+  const moved = Math.max(movedAt(goal), known.awakeSince)
   const isStuck = !goesOn && !isTheirs && !isLater && !known.busy && now - moved >= known.stuckMs
   const what = wrong?.what ?? problem?.what ?? 'Vecdo Bot has not begun the next step'
   return { ...all, why, stuck: isStuck ? { at: moved, what } : null }

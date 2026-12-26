@@ -359,9 +359,10 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
 
 /**
  * A pull request as GitHub said it at the last look, and since when it is so. `passed`: its checks were green on this
- * commit, which its state does not say any more once it is merged.
+ * commit, which its state does not say any more once it is merged. `covers`: the last turn of its task, when the folders
+ * of the task then had exactly this commit and nothing besides, so that the word of GitHub is about all that it did.
  */
-export type KnownPull = BotPull & { since: number; passed?: boolean }
+export type KnownPull = BotPull & { since: number; passed?: boolean; covers?: string }
 
 /** The pull requests that the engine looked at, and since when GitHub gives no answer, `null` while it does. */
 export interface KnownPulls {
@@ -378,7 +379,10 @@ export interface KnownStep {
   /** When the bot wrote or ticked it, or took the tick away. */
   moved: number
   now: StepNow
-  /** The last turn of its task when it was over, so that what was proven then stays proven while nothing goes on there. */
+  /**
+   * The last turn of its task when it was over, with those of the tasks below it, so that what was proven then stays
+   * proven while nothing goes on there.
+   */
   turnId: string | null
   /** The chat said that it is done, which it says once. */
   told: boolean
