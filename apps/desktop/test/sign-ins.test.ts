@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Family } from '@vecdo/protocol'
+import type { Account, Family, SignInState } from '@vecdo/protocol'
 import { act, createElement, type ReactElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
@@ -41,8 +41,8 @@ const accountOf = (id: string, family: Family, more: Partial<Account> = {}): Acc
 })
 const signedIn = { signedIn: true, email: 'saya@example.com', plan: 'Max', models: [], limits: [] }
 
-/** An engine whose sign-ins never end by themselves. */
-function engine(accounts: Account[] = []) {
+/** An engine whose sign-ins never end by themselves. `how`: how they get their answer, where a code can be one. */
+function engine(accounts: Account[] = [], how: { state: SignInState | null } = { state: null }) {
   const calls: [string, unknown][] = []
   const answers: ((account: Partial<Account>) => void)[] = []
   const client = {
@@ -55,6 +55,10 @@ function engine(accounts: Account[] = []) {
         return new Promise((resolve) => answers.push(resolve))
       }
       if (method === 'account.stopLogin') return new Promise(() => {})
+      if (method === 'account.signInState') return how.state
+      if (method === 'account.signInByCode') how.state = { by: 'code', why: 'asked' }
+      if (method === 'account.signInCode' && (params as unknown as { code: string }).code.startsWith('http'))
+        throw new Error('That is an address.')
       return accounts.find(({ id }) => id === params.id)
     },
   } as unknown as EngineClient
@@ -110,6 +114,64 @@ test('Accounts: a sign-in that waits has Try again and Cancel, and the row is fr
   expect(asked('account.stopLogin')).toEqual([{ id: 'one' }, { id: 'one' }])
   expect(document.body.textContent).not.toContain('Waiting for your browser')
   expect(buttons()).toContain('Sign in')
+})
+
+/** Until the window asked the engine again how the sign-in gets its answer. */
+const looked = () => act(() => new Promise((resolve) => setTimeout(resolve, 1_100)))
+const type = async (text: string) => {
+  const field = document.querySelector<HTMLInputElement>('input[placeholder="Paste the code"]')
+  if (!field) throw new Error('no field for the code')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+test('Accounts: a sign-in whose browser does not come back goes on with a code, which the window forgets', async () => {
+  const antigravity = accountOf('one', 'antigravity', { home: '/own' })
+  const { client, asked } = engine([antigravity], { state: { by: 'browser', why: null } })
+  await show(page(client, [antigravity]))
+  await press('Sign in')
+  expect(buttons()).not.toContain('Use a code instead') // not before the engine says that it can
+  await looked()
+  expect(document.body.textContent).toContain('Does the browser show an error instead of coming back?')
+  await press('Use a code instead')
+  expect(asked('account.signInByCode')).toEqual([{ id: 'one' }])
+  await looked()
+  expect(document.body.textContent).toContain('Waiting for the code')
+  expect(document.body.textContent).toContain('copy it and paste it here')
+  // The user asked for it, so nothing says that the computer is in the way.
+  expect(document.body.textContent).not.toContain('This computer does not let the browser come back')
+  await type('http://localhost:4321/auth/callback')
+  await press('Continue')
+  expect(document.querySelector('[role=alert]')?.textContent).toBe('That is an address.')
+  await type(' a-code ')
+  await press('Continue')
+  expect(asked('account.signInCode').at(-1)).toEqual({ id: 'one', code: ' a-code ' })
+  expect(document.querySelector<HTMLInputElement>('input[aria-label="Code of the sign-in page"]')?.value).toBe('')
+  expect(document.querySelector('[role=alert]')).toBeNull()
+  // A new sign-in asks for a new code, also when nothing came of the one before.
+  await press('Try again')
+  await looked()
+  await type('another-code')
+  await press('Continue')
+  expect(asked('account.signInCode').at(-1)).toEqual({ id: 'one', code: 'another-code' })
+})
+
+test('Add an account: where nothing gets back to the agent, the dialog asks for the code by itself and says why', async () => {
+  // The account of Antigravity that was never signed in, whose id is another one than that of the dialog.
+  const there = accountOf('there', 'antigravity', { home: '/own' })
+  const { client, asked } = engine([there], { state: { by: 'code', why: 'unreachable' } })
+  await show(createElement(AddAccount, { state: { client }, start: 'antigravity', onClose: () => {} }))
+  await press('Connect account')
+  await looked()
+  expect(asked('account.signInState')).toEqual([{ id: 'there' }])
+  expect(document.body.textContent).toContain(
+    'This computer does not let the browser come back to the agent by itself.',
+  )
+  await type('a-code')
+  await press('Continue')
+  expect(asked('account.signInCode')).toEqual([{ id: 'there', code: 'a-code' }])
 })
 
 test('Accounts: a sign-in that began in the setup shows there too, and is cancelled there', async () => {
