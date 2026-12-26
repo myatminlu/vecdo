@@ -2451,7 +2451,7 @@ export function hostGuard(windows: Guard | null = null): Guard {
   return () => {
     throw new NoGuard(
       process.platform === 'win32'
-        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Agents run here only in a project with Full access.'
+        ? 'This Windows has no data guard, which Windows 11 24H2 with the update of October 2026 has. Update Windows to get it, or turn on Full access in the settings of the project: its agents then work without a guard, as in your own terminal.'
         : 'Agents and the programs of MCP servers can only run on macOS and Windows 11 for now, because the data guard needs it',
     )
   }
