@@ -30,6 +30,7 @@ import {
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
+import { giveWay, givingWay } from './give-way.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
 import { isWindows, startable } from './platform.ts'
@@ -197,6 +198,14 @@ interface Options {
   openBrowser(url: string): Promise<void>
   /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
   figmaApp?(): boolean
+}
+
+/** A server on this computer, which gives way like the agents that use it, with what it starts, like a browser. */
+class ServerTransport extends StdioClientTransport {
+  override async start(): Promise<void> {
+    await super.start()
+    giveWay(this.pid)
+  }
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -887,11 +896,12 @@ export class McpServers {
         withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
         settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
       )
-      const [command = '', ...args] = this.#options.guard(isWindows ? startable(program, env.PATH) : program, [
+      const guarded = this.#options.guard(isWindows ? startable(program, env.PATH) : program, [
         folder,
         ...server.folders,
       ])
-      const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
+      const [command = '', ...args] = givingWay(guarded)
+      const transport = new ServerTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
       transport.stderr?.on('data', (data) => {
         live.stderr = (live.stderr + data).slice(-ERROR_LENGTH)

@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { RequestError } from '@vecdo/protocol'
+import { giveWay, givingWay } from './give-way.ts'
 import { withoutSecrets } from './masking.ts'
 import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
 import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
@@ -56,7 +57,11 @@ export class AgentProcess {
   readonly #child: ChildProcessWithoutNullStreams
   readonly #closed: Promise<void>
 
-  constructor(command: string[], { cwd, env }: { cwd: string; env: Record<string, string | undefined> }) {
+  /** `givesWay`: whether it and all it starts leave the processor to the user first (give-way.ts), like every agent. */
+  constructor(
+    command: string[],
+    { cwd, env, givesWay = true }: { cwd: string; env: Record<string, string | undefined>; givesWay?: boolean },
+  ) {
     // On Windows the helper keeps the CLI and what it starts in a job, which ends with the helper: when it is stopped,
     // and when the engine ends, which ends the helper. Windows has no sh for the watcher below.
     const [file = '', ...args] = isWindows ? jobbed(command) : command
@@ -64,7 +69,7 @@ export class AgentProcess {
     const watched = !isWindows && runnable(file)
     const child = (
       watched
-        ? spawn('/bin/sh', ['-c', START, file, ...args], {
+        ? spawn('/bin/sh', ['-c', START, ...(givesWay ? givingWay([file, ...args]) : [file, ...args])], {
             cwd,
             env,
             detached: true,
@@ -87,6 +92,7 @@ export class AgentProcess {
     child.stdin.on('error', () => {}) // the CLI can end while we write to it, `lines` reports that
     const { pid } = child
     if (pid === undefined) return
+    if (givesWay) giveWay(pid)
     agentFolders.set(pid, cwd)
 
     // The end of fd 3 that keeps the watcher waiting. Closing it, or the end of the engine, ends the group.
@@ -148,7 +154,8 @@ export async function runLogin(
   waitMs = LOGIN_TIMEOUT_MS,
 ): Promise<LoginEnd> {
   signal?.throwIfAborted()
-  const login = new AgentProcess(command, { cwd: homedir(), env })
+  // The browser that it may open is the user's, and would keep a lower priority for as long as it runs.
+  const login = new AgentProcess(command, { cwd: homedir(), env, givesWay: false })
   const stop = () => login.kill(KILL_LOGIN_AFTER_MS)
   let waited: number | null = null
   const timer = setTimeout(() => {
