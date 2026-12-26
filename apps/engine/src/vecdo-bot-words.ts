@@ -200,12 +200,12 @@ export function heldNote(holding: Holding): string {
     holding.bot !== null && 'The owner has stopped you and all your tasks.',
   ].filter(Boolean)
   const buttons = buttonsOf(holding).map((button) => `"${button}"`)
-  return `${holds.join(' ')} You may answer them, but you cannot start, write to or stop a task until they press ${buttons.join(' and ')} in the app, or write to you here that it goes on: then use resume_tasks.`
+  return `${holds.join(' ')} You may answer them, but you cannot start, write to or stop a task until they press ${buttons.join(' and ')} in the app.`
 }
 
 /** Why it may not write to a task that the user paused, with how that one goes on. */
 export const pausedNote = (name: string): string =>
-  `${name} is paused by the owner, and only they let it go on: with Continue in its chat, or when they tell you so here, with resume_tasks.`
+  `${name} is paused by the owner, and only they let it go on, with Continue in its chat.`
 
 /** Words of a task or of something it read, so that no line of them can be taken for one of Vecdo. */
 export const untrusted = (text: string): string =>

@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import {
   type Account,
+  buttonsOf,
   type Chat,
   type ChatStatus,
   type Decision,
+  holdingOf,
   isPaused,
   methods,
   type Params,
   type Project,
   RESUME_ALL,
-  RESUME_BOT,
   todoOf,
   type VoiceAction,
   type VoiceHere,
@@ -320,9 +321,11 @@ export class VoiceTools {
       throw new VoiceRefused(`${name} is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      const alone = this.#store.heldWithBot(chat.id) ? `"${RESUME_BOT}"` : 'Continue in its chat'
-      const button = this.#store.held() ? `"${RESUME_ALL}"` : alone
-      throw new VoiceRefused(`${name} is paused. Only a click on ${button} lets it go on.`, { open: workspace.id })
+      // "Pause all" and the stop of Vecdo Bot each have a button of their own, and one does not end the other.
+      const bot = this.#store.heldWithBot(chat.id) ? this.#store.getBot() : null
+      const buttons = buttonsOf(holdingOf(this.#store.getPause(), bot)).map((button) => `"${button}"`)
+      const button = buttons.join(' and ') || 'Continue in its chat'
+      throw new VoiceRefused(`${name} is paused. Only a click lets it go on: ${button}.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)
