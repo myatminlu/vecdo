@@ -171,6 +171,15 @@ test('questions are answered with the arrows, a number or own words', async () =
   await sees('I would run it now: git push origin main && npm publish && vercel deploy --prod')
 })
 
+test('a command that would run outside the guard says how it ended in it', async () => {
+  const { open } = await setup()
+  const { sees, send } = await open()
+  await send('run touch it — fails: Operation not permitted')
+  await sees(/I would run it now: touch it\s+Done in/)
+  await send(`tool run_outside_guard ${JSON.stringify({ command: 'touch it', why: 'It is blocked' })}`)
+  await sees(/the guard seems to have stopped it\. It\s+printed:\s+“Operation\s+not\s+permitted”/)
+})
+
 test('the clock of a turn stands still while it waits for an answer, and the question says how long it waited', async () => {
   const { open } = await setup()
   const { sees, send, text } = await open()

@@ -161,7 +161,7 @@ test('a task that it leads carries what it finds in the history, and a command o
   const { quiet, start, mark, plan, decided, answer, has } = await outsideWorld()
   const [web, task] = await Promise.all([quiet('Web', READS), quiet('Task')])
   const outside = tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })
-  plan.tasks.set('Find', uses(tool('search_history', { query: 'install.txt' }), outside))
+  plan.tasks.set('Find', uses(tool('search_history', { query: 'install.txt' }), outside, outside))
   plan.answers.push([{ answer: PERMISSION.once }])
   await start(task.id, 'Find it')
   const asked = await decided('Run outside the data guard', ({ bot }) => bot?.did === 'left')

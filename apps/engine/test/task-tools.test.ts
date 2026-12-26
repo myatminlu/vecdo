@@ -722,6 +722,13 @@ notOnWindowsYet(
     const here = await task('Simulator')
     const run = (command: string, why = 'The simulator is outside the guard') =>
       tool('run_outside_guard', { command, why })
+    /** It was tried in the guard before, which stopped it: only then is it asked. */
+    const blocked = (command: string) => here.say(`run ${command} — fails: Operation not permitted`)
+
+    // Before that nobody is asked, and its agent is told to try it.
+    expect(await here.say(run('pwd; echo booted; exit 3'))).toContain('did not see this command run in the guard')
+    expect(await client.request('decision.list', {})).toEqual([])
+    await blocked('pwd; echo booted; exit 3')
 
     // Once: it runs in the folder of the task, as the user, and the project stays guarded.
     const start = here.say(run('pwd; echo booted; exit 3'))
@@ -732,6 +739,7 @@ notOnWindowsYet(
       title: 'Run outside the data guard',
       detail: 'pwd; echo booted; exit 3',
       about: 'The simulator is outside the guard',
+      tried: { state: 'blocked', said: 'Operation not permitted' },
     })
     expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
     expect(asked.also).toEqual([])
@@ -742,12 +750,14 @@ notOnWindowsYet(
 
     // Refused: nothing runs, and the agent hears not to get around it.
     const marker = join(here.workspace.path, 'ran.txt')
+    await blocked(`touch ${marker}`)
     const refusing = here.say(run(`touch ${marker}`))
     await answerIn(here.chat.id, 'Not now, use the guard')
     expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
     expect(existsSync(marker)).toBe(false)
 
     // Full access: it runs, the project keeps it, and the next one asks nothing.
+    await blocked('echo first')
     const full = here.say(run('echo first'))
     await answerIn(here.chat.id, FULL_ACCESS)
     expect(await full).toContain(`The user gave ${project.name} Full access`)

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createWriteStream, rmSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
@@ -36,12 +36,14 @@ import {
   type SharedFolder,
   type TextChip,
   type ToolKind,
+  type TriedInGuard,
   type Turn,
   type TurnEvent,
   type Woke,
   type WordsPlace,
 } from '@vecdo/protocol'
 import type { AgentAdapter, AgentRun, Permission, Question, TurnInput } from './adapter.ts'
+import { asidesOfTask, isAsideOutside, settleRan, waitsElsewhere, waitsOutside } from './around-aside.ts'
 import { asksBefore } from './asks.ts'
 import { type Attachments, type Kept, textChips } from './attachments.ts'
 import type { Authority } from './authority.ts'
@@ -72,6 +74,8 @@ import {
   aboutSecrets,
   andList,
   answeredFor,
+  asidesNote,
+  asideWords,
   askedAbout,
   attachedFiles,
   BEGUN_ASKED,
@@ -86,6 +90,7 @@ import {
   cutFindings,
   cutOff,
   cutOffBy,
+  DROPPED_WORDS,
   didNotEnd,
   fixesReviewRequest,
   gaveUp,
@@ -119,6 +124,8 @@ import {
   sharedFolders,
   spendAside,
   TITLE_INSTRUCTIONS,
+  TRIED_FIRST,
+  TRY_FIRST,
   takenOver,
   titleRequest,
   UNDONE,
@@ -142,8 +149,10 @@ import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
+import { skipsTrial, Tried } from './tried.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { filesText } from './vecdo-bot-files.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 import { accessOf, botRules, closedFor, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
@@ -168,6 +177,8 @@ type StoppedFor = 'task' | 'bot' | null
 const stopMarks = (agent: StoppedFor) => (agent ? { byTask: true, ...(agent === 'bot' ? { byBot: true } : {}) } : {})
 
 type Running = {
+  /** Whether Docker works in its guard, through the filter of Vecdo. */
+  docker: boolean
   /** What an agent with this conversation missed before the turn, for the one that the user switches to. */
   before: (session: Session | null) => string
   /** The message that started the turn as its agent gets it, with where its files and folders are. */
@@ -449,6 +460,8 @@ export class Runner {
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
   readonly #unguarded = new Set<string>()
+  /** What agents ran in the guard, and how it ended, as the engine saw it (tried.ts). */
+  readonly #tried = new Tried()
   #decider: Decider | null = null
   #openHere: OpenHere | null = null
   /** What a turn goes on with by itself when it ends, see `goOnAfter`. */
@@ -867,6 +880,7 @@ export class Runner {
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
+        this.#asidesNote(params.chatId, by) +
         whoWrites(by) +
         (quote ? repliesTo(quote) : '') +
         askedAbout({ text: params.text, about: params.about ?? null }) +
@@ -924,10 +938,19 @@ export class Runner {
         const answer = await this.#decisions.ask(turn, question, id)
         return (inWords && answeredFor(this.#store.getDecision(id), answer)) || answer
       },
-      permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
+      permit: async (
+        command: string,
+        said?: string | null,
+        about?: string | null,
+        shell?: Dialect,
+      ): Promise<Permission> => {
+        // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
+        const folder = said ?? undefined
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
         if (instead) return { allowed: false, message: instead.message }
+        const waits = this.waitsForUser(turn, command, said)
+        if (waits) return { allowed: false, message: waits }
         return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
       },
     }
@@ -938,6 +961,7 @@ export class Runner {
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes },
+      docker: input.docker !== null,
       // A turn that Vecdo goes on with after a restart keeps the tries of the one that was cut off.
       tries:
         (by === 'vecdo' || by === 'moved') && lastTurn?.status === 'interrupted' ? this.#triesOf(lastTurn) : noTries(),
@@ -1117,7 +1141,8 @@ export class Runner {
     const bot = this.#isBot(turn.chatId)
     const said = bot
       ? note + this.#toBot(params, files, folders, by, quote)
-      : whoWrites(by) +
+      : this.#asidesNote(turn.chatId, by) +
+        whoWrites(by) +
         (quote ? repliesTo(quote) : '') +
         askedAbout({ text, about }) +
         this.#mentions(text, cwd, by) +
@@ -1138,6 +1163,43 @@ export class Runner {
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */
   isUnguarded(turnId: string): boolean {
     return this.#unguarded.has(turnId)
+  }
+
+  /**
+   * What an agent hears in place of its command, which waits for the user, or which they do not want: in another task
+   * that wanted it, or in this one to run outside the guard (around-aside.ts). `null`: it is asked about as any other.
+   * `folder`: as `permit` has it. `outside`: it is asked to run outside the guard now, which says itself how it stands.
+   */
+  waitsForUser(turn: Turn, command: string, folder?: string | null, outside = false): string | null {
+    const { id, chatId } = turn
+    const waits = outside || this.isUnguarded(id) ? null : waitsOutside(this.#store, chatId, command, folder)
+    if (waits) return waits === 'dropped' ? DROPPED_WORDS : asideWords(false)
+    return waitsElsewhere(this.#store, turn, command, folder)
+  }
+
+  /** What another agent that writes to a task cannot change: its steps that wait for the user. */
+  #asidesNote(chatId: string, by: TurnBy): string {
+    return by === 'task' || by === 'bot' ? asidesNote(asidesOfTask(this.#store, chatId)) : ''
+  }
+
+  /**
+   * How a command ended in the guard of a turn before somebody is asked to let it run outside of it, or what its agent
+   * does first instead, once, so that nobody is asked for what the guard allows (tried.ts), as the owner asked on
+   * 2026-12-26. `null`: that says nothing here. `asks`: the line is asked for more than the guard, so to try it first
+   * would ask twice, where somebody is asked.
+   */
+  tries({ id, chatId }: Turn, command: string, shell: Dialect, asks: boolean): string | TriedInGuard | null {
+    const running = this.#running.get(id)
+    if (!running || this.isUnguarded(id) || skipsTrial(command, { docker: running.docker, dialect: shell })) return null
+    // Where it would run outside of it too (`run_outside_guard`).
+    const { path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const tried = this.#tried.of(chatId, command, path, shell)
+    if (tried.state === 'refused') return null
+    if (tried.state === 'blocked' || (asks && !this.#store.withoutAsking(chatId))) return tried
+    if (isAsideOutside(this.#store, chatId, command) || !this.#tried.isNew(id, command, path, shell)) return tried
+    const turn = this.#store.findTurn(id)
+    if (turn) this.#notice(turn, `${TRIED_FIRST[tried.state]}: ${inLine(this.#store.hides(chatId, command), 300)}`)
+    return TRY_FIRST[tried.state]
   }
 
   /** What a task reads of another one carries what that one read from outside (authority.ts). */
@@ -2732,6 +2794,7 @@ export class Runner {
       ...{ done: Promise.resolve(), over: Promise.resolve(), clock: null, leave: () => {}, left: null },
       ...{ check: null, toldChecking: '', declined: false },
       ...{ pausing: null, safe: null, settle: null, wake: null, own: new Set<string>(), resumes: null },
+      docker: false,
       tries: noTries(),
     }
     const stop = () => {
@@ -3316,6 +3379,8 @@ export class Runner {
     /** The steps that wait for a permission of the user, so they have not run, and those whose step is not known. */
     const asking = new Set<string>()
     let askingUnnamed = 0
+    /** The commands that were let run, by their step, until they end. */
+    const letRun = new Map<string, { command: string; folder: string | null }>()
     running.makeWay = () => {
       if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
     }
@@ -3366,6 +3431,15 @@ export class Runner {
           timer.refresh()
           input.log(line)
         },
+        ended: (tool, ok, printed) => {
+          // Shown to the user when they are asked, so without what is secret in it, of which nothing is kept here.
+          const hide = (line: string) => hideInChat(line, { fence: null }, () => null, 0, known())
+          const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
+          const step = letRun.get(tool)
+          letRun.delete(tool)
+          if (step && ok && state !== 'blocked')
+            settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
+        },
         ask: (question, inWords) => {
           const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.
@@ -3385,6 +3459,11 @@ export class Runner {
             if (tool) asking.delete(tool)
             else askingUnnamed--
           }
+          const refused = !permission.allowed || running.stoppedBy !== null
+          const at = folder === null ? null : resolve(input.cwd, folder ?? '')
+          if (tool && !input.readOnly && !this.isUnguarded(turn.id))
+            this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
+          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at })
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)

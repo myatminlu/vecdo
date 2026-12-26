@@ -134,12 +134,13 @@ export function insteadWords(
 
 /** What was set aside, as its own decision tells it, for a task whose chat shows it: like the list has it. */
 export function asideOf(decision: Decision): BotAside | null {
-  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside } = decision
+  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside, tried } = decision
   if (!aside) return null
   return {
     ...{ decisionId, workspaceId: '', chatId, name: '', project: '', category, title, detail, about, also },
     consequence,
     backup: backup ? { kept: backup.kept, text: backup.text } : null,
+    ...(tried ? { tried } : {}),
     ...{ why: aside.why ?? decision.bot?.left ?? null, times: aside.times, at: aside.at },
     ...(aside.folder ? { folder: aside.folder } : {}),
     ...(asksThen(decision) ? { asks: true } : {}),

@@ -1159,6 +1159,34 @@ export const Aside = z.object({
 export type Aside = z.infer<typeof Aside>
 
 /**
+ * How a command ended in the guard before somebody was asked to let it run outside of it, as the engine saw it itself and
+ * never as an agent says it. `blocked`: the guard stopped it, as its words say. `failed`: it failed without such words.
+ * `ran`: it ended well. `runs`: it has not ended yet. `untried`: it did not run in the guard. `said`: the line of what it
+ * printed that shows it, which any program can print, so it is no word of Vecdo and allows nothing.
+ */
+export const TriedInGuard = z.object({
+  state: z.enum(['blocked', 'failed', 'ran', 'runs', 'untried']),
+  said: z.string().nullable(),
+})
+export type TriedInGuard = z.infer<typeof TriedInGuard>
+
+/**
+ * The same in words, for who decides. `printed`: what the command printed there, which every client shows as that and
+ * apart from the words of Vecdo.
+ */
+export function triedInWords({ state, said }: TriedInGuard): { words: string; printed: string | null } {
+  if (state === 'untried') return { words: 'Vecdo did not see it tried in the guard.', printed: null }
+  if (state === 'runs') return { words: 'It began in the guard, and Vecdo did not see it end.', printed: null }
+  if (state === 'ran')
+    return { words: 'It ended well in the guard, and its agent wants it outside all the same.', printed: null }
+  const failed =
+    state === 'blocked'
+      ? 'Tried in the guard first, and the guard seems to have stopped it.'
+      : 'Tried in the guard first, and it failed there, maybe for another reason than the guard.'
+  return { words: said ? `${failed} It printed:` : failed, printed: said }
+}
+
+/**
  * What Vecdo Bot does by itself because the user allowed the same again and again, as the owner decided on 2026-12-19
  * (R6): the engine counts it from the user's own answers in an app, and no model writes or judges it. `rule`: what can
  * be undone is a kind of action or a tool, and what cannot is exactly one command line.
@@ -1310,6 +1338,11 @@ export const Decision = z.object({
    * nobody has to be asked (`BotAnswer.way` says it for one that Vecdo Bot leads). Older engines do not say it.
    */
   way: Way.nullable().optional(),
+  /**
+   * A command that would run outside the guard: how it ended in the guard before. Not there for what no guard lets run,
+   * like the Simulator, where somebody said no to it in the guard, and from older engines.
+   */
+  tried: TriedInGuard.optional(),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -3917,6 +3950,8 @@ export const BotAside = z.object({
   also: z.array(z.object({ category: DecisionCategory, title: z.string() })).optional(),
   consequence: z.string().nullable().optional(),
   backup: z.object({ kept: z.boolean(), text: z.string() }).nullable().optional(),
+  /** How it ended in the guard, see `Decision.tried`. */
+  tried: TriedInGuard.optional(),
   /** They are asked when its task comes to it, so letting it do that allows nothing yet, see `LetDo`. */
   asks: z.boolean().optional(),
   /** Its task is the user's own, which works with full permission, and none that Vecdo Bot leads. */

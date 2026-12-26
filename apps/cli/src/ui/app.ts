@@ -64,6 +64,7 @@ import {
   describeTakenOut,
   dollars,
   pauseWords,
+  triedLine,
 } from '../print.ts'
 import { focusIn, Reading } from '../reading.ts'
 import {
@@ -379,6 +380,8 @@ class App {
           0,
         ).render(width)
       : []
+    // How a command that would run outside the guard ended in it.
+    const tried = decision.tried ? new Text(quiet(triedLine(decision.tried)), 1, 0).render(width).slice(0, 4) : []
     // How long it has waited for the user, above it like in the app: here, and never on the clock of the status line.
     const waits = botLooks(decision) ? 'Vecdo Bot looks first' : 'Waiting for your answer'
     const waited = new Text(quiet(`${waits} · ${duration(Date.now() - decision.createdAt)}`), 1, 0)
@@ -391,7 +394,7 @@ class App {
       : []
     const several = decision.multiple ? [quiet('   Several are possible, like 1,3')] : []
     return [
-      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup, ...bot],
+      ...['', ...waited.render(width), ...title, ...consequence, ...also, ...backup, ...tried, ...bot],
       ...[...about, ...detail, ...options, ...several],
     ]
   }

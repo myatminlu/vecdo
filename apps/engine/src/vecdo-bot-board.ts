@@ -200,6 +200,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     goals: goalsOf(todo, all),
     aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
       const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, bot, aside } = decision
+      const { tried } = decision
       const chat = chats.find(({ id }) => id === chatId)
       if (!chat || !aside) return []
       const { workspaceId, name, project } = taskOf(chat)
@@ -216,6 +217,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
           },
           ...(isCut ? { cut: true } : {}),
           backup: backup ? { kept: backup.kept, text: backup.text } : null,
+          ...(tried ? { tried } : {}),
           asks: asksThen(decision, store.teachesOf(decisionId)),
           ...(led.has(chatId) ? {} : { own: true }),
           ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },

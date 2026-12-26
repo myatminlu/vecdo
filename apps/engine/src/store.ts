@@ -3185,9 +3185,10 @@ export class Store {
   }
 
   /** The migration has given every older decision an account, so the turn is only a net. */
-  #withAccount({ accountId, teaches: _teaches, ...decision }: typeof decisions.$inferSelect): Decision {
+  #withAccount({ accountId, teaches, ...decision }: typeof decisions.$inferSelect): Decision {
     return {
       ...decision,
+      ...(teaches?.tried && { tried: teaches.tried }),
       accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
     }
   }
@@ -3385,6 +3386,26 @@ export class Store {
     const step = [eq(decisions.category, category), eq(decisions.title, title), eq(decisions.also, also)]
     const folder = this.teachesOf(id)?.folder ?? null
     return this.#asideIn(chatId, detail, folder, [state], [...step, ne(decisions.id, id)]).at(-1)
+  }
+
+  /** What was set aside and stands so, of one task or of the others of its project that are open, the oldest first. */
+  asidesOf(chatId: string, states: Aside['state'][], others = false): Decision[] {
+    const { projectId } = this.getWorkspace(this.getChat(chatId).workspaceId)
+    const there = this.#db
+      .select({ id: chats.id })
+      .from(chats)
+      .innerJoin(workspaces, eq(chats.workspaceId, workspaces.id))
+      .where(and(eq(workspaces.projectId, projectId), isNull(workspaces.archivedAt), isNull(workspaces.deletedAt)))
+    const whose = others
+      ? and(ne(decisions.chatId, chatId), inArray(decisions.chatId, there))
+      : eq(decisions.chatId, chatId)
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(inArray(ASIDE_STATE, states), whose))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map((row) => this.#withAccount(row))
   }
 
   /** What stands so about this line of a task in this folder, the oldest first. */

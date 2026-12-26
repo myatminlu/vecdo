@@ -4,6 +4,7 @@ import { isPermission } from '../decisions/plan.ts'
 import { Button } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import { commandOf } from '../task/decisions.ts'
+import { Tried } from '../task/Tried.tsx'
 import { VecdoLine } from '../task/WakeLine.tsx'
 import styles from './AsideList.module.css'
 import {
@@ -159,7 +160,7 @@ function AsideRow({
   const detail = decision?.detail ?? aside.detail
   const facts = asideFacts(aside, decision?.authority)
   // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
-  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts]))
+  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts, aside.tried]))
   if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (
@@ -213,6 +214,7 @@ function AsideRow({
         </div>
       </div>
       {detail && (isPermission({ category }) ? <Command detail={detail} folder={folder} /> : <p>{detail}</p>)}
+      {aside.tried && <Tried tried={aside.tried} />}
       {unread && <p>Only its beginning is here. Open its task to read all of it and to let it.</p>}
       {facts.map((fact) => (
         <p key={fact}>{fact}</p>

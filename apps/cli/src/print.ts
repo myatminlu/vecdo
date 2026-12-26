@@ -63,7 +63,9 @@ import {
   STILL_GUARDED,
   type StatusKind,
   shownSoFar,
+  type TriedInGuard,
   type TurnEvent,
+  triedInWords,
   triggerWords,
   unguardedWords,
   type Workspace,
@@ -999,12 +1001,19 @@ function describeEnd(
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
+/** How a command ended in the guard, in one line, with what it printed in quotes. */
+export function triedLine(tried: TriedInGuard): string {
+  const { words, printed } = triedInWords(tried)
+  return printed ? `${words} “${printed}”` : words
+}
+
 export function printDecision(decision: Decision): void {
   const { about, detail, options, multiple } = decision
   for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
   if (detail) console.log(dim(detail))
+  if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)
     // Its picture, which the app shows on the choice: here where it is.

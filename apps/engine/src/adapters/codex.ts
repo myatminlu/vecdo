@@ -479,6 +479,8 @@ async function* follow(
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
       tokens.read(message)
       if (message.method === 'mcpServer/startupStatus/updated') heardSignIn(message.params ?? {}, input)
+      const result = codexResult(message)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {
@@ -751,7 +753,7 @@ async function answerRequest(
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
       const tool = typeof params.itemId === 'string' ? params.itemId : undefined
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
+      const permission = await permit(params.command ?? '', params.cwd ?? null, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }
@@ -917,6 +919,14 @@ function skillsRead(item: Json, folders: string[], cwd: string): { skills: strin
     (action) => typeof action?.path !== 'string' || !isInside(resolve(cwd), resolve(where, action.path)),
   )
   return { skills, only: skills.length > 0 && outside && actions.every((action) => of(action) !== null) }
+}
+
+/** How a command of Codex ended, with what it printed. One that was refused did not run. */
+export function codexResult({ method, params }: Json): { tool: string; ok: boolean; printed: string } | null {
+  const item = method === 'item/completed' ? params?.item : null
+  if (item?.type !== 'commandExecution' || typeof item.id !== 'string' || item.status === 'declined') return null
+  const ok = item.status !== 'failed' && (item.exitCode ?? 0) === 0
+  return { tool: item.id, ok, printed: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '' }
 }
 
 /** Nothing for items that are not tools, like messages and reasoning. */

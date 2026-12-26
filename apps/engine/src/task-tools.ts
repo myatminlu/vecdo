@@ -20,6 +20,7 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asidesOfTask } from './around-aside.ts'
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
@@ -34,6 +35,7 @@ import {
   answeredFor,
   HELD_THERE,
   handedArtifacts,
+  handedAsides,
   repositoryComing,
   repositoryOpened,
   savedSecret,
@@ -764,7 +766,7 @@ export class TaskTools {
   async #newTask(caller: Caller, asked: Asked): Promise<string> {
     const plan = this.#plan(caller, asked)
     if (this.#isLed(caller)) this.#bot.mayStart(1, 1)
-    const text = asked.task + this.#handed(caller, asked.artifacts)
+    const text = asked.task + this.#handed(caller, asked.artifacts) + this.#asides(caller)
     const where = plan.create.from ? `, from ${plan.create.from}` : ''
     await this.#allow(
       caller,
@@ -799,7 +801,7 @@ export class TaskTools {
       }
     })
     if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length)
-    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts))
+    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts) + this.#asides(caller))
     const lines = plans.map(
       (plan, n) =>
         `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
@@ -927,7 +929,7 @@ export class TaskTools {
       throw new Refused(
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
-    const message = said + this.#handed(caller, artifacts)
+    const message = said + this.#handed(caller, artifacts) + this.#asides(caller)
     const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const last = turn ?? own
@@ -1155,8 +1157,12 @@ export class TaskTools {
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
     if (!unguarded || led) {
+      // Neither for another task whose step waits for the user, nor before it was tried in the guard.
+      const waits = this.#runner.waitsForUser(caller.turn, command, undefined, true)
+      if (waits) throw new Refused(waits)
+      const tries = (asks: boolean) => this.#runner.tries(caller.turn, command, shell, asks)
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
       if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
@@ -1240,6 +1246,11 @@ export class TaskTools {
         `These could not be moved:\n${failed.map(({ path, why: reason }) => `- ${path}: ${reason}`).join('\n')}`,
     ]
     return lines.filter(Boolean).join('\n\n')
+  }
+
+  /** What another task is told of the steps of this one that wait for the user, so that it does none of them for it. */
+  #asides(caller: Caller): string {
+    return this.#toldOthers(caller, handedAsides(asidesOfTask(this.#store, caller.turn.chatId)))
   }
 
   /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
