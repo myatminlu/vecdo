@@ -365,10 +365,8 @@ export class VecdoBot implements BotWakes {
     const chat = chatId ? this.#store.findChat(chatId) : undefined
     if (!chat?.lastTurn || !this.#isOn() || chat.status === 'running' || chat.status === 'waiting') return
     try {
-      const { id, endedAt } = chat.lastTurn
-      const wrote = this.#store.userWroteIn(id)
-      const isUsers = wrote !== null && now - (endedAt ?? wrote) < this.#delays.stuckMs
-      const { say, ask } = this.#goals.follow(this.notes.todo, this.#goalsKnown(now), now, isUsers)
+      const wroteAt = () => this.#store.ownerWords(chat.id, 1).at(-1)?.at ?? null
+      const { say, ask } = this.#goals.follow(this.notes.todo, this.#goalsKnown(now), now, wroteAt)
       for (const event of say) if (event.type === 'goal' && this.#say(event)) this.#log('goal', event.text)
       if (ask.length > 0) void this.#pulls.look(ask, now).then(() => this.#touch())
     } catch (error) {

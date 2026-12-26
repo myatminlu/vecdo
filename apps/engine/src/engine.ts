@@ -516,7 +516,13 @@ export async function startEngine(
   const vecdoBot = new VecdoBot({
     ...{ store, workspaces, runner, pauses, computer, released, skills, notes: join(dataDir, 'context') },
     rules: () => context.rulesForAll(),
-    pulls: (ended) => new BotPulls({ store, github, ended, origin: (id) => workspaces.origin(id) }),
+    pulls: (ended) => {
+      const folders = {
+        origin: (id: string) => workspaces.origin(id),
+        isAllIn: (id: string, commit: string) => workspaces.isAllIn(id, commit),
+      }
+      return new BotPulls({ store, github, ended, ...folders })
+    },
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.

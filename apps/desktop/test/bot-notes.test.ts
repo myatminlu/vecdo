@@ -185,3 +185,20 @@ test('a step that fails on the way to a goal calls nobody, and a task of no goal
   other.says(goalOf('works', true), chatOf('failed'))
   expect(shown.map(({ title }) => title)).toEqual(['Checkout stopped'])
 })
+
+test('who turned the notifications of Vecdo Bot off hears of the tasks of a goal as of any other', async () => {
+  const { says, decides } = await start(chatOf('running'))
+  const { setNotePrefs } = await import('../src/renderer/notify/prefs.ts')
+  const { DEFAULT_PREFS } = await import('../src/renderer/notify/plan.ts')
+  const answered = { id: 'd-1', chatId: 'chat-1', status: 'answered', byVecdo: true, title: 'Which?' } as const
+  says(goalOf('works'))
+  decides(answered)
+  expect(shown).toEqual([])
+  act(() => setNotePrefs({ ...DEFAULT_PREFS, kinds: { ...DEFAULT_PREFS.kinds, bot: false } }))
+  says(goalOf('works'), chatOf('running'))
+  decides(answered)
+  says(goalOf('stuck'), chatOf('failed'))
+  // Nothing tells them of the goal itself.
+  says({ ...goalOf('stuck'), goalNews: { at: NOW, title: 'Vecdo Bot: 1 goal stuck', text: 'It is so.', stuck: true } })
+  expect(shown.map(({ title }) => title)).toEqual(['Vecdo answered for you', 'Checkout stopped'])
+})

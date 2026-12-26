@@ -206,7 +206,9 @@ test('what the checks of a commit come to', () => {
 /** The pull request of one task, as GitHub says it, which an engine that began anew looks at again (`open`). */
 function pullOfOne() {
   const workspace = { id: 'w', projectId: 'p', branch: 'vecdo/a', archivedAt: null as number | null, copy: false }
-  const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: {} }
+  const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
+  /** What the folder of the task has: the commit that it is on, and how often it was read. */
+  const folder = { commit: 'one', read: 0 }
   let kept: KnownPulls = { list: [], silent: null }
   const store = {
     findChat: () => chat,
@@ -223,6 +225,10 @@ function pullOfOne() {
     new BotPulls({
       store,
       origin: async () => 'https://github.com/owner/cafe-app.git',
+      isAllIn: async (_workspaceId: string, commit: string) => {
+        folder.read++
+        return commit === folder.commit
+      },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
       github: {
         pullRequestOf: async () => {
@@ -233,7 +239,7 @@ function pullOfOne() {
         ci: async () => [{ name: 'test', state: github.checks }] as never,
       },
     })
-  return { workspace, chat, github, heard, open }
+  return { workspace, chat, folder, github, heard, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -259,6 +265,35 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('what GitHub says of a pull request is about the work of a turn only where its folder has nothing more', async () => {
+  const { chat, folder, github, open } = pullOfOne()
+  const pulls = open()
+  const covers = async (at: number) => {
+    await pulls.look(['c'], at)
+    return pulls.known().list[0]?.covers ?? null
+  }
+  expect([await covers(2_000), folder.read]).toEqual([null, 0])
+  github.checks = 'pass'
+  // Its agent still works.
+  chat.lastTurn.status = 'running'
+  expect([await covers(3_000), folder.read]).toEqual([null, 0])
+  // It has something that was not pushed, which is read once for this turn and this commit.
+  Object.assign(folder, { commit: 'two' })
+  chat.lastTurn.status = 'finished'
+  expect([await covers(4_000), await covers(5_000), folder.read]).toEqual([null, null, 1])
+  github.sha = 'two'
+  expect([await covers(6_000), await covers(7_000), folder.read]).toEqual(['t1', 't1', 2])
+  // Merged, and the task goes on after that: it is looked at again, and what GitHub said is not about that turn.
+  github.state = 'MERGED'
+  expect(await covers(8_000)).toBe('t1')
+  expect(pulls.known().list[0]).toMatchObject({ state: 'merged', passed: true })
+  Object.assign(folder, { commit: 'three' })
+  Object.assign(chat, { updatedAt: 9_000, lastTurn: { id: 't2', status: 'finished' } })
+  expect(await covers(10_000)).toBe(null)
+  // None of it is for clients.
+  expect(pulls.list(0)[0]).not.toHaveProperty('covers')
 })
 
 test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {

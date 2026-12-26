@@ -31,11 +31,15 @@ export class BotPulls {
   readonly #store: Store
   readonly #github: Pick<GitHub, 'pullRequestOf' | 'ci'>
   readonly #origin: (workspaceId: string) => Promise<string | null>
+  /** Whether a commit is all that a task has done in its folders. */
+  readonly #isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
   /** The checks of a pull request have ended, or it was merged or closed. */
   readonly #ended: (pull: BotPull, chatId: string) => void
   readonly #known: Map<string, KnownPull>
   /** When GitHub was last asked for the pull request of a task, also where there is none. */
   readonly #asked = new Map<string, number>()
+  /** The turn and the commit for which the folders of a task had more than its pull request, so that it is read once. */
+  readonly #more = new Map<string, string>()
   /** Since when GitHub gives no answer. */
   #silent: number | null
   #looking: Promise<void> | null = null
@@ -47,11 +51,13 @@ export class BotPulls {
     store: Store
     github: Pick<GitHub, 'pullRequestOf' | 'ci'>
     origin: (workspaceId: string) => Promise<string | null>
+    isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
     ended: (pull: BotPull, chatId: string) => void
   }) {
     this.#store = parts.store
     this.#github = parts.github
     this.#origin = parts.origin
+    this.#isAllIn = parts.isAllIn
     this.#ended = parts.ended
     const { list, silent } = this.#store.getPulls()
     this.#known = new Map(list.map((pull) => [pull.workspaceId, pull]))
@@ -71,7 +77,7 @@ export class BotPulls {
         return !isOver(pull) || pull.since >= from
       })
       .toSorted((a, b) => b.number - a.number)
-      .map(({ since: _since, passed: _passed, ...pull }) => pull)
+      .map(({ since: _since, passed: _passed, covers: _covers, ...pull }) => pull)
   }
 
   /** All that it knows, also of tasks that were put away since, each with since when it is so. */
@@ -124,7 +130,9 @@ export class BotPulls {
         // One that was not known yet may be so for long: not later than its task last did something.
         const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
         const passed = pull.state === 'merged' ? wasGreen || pull.passed : pull.state === 'green'
-        this.#known.set(workspace.id, { ...pull, since, passed })
+        const covers = passed ? await this.#covers(chat.id, pull, before) : undefined
+        if (this.#closed) return
+        this.#known.set(workspace.id, { ...pull, since, passed, ...(covers ? { covers } : {}) })
         if (!same && pull.state !== 'running' && pull.state !== 'none') this.#ended(pull, chat.id)
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
@@ -140,6 +148,29 @@ export class BotPulls {
     for (const [id, pull] of this.#known)
       if (!this.#store.findWorkspace(id) || (isOver(pull) && now - pull.at > ENDED_MS)) this.#known.delete(id)
     this.#store.setPulls(this.known())
+  }
+
+  /**
+   * The last turn of a task, when what GitHub says of this commit is about all that the task has done until its end.
+   * `undefined`: it works, or it has something that is not committed or not pushed, or Vecdo cannot tell.
+   */
+  async #covers(
+    chatId: string,
+    { workspaceId, sha }: BotPull,
+    before: KnownPull | undefined,
+  ): Promise<string | undefined> {
+    const ended = () => {
+      const turn = this.#store.findChat(chatId)?.lastTurn
+      return turn && turn.status !== 'running' ? turn.id : undefined
+    }
+    const turnId = ended()
+    if (!turnId || (before?.covers === turnId && before.sha === sha)) return turnId
+    const of = `${turnId} ${sha}`
+    if (this.#more.get(workspaceId) === of) return undefined
+    const isAll = await this.#isAllIn(workspaceId, sha).catch(() => null)
+    if (isAll === false) this.#more.set(workspaceId, of)
+    // It may have begun to work again while its files were read.
+    return isAll === true && ended() === turnId ? turnId : undefined
   }
 
   async #one(

@@ -104,6 +104,18 @@ test('what the bot ticks although its task failed is not done, and the user is c
   clock.ahead += 3 * HOUR
   await settled()
   expect(goalsIn(chat.events)).toHaveLength(1)
+  // A word of the user does not bring it back at once, and a line of it does not bring the next one.
+  await tell('What is it?')
+  await settled()
+  clock.ahead += 5 * MINUTE
+  await settled()
+  expect(goalsIn(chat.events)).toHaveLength(1)
+  clock.ahead += 50 * MINUTE
+  await vi.waitFor(() => expect(goalsIn(chat.events)).toHaveLength(2), PATIENTLY)
+  await settled()
+  clock.ahead += 5 * MINUTE
+  await settled()
+  expect(goalsIn(chat.events)).toHaveLength(2)
 })
 
 test('a goal that the bot takes off its list too early is told as given up, and one that the user takes off is not', async () => {

@@ -73,12 +73,19 @@ function setup(first = '') {
     turn(made.chatId, at, ...events)
     return made
   }
+  /** What GitHub said of a pull request that has all that the last turn of its task did. */
   const pull = (workspaceId: string, state: BotPull['state'], at: number, more: object = {}) => {
-    const it = { number: 7, title: 'It', url: 'https://github.com/o/shop/pull/7', sha: 'a', project: 'shop' }
+    const last = store.listChats(workspaceId).at(-1)?.lastTurn
+    const it = {
+      ...{ number: 7, title: 'It', url: 'https://github.com/o/shop/pull/7', sha: 'a', project: 'shop' },
+      ...{ passed: state === 'green', ...(last && last.status !== 'running' ? { covers: last.id } : {}) },
+    }
     known.pulls.list = known.pulls.list.filter((one) => one.workspaceId !== workspaceId)
     known.pulls.list.push({ workspaceId, ...it, state, since: at, at, ...more })
   }
   let todo = first
+  /** When the user last wrote to the bot. */
+  let wrote: number | null = null
   const goals = { it: new BotGoals(store) }
   goals.it.begin(todo, known, now)
   const write = (words: string, by: Parameters<BotGoals['wrote']>[2] = { asked: false }) => {
@@ -89,16 +96,20 @@ function setup(first = '') {
     now = at
     return goals.it.board(todo, [], known, at)
   }
-  const follow = (at = now, isUsers = false) => {
+  const news = (at = now) => {
     now = at
-    return goals.it.follow(todo, known, at, isUsers).say.flatMap((event) => (event.type === 'goal' ? [event] : []))
+    return goals.it.follow(todo, known, at, () => wrote)
   }
+  const follow = (at?: number) => news(at).say.flatMap((event) => (event.type === 'goal' ? [event] : []))
   return {
     ...{ store, known, task, turn, did, pull, write, board, follow, account },
     /** The steps of the first goal, short. */
     steps: (at?: number) => board(at)[0]?.steps.map(({ now: is }) => `${is?.is}: ${is?.what}`),
-    said: (at?: number, isUsers?: boolean) =>
-      follow(at, isUsers).map(({ did: what, text: words }) => `${what}: ${words}`),
+    said: (at?: number) => follow(at).map(({ did: what, text: words }) => `${what}: ${words}`),
+    asks: (at?: number) => news(at).ask,
+    says: (at: number) => {
+      wrote = at
+    },
     news: () => store.getGoals()?.news ?? null,
     at: (time: number) => {
       now = time
@@ -348,13 +359,51 @@ test('only a goal in which nothing goes on is stuck, and that is told once', () 
   expect(said(BEGAN + 61 * MINUTE)).toEqual(['stuck: Nothing has gone on here for 1 h. Failed.'])
   expect(news()).toMatchObject({ title: 'Vecdo Bot: 1 goal stuck', stuck: true })
   expect(said(BEGAN + 5 * HOUR)).toEqual([])
-  // Once more after the user wrote, and nothing went on since.
-  expect(said(BEGAN + 6 * HOUR, true)).toHaveLength(1)
   // What waits for the user calls them by itself.
   turn(chatId, BEGAN + 7 * HOUR)
   store.pauseTurn(store.findChat(chatId)?.lastTurn as never, 'user', false)
   expect(stuck(BEGAN + 12 * HOUR)).toBe(null)
   expect(board()[0]?.now?.why?.what).toBe('Paused by you, until you resume it')
+})
+
+test('a message of the user tells what is stuck once more at most, and only when nothing went on after it', () => {
+  const { did, write, said, says, known } = setup()
+  const { id } = did('One', BEGAN, failed('invalid', 'It broke'))
+  write(`# Shop\n- [ ] First (${id})`)
+  expect(said(BEGAN + HOUR)).toHaveLength(1)
+  says(BEGAN + 2 * HOUR)
+  // Every look in the time after it, like those that a new line in the chat brings itself.
+  for (let second = 0; second < 5; second++) expect(said(BEGAN + 2 * HOUR + second * 1_000)).toEqual([])
+  expect(said(BEGAN + 2 * HOUR + 49 * MINUTE)).toEqual([])
+  expect(said(BEGAN + 2 * HOUR + 50 * MINUTE)).toEqual(['stuck: Nothing has gone on here for 2 h 49 min. Failed.'])
+  for (let minute = 51; minute < 200; minute += 7) expect(said(BEGAN + 2 * HOUR + minute * MINUTE)).toEqual([])
+  // That the computer slept is nothing that went on.
+  known.awakeSince = BEGAN + 9 * HOUR
+  expect(said(BEGAN + 11 * HOUR)).toEqual([])
+})
+
+test('a goal that stands still again after something went on in it is told again, also one from before Vecdo knew goals', () => {
+  const old = setup()
+  const first = old.did('One', BEGAN, failed('invalid', 'It broke'))
+  const list = `# Shop\n- [ ] First (${first.id})\n- [ ] Second`
+  old.write(list)
+  expect(old.said(BEGAN + HOUR)).toHaveLength(1)
+  old.turn(first.chatId, BEGAN + 2 * HOUR)
+  expect(old.said(BEGAN + 3 * HOUR)).toEqual([])
+  old.store.append(old.store.findChat(first.chatId)?.lastTurn as never, failed('invalid', 'It broke again'))
+  expect(old.said(BEGAN + 3 * HOUR + 49 * MINUTE)).toEqual([])
+  expect(old.said(BEGAN + 3 * HOUR + 51 * MINUTE)).toHaveLength(1)
+  expect(old.said(BEGAN + 9 * HOUR)).toEqual([])
+
+  // The engine that did not know goals had the same list.
+  const { did, turn, said, write, store, restart } = setup()
+  const { id, chatId } = did('One', BEGAN, failed('invalid', 'It broke'))
+  write(`# Shop\n- [ ] First (${id})`)
+  vi.spyOn(store, 'getGoals').mockReturnValueOnce(null)
+  restart()
+  expect(said(BEGAN + 5 * HOUR)).toEqual([])
+  turn(chatId, BEGAN + 6 * HOUR, failed('invalid', 'It broke again'))
+  expect(said(BEGAN + 7 * HOUR)).toHaveLength(1)
 })
 
 test('several goals at once are one notification, and the next ones wait for a while', () => {
@@ -425,11 +474,77 @@ test('a main chat is as far as its tasks are', () => {
   expect(steps()).toEqual(['works: Its tasks go on'])
   store.append(store.findChat(part.chatId)?.lastTurn as never, FINISHED)
   turn(part.chatId, BEGAN + 10 * MINUTE, check('test', false), FINISHED)
-  expect(steps()).toEqual(['look: The checks or the review of one of its tasks did not pass'])
+  expect(steps()).toEqual(['look: One of its tasks: Finished, but its last checks did not pass'])
   turn(part.chatId, BEGAN + 20 * MINUTE, ...PASSED)
   expect(steps()).toEqual(['done: The checks of its tasks passed'])
   pull(part.workspaceId, 'red', BEGAN + 30 * MINUTE)
-  expect(steps()).toEqual(['look: The checks or the review of one of its tasks did not pass'])
+  expect(steps()).toEqual(['look: One of its tasks: Finished, but the checks of its pull request #7 failed'])
+})
+
+test('a main chat whose own checks passed is not done while one of its tasks is not, or was not tested', () => {
+  const { did, task, turn, write, steps, said, news, store, asks, known } = setup()
+  const main = did('Main', BEGAN, ...PASSED)
+  write(`# Shop\n- [x] All of it (${main.id})`)
+  const part = task('Part', main.chatId)
+  // Never begun: the engine starts none by itself.
+  expect(steps()).toEqual(['open: One of its tasks: Not started'])
+  turn(part.chatId, BEGAN + 5 * MINUTE, failed('invalid', 'It broke'))
+  expect(steps(BEGAN + 6 * MINUTE)).toEqual(['stuck: One of its tasks: Failed'])
+  turn(part.chatId, BEGAN + 10 * MINUTE, check('test', false), FINISHED)
+  expect(steps()).toEqual(['look: One of its tasks: Finished, but its last checks did not pass'])
+  turn(part.chatId, BEGAN + 15 * MINUTE, { type: 'turn.stopped', by: 'user' })
+  expect(steps()).toEqual(['waits: One of its tasks: You stopped it, until you go on with it'])
+  turn(part.chatId, BEGAN + 20 * MINUTE, { type: 'turn.stopped', by: 'engine' })
+  expect(steps()).toEqual(['stuck: One of its tasks: Cut off when Vecdo ended, and nobody went on with it'])
+  // A task that a task split off holds it up in the same way.
+  turn(part.chatId, BEGAN + 25 * MINUTE, ...PASSED)
+  const below = task('Below', part.chatId)
+  turn(below.chatId, BEGAN + 26 * MINUTE, failed('invalid', 'It broke'))
+  expect(steps()).toEqual(['stuck: One of its tasks: One of its tasks: Failed'])
+  expect([said(BEGAN + 30 * MINUTE), news()]).toEqual([[], null])
+
+  // GitHub is asked about each of them, and an answer that does not come is not asked for all the time.
+  known.askedAt = () => null
+  turn(below.chatId, BEGAN + 40 * MINUTE, FINISHED)
+  expect(steps()).toEqual(['checks: One of its tasks: One of its tasks: Vecdo asks GitHub about it'])
+  expect(asks()).toEqual([below.chatId])
+  expect(asks(BEGAN + 41 * MINUTE + 30_000)).toEqual([])
+  expect(asks(BEGAN + 42 * MINUTE)).toEqual([below.chatId])
+  known.askedAt = () => BEGAN + 12 * HOUR
+  expect(steps()).toEqual(['untested: What 1 of its tasks did is not tested'])
+  turn(below.chatId, BEGAN + 50 * MINUTE, ...PASSED)
+  expect(steps()).toEqual(['done: Checks passed'])
+  // What a task did after that is not covered by it, although the main chat did nothing since.
+  turn(below.chatId, BEGAN + 60 * MINUTE, { type: 'turn.stopped', by: 'user' })
+  turn(below.chatId, BEGAN + 70 * MINUTE, FINISHED)
+  expect(steps()).toEqual(['untested: What 1 of its tasks did is not tested'])
+  // One that is put away takes nothing with it that was proven.
+  turn(below.chatId, BEGAN + 90 * MINUTE, ...PASSED)
+  expect(steps()).toEqual(['done: Checks passed'])
+  store.archiveWorkspace(below.workspaceId, BEGAN + 2 * HOUR)
+  expect(steps()).toEqual(['done: Checks passed'])
+})
+
+test('what GitHub said proves only the turn whose work it has, also of a pull request that was merged', () => {
+  const { did, turn, write, steps, pull, known } = setup()
+  const { id, chatId, workspaceId } = did('API', BEGAN, FINISHED)
+  write(`# Shop\n- [x] The API (${id})`)
+  pull(workspaceId, 'merged', BEGAN + 2 * MINUTE, { passed: true })
+  expect(steps(BEGAN + 3 * MINUTE)).toEqual(['done: Checks passed on GitHub'])
+  // It went on after that, and nothing tested what it did.
+  known.askedAt = () => BEGAN + 2 * MINUTE
+  turn(chatId, BEGAN + 3 * HOUR, FINISHED)
+  expect(steps()).toEqual(['checks: Vecdo asks GitHub about it'])
+  known.askedAt = () => BEGAN + 4 * HOUR
+  expect(steps()).toEqual(['untested: Not tested'])
+  turn(chatId, BEGAN + 5 * HOUR, { type: 'turn.stopped', by: 'user' })
+  turn(chatId, BEGAN + 6 * HOUR, FINISHED)
+  expect(steps(BEGAN + 8 * HOUR)).toEqual(['untested: Not tested'])
+  // Green, but its folder has something that is not in it.
+  pull(workspaceId, 'green', BEGAN + 9 * HOUR, { covers: undefined })
+  expect(steps(BEGAN + 9 * HOUR)).toEqual(['untested: Not tested'])
+  pull(workspaceId, 'green', BEGAN + 9 * HOUR)
+  expect(steps()).toEqual(['done: Checks passed on GitHub'])
 })
 
 test('words of tasks are one line of plain text without secrets, and only GitHub gives an address', () => {
