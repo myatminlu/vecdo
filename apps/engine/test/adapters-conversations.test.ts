@@ -194,6 +194,10 @@ test('an agent that does not react to a stop is killed together with what it sta
 
 test('a task ends and can be stopped, also while a program that its agent left holds the output of the agent', async () => {
   const { folder, client, account, close } = await setup()
+  // The task whose agent breaks off is tried again by itself. That waits here until long after Stop: on a slow Windows,
+  // where what an agent left ends with it, the next try had finished before Stop came.
+  vi.stubEnv('VECDO_RETRY_MS', '60000')
+  onTestFinished(() => void vi.unstubAllEnvs())
   const accountId = await account('claude', 'one')
   const left: number[] = []
   onTestFinished(() => {
