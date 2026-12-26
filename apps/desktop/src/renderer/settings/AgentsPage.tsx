@@ -12,6 +12,8 @@ import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
+import { SigningIn } from '../accounts/SigningIn.tsx'
+import { cancelSignIn, requestSignIn, runSignIn, useSignIns } from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -216,6 +218,19 @@ function AccountRow({
     setNewKey(null)
   }, [open])
 
+  // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
+  const signIn = useSignIns(client).find(({ id }) => id === account.id)
+  const [own, setOwn] = useState(false)
+  const signInTo = async (method: 'account.login' | 'account.separate') => {
+    setOwn(method === 'account.separate')
+    onProblem(null)
+    try {
+      await runSignIn(client, account.id, (signal) => requestSignIn(client, method, account.id, signal))
+    } catch (error) {
+      onProblem(messageOf(error))
+    }
+  }
+
   const act = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name)
     onProblem(null)
@@ -290,6 +305,16 @@ function AccountRow({
               />
             </div>
           )}
+          {signIn && (
+            <div className={styles.signingIn}>
+              <SigningIn
+                signIn={signIn}
+                family={account.family}
+                onAgain={() => void signInTo(own ? 'account.separate' : 'account.login')}
+                onCancel={() => cancelSignIn(client, account.id)}
+              />
+            </div>
+          )}
           <div className={styles.buttons}>
             <Button
               look="secondary"
@@ -318,22 +343,20 @@ function AccountRow({
                 </Button>
               )
             ) : (
-              <Button
-                look="secondary"
-                disabled={busy !== null}
-                onClick={() => void act('login', () => client.request('account.login', { id: account.id }))}
-              >
-                {busy === 'login' ? 'Waiting for the browser…' : 'Sign in again'}
-              </Button>
+              !signIn && (
+                <Button look="secondary" disabled={busy !== null} onClick={() => void signInTo('account.login')}>
+                  Sign in again
+                </Button>
+              )
             )}
-            {isShared(account) && (
+            {isShared(account) && !signIn && (
               <Button
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void act('keep', () => client.request('account.separate', { id: account.id }))}
+                onClick={() => void signInTo('account.separate')}
               >
-                {busy === 'keep' ? 'Waiting for the browser…' : 'Keep it as it is'}
+                Keep it as it is
               </Button>
             )}
             <span className={styles.space} />

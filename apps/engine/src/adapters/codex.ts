@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   efforts,
   type LimitWindow,
@@ -24,7 +25,7 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, envOf, findCli, runLogin } from '../agent-process.ts'
+import { cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -64,6 +65,7 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /** How often a running Codex is asked whether a server it loaded again is there, and how long between. */
 const RECONNECT_TRIES = 40
 const STATUS_EVERY_MS = 500
@@ -79,6 +81,8 @@ const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly reaches = 'chatgpt.com'
+  /** The browser comes back to a port that is always the same, 1455: a second `codex login` would end the first. */
+  readonly signsInOneAtATime = true
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -164,7 +168,12 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account), signal)
+    const end = await runLogin([...this.#cli(), 'login'], env(account), signal)
+    if (!signal?.aborted) finishedLogin(AGENT_NAMES.codex, end)
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#cli(), 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
