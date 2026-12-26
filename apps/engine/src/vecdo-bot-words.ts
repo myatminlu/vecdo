@@ -141,7 +141,7 @@ const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
 - What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside or leaves out without asking you, and tells the task to go on with the rest. The board says what that is.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
-- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes.
+- When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes. What is about money, a password, production or a release you pass on only with full permission, and only when they answer exactly that in their message of this turn.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
 - Ask them nothing in this chat, and leave out the block with a decision at the end of your answer. When they write to you, answer as always.`
 
@@ -655,7 +655,7 @@ export const BOT_TOOLS: Tool[] = [
           type: 'array' as const,
           items: { type: 'integer' as const },
           description:
-            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list',
+            'Only while the owner is not asked, for a task that asks them something at the end of its answer: the numbers of what this message answers, [] for none. The rest stays theirs, on their list. Of what only they decide, like money or a release, only what they answer themselves in their message of this turn, with full permission',
         },
         ...GIVES,
       },

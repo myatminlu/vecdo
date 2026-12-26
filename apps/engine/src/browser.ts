@@ -436,8 +436,9 @@ export class BrowserTools {
     if (element.to !== null && judged.some((words) => pressFate(words).does === 'critical')) {
       return { refused: openInstead(element.to) }
     }
-    for (const words of judged) {
-      const permission = await this.#decisions.allowPress(turn, host, url, words)
+    // What only holds a value, like a field without a name, does nothing when it is clicked.
+    if (judged.length > 0) {
+      const permission = await this.#decisions.allowPress(turn, host, told.url, judged)
       if (!permission.allowed) return { refused: permission.message }
     }
     return { action: 'click', ref, about: told.text }

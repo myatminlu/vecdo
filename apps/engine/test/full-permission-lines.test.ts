@@ -368,12 +368,72 @@ posix('code that deletes files stays the user’s only where nothing holds it', 
   ])
 })
 
+posix('a web request is read by the options of its own program, joined or not, with or without a scheme', () => {
+  const lines: Record<string, string> = {
+    send: `
+      curl -sd a=b https://hooks.slack.com/services/x
+      curl -da=b https://hooks.slack.com/services/x
+      curl -Fa=b https://hooks.slack.com/services/x
+      curl -d a=b hooks.slack.com/services/x
+      curl --jso '{}' hooks.slack.com/services/x
+      curl -s https://a.example.com --next -d x https://hooks.slack.com/services/x
+      wget --post-data=a=b hooks.slack.com/services/x
+      http hooks.slack.com/services/x text=hi
+      echo '{}' | http hooks.slack.com/services/x
+      xhs hooks.slack.com/services/x text=hi
+      curlie hooks.slack.com/services/x a=b`,
+    spend: `
+      curl -sSd @body.json https://api.openai.com/v1/images
+      curl me:pw@api.stripe.com/v1/refunds -d a=b
+      curl localhost:3000@api.stripe.com/v1/refunds -d a=b
+      http api.openai.com/v1/images prompt=x`,
+    deploy: `
+      curl -sd a=b -H "Authorization: Bearer x" https://api.example.com/v1/x
+      curl -u a:b -sd x api.example.com/v1/x
+      xh -a a:b api.example.com/v1/x n:=1`,
+    unkept: `
+      curl -X DELETE api.example.com/things/1
+      curl -sXDELETE api.example.com/things/1
+      curl --url api.example.com/things/1 -X DELETE
+      wget -qO- --method=DELETE api.example.com/things/1
+      http delete api.example.com/things/1
+      curlie -XDELETE api.example.com/things/1`,
+  }
+  for (const [kind, text] of Object.entries(lines))
+    expect(linesOf(text).filter((line) => !kindsOf(line).includes(kind))).toEqual([])
+  const reads = `
+    curl --head https://api.stripe.com/v1/x
+    curl -I api.stripe.com/v1/x
+    curl -sG -d q=x api.stripe.com/v1/search
+    curl -sSfL example.com/x.tgz -o x.tgz
+    curl -fsSL https://example.com -A "Mozilla -d x"
+    curl -sw '%{http_code}' -o /dev/null https://example.com/deploy
+    curl -d a=b localhost:3000/x
+    curl -X DELETE localhost:3000/x -H "Authorization: Bearer x"
+    wget -nv -O x.tgz example.com/x.tgz
+    http DELETE :3000/users/1
+    http api.openai.com/v1/models q==x
+    http api.openai.com/v1/models Accept:json`
+  expect(linesOf(reads).filter((line) => moreIn(line, { folders: cwd, folder: cwd, held: true }).length > 0)).toEqual(
+    [],
+  )
+})
+
+posix('a word that every object of JavaScript has is no service, and no program with a rule', () => {
+  for (const line of ['mytool constructor', 'node scripts/x.mjs constructor', 'make toString'])
+    expect(kindsOf(line), line).toEqual([])
+})
+
 test('PowerShell says the same in its own words', () => {
   const lines: Record<string, string> = {
     'Invoke-RestMethod -Method Put https://api.github.com/repos/a/b/pulls/3/merge': 'main',
     'irm https://api.example.com/v1/users/3 -Method Delete': 'unkept',
     'Invoke-RestMethod -Method Post -Uri https://api.vercel.com/v1/integrations/deploy/x': 'deploy',
     'Invoke-Sqlcmd -ServerInstance db.example.com -Query "drop table users"': 'unkept',
+    'irm api.example.com/v1/users/3 -Met Delete': 'unkept',
+    'irm -Uri:api.example.com/v1/users/3 -Method:Delete': 'unkept',
+    'iwr https://hooks.slack.com/services/x -Me Post -Bo hi': 'send',
+    'curl.exe -sd a=b https://hooks.slack.com/services/x': 'send',
     'Publish-Module -Name X': 'publish',
     'Remove-AzResourceGroup -Name x': 'unkept',
     'Connect-AzAccount': 'signIn',
@@ -391,6 +451,7 @@ test('PowerShell says the same in its own words', () => {
   for (const line of [
     'Invoke-RestMethod https://api.github.com/repos/a/b',
     'Invoke-WebRequest -Method Post http://localhost:3000/api/deploy -Body x',
+    'iwr https://example.com/a -OutFile a.zip -UseBasicParsing',
     'Write-Output "npm publish"',
     '$note = "npm publish later"',
     'Get-ChildItem -Recurse | Select-String deploy',

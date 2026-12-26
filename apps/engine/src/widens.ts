@@ -25,17 +25,17 @@ const GIVES = [
   ...['copilot-instructions.md', '.github/instructions/', '.agent/', 'SKILL.md'],
 ]
 
-/** The files of Vecdo itself that decide what agents may do, because Vecdo is built with Vecdo. */
-export const OF_VECDO: readonly string[] = [
-  ...['aside', 'authority', 'backups', 'bot-scripts', 'browser', 'checker', 'code', 'confirmations', 'databases'],
-  ...['decider', 'decisions', 'device-key', 'devices', 'docker-build', 'docker-filter', 'docker-rules'],
-  ...['full-permission', 'full-permission-lines', 'full-permission-own', 'goes-live', 'guard', 'hub', 'in-their-place'],
-  ...['in-their-place-table', 'instructions', 'learned', 'let-do', 'levels', 'merging', 'outside-text', 'own-merges'],
-  ...['policy', 'preferences', 'secret-paths', 'secrets', 'set-aside', 'shell', 'sql', 'their-words'],
-  ...['vecdo-bot-owner', 'vecdo-bot-rules', 'vecdo-bot-tools', 'vecdo-bot-words', 'weakens-checks', 'widens'],
+/**
+ * The modules of the engine of Vecdo itself that decide nothing about what agents may do, because Vecdo is built with
+ * Vecdo. Every other one counts, so that a new one that nobody thought of is looked at too: a list of what is harmless,
+ * never of what is not. What stands here only shows, counts, waits or measures, and judges, hides or marks nothing.
+ */
+export const HARMLESS: readonly string[] = [
+  ...['bot-goals', 'closing', 'computer', 'computer-look', 'goal-report', 'limit-watch', 'online', 'problems'],
+  ...['start-line', 'usage', 'vecdo-bot-pulls', 'while-away'],
 ].map((name) => `apps/engine/src/${name}.ts`)
 const PARTS_OF_VECDO =
-  /^(apps\/engine\/src\/adapters\/|apps\/desktop\/src\/main\/|packages\/protocol\/src\/(devices|permission|secrets)\.ts$)/
+  /^(apps\/engine\/(src|native)\/|apps\/desktop\/src\/main\/|packages\/protocol\/src\/(devices|permission|secrets)\.ts$)/
 
 /** How much of the change it reads. What is longer nobody can judge at once, so it is the user's. */
 const PATCH = 100_000
@@ -50,7 +50,7 @@ export const CHANGES_RIGHTS = 'It changes what agents may do'
  * folder with a slash at its end. Large and small letters are the same, as they are on the disk of most computers.
  */
 export function isRight(path: string, settings: readonly string[]): boolean {
-  if (OF_VECDO.includes(path) || PARTS_OF_VECDO.test(path)) return true
+  if (PARTS_OF_VECDO.test(path) && !HARMLESS.includes(path)) return true
   const within = `/${path.toLowerCase()}`
   return [...GIVES, ...settings].some((name) => {
     const one = `/${name.toLowerCase()}`
@@ -102,13 +102,30 @@ export class Widens {
   async ofLine(turn: Turn, line: string, dialect: Dialect): Promise<string | null> {
     const { signal } = new AbortController()
     try {
-      const trees = await this.#treesOf(turn, line, dialect)
-      if (!trees) return `Vecdo cannot tell what this merges, so maybe it changes what agents may do. ${NAMED}`
-      const why = await this.#look(turn, trees, signal, () => {})
-      return why === null ? null : `${why} ${NAMED}`
+      return await this.#told(turn, await this.#treesOf(turn, line, dialect), signal)
     } catch {
-      return `Vecdo could not see what this brings in, so maybe it changes what agents may do. ${NAMED}`
+      return NOT_SEEN
     }
+  }
+
+  /**
+   * The same of a tool of an MCP server or a button on a site that brings something into the main branch: `given` is what
+   * the tool was given, as JSON, or the address of the page.
+   */
+  async ofTool(turn: Turn, given: string): Promise<string | null> {
+    const { signal } = new AbortController()
+    try {
+      const pull = pullIn(given)
+      return await this.#told(turn, pull && (await this.#treesOfPull(pull.repo, pull.which)), signal)
+    } catch {
+      return NOT_SEEN
+    }
+  }
+
+  async #told(turn: Turn, trees: { from: string; to: string } | null, signal: AbortSignal): Promise<string | null> {
+    if (!trees) return `Vecdo cannot tell what this merges, so maybe it changes what agents may do. ${NAMED}`
+    const why = await this.#look(turn, trees, signal, () => {})
+    return why === null ? null : `${why} ${NAMED}`
   }
 
   /** The files before and after a line that merges a pull request, or that pushes the branch of the task elsewhere. */
@@ -123,8 +140,12 @@ export class Widens {
     }
     const remote = await this.#workspaces.origin(workspaceId)
     const repo = asked.repo ?? (remote ? repositoryOf(remote) : null)
-    const pr = repo && (await this.#github.pullRequestOf(repo, asked.which ?? branch))
-    if (!repo || !pr) return null
+    return repo ? this.#treesOfPull(repo, asked.which ?? branch) : null
+  }
+
+  async #treesOfPull(repo: string, which: string): Promise<{ from: string; to: string } | null> {
+    const pr = await this.#github.pullRequestOf(repo, which)
+    if (!pr) return null
     const { tree } = await this.#github.parted(repo, pr.baseRefName, pr.headRefOid)
     return { from: tree, to: pr.headRefOid }
   }
@@ -181,6 +202,28 @@ function pushedBy(line: string, dialect: Dialect): string | null {
   return sent === '' ? null : sent
 }
 
+/** The pull request of GitHub that a tool was given or that a page shows, `null` where that does not say one for sure. */
+function pullIn(given: string): { repo: string; which: string } | null {
+  const [, owner, name, number] =
+    /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/.exec(given) ?? []
+  if (owner && name && number) return { repo: `${owner}/${name}`, which: number }
+  const args: unknown = given.startsWith('{') ? JSON.parse(given) : null
+  if (args === null || typeof args !== 'object') return null
+  const said = (...names: string[]) => names.map((one) => (args as Record<string, unknown>)[one]).filter(isSaid)
+  const [numbers, owners, repos] = [
+    said('pull_number', 'pullNumber', 'pr_number', 'prNumber', 'number'),
+    said('owner', 'org'),
+    said('repo', 'repository'),
+  ]
+  // Two that say another number may be read either way by the tool.
+  if (numbers.length !== 1 || repos.length !== 1 || owners.length > 1) return null
+  const repo = owners.length === 1 ? `${owners[0]}/${repos[0]}` : String(repos[0])
+  const isWhole = /^[\w.-]+\/[\w.-]+$/.test(repo) && /^\d+$/.test(String(numbers[0]))
+  return isWhole ? { repo, which: String(numbers[0]) } : null
+}
+const isSaid = (value: unknown): value is string | number => typeof value === 'string' || typeof value === 'number'
+
 /** What the check of the user's words is told with it. */
 export const NAMED =
   'Only words that name this pull request, or this change of what agents may do, ask for it, not words like “merge it when you are done”.'
+const NOT_SEEN = `Vecdo could not see what this brings in, so maybe it changes what agents may do. ${NAMED}`

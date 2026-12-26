@@ -34,6 +34,7 @@ import { type Look, scriptOf, theirsNow } from './bot-scripts.ts'
 import { keyOfDatabase, type Reached, type Taken } from './databases-taken.ts'
 import type { Decider } from './decider.ts'
 import {
+  type Critical,
   closedInEveryGuard,
   critical,
   type Fate,
@@ -195,7 +196,7 @@ export class Decisions {
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
   #words: Pick<TheirWords, 'ask'> | null = null
-  #widens: Pick<Widens, 'ofLine'> | null = null
+  #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -237,7 +238,7 @@ export class Decisions {
   }
 
   /** Whether what goes into the main branch by their words changes what agents may do is looked at by this. */
-  useWidens(widens: Pick<Widens, 'ofLine'>): void {
+  useWidens(widens: Pick<Widens, 'ofLine' | 'ofTool'>): void {
     this.#widens = widens
   }
 
@@ -1097,18 +1098,20 @@ export class Decisions {
   /**
    * Before an agent presses something on a site that only full permission lets it use, where the user is signed in: a
    * button that says itself what nobody takes back, like "Merge pull request", is theirs, as the same is as a command.
-   * What is let through stands in the log as every step does.
+   * `says`: all that it says of itself, like its text and its name, which are one press together: each is judged, and the
+   * most that one of them does counts. What is let through stands in the log as every step does, once.
    */
-  async allowPress(turn: Turn, site: string, url: string, says: string): Promise<Permission> {
-    const fate = pressFate(says)
-    const words = nameWithHiddenShown(says)
+  async allowPress(turn: Turn, site: string, url: string, says: readonly string[]): Promise<Permission> {
+    const theirs = says.flatMap((words) => theirsOf(pressFate(words)) ?? [])
+    const words = says.map(nameWithHiddenShown).filter(Boolean).join(' · ')
     const decision = {
       category: 'tool' as const,
       title: words ? `Press "${words}" on ${site}` : `Press a button without words on ${site}`,
       detail: url,
       about: null,
     }
-    return this.#allow(turn, decision, { reach: SITE_ACTS, fate })
+    const kinds = theirs.map(({ kind }) => kind)
+    return this.#allow(turn, decision, { reach: SITE_ACTS, fate: theirs[0] ?? OF_VECDO, kinds })
   }
 
   /**
@@ -1402,7 +1405,7 @@ export class Decisions {
     decision: Pick<Decision, 'title' | 'detail' | 'about'> & { category: 'tool'; consequence?: string },
     how: Pick<Asking, 'extra' | 'covering' | 'id' | 'exact' | 'cut'> & Reaching,
   ): Promise<Permission & { by?: PassedBy }> {
-    const { alsoFull = false, reach, fate, whole, ...asking } = how
+    const { alsoFull = false, reach, fate, kinds = [], whole, ...asking } = how
     const { category, title, detail } = decision
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     // While they are not asked, only the engine merges (own-merges.ts), whatever they let this tool do before.
@@ -1412,7 +1415,11 @@ export class Decisions {
     let theirs = full ? (theirsOf(fate) ?? (merges ? critical('main') : null)) : null
     // As with a command: what they asked for in their own words is done.
     const line = `${title}\n${whole ?? detail ?? ''}`.trim()
-    const asked = theirs && !given && (await this.#words?.ask(turn, { line, kinds: [theirs.kind], titles: [title] }))
+    const step = theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title] } : null
+    // And no agent gets more than it has by words that were written before anybody knew that this brings it in.
+    const about = whole?.slice(whole.indexOf('\n') + 1) ?? detail ?? ''
+    const rights = step?.kinds.includes('main') ? await this.#widens?.ofTool(turn, about) : null
+    const asked = step && (await this.#words?.ask(turn, rights ? { ...step, facts: [rights] } : step))
     const words = asked && 'words' in asked ? asked.words : undefined
     if (words !== undefined) this.#mustRun(turn)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
@@ -1842,12 +1849,14 @@ interface Asking {
 
 /**
  * How far a tool reaches: whether it is asked also with Full access, by what Vecdo Bot may allow it, and what becomes of
- * it with full permission. `whole`: what the log of what was done has of it, where its question says less.
+ * it with full permission. `whole`: what the log of what was done has of it, where its question says less, the name of
+ * the tool in its first line. `kinds`: all that only the user decides in it, where that is more than `fate` says.
  */
 interface Reaching {
   alsoFull?: boolean
   reach?: Judged | undefined
   fate: Fate
+  kinds?: readonly Critical[]
   whole?: string | undefined
 }
 

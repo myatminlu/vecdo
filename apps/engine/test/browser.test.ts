@@ -389,6 +389,35 @@ test('with full permission a site needs nobody, but a button there that nobody t
   expect(commands.at(-1)?.command).toEqual({ action: 'click', ref: 'e1' })
 })
 
+test('all that an element says of itself is one press: judged together, and once in the log', async () => {
+  const { client, chat, commands, say, answerWith } = await setup()
+  await client.request('settings.set', { fullPermission: true })
+  const url = 'https://github.example.com/shop/pull/12'
+  const elements: Record<string, string> = {
+    e1: element('button', ['Close', 'Merge pull request']),
+    e2: element('button', ['Comment', 'Add a comment']),
+  }
+  answerWith((command) => ({
+    ...{ ...shop(command), url },
+    text: command.action === 'about' ? (elements[command.ref] ?? '') : '',
+  }))
+  await say(tool('browser_open', { url }))
+  // Its first words are harmless, and nothing of it was pressed, so the log has no press either.
+  expect(await say(tool('browser_click', { element: 'e1' }))).toMatch(
+    /^Failed: This has not been done, and it is left out/,
+  )
+  await say(tool('browser_click', { element: 'e2' }))
+  expect(commands.flatMap(({ command }) => (command.action === 'click' ? [command.ref] : []))).toEqual(['e2'])
+  const { passed } = await client.request('passed.list', {})
+  expect(passed.map(({ title }) => title).filter((title) => title.startsWith('Press '))).toEqual([
+    'Press "Comment · Add a comment" on github.example.com',
+  ])
+  const all = await client.request('decision.list', { chatId: chat.id })
+  expect(all.map(({ title, aside }) => [title, aside?.state])).toEqual([
+    ['Press "Close · Merge pull request" on github.example.com', 'left'],
+  ])
+})
+
 test('a site that the user allowed themselves is theirs to use, also with full permission', async () => {
   const { client, commands, say, answerWith } = await setup()
   const url = 'https://github.example.com/shop/pull/12'

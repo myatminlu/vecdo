@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { BotCheck } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { Critical } from '../src/full-permission.ts'
@@ -9,7 +10,18 @@ import { type TheirStep, TheirWords } from '../src/their-words.ts'
 import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { NAMED } from '../src/widens.ts'
 import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
-import { afterTurns, leftRows, listOf, PATIENTLY, RAN, times, together, uses, wordsOf } from './vecdo-bot-setup.ts'
+import {
+  afterTurns,
+  leftRows,
+  listOf,
+  PATIENTLY,
+  RAN,
+  times,
+  together,
+  tool,
+  uses,
+  wordsOf,
+} from './vecdo-bot-setup.ts'
 
 // What only the user decides is done with full permission when they asked for it in their own words, and is left out when
 // they did not (their-words.ts): first how that is decided, without an engine, then with a whole one. Nothing but words
@@ -270,6 +282,30 @@ test('words from before anybody knew that a merge changes what agents may do are
   // Of a pull request that GitHub does not show, it is said that nobody could look.
   for (const check of [push, merge]) expect(check?.text).toContain(NAMED)
   expect(merge?.text).toContain('maybe it changes what agents may do')
+})
+
+test('a merge by a tool of a server is told to the check the same way, before their words let it go on', async () => {
+  const world = await free()
+  const { plan, checks, client } = world
+  const program = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
+  const command = [process.execPath, program, 'stdio']
+  const server = { id: randomUUID(), name: 'notes', command, env: { NOTES_PULLS: '1' } }
+  await client().request('mcp.add', server)
+  plan.checks = [REFUSED, agreed('merge #3')]
+  const merges = tool('notes__merge_pull_request', { pullNumber: 3 })
+  const other = await writes(world, 'Other', 'Fix the login.', [merges])
+  expect(await logOf(world, other.id)).toEqual([])
+  const text = 'Fix the login and merge #3.'
+  const shop = await writes(world, 'Shop', text, [merges])
+  expect(await logOf(world, shop.id)).toMatchObject([
+    { title: 'Use merge_pull_request of notes', by: 'words', words: text },
+  ])
+  // The tool does not say of which repository it is, so nobody could look at what it brings in.
+  expect(checks()).toHaveLength(2)
+  for (const { text: given } of checks()) {
+    expect(given).toContain('maybe it changes what agents may do')
+    expect(given).toContain(NAMED)
+  }
 })
 
 test('what they did not ask for is left out with why, and a password, a sign-in or money is no matter of words', async () => {
