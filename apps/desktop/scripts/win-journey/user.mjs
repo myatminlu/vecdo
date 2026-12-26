@@ -728,8 +728,9 @@ export const fullAccess = (projects) =>
         10,
       )
       see(`${name} has it`)
+      if (name === projects[0].name) await shot('full-access')
+      await view.click({ text: 'Back to tasks' })
     }
-    await shot('full-access')
   })
 
 /** Edge and Chrome, as far as they are there, with a page. */
