@@ -141,7 +141,7 @@ test('what gives power, works later or cannot be taken back counts only from the
   for (const method of [
     ...['project.access', 'bot.lend', 'bot.hand', 'bot.handProject', 'bot.handEverything', 'bot.handOver'],
     ...['checks.set', 'ci.set', 'automation.save', 'mcp.add', 'mcp.trust', 'skill.add', 'skill.write', 'context.write'],
-    ...['workspace.delete', 'project.remove', 'account.remove', 'preference.save'],
+    ...['workspace.move', 'workspace.delete', 'project.remove', 'account.remove', 'preference.save'],
   ] as const)
     expect(REQUESTS[method].place, method).toBe(now)
   for (const method of ['turn.switch', 'bot.switchBack', 'bot.dropLeft', 'decision.answer'] as const)
@@ -242,6 +242,18 @@ test('what can be taken back it does by itself to what it leads, and to a task o
   expect(said.log[0]).toContain('You asked for it: “Archive the voice task”.')
   // The words say it for sure, so nothing had to be checked.
   expect(said.checked).not.toHaveBeenCalled()
+})
+
+test('a task that it leads goes to another project only when they say so in this turn', async () => {
+  const params = { id: OURS.workspace, projectId: HOME }
+  const before = [{ id: id(70), at: NOW - 1_000, text: 'Move the login task to Home', byVoice: false }]
+  const woken = setup({ events: [wrote('A task finished', { byVecdo: true, woke: { tasks: [] } })], before })
+  expect((await refused(woken.place.do(woken.turn, 'workspace.move', params))).how).toBe('write')
+  expect(woken.ran).not.toHaveBeenCalled()
+  const said = setup({ events: [wrote('Move the login task to Home')] })
+  await said.place.do(said.turn, 'workspace.move', params)
+  expect(said.checked).toHaveBeenCalledTimes(1)
+  expect(said.log[0]).toContain('You asked for it: “Move the login task to Home”.')
 })
 
 test('what goes to everything, or belongs to a task or a project of the user, is not its own to do', async () => {

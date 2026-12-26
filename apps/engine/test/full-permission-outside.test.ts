@@ -76,6 +76,24 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
+test.skipIf(process.platform === 'win32')(
+  'what would start more than what takes away what is kept is left out, like a hook of git',
+  async () => {
+    const world = await free({ gate: { minimum: () => true } })
+    const isThere = withOld(world)
+    const hooks = join(world.project.path, '.git', 'hooks')
+    mkdirSync(hooks, { recursive: true })
+    writeFileSync(join(hooks, 'reference-transaction'), '#!/bin/sh\nexit 0\n')
+    const shop = await world.task('Shop', together(outside(DELETES), 'The rest.'))
+    await world.has('Shop', 'finished')
+    expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
+    expect(await logOf(world, shop.id)).toEqual([])
+    const why = `It may start more than what Vecdo can take back, like a hook of git. ${NO_GUARD}`
+    expect(await leftRows(world)).toMatchObject([{ category: 'guard', detail: DELETES, why }])
+    expect(isThere()).toBe(true)
+  },
+)
+
 test('what Vecdo does not keep first is left out, also when it can read all of it', async () => {
   const world = await free()
   const lines = ['echo made > report.txt', 'node clean.js', 'make install', SCRIPT]

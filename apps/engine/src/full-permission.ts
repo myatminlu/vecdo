@@ -524,6 +524,7 @@ export function closedInEveryGuard(command: string): boolean {
  * what Vecdo cannot read, whose harm no Undo takes back, nor what it can, because the data guard lets an agent make new
  * files anywhere and blocks only changing those that are there. And nothing of a task that read text from outside, which
  * may be what wants it. `unguarded`: its agent works in the minimum guard already, so what it asks for has none.
+ * `only`: it starts nothing beside what takes that away (`onlyTakes`), like a hook of git, whose harm no Undo takes back.
  * `noGuard`: the minimum guard keeps closed what it needs.
  */
 export function outsideFate(where: {
@@ -531,6 +532,7 @@ export function outsideFate(where: {
   minimum: boolean
   outside: string | null
   kept: boolean
+  only: boolean
   noGuard?: boolean | undefined
 }): Fate {
   if (where.noGuard)
@@ -546,9 +548,9 @@ export function outsideFate(where: {
   if (!where.minimum)
     return critical('outside', 'This computer has no minimum guard, in which alone something runs outside without you.')
   if (where.outside) return critical('outside', readFromOutside(where.outside))
-  return where.kept
-    ? KEPT
-    : critical('outside', 'It could change your files outside the task, of which Vecdo keeps nothing first.')
+  if (!where.kept)
+    return critical('outside', 'It could change your files outside the task, of which Vecdo keeps nothing first.')
+  return where.only ? KEPT : critical('outside', 'It may start more than what Vecdo can take back, like a hook of git.')
 }
 
 /**

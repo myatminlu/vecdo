@@ -585,9 +585,10 @@ export function wokeLine({ tasks, away, projects = [], everything, waited = [], 
 }
 
 /** Why only the user moves a task to the project where its tasks are, for after its name: "" where nothing is said. */
-export function offeredWhy(why: readonly ('full' | 'led' | 'unled')[] = []): string {
+export function offeredWhy(why: readonly ('full' | 'permission' | 'led' | 'unled')[] = []): string {
   const words = {
     full: 'where agents have Full access',
+    permission: 'where agents have full permission',
     led: 'which Vecdo Bot leads for you',
     unled: 'which Vecdo Bot does not lead',
   }
@@ -875,10 +876,10 @@ export const TurnEvent = z.discriminatedUnion('type', [
     to: z.object({ projectId: Id, name: z.string() }),
     tasks: z.array(Id),
     /**
-     * Of what is `offered`: agents have Full access there and not here, or Vecdo Bot leads that project and not this one
-     * (`led`), or the other way round (`unled`).
+     * Of what is `offered`: agents have Full access there and not here, or full permission (`permission`), or Vecdo Bot
+     * leads that project and not this one (`led`), or the other way round (`unled`).
      */
-    why: z.array(z.enum(['full', 'led', 'unled'])).optional(),
+    why: z.array(z.enum(['full', 'permission', 'led', 'unled'])).optional(),
   }),
   /**
    * A command ran without a question although Vecdo could not read a script or a program of it first, as the owner

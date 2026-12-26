@@ -185,9 +185,10 @@ test('what no guard lets run is set aside at once, and never tried in the minimu
     expect(closedInEveryGuard(command), command).toBe(true)
   for (const command of ['pnpm test', 'grep docker README.md', 'echo "docker ps"', 'swift build', "echo 'unclosed"])
     expect(closedInEveryGuard(command), command).toBe(false)
-  const where = { unguarded: false, minimum: true, outside: null, kept: true }
+  const where = { unguarded: false, minimum: true, outside: null, kept: true, only: true }
   expect(outsideFate(where)).toEqual({ does: 'kept' })
   expect(outsideFate({ ...where, kept: false })).toMatchObject({ does: 'critical', kind: 'outside' })
+  expect(outsideFate({ ...where, only: false })).toMatchObject({ does: 'critical', kind: 'outside' })
   expect(outsideFate({ ...where, noGuard: true })).toMatchObject({ does: 'critical', kind: 'outside' })
   expect(outsideFate({ ...where, outside: 'the web' })).toMatchObject({ does: 'critical', kind: 'outside' })
   expect(outsideFate({ ...where, minimum: false })).toMatchObject({ does: 'critical', kind: 'outside' })

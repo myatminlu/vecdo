@@ -178,6 +178,54 @@ export function forReadOnlyTurns(command: string, cwd: string, folder?: string, 
   )
 }
 
+/** Programs that only take away what their words name. */
+const ONLY_TAKES = new Set(['rm', 'rmdir', 'unlink'])
+/** The same of git: these start no other program, but the hooks and what the settings of the repository name. */
+const GIT_ONLY_TAKES = new Set(['branch', 'stash'])
+
+/**
+ * Whether a line of sh starts nothing but the one program of the system that takes away what Vecdo keeps first (`goes`):
+ * only then does an Undo take back all that it does, where no data guard holds it. By a list of what is known, so what is
+ * not known starts more: a program by a path or with variables of the line, git where a hook or a setting of the
+ * repository runs something, and a path or a repository on the way through a folder of the task, where its agent can put
+ * another one in the place of the one that was kept.
+ */
+export function onlyTakes(command: string, workspace: readonly string[]): boolean {
+  if (judging !== null || command.length > MAX_LINE) return false
+  const place = { workspace, folder: workspace[0] ?? '', computer: 'full', dialect: 'sh', line: command } as const
+  try {
+    const placed = placedIn(callsOf(command, 'sh'), place)
+    const isPlain = placed.every(
+      ({ call, also }) => !also?.length && !call.inputs?.length && !call.outputs?.length && !call.stdin && !call.piped,
+    )
+    const [only, another] = placed.filter(({ call }) => call.words[0] !== 'cd')
+    if (!isPlain || !only || another) return false
+    return withCalls(placed, (each) => each(only.call, () => onlyTakesHere(only)))
+  } catch {
+    return false
+  }
+}
+
+function onlyTakesHere({ call, at }: Placed): boolean {
+  if (at.unsure || at.fed !== undefined) return false
+  const program = (call.words[0] ?? '').replace(/^\/(usr\/)?bin\//, '')
+  const args = call.words.slice(1)
+  const own = ownPlaces(at)
+  const isTheirs = (path: string) => {
+    for (let up = path; ; up = dirname(up)) {
+      if (own.some((folder) => isInside(up, folder) || `${up}${sep}`.startsWith(`${folder}${sep}`))) return true
+      if (up === dirname(up)) return false
+    }
+  }
+  if (ONLY_TAKES.has(program))
+    return operands(args).every((word) => plainPath(word, at) && !isTheirs(placeOf(word, at)))
+  if (program !== 'git') return false
+  const { at: there, command } = gitParts(args, at)
+  if (!GIT_ONLY_TAKES.has(command) || there.unsure) return false
+  if (!at.workspace.includes(there.folder) && isTheirs(there.folder)) return false
+  return gitCommands(args, at, {}).length === 0 && gitHookScripts(args, at).length === 0
+}
+
 /**
  * The name of a program as the system finds it: PowerShell and cmd, and the file systems of macOS and Windows, do not
  * tell capitals from small letters, so SECURITY is security there, as the re-review of the freedom fixes found.

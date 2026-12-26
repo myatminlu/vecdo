@@ -154,7 +154,8 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
 
   'workspace.create': itself('Make a task', 'Archive it'),
   'workspace.addRepository': itself('Add a repository to a task'),
-  'workspace.move': itself('Move a task to another project', 'Move it back'),
+  // Another project may let its agent do more, and other people may answer it there (moves.ts), so only they say so.
+  'workspace.move': askedNow('Move a task to another project', 'Move it back'),
   'workspace.archive': { ...itself('Archive a task', 'Restore it'), says: ARCHIVE, against: RESTORE },
   'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
   // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.

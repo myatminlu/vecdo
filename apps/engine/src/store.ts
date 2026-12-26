@@ -2072,12 +2072,13 @@ export class Store {
    * waits for a permission of the user (full-permission.ts). The one place that says so, asked at each permission, so that
    * turning it on or off counts at once. Never the chat of Vecdo Bot, which has no permissions. An automation that the
    * user made with "Ask first" keeps asking in the tasks of its runs, and in those that they split off: what the user
-   * said of that one thing counts before what they said of all.
+   * said of that one thing counts before what they said of all. `there`: whether it would, once its task is in that
+   * project (moves.ts).
    */
-  fullPermissionIn(chatId: string): boolean {
+  fullPermissionIn(chatId: string, there?: Project): boolean {
     const task = this.#taskOf(chatId)
     if (!task || chatId === this.getBot().chatId || this.#asksFirst(task)) return false
-    const [settings, project] = [this.getSettings(), this.getProject(task.projectId)]
+    const [settings, project] = [this.getSettings(), there ?? this.getProject(task.projectId)]
     // What waited there for a yes when an app turned it on by itself is asked as before, until they said something.
     if (project.fullPermission !== true && settings.fullPermissionBegan?.asks.includes(chatId)) return false
     return hasFullPermission(settings, project)

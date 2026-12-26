@@ -114,6 +114,20 @@ export const UNGUARDED_GIT = [
   ...['-c', 'diff.submodule=short', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'],
 ]
 
+/**
+ * The environment of a line of an agent that runs outside the data guard because nothing in it starts another program
+ * (`onlyTakes`): its git has the settings of `UNGUARDED_GIT`, so that a hook which comes there meanwhile does not run.
+ */
+export function withoutHooks(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const settings = UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s))
+  const first = Number(env.GIT_CONFIG_COUNT) || 0
+  const added = settings.flatMap(([key = '', value = ''], n) => [
+    [`GIT_CONFIG_KEY_${first + n}`, key],
+    [`GIT_CONFIG_VALUE_${first + n}`, value],
+  ])
+  return { ...env, ...Object.fromEntries(added), GIT_CONFIG_COUNT: String(first + settings.length) }
+}
+
 /** For `git status`, beside `UNGUARDED_GIT`: whether a submodule is at another commit, and never what is in it. */
 export const NO_SUBMODULES = '--ignore-submodules=dirty'
 

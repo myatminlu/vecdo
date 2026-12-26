@@ -1,4 +1,6 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { probe } from '../src/databases.ts'
@@ -15,8 +17,9 @@ import {
   trashFate,
 } from '../src/full-permission.ts'
 import { byVecdo, cloneFate, handsOnFate, SKILL_FATE, switchFate } from '../src/full-permission-own.ts'
-import { type Concern, concernsOf } from '../src/policy.ts'
-import { temporaryFolder } from './helpers.ts'
+import { withoutHooks } from '../src/guard.ts'
+import { type Concern, concernsOf, onlyTakes } from '../src/policy.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // What becomes of each kind of permission with full permission, as the owner decided on 2026-12-25: the table of
 // full-permission.ts, which is pure, with real command lines. How it is used stands in full-permission-tasks.test.ts.
@@ -295,10 +298,11 @@ posix('what lets a deployment or a release on GitHub go on is the user’s, by a
 })
 
 test('outside the data guard only what Vecdo keeps first runs without the user, and nothing of a marked task', () => {
-  const where = { unguarded: false, minimum: true, outside: null, kept: true }
+  const where = { unguarded: false, minimum: true, outside: null, kept: true, only: true }
   expect(inWords(outsideFate(where))).toBe('kept')
   for (const [more, why] of [
     [{ kept: false }, /^It could change your files outside the task, of which Vecdo keeps nothing first\.$/],
+    [{ only: false }, /^It may start more than what Vecdo can take back, like a hook of git\.$/],
     [{ outside: 'the web' }, /the web/],
     [{ minimum: false }, /no minimum guard/],
     [{ unguarded: true }, /minimum guard already/],
@@ -307,6 +311,80 @@ test('outside the data guard only what Vecdo keeps first runs without the user, 
     const fate = outsideFate({ ...where, ...more })
     expect(fate).toMatchObject({ does: 'critical', kind: 'outside', why: expect.stringMatching(why) })
   }
+})
+
+test.skipIf(process.platform === 'win32')(
+  'there it runs only as the one program that takes away what was kept, with nothing that starts beside it',
+  () => {
+    const [task, theirs] = [temporaryRepository(), join(homedir(), 'vecdo-no-such-project')]
+    const only = (line: string) => onlyTakes(line, [task])
+    for (const line of [
+      'git branch -D old',
+      '/usr/bin/git branch -D old',
+      `cd ${task} && git branch -D old`,
+      'git stash drop',
+      `rm ${theirs}/a.txt "${theirs}/b c.txt"`,
+      `/bin/rm -rf ${theirs}/dist`,
+      `cd ${homedir()} && rm vecdo-no-such-file.txt`,
+    ])
+      expect(only(line), line).toBe(true)
+    mkdirSync(join(task, 'other', '.git'), { recursive: true })
+    symlinkSync(homedir(), join(task, 'home'))
+    for (const line of [
+      // Another program than the one of the system.
+      './git branch -D old',
+      'bin/rm a.txt',
+      'PATH=./bin git branch -D old',
+      'PATH=./bin rm a.txt',
+      'env git branch -D old',
+      'FOO=1 git branch -D old',
+      // More than the one thing.
+      'git branch -D old > made.txt',
+      'git branch -D old; date',
+      'git branch -D old | cat',
+      'git branch -D $(cat name)',
+      'git -c core.pager=x branch -D old',
+      // What may start others, or is not known.
+      'git push --force origin own',
+      'git worktree remove ../far',
+      'psql -d shop -c "drop table users"',
+      `find ${theirs} -delete`,
+      `rm ${theirs}/*.txt`,
+      `rm "$X"`,
+      // Where its agent can put another one in the place of what was kept.
+      'rm home/vecdo-no-such-project/a.txt',
+      'cd home/vecdo-no-such-project && rm a.txt',
+      'cd other && git branch -D old',
+      'git -C other branch -D old',
+      '',
+    ])
+      expect(only(line), line).toBe(false)
+
+    const line = 'git branch -D old'
+    const settings = readFileSync(join(task, '.git', 'config'), 'utf8')
+    const hook = (folder: string) => {
+      mkdirSync(folder, { recursive: true })
+      writeFileSync(join(folder, 'reference-transaction'), '#!/bin/sh\nexit 0\n')
+    }
+    hook(join(task, 'hooks'))
+    expect(only(line)).toBe(true)
+    writeFileSync(join(task, '.git', 'config'), `${settings}[core]\n\thooksPath = hooks\n`)
+    expect(only(line)).toBe(false)
+    writeFileSync(join(task, '.git', 'config'), `${settings}[core]\n\tfsmonitor = ./watch\n`)
+    expect(only(line)).toBe(false)
+    writeFileSync(join(task, '.git', 'config'), settings)
+    expect(only(line)).toBe(true)
+    hook(join(task, '.git', 'hooks'))
+    expect(only(line)).toBe(false)
+  },
+)
+
+test('a git that runs there has no hooks, whatever comes into its repository meanwhile', () => {
+  const env = withoutHooks({ GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'user.name', GIT_CONFIG_VALUE_0: 'Me' })
+  const read = (key: string) =>
+    execFileSync('git', ['config', '--get', key], { env: { ...process.env, ...env }, encoding: 'utf8' }).trim()
+  expect([read('core.hooksPath'), read('core.fsmonitor'), read('user.name')]).toEqual(['/dev/null', 'false', 'Me'])
+  expect(withoutHooks({ PATH: '/bin' })).toMatchObject({ PATH: '/bin', GIT_CONFIG_KEY_0: 'core.hooksPath' })
 })
 
 test('a skill for every project is the user’s, because every agent follows it from then on', () => {

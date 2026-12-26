@@ -31,7 +31,7 @@ import { type Fate, OF_VECDO } from './full-permission.ts'
 import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { giveWay, givingWay } from './give-way.ts'
 import { goesOnFrom } from './going-on.ts'
-import { fullAccessGuard } from './guard.ts'
+import { fullAccessGuard, withoutHooks } from './guard.ts'
 import {
   HELD_THERE,
   handedArtifacts,
@@ -1175,6 +1175,7 @@ export class TaskTools {
     let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
+    let noHooks = false
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
@@ -1189,6 +1190,7 @@ export class TaskTools {
       told = answer.told
       used = answer.used
       if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      noHooks = answer.noHooks === true
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
@@ -1207,7 +1209,9 @@ export class TaskTools {
     // It may write where the data guard let nothing write, like over the `.env` of the user's own checkout.
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
-    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
+    const { output, code, stopped } = await asTheUserLet(folders, () =>
+      runOutside(command, path, ended, within, noHooks ? withoutHooks() : process.env),
+    )
     const isWell = code === 0 && !stopped
     this.#store.endAside(used, endOf(command, isWell))
     if (isWell) {
@@ -1591,13 +1595,14 @@ export function runOutside(
   cwd: string,
   ended: () => boolean,
   within: ((command: string[]) => string[]) | null = null,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
     const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
     const [shell = '', ...args] = givingWay(within ? within(line) : line)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
+    const child = spawn(shell, args, { cwd, env, detached: !isWindows, windowsHide: true })
     giveWay(child.pid)
     let output = ''
     const keep = (chunk: Buffer) => {

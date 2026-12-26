@@ -70,6 +70,7 @@ import {
   forReadOnlyTurns,
   type Goes,
   MERGES,
+  onlyTakes,
   PUSH_ELSEWHERE,
   sinceChat,
   takingDatabases,
@@ -1159,7 +1160,7 @@ export class Decisions {
     workspace: readonly string[],
     noGuard = false,
     tries: (asks: boolean) => string | TriedInGuard | null = () => null,
-  ): Promise<{ ran: 'once' | 'full'; told: string[]; used: string[]; minimum: boolean } | { refused: string }> {
+  ): Promise<Outside | { refused: string }> {
     const stops = stopsTooMuch(command)
     if (stops) return { refused: stops }
     const since = Date.now()
@@ -1182,14 +1183,15 @@ export class Decisions {
     const closed = full && (noGuard || closedInEveryGuard(command))
     const ofLine = line.fate && theirsOf(line.fate)
     const kept = line.fate?.does === 'kept'
-    const ofGuard = outsideFate({ unguarded, minimum: this.#minimum(), outside, kept, noGuard: closed })
+    const only = kept && onlyTakes(command, workspace)
+    const ofGuard = outsideFate({ unguarded, minimum: this.#minimum(), outside, kept, only, noGuard: closed })
     // What the line itself does says more than where it would run.
     const ofIt = ofLine ? withReason(ofLine, line.open[0], unmerged) : theirsOf(ofGuard)
     let theirs = full ? ofIt : null
     if (full && !theirs) {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
       const ran = isDecided ? critical('outside') : await this.#runsOutside(turn, line, { taken, reached })
-      if ('told' in ran) return { ran: 'once', minimum: true, told: ran.told, used: [] }
+      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: true, told: ran.told, used: [] }
       theirs = ran
     }
     // For their list, where the reason does not say it already: the minimum guard is only for what nobody let run.
@@ -1808,6 +1810,18 @@ interface Pass {
   given?: Given
   /** Vecdo could not read all of it first. */
   unread?: true | undefined
+}
+
+/**
+ * How a line runs outside the data guard: `once`, or without that guard from now on. `minimum`: in the minimum guard.
+ * `noHooks`: without the hooks of git, as nobody let one of them run.
+ */
+interface Outside {
+  ran: 'once' | 'full'
+  told: string[]
+  used: string[]
+  minimum: boolean
+  noHooks?: true
 }
 
 /** What a line does, as `#judge` says it. */
