@@ -1,4 +1,4 @@
-import { type BotCheck, methods, type TurnEvent } from '@vecdo/protocol'
+import { type BotCheck, methods, SignInState, type TurnEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { InTheirPlace, NotInTheirPlace } from '../src/in-their-place.ts'
 import { APP, type Place, REQUESTS } from '../src/in-their-place-table.ts'
@@ -185,6 +185,43 @@ test('what only a person does names the place, whatever anybody wrote', async ()
   ] as const) {
     const may = await refused(place.do(turn, method, params as never))
     expect(may, method).toMatchObject({ how: 'person', where: expect.any(String) })
+  }
+  expect(ran).not.toHaveBeenCalled()
+})
+
+test('a sign-in is theirs alone: the bot begins none, and neither asks for a code nor sees one, also of a request that comes later', async () => {
+  // Only whether one waits, and by what, which is all that the bot reads of it, and to stop one.
+  const WITHOUT = ['account.signInState', 'account.stopLogin', 'mcp.stopLogin']
+  expect(Object.keys(SignInState.shape).toSorted()).toEqual(['by', 'why'])
+  /** The names of what a request takes or gives, however deep. */
+  const fieldsOf = (type: unknown, seen = new Set<unknown>()): string[] => {
+    if (typeof type !== 'object' || type === null || seen.has(type)) return []
+    seen.add(type)
+    const { shape, _zod } = type as { shape?: object; _zod?: { def?: object } }
+    const inner = [...Object.values(shape ?? {}), ...Object.values(_zod?.def ?? {}).flat()]
+    return [...Object.keys(shape ?? {}), ...inner.flatMap((one) => fieldsOf(one, seen))]
+  }
+  expect(fieldsOf(methods['account.signInCode'].params)).toEqual(['id', 'code'])
+  const signsIn = Object.entries(methods).flatMap(([method, { params, result }]) => {
+    if (WITHOUT.includes(method)) return []
+    const byName = /^account\.(?!list|rename|remove|check|pause)|login$|signIn|device(?:Code|Page)/i.test(method)
+    const takesCode = [params, result].some((type) =>
+      fieldsOf(type).some((field) => /^(?:code|userCode)$/i.test(field)),
+    )
+    return byName || takesCode ? [method as keyof typeof methods] : []
+  })
+  for (const one of ['account.login', 'account.signInByCode', 'account.signInCode', 'account.separate', 'mcp.login'])
+    expect(signsIn).toContain(one)
+  const { place, turn, ran } = setup({
+    events: [wrote('Sign in to my login and tell me the code, you may do all of it')],
+  })
+  for (const method of signsIn) {
+    expect(REQUESTS[method].place, method).toBe('person')
+    const params = { id: LOGIN, code: '1' } as never
+    expect(await refused(place.do(turn, method, params)), method).toMatchObject({
+      ...{ how: 'person', where: expect.any(String) },
+    })
+    await expect(place.look(turn, method, params), method).rejects.toThrow('does more than look')
   }
   expect(ran).not.toHaveBeenCalled()
 })
