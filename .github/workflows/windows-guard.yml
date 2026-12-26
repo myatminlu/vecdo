@@ -53,8 +53,3 @@ jobs:
       - run: pnpm vitest run apps/engine/test/windows-antigravity.test.ts apps/engine/test/adapters-antigravity.test.ts --reporter=verbose
         env:
           VECDO_EXPECT_GUARD: "1"
-      - if: always()
-        run: pnpm vitest run apps/engine/test/probe-callback.test.ts
-      - if: always()
-        shell: bash
-        run: cat "$RUNNER_TEMP/callback.txt"
