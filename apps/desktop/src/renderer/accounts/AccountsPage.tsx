@@ -466,6 +466,7 @@ function AccountLine({
       {signIn && (
         <div className={styles.signingIn}>
           <SigningIn
+            client={client}
             signIn={signIn}
             family={account.family}
             onAgain={() => void begin(signIn.method)}

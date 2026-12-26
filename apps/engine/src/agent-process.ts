@@ -185,16 +185,24 @@ export function finishedLogin(name: string, { code, said, waited }: LoginEnd): v
 }
 
 /** What the browser said is not known: only that nothing came back from it. */
-export const waitedInVain = (name: string, ms: number): string =>
-  `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
+export const waitedInVain = (name: string, ms: number, byCode = false): string =>
+  byCode
+    ? `The sign-in of ${name} waited ${minutes(ms)} for the code, so Vecdo ended it. Try again, and paste the code that the browser shows.`
+    : `The sign-in of ${name} waited ${minutes(ms)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`
 
 /**
  * With the last that the CLI said, without addresses, whose queries may hold what the sign-in sends, and secrets.
- * `opened`: whether its page was opened, because without one there is nothing to finish in the browser.
+ * `opened`: whether its page was opened, because without one there is nothing to finish in the browser. `byCode`: whether
+ * the user pasted a code, which counts only once.
  */
-export function didNotFinish(name: string, said: string, opened = true): string {
+export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
   const words = lastWords(said)
-  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${opened ? ', and finish it in the browser' : ''}.`
+  const next = !opened
+    ? ''
+    : byCode
+      ? ', and paste the new code that the browser shows'
+      : ', and finish it in the browser'
+  return `The sign-in of ${name} did not finish${words ? `: ${words}` : ''}. Try again${next}.`
 }
 
 export const lastWords = (said: string): string =>
