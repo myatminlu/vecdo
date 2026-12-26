@@ -626,6 +626,10 @@ export const inGuard = (id, title, { browser = false } = {}) =>
     mkdirSync(join(home, '.gemini'), { recursive: true })
     const file = join(out, `${id}.json`)
     writeFileSync(file, JSON.stringify(list))
+    // For comparison: agents run their commands in PowerShell, so what the guard adds to its start counts every time.
+    const began = Date.now()
+    spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', 'Get-Date'], { env: environment() })
+    see(`PowerShell outside the guard: ${Date.now() - began} ms`)
     const { stdout, stderr } = spawnSync(node, [join(here, 'in-guard.mjs'), join(packages, 'engine'), file], {
       encoding: 'utf8',
       env: environment(),
