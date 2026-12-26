@@ -10,17 +10,6 @@ permissions:
 
 jobs:
   probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - of: this branch
-            engine: apps/engine
-            tries: 2.1.358
-          - of: v0.1.7
-            engine: old/apps/engine
-            tries: 2.1.358
-    name: ${{ matrix.of }}
     runs-on: windows-11-arm
     timeout-minutes: 30
     steps:
@@ -31,18 +20,13 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - if: matrix.of == 'v0.1.7'
-        uses: actions/checkout@v7
+      - id: helper
+        uses: actions/cache@v4
         with:
-          ref: v0.1.7
-          path: old
-      - if: matrix.of == 'v0.1.7'
-        working-directory: old
-        run: pnpm install --frozen-lockfile
-      - working-directory: ${{ matrix.engine }}/native/windows
+          path: apps/engine/native/windows/target/release/vecdo-windows.exe
+          key: helper-arm-${{ hashFiles('apps/engine/native/windows/src/**', 'apps/engine/native/windows/Cargo.lock') }}
+      - if: steps.helper.outputs.cache-hit != 'true'
+        working-directory: apps/engine/native/windows
         run: cargo build --release --locked
-      # Not in PowerShell 7, whose folder is taken away meanwhile.
       - shell: cmd
-        run: node apps/desktop/scripts/shell-probe/codes.mjs ${{ matrix.tries }}
-        env:
-          ENGINE: ${{ matrix.engine }}
+        run: node apps/desktop/scripts/shell-probe/cmds.mjs
