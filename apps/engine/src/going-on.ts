@@ -8,6 +8,7 @@ import {
   type Params,
   percentLeft,
   type Turn,
+  tightestLimit,
   type WorksWith,
 } from '@vecdo/protocol'
 import type { Crowded } from './check-queue.ts'
@@ -206,7 +207,7 @@ export class GoingOn {
     if (event.type === 'turn.stopped' || event.type === 'turn.paused') this.#cancel(chatId)
     if (event.type === 'turn.failed' && event.reason === 'limit' && !this.#isBot(chatId)) {
       this.#finding.add(chatId)
-      void this.#limited(turnId)
+      void this.#limited(turnId, event.kept === true)
         .catch((error) => console.error(`Turn ${turnId} cannot wait for its limit`, error))
         .finally(() => this.#finding.delete(chatId))
     }
@@ -244,8 +245,11 @@ export class GoingOn {
     this.#awake.close()
   }
 
-  /** A limit stopped a turn: it waits for the limit of the login that worked last, and says until when. */
-  async #limited(turnId: string): Promise<void> {
+  /**
+   * A limit stopped a turn: it waits for the limit of the login that worked last, and says until when. `kept`: it did not
+   * begin, because that login had less than the user keeps, so it waits for the reset of the limit that leaves so little.
+   */
+  async #limited(turnId: string, kept = false): Promise<void> {
     const failed = this.#store.findTurn(turnId)
     if (!failed || !this.#store.getSettings().goOnAtReset) return
     const turn = this.#store.goesOnAs(failed)
@@ -255,10 +259,11 @@ export class GoingOn {
     const checked = await this.#check(account.id).catch(() => account)
     if (this.#closed || this.#store.getChat(turn.chatId).lastTurn?.id !== turn.id) return
     // Another login was chosen for it meanwhile.
-    if (this.#store.goesOnAs(failed).accountId !== account.id) return this.#limited(turnId)
+    if (this.#store.goesOnAs(failed).accountId !== account.id) return this.#limited(turnId, kept)
     // One that was chosen for it since has something left: it need not wait for that.
     const free = turn.accountId !== failed.accountId && percentLeft(checked.info?.limits ?? [], turn.model) > 0
-    const until = resetOf(checked, turn.model) ?? (free ? Date.now() : null)
+    const keptUntil = kept ? (tightestLimit(checked.info?.limits ?? [], turn.model)?.resetsAt ?? null) : null
+    const until = resetOf(checked, turn.model) ?? (free ? Date.now() : keptUntil)
     // A task never goes on with an account that the user has paused by then, so it does not wait for it either.
     if (isPaused(checked, until ?? Date.now())) {
       const text = `${checked.label} is paused when its limit resets, so the task waits for you. Choose another account to go on.`

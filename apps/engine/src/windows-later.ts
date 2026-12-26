@@ -117,14 +117,16 @@ function ofKey(key: string, name: string | undefined, value: string | undefined)
   // A key alone, or an empty value, starts nothing, nor does yes or no, like for IsReadOnly of a file.
   if (value === undefined || /^\s*(?:\$(?:true|false|null))?\s*$/i.test(value)) return undefined
   // HKCU:Run, without a \, is one where that drive is, which an earlier line may have changed.
-  const own = key
-    .replace(/[\\/]+$/, '')
-    .replaceAll('/', '\\')
-    .replace(/^hk\w+:(?=[^\\])/i, '$$\\')
+  const parts: string[] = []
+  for (const part of key.replace(/^hk\w+:(?=[^\\/])/i, '$$\\').split(/[\\/]+/)) {
+    if (part === '..' && parts.length > 1) parts.pop()
+    else if (part !== '.' && part !== '') parts.push(part)
+  }
+  const own = parts.join('\\')
   // One whose beginning Vecdo cannot tell counts as any that ends so, but for what only files have.
-  const [unknown, last = ''] = [/[$%]/.test(own), own.split('\\').at(-1)]
+  const [unknown, last = ''] = [/[$%*?[]/.test(own), parts.at(-1)]
   if (unknown && OF_FILES.test(name ?? '')) return undefined
-  const ends = (pattern: RegExp | undefined) => !pattern || /[$%]|^\.*$/.test(last) || pattern.test(last)
+  const ends = (pattern: RegExp | undefined) => !pattern || /[$%*?[]/.test(last) || pattern.test(last)
   const found = STARTING_KEYS.find(
     (each) =>
       (each.key.test(own) || (unknown && ends(each.ends))) &&

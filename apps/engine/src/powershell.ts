@@ -968,6 +968,20 @@ class Reader {
     }
     // Of a key of the registry, like (Get-Item HKCU:\\…).SetValue('name', 'value').
     else if (method === 'setvalue' && more.length > 0) this.#writesKey(value, first, more[0])
+    // Of WScript.Shell too: the last part is the name of the value, and none that of the key.
+    else if (method === 'regwrite')
+      for (const word of this.#final(first)) {
+        const [, key = word, property = ''] = /^(.*)\\([^\\]*)$/s.exec(word) ?? []
+        this.#push([
+          'reg',
+          'add',
+          key,
+          '/v',
+          property || '(default)',
+          '/d',
+          this.#final(more[0] ?? NOTHING_SAID).join(' '),
+        ])
+      }
     // Of $ExecutionContext.SessionState.Path.
     else if (/^(?:set|push|pop)\w*location$/.test(method)) this.#goTo('set-location', first, false)
     // Of WScript.Shell, whose shortcut is written by Save, and of System.Net.WebClient.

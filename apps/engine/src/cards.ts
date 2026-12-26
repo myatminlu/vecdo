@@ -285,9 +285,12 @@ export class Cards {
 
   // ---- What the user does ----
 
-  /** The cards as they stand now, the newest first. */
+  /** The cards as they stand now, the newest first: the last ones, and each older one that still waits for a press. */
   list(): BotCard[] {
-    return this.#store.listCards(LISTED).map(cardOf)
+    const last = this.#store.listCards(LISTED)
+    const known = new Set(last.map(({ id }) => id))
+    const older = this.#store.openCards().filter(({ id }) => !known.has(id))
+    return [...last, ...older.toReversed()].map(cardOf)
   }
 
   /**

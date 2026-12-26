@@ -3,7 +3,9 @@ import { createWriteStream, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import {
+  type About,
   type Account,
+  type Attachment,
   ChatMasker,
   type Check,
   type CiCommand,
@@ -83,6 +85,7 @@ import {
   CHECKS_AGAIN,
   CHECKS_CHANGED,
   CHECKS_STOP,
+  COMES_NOW,
   checksFailed,
   checksPassWith,
   checksStillFail,
@@ -93,6 +96,7 @@ import {
   cutOffBy,
   DROPPED_WORDS,
   didNotEnd,
+  dueFollowUp,
   fixesReviewRequest,
   gaveUp,
   gaveUpInAll,
@@ -101,11 +105,13 @@ import {
   inReplyTo,
   instructions,
   isOwnQuestion,
+  isTakenUp,
   keptThen,
   manySecrets,
   mentionsIn,
   mergeReviewRequest,
   movedHere,
+  neverBegan,
   notRead,
   onlyReports,
   ownerRepliesTo,
@@ -155,7 +161,17 @@ import { skipsTrial, Tried } from './tried.ts'
 import { afterTurn, type GitAtStart, gitAtStart, toldAfterTurn } from './turn-git.ts'
 import { filesText } from './vecdo-bot-files.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { accessOf, botRules, closedFor, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecdo-bot-rules.ts'
+import {
+  accessOf,
+  botRules,
+  closedFor,
+  fullGuardOf,
+  goesOnWith,
+  keptFrom,
+  maySwitch,
+  ofBot,
+  toldAccess,
+} from './vecdo-bot-rules.ts'
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
@@ -205,6 +221,10 @@ type Running = {
   settle: (() => void) | null
   /** Ends the waiting for the next try, or for the network. */
   wake: (() => void) | null
+  /** When its agent could begin, after it had waited until this computer has room for it (`#untilRoom`). */
+  begunAt?: number
+  /** It waited for that by itself, maybe for long, so before its agent begins its login is looked at once more. */
+  asksLogin?: boolean
   /** The questions of Vecdo itself that wait, like what to do about checks that still fail: never kept by a pause. */
   own: Set<string>
   /**
@@ -397,6 +417,28 @@ const BY_OTHERS: ReadonlySet<TurnBy> = new Set<TurnBy>(['task', 'bot', 'voice', 
 
 /** What the agent is told about who writes to it, when it is not the user with their own hands. */
 const whoWrites = (by: TurnBy) => (by === 'bot' ? BOT_WRITES : by === 'voice' ? VOICE_WRITES : '')
+
+/** A message with all that goes to the agent of a task with it. */
+interface Said {
+  text: string
+  about?: About | null | undefined
+  quote: Quote | null
+  files: { name: string; path: string }[]
+  folders: SharedFolder[]
+  by: TurnBy
+}
+
+/** A message that is stored already and that its agent may not have got. */
+type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
+
+/** What makes a message the same as another one: its words, with the files and folders that came with it. */
+type Sent = Pick<Stored, 'text' | 'attachments' | 'folders'>
+const sentAs = ({ text, attachments = [], folders = [] }: Sent): string =>
+  JSON.stringify([text, attachments.map(({ name, size }) => [name, size]), folders.map(({ path }) => path)])
+
+/** Who wrote such a message, as far as its agent is told. */
+const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
+  byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
 
 /** What a reviewer hears when it would change something: it may only look. */
 const REVIEWER_LOOKS = { allowed: false, message: 'A reviewer may only look.' } as const
@@ -689,6 +731,11 @@ export class Runner {
     return this.#awaitingRoom.has(turnId)
   }
 
+  /** When the agent of a turn could begin that had waited for room, which is no event of its turn. `null`: it never did. */
+  begunAt(turnId: string): number | null {
+    return this.#running.get(turnId)?.begunAt ?? null
+  }
+
   /**
    * Before the agent of a turn begins that Vecdo Bot, another agent or the time of a follow-up started: until it is its
    * turn and this computer has room for it. The turn runs already, so that the end of the engine cuts it off like any
@@ -698,18 +745,26 @@ export class Runner {
     const line = this.#line
     if (!line) return
     let mayGo = false
+    let isItsTurn = false
     const isOver = () => mayGo || running.stoppedBy !== null || this.#closing
     const go = () => {
       mayGo = true
       running.wake?.()
+    }
+    const start = () => {
+      isItsTurn = true
+      go()
       return true
     }
-    line.inTurn(turn.chatId, { wanted: () => !isOver(), start: go, room: this.#room })
+    line.inTurn(turn.chatId, { wanted: () => !isOver(), start, room: this.#room })
     if (isOver()) return
     this.#awaitingRoom.set(turn.id, go)
     try {
       while (!isOver()) await this.#sleep(running, ROOM_LOOK_MS)
     } finally {
+      running.begunAt = Date.now()
+      // Where the user wrote there meanwhile, they want it to go on with the login that it has.
+      running.asksLogin = isItsTurn
       this.#awaitingRoom.delete(turn.id)
       line.outOfTurn(turn.chatId)
     }
@@ -925,18 +980,12 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const before = this.#before(params.chatId)
+    const { before, late } = this.#before(params.chatId, { text: params.text, attachments: files, folders: shared })
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
         managedNote(this.#store, this.#store.getChat(params.chatId), account) +
-        this.#asidesNote(params.chatId, by) +
-        whoWrites(by) +
-        (quote ? repliesTo(quote) : '') +
-        askedAbout({ text: params.text, about: params.about ?? null }) +
-        this.#mentions(params.text, cwd, by) +
-        attachedFiles(files) +
-        sharedFolders(shared)
+        this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
     const text = before(session) + words
 
     const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
@@ -1004,7 +1053,7 @@ export class Runner {
         return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
       },
     }
-    const attachments = files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
+    const attachments = [...late, ...files].map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size }))
     const running: Running = {
       ...{ before, words, attachments },
       ...{ run: null, worker: null, messages: [], stoppedBy: null, stoppedFor: null, next: null, makeWay: null },
@@ -1150,6 +1199,40 @@ export class Runner {
     return added + (quote ? ownerRepliesTo(quote) : '') + OWNER_WRITES + words
   }
 
+  /** A message as the agent of a task reads it: who writes, what it replies to, and what it names and brings. */
+  #toAgent(chatId: string, { text, about = null, quote, files, folders, by }: Said): string {
+    const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    return (
+      this.#asidesNote(chatId, by) +
+      whoWrites(by) +
+      (quote ? repliesTo(quote) : '') +
+      askedAbout({ text, about }) +
+      this.#mentions(text, cwd, by) +
+      attachedFiles(files) +
+      sharedFolders(folders)
+    )
+  }
+
+  /**
+   * The same of a message that is stored already and that its agent did not get. `null`: there is nothing to say again,
+   * like of the words with which Vecdo goes on, or of news of other tasks, which wake the chat anew (wakes.ts). What the
+   * user lets the task do is said again only while they still let it.
+   */
+  #toAgentAgain(chatId: string, event: Stored): string | null {
+    const { text, about, quote = null, folders = [], letDo } = event
+    if (text === CONTINUE || (event.type === 'turn.started' && event.woke)) return null
+    if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
+    const planned = event.type === 'turn.started' && event.followUp && this.#store.getFollowUp(event.followUp.id)
+    return (
+      (planned ? dueFollowUp(planned, Date.now(), this.#store.fullPermissionIn(chatId)) : '') +
+      this.#toAgent(chatId, { text, about, quote, folders, files: this.#filesOf(event), by: byOf(event) })
+    )
+  }
+
+  #filesOf({ attachments = [] }: { attachments?: Attachment[] | undefined }): Kept[] {
+    return attachments.map((file) => ({ ...file, path: this.#attachments.pathOf(file) }))
+  }
+
   /**
    * What the agent is told about the skills and MCP servers that a message names with "/" and "@", and who names them:
    * the user, or Vecdo Bot in what it writes to a task.
@@ -1189,17 +1272,10 @@ export class Runner {
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
-    const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
     const bot = this.#isBot(turn.chatId)
     const said = bot
       ? note + this.#toBot(params, files, folders, by, quote)
-      : this.#asidesNote(turn.chatId, by) +
-        whoWrites(by) +
-        (quote ? repliesTo(quote) : '') +
-        askedAbout({ text, about }) +
-        this.#mentions(text, cwd, by) +
-        attachedFiles(files) +
-        sharedFolders(folders)
+      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by })
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })
@@ -1340,38 +1416,79 @@ export class Runner {
 
   /**
    * What happened since the agent with a conversation was last here, to be said in front of the next message. It knows
-   * how things are before that message, so that a switch to another agent meanwhile can ask for that one too.
+   * how things are before that message, so that a switch to another agent meanwhile can ask for that one too. With what
+   * was written for turns that ended before any agent had begun with them, and `late`, the files of that. `now`: that
+   * message, which may be one of them, sent once more.
    */
-  #before(chatId: string): (session: Session | null) => string {
-    const { lastTurn, workspaceId, continues } = this.#store.getChat(chatId)
-    if (!lastTurn) {
-      // The agent of a chat of a CLI still thinks it works in the folder of that chat.
-      return (session) =>
-        continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
-    }
+  #before(chatId: string, now: Sent): { before: (session: Session | null) => string; late: Kept[] } {
+    const { lastTurn: newest, workspaceId, continues } = this.#store.getChat(chatId)
+    // The agent of a chat of a CLI still thinks it works in the folder of that chat.
+    const here = (session: Session | null) =>
+      continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
+    if (!newest) return { before: here, late: [] }
     const turns = this.#store.listTurns(workspaceId)
-    const events = this.#store.readTurn(lastTurn.id)
-    const undone = this.#store.wasUndone(chatId)
-    const unread = unreadIn(events, (file) => this.#attachments.pathOf(file))
+    const own = turns.filter((turn) => turn.chatId === chatId)
+    const missed = this.#missed(own, now)
+    const neverRan = new Set(missed.map(({ turn }) => turn.id))
+    // The last one that an agent had begun with: that is as far as it knows.
+    const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
+    const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
+    const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
+    const again = (said: Stored[]) => said.flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
+    const unread = again(unreadIn(events))
+    const late = missed.flatMap(({ turn, events, said }) => {
+      const texts = again(said)
+      return texts.length > 0 ? [neverBegan(turn, events, texts)] : []
+    })
     const moves = this.#store.movesOf(chatId).filter(({ did }) => did === 'moved')
-    return (session) => {
+    const before = (session: Session | null) => {
       const known = turns.findIndex(({ id }) => id === session?.turnId)
       // From where it was before the first move that this agent has not heard of. One without its conversation reads of
       // the earlier ones in the notes.
-      const heard = session ? known : turns.findIndex(({ id }) => id === lastTurn.id)
+      const heard = session ? known : turns.findIndex(({ id }) => id === lastTurn?.id)
       const moved = moves.filter(({ turnId }) => turns.findIndex(({ id }) => id === turnId) >= heard)
       const [first, last] = [moved[0]?.from, moved.at(-1)?.to]
       const place = first && last && movedHere(first.name, last.name, this.#store.getWorkspace(workspaceId))
-      const isBehind = turns.slice(known + 1).some((turn) => turn.chatId === chatId && !this.#isOf(session, turn))
+      const isBehind = turns
+        .slice(known + 1)
+        .some((turn) => turn.chatId === chatId && !neverRan.has(turn.id) && !this.#isOf(session, turn))
       const rules = session && this.#context.rulesChangedSince(workspaceId, turns[known]?.createdAt ?? 0)
+      const full = this.#store.fullPermissionIn(chatId)
       return (
+        (lastTurn ? '' : here(session)) +
         (place ?? '') +
         (session && isBehind ? wentOnWithoutYou(known + 1) : '') +
-        (undone ? UNDONE : cutOff(isBehind ? 'The' : 'Your', lastTurn, events, this.#store.fullPermissionIn(chatId))) +
+        (undone ? UNDONE : lastTurn ? cutOff(isBehind ? 'The' : 'Your', lastTurn, events, full) : '') +
         (unread.length > 0 ? notRead(unread) : '') +
-        (rules ? rulesChanged(rules) : '')
+        (rules ? rulesChanged(rules) : '') +
+        (late.length > 0 ? late.join('') + COMES_NOW : '')
       )
     }
+    return { before, late: missed.flatMap(({ said }) => said.flatMap((event) => this.#filesOf(event))) }
+  }
+
+  /**
+   * The last turns of a chat, `own`, that ended before any agent had begun with them, like while they waited until the
+   * computer has room (`#untilRoom`), oldest first, with what was written for each: its agent has no word of that. What
+   * was sent again after it, also with `now`, is there only once, in its newest place. Vecdo Bot begins anew each time,
+   * and is told of what it did not get in its own way (vecdo-bot.ts).
+   */
+  #missed(own: Turn[], now: Sent) {
+    const sent = new Set([sentAs(now)])
+    const isNew = (event: Stored) => !sent.has(sentAs(event)) && sent.add(sentAs(event))
+    const missed: { turn: Turn; events: TurnEvent[]; said: Stored[] }[] = []
+    for (const turn of own.toReversed()) {
+      if (turn.status === 'finished' || turn.status === 'running' || this.#isBot(turn.chatId)) break
+      const events = this.#store.readTurn(turn.id)
+      // An agent that asked something has begun, too. How much a key may spend Vecdo asks itself, also before that.
+      const asks = (event: TurnEvent) =>
+        event.type === 'decision.asked' && this.#store.findDecision(event.decisionId)?.category !== 'spend'
+      if (isTakenUp(events) || events.some(asks)) break
+      const started = events.filter((event) => event.type === 'turn.started')
+      const said = [...started, ...unreadIn(events)].toReversed().filter(isNew)
+      missed.unshift({ turn, events, said: said.toReversed() })
+    }
+    return missed
   }
 
   /** Whether the turn was done by the kind of agent that has this conversation. */
@@ -3118,6 +3235,22 @@ export class Runner {
           worked = false
           began = false
           running.tries = noTries()
+          running.asksLogin = false
+        }
+      }
+      if (running.asksLogin) {
+        running.asksLogin = false
+        const kept = await this.#keptNow(turn, input)
+        const others = new Set([...tried, input.account.id])
+        const next = kept ? await this.#nextAccount(turn.chatId, input, others) : null
+        // Stopped, or another login chosen meanwhile, which counts more.
+        if (running.stoppedBy || running.next) continue
+        if (kept && !next) {
+          return { type: 'turn.failed', reason: 'limit', message: `${kept} Its agent did not begin`, kept: true }
+        }
+        if (next) {
+          this.#store.append(turn, { type: 'account.switched', from: input.account.id, to: next.id })
+          again('the account had less left than is kept for the user', { account: next })
         }
       }
       const { account } = input
@@ -3207,6 +3340,16 @@ export class Runner {
       this.#store.append(turn, { type: 'account.switched', from: account.id, to: next.id })
       again('the usage limit of the account was reached, and now continue with another account', { account: next })
     }
+  }
+
+  /**
+   * Why the agent of a turn does not begin on its login that waited for room, maybe long after that login was chosen: in a
+   * chat of Vecdo Bot it has less by now than the user keeps for themselves. `null`: it may, as its CLI says now.
+   */
+  async #keptNow({ chatId }: Turn, { account, model }: TurnInput): Promise<string | null> {
+    if (account.kind !== 'login' || !ofBot(this.#store, chatId)) return null
+    const checked = await this.check(account.id).catch(() => this.#store.getAccount(account.id))
+    return keptFrom(this.#store, chatId, checked, model)
   }
 
   /** Whether the login of a turn has nothing left of its plan for the model, as its CLI says now. Never a key. */

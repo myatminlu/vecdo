@@ -3,7 +3,7 @@ import { type ChatEvent, PERMISSION, type Project } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
-import { writeDatabase } from './helpers.ts'
+import { collect, writeDatabase } from './helpers.ts'
 import {
   another,
   BROKE,
@@ -440,6 +440,17 @@ test('the bot hears of a task once: through its main chat while that is told, an
   expect(wakesOf()[2]?.tasks).toMatchObject([{ kind: 'task.finished', name: 'Top' }])
 })
 
+test('no number holds how many tasks one card names, and every client can read it', async () => {
+  const { tell, task, chat, client } = await setup()
+  const names = Array.from({ length: 22 }, (_, n) => `Mine ${n + 1}`)
+  const mine: string[] = []
+  for (const name of names) mine.push((await task(name)).workspaceId)
+  await tell('Lead all of these.', tool('ask_to_lead', { tasks: names }))
+  expect(cardsOf(chat.events)).toMatchObject([{ workspaceIds: mine, projectIds: [] }])
+  // Read again from the start, as when its chat is opened.
+  expect(cardsOf(await collect(client(), chat.id))).toHaveLength(1)
+})
+
 test('the owner asks it to lead a whole project until a time: one card says that, and only their press does it', async () => {
   const world = await setup()
   const { tell, task, chat, project } = world
@@ -476,7 +487,6 @@ test('no card says a time that nobody named, or what the owner cannot hand over 
   expect(await asks({ projects: [(await get()).projectId] })).toContain('task by task, not as a whole')
   expect(await asks({ projects: ['Nowhere'] })).toContain('There is no project "Nowhere"')
   expect(await asks({ projects: 'all', tasks: [7] })).toContain('Say which tasks or projects.')
-  expect(await asks({ projects: Array(21).fill(project.name) })).toContain('At most 20 tasks and projects')
   const until = (time: string) => asks({ projects: [project.name], until: time })
   expect(await until('2099-12-24')).toContain('the day with its time')
   expect(await until('tomorrow at 8')).toContain('the day with its time')

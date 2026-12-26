@@ -136,9 +136,9 @@ test('one that breaks holds up nobody, and after the end nothing starts any more
 })
 
 test('something new waits for room and longer, and holds up nobody who goes on', async () => {
-  let full = true
+  let look: 'free' | 'full' = 'full'
   const { line, enter, names, places } = setup()
-  const room = { isFull: () => full, patienceMs: 600 * SECOND }
+  const room = { look: () => look, patienceMs: 600 * SECOND }
   const began: string[] = []
   const begins = (name: string) => line.enter(name, { wanted: () => true, start: () => began.push(name) > 0, room })
   begins('new')
@@ -147,52 +147,108 @@ test('something new waits for room and longer, and holds up nobody who goes on',
   expect(places.get('new')).toEqual({ before: 0, waitsFor: 'computer' })
   await vi.advanceTimersByTimeAsync(300 * SECOND)
   expect(began).toEqual([])
-  full = false
+  look = 'free'
   await vi.advanceTimersByTimeAsync(5 * SECOND)
   expect(began).toEqual(['new'])
-  full = true
-  begins('last')
+  look = 'full'
+  // Each of several waits that long after the one before, so that a computer that stays busy never gets them together.
+  for (const name of ['second', 'third']) begins(name)
   await vi.advanceTimersByTimeAsync(595 * SECOND)
   expect(began).toEqual(['new'])
   await vi.advanceTimersByTimeAsync(10 * SECOND)
-  expect(began).toEqual(['new', 'last'])
+  expect(began).toEqual(['new', 'second'])
+  await vi.advanceTimersByTimeAsync(590 * SECOND)
+  expect(began).toEqual(['new', 'second'])
+  await vi.advanceTimersByTimeAsync(10 * SECOND)
+  expect(began).toEqual(['new', 'second', 'third'])
 })
 
-test('there is room by all that Vecdo measures of the computer, and what it cannot see holds nothing back', () => {
+/** A computer that is measured only when it is asked, which takes as long as the test says, like a real one. */
+function measured({ takesMs = 1 * SECOND, fails = false } = {}) {
   const calm: ComputerNow = {
     ...{ at: 0, system: 'macos', disk: null, heat: { level: 'normal', celsius: null } },
     cpu: { cores: 10, busy: 30, load: 4 },
     memory: { total: 32e9, used: 16e9, swapped: 0, short: false },
   }
-  const cpu = (busy: number, load: number): ComputerNow => ({ ...calm, cpu: { cores: 10, busy, load } })
-  let now: ComputerNow | null = null
-  let looked = 0
+  const is = { now: calm, seen: null as (ComputerNow & { until: number }) | null, crowded: false, looks: true }
   const computer = {
-    looks: true,
-    recent: () => now,
+    get looks() {
+      return is.looks
+    },
+    recent: (withinMs: number) => (is.seen && performance.now() - is.seen.until < withinMs ? is.seen : null),
     now: async () => {
-      looked++
-      return now as ComputerNow
+      await new Promise((resolve) => setTimeout(resolve, takesMs))
+      if (fails) throw new Error('It cannot be measured')
+      is.seen = { ...is.now, until: performance.now() }
+      return is.seen
     },
   }
-  let crowded = false
-  const room = roomIn(computer, () => crowded)
-  expect(room.isFull()).toBe(false) // nothing is known yet
-  expect(looked).toBe(1) // but it looks, for the next time
-  now = calm
-  expect(room.isFull()).toBe(false)
-  now = cpu(97, 40)
-  expect(room.isFull()).toBe(true)
-  now = cpu(97, 13)
-  expect(room.isFull()).toBe(false) // busy, and nobody waits for a processor
-  now = { ...calm, heat: { level: 'high', celsius: null } }
-  expect(room.isFull()).toBe(true)
-  now = { ...calm, memory: { ...calm.memory, short: true } }
-  expect(room.isFull()).toBe(true)
-  now = calm
-  crowded = true
-  expect(room.isFull()).toBe(true)
+  return { is, calm, room: roomIn(computer, () => is.crowded) }
+}
+
+test('nothing new begins before the computer was measured, and a hot one holds the first too', async () => {
+  const { is, calm, room } = measured()
+  const { line, places } = setup()
+  const began: [string, number][] = []
+  const at = performance.now()
+  const begins = (name: string) =>
+    line.enter(name, {
+      ...{ wanted: () => true, room },
+      start: () => began.push([name, Math.round((performance.now() - at) / 100) / 10]) > 0,
+    })
+  begins('first')
+  expect(began).toEqual([])
+  expect(places.get('first')).toEqual({ before: 0, waitsFor: 'turn' }) // nobody says that it is busy yet
+  await vi.advanceTimersByTimeAsync(2 * SECOND)
+  expect(began).toEqual([['first', 1]])
+  expect(places.size).toBe(0)
+
+  // Long after that what was seen is too old, and it is hot by now.
+  await vi.advanceTimersByTimeAsync(120 * SECOND)
+  is.now = { ...calm, heat: { level: 'high', celsius: null } }
+  begins('second')
+  await vi.advanceTimersByTimeAsync(60 * SECOND)
+  expect(began).toHaveLength(1)
+  expect(places.get('second')).toEqual({ before: 0, waitsFor: 'computer' })
+  is.now = calm
+  await vi.advanceTimersByTimeAsync(10 * SECOND)
+  expect(began.map(([name]) => name)).toEqual(['first', 'second'])
+})
+
+test('a computer that cannot be measured holds nothing back for long', async () => {
+  const said = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const { room } = measured({ fails: true })
+  const { line } = setup()
+  let began = 0
+  line.enter('new', { wanted: () => true, start: () => ++began > 0, room })
+  await vi.advanceTimersByTimeAsync(9 * SECOND)
+  expect(began).toBe(0)
+  await vi.advanceTimersByTimeAsync(2 * SECOND)
+  expect(began).toBe(1)
+  said.mockRestore()
+})
+
+test('there is room by all that Vecdo measures of the computer', async () => {
+  const { is, calm, room } = measured({ takesMs: 0 })
+  const cpu = (busy: number, load: number): ComputerNow => ({ ...calm, cpu: { cores: 10, busy, load } })
+  const look = async (now: ComputerNow) => {
+    is.now = now
+    room.look() // it is measured for the next time
+    await vi.advanceTimersByTimeAsync(1)
+    return room.look()
+  }
+  expect(room.look()).toBe('unknown')
+  expect(await look(calm)).toBe('free')
+  expect(await look(cpu(97, 40))).toBe('full')
+  expect(await look(cpu(97, 13))).toBe('free') // busy, and nobody waits for a processor
+  expect(await look({ ...calm, heat: { level: 'high', celsius: null } })).toBe('full')
+  expect(await look({ ...calm, memory: { ...calm.memory, short: true } })).toBe('full')
+  expect(await look(calm)).toBe('free')
+  is.crowded = true
+  expect(room.look()).toBe('full')
   // Where the system does not say how it is, only how many programs wait counts.
-  crowded = false
-  expect(roomIn({ ...computer, looks: false, recent: () => null }, () => crowded).isFull()).toBe(false)
+  Object.assign(is, { looks: false, seen: null })
+  expect(room.look()).toBe('full')
+  is.crowded = false
+  expect(room.look()).toBe('free')
 })
