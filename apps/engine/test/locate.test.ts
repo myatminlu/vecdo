@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { wholePath } from '../src/locate.ts'
+import { namedByAgent, wholePath } from '../src/locate.ts'
 import { isInside } from '../src/platform.ts'
 import {
   addAccount,
@@ -184,5 +184,11 @@ test.runIf(process.platform === 'win32')(
     for (const other of ['\\\\server\\share', '//server/share', '\\\\?\\C:\\x', '~root\\x']) {
       expect(wholePath(other, folder, home)).toBeNull()
     }
+    // What an agent gives to a tool, like show_file, is written in the same ways.
+    expect(namedByAgent('/c/Code/shop/shot.png', folder)).toBe('C:\\Code\\shop\\shot.png')
+    expect(namedByAgent('docs/shot.png', folder)).toBe('C:\\Code\\shop\\docs\\shot.png')
+    // Word names the file of an open document like this.
+    expect(namedByAgent('~$plan.docx', folder)).toBe('C:\\Code\\shop\\~$plan.docx')
+    expect(namedByAgent('//server/share/shot.png', folder)).toBeNull()
   },
 )

@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
+import { isElsewhere } from './as-agent.ts'
 import { isWindows, realPath } from './platform.ts'
 
 // Where the files and folders are that a chat names, for its links, as the owner asked on 2026-12-09. A link only shows
@@ -25,6 +26,16 @@ export function wholePath(written: string, from: string, home = homedir()): stri
   if (path.startsWith('~/') || (isWindows && path.startsWith('~\\'))) return join(home, path.slice(2))
   if (path.startsWith('~')) return null // the home folder of another user
   return isAbsolute(path) ? resolve(path) : resolve(from, path)
+}
+
+/**
+ * The file or folder that an agent names for a tool of the hub, written in any of the ways of `wholePath`, relative to
+ * `folder`, its own. `null` for one of another computer, which nothing may even look at: that would sign the user in to
+ * that server.
+ */
+export function namedByAgent(written: string, folder: string): string | null {
+  if (isElsewhere(written)) return null
+  return wholePath(written, folder) ?? resolve(folder, written)
 }
 
 /** The folders of this computer whose files links may always show: the home folder and the temporary folders. */

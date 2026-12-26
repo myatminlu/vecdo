@@ -2,12 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
-import { isElsewhere, readFileItself } from './as-agent.ts'
+import { readFileItself } from './as-agent.ts'
 import { type Authority, BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
@@ -22,7 +22,7 @@ import {
   SIGN_IN,
   taskBrowserInstead,
 } from './instructions.ts'
-import { realOrNull } from './locate.ts'
+import { namedByAgent, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
 import { isInside } from './platform.ts'
@@ -451,8 +451,8 @@ export class Hub {
     const workspace = this.#store.getWorkspace(workspaceId).path
     const inWorkspace = failure(`Give the folder of the skill in your workspace, ${workspace}`)
     // Before anything looks at it: a path of another computer would sign the user in to that server.
-    if (isElsewhere(folder)) return inWorkspace
-    const path = resolve(workspace, folder || '.')
+    const path = namedByAgent(folder || '.', workspace)
+    if (path === null) return inWorkspace
     // Where the folder really is: a link in the workspace must not lead out of it, like to the folder of another
     // account, because the engine reads and copies outside the data guard.
     const [real, own] = [realOrNull(path), realOrNull(workspace)]

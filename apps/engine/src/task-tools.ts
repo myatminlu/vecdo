@@ -35,6 +35,7 @@ import {
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
+import { namedByAgent } from './locate.ts'
 import { notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
@@ -1030,11 +1031,12 @@ export class TaskTools {
     const wanted = which.trim()
     const named = (name: string) => name.toLowerCase() === wanted.toLowerCase()
     const other = this.#store.listProjects().find((p) => p.id !== project.id && (p.id === wanted || named(p.name)))
+    // Never a path of another computer: looking at it would sign the user in to that server.
+    const whole = isAbsolute(wanted) ? namedByAgent(wanted, project.path) : null
     const path = other
       ? other.path
       : (project.repositories.find((repository) => named(basename(repository))) ??
-        // Never a path of another computer: looking at it would sign the user in to that server.
-        (isAbsolute(wanted) && !isElsewhere(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+        (whole && existsSync(whole) ? whole : null))
     if (!path) {
       const names = this.#store
         .listProjects()
@@ -1262,10 +1264,8 @@ export class TaskTools {
   /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
   async #showFile(caller: Caller, path: string, title: string): Promise<string> {
     if (!path) throw new Refused('Give the path of the file.')
-    // Before anything looks at it: a path of another computer would sign the user in to that server.
-    if (isElsewhere(path)) throw new Refused('Give a file of this computer.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    const from = resolve(folder, path)
+    const from = fileOf(path, folder)
     const kept = await this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
     // Where the agent's file is, the original, for Show in Finder.
@@ -1312,7 +1312,7 @@ export class TaskTools {
         continue
       }
       try {
-        const from = resolve(folder, picture)
+        const from = fileOf(picture, folder)
         const { path: copy, ...file } = await this.#attachments.keepFile(from, ATTACHMENT_BYTES)
         kept.push(file.id)
         // By what the copy is, not by its name.
@@ -1439,6 +1439,13 @@ const withTheirGit = (folders: string[]): string[] =>
       return [folder] // a folder without git, or a broken one
     }
   })
+
+/** The file that an agent names, before anything looks at it. */
+const fileOf = (path: string, folder: string) => {
+  const file = namedByAgent(path, folder)
+  if (file === null) throw new Refused('Give a file of this computer.')
+  return file
+}
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
