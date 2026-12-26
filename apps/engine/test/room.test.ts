@@ -118,6 +118,61 @@ test('a login that others used up meanwhile is not begun on below what is kept: 
   expect(readFileSync(join(cwd, '.context/task/brief.md'), 'utf8')).toContain('Waits 2 now')
 })
 
+/** Works once with a conversation that its CLI keeps, like a real one, and echoes what comes after that. */
+const talks: Script = async function* () {
+  yield { type: 'session.started', nativeSessionId: 'its-conversation' }
+  yield { type: 'text.delta', text: 'Done.' }
+  yield { type: 'turn.finished' }
+}
+
+test.each(['its login was used up', 'Vecdo restarted', 'the user paused it', 'the user stopped it'])(
+  'what is written to a task that worked already is not lost when %s before its agent could begin',
+  async (why) => {
+    const world = await busyWorld({ goOnRetryMs: 50 })
+    const { tell, project, plan, has, client, computer, inputs, restart, start } = world
+    const workers = () => inputs.filter(({ onlyHub }) => !onlyHub)
+    computer.busy = false
+    plan.tasks.set('Talks', talks)
+    await tell('Go', newTask(project, 'Talks'))
+    await has('Talks', 'finished')
+    const before = workers().length
+    computer.busy = true
+    await tell('Go', tool('message_task', { task: 'Talks', message: 'Paint the door green' }))
+    const { id, lastTurn } = await has('Talks', 'running')
+    if (why === 'its login was used up') {
+      for (const label of ['Saya', 'YEC']) plan.used.set(label, 85)
+      plan.resetsAt = Date.now() + 1_500
+      computer.busy = false
+      await has('Talks', 'failed')
+      for (const label of ['Saya', 'YEC']) plan.used.set(label, 0)
+    } else if (why === 'Vecdo restarted') {
+      computer.busy = false
+      await restart()
+    } else if (why === 'the user paused it') {
+      await client().request('pause.start', { id: randomUUID(), chatIds: [id] })
+      await has('Talks', 'paused')
+      expect(workers()).toHaveLength(before)
+      await client().request('pause.resume', { id: randomUUID(), chatIds: [id] })
+    } else {
+      await client().request('turn.stop', { id: lastTurn.id })
+      await has('Talks', 'stopped')
+      expect(workers()).toHaveLength(before)
+      await start(id, 'Go on after all')
+    }
+    await has('Talks', 'finished')
+    expect(workers()).toHaveLength(before + 1)
+    // It goes on with its own conversation, which has no word of this yet, and hears whose words they are.
+    const { text = '', session } = workers().at(-1) ?? {}
+    expect(session?.id).toBe('its-conversation')
+    expect(text.split('Paint the door green')).toHaveLength(2)
+    expect(text.indexOf('This message is from Vecdo Bot')).toBeGreaterThan(0)
+    expect(text.indexOf('This message is from Vecdo Bot')).toBeLessThan(text.indexOf('Paint the door green'))
+    expect(text).toMatch(/\n\nGo on [^\n]+$/)
+    // Who stopped it may not want it any more.
+    expect(text.includes('only when')).toBe(why === 'the user stopped it')
+  },
+)
+
 test('one to which the user writes while it waits goes on with the login that it has', async () => {
   const { tell, project, plan, has, start, inputs, nameOf } = await busyWorld()
   plan.tasks.set('Waits', does('Done.'))

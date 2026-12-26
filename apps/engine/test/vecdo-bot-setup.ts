@@ -20,6 +20,7 @@ import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
@@ -280,7 +281,7 @@ export async function setup({
    */
   const working = new Set<string>()
   const scriptOf = ({ text, cwd }: TurnInput): Script | null => {
-    const asked = text.replace(/^(\([\s\S]*?\)\n\n)+/, '')
+    const asked = comesNow(text).replace(/^(\([\s\S]*?\)\n\n)+/, '')
     if (asked.startsWith(TOGETHER)) return uses(...asked.split('\n').slice(1))
     const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))?.[1]
     if (found === works) working.add(cwd)

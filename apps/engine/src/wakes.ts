@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import {
   type Chat,
   type ChatEvent,
+  CONTINUE,
   isPaused,
   leftNow,
   type Turn,
@@ -599,8 +600,8 @@ type TurnParams = Pick<Turn, 'id' | 'chatId' | 'accountId' | 'model' | 'effort' 
 
 /**
  * Where the words of the user are, for whoever judges a turn, like the Decider, a reviewer or the title: in the turn
- * itself, or, for a turn that Vecdo began with words of its own (`begun`), like to wake the chat, in the last turn of
- * that chat before it which Vecdo did not begin so. The words of a wake-up are never the user's, and what tasks said in
+ * itself, or, for a turn that Vecdo began with words of its own (`begun`), like to wake the chat, or that only goes on
+ * with what was cut off, in the last turn of that chat before it which began with more than that. The words of a wake-up are never the user's, and what tasks said in
  * them reaches nobody as what the user asked for.
  */
 export function askedIn(
@@ -608,12 +609,12 @@ export function askedIn(
   turn: Turn,
 ): { turn: Turn | null; begun: ReturnType<Store['begunByVecdo']> } {
   const begun = store.begunByVecdo(turn.id)
-  if (!begun) return { turn, begun }
+  if (!begun && turn.text !== CONTINUE) return { turn, begun }
   const { workspaceId } = store.getChat(turn.chatId)
   const earlier = store
     .listTurns(workspaceId)
     .filter(({ chatId, createdAt, id }) => chatId === turn.chatId && createdAt <= turn.createdAt && id !== turn.id)
-  return { turn: earlier.findLast(({ id }) => !store.begunByVecdo(id)) ?? null, begun }
+  return { turn: earlier.findLast(({ id, text }) => text !== CONTINUE && !store.begunByVecdo(id)) ?? null, begun }
 }
 
 interface Happened {

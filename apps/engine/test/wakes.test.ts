@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ChatEvent, type Decision, PERMISSION, type Woke, wokeLine } from '@vecdo/protocol'
+import { type ChatEvent, CONTINUE, type Decision, PERMISSION, type Turn, type Woke, wokeLine } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
@@ -18,7 +18,7 @@ import {
 import { isOfUser } from '../src/preferences.ts'
 import { brief, conversation } from '../src/reports.ts'
 import { Store } from '../src/store.ts'
-import type { WakeDelays } from '../src/wakes.ts'
+import { askedIn, type WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
   collect,
@@ -575,6 +575,17 @@ test('whoever judges the turn of a wake-up, like a reviewer and the Decider, nev
   expect(listed).not.toContain('Asked: Vecdo woke you')
   const found = await say(other, tool('search_history', { query: 'nothing in it is the user' }))
   expect(found).not.toContain('Vecdo woke you')
+})
+
+test('a turn that only goes on with what was cut off is judged by what was asked before it, never by those words', () => {
+  const said = ['Build it', 'And paint it', CONTINUE, CONTINUE]
+  const turns = said.map((text, n) => ({ id: `${n}`, chatId: 'a', text, createdAt: n }) as Turn)
+  const store = {
+    ...{ begunByVecdo: () => null, listTurns: () => turns },
+    getChat: () => ({ workspaceId: 'w' }) as ReturnType<Store['getChat']>,
+  }
+  const asked = turns.map((turn) => askedIn(store, turn).turn?.text)
+  expect(asked).toEqual(['Build it', 'And paint it', 'And paint it', 'And paint it'])
 })
 
 test('a lead that is told of a task which read text from outside is marked like it, and by no other task', async () => {
