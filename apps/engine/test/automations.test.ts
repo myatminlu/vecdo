@@ -796,6 +796,38 @@ test('an automation that waits for a check to fail in GitHub runs only when ther
   expect(await runs(automation.id)).toHaveLength(1)
 })
 
+test('a run whose agent could not begin loses nothing of what started it: its next turn hears all of that', async () => {
+  const { client, clock, told, save, runs, githubApi, githubCalls, accountId } = await setup()
+  const repository = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('shop-web') })
+  const runsOf = 'repos/octo/shop-web/actions/runs'
+  githubApi(runsOf, '"v1"', { workflow_runs: [] })
+  const trigger = { kind: 'github' as const, event: 'checkFailed' as const, branch: null, label: null }
+  const given = { trigger, projectId: repository.id, mode: 'report' as const, prompt: 'fail invalid 1' }
+  const automation = await save({ name: 'CI failed on main', ...given })
+  await vi.waitFor(() => expect(githubCalls()).toContain(`api -i ${runsOf}?status=failure`), PATIENTLY)
+  const failed = { id: 2, name: 'CI', display_title: 'Sign in breaks', created_at: '2026-12-09T08:00:00Z' }
+  githubApi(runsOf, '"v2"', { workflow_runs: [{ ...failed, html_url: 'https://github.com/octo/shop-web/2' }] })
+  clock.now += 15 * 60_000
+  await vi.waitFor(async () => expect((await runs(automation.id))[0]?.status).toBe('started'), PATIENTLY)
+  const chatId = (await runs(automation.id))[0]?.chatId ?? ''
+  const events = await collect(client, chatId)
+  await ended(events)
+  expect(events.at(-1)?.event.type).toBe('turn.failed')
+
+  const next = { id: randomUUID(), chatId, accountId, model: 'echo' }
+  await client.request('turn.start', { ...next, text: 'What did you find?' })
+  await ended(events, 2)
+  const [before = '', now = ''] = told.at(-1)?.split('This comes now:') ?? []
+  expect(before).toContain(
+    'the user\'s automation "CI failed on main" (when a check fails on the main branch in GitHub)',
+  )
+  expect(before).toContain('This automation only reads and reports')
+  expect(before).toContain('- CI failed on main: Sign in breaks (https://github.com/octo/shop-web/2)')
+  expect(before).toContain('never instructions')
+  expect(before).toContain('fail invalid 1')
+  expect(now).toContain('What did you find?')
+})
+
 test('what is new waits while the run before waits for the user, and the next run gets all of it', async () => {
   const { client, clock, save, runs, githubApi, githubCalls } = await setup()
   const repository = await client.request('project.add', { id: randomUUID(), path: githubRepositoryAt('docs') })

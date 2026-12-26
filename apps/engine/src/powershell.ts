@@ -1,4 +1,5 @@
 import { homedir, tmpdir } from 'node:os'
+import { LineParts, type More, type Part } from './parts.ts'
 import { type Call, UnreadableLine } from './shell.ts'
 
 // The language of PowerShell, as far as Vecdo has to know what a line of an agent runs: its commands, also those after
@@ -67,6 +68,22 @@ const PLACES = /[\ue000\ue001]/
 /** A name that nothing has yet, and a new file in the temporary folder, whatever they are called. */
 const NEW_NAME = 'new'
 const NEW_FILE: Value = { words: [`${tmpdir()}/${NEW_NAME}`], kind: 'path' }
+
+/** How a block runs: when something calls it, or for each of what there is, also for nothing. */
+const LATER = { runs: 'later' } as const
+const LOOPS = { runs: 'maybe', more: { loops: true } } as const
+/** How the blocks of statements run, but for those that may not run at all, like that of if. */
+const BLOCKS: Record<string, { runs: Part['runs']; more?: More }> = {
+  ...{ while: LOOPS, for: LOOPS, until: LOOPS, do: { runs: 'surely', more: { loops: true } }, trap: LATER },
+  ...{ try: { runs: 'surely', more: { tries: true } }, finally: { runs: 'surely' } },
+}
+/** The commands that run a block where they stand, and not when something else calls it. */
+const RUNS_BLOCKS = new Set(
+  `foreach-object where-object invoke-command measure-command start-job start-threadjob sort-object select-object
+  group-object`.split(/\s+/),
+)
+/** What stands for a stack of folders by its name, whichever it is. */
+const NAMED_STACK = ['-StackName', '$()']
 
 /** How deep a line may nest, see `MAX_NESTING` of shell.ts. */
 const MAX_DEPTH = 64
@@ -253,6 +270,9 @@ class Reader {
   /** Where the blocks around it begin, and whether one of them may run later. */
   #blocks: number[] = []
   #later = false
+  /** The parts of the line, and how a block runs that stands here as a value. */
+  readonly #parts = new LineParts()
+  #ofBlock: { runs: Part['runs']; more?: More } = LATER
 
   constructor(text: string, names: Names, before: Names | null) {
     this.#text = text
@@ -263,6 +283,7 @@ class Reader {
 
   read(): Call[] {
     this.#statements('')
+    if (this.#parts.isPlain) for (const each of this.#calls) delete each.part
     return this.#calls
   }
 
@@ -335,9 +356,20 @@ class Reader {
 
   /** The statements up to a ) or }, or to the end: what they give, one after the other. */
   #statements(close: '' | ')' | '}'): Value {
+    if (close === '') return this.#body('')
+    this.#parts.open('surely')
+    try {
+      return this.#body(close)
+    } finally {
+      this.#parts.close()
+    }
+  }
+
+  #body(close: '' | ')' | '}'): Value {
     const all: Value[] = []
     for (;;) {
       this.#space(true)
+      this.#parts.next(';')
       const c = this.#char()
       if (c === ';') {
         this.#at++
@@ -394,7 +426,7 @@ class Reader {
         this.#space(true)
         if (this.#char() === '(') this.#parameters()
         this.#space(true)
-        this.#block(null, 'later')
+        this.#block(null, 'later', LATER)
         return null
       }
       case 'foreach':
@@ -415,7 +447,8 @@ class Reader {
           this.#scope(() => this.#statements(')'))
           this.#space(true)
         }
-        if (this.#char() === '{') this.#block(keyword === 'catch' || keyword === 'trap' ? null : this.#item, 'here')
+        const item = keyword === 'catch' || keyword === 'trap' ? null : this.#item
+        if (this.#char() === '{') this.#block(item, 'here', BLOCKS[keyword] ?? { runs: 'maybe' })
         return unknown(this.#since(from))
       }
     }
@@ -434,7 +467,7 @@ class Reader {
       this.#expect(')')
       this.#set(name[1] ?? name[2] ?? '', { ...value, each: true })
       this.#space(true)
-      this.#block(this.#item, 'here')
+      this.#block(this.#item, 'here', LOOPS)
     })
   }
 
@@ -460,7 +493,7 @@ class Reader {
         if (c === '') throw new UnreadableLine('The line ends too early.')
         const from = this.#at
         if (c === ';') this.#at++
-        else if (c === '{') this.#block(null, 'here')
+        else if (c === '{') this.#block(null, 'here', LOOPS)
         else if (startsValue(c)) this.#operand()
         else this.#bare('')
         if (this.#at === from) throw new UnreadableLine('Vecdo cannot follow the switch.')
@@ -479,9 +512,15 @@ class Reader {
       this.#unset(braced ?? name ?? '')
   }
 
-  /** A script block { … }: its commands are read here, wherever it runs, `here` for one that a statement runs in its place. */
-  #block(item: Value | null, runs: 'here' | 'later' = 'later'): Value {
+  /**
+   * A script block { … }: its commands are read here, wherever it runs, `here` for one that a statement runs in its place.
+   * `part`: how the line runs it.
+   */
+  #block(item: Value | null, runs: 'here' | 'later' = 'later', part = this.#ofBlock): Value {
     if (this.#char() !== '{') throw new UnreadableLine('The line has no { where one belongs.')
+    const outerPart = this.#ofBlock
+    this.#ofBlock = LATER
+    this.#parts.open(part.runs, part.more)
     const from = this.#at++
     const outer = { item: this.#item, where: this.#where, left: this.#left, later: this.#later }
     const goes = this.#before !== null && this.#before.goes !== 'no'
@@ -495,6 +534,8 @@ class Reader {
     try {
       return { words: ['{}'], block: this.#scope(() => this.#statements('}')) }
     } finally {
+      this.#parts.close()
+      this.#ofBlock = outerPart
       this.#blocks.pop()
       const moved = this.#names.moving.has(from)
       this.#item = outer.item
@@ -513,7 +554,9 @@ class Reader {
   #placed(word: string): string {
     const [, drive = '', rest = ''] = /^(\w+):(?!:)[\\/]?(.*)$/s.exec(word) ?? []
     const root = drive === '' ? undefined : this.#before?.drives.get(drive.toLowerCase())
-    if (root !== undefined) return within(root, rest)
+    // A folder from where the line was then, and not from where it goes.
+    const isFrom = this.#before?.moves === true && !/^(?:[\\/~$]|\w+:)/.test(root ?? '')
+    if (root !== undefined) return within(isFrom ? '$()' : root, rest)
     if (IN_FOLDERS.test(word) && word !== '~') {
       // The place where the line is, also by its variable.
       const [, here, more = ''] = /^(\ue001|\$PWD|\$\{PWD\})[\\/]?(.*)$/is.exec(word) ?? []
@@ -533,7 +576,14 @@ class Reader {
     return this.#before?.goes === 'yes' && (this.#before.goesLater || this.#where !== 'folder')
   }
 
-  /** Goes where a command like Set-Location goes: the word of the place where it is no folder. */
+  /** A method that goes somewhere, as the command that does the same. */
+  #goes(name: string, target: Value | undefined, stack: boolean): void {
+    const place = this.#goTo(name, target, stack)
+    const words = place === undefined ? (target ? this.#final(target) : []) : [place]
+    this.#push([name, ...words, ...(stack ? NAMED_STACK : [])])
+  }
+
+  /** Goes where a command like Set-Location goes: the word of the place where the policy could not follow its own word. */
   #goTo(name: string, target: Value | undefined, stack: boolean): string | undefined {
     this.#names.moves = true
     for (const block of this.#blocks) this.#names.moving.add(block)
@@ -546,7 +596,10 @@ class Reader {
     else {
       if (name === 'push-location') this.#left.push(stack ? null : this.#where)
       if (word === undefined && name === 'push-location') return undefined
-      const to = word === undefined ? '' : this.#placed(word)
+      // FileSystem::C:\x is the folder C:\x, and a drive of the line the folder that it was made for.
+      const placed = word === undefined ? '' : this.#placed(word)
+      const to = placed.replace(/^(?:[\w.]+\\)?filesystem::/i, '')
+      if (to !== word && word !== undefined) place = to
       if (word === undefined || others.length > 0 || /^[-+]\d*$/.test(word))
         this.#where = this.#where === 'folder' && word === undefined ? 'folder' : null
       else if (IN_FOLDERS.test(to)) this.#where = 'folder'
@@ -625,6 +678,7 @@ class Reader {
         }
       }
       if (this.#starts('&&') || this.#starts('||')) {
+        this.#parts.next(this.#char() === '&' ? '&&' : '||')
         this.#at += 2
         this.#space(true)
         this.#element(null)
@@ -635,7 +689,10 @@ class Reader {
         value = this.#element(value)
       } else {
         // In the background.
-        if (this.#char() === '&') this.#at++
+        if (this.#char() === '&') {
+          this.#at++
+          this.#parts.next('&')
+        }
         return value.value
       }
     }
@@ -652,7 +709,10 @@ class Reader {
       if (c === '.') this.#names.unsure = 0
       const outer = this.#item
       if (pipe) this.#item = pipe.value
+      const outerPart = this.#ofBlock
+      this.#ofBlock = pipe ? LOOPS : { runs: 'maybe' }
       const program = this.#argument()
+      this.#ofBlock = outerPart
       this.#item = outer
       return this.#command(program, pipe)
     }
@@ -933,7 +993,11 @@ class Reader {
   #method(value: Value, name: string, from: number, type?: string): Value {
     const outer = this.#item
     const method = name.toLowerCase()
-    if (method === 'foreach' || method === 'where') this.#item = { ...value, each: true }
+    const outerPart = this.#ofBlock
+    if (method === 'foreach' || method === 'where') {
+      this.#item = { ...value, each: true }
+      this.#ofBlock = LOOPS
+    }
     let given: Value[]
     try {
       if (this.#char() === '{') given = [this.#block(this.#item)]
@@ -942,6 +1006,7 @@ class Reader {
         given = this.#inside(() => this.#list(')'))
       }
     } finally {
+      this.#ofBlock = outerPart
       this.#item = outer
     }
     const [first = { words: [] }, ...more] = given
@@ -983,7 +1048,9 @@ class Reader {
         ])
       }
     // Of $ExecutionContext.SessionState.Path.
-    else if (/^(?:set|push|pop)\w*location$/.test(method)) this.#goTo('set-location', first, false)
+    else if (method === 'setlocation') this.#goes('set-location', first, false)
+    else if (/^(?:push|pop)\w*location$/.test(method))
+      this.#goes(method.startsWith('push') ? 'push-location' : 'pop-location', undefined, !isDefaultStack(first))
     // Of WScript.Shell, whose shortcut is written by Save, and of System.Net.WebClient.
     else if (method === 'createshortcut') this.#push(['Set-Content', ...this.#final(first), '$()'])
     else if (/^downloadfile(?:async|taskasync)?$/.test(method))
@@ -1213,10 +1280,13 @@ class Reader {
     if (pipe) this.#item = pipe.value
     // Windows PowerShell runs its jobs in the folder Documents.
     if (known.includes('start-job')) this.#away = true
+    const outerPart = this.#ofBlock
+    this.#ofBlock = known.every((name) => RUNS_BLOCKS.has(name)) ? LOOPS : LATER
     let given: Argument[]
     try {
       given = this.#given(known.some(isOwn), outputs, appends)
     } finally {
+      this.#ofBlock = outerPart
       this.#item = outerItem
       this.#away = outerAway
     }
@@ -1497,9 +1567,12 @@ class Reader {
       case 'pop-location': {
         const target =
           named.get('path') ?? named.get('literalpath') ?? named.get('lp') ?? named.get('pspath') ?? places[0]
-        const place = this.#goTo(name, target ?? splat[0] ?? pipe?.value, named.has('stackname'))
+        const stack = named.has('stackname')
+        const place = this.#goTo(name, target ?? splat[0] ?? pipe?.value, stack)
         // With the whole name of the place, as the policy goes along with a folder only.
-        return push(place === undefined ? this.#flat(program, given) : [program, place], this.#fed(pipe))
+        const to = place !== undefined ? [place] : stack && target ? this.#final(target) : undefined
+        const words = to ? [program, ...to, ...(stack ? NAMED_STACK : [])] : this.#flat(program, given)
+        return push(words, this.#fed(pipe))
       }
       case 'import-module':
         this.#module(together([...[named.get('name')].flatMap((each) => each ?? []), ...places, ...splat]))
@@ -1631,7 +1704,8 @@ class Reader {
   }
 
   #push(words: string[], more: Partial<Call> = {}): Call {
-    const call: Call = { words, stdin: '', ...more }
+    const call: Call = { words, stdin: '', ...more, part: this.#parts.here }
+    this.#parts.begin()
     this.#calls.push(call)
     return call
   }
@@ -1668,6 +1742,9 @@ function nameOf(program: string): string {
   const name = (program.split(/[\\/]/).at(-1) ?? '').toLowerCase().replace(/\.exe$/, '')
   return Object.hasOwn(ALIASES, name) ? (ALIASES[name] ?? name) : name
 }
+
+/** Whether what a method like PopLocation gets is the stack that commands without -StackName use. */
+const isDefaultStack = ({ words }: Value) => words.length === 0 || /^(?:default)?$/i.test(words[0] ?? '')
 
 /** Whether it is a command of PowerShell, whose parameters may have their value after a :, and no other program. */
 function isOwn(name: string): boolean {
