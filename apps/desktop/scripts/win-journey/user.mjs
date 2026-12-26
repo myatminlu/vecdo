@@ -17,6 +17,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
@@ -626,7 +627,10 @@ export const inGuard = (id, title, { browser = false } = {}) =>
     mkdirSync(join(home, '.gemini'), { recursive: true })
     const file = join(out, `${id}.json`)
     writeFileSync(file, JSON.stringify(list))
-    // For comparison: agents run their commands in PowerShell, so what the guard adds to its start counts every time.
+    // For comparison: agents run their commands in PowerShell, so what the guard adds to its start counts every time. What
+    // PowerShell knows of its modules it keeps in this file, but not from within the guard. Without it every start is slow.
+    const known = join(local, 'Microsoft', 'Windows', 'PowerShell', 'ModuleAnalysisCache')
+    see(`What PowerShell knows of its modules: ${existsSync(known) ? `${statSync(known).size} bytes` : 'nothing kept'}`)
     const began = Date.now()
     spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', 'Get-Date'], { env: environment() })
     see(`PowerShell outside the guard: ${Date.now() - began} ms`)
