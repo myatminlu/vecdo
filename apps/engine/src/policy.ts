@@ -226,8 +226,10 @@ function launchedBy(call: Call, dialect: Dialect, depth = 0): Call[] {
   if (name === 'conhost') return as(rest)
   if (name === 'forfiles' || name === 'wmic') return [call, ...as(namedIn(name, rest))]
   // What Windows opens: a program or a script of cmd runs then, while other files open in their app.
-  if (name === 'invoke-item' || name === 'ii' || name === 'explorer')
-    return [call, ...rest.filter((word) => OPENED_RUNS.test(word)).flatMap((word) => as([word]))]
+  if (name === 'invoke-item' || name === 'ii' || name === 'explorer') {
+    const opened = rest.filter((word) => OPENED_RUNS.test(word))
+    return opened.length > 0 ? opened.flatMap((word) => as([word])) : [call]
+  }
   // Every rest of the words as a call of its own, not followed further, so that a long line stays fast: a launcher in it
   // is judged by the rests after it too.
   const eachWay = (words: string[]): Call[] => words.map((_, at) => ({ ...call, words: words.slice(at) }))
@@ -4503,8 +4505,8 @@ const languageOf = (path: string): 'powershell' | 'cmd' | undefined =>
 /**
  * The scripts of Windows that a call runs, each that it may be: one that it names with a folder, like .\deploy.ps1 or
  * scripts\deploy.ps1, also without the ending, as PowerShell and cmd find it, like .\gradlew, those of the manifest of a
- * module, and by the name alone one that is there, like deploy of deploy.cmd in cmd. Not npm.cmd of PATH, nor one whose
- * folder a variable names, see `hidesWhatRuns`.
+ * module, and by the name alone one that is there, like deploy of deploy.cmd in cmd, or of Start-Process, which looks in
+ * the folder first. Not npm.cmd of PATH, nor one whose folder a variable names, see `hidesWhatRuns`.
  */
 function windowsScripts(path: string, program: string, at: Place): string[] {
   const isOnDisk = (file: string) => exists(placeOf(file, at))
@@ -4513,15 +4515,15 @@ function windowsScripts(path: string, program: string, at: Place): string[] {
   if (/[$`%]/.test(path) && !/^(\.{0,2}[\\/]|[a-z]:[\\/])/i.test(path)) return []
   const language = languageOf(path)
   if (language !== undefined) {
-    const byName = at.dialect === language && !/\.psm1$/i.test(path)
+    const byName = (at.dialect === language || at.dialect === 'powershell') && !/\.psm1$/i.test(path)
     return inFolder || (byName && (isOnDisk(path) || written(path) !== undefined)) ? [path] : []
   }
   if (inFolder && /\.psd1$/i.test(path)) return ofManifest(path, at)
   if (at.dialect === 'sh' || /\.(exe|com)$/i.test(path)) return []
-  if (!inFolder && (at.dialect !== 'cmd' || path === '' || HAS_COMMANDS.has(program))) return []
+  if (!inFolder && (path === '' || HAS_COMMANDS.has(program) || !/^[\w.+-]+$/.test(path))) return []
   return (
     ['.ps1', '.cmd', '.bat']
-      .filter((ending) => ending !== '.ps1' || at.dialect === 'powershell')
+      .filter((ending) => ending !== '.ps1' || (at.dialect === 'powershell' && inFolder))
       .map((ending) => `${path}${ending}`)
       // Not one that a program of the line only might write, as nothing says that there is any.
       .filter((file) => isOnDisk(file) || typeof written(file)?.text === 'string')
@@ -4550,7 +4552,9 @@ function ofManifest(path: string, at: Place): string[] {
 function ownScript(path: string, at: Place): string | null | undefined {
   // In PowerShell and cmd only one that says it by its ending, like .\deploy.sh, which Git for Windows opens with bash.
   if (at.dialect !== 'sh')
-    return /[\\/][^\\/]+\.(ba|z|k|da)?sh$/i.test(path) && !/[$`%]/.test(path) ? scriptFile(path, at) : undefined
+    return /\.(ba|z|k|da)?sh$/i.test(path) && !/[$`%]/.test(path) && (/[\\/]/.test(path) || exists(placeOf(path, at)))
+      ? scriptFile(path, at)
+      : undefined
   if (!path.includes('/') || /[$`]/.test(path)) return undefined
   if (/^~(\/|$)/.test(path) && setsHome(at)) return null
   // After cd to a folder that Vecdo cannot tell, a script by a relative name may be any, as the re-review of ad28958
