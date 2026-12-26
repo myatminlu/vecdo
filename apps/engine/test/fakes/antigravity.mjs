@@ -127,6 +127,8 @@ async function acp() {
   async function work(sessionId, request) {
     const text = (words) => update(sessionId, 'agent_message_chunk', { content: { type: 'text', text: words } })
     const tool = (toolCallId, status, more) => update(sessionId, 'tool_call_update', { toolCallId, status, ...more })
+    // Like its protocol answers an error of its own: only with these two words, and what happened beside them.
+    if (request.startsWith('refuse')) throw { message: 'Internal error', data: { details: request.slice(7) } }
     update(sessionId, 'usage_update', { used: 0, size: 1048576 })
     if (request === 'question') {
       const toolCallId = 'q'
@@ -245,7 +247,7 @@ async function acp() {
         .then(() => methods[method](params))
         .then(
           (answer) => id !== undefined && say({ id, result: answer }),
-          ({ code = -32603, message }) => say({ id, error: { code, message } }),
+          ({ code = -32603, message, data }) => say({ id, error: { code, message, data } }),
         )
     }
   }

@@ -51,6 +51,7 @@ import type { McpServers } from './mcp-servers.ts'
 import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
+import { problemOf } from './problems.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { Asker } from './sign-ins.ts'
@@ -727,7 +728,8 @@ class Connection implements Viewer, Speaker {
       if (!known) console.error(`${method} failed`, error)
       const reply = known
         ? { code: error.code, message: error.message }
-        : { code: 'internal' as const, message: 'Internal error' }
+        : // Who has not proven the key of the engine is told nothing about this computer.
+          { code: 'internal' as const, message: this.#trusted ? problemOf(error) : 'Internal error' }
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }

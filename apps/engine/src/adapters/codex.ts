@@ -32,6 +32,7 @@ import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { isInside, realPath, samePath } from '../platform.ts'
+import { withDetails } from '../problems.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -480,6 +481,7 @@ async function* follow(
   let ended = false
   let thread: Thread | undefined
   server.onRequest = (message) => answerRequest(message, input, (text) => thread?.steer(text).catch(() => {}))
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
@@ -870,9 +872,8 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
       case 'turn/completed': {
         const { status, error } = params.turn
         if (status === 'completed') return [{ type: 'turn.finished' }]
-        return [
-          { type: 'turn.failed', reason: failureReason(error), message: error?.message ?? `Codex ended: ${status}` },
-        ]
+        const message = error?.message ? withDetails(error.message, error.additionalDetails) : `Codex ended: ${status}`
+        return [{ type: 'turn.failed', reason: failureReason(error), message }]
       }
     }
     return []

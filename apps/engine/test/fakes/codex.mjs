@@ -135,6 +135,8 @@ const methods = {
   },
   'turn/start': ({ threadId, input, effort }) => {
     const request = input[0].text
+    // An error of its own, with what happened beside the words of JSON-RPC, which say nothing.
+    if (request.startsWith('refuse')) throw { code: -32603, message: 'Internal error', data: request.slice(7) }
     turn++
     isActive = true
     say({ method: 'turn/started', params: { turn: { id: `turn${turn}` } } })
@@ -330,6 +332,6 @@ for await (const line of createInterface({ input: process.stdin })) {
   try {
     say({ id, result: methods[method](params) })
   } catch (problem) {
-    say({ id, error: { code: -32600, message: problem.message } })
+    say({ id, error: { code: problem.code ?? -32600, message: problem.message, data: problem.data } })
   }
 }

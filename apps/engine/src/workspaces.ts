@@ -47,6 +47,7 @@ import {
   US,
 } from './backups.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
+import { needGit } from './install.ts'
 import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
   createOwn,
@@ -863,6 +864,7 @@ export class Workspaces {
    * repeated request adds what the first one could not.
    */
   async create(params: Params<'workspace.create'>): Promise<Workspace> {
+    if (!this.#store.findWorkspace(params.id)) this.#canStart(this.#store.getProject(params.projectId))
     const project = await this.#noticeGit(this.#store.getProject(params.projectId))
     const others = [...new Set((params.repositories ?? []).map((path) => this.#another(project, path)))]
     await Promise.all(others.map((repository) => changeable(repository)))
@@ -889,6 +891,16 @@ export class Workspaces {
       workspace = this.#store.getWorkspace(workspace.id)
     }
     return workspace
+  }
+
+  /** What a new task needs before anything is made for it. Without it git would fail in words that help nobody. */
+  #canStart({ name, path }: Project): void {
+    needGit()
+    if (existsSync(path)) return
+    throw new RequestError(
+      'not_found',
+      `The folder of ${name} is not there any more. Put it back where it was, or connect its disk, then try again.`,
+    )
   }
 
   /** Lets a task change another repository of its project too: it gets a folder there, on a new branch of its own. */
