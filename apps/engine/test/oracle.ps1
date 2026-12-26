@@ -1,6 +1,8 @@
 param([string]$In, [string]$Out, [string]$HomeFolder, [string]$Task)
 # What PowerShell itself reads in each line. ParseInput runs nothing.
-$lines = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $In | ConvertFrom-Json)
+# Windows PowerShell gives the whole list as one object, so each of it on its own.
+$lines = @((Get-Content -Raw -Encoding UTF8 -LiteralPath $In | ConvertFrom-Json) | ForEach-Object { $_ })
+$temp = $env:TEMP
 $lang = 'System.Management.Automation.Language'
 $free = 'remove-item rm ri del rd rmdir erase get-childitem gci ls dir join-path resolve-path rvpa split-path get-item gi where-object where ? foreach-object % foreach write-output echo set-location cd sl push-location pushd pop-location popd get-location gl pwd test-path get-content cat gc type select-object select sort-object sort set-variable sv set-alias sal new-alias nal out-null tee-object'.Split(' ')
 $all = foreach ($line in $lines) {
@@ -21,7 +23,8 @@ $all = foreach ($line in $lines) {
   if ($safe) {
     $shell = [powershell]::Create()
     [void]$shell.AddScript({
-      param($Line, $HomeFolder, $Task)
+      param($Line, $HomeFolder, $Task, $Temp)
+      $env:USERPROFILE = $HomeFolder; $env:TEMP = $Temp; $env:TMP = $Temp
       $ErrorActionPreference = 'SilentlyContinue'
       Set-Variable -Name HOME -Value $HomeFolder -Force -Scope Global
       (Get-PSProvider FileSystem).Home = $HomeFolder
@@ -40,7 +43,7 @@ $all = foreach ($line in $lines) {
       }
       . ([scriptblock]::Create($Line)) | Out-Null
       , @($global:Seen)
-    }).AddArgument($line).AddArgument($HomeFolder).AddArgument($Task)
+    }).AddArgument($line).AddArgument($HomeFolder).AddArgument($Task).AddArgument($temp)
     $run = $shell.BeginInvoke()
     if ($run.AsyncWaitHandle.WaitOne(20000)) { $seen = @($shell.EndInvoke($run) | ForEach-Object { $_ } | ForEach-Object { "$_" }) }
     $shell.Dispose()

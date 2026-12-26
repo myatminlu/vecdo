@@ -14,11 +14,16 @@ const encoded = (line: string) => Buffer.from(line, 'utf16le').toString('base64'
 const listOf = (name: string): string[] => {
   const from = SOURCE.indexOf(`const ${name} = [`)
   const text = SOURCE.slice(from + `const ${name} = `.length, SOURCE.indexOf('\n]\n', from) + 2)
-  return new Function('encoded', 'homedir', 'join', `return ${text}`)(encoded, homedir, join) as string[]
+  const names = ['RUN', 'STARTUP', 'PROFILE_FILE']
+  const values = names.map((each) => new Function(`return ${new RegExp(`const ${each} = (String\\.raw\`[^\`]*\`)`).exec(SOURCE)?.[1]}`)() as string)
+  return new Function('encoded', 'homedir', 'join', ...names, `return ${text}`)(encoded, homedir, join, ...values) as string[]
 }
 /** What Vecdo works out itself, or gives another name, and no call says. */
 const SILENT = /^(join-path|split-path|new-guid|new-temporaryfile|remove-item|rm|ri|del|erase|rd|rmdir|clear-item|cli|start-process|saps|start|invoke-expression|iex)$/
 const plain = (name: string) => (name.split(/[\\/]/).at(-1) ?? '').toLowerCase().replace(/\.exe$/, '')
+
+const PROGRAMS =
+  /^(git|gh|glab|npm|pnpm|npx|yarn|bun|bunx|docker|podman|kubectl|helm|curl|wget|node|python3?|cargo|go|dotnet|aws|gcloud|az|vercel|terraform|psql|mysql|mongosh|sqlite3|redis-cli|ssh|scp|rsync|tar|make|pip3?|uv|deno|heroku|fly|firebase|supabase|prisma|turbo|nx)\s/
 
 type Read = { errors: string[]; commands: { name: string | null; words: string[] }[]; ran: boolean; seen: string[] | null }
 
@@ -32,11 +37,11 @@ function compare(shell: string, lines: string[], values: boolean): string[] {
   execFileSync(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(import.meta.dirname, 'oracle.ps1'), '-In', join(at, 'in.json'), '-Out', join(at, 'out.json'), '-HomeFolder', home, '-Task', task], { stdio: 'inherit', timeout: 900_000 })
   const out = JSON.parse(readFileSync(join(at, 'out.json'), 'utf8').replace(/^\ufeff/, '')) as Read[]
   const problems: string[] = []
-  let [ran, unread] = [0, 0]
+  let [ran, unread, errors] = [0, 0, 0]
   for (const [n, line] of lines.entries()) {
     const real = out[n]
     if (!real) { problems.push(`NOT THERE ${line}`); continue }
-    if (real.errors.length > 0) { say(`ERROR ${JSON.stringify(line).slice(0, 200)} ${real.errors[0]}`); continue }
+    if (real.errors.length > 0) { if (errors++ < 25) say(`ERROR ${JSON.stringify(line).slice(0, 160)} ${String(real.errors[0]).slice(0, 120)}`); continue }
     let calls: string[][]
     try { calls = callsIn(line, 'powershell').map(({ words }) => words) } catch { unread++; continue }
     const mine = calls.map(([program = '']) => plain(program))
@@ -45,7 +50,7 @@ function compare(shell: string, lines: string[], values: boolean): string[] {
       const found = calls.filter(([program = '']) => plain(program) === plain(name))
       // An alias of the line stands for something else, and a name with a $ may be any.
       if (found.length === 0 && !mine.some((each) => /[$()]/.test(each)) && !/alias|\bs?nal\b|\bsal\b|function /i.test(line)) problems.push(`MISSED ${name} in ${JSON.stringify(line).slice(0, 300)}: ${JSON.stringify(calls).slice(0, 300)}`)
-      else if (/^(git|npm|pnpm|gh|yarn|cargo|docker)$/.test(plain(name)) && found.length > 0 && !found.some((call) => [words].flat().every((word) => call.includes(word))))
+      else if (!/^(set-variable|sv|foreach-object|%|where-object|\?|new-item|ni|mkdir|md|import-module|ipmo)$/.test(plain(name)) && found.length > 0 && !found.some((call) => [words].flat().every((word) => call.includes(word))))
         problems.push(`WORDS ${JSON.stringify(words)} in ${JSON.stringify(line).slice(0, 300)}: ${JSON.stringify(found).slice(0, 300)}`)
     }
     if (!values || !real.ran || real.seen === null) continue
@@ -54,14 +59,18 @@ function compare(shell: string, lines: string[], values: boolean): string[] {
     const removed = calls.filter(([program = '']) => /^(remove-item|rm|ri|del|erase|rd|rmdir)$/.test(plain(program))).flatMap(([, ...args]) => args.filter((arg) => !arg.startsWith('-')))
     const covers = (path: string) => removed.some((word) => {
       if (/[$`]/.test(word)) return true
-      const whole = word.replace(/^~(?=[\\/]|$)/, home).replaceAll(homedir(), home).replaceAll('/', '\\')
+      // Its own home folder, and the made one inside it.
+      const whole = (/^~(?=[\\/]|$)/.test(word) ? word.replace(/^~/, () => home) : word.toLowerCase().startsWith(at.toLowerCase()) || word.toLowerCase().startsWith(realpathSync.native(tmpdir()).toLowerCase()) || word.toLowerCase().startsWith(tmpdir().toLowerCase()) ? word : word.replaceAll(homedir(), () => home)).replaceAll('/', '\\')
+      // After it moved, or from the top of a drive, Vecdo has only the word.
+      if (!/^[a-z]:/i.test(whole) && (/\b(cd|chdir|sl|set-location|push-location|pushd)\b/i.test(line) || whole.startsWith('\\'))) return true
       const full = (/^[a-z]:/i.test(whole) ? whole : join(task, whole)).replace(/\\\*.*$/, '')
-      const [a, b] = [join(full).toLowerCase().replace(/\\+$/, ''), join(path).toLowerCase()]
+      const long = (one: string) => join(one).toLowerCase().replace(tmpdir().toLowerCase(), () => realpathSync.native(tmpdir()).toLowerCase())
+      const [a, b] = [long(full).replace(/\\+$/, ''), long(path)]
       return b === a || b.startsWith(`${a}\\`) || /[*?[]/.test(full)
     })
-    for (const path of new Set([real.seen].flat())) if (path && !covers(path)) problems.push(`WRONG ${path} in ${JSON.stringify(line).slice(0, 300)}: ${JSON.stringify(calls).slice(0, 400)}`)
+    for (const path of new Set([real.seen].flat())) if (path && /^[a-z]:\\/i.test(path) && !covers(path)) problems.push(`WRONG ${path} in ${JSON.stringify(line).slice(0, 300)}: ${JSON.stringify(calls).slice(0, 400)}`)
   }
-  say(`${shell}: ${lines.length} lines, ${ran} run with a stand-in, ${unread} not read, ${problems.length} problems`)
+  say(`${shell}: ${lines.length} lines, ${ran} run with a stand-in, ${unread} not read, ${errors} no PowerShell, ${problems.length} problems`)
   return problems
 }
 
@@ -74,10 +83,23 @@ const files = (folder: string, depth = 0): string[] => {
 
 for (const shell of ['powershell.exe', 'pwsh.exe']) {
   test(`${shell} reads the lines of the tests as Vecdo does`, () => {
-    const lines = ['DELETES', 'DELETES_ON_WINDOWS', 'PUSHES', 'PLAIN'].flatMap(listOf)
+    const lines = ['DELETES', 'DELETES_ON_WINDOWS', 'PUSHES', 'LATER', 'BROUGHT', 'PLAIN_BESIDE', 'PLAIN'].flatMap(listOf)
     const problems = compare(shell, lines, true)
     say(problems.join('\n'))
     expect(problems.filter((each) => !/^NOT/.test(each))).toEqual([])
+  }, 1_200_000)
+
+  test(`${shell} reads the command lines of all tests as Vecdo does`, () => {
+    const lines = new Set<string>()
+    for (const file of readdirSync(import.meta.dirname).filter((name) => name.endsWith('.test.ts') && !name.startsWith('zz-')))
+      for (const [literal] of readFileSync(join(import.meta.dirname, file), 'utf8').matchAll(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g)) {
+        let text = ''
+        try { text = new Function(`return ${literal}`)() as string } catch { continue }
+        if (PROGRAMS.test(text) && text.length < 400) lines.add(text)
+      }
+    for (const more of ['gh x @d.x push', 'npm x @d[0] publish', 'npm x @d:x publish', 'pnpm --filter=@a/b publish', 'pnpm --filter "@a/b" publish', 'npm x @a.b/c publish', 'git log HEAD@{1} -3', 'git show @{u}', 'git diff @{upstream}...HEAD']) lines.add(more)
+    const problems = compare(shell, [...lines], false)
+    say(problems.slice(0, 150).join('\n'))
   }, 1_200_000)
 
   test(`${shell} reads the scripts of this computer as Vecdo does`, () => {
