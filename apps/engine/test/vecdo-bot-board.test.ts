@@ -234,7 +234,15 @@ function pullOfOne() {
       kept = pulls
     },
   } as unknown as Store
-  const github = { state: 'OPEN', sha: 'one', checks: 'running', asked: 0, fails: false }
+  const github = {
+    state: 'OPEN',
+    sha: 'one',
+    checks: 'running',
+    asked: 0,
+    fails: false,
+    mergeable: 'MERGEABLE',
+    isDraft: false,
+  }
   const heard: string[] = []
   const open = () =>
     new BotPulls({
@@ -245,7 +253,8 @@ function pullOfOne() {
         pullRequestOf: async () => {
           github.asked++
           if (github.fails) throw new Error('No internet')
-          return { number: 7, title: 'A', url: 'https://x/7', state: github.state, headRefOid: github.sha } as never
+          const { state, sha: headRefOid, mergeable, isDraft } = github
+          return { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft } as never
         },
         ci: async () => [{ name: 'test', state: github.checks }] as never,
       },
@@ -276,6 +285,40 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('one in conflict is told so, also while GitHub finds out, and one of an old task is looked at now and then', async () => {
+  const { chat, github, heard, open } = pullOfOne()
+  const pulls = open()
+  const [, HOUR] = [0, 60 * 60_000]
+  // Nothing happened in its task for a month, and nobody has asked GitHub about it yet.
+  const now = 30 * 24 * HOUR
+  Object.assign(github, { checks: 'pass', isDraft: true })
+  await pulls.look(['c'], now)
+  expect(pulls.known().list).toMatchObject([{ state: 'green', draft: true, since: 1_000 }])
+  expect(pulls.known().list[0]).not.toHaveProperty('conflicts')
+  Object.assign(github, { mergeable: 'CONFLICTING', isDraft: false })
+  await pulls.look(['c'], now + HOUR)
+  expect(pulls.known().list).toMatchObject([{ state: 'green', conflicts: true, since: now + HOUR }])
+  github.mergeable = 'UNKNOWN'
+  await pulls.look(['c'], now + 2 * HOUR)
+  expect(pulls.known().list).toMatchObject([{ conflicts: true, since: now + HOUR }])
+  // The bot was told once that its checks passed, and nothing of that is new.
+  expect(heard).toEqual(['c one green'])
+  Object.assign(github, { mergeable: 'MERGEABLE', state: 'MERGED' })
+  await pulls.look(['c'], now + 3 * HOUR)
+  expect(pulls.known().list[0]).toMatchObject({ state: 'merged' })
+  expect(pulls.known().list[0]).not.toHaveProperty('conflicts')
+
+  // Without one, an old task is asked again only after some hours.
+  const none = pullOfOne()
+  none.github.state = 'MERGED'
+  const others = none.open()
+  await others.look(['c'], now)
+  const { asked } = none.github
+  chat.updatedAt = now
+  await others.look(['c'], now + HOUR)
+  expect(none.github.asked).toBe(asked)
 })
 
 test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {

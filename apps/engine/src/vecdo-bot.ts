@@ -10,6 +10,9 @@ import {
   type BotSettings,
   type Change,
   type ChatEvent,
+  type ComputerNow,
+  computerSays,
+  computerTones,
   type Decision,
   FAMILY_NAMES,
   handedEverythingSubject,
@@ -32,6 +35,7 @@ import {
   wokeLine,
 } from '@vecdo/protocol'
 import { type Authority, isScript, triedBefore } from './authority.ts'
+import { BotRounds, byTask, type OpenThing, openText } from './bot-rounds.ts'
 import type { Computer } from './computer.ts'
 import { ownerRepliedTo } from './instructions.ts'
 import type { LetDo } from './let-do.ts'
@@ -80,7 +84,7 @@ import {
   stateText,
   untrusted,
 } from './vecdo-bot-words.ts'
-import { type BotWakes, botRow, type Looked, type Ready, type Wakes } from './wakes.ts'
+import { type BotWakes, botRow, isOfAgent, type Looked, type Ready, type Wakes } from './wakes.ts'
 import { whileAway } from './while-away.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -101,8 +105,14 @@ export interface BotDelays {
   sleptMs: number
   /** For how long nothing ran, before the bot is told about it. A lid that was closed for a minute is nothing to tell. */
   awayMs: number
-  /** How often it looks at the open work by itself, when nothing happened. */
+  /** How often it looks at the open work by itself, when nothing happened, and at what was left open (bot-rounds.ts). */
   heartbeatMs: number
+  /**
+   * While this computer is too busy or too hot for more, how long after the last task that the bot started or went on with
+   * it may do so again by itself.
+   */
+  crowdedMs: number
+  hotMs: number
   /** For how long nothing has moved in a task that works, before the bot looks at it. */
   stuckMs: number
   /** How long something of its own kinds gathers with the rest, and how long it waits for a login or a new day. */
@@ -120,6 +130,7 @@ export interface BotDelays {
 const DELAYS: BotDelays = {
   ...{ tickMs: 30_000, sleptMs: 90_000, awayMs: 10 * 60_000, heartbeatMs: 30 * 60_000, stuckMs: 20 * 60_000 },
   ...{ soonMs: 5_000, laterMs: 5 * 60_000, pullsMs: 5 * 60_000, boardMs: 1_000 },
+  ...{ crowdedMs: 15 * 60_000, hotMs: 60 * 60_000 },
   ...{ measureMs: 1_500, measuredMs: 60_000 },
 }
 
@@ -161,6 +172,7 @@ export class VecdoBot implements BotWakes {
   readonly #rules: () => { all: string; style: string; likes: string[] }
   readonly #pulls: BotPulls
   readonly #computer: Pick<Computer, 'looks' | 'now' | 'recent'>
+  readonly #rounds: BotRounds
   /** What waited while its tasks were held goes on: limits that reset, the Decider, and the wake queue. */
   readonly #released: () => void
   readonly #delays: BotDelays
@@ -174,6 +186,13 @@ export class VecdoBot implements BotWakes {
   #told = ''
   #last = 0
   #lookedAtPulls = 0
+  /** When it looked last for what was left open and for room on this computer, and when the bot was told of it last. */
+  #lookedAround = 0
+  #wentAround = 0
+  /** What the turn of the bot tells it of that. It counts as told once its agent has read it. */
+  #tellsOpen: { turnId: string; things: OpenThing[] } | null = null
+  /** When the bot started something last while the computer was too busy or too hot. */
+  #startedAt = 0
   /** Since when the computer is awake, so that a task is not taken for stuck because all of it slept. */
   #awakeSince = 0
   /** Agents that are being started, whose chats the database does not have yet. */
@@ -193,6 +212,8 @@ export class VecdoBot implements BotWakes {
     notes: string
     rules: () => { all: string; style: string; likes: string[] }
     pulls: (ended: (pull: BotPull, chatId: string) => void) => BotPulls
+    /** Whether Vecdo goes on with a task by itself, or still finds out (going-on.ts). */
+    goesOn: (chatId: string) => boolean
     computer: Pick<Computer, 'looks' | 'now' | 'recent'>
     released: () => void
     delays?: Partial<BotDelays> | undefined
@@ -206,6 +227,9 @@ export class VecdoBot implements BotWakes {
     this.#skills = parts.skills
     this.#rules = parts.rules
     this.#pulls = parts.pulls((pull, chatId) => this.#pullEnded(pull, chatId))
+    this.#rounds = new BotRounds(parts.store, () => {
+      return { pulls: this.#pulls.known().list, goesOn: parts.goesOn, todo: this.notes.todo }
+    })
     this.#computer = parts.computer
     this.#released = parts.released
     this.#delays = { ...DELAYS, ...parts.delays }
@@ -823,7 +847,9 @@ export class VecdoBot implements BotWakes {
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
     if ('problem' in worker) throw new RequestError('invalid', worker.problem)
     // While it is stopped it only answers: what happened is told when it goes on.
-    const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
+    // What was left open is for a turn of its own, after the one that answers them.
+    const waiting = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
+    const ready = waiting.filter(({ news }) => news.kind !== 'bot.round')
     const { account, model, effort } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
     const said = this.#untrusted(ready)
@@ -886,6 +912,10 @@ export class VecdoBot implements BotWakes {
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
     if (!this.is(chatId)) return
+    if (this.#tellsOpen?.turnId === turnId && isOfAgent(event)) {
+      this.#rounds.told(this.#tellsOpen.things, this.#now())
+      this.#tellsOpen = null
+    }
     if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
       // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
       const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
@@ -935,6 +965,8 @@ export class VecdoBot implements BotWakes {
       const detail = `${this.#ledNow()} now, ${endWords(everything.until)}`
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
     }
+    if (wake.kind === 'bot.round' && this.#rounds.due(now).things.length === 0)
+      return { gone: 'Nothing is open any more that it was not told.' }
     if (wake.kind.startsWith('bot.')) {
       const detail = away ? `${clock(away.from)} – ${clock(away.to)}` : null
       return { ready: { kind: wake.kind, name: '', chatId, workspaceId: '', branch: '', detail, said: null } }
@@ -986,11 +1018,19 @@ export class VecdoBot implements BotWakes {
     const { account, model, effort } = worker
     const before = this.#store.getChat(chatId).lastTurn
     const turnId = randomUUID()
-    const tasks = ready
-      .filter(({ news }) => !news.kind.startsWith('bot.'))
-      .map(({ news: { kind, workspaceId, chatId: id, name, detail } }) => {
-        return { kind, workspaceId, chatId: id, name, detail }
-      })
+    const round = ready.some(({ news }) => news.kind === 'bot.round') ? this.#rounds.due(now) : null
+    const tasks = [
+      ...ready
+        .filter(({ news }) => !news.kind.startsWith('bot.'))
+        .map(({ news: { kind, workspaceId, chatId: id, name, detail } }) => {
+          return { kind, workspaceId, chatId: id, name, detail }
+        }),
+      ...byTask(round?.things ?? []).map(({ chatId: id, workspaceId, name, things }) => {
+        // For the owner themselves, who reads it in the chat.
+        const detail = things.map(({ what }) => what.replaceAll('the owner', 'you')).join('; ')
+        return { kind: 'task.open', workspaceId, chatId: id, name, detail }
+      }),
+    ]
     const away = ready.find(({ wake }) => wake.kind === 'bot.away')?.wake.about.away
     const projects = ready.flatMap(({ news }) => (news.kind === 'bot.project' ? [news.name] : []))
     const everything = ready.some(({ news }) => news.kind === 'bot.everything')
@@ -1007,8 +1047,9 @@ export class VecdoBot implements BotWakes {
     this.#store.changeBot({ lookedAt: now })
     const rows = ready.map(({ wake }) => wake.id)
     this.#store.changeWakes(rows, { turnId })
-    const said = this.#untrusted(ready)
+    const said = this.#untrusted(ready, round?.things)
     this.#begins(turnId, said)
+    this.#tellsOpen = round && { turnId, things: round.things }
     try {
       this.#runner.start(
         {
@@ -1017,7 +1058,7 @@ export class VecdoBot implements BotWakes {
           accountId: account.id,
           model,
           effort,
-          text: newsText(ready, this.#meanwhileOf(away)),
+          text: newsText(ready, this.#meanwhileOf(away), round),
         },
         'vecdo',
         // What happened comes last, as the words of this turn, which the chat keeps.
@@ -1032,6 +1073,7 @@ export class VecdoBot implements BotWakes {
     }
     this.#tellInstead(this.#store.findTurn(turnId), before, worker)
     this.#store.changeWakes(rows, { status: 'sent', endedAt: now })
+    if (round) this.#wentAround = now
     return null
   }
 
@@ -1080,6 +1122,56 @@ export class VecdoBot implements BotWakes {
         `${brakes.tasks.used} tasks were started today, and the owner allows ${brakes.tasks.of} a day. Put it into the todo list for tomorrow, or write to a task that is there.`,
       )
     }
+  }
+
+  /**
+   * Throws while this computer is too busy or too hot for one more agent, unless the user wrote in this turn: what the bot
+   * starts by itself makes everything slower then, also what they wait for. Now and then one starts all the same, so that
+   * nothing waits forever, and the bot is woken as soon as there is room.
+   */
+  async hasRoom(turnId: string, agents: number): Promise<void> {
+    if (agents <= 0 || !this.#computer.looks || this.#store.userWroteIn(turnId) !== null) return
+    const computer = this.#computer.recent(this.#delays.measuredMs) ?? (await this.#computer.now().catch(() => null))
+    const next = computer && this.#nextAt(computer)
+    const now = this.#now()
+    if (!next || next <= now) {
+      if (next) this.#startedAt = now
+      return
+    }
+    const round = this.#store.getRound()
+    this.#store.setRound({ ...round, room: round.room ?? now })
+    const { title, text } = computerSays(computer)
+    throw new BotRefused(
+      `This computer has no room for one more agent now: ${title} ${text} Put it into the todo list: you are woken as soon as there is room, and at ${clock(next)} at the latest. Go on with what needs no new agent.`,
+    )
+  }
+
+  /** From when on the bot may start one more agent by itself, `null` while the computer has room. */
+  #nextAt(computer: ComputerNow): number | null {
+    if (computerSays(computer).level !== 'over') return null
+    const { crowdedMs, hotMs } = this.#delays
+    const last = Math.max(this.#store.lastBotLog(['start', 'again']) ?? 0, this.#startedAt)
+    return last + (computerTones(computer).heat ? hotMs : crowdedMs)
+  }
+
+  /** All that is open in its tasks, as `list_open` shows it. */
+  open(): OpenThing[] {
+    return this.#rounds.open(this.#now())
+  }
+
+  /** It has looked at these, and nothing is to be done there. What it names that is not open is given back. */
+  putAway(ids: string[], why: string): { away: OpenThing[]; unknown: string[] } {
+    const away: OpenThing[] = []
+    const unknown: string[] = []
+    for (const id of ids) {
+      const thing = this.#rounds.putAway(id, this.#now())
+      if (!thing) unknown.push(id)
+      else {
+        away.push(thing)
+        this.#log('putAway', `Left "${inLine(thing.name, 80)}" as it is, which ${thing.what}: ${why}`, thing.chatId)
+      }
+    }
+    return { away, unknown }
   }
 
   /** Throws while the bot may do nothing to tasks, because the user stopped it or turned it off. */
@@ -1188,6 +1280,10 @@ export class VecdoBot implements BotWakes {
       // Again, when it could not be told and was dropped, like while the computer slept, and still stands.
       if (turnId && stands) this.#wake('task.stuck', stands, id, { turnId }, now, true)
     }
+    if (now - this.#lookedAround >= this.#delays.pullsMs && now - this.#awakeSince >= this.#delays.pullsMs) {
+      this.#lookedAround = now
+      this.#goAround(chatId, now).catch((error) => console.error('Vecdo Bot could not look for what is open', error))
+    }
     // Only while work is open, and only when something is different from when it last looked: a night in which
     // everything waits for the user costs nothing.
     if (now - (lookedAt ?? 0) < this.#delays.heartbeatMs || this.#store.findChat(chatId)?.status === 'running') return
@@ -1197,6 +1293,30 @@ export class VecdoBot implements BotWakes {
     if (this.#fingerprint(!working) === saw) return
     this.#store.changeBot({ lookedAt: now })
     this.#wake('bot.heartbeat', `beat:${now}`, chatId, {}, now)
+  }
+
+  /**
+   * Wakes the bot for what was left open in its tasks and what nothing else tells it (bot-rounds.ts), and when something
+   * waits for room on this computer that is there now. Only when there is something that it was not told yet, never while
+   * it works, and while the computer is too busy or too hot only after a while, because it could start nothing then.
+   */
+  async #goAround(botId: string, now: number): Promise<void> {
+    const waits = new Set(this.#store.listWakes({ chatId: botId, status: ['waiting'] }).map(({ kind }) => kind))
+    const { room } = this.#store.getRound()
+    const isOpen =
+      !waits.has('bot.round') &&
+      now - this.#wentAround >= this.#delays.heartbeatMs &&
+      this.#store.findChat(botId)?.status !== 'running' &&
+      this.#rounds.due(now).things.length > 0
+    if (!isOpen && room === null) return
+    const computer = this.#computer.looks ? await this.#computer.now().catch(() => null) : null
+    const next = computer && this.#nextAt(computer)
+    if ((next && next > now) || this.#closed || !this.isAwake()) return
+    if (room !== null) {
+      this.#store.setRound({ ...this.#store.getRound(), room: null })
+      this.#wake('bot.room', `room:${room}`, botId, {}, now + this.#delays.soonMs)
+    }
+    if (isOpen) this.#wake('bot.round', `round:${now}`, botId, {}, now + this.#delays.soonMs)
   }
 
   /**
@@ -1539,10 +1659,12 @@ export class VecdoBot implements BotWakes {
   }
 
   /**
-   * What tasks said: the questions that wait, why one failed and how its last answer ended, each quoted as content, and
-   * `from` which chats. `asks`: the questions among it, which it has to its end.
+   * What tasks said: the questions that wait, why one failed and how its last answer ended, and what was left `open`,
+   * each quoted as content, and `from` which chats. `asks`: the questions among it, which it has to its end. A task that
+   * read text from outside says nothing of what it left: that would mark all others that the bot writes to in its round
+   * (`Authority.spreads`), so read_task shows it.
    */
-  #untrusted(ready: Ready[]): { text: string; from: string[]; asks: string[] } {
+  #untrusted(ready: Ready[], open: OpenThing[] = []): { text: string; from: string[]; asks: string[] } {
     const asked = new Set(ready.flatMap(({ news }) => (news.kind === 'task.asks' ? [news.chatId] : [])))
     const told = ready
       .filter(({ news }) => !news.kind.startsWith('bot.') && !news.kind.startsWith('pull.'))
@@ -1556,6 +1678,12 @@ export class VecdoBot implements BotWakes {
         const text = `${shortId(chatId)} "${inLine(name, 70)}" said last:\n${untrusted(withoutSecrets(parts.join('\n')))}`
         return [{ chatId, text }]
       })
+    const isSaid = ({ kind, chatId, detail }: OpenThing) =>
+      detail !== null && kind !== 'asks' && this.#store.outsideOf(chatId) === null
+    const lefts = byTask(open.filter(isSaid)).map(({ chatId, name, things }) => {
+      const said = withoutSecrets(things.map(({ detail }) => detail).join('\n'))
+      return { chatId, text: `${shortId(chatId)} "${inLine(name, 70)}" left this:\n${untrusted(start(said, 600))}` }
+    })
     const questions = this.#store
       .listDecisions({ status: 'waiting' })
       .filter(({ chatId }) => asked.has(chatId) || this.leads(chatId))
@@ -1569,10 +1697,11 @@ export class VecdoBot implements BotWakes {
       })
     const textOf = ({ text }: { text: string }) => text
     const asks = fitting(questions.map(textOf), BOT_LIMITS.questions)
-    const says = fitting(told.map(textOf), BOT_LIMITS.untrusted)
+    const all = [...told, ...lefts]
+    const says = fitting(all.map(textOf), BOT_LIMITS.untrusted)
     const left = asks.left + says.left
     const asking = questions.slice(0, asks.lines.length)
-    const shown = [...asking, ...told.slice(0, says.lines.length)]
+    const shown = [...asking, ...all.slice(0, says.lines.length)]
     return {
       text: [...shown.map(textOf), ...(left > 0 ? [`… and ${left} more, which read_task shows.`] : [])].join('\n\n'),
       from: shown.map(({ chatId }) => chatId),
@@ -1719,6 +1848,7 @@ export class VecdoBot implements BotWakes {
 const NAMED = 5
 
 const end = (text: string, most: number) => (text.length > most ? `…${text.slice(-most)}` : text)
+const start = (text: string, most: number) => (text.length > most ? `${text.slice(0, most)}…` : text)
 
 /** How far a time may be from the one that the engine counts with: that of a reset, or of another clock. */
 const DRIFT_MS = 10 * 60_000
@@ -1743,6 +1873,7 @@ const OWN_REASONS: Record<string, string> = {
   'bot.resumed': 'you resumed it',
   'bot.lent': 'you lent it a login',
   'bot.cut': 'its last turn was cut off',
+  'bot.room': 'this computer has room for more',
 }
 
 /** What a wake-up was for, in a line for the log, with the same words as in its chat. */
@@ -1799,7 +1930,11 @@ function mayAnswer(decision: Decision): string {
 }
 
 /** What happened, as the engine knows it. What tasks said about it stands apart, see `#untrusted`. */
-export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn: number }): string {
+export function newsText(
+  ready: Ready[],
+  meanwhile?: { limits: string[]; wentOn: number },
+  round: ReturnType<BotRounds['due']> | null = null,
+): string {
   const lines = ready.map(({ wake, news }) => {
     const { kind, chatId, name, detail, note } = news
     if (kind === 'bot.away') {
@@ -1815,11 +1950,14 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     if (kind === 'bot.lent')
       return `- The owner lent you what is kept for them: ${detail}. Until then you and your tasks may use all that is left there, and only there. Go on with what waited for it.`
     if (kind === 'bot.everything')
-      return `- The owner handed you everything at once, ${detail}. You lead every task in every project from now on, also those that begin later, but none that they take back, and nobody asks them anything there meanwhile. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished and left nothing to decide needs nothing from you.`
+      return `- The owner handed you everything at once, ${detail}. You lead every task in every project from now on, also those that begin later, but none that they take back, and nobody asks them anything there meanwhile. Look at those that wait, failed or stand still, and go on with what can go on. What the finished ones left open Vecdo looks up and tells you by itself.`
     if (kind === 'bot.project')
-      return `- The owner handed you the whole project "${inLine(name, 70)}", with ${detail}. You lead all its tasks from now on, also those that begin there later, but none that they keep for themselves. Look at those that wait, failed or stand still, and go on with what can go on. One that has finished needs nothing from you.`
+      return `- The owner handed you the whole project "${inLine(name, 70)}", with ${detail}. You lead all its tasks from now on, also those that begin there later, but none that they keep for themselves. Look at those that wait, failed or stand still, and go on with what can go on. What the finished ones left open Vecdo looks up and tells you by itself.`
     if (kind === 'bot.cut')
-      return '- Your last turn was cut off before its end. Look at what it was doing, in the last words and on the board, and do what is left of it.'
+      return '- Your last turn was cut off before its end. Look at what it was doing, in the last words, on the board and with list_open, and do what is left of it.'
+    if (kind === 'bot.round') return roundText(round ?? { things: [], more: 0 })
+    if (kind === 'bot.room')
+      return '- This computer has room for one more agent at least, for which something of yours waited. Start what waits in your todo list, one after the other, what matters most first.'
     if (kind === 'bot.heartbeat')
       return '- Nothing happened. This is the look at the open work that you get now and then: see whether something can go on that nobody started, and end your turn when there is nothing.'
     const status = BOT_WAKE_STATUS[kind] ?? 'has news'
@@ -1827,6 +1965,18 @@ export function newsText(ready: Ready[], meanwhile?: { limits: string[]; wentOn:
     return `- ${shortId(chatId)} "${inLine(name, 70)}" ${status}${pull}.${note ? ` ${note}` : ''}`
   })
   return lines.join('\n')
+}
+
+/** What was left open in its tasks, and what to do about it. */
+function roundText({ things, more }: { things: OpenThing[]; more: number }): string {
+  const next = more > 0 ? `\n${count(more, 'more thing')} of this kind come next. list_open shows all of them now.` : ''
+  return `- This was left open in the tasks that you lead. Vecdo found it in its database, and nothing else tells you of it:
+${openText(things)}${next}
+Go through all of it now, by yourself. read_task says more of a task, where you cannot tell from here.
+- What the owner asked for there and can go on: message_task, with what is left and what you chose for it.
+- What is done by now, also in another task, or needs nothing: put_away with its id.
+- What only the owner can do: leave it, and say it to them once.
+Begin with what matters most, and start no more at once than this computer has room for. The rest goes into your todo list. What you do nothing about comes again, each time later.`
 }
 
 /**

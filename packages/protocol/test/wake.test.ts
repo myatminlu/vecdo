@@ -54,3 +54,10 @@ test('a wake-up of Vecdo Bot also says that nothing ran, what its tasks and pull
   )
   expect(wokeTaskLine(pulls[0] as Woke['tasks'][number])).toBe('pull request is red: #12 is red')
 })
+
+test('what was left open says itself what it is', () => {
+  const open = task('task.open', 'One', 'its pull request #7 is green and not merged')
+  expect(wokeLine({ tasks: [open] })).toBe('Vecdo woke this chat: 1 task was left open')
+  expect(wokeLine({ tasks: [open, task('task.open', 'Two')] })).toBe('Vecdo woke this chat: 2 tasks were left open')
+  expect(wokeTaskLine(open)).toBe('its pull request #7 is green and not merged')
+})

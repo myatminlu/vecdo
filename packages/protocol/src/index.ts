@@ -525,6 +525,7 @@ const WOKE_WORDS: Record<string, [one: string, more: string]> = {
   'task.unsolved': ['task is still not solved', 'tasks are still not solved'],
   'task.handed': ['task was handed over', 'tasks were handed over'],
   'task.managed': ['main chat to manage directly', 'main chats to manage directly'],
+  'task.open': ['task was left open', 'tasks were left open'],
   'pull.red': ['pull request is red', 'pull requests are red'],
   'pull.green': ['pull request is green', 'pull requests are green'],
 }
@@ -568,12 +569,15 @@ const WOKE_WORD: Record<string, string> = {
   'task.unsolved': 'is still not solved',
   'task.handed': 'was handed over',
   'task.managed': 'its tasks are for Vecdo Bot to manage',
+  'task.open': 'left open',
   'pull.red': 'pull request is red',
   'pull.green': 'pull request is green',
 }
 
 /** What a wake-up says of one task, after its name, like "finished" or "asks: Which runner?". */
 export function wokeTaskLine({ kind, detail }: Pick<WokeTask, 'kind' | 'detail'>): string {
+  // What was left open says itself what it is.
+  if (kind === 'task.open' && detail) return detail
   const word = WOKE_WORD[kind] ?? 'has news'
   return detail ? `${word}: ${detail}` : word
 }
@@ -3598,6 +3602,9 @@ export const BotPull = z.object({
   url: z.string(),
   /** `none`: it has no checks. `merged` and `closed` ones are told until the end of the day. */
   state: z.enum(['green', 'red', 'running', 'none', 'merged', 'closed']),
+  /** It cannot go into its branch as it is, so GitHub does not check it any more either. Older engines do not say it. */
+  conflicts: z.boolean().optional(),
+  draft: z.boolean().optional(),
   /** The commit it was looked at. */
   sha: z.string(),
   at: z.int(),

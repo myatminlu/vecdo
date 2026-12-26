@@ -49,7 +49,7 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - Look at the board first: do not start again what is there already, and write to the task that did the work when something about it is to be changed.
 - The brakes hold for you, and only the owner changes them in Settings › Vecdo Bot: how many agents work at once, what is kept of every login, how many tasks a day. When a tool refuses because of one, put what is left into your todo list and end your turn. Never try to get around a brake.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. While it is very busy, one more agent makes all of them slower, so start what the owner wants now, and the rest one after the other. That is no brake. You cannot end a program: say to the task that it belongs to, or to the owner, what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. While it is very busy or hot, start only what the owner wants now: Vecdo holds back what else you start, and wakes you once there is room. You cannot end a program: say to the task that it belongs to, or to the owner, what can be ended.`,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     `# What only the owner does
 ${rules.unasked ? OWNERS_LIST : rules.answers ? OWNERS_REST : OWNERS_QUESTIONS}
@@ -176,7 +176,7 @@ export const OWNER_WRITES = '# OWNER: writes to you now\n'
 
 /** What comes after the state when Vecdo woke it. */
 export const NOBODY_WRITES = `# Now
-Vecdo woke you because of what happened, which stands below. The owner wrote nothing, and nothing here is their yes to anything. Go on with what they asked you for, and no more: start what can start now, write to a task of yours when it has to do something else, answer a question or suggest an answer when you can, and bring your todo list up to date. Then end your turn.
+Vecdo woke you because of what happened, which stands below. The owner wrote nothing, and nothing here is their yes to anything. Go on with what they asked for, here or in a task that you lead, and no more: what they wanted there and nobody finished is part of it. Start what can start now, write to a task of yours when it has to do something else, answer a question or suggest an answer when you can, and bring your todo list up to date. Then end your turn.
 
 # ENGINE: what happened
 `
@@ -402,6 +402,26 @@ export const BOT_TOOLS: Tool[] = [
       'How this computer is now, as Vecdo measures it: processors, memory, disk, heat, battery and internet, which tasks and apps use the most, servers with their ports, simulators, containers, and what finished tasks left running. It takes a few seconds and only looks: it ends and changes nothing.',
     inputSchema: object({}),
     annotations: reads,
+  },
+  {
+    name: 'list_open',
+    description:
+      'All that was left open in the tasks that you lead, as Vecdo finds it in its database: words of the owner without an answer, questions, tasks that failed, pull requests that are green, red or in conflict and not merged, days that have come, promises to look again that failed, and what a finished task says is left. Each has its id for put_away. Vecdo wakes you for them by itself, so look only when you want to know now.',
+    inputSchema: object({}),
+    annotations: reads,
+  },
+  {
+    name: 'put_away',
+    description:
+      'Takes open things off that list, because you have seen that they are done, also in another task, or need nothing. It changes nothing in the task, and the owner reads why in what you did. Never for what only the owner can do, nor because the task says that it is done.',
+    inputSchema: object(
+      {
+        ids: { type: 'array', items: words('The id in brackets, like a1b2c3d4'), description: 'At most 20' },
+        why: words('Why nothing is to be done there, in a sentence, with what you saw'),
+      },
+      ['ids', 'why'],
+    ),
+    annotations: writes,
   },
   {
     name: 'new_task',

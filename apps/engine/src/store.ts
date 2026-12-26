@@ -73,6 +73,7 @@ import {
   readStatus,
   Settings,
   type SharedFolder,
+  type StatusKind,
   type Subject,
   searchWords,
   settingSubjects,
@@ -204,6 +205,7 @@ const BOT = 'vecdoBotState'
 /** The keys of what the engine keeps for when the user comes back, and of the pull requests that it looked at. */
 const AWAY = 'vecdoBotAway'
 const PULLS = 'vecdoBotPulls'
+const ROUND = 'vecdoBotRound'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
 
@@ -314,6 +316,20 @@ const awaySince = (from: number, since = from, between: AwayTime['between'] = []
   ...{ from, since, to: null, kept: [], off: [], between, unsaid: null, problem: null },
 })
 
+/** What the engine keeps of the rounds of Vecdo Bot (bot-rounds.ts), so that a restart tells it nothing twice. */
+export interface RoundState {
+  /** What it was told, by what it stays although its task went on: what exactly it was, how often, and when last. */
+  told: Record<string, { key: string; times: number; at: number }>
+  /** What it put away. */
+  away: Record<string, { key: string; at: number }>
+  /** When it was told last of what is left from long ago. */
+  longAgo: number
+  /** Since when something that it wanted to start waits until this computer has room. */
+  room: number | null
+}
+
+const NO_ROUND: RoundState = { told: {}, away: {}, longAgo: 0, room: null }
+
 /** A pull request as GitHub said it at the last look, and since when it is so. */
 export type KnownPull = BotPull & { since: number }
 
@@ -341,13 +357,17 @@ const ENDS_REST = new Set<TurnEvent['type']>([
 ])
 
 /**
- * What the status of an answer leaves to the user (`decide`), point by point. The last status counts: an agent that goes on
- * without a tool, like after a message of the user, writes its next answer behind the one before.
+ * What the status of an answer says of these kinds, point by point. The last status counts: an agent that goes on without
+ * a tool, like after a message of the user, writes its next answer behind the one before.
  */
-export function pointsLeft(answer: string | null): string[] {
+export function pointsOf(answer: string | null, kinds: readonly StatusKind[]): string[] {
   const json = lastStatusJson(answer ?? '')
-  return (json === null ? null : readStatus(json))?.find(({ kind }) => kind === 'decide')?.items ?? []
+  const sections = json === null ? null : readStatus(json)
+  return (sections ?? []).flatMap(({ kind, items }) => (kinds.includes(kind) ? items : []))
 }
+
+/** What it leaves to the user to decide. */
+export const pointsLeft = (answer: string | null): string[] => pointsOf(answer, ['decide'])
 
 /** The first of these points in one line, and how many there are. `null` when an answer leaves nothing. */
 export function todoIn(answer: string | null): { text: string; count: number } | null {
@@ -605,6 +625,15 @@ export class Store {
     this.#keep(PULLS, pulls)
   }
 
+  getRound(): RoundState {
+    const value = this.#db.select().from(settings).where(eq(settings.key, ROUND)).get()?.value
+    return { ...NO_ROUND, ...(value as Partial<RoundState> | undefined) }
+  }
+
+  setRound(round: RoundState): void {
+    this.#keep(ROUND, round)
+  }
+
   #keep(key: string, value: unknown): void {
     this.#db.insert(settings).values({ key, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
   }
@@ -735,11 +764,17 @@ export class Store {
    * nor while the task pauses: then it is asked as always, and kept for them.
    */
   withoutAsking(chatId: string, now = Date.now()): boolean {
+    const unasked = this.unasked(now)
+    if (unasked.size === 0 || this.held(chatId)) return false
+    const workspaceId = this.#places().get(chatId)
+    return workspaceId !== undefined && unasked.has(workspaceId)
+  }
+
+  /** All of these tasks at once, for who looks at many of them. A task that pauses is among them, and is asked. */
+  unasked(now = Date.now()): Set<string> {
     const { chatId: botId, stopped, everything } = this.getBot()
-    if (!everything || !botId || stopped || !this.botIsOn() || this.held(chatId)) return false
-    const places = this.#places()
-    const workspaceId = places.get(chatId)
-    return workspaceId !== undefined && unaskedTasks(...this.#leadingBy(botId, places, now)).has(workspaceId)
+    if (!everything || !botId || stopped || !this.botIsOn()) return new Set()
+    return unaskedTasks(...this.#leadingBy(botId, this.#places(), now))
   }
 
   #leading(botId: string, places: ReadonlyMap<string, string>, now: number): Set<string> {
@@ -3995,6 +4030,26 @@ export class Store {
         return by ? [[chat.id, by] as const] : []
       }),
     )
+  }
+
+  /**
+   * Of these turns, which have ended, those in which the agent said nothing after the last words of the user, with when
+   * the user wrote them.
+   */
+  unanswered(turnIds: readonly string[]): Map<string, number> {
+    const found = new Map<string, number>()
+    const last = { turnId: events.turnId, seq: max(events.seq), at: max(events.at) }
+    for (let first = 0; first < turnIds.length; first += 500) {
+      const some = inArray(events.turnId, turnIds.slice(first, first + 500))
+      const says = sql`${events.event} like ${'{"type":"text.delta"%'}`
+      const [asked, said] = [this.#byUser(), says].map((which) =>
+        this.#db.select(last).from(events).where(and(some, which)).groupBy(events.turnId).all(),
+      )
+      const saidAt = new Map(said?.map(({ turnId, seq }) => [turnId, seq ?? 0]))
+      for (const { turnId, seq, at } of asked ?? [])
+        if (seq !== null && at !== null && seq > (saidAt.get(turnId) ?? 0)) found.set(turnId, at)
+    }
+    return found
   }
 
   /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */

@@ -16,6 +16,7 @@ import {
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
 import type { Authority } from './authority.ts'
+import { AT_ONCE, openText } from './bot-rounds.ts'
 import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
@@ -29,7 +30,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
-import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
+import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -49,6 +50,8 @@ const MOST_SKILLS = 10
 /** How much of what a tool reads the bot gets at once. */
 const READ_LETTERS = 12_000
 const FOUND = 8
+/** How many open things `list_open` shows at most. */
+const LISTED_OPEN = 60
 
 /** A task as the bot means it: its workspace with its chat. */
 type Task = { workspace: Workspace; chat: Chat }
@@ -153,8 +156,12 @@ export class BotTools {
         return this.#search(caller, text('query'))
       case COMPUTER_TOOL:
         return this.#lookAtComputer()
+      case 'list_open':
+        return this.#listOpen()
+      case 'put_away':
+        return this.#putAway(listed(args.ids), text('why'))
       case 'new_task':
-        return this.#newTask({
+        return this.#newTask(caller.turn, {
           ...{ project: text('project'), name: text('name'), task: text('task'), login: text('login') },
           ...{ model: text('model'), effort: text('effort'), from: text('from'), under: text('under') },
           ...gives,
@@ -232,19 +239,42 @@ export class BotTools {
     if (botId) this.#gate.spreads(botId, chatId)
   }
 
-  async #newTask(asked: {
-    project: string
-    name: string
-    task: string
-    login: string
-    model: string
-    effort: string
-    from: string
-    /** The main chat that it belongs to, or a task of it. */
-    under: string
-    skills: string[]
-    files: string[]
-  }): Promise<string> {
+  /** All that was left open in its tasks, in words of the engine: read_task shows what a task said of it. */
+  #listOpen(): string {
+    const things = this.#bot.open()
+    if (things.length === 0) return 'Nothing is open in the tasks that you lead.'
+    const more = things.length - LISTED_OPEN
+    return `ENGINE: ${count(things.length, 'thing')} left open in the tasks that you lead, each with its id for put_away:\n${openText(things.slice(0, LISTED_OPEN))}${more > 0 ? `\n… and ${more} more.` : ''}`
+  }
+
+  #putAway(ids: string[], why: string): string {
+    if (ids.length === 0) throw new BotRefused('Say in ids which ones, as they stand in the list.')
+    if (ids.length > AT_ONCE) throw new BotRefused(`At most ${AT_ONCE} at once.`)
+    if (!why) throw new BotRefused('Say why, for the owner.')
+    this.#bot.mayAct()
+    const wanted = [...new Set(ids.map((id) => id.trim().replace(/^\[|\]$/g, '')))]
+    const { away, unknown } = this.#bot.putAway(wanted, inLine(why, 300))
+    if (away.length === 0) throw new BotRefused(`Nothing open has ${unknown.length === 1 ? 'this id' : 'these ids'}.`)
+    const rest = unknown.length > 0 ? ` Not open now, or not there: ${unknown.join(', ')}.` : ''
+    return `Put away ${count(away.length, 'thing')}. It comes again only when its task goes on and leaves something open.${rest}`
+  }
+
+  async #newTask(
+    turn: Turn,
+    asked: {
+      project: string
+      name: string
+      task: string
+      login: string
+      model: string
+      effort: string
+      from: string
+      /** The main chat that it belongs to, or a task of it. */
+      under: string
+      skills: string[]
+      files: string[]
+    },
+  ): Promise<string> {
     if (!asked.task) throw new BotRefused('Say what the new task should do.')
     hasNoKeys(asked.task, asked.name)
     if (asked.task.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
@@ -255,6 +285,7 @@ export class BotTools {
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
     const free = this.#bot.reserve(1, 1)
     try {
+      await this.#bot.hasRoom(turn.id, 1)
       await this.#bot.freshen()
       const { account, model } = this.#loginFor(asked.login, asked.model)
       const effort = this.#effortFor(asked.effort, account, model, asked.model !== '')
@@ -639,8 +670,10 @@ export class BotTools {
       tellMain()
       return `Sent. "${workspace.name}" works now and takes it in at its next step.`
     }
-    const free = this.#bot.reserve(agentsMore(this.#store, chat.id), 0)
+    const more = agentsMore(this.#store, chat.id)
+    const free = this.#bot.reserve(more, 0)
     try {
+      await this.#bot.hasRoom(turn.id, more)
       await this.#bot.freshen()
       const { account, model, effort } = this.#goesOnWith(last)
       this.#bot.mayAct()

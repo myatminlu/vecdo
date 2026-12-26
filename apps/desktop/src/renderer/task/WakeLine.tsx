@@ -21,6 +21,7 @@ const TONE: Record<string, string | undefined> = {
   'task.failed': styles.failed,
   'task.waits': styles.waiting,
   'task.stuck': styles.waiting,
+  'task.open': styles.waiting,
   'pull.red': styles.failed,
   'pull.green': styles.done,
 }

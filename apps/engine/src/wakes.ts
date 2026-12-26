@@ -621,7 +621,7 @@ const PASSED: Record<string, string> = {
 }
 
 /** Whether an agent said, thought or did this: then it has read what its turn began with. */
-const isOfAgent = ({ type }: ChatEvent['event']) =>
+export const isOfAgent = ({ type }: ChatEvent['event']) =>
   type === 'text.delta' || type === 'thinking' || type === 'tool.started' || type === 'skill.used'
 
 const isEnd = ({ type }: ChatEvent['event']) =>

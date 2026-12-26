@@ -170,7 +170,7 @@ test('each wake-up says how the computer is, and waits a moment for it, but not 
   }
   await led('First', 'Hello')
   expect(await wokenOf('First')).toContain(
-    '- This computer has room: processors 25% busy, memory 6 of 16 GB used, 200 GB of disk free.',
+    '- This computer has room: processors 25% busy, load 2 on 8 processors, memory 6 of 16 GB used, 200 GB of disk free, heat normal.',
   )
   // One that does not answer in time holds nothing up, and what is long ago is not told as if it were now.
   answer = false

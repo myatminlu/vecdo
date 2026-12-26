@@ -396,7 +396,8 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part('Finished today', finished, false),
   ]
   const ofPulls = pulls.map(
-    ({ number, project, state, url }) => `- #${number} of ${inLine(project, 40)}: ${state} · ${inLine(url, 120)}`,
+    ({ number, project, state, conflicts, draft, url }) =>
+      `- #${number} of ${inLine(project, 40)}: ${state}${conflicts ? ', conflicts' : ''}${draft ? ', a draft' : ''} · ${inLine(url, 120)}`,
   )
   const lines = [
     `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,

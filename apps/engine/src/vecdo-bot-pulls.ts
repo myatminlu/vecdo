@@ -10,6 +10,12 @@ import type { KnownPull, KnownPulls, Store } from './store.ts'
 const LOOKED_AT_MS = 3 * 24 * 60 * 60_000
 /** How many tasks are looked at in a round at most, the newest first, so that GitHub is not asked all the time. */
 const MOST = 20
+/**
+ * And so many of all the others in turn, each again only after a while: one that waits for a week, or that nobody looked
+ * at yet, like in a task that was handed over, is what the round of the bot is for (bot-rounds.ts).
+ */
+const MOST_OTHERS = 5
+const OTHERS_AGAIN_MS = 6 * 60 * 60_000
 /** After a round that only failed, like without the internet or `gh`, the next ones wait longer, up to this many. */
 const MOST_SKIPPED = 6
 /** One that was merged or closed is known for this long. */
@@ -36,6 +42,8 @@ export class BotPulls {
   readonly #known: Map<string, KnownPull>
   /** Since when GitHub gives no answer. */
   #silent: number | null
+  /** When each of the others was looked at, by its workspace. */
+  readonly #lookedAt = new Map<string, number>()
   #looking: Promise<void> | null = null
   #failed = 0
   #skip = 0
@@ -90,7 +98,7 @@ export class BotPulls {
   }
 
   async #round(chatIds: string[], now: number): Promise<void> {
-    const tasks = chatIds
+    const all = chatIds
       .flatMap((chatId) => {
         const chat = this.#store.findChat(chatId)
         const workspace = chat && this.#store.findWorkspace(chat.workspaceId)
@@ -98,24 +106,32 @@ export class BotPulls {
         const known = this.#known.get(workspace.id)
         // One that ended is looked at again only when its task went on after it, maybe with another one.
         if (known && isOver(known) && chat.updatedAt <= known.at) return []
-        return known || now - chat.updatedAt <= LOOKED_AT_MS ? [{ chat, workspace }] : []
+        return [{ chat, workspace, moves: known !== undefined || now - chat.updatedAt <= LOOKED_AT_MS }]
       })
       .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
-      .slice(0, MOST)
+    const newest = all.filter(({ moves }) => moves).slice(0, MOST)
+    const lookedAt = ({ workspace }: (typeof all)[number]) => this.#lookedAt.get(workspace.id) ?? 0
+    const others = all
+      .filter((task) => !newest.includes(task) && now - lookedAt(task) >= OTHERS_AGAIN_MS)
+      .toSorted((a, b) => lookedAt(a) - lookedAt(b))
+      .slice(0, MOST_OTHERS)
+    const tasks = [...newest, ...others]
     let worked = 0
     let failed = 0
     for (const { chat, workspace } of tasks) {
       if (this.#closed) return
+      this.#lookedAt.set(workspace.id, now)
       try {
         const pull = await this.#one(workspace.id, workspace.projectId, workspace.branch, now)
         worked++
         if (!pull) continue
         const before = this.#known.get(workspace.id)
-        const same = before?.sha === pull.sha && before.state === pull.state
+        const isSame = before?.sha === pull.sha && before.state === pull.state
+        const same = isSame && (before.conflicts ?? false) === (pull.conflicts ?? false)
         // One that was not known yet may be so for long: not later than its task last did something.
         const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
         this.#known.set(workspace.id, { ...pull, since })
-        if (!same && pull.state !== 'running' && pull.state !== 'none') this.#ended(pull, chat.id)
+        if (!isSame && pull.state !== 'running' && pull.state !== 'none') this.#ended(pull, chat.id)
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
         failed++
@@ -144,7 +160,13 @@ export class BotPulls {
         : found.state === 'CLOSED'
           ? 'closed'
           : stateOf(await this.#github.ci(repository, found.headRefOid))
-    const { number, title, url, headRefOid: sha } = found
-    return { workspaceId, project: this.#store.getProject(projectId).name, number, title, url, state, sha, at: now }
+    const { number, title, url, headRefOid: sha, isDraft: draft, mergeable } = found
+    // GitHub finds it out only when somebody asks, and says so meanwhile: until then it is as it was for this commit.
+    const before = this.#known.get(workspaceId)
+    const conflicts =
+      mergeable === 'UNKNOWN' ? before?.sha === sha && before.conflicts === true : mergeable === 'CONFLICTING'
+    const { name: project } = this.#store.getProject(projectId)
+    const is = isOver({ state }) ? {} : { ...(conflicts ? { conflicts } : {}), ...(draft ? { draft } : {}) }
+    return { workspaceId, project, number, title, url, state, ...is, sha, at: now }
   }
 }

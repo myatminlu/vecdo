@@ -23,14 +23,19 @@ export interface Main {
 
 /**
  * The main chat of a task when Vecdo Bot leads both. `null`: the task has none, or the user leads one of the two, like a
- * task that they keep for themselves (`Workspace.keptAt`), which its main chat manages as without the bot.
+ * task that they keep for themselves (`Workspace.keptAt`), which its main chat manages as without the bot. `handed`: what
+ * `Store.handedOver` says, for who asks of many tasks.
  */
-export function mainOf(store: Store, { id, leadChatId }: Pick<Workspace, 'id' | 'leadChatId'>): Main | null {
+export function mainOf(
+  store: Store,
+  { id, leadChatId }: Pick<Workspace, 'id' | 'leadChatId'>,
+  handed?: ReadonlySet<string>,
+): Main | null {
   if (!leadChatId || leadChatId === store.getBot().chatId || !store.botIsOn()) return null
   const chat = store.findChat(leadChatId)
   const workspace = chat && store.findWorkspace(chat.workspaceId)
   if (!chat || !workspace) return null
-  const led = store.handedOver()
+  const led = handed ?? store.handedOver()
   return led.has(id) && led.has(workspace.id) ? { chat, workspace } : null
 }
 

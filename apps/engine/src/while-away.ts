@@ -334,7 +334,7 @@ function standsNow(chat: Chat, still: number | null): Stands | null {
 }
 
 /** How a turn ended that is not finished, from what the engine wrote then. */
-function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
+export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
   if (status === 'interrupted') {
     return { tone: 'failed', what: 'Cut off when Vecdo ended, and nobody went on with it', at }
   }
@@ -381,7 +381,7 @@ function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId
  * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
  * `null` for nothing.
  */
-function notFine(
+export function notFine(
   events: TurnEvent[],
   at: number,
   pull: KnownPull | undefined,

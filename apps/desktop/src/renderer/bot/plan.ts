@@ -456,7 +456,11 @@ export const MANAGERS: { who: Manages; name: string; title: string }[] = [
 ]
 
 /** What a pull request of one of its tasks is, in a word, and its colour. */
-export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; tone: Tone | null } {
+export function pullWord({ state, conflicts }: Pick<BotPull, 'state' | 'conflicts'>): {
+  text: string
+  tone: Tone | null
+} {
+  if (conflicts) return { text: 'conflicts', tone: 'failed' }
   switch (state) {
     case 'green':
       return { text: 'green', tone: 'done' }
@@ -593,6 +597,7 @@ const ACTIONS: Record<string, string> = {
   resumed: 'Resumed',
   on: 'On',
   off: 'Off',
+  putAway: 'Nothing left there',
   handed: 'Handed over',
   taken: 'Taken back',
   ended: 'Time is over',

@@ -46,12 +46,16 @@ const UNKNOWN = 'Not known: this system did not say it.'
 /** How it is now, for the text that the bot reads at each wake-up. */
 export function computerLine(now: ComputerNow): string {
   const { level, title, text } = computerSays(now)
-  const { cpu, disk } = now
-  if (level === 'free') {
-    const free = disk ? `, ${diskText(disk.free)} of disk free` : ''
-    return `- This computer has room: processors ${rounded(cpu.busy)}% busy, memory ${memoryOf(now)}${free}.`
-  }
-  return `- This computer: ${title} ${text} look_at_computer says what uses it.`
+  const { cpu, disk, heat } = now
+  const facts = [
+    `processors ${rounded(cpu.busy)}% busy`,
+    cpu.load !== null && `load ${rounded(cpu.load)} on ${cpu.cores} processors`,
+    `memory ${memoryOf(now)}`,
+    disk && `${diskText(disk.free)} of disk free`,
+    heat && `heat ${heat.level}`,
+  ].filter(Boolean)
+  if (level === 'free') return `- This computer has room: ${facts.join(', ')}.`
+  return `- This computer: ${title} ${text} In numbers: ${facts.join(', ')}. look_at_computer says what uses it.`
 }
 
 const useText = ({ cores, memory }: Pick<ComputerUse, 'cores' | 'memory'>) =>
