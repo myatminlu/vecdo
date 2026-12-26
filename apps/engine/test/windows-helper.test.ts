@@ -1056,7 +1056,9 @@ test.runIf(guarded && process.env.VECDO_EXPECT_GUARD === '1')(
       const { status, stdout, stderr } = spawnSync(file, args, { cwd: open, encoding: 'utf8', windowsHide: true })
       return { status, said: `${stdout}${stderr}`.trim() }
     }
-    expect(inGuard(git, 'status', '--short')).toEqual({ status: 0, said: '?? new.txt' })
+    // The user of GitHub is an administrator without UAC, whose files belong to the group of the administrators. In the
+    // guard they are not in it, and git asks whose a repository is.
+    expect(inGuard(git, '-c', 'safe.directory=*', 'status', '--short')).toEqual({ status: 0, said: '?? new.txt' })
     const root = dirname(dirname(git))
     const before = readFileSync(git)
     const script = [
