@@ -598,16 +598,21 @@ class Reader {
       if (name === 'push-location') this.#left.push(stack ? null : this.#where)
       if (word === undefined && name === 'push-location') return undefined
       // FileSystem::C:\x is the folder C:\x, and a drive of the line the folder that it was made for.
-      const placed = word === undefined ? '' : this.#placed(word)
+      // ~ is the home folder, but from a key of the registry, which has none, the line may stay there.
+      const isHome = word === '~'
+      const placed = word === undefined ? '' : isHome ? word : this.#placed(word)
       const to = placed.replace(/^(?:[\w.]+\\)?filesystem::/i, '')
       if (to !== word && word !== undefined) place = to
+      // From a key that may not be there, a name alone may go to a folder as well.
+      const isFromKey =
+        this.#where !== 'folder' && word !== undefined && !/^(?:[\\/~$`\ue000\ue001]|[\w.\\]+:)/.test(word)
       if (word === undefined || others.length > 0 || /^[-+]\d*$/.test(word))
         this.#where = this.#where === 'folder' && word === undefined ? 'folder' : null
-      else if (IN_FOLDERS.test(to)) this.#where = 'folder'
+      else if (IN_FOLDERS.test(to)) this.#where = isHome && this.#where !== 'folder' ? null : 'folder'
       else if (/^[$`]/.test(to)) this.#where = null
       else if (/^\w{2,}:|::/.test(to)) {
         this.#where = { place: to }
-        place = to
+        place = isFromKey ? '$()' : to
       } else this.#where = 'folder'
     }
     if (this.#where !== 'folder') {

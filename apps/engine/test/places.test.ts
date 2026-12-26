@@ -143,6 +143,10 @@ const ELSEWHERE: Record<Dialect, string[]> = {
     'cd a\\b\\c\\d; while (-not (Test-Path x)) { cd .. }; rm x -r',
     'pushd web; pushd web; foreach ($i in 1..4) { pushd ~\\Documents }; popd; popd; rm x -r',
     'cd a\\b\\c\\d; do { Set-Location .. } until (Test-Path package.json); rm x -r',
+    'cd HKCU:\\Software; cd ~; git clean -fdx',
+    'cd HKCU:\\Nope; cd ..; git clean -fdx',
+    'a || cd HKCU:\\Software; cd ~; git clean -fdx',
+    '(cd HKCU:\\Software); a || Push-Location ~ -StackName s\ngit clean -fdx',
   ],
 }
 
