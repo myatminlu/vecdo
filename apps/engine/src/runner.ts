@@ -128,11 +128,13 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
+import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
 import { sharedFolder } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
+import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
@@ -143,7 +145,6 @@ import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecd
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
-import { sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -416,8 +417,8 @@ export class Runner {
   readonly #writingLogs = new Map<string, Promise<void>>()
   /** Checks that run now, so that an account is asked only once at a time. */
   readonly #checking = new Map<string, Promise<Account>>()
-  /** The sign-ins that run now, which end with the engine: none of them may keep waiting for the browser. */
-  readonly #signingIn = new Map<AbortController, { family: Family; done: Promise<unknown> }>()
+  /** The sign-ins that run now, which end with the engine. */
+  readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
@@ -491,6 +492,7 @@ export class Runner {
     this.#context = parts.context
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
+    this.signIns = new SignIns(parts.adapters)
     this.#secrets = parts.secrets
     this.#taskSecrets = parts.taskSecrets
     this.#skills = parts.skills
@@ -588,7 +590,7 @@ export class Runner {
       return !!turn && ofFamily(turn.accountId)
     })
     const other =
-      [...this.#signingIn.values()].some(own) ||
+      this.signIns.runs(family) ||
       [...this.#checking.keys()].some(ofFamily) ||
       [...this.#titling].some(own) ||
       [...this.#reviewing].some(own) ||
@@ -640,25 +642,22 @@ export class Runner {
     return cliMaintenance(this.#dataDir, family)
   }
 
-  async login(id: string): Promise<Account> {
+  /** Signs an account in, in its CLI. `by`: who asked for it, with whom it ends, like the app that was closed. */
+  async login(id: string, by: Asker = this): Promise<Account> {
     const account = this.#store.usableAccount(id)
     this.#ensureCliReady(account.family)
     if (account.kind === 'key')
       throw new RequestError('invalid', `"${account.label}" uses an API key, it has no sign-in`)
-    if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
-    const stop = new AbortController()
-    const signingIn = this.#adapters[account.family].login(account, stop.signal)
-    this.#signingIn.set(stop, { family: account.family, done: signingIn.catch(() => {}) })
-    try {
-      await signingIn
-    } finally {
-      this.#signingIn.delete(stop)
-      if (account.home) sealPrivate([account.home])
-    }
-    const checked = await this.check(id)
-    if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
-    // Signed in through Vecdo on purpose: this is who the account is now.
-    return checked.info ? this.#store.saveAccountInfo(id, checked.info, true) : checked
+    const made = account.home !== null && isInside(join(this.#dataDir, 'accounts'), account.home)
+    return this.signIns.start(account, by, {
+      fresh: made && !account.info?.signedIn,
+      finish: async (signal) => {
+        const checked = await this.check(id)
+        if (!checked.info?.signedIn) throw new RequestError('unauthorized', `${account.label} is still not signed in`)
+        // Signed in through Vecdo on purpose, and not cancelled meanwhile: this is who the account is now.
+        return signal.aborted ? checked : this.#store.saveAccountInfo(id, checked.info, true)
+      },
+    })
   }
 
   /** "Use it here": the account is the login its CLI has now, after the terminal signed in with another one. */
@@ -1383,14 +1382,10 @@ export class Runner {
 
   async close(): Promise<void> {
     this.#closing = true
-    for (const signIn of this.#signingIn.keys()) signIn.abort()
+    const signedIn = this.signIns.close()
     for (const title of this.#titling) title.run?.stop()
     await Promise.all([...this.#running.keys()].map((id) => this.stop(id, 'engine')))
-    await Promise.allSettled([
-      ...this.#checking.values(),
-      ...[...this.#titling].map(({ done }) => done),
-      ...[...this.#signingIn.values()].map(({ done }) => done),
-    ])
+    await Promise.allSettled([...this.#checking.values(), ...[...this.#titling].map(({ done }) => done), signedIn])
   }
 
   /**

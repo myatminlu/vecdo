@@ -75,6 +75,20 @@ export function restartQuestion(
   }
 }
 
+/**
+ * What a restart would cut off besides the tasks, which nobody is asked about else: a sign-in that waits in the browser,
+ * or an agent that is being installed. `null` for nothing.
+ */
+export function cutsOff({ signIns, installs }: { signIns: number; installs: string[] }): string | null {
+  const said = [
+    signIns > 0 &&
+      `${signIns === 1 ? 'A sign-in still waits' : `${signIns} sign-ins still wait`} for your browser. Restarting now ends ${signIns === 1 ? 'it' : 'them'}, and you sign in again when Vecdo is back.`,
+    installs.length > 0 &&
+      `${installs.join(' and ')} ${installs.length === 1 ? 'is' : 'are'} still being installed. Restarting now stops that, and you install again when Vecdo is back.`,
+  ].filter(Boolean)
+  return said.length > 0 ? said.join(' ') : null
+}
+
 /** How long ago something was, like "12 minutes ago". */
 export function agoText(then: number, now: number): string {
   const minutes = Math.floor((now - then) / 60_000)

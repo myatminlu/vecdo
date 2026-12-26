@@ -6,6 +6,8 @@ import { Button, Tile } from '../parts/parts.tsx'
 import dialog from './AddAccount.module.css'
 import styles from './KeepAccounts.module.css'
 import { sharedLogins } from './plan.ts'
+import { SignInButtons, WaitingText } from './SigningIn.tsx'
+import { cancelSignIn, requestSignIn, runSignIn, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -25,25 +27,27 @@ export function KeepAccounts({
 }) {
   // The ones that were shared when it opened, also after they got their own folder, to say so.
   const [shown] = useState(() => sharedLogins(accounts))
-  const [busy, setBusy] = useState<string | null>(null)
+  /** The one that signs in now. Its browser may never come back, so the user can cancel it, or close the dialog. */
+  const signIn = useSignIns(client).find(({ id }) => shown.some((account) => account.id === id))
+  const signingIn = shown.find(({ id }) => id === signIn?.id)
   /** Who each one is after its own sign-in, by id. */
   const [done, setDone] = useState<Record<string, string>>({})
   const [problem, setProblem] = useState<string | null>(null)
   const left = shown.filter(({ id }) => !(id in done))
 
-  /** One account: its own folder, and a sign-in there. `false` when it did not work. */
+  /** One account: its own folder, and a sign-in there. `false` when it did not work, or was cancelled. */
   const keepOne = async (account: Account): Promise<boolean> => {
     setProblem(null)
-    setBusy(account.id)
     try {
-      const kept = await client.request('account.separate', { id: account.id })
+      const kept = await runSignIn(client, account.id, (signal) =>
+        requestSignIn(client, 'account.separate', account.id, signal),
+      )
+      if (!kept) return false
       setDone((now) => ({ ...now, [account.id]: kept.info?.email ?? '' }))
       return true
     } catch (error) {
       setProblem(`${account.label}: ${messageOf(error)}`)
       return false
-    } finally {
-      setBusy(null)
     }
   }
 
@@ -73,10 +77,14 @@ export function KeepAccounts({
                 </span>
                 {kept !== undefined ? (
                   <span className={styles.state}>Kept</span>
-                ) : busy === account.id ? (
-                  <span className={styles.state}>Sign in in the browser…</span>
+                ) : signIn?.id === account.id ? (
+                  <SignInButtons
+                    signIn={signIn}
+                    onSignIn={() => void keepOne(account)}
+                    onCancel={() => cancelSignIn(client, account.id)}
+                  />
                 ) : (
-                  <Button look="secondary" disabled={busy !== null} onClick={() => void keepOne(account)}>
+                  <Button look="secondary" disabled={signIn !== undefined} onClick={() => void keepOne(account)}>
                     Keep
                   </Button>
                 )}
@@ -85,20 +93,30 @@ export function KeepAccounts({
           })}
         </ul>
         <p className={styles.note}>
-          Your browser opens once for each. Sign in there as the account it should be; Vecdo never sees your password.
+          {signIn && signingIn ? (
+            <WaitingText signIn={signIn} family={signingIn.family} />
+          ) : (
+            'Your browser opens once for each. Sign in there as the account it should be; Vecdo never sees your password.'
+          )}
         </p>
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note} />
           {left.length > 0 && (
-            <Button look="secondary" disabled={busy !== null} onClick={onClose}>
+            <Button
+              look="secondary"
+              onClick={() => {
+                if (signIn) cancelSignIn(client, signIn.id)
+                onClose()
+              }}
+            >
               Cancel
             </Button>
           )}
           {left.length === 0 ? (
             <Button onClick={onClose}>Done</Button>
           ) : (
-            <Button disabled={busy !== null} onClick={() => void keepAll()}>
+            <Button disabled={signIn !== undefined} onClick={() => void keepAll()}>
               {left.length === shown.length ? 'Keep all' : `Keep the other ${left.length}`}
             </Button>
           )}

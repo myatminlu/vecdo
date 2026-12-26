@@ -20,6 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   type Effort,
   efforts,
@@ -39,7 +40,7 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, envOf, findCli, runLogin } from '../agent-process.ts'
+import { AgentProcess, cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -99,6 +100,7 @@ const TIDY_LOOKS = 100_000
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /**
  * How long a run waits after an answer for the CLI to begin another round, or to say that it is idle, when nothing runs in
  * the background any more. It does one of them at once (within 20 ms, 2.1.353), so this is only for a CLI that does not:
@@ -312,7 +314,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    const end = await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    if (!signal?.aborted) finishedLogin(AGENT_NAMES.claude, end)
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /**

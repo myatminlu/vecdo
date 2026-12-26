@@ -301,6 +301,15 @@ export interface AgentAdapter {
    */
   login(account: Account, signal?: AbortSignal): Promise<void>
   /**
+   * The CLI forgets the login of this account, whose folder is one of Vecdo's own: after a sign-in that was stopped, but
+   * that the CLI had finished in that moment. Never for a login that the CLI shares with the user's terminal.
+   */
+  signOut?(account: Account): Promise<void>
+  /** Shows the page of the sign-in that waits once more, where Vecdo opens it itself. */
+  showSignIn?(account: Account): void
+  /** Two sign-ins of the CLI at once get in each other's way, like at the port that the browser comes back to. */
+  signsInOneAtATime?: boolean
+  /**
    * Why a turn of this account that the CLI says is not signed in ends at once, where renewing the login outside the
    * guard cannot help, because the CLI keeps it in the account's own folder, which its turns may write: what the user
    * does about it. `null` where renewing it can help.
