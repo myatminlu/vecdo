@@ -14,6 +14,9 @@ name: Windows journey
 # processor, on which the app of x64 runs translated. windows-latest is a Windows Server of x64 without the guard, like a
 # Windows 10: there Vecdo has to say so, and the rest of the way is that of a user who gives their projects Full access.
 on:
+  # Only on this branch, which is never merged: the workflow is not on main yet.
+  push:
+    branches: [vecdo/windows-journey-final]
   workflow_dispatch:
     inputs:
       version:
@@ -56,7 +59,7 @@ jobs:
       - if: env.VERSION == ''
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.commit || github.sha }}
+          ref: d655d5db0edaaf298a597006d085e34357b3b925
       - if: env.VERSION == ''
         uses: pnpm/action-setup@v6
       - if: env.VERSION == ''
