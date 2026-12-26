@@ -105,7 +105,8 @@ export class GoingOn {
       if (lastTurn?.status === 'failed' && goOnAtReset) {
         // A notice may have come after it.
         const waits = this.#store.readTurn(lastTurn.id).findLast((event) => event.type === 'turn.waits')
-        if (waits?.type === 'turn.waits') this.#plan(lastTurn, waits.until)
+        // One whose limit has reset only waits for a place among the agents of Vecdo Bot, so it looks for one soon.
+        if (waits?.type === 'turn.waits') this.#plan(lastTurn, waits.waitsFor === 'agents' ? Date.now() : waits.until)
       }
       if (lastTurn?.status === 'interrupted' && goOnAfterRestart && this.#maySoon(id, lastTurn)) cutOff.push(lastTurn)
     }
@@ -128,15 +129,15 @@ export class GoingOn {
       start: () => {
         // What a limit stopped looks again whether it may: others that waited for the same went on before it.
         if (setting === 'goOnAtReset') {
-          // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other, and not for a limit.
-          if (isFull(this.#store, chatId)) {
-            this.#plan(turn, null)
-            return false
-          }
           const account = this.#store.getAccount(turn.accountId)
           const limits = account.info?.limits ?? []
           if (limits.length > 0 && percentLeft(limits, turn.model) === 0) {
             this.#planAgain(turn, resetOf(account, turn.model))
+            return false
+          }
+          // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
+          if (isFull(this.#store, chatId)) {
+            this.#planAgain(turn, null, 'agents')
             return false
           }
         }
@@ -249,11 +250,16 @@ export class GoingOn {
     this.#plan(turn, until)
   }
 
-  /** The time of a plan has come and its limit has not reset: it waits for another time, which the chat says. */
-  #planAgain(turn: Turn, until: number | null): void {
+  /**
+   * The time of a plan has come and it cannot go on yet: its limit has not reset, or it has and as many agents of Vecdo
+   * Bot work as the user allows (`agents`). The chat says what it waits for now, once.
+   */
+  #planAgain(turn: Turn, until: number | null, waitsFor?: 'agents'): void {
     const told = this.#store.readTurn(turn.id).findLast((event) => event.type === 'turn.waits')
-    if (told?.type === 'turn.waits' && told.until !== until)
-      this.#store.append(turn, { type: 'turn.waits', accountId: turn.accountId, until })
+    if (told?.type === 'turn.waits' && (told.until !== until || told.waitsFor !== waitsFor)) {
+      const { accountId } = turn
+      this.#store.append(turn, { type: 'turn.waits', accountId, until, ...(waitsFor ? { waitsFor } : {}) })
+    }
     this.#plan(turn, until)
   }
 
@@ -289,11 +295,11 @@ export class GoingOn {
     if (!account) return this.#cancel(turn.chatId)
     const checked = await this.#check(account.id).catch(() => null)
     if (!stillWaits() || this.#store.held(turn.chatId)) return this.#cancel(turn.chatId)
-    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other, and not for a limit.
-    if (isFull(this.#store, turn.chatId)) return this.#plan(turn, null)
     const limits = checked?.info?.limits ?? []
     if (!checked || (limits.length > 0 && percentLeft(limits, turn.model) === 0))
       return this.#planAgain(turn, checked ? resetOf(checked, turn.model) : null)
+    // As many agents of Vecdo Bot work as the user allows: its tasks wait for each other.
+    if (isFull(this.#store, turn.chatId)) return this.#planAgain(turn, null, 'agents')
     this.#cancel(turn.chatId)
     // The limit of a login resets for all that wait for it at once.
     this.#lineUp(turn, 'goOnAtReset')
@@ -367,6 +373,20 @@ export class GoingOn {
 }
 
 const waitOf = (chatId: string) => `wait:${chatId}`
+
+/**
+ * Whether a turn is only Vecdo going on with the turn `before`, like after a restart: the same work, right after it in the
+ * chat. Not when it brings anything new, like news of other tasks or a step that the user let it do, nor when somebody
+ * wrote in between.
+ */
+export function goesOnFrom(store: Store, turn: Turn, before: string): boolean {
+  const [started] = store.readTurn(turn.id)
+  if (started?.type !== 'turn.started' || !started.byVecdo || started.text !== CONTINUE) return false
+  if (started.letDo || started.woke || started.news) return false
+  const { workspaceId } = store.getChat(turn.chatId)
+  const turns = store.listTurns(workspaceId).filter(({ chatId }) => chatId === turn.chatId)
+  return turns[turns.findIndex(({ id }) => id === turn.id) - 1]?.id === before
+}
 
 /** When the limits of an account that are used up for a model reset, the last of them. `null` when the CLI did not say. */
 export function resetOf(account: Account, model: string, now = Date.now()): number | null {

@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy } from '@vecdo/protocol'
+import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy, waitsWords } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -736,12 +736,14 @@ test('a task that waits for a limit says until when, and the turn Vecdo starts t
       { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
       { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' },
       { type: 'turn.waits', accountId: work, until: null },
+      { type: 'turn.waits', accountId: work, until: null, waitsFor: 'agents' },
       { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true },
     ),
   )
   expect(
     blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
-  ).toEqual([goesOnAt(null)])
+  ).toEqual([goesOnAt(null), waitsWords({ until: null, waitsFor: 'agents' })])
+  expect(waitsWords({ until: null, waitsFor: 'agents' })).toMatch(/^Its limit has reset, but as many agents/)
   expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
 })
 

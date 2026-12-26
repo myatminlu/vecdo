@@ -1,13 +1,22 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { type AccountInfo, type AgentEvent, type ChatEvent, CONTINUE } from '@vecdo/protocol'
+import {
+  type AccountInfo,
+  type AgentEvent,
+  type ChatEvent,
+  CONTINUE,
+  type LetDo,
+  type Turn,
+  type Woke,
+} from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { type Awake, resetOf } from '../src/going-on.ts'
+import { type Awake, goesOnFrom, resetOf } from '../src/going-on.ts'
 import type { LineTimes } from '../src/start-line.ts'
+import { Store } from '../src/store.ts'
 import { addAccount, collect, connect, memorySecrets, newChat, temporaryFolder } from './helpers.ts'
 
 const SECOND = 1_000
@@ -495,4 +504,47 @@ test('the reset of a login is the last of its used-up limits that count for the 
   ).toBe(now + 9_000)
   expect(resetOf(account([{ model: null, usedPercent: 100, resetsAt: null }]), 'm', now)).toBeNull()
   expect(resetOf(account([]), 'm', now)).toBeNull()
+})
+
+test('only a turn that goes on with exactly the one before, and brings nothing new, is the same work', () => {
+  const store = new Store(join(temporaryFolder(), 'vecdo.db'))
+  onTestFinished(() => store.close())
+  let now = Date.now()
+  vi.spyOn(Date, 'now').mockImplementation(() => now++)
+  onTestFinished(() => void vi.restoreAllMocks())
+  const accountId = store.addAccount({
+    id: randomUUID(),
+    family: 'claude',
+    label: 'Work',
+    home: '/tmp/work',
+  } as never).id
+  const place = { id: randomUUID(), name: 'shop', path: '/tmp/shop', git: true, branch: 'main', computer: false }
+  const projectId = store.addProject(place as never).id
+  /** A chat with a turn that was cut off, and then the others. Whether the last goes on with the first. */
+  const goesOn = (...then: ((chatId: string) => Turn)[]) => {
+    const id = randomUUID()
+    const task = { id, projectId, name: 'Task', branch: `vecdo/${id}`, path: `/tmp/${id}`, base: null, copy: false }
+    store.addWorkspace({ ...task, leadChatId: null })
+    const chatId = store.createChat({ id: randomUUID(), workspaceId: id, title: 'Task' }).id
+    const first = starts('user', 'Build it')(chatId)
+    const last = then.map((start) => start(chatId)).at(-1) ?? first
+    return goesOnFrom(store, last, first.id)
+  }
+  const starts =
+    (by: 'user' | 'vecdo' | 'letDo', text: string, more: { woke?: Woke; letDo?: LetDo } = {}) =>
+    (chatId: string) => {
+      const params = { id: randomUUID(), chatId, accountId, model: 'm1', text }
+      const turn = store.startTurn(params, [], by, [], [], [], more.woke ?? null, null, more.letDo ?? null)
+      store.append(turn, { type: 'turn.stopped', by: 'engine' })
+      return turn
+    }
+  const goingOn = starts('vecdo', CONTINUE)
+  expect(goesOn(goingOn)).toBe(true)
+  // The user wrote, and it was cut off again: what goes on then is what they wrote.
+  expect(goesOn(starts('user', 'Now the tests'), goingOn)).toBe(false)
+  expect(goesOn(starts('user', CONTINUE))).toBe(false)
+  expect(goesOn(starts('vecdo', 'The checks failed'))).toBe(false)
+  expect(goesOn(starts('vecdo', CONTINUE, { woke: { tasks: [] } as unknown as Woke }))).toBe(false)
+  const letDo = { decisionId: randomUUID(), what: 'git push', asks: false }
+  expect(goesOn(starts('letDo', CONTINUE, { letDo }))).toBe(false)
 })

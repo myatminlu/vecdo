@@ -847,8 +847,12 @@ export const TurnEvent = z.discriminatedUnion('type', [
     effort: Effort.nullable().optional(),
   }),
   // A limit stopped the turn. Vecdo goes on with the same login when it resets, at `until`, or when it has checked
-  // again without a time.
-  z.object({ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() }),
+  // again without a time. `waitsFor`: the limit has reset, but as many agents of Vecdo Bot work as the user allows, so it
+  // waits for a place among them. Older engines do not say it.
+  z.object({
+    ...{ type: z.literal('turn.waits'), accountId: Id, until: z.int().nullable() },
+    waitsFor: z.literal('agents').optional().catch(undefined),
+  }),
   /** The files are again what they were before the turn. */
   z.object({ type: z.literal('turn.undone') }),
   z.object({ type: z.literal('decision.asked'), decisionId: Id, title: z.string() }),
@@ -1539,7 +1543,13 @@ export function ago(at: number, now = Date.now()): string {
 /** What is left of a plan or a budget is low from here down, in percent, and shows in amber. */
 export const LOW_LEFT = 10
 
-/** The words of `turn.waits`, like "It goes on by itself at 15:00, when the limit resets." */
+/** The words of `turn.waits`: for the limit, or for a place among the agents of Vecdo Bot once that has reset. */
+export function waitsWords({ until, waitsFor }: Pick<TurnEventOf<'turn.waits'>, 'until' | 'waitsFor'>): string {
+  if (waitsFor !== 'agents') return goesOnAt(until)
+  return 'Its limit has reset, but as many agents of Vecdo Bot work as you allow. It goes on by itself when one of them has ended. Vecdo looks again every half hour.'
+}
+
+/** Like "It goes on by itself at 15:00, when the limit resets." */
 export function goesOnAt(until: number | null, now = Date.now()): string {
   if (until === null) return 'It goes on by itself when the limit has reset. Vecdo asks again every half hour.'
   const time = new Date(until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })

@@ -6,7 +6,6 @@ import {
   type Effort,
   findStatus,
   forUser,
-  goesOnAt,
   letDoLine,
   pausedBy,
   pausedDetail,
@@ -18,6 +17,7 @@ import {
   TurnReviews,
   WorkClock,
   waitingFor,
+  waitsWords,
   wokeLine,
   wokeTasks,
   workedUntil,
@@ -249,7 +249,7 @@ export class Transcript extends Container {
         this.#add(new Text(secretWords(event).line, 2, 0))
         break
       case 'turn.waits':
-        this.say(goesOnAt(event.until), amber)
+        this.say(waitsWords(event), amber)
         break
       case 'review.started': {
         this.#lastTool = 'review'

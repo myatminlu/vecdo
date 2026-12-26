@@ -20,7 +20,6 @@ import {
   type FoundProject,
   findStatus,
   forUser,
-  goesOnAt,
   insteadLine,
   isPaused,
   LEFT_TITLE,
@@ -58,6 +57,7 @@ import {
   triggerWords,
   type Workspace,
   waitingFor,
+  waitsWords,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -793,7 +793,7 @@ export class Transcript {
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
       case 'turn.waits':
-        this.#line(warn(goesOnAt(event.until)))
+        this.#line(warn(waitsWords(event)))
         break
       case 'review.started':
         this.#fixes = event.fixes === true

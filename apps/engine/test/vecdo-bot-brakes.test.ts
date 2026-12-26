@@ -639,6 +639,39 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
   expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
 })
 
+test('a task whose limit has reset says that it waits for a place among the agents, and goes on once there is one', async () => {
+  const { tell, plan, project, has, client, idOf, eventsOf } = await setup({ goOnRetryMs: 30, bot: { agents: 2 } })
+  plan.tasks.set('Long', works)
+  plan.tasks.set('Build', (...asked) => {
+    plan.used.set('Saya', 100)
+    return atLimit(...asked)
+  })
+  plan.used.set('YEC', 100)
+  // Its CLI does not say when it resets, so Vecdo asks again and again.
+  plan.resetsAt = null as never
+  await client().request('account.check', { id: idOf('YEC') })
+  await tell('Go', newTask(project, 'Long', { login: 'Saya' }))
+  const long = await has('Long', 'running')
+  await tell('Go', newTask(project, 'Build', { login: 'Saya' }))
+  const build = await has('Build', 'failed')
+  const waits = async () =>
+    (await eventsOf(build.id)).flatMap(({ event }) => {
+      if (event.type !== 'turn.waits') return []
+      const { until, waitsFor } = event
+      return [waitsFor ? { until, waitsFor } : { until }]
+    })
+  await vi.waitFor(async () => expect(await waits()).toEqual([{ until: null }]), PATIENTLY)
+
+  // The other one takes the only place that is left by the time that the limit resets.
+  await client().request('settings.set', { vecdoBot: { agents: 1 } })
+  plan.used.set('Saya', 20)
+  const said = [{ until: null }, { until: null, waitsFor: 'agents' }]
+  await vi.waitFor(async () => expect(await waits()).toEqual(said), PATIENTLY)
+  await client().request('turn.stop', { id: long.lastTurn.id })
+  await has('Build', 'finished')
+  expect(await waits()).toEqual(said) // said once, not at every look
+})
+
 test('a follow-up of a task that it leads waits while as many agents work as the user allows', async () => {
   const { tell, plan, project, has, client, clock, task, eventsOf, idOf, nameOf } = await setup({ bot: { agents: 1 } })
   const at = Date.now() + 60 * 60_000
