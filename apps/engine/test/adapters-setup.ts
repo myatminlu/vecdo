@@ -80,6 +80,7 @@ export async function setup({
         checkDir: join(folder, 'data/cli'),
         tmpDir: join(folder, 'data/claude-tmp'),
         command: fake('claude'),
+        open: async (url) => void opened.push(url),
       }),
       codex: new CodexAdapter({ guard, command: fake('codex') }),
       antigravity: new AntigravityAdapter({
