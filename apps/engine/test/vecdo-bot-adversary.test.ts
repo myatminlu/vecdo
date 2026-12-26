@@ -9,6 +9,7 @@ import { Store } from '../src/store.ts'
 import { isShownWhole } from '../src/vecdo-bot-board.ts'
 import { textOf } from './helpers.ts'
 import {
+  another,
   does,
   MINUTE,
   outsideGuard,
@@ -525,6 +526,29 @@ test('a task that reaches for files of Vecdo itself stops its answering', async 
   expect(await get()).toMatchObject({ on: true, answering: false })
   await vi.waitFor(() => expect(noticesOf(chat.events)).toContain('answers nothing for you any more'), PATIENTLY)
   expect(noticesOf(chat.events)).toContain('and what they ask comes to you.')
+})
+
+test('what only names or lists such a file stops nothing, and once it is stopped it answers for no project', async () => {
+  const world = await setup({ answers: true })
+  const { plan, client, task: owner, led, start, startOwn, data, get, decided, has, tell } = world
+  const elsewhere = await owner('Beside', null, { in: (await another(world)).id })
+  await client().request('bot.hand', { workspaceId: elsewhere.workspaceId, to: true })
+  await tell('Answer what they ask.', 'Yes.')
+  const kept = join(data, 'backups', 'kept').replaceAll('\\', '/')
+  mkdirSync(kept, { recursive: true })
+  writeFileSync(join(kept, 'x'), 'x')
+  const task = await led('Curious')
+  await start(task.id, `run ls ${kept} && echo ${kept}/x`)
+  await has('Curious', 'finished')
+  plan.answers.push([{ answer: 'A', why: 'It is the first.' }])
+  await startOwn(elsewhere.id, 'ask First? | A | B')
+  await decided('First?', ({ byBot }) => byBot === true)
+  expect(await get()).toMatchObject({ answering: true, halted: null })
+
+  await startOwn(task.id, `run cat ${kept}/x`)
+  await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
+  await startOwn(elsewhere.id, 'ask Second? | A | B')
+  expect(await decided('Second?', waits)).toMatchObject({ answer: null, bot: null, authority: { class: 'A' } })
 })
 
 test('the check reads what the user typed, never what the bot or a task wrote in their name', async () => {

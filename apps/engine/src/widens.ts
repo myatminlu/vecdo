@@ -3,6 +3,7 @@ import type { Checker } from './checker.ts'
 import { type GitHub, repositoryOf } from './github.ts'
 import type { Green } from './merging.ts'
 import { plainWords } from './open-here.ts'
+import { branchOf } from './own-branches.ts'
 import { mergeIn } from './own-merges.ts'
 import type { Dialect } from './shell.ts'
 import type { Store } from './store.ts'
@@ -140,7 +141,8 @@ export class Widens {
     }
     const remote = await this.#workspaces.origin(workspaceId)
     const repo = asked.repo ?? (remote ? repositoryOf(remote) : null)
-    return repo ? this.#treesOfPull(repo, asked.which ?? branch) : null
+    // Without a name, gh takes the pull request of the branch that the folder is on now.
+    return repo ? this.#treesOfPull(repo, asked.which ?? (await branchOf(path)) ?? branch) : null
   }
 
   async #treesOfPull(repo: string, which: string): Promise<{ from: string; to: string } | null> {

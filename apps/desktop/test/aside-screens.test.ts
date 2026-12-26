@@ -136,7 +136,11 @@ const setAside = (chat: Chat, state: Aside['state'] = 'open', more: Partial<Deci
   ...{ id: 'd0', chatId: chat.id, turnId: 't', accountId: 'a', category: 'deploy', title: 'Deploy?' },
   ...{ detail: `${DEPLOY} 0`, about: null, options: [], multiple: false, status: 'answered', answer: PERMISSION.no },
   ...{ createdAt: 0, answeredAt: 0, byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
-  ...{ consequence: null, byBot: true, aside: { state, at: 0, times: 1 } },
+  ...{
+    consequence: null,
+    byBot: true,
+    aside: { state, at: 0, times: 1, ...(state === 'used' ? { ended: 'well' } : {}) },
+  },
   bot: {
     ...{ did: 'answered', answer: PERMISSION.no, why: null, left: WHY, changes: null, back: null },
     ...{ check: null, backup: null, at: 0 },
@@ -367,9 +371,11 @@ test('the Decision Box says how it stands, and by whom nobody was asked', async 
   expect([
     resultOf(setAside(led.chat, 'dropped')),
     resultOf(setAside(led.chat, 'used')),
+    resultOf(setAside(led.chat, 'used', { aside: { state: 'used', at: 0, times: 1, ended: 'failed' } })),
+    resultOf(setAside(led.chat, 'used', { aside: { state: 'used', at: 0, times: 1 } })),
     // The user was asked about it then, and answered: what they said counts.
     resultOf(setAside(led.chat, 'allowed', { aside: { state: 'allowed', at: 0, times: 1, of: 'd9' }, byBot: false })),
-  ]).toEqual(['You dropped it', 'Done, as you let it', 'Not allowed'])
+  ]).toEqual(['You dropped it', 'Done, as you let it', 'It ran and failed', 'Its task came to it', 'Not allowed'])
   // What the bot answered itself is still its own.
   const own = setAside(led.chat, 'open', { aside: null, answer: PERMISSION.once })
   expect(whoAnswered(own)).toBe('by the bot')

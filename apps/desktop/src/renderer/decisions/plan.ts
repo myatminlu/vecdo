@@ -56,16 +56,27 @@ const ASKED_THEN: ReadonlySet<Decision['category']> = new Set(['spend', 'secret'
 export const asksThen = ({ category, also = [], trash = null }: Omit<OfAside, 'aside'>): boolean =>
   trash !== null || [category, ...also.map((one) => one.category)].some((one) => ASKED_THEN.has(one))
 
+/** Whether the engine saw something that was set aside end well. Nothing else is told as done. */
+export const isWell = ({ ended }: Pick<NonNullable<Decision['aside']>, 'ended'>): boolean => ended === 'well'
+const DONE = 'done, as you let it'
+
 /** How one that was set aside stands, for the log and the Decision Box. Empty for every other decision. */
 export function asideWords(decision: OfAside): string {
   const { aside } = decision
   // The question that came when the user let its task ask, which they answer like every other.
   if (!aside || (aside.of && aside.state === 'allowed')) return ''
   const asks = asksThen(decision)
+  const failed = aside.ended === 'failed'
   const words: Record<typeof aside.state, string> = {
     open: 'waits on your list',
     allowed: asks ? 'you are asked when its task comes to it' : 'you let its task do it, once',
-    used: asks ? 'you were asked about it' : 'done, as you let it',
+    used: failed
+      ? 'it ran and failed'
+      : asks
+        ? 'you were asked about it'
+        : isWell(aside)
+          ? DONE
+          : 'its task came to it',
     dropped: 'you dropped it',
     same: 'wanted again',
     left: 'left out',

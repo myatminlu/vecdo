@@ -1043,3 +1043,121 @@ test('with full permission too only the engine merges then, and the log of what 
   const lines = (await world.eventsOf(own.id)).flatMap(({ event }) => (event.type === 'tool.finished' ? [event] : []))
   expect(lines.filter(({ ok, instead }) => !ok && !instead)).toEqual([])
 })
+
+/** What GitHub says of a branch that was made there at this time, and by whom. */
+const madeAt = (timestamp: number, login = 'me') => [
+  { timestamp: new Date(timestamp).toISOString(), activity_type: 'branch_creation', actor: { login } },
+]
+
+/** A task whose pull request #12 is merged, and what its agent does to have another one, #13, from another branch. */
+async function second() {
+  const world = await shop()
+  const { plan, does, github, path, branch } = world
+  plan.checks.push(says('yes'))
+  expect(await does(`run ${MERGE}`)).toContain(DONE)
+  /** The agent begins `name`, commits and opens #13 from it, and then does these lines, all in one turn. */
+  const opens = async (
+    name: string,
+    lines: (head: string) => string[],
+    {
+      begins = () => {
+        git(path, 'switch', '--quiet', '-c', name)
+      },
+      opened = 1,
+      made = 1,
+      by = 'me',
+    } = {},
+  ) => {
+    let head = ''
+    plan.tasks.set(`Open ${name}`, async function* (input, stopped) {
+      begins()
+      head = commit(path, { [`${name}.ts`]: 'export {}\n' })
+      const now = Date.now()
+      const pr = { ...{ number: 13, title: name, headRefName: name, headRefOid: head }, createdAt: at(now, opened) }
+      const same = { isDraft: false, author: { login: 'me' }, isCrossRepository: false, baseRefName: 'main' }
+      const url = `https://${REPO}/pull/13`
+      github({
+        more: [{ ...pr, ...same, url, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' }],
+        made: { [name]: madeAt(now + made * 1_000, by) },
+        ranAt: at(now, 60),
+      })
+      yield* uses(...lines(head), 'The rest.')(input, stopped)
+    })
+    const said = await does(`Open ${name}`)
+    return { said, head }
+  }
+  return { ...world, first: branch, opens }
+}
+const at = (now: number, seconds: number) => new Date(now + seconds * 1_000).toISOString()
+const NEXT = 'gh pr merge 13'
+
+test('the next pull request of the same task, from a branch that Vecdo saw it make, is merged by the same rule', async () => {
+  const { plan, opens, merged, does, github } = await second()
+  plan.checks.push(says('yes'))
+  const one = await opens('cart', () => [`run ${NEXT}`])
+  expect(one.said).toContain('Vecdo has merged pull request #13 into main itself')
+  expect(merged().map((call) => [call[2], call.at(-1)])).toEqual([
+    ['12', expect.any(String)],
+    ['13', one.head],
+  ])
+  // In a later turn too, and nothing of what is checked is less for it.
+  const two = await opens('orders', () => [])
+  github({ checks: [ran('FAILURE')], rollup: 'FAILURE' })
+  expect(await does(`run ${NEXT}`)).toContain('check did not pass on GitHub. Look at why')
+  github({ checks: [ran('SUCCESS')], rollup: 'SUCCESS' })
+  plan.checks.push(says('no'))
+  expect(await does(`run ${NEXT} --repo ${REPO} --merge --match-head-commit ${two.head}`)).toContain(SET_ASIDE)
+  expect(merged()).toHaveLength(2)
+})
+
+test('a pull request from another branch is not its own where Vecdo did not see the task make that branch', async () => {
+  const world = await second()
+  const { opens, merged, repository, path, github } = world
+  const whole = (head: string) => `${NEXT} --repo ${REPO} --merge --match-head-commit ${head}`
+  /** Why it is the user's, with a line that says all of it. */
+  const whyOf = async (name: string, how: Parameters<typeof opens>[2] = {}) => {
+    const { said, head } = await opens(name, (now) => [`run ${whole(now)}`], how)
+    expect(said).not.toContain(RAN)
+    return (await rowOf(world, whole(head))).why
+  }
+  const notSeen = (name: string) =>
+    `Pull request #12 is merged already. Its folder is on ${name} now, and Vecdo did not see the task make that branch.`
+  const notTold = (name: string) =>
+    `Vecdo cannot tell from GitHub that the task made the branch ${name} of pull request #13 itself.`
+  // It was here before the turn began.
+  git(repository, 'branch', 'theirs', 'main')
+  const onto = (name: string) => () => {
+    git(path, 'switch', '--quiet', name)
+  }
+  expect(await whyOf('theirs', { begins: onto('theirs') })).toBe(notSeen('theirs'))
+  // The user made it in their own checkout while the task worked.
+  const beside = () => {
+    git(repository, 'switch', '--quiet', '-c', 'beside')
+    git(repository, 'switch', '--quiet', 'main')
+    onto('beside')()
+  }
+  expect(await whyOf('beside', { begins: beside })).toBe(notSeen('beside'))
+  // It is new here, and GitHub knows it, or its pull request, from before, or by somebody else.
+  expect(await whyOf('older', { made: -3_600 })).toBe(notTold('older'))
+  expect(await whyOf('opened', { opened: -3_600 })).toBe(notTold('opened'))
+  expect(await whyOf('other', { by: 'you' })).toBe(notTold('other'))
+  // GitHub does not say when it was made.
+  const { head } = await opens('unsaid', () => [])
+  github({ made: {} })
+  expect(await world.does(`run ${whole(head)}`)).toContain(SET_ASIDE)
+  expect((await rowOf(world, whole(head))).why).toBe(notTold('unsaid'))
+  expect(merged()).toHaveLength(1)
+})
+
+test('after its first pull request is merged, a branch of the task without one is told to open it', async () => {
+  const { path, does, plan, github, merged } = await second()
+  github({ more: [] })
+  plan.tasks.set('Go on', async function* (input, stopped) {
+    git(path, 'switch', '--quiet', '-c', 'cart')
+    yield* uses(`run ${MERGE.replace(' 12', '')}`)(input, stopped)
+  })
+  const said = await does('Go on')
+  expect(said).toContain('Push your branch and open a pull request of it into the main branch.')
+  expect(said).not.toContain('nothing left to merge')
+  expect(merged()).toHaveLength(1)
+})

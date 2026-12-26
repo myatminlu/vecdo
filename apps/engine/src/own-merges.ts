@@ -758,7 +758,7 @@ export class OwnMerges {
       if (chatId !== turn.chatId || detail === null || isElsewhere(decision)) continue
       const asked = mergeIn(detail, 'sh')
       // Vecdo merges outside every guard, so also one that was asked to run there.
-      if (asked && isAbout(asked, found)) this.#store.settleRun(chatId, detail, aside?.folder ?? null, true)
+      if (asked && isAbout(asked, found)) this.#store.settleRun(chatId, detail, aside?.folder ?? null, true, 'well')
     }
     return mergedItself({ number: pr.number, base, head, commit })
   }

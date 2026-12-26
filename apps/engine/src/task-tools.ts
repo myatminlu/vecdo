@@ -51,6 +51,7 @@ import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
+import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
@@ -108,6 +109,8 @@ type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'failsNote
 export interface Caller {
   turn: Turn
   projectId: string
+  /** What stood on the list of the user and one call of a tool does now, of which its end is written down. */
+  used?: string[]
 }
 
 /** What an agent reads of another task. The newest part counts. */
@@ -569,7 +572,16 @@ export class TaskTools {
 
   /** What the agent can do something about fails as a whole, and the hub gives it the reason. */
   async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    return { content: [{ type: 'text', text: await this.#call(caller, name, args) }] }
+    // Each call has its own, because an agent may use several at once.
+    const own = { ...caller, used: [] as string[] }
+    try {
+      const text = await this.#call(own, name, args)
+      this.#store.endAside(own.used, 'well')
+      return { content: [{ type: 'text', text }] }
+    } catch (error) {
+      this.#store.endAside(own.used, 'failed')
+      throw error
+    }
   }
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
@@ -1034,10 +1046,19 @@ export class TaskTools {
     // that began there since is stopped: the yes was for what stood on the card.
     const now = this.#store.findChat(chat.id)
     const last = now?.lastTurn
+    // Neither done nor failed: there was nothing to stop.
+    const nothing = (why: string) => {
+      caller.used = []
+      return why
+    }
     if (!last || (last.status !== 'running' && !now?.lined))
-      return `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`
+      return nothing(
+        `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`,
+      )
     if (last.id !== turn.id && !goesOnFrom(this.#store, last, turn.id))
-      return `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`
+      return nothing(
+        `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`,
+      )
     await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
@@ -1150,6 +1171,8 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
+    // What stood on the list of the user and is done with it, where how it ended is written down.
+    let used: string[] = []
     // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
@@ -1164,6 +1187,7 @@ export class TaskTools {
       const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
+      used = answer.used
       if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
@@ -1176,6 +1200,7 @@ export class TaskTools {
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
+      used = permission.used ?? []
     }
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
@@ -1183,10 +1208,12 @@ export class TaskTools {
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
     const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
-    if (code === 0 && !stopped) {
+    const isWell = code === 0 && !stopped
+    this.#store.endAside(used, endOf(command, isWell))
+    if (isWell) {
       for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
       // Done now, so it waits for the user no more, should it stand on their list.
-      this.#store.settleRun(caller.turn.chatId, command, null, true)
+      this.#store.settleRun(caller.turn.chatId, command, null, true, endOf(command, true))
     }
     // It was not asked, so nobody could tell its agent that this guard is what stopped it.
     const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
@@ -1443,6 +1470,7 @@ export class TaskTools {
   ): Promise<void> {
     const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
     if (!permission.allowed) throw new Refused(permission.message)
+    caller.used?.push(...(permission.used ?? []))
   }
 
   /** What the task that asks read from outside, like a page of the web. */

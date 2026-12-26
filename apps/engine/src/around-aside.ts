@@ -101,7 +101,8 @@ export function settleRan(
   for (const { id, category, detail, tried } of store.asidesOf(chatId, ['open', 'allowed'])) {
     if (category !== 'guard' || !detail || (!outside && tried?.state === 'ran')) continue
     // All of it is done, with each file that it writes, and not only what it has in common with this line.
-    if (isTryOf(ran, stepsOf(detail, folderOf(store, chatId)))) store.changeAside(id, { state: 'used', at: Date.now() })
+    if (isTryOf(ran, stepsOf(detail, folderOf(store, chatId))))
+      store.changeAside(id, { state: 'used', at: Date.now(), ended: 'well' })
   }
 }
 

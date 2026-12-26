@@ -10,7 +10,8 @@ export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple
  * the data guard blocks, claims nothing. `instead`: nobody was asked, so what does not run did not fail either.
  */
 export type Permission =
-  | { allowed: true; told?: string[] }
+  /** `used`: what stood on the list of the user and is done with this now, whose end is written there (`Aside.ended`). */
+  | { allowed: true; told?: string[]; used?: string[] }
   | { allowed: false; message: string; instead?: 'aside' | 'left' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */

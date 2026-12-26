@@ -28,7 +28,7 @@ import {
 import type { LetDo } from './let-do.ts'
 import { isInside, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
-import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
+import { asks, type HubTool, isFigma, type McpServers, onlyReading, ToolFailed, toolName } from './mcp-servers.ts'
 import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -422,6 +422,16 @@ export class Hub {
         cut,
       })
       if (!permission.allowed) return failure(permission.message)
+      const { used = [] } = permission
+      try {
+        const result = await this.#servers.call(found.server, found.tool.name, args)
+        this.#store.endAside(used, result.isError ? 'failed' : 'well')
+        return result
+      } catch (error) {
+        // Any other error, like when no answer came in time, leaves open what it did.
+        if (error instanceof ToolFailed) this.#store.endAside(used, 'failed')
+        throw error
+      }
     }
     return this.#servers.call(found.server, found.tool.name, args)
   }
@@ -510,6 +520,7 @@ export class Hub {
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error))
     }
+    let used: string[] = []
     try {
       const written = readFileItself(join(staged, 'SKILL.md'), { most: SKILL_BYTES })
       if (written === null) return failure(`There is no SKILL.md in ${path}`)
@@ -530,15 +541,18 @@ export class Hub {
         },
       )
       if (!permission.allowed) return failure(permission.message)
+      used = permission.used ?? []
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.
       installer.checkStaged(id)
       await installer.look(id, { folder: staged })
       const [added] = await installer.add(id, [name], undefined, true)
+      this.#store.endAside(used, 'well')
       if (added) installer.noteWritten(added, 'an agent in Vecdo')
       return text(
         `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
       )
     } catch (error) {
+      this.#store.endAside(used, 'failed')
       // In Vecdo's own words: what the system said, with its paths, goes to the log.
       if (!(error instanceof Error && 'syscall' in error))
         return failure(error instanceof Error ? error.message : String(error))

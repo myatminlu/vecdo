@@ -9,6 +9,7 @@ import {
   fateOfLine,
   isKnown,
   outsideFate,
+  pressFate,
   spendFate,
   toolFate,
   trashFate,
@@ -265,6 +266,32 @@ posix('a call of the API of GitHub that hides something in it is the user’s', 
     'gh api repos/a/b/issues/3 -f title=x $MORE',
   ])
     expect([line, becomes(line, cwd, true)]).toEqual([line, 'main'])
+})
+
+posix('what lets a deployment or a release on GitHub go on is the user’s, by a command, a tool or a button', () => {
+  const cwd = folder()
+  for (const line of [
+    'gh api -X POST repos/a/b/actions/runs/1/pending_deployments -f state=approved',
+    'gh api -X POST repos/a/b/actions/runs/1/deployment_protection_rule -f state=approved',
+    'gh api -X PUT repos/a/b/environments/release',
+    "gh api graphql -f query='mutation { approveDeployments(input: {}) { clientMutationId } }'",
+    'gh run approve 1',
+  ])
+    for (const guarded of [true, false]) expect([line, becomes(line, cwd, guarded)]).toEqual([line, 'deploy'])
+  for (const name of [
+    'review_pending_deployments',
+    'github_review_deployment',
+    'reject_deployment',
+    'respond_to_deployment_protection_rule',
+  ])
+    expect([name, inWords(toolFate(name, {}))]).toEqual([name, 'deploy'])
+  for (const words of ['Approve and deploy', 'Start all waiting jobs', 'Start waiting jobs'])
+    expect([words, inWords(pressFate(words))]).toEqual([words, 'deploy'])
+  // Looking at them, and a review of something else, is nothing of it.
+  expect(becomes('gh api repos/a/b/actions/runs/1/pending_deployments', cwd, true)).toBe('-')
+  for (const name of ['list_deployment_reviews', 'get_pending_deployments', 'review_code', 'list_environments'])
+    expect([name, inWords(toolFate(name, {}))]).toEqual([name, 'runs'])
+  expect(inWords(pressFate('Review deployments'))).toBe('runs')
 })
 
 test('outside the data guard only what Vecdo keeps first runs without the user, and nothing of a marked task', () => {

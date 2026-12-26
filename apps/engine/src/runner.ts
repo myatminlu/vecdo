@@ -154,6 +154,7 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
+import type { OwnBranches } from './own-branches.ts'
 import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
@@ -163,6 +164,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
+import { endOf } from './steps.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
 import { Thoughts } from './thoughts.ts'
@@ -475,6 +477,7 @@ const ROOM_LOOK_MS = 5_000
 export class Runner {
   readonly #store: Store
   readonly #workspaces: Workspaces
+  readonly #ownBranches: Pick<OwnBranches, 'begins' | 'ended'>
   readonly #context: Context
   readonly #decisions: Decisions
   readonly #adapters: Adapters
@@ -552,6 +555,8 @@ export class Runner {
   constructor(parts: {
     store: Store
     workspaces: Workspaces
+    /** Which branches tasks make themselves, which it sees before and after each turn. */
+    ownBranches: Pick<OwnBranches, 'begins' | 'ended'>
     context: Context
     decisions: Decisions
     adapters: Adapters
@@ -587,6 +592,7 @@ export class Runner {
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
+    this.#ownBranches = parts.ownBranches
     this.#context = parts.context
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
@@ -972,7 +978,7 @@ export class Runner {
     }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
-    const { path: cwd, branch } = this.#store.getWorkspace(workspaceId)
+    const { path: cwd, branch, copy } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
     // A task that goes on after a pause may do what its paused turn could: what the user wrote keeps the rights of the
     // user, and what Vecdo sent, like the run of an automation that only reports, keeps its limits.
@@ -1056,6 +1062,7 @@ export class Runner {
         : [{ path: cwd, branch }, ...repositories].flatMap(
             ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
           )
+    if (!readOnly && !copy) this.#ownBranches.begins(turn)
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
@@ -1119,6 +1126,8 @@ export class Runner {
         .settleEnv(turn)
         .catch((error) => console.error(`What became of the env files after turn ${turn.id} could not be told`, error))
         .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+        .then(() => this.#ownBranches.ended(turn.id))
+        .catch((error) => console.error(`Which branch turn ${turn.id} made could not be told`, error))
       return looked
     }
     const { promise: left, resolve: goOnWithout } = Promise.withResolvers<void>()
@@ -3664,7 +3673,7 @@ export class Runner {
     const asking = new Set<string>()
     let askingUnnamed = 0
     /** The commands that were let run, by their step, until they end. */
-    const letRun = new Map<string, { command: string; folder: string | null }>()
+    const letRun = new Map<string, { command: string; folder: string | null; used: string[] }>()
     running.makeWay = () => {
       if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
     }
@@ -3721,6 +3730,7 @@ export class Runner {
           const state = this.#tried.ended(turn.chatId, tool, ok, printed, hide)
           const step = letRun.get(tool)
           letRun.delete(tool)
+          if (step) this.#store.endAside(step.used, endOf(step.command, ok, state === 'blocked'))
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
@@ -3747,7 +3757,8 @@ export class Runner {
           const at = folder === null ? null : resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
-          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at })
+          const used = permission.allowed ? (permission.used ?? []) : []
+          if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at, used })
           // Stopped or paused while it was asked: it must not start now, also when nothing had to be asked.
           if (running.stoppedBy) return { allowed: false, message: 'The turn was stopped, so this did not run.' }
           if (!permission.allowed && permission.instead && tool) notRun.set(tool, permission.instead)

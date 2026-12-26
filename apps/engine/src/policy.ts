@@ -4808,6 +4808,13 @@ export const MERGES: ReadonlySet<string> = new Set([MERGE_PULL, 'Merge the pull 
 /** The addresses of the API of GitHub that merge a pull request or a branch, and the mutations that do, now or later. */
 const MERGES_AT = /(^|\/)(pulls\/[^/]+\/merge|repos\/[^/]+\/[^/]+\/merges)\/?(\?.*)?$/
 const MERGING = /\b((merge|enqueue)PullRequest|enablePullRequestAutoMerge|mergeBranch)\b/
+/**
+ * The same for what lets a deployment or a release go on, or changes who has to approve one: runs that wait for that,
+ * deployments with their states, and environments.
+ */
+const LETS_GO_AT =
+  /(^|\/)(actions\/runs\/[^/]+\/(pending_deployments|deployment_protection_rule|approve)|(repos\/[^/]+|repositories)\/[^/]+\/(deployments(\/[^/]+\/statuses)?|environments\/.+))\/?(\?.*)?$/i
+const LETTING_GO = /\b((approve|reject)Deployments|createDeployment(Status)?|(create|update|pin)Environment)\b/
 
 /**
  * Whether Vecdo cannot read a script first: the whole of it is a variable or what a command prints, like sh -c "$X",
@@ -10799,6 +10806,12 @@ function apiCall(given: string[]): {
   return { options, places: places.slice(1), rule: same ? null : ['gh', ...words].join(' ') }
 }
 
+/** Vecdo cannot tell whether what waits there deploys or releases, so it is asked while the user wants either asked. */
+const letsGo = (): Concern[] => [
+  deploy('Approve or change a deployment on GitHub?'),
+  publish('Let what waits on GitHub be released?'),
+]
+
 const gh: Rule = (given, at) => {
   const args = withoutRepo(given)
   const [group = '', verb = ''] = args.filter((arg) => !arg.startsWith('-'))
@@ -10807,7 +10820,7 @@ const gh: Rule = (given, at) => {
   if (group === 'api') {
     const { options, places, rule } = apiCall(given)
     const valuesOf = (...names: string[]) => options.flatMap(({ name, value }) => (names.includes(name) ? [value] : []))
-    const asked = (concern: Concern): Concern => (rule === null ? concern : { ...concern, rule })
+    const asked = (...concerns: Concern[]) => concerns.map((each) => (rule === null ? each : { ...each, rule }))
     // The last one counts for gh, but one that stands before it is there for something.
     const methods = valuesOf('method').map((method) => method.toUpperCase())
     if (methods.includes('DELETE')) return asked(data('Delete something on GitHub?'))
@@ -10815,8 +10828,13 @@ const gh: Rule = (given, at) => {
     // Never by what a field says, like the text of a comment about merging.
     const fields = valuesOf('field', 'raw-field')
     const graphql = places.some((place) => /^(https?:\/\/[^/]+\/(api\/)?|\/)?graphql\/?$/i.test(place))
-    const merges = graphql ? given.some((arg) => MERGING.test(arg)) : places.some((place) => MERGES_AT.test(place))
-    const changes = asked(push(merges ? 'Merge the pull request?' : 'Change something on GitHub?'))
+    const does = (mutation: RegExp, address: RegExp) =>
+      graphql ? given.some((arg) => mutation.test(arg)) : places.some((place) => address.test(place))
+    const changes = [
+      ...(does(MERGING, MERGES_AT) ? asked(push(MERGE_PULL)) : []),
+      ...(does(LETTING_GO, LETS_GO_AT) ? asked(...letsGo()) : []),
+    ]
+    if (changes.length === 0) changes.push(...asked(push('Change something on GitHub?')))
     const hasInput = valuesOf('input').length > 0
     // A second place is none that gh takes, so what the shell puts there are options, which nobody sees here.
     if (places.slice(1).some((place) => /^[$`]/.test(place))) return changes
@@ -10853,6 +10871,7 @@ const gh: Rule = (given, at) => {
       rule: given.includes('--admin') ? 'gh pr merge --admin' : 'gh pr merge',
     }
   if (group === 'release' && verb === 'create') return { ...publish('Publish a release?'), rule: 'gh release create' }
+  if (group === 'run' && verb === 'approve') return letsGo()
   if (group === 'repo' && verb === 'delete') return data('Delete the repository on GitHub?')
   if (group === 'auth' && (verb === 'token' || (verb === 'status' && has('-t', '--show-token')))) {
     return secret('Show the key of GitHub?')

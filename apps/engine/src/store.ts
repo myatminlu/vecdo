@@ -168,6 +168,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  ownBranches,
   passed,
   pauseRequests,
   preferences,
@@ -2260,6 +2261,7 @@ export class Store {
       const set = { projectId, path, branch, base, copy, repositories: [] }
       tx.update(workspaces).set(set).where(eq(workspaces.id, id)).run()
       tx.delete(madeBranches).where(eq(madeBranches.workspaceId, id)).run()
+      tx.delete(ownBranches).where(eq(ownBranches.workspaceId, id)).run()
     })
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
@@ -2338,6 +2340,29 @@ export class Store {
         .run()
       for (const branch of new Set(branches)) tx.insert(madeBranches).values({ workspaceId, path, branch }).run()
     })
+  }
+
+  /** The branches that the engine saw a task make itself, or all tasks (own-branches.ts). */
+  ownBranches(workspaceId?: string): (typeof ownBranches.$inferSelect)[] {
+    const whose = workspaceId === undefined ? undefined : eq(ownBranches.workspaceId, workspaceId)
+    return this.#db.select().from(ownBranches).where(whose).all()
+  }
+
+  /** One of them, since the first turn that had it. */
+  addOwnBranch(branch: typeof ownBranches.$inferInsert): void {
+    this.#db.insert(ownBranches).values(branch).onConflictDoNothing().run()
+  }
+
+  /** Forgets those of a task that are not among these any more. */
+  keepOwnBranches(workspaceId: string, there: string[]): void {
+    const those = this.ownBranches(workspaceId).filter(({ branch }) => !there.includes(branch))
+    for (const { path, branch } of those) {
+      const which = [eq(ownBranches.workspaceId, workspaceId), eq(ownBranches.path, path)]
+      this.#db
+        .delete(ownBranches)
+        .where(and(...which, eq(ownBranches.branch, branch)))
+        .run()
+    }
   }
 
   /** A task that goes on on another branch. What it started from no longer counts. */
@@ -3862,9 +3887,9 @@ export class Store {
   /**
    * A command goes on now, also without a question, like after the user changed what is asked: it waits no more.
    * `outside`: it ran outside the data guard, and well. One that runs in it says nothing of the same outside of it, which
-   * is what an agent tries first.
+   * is what an agent tries first. `ended`: what is known of its end already.
    */
-  settleRun(chatId: string, line: string, folder: string | null, outside = false): void {
+  settleRun(chatId: string, line: string, folder: string | null, outside = false, ended?: Aside['ended']): void {
     const of = outside ? [] : [ne(decisions.category, 'guard')]
     for (const { id, aside } of this.#asideIn(
       chatId,
@@ -3873,7 +3898,32 @@ export class Store {
       ['open', 'left', 'allowed'],
       of,
     ))
-      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
+      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now(), ...(ended ? { ended } : {}) })
+  }
+
+  /**
+   * What stood on the list of the user, or was let by them, and goes on with this command or tool, which was let pass
+   * since then: their ids, for `endAside` once it ended. `category`: only of this one, or, with `not`, of every other.
+   */
+  usedSince(
+    { chatId, detail, folder }: Pick<Decision, 'chatId' | 'detail'> & { folder: string | null },
+    since: number,
+    category: Decision['category'],
+    not = false,
+  ): string[] {
+    const those = [(not ? ne : eq)(decisions.category, category), gte(ASIDE_AT, since)]
+    return this.#asideIn(chatId, detail === null ? null : this.hides(chatId, detail), folder, ['used'], those).flatMap(
+      ({ id, aside }) => (aside?.ended === undefined ? [id] : []),
+    )
+  }
+
+  /** How that ended, as the engine saw it itself. `undefined`: it cannot tell, and then nothing is written down. */
+  endAside(ids: readonly string[], ended: Aside['ended']): void {
+    if (ended === undefined) return
+    for (const id of ids) {
+      const aside = this.findDecision(id)?.aside
+      if (aside?.state === 'used') this.#setAside(id, { ...aside, ended })
+    }
   }
 
   /** What the user let tasks do from their list and was not done yet, in one chat or in all, the oldest first. */

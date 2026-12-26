@@ -381,6 +381,8 @@ const COMMANDS: Record<string, Judge> = {
   'Open a pull request?': runs,
   'Change a pull request?': runs,
   'Change something on GitHub?': onGitHub,
+  'Approve or change a deployment on GitHub?': theirs('deploy'),
+  'Let what waits on GitHub be released?': theirs('publish'),
   'Merge the pull request?': theirs('main', 'It merges into what others use.'),
   'Merge the pull request and delete its branch?': theirs('main', 'It merges into what others use.'),
   'Close the pull request and delete its branch?': cannotKeep,
@@ -608,6 +610,9 @@ const CHANGES_THESE: Words = [
   ],
   ['deploy', split('terraform pulumi cloudformation helm kubernetes k8s kubectl infrastructure manifest stack')],
 ]
+/** What a tool does with a deployment that waits for somebody: with yes or no, it is let go or stopped. */
+const DECIDES = split('review reject respond decide bypass')
+const WAITS = split('deployment deployments environment environments')
 /** What costs money and runs elsewhere once it is made or made larger, and stands still once it is stopped. */
 const MACHINES = split(
   `service services server servers instance instances cluster clusters droplet vm vms machine machines container
@@ -679,13 +684,15 @@ function saidBy(name: string): Critical | null {
   // Its first verb says whether it only looks, also after the name of a server: get_release, but not get_and_delete.
   const verb = words.find((word) => [LOOKS, MAKES, CHANGES, ...SAYS.map(([, set]) => set)].some((set) => set.has(word)))
   if (namesSecret(words)) return 'secret'
+  const looks = verb !== undefined && LOOKS.has(verb) && !words.includes('and')
+  if (!looks && [DECIDES, WAITS].every((set) => words.some((word) => set.has(word)))) return 'deploy'
   if (verb === undefined) {
     if (words.some((word) => /^(?:register|renew)$/.test(word)) && words.some((word) => /^domains?$/.test(word)))
       return 'spend'
     const at = words.findIndex((word) => ALONE.some(([, set]) => set.has(word)))
     return at < 0 || words.slice(at + 1).some((word) => NAMES_ONLY.has(word)) ? null : says(ALONE)
   }
-  if (LOOKS.has(verb) && !words.includes('and')) return null
+  if (looks) return null
   const said = says(SAYS)
   if (said) return said
   const things = words.filter((word) => word !== verb)
@@ -764,7 +771,7 @@ const PRESSES: readonly (readonly [Critical, RegExp])[] = [
   ['main', /\b(?:auto-?)?merge\b(?! (?:requests?|conflicts?|queue|base)\b)|\bforce[- ]push\b/],
   [
     'deploy',
-    /\b(?:(?:re)?deploy|roll ?(?:back|out)|promote|go live|(?:re-?)?run (?:all |failed )?(?:workflow|jobs?|pipeline)|re-?run|suspend|terminate|shut ?down|reboot|restart|launch (?:instances?|servers?|stack|cluster|vm)|provision|(?:stop|kill|pause) (?:the )?(?:server|service|instance|machine|vm|container|app))\b/,
+    /\b(?:(?:re)?deploy|roll ?(?:back|out)|promote|go live|start (?:all )?(?:the )?waiting (?:jobs?|deployments?)|(?:re-?)?run (?:all |failed )?(?:workflow|jobs?|pipeline)|re-?run|suspend|terminate|shut ?down|reboot|restart|launch (?:instances?|servers?|stack|cluster|vm)|provision|(?:stop|kill|pause) (?:the )?(?:server|service|instance|machine|vm|container|app))\b/,
   ],
   [
     'publish',

@@ -72,6 +72,7 @@ import { Moves } from './moves.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import { OpenHere } from './open-here.ts'
+import { OwnBranches } from './own-branches.ts'
 import { createOwn, makeOwnFolder, renameOver } from './own-files.ts'
 import { isOldGit, tidyOwnGits } from './own-git.ts'
 import { OwnMerges } from './own-merges.ts'
@@ -495,9 +496,11 @@ export async function startEngine(
   mcp.connectAll()
   const attachments = new Attachments(join(dataDir, 'attachments'), guard)
   const online = options.online ?? networkProbe()
+  const ownBranches = new OwnBranches(store)
   const runner = new Runner({
     attachments,
     store,
+    ownBranches,
     workspaces,
     context,
     decisions,
@@ -709,7 +712,7 @@ export async function startEngine(
   const widens = new Widens({ store, workspaces, github, checker, settings })
   const green = widens.after((turn, how) => runner.greenForMerge(turn, how))
   const merging = new Merging({
-    ...{ store, workspaces, github, green, ...options.merging },
+    ...{ store, workspaces, github, ownBranches, green, ...options.merging },
     localCi: (turn, how) => runner.localCiForMerge(turn, how),
   })
   decider.useMerging(merging)
