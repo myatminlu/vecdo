@@ -1,0 +1,50 @@
+name: Give way probe
+
+# Never merged. The runner gives its steps the class "below normal", so on it everything has that class already: the test
+# of what gives way (apps/engine/test/give-way.test.ts) leaves out its sign-in there, and its other tests pass whatever
+# Vecdo does. Here the same tests start from the usual class, as on the computer of a user.
+on:
+  push:
+    branches: [vecdo/windows-give-way-probe]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-journey
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 3969695e6cb2083c5982959ab954db4d066cd56b
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - working-directory: apps/engine/native/windows
+        run: cargo build --release --locked
+      - name: As the runner starts it
+        shell: pwsh
+        run: |
+          "This step: $((Get-Process -Id $PID).PriorityClass)"
+          node -p "'A program of this step: ' + os.getPriority()"
+          pnpm vitest run --reporter=verbose apps/engine/test/give-way.test.ts
+        env:
+          VECDO_EXPECT_GUARD: "1"
+      - name: From the usual class, as for a user
+        if: always()
+        shell: pwsh
+        run: |
+          (Get-Process -Id $PID).PriorityClass = 'Normal'
+          "This step: $((Get-Process -Id $PID).PriorityClass)"
+          node -p "'A program of this step: ' + os.getPriority()"
+          pnpm vitest run --reporter=verbose apps/engine/test/give-way.test.ts
+        env:
+          VECDO_EXPECT_GUARD: "1"
