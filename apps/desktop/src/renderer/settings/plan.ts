@@ -13,6 +13,8 @@ import {
   type Settings,
   type Skill,
 } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
+import { theKeychain } from '../where.ts'
 
 // What the Settings pages show, without React, so that tests can check them.
 
@@ -60,12 +62,7 @@ export function headingNote(accounts: Account[], tab: AgentTab): string {
   return `${accounts.filter((account) => account.info?.signedIn).length} signed in`
 }
 
-/** A folder in the home folder of the user with "~", like "~/vecdo/accounts/claude-work". */
-export function shortPath(path: string, home: string | null): string {
-  if (!home) return path
-  const end = home.replace(/\/+$/, '')
-  return path === end || path.startsWith(`${end}/`) ? `~${path.slice(end.length)}` : path
-}
+export { shortPath }
 
 /** The status of a login. A check that has not come yet says nothing wrong. */
 export function statusOf(account: Account): { text: string; connected: boolean } {
@@ -117,7 +114,7 @@ export function detailsOf(
   if (account.kind === 'key') {
     return [
       { label: 'Runs with', value: agent },
-      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : 'The keychain of this computer' },
+      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : theKeychain().replace(/^t/, 'T') },
       { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
       working,
     ]
@@ -300,7 +297,7 @@ export function toolsNote(server: McpServer): string {
 export function foundDetail(server: FoundMcpServer, home: string | null): string {
   const from = `In ${server.from.join(' and ')}${server.project ? `, for ${shortPath(server.project, home)}` : ''}`
   const what = server.command
-    ? server.command.map((word) => (word.startsWith('/') ? shortPath(word, home) : word)).join(' ')
+    ? server.command.map((word) => shortPath(word, home)).join(' ')
     : (() => {
         const url = new URL(server.url ?? 'http://unknown')
         return `${url.host}${server.headers.length > 0 ? `, with ${server.headers.join(', ')}` : ''}`

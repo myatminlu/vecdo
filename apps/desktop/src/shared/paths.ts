@@ -37,3 +37,16 @@ export function wayFrom(folder: string, path: string): string | null {
   if (windows !== isOfWindows(path) || !from.every((part, n) => same(part, to[n]))) return null
   return to.slice(from.length).join('/')
 }
+
+/** The home folder of the user, as the system names it. A `HOME` on Windows is one of Git Bash, which others do not know. */
+export const homeOf = (platform: string, env: Record<string, string | undefined>): string | null =>
+  (platform === 'win32' ? env.USERPROFILE : env.HOME) ?? null
+
+/** A path in the home folder with "~", as a terminal shows it: `~/Code/shop`, and `~\Code\shop` on Windows. */
+export function shortPath(path: string, home: string | null): string {
+  if (!home || !(isOfWindows(path) || path.startsWith('/'))) return path
+  const way = wayFrom(home, path)
+  if (way === null) return path
+  if (way === '') return '~'
+  return isOfWindows(path) ? `~\\${way.replaceAll('/', '\\')}` : `~/${way}`
+}

@@ -74,8 +74,6 @@ export function isPicked(place: Place, section: 'from' | 'on', branch: ProjectBr
 export const pick = (section: 'from' | 'on', branch: ProjectBranch): Place =>
   section === 'on' ? { kind: 'on', branch: branch.name } : { kind: 'from', branch: branch.current ? null : branch.name }
 
-/** The last part of a path, like the name of a repository. */
-
 /**
  * The label of the button of the repositories a new task changes: the main one, the folder of the project, and those of
  * the others that are chosen, like "Only app" or "app + backend". Those no longer of the project are left out.

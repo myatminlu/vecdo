@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
 import type { Account, Project } from '@vecdo/protocol'
 import { useRef, useState } from 'react'
+import { shortPath } from '../../shared/paths.ts'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
@@ -15,8 +16,7 @@ import styles from './ProjectHome.module.css'
 import { stateOf, tasksByDay } from './plan.ts'
 
 /** Like ~/Code/shop for a folder in the home folder. */
-const shortPath = (path: string) =>
-  bridge?.home && path.startsWith(`${bridge.home}/`) ? `~${path.slice(bridge.home.length)}` : path
+const homeShort = (path: string) => shortPath(path, bridge?.home ?? null)
 
 /**
  * The page of a project, opened from its name in the sidebar or in the title bar: its tasks by the day they last did
@@ -91,7 +91,7 @@ export function ProjectHome({
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
           {project.computer
             ? 'Chats about anything and about this computer, without a folder'
-            : [project.path, ...project.repositories].map(shortPath).join(' · ')}
+            : [project.path, ...project.repositories].map(homeShort).join(' · ')}
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>

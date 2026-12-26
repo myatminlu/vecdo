@@ -1,14 +1,19 @@
-import { expect, test } from 'vitest'
+import type { Account } from '@vecdo/protocol'
+import { afterEach, expect, test, vi } from 'vitest'
+import { plainOf } from '../src/renderer/composer/chips.ts'
+import { shortCommand } from '../src/renderer/settings/kept.ts'
 import { pathOfCode, pathOfHref, pathsIn, whereOf } from '../src/renderer/task/paths.ts'
 import { diskPathOf } from '../src/renderer/task/places.tsx'
 import { fileOfStep, folderOfStep, placeOf, resolvePath, type TaskPlace } from '../src/renderer/task/steps.ts'
 import type { ToolStep } from '../src/renderer/task/transcript.ts'
-import { below, folderOf, isOfWindows, lastName, namesIn, wayFrom } from '../src/shared/paths.ts'
+import { below, folderOf, homeOf, isOfWindows, lastName, namesIn, shortPath, wayFrom } from '../src/shared/paths.ts'
 
 // The paths of Windows in the window, which were read as if `/` alone divided folders: a repository was cloned into the
 // newest project instead of beside it, folders were named by their whole path, and no file of a chat could be clicked.
 
 const HOME = 'C:\\Users\\Myat Min'
+
+afterEach(() => vi.unstubAllGlobals())
 
 test('a folder has a name and a folder around it, on Windows and elsewhere', () => {
   expect(lastName('C:\\Code\\shop')).toBe('shop')
@@ -90,4 +95,37 @@ test('the steps of an agent open their files on Windows, however its shell write
   expect(whereOf(`${places[0]?.path}\\docs\\brand\\kit.zip`, named, HOME)).toBe('shop › docs › brand')
   expect(whereOf(`${HOME}\\Desktop\\report.pdf`, named, HOME)).toBe('~ › Desktop')
   expect(whereOf('D:\\shots\\a.png', named, HOME)).toBe('D:\\shots')
+})
+
+test('the home folder of Windows is known to the window, which nothing there calls HOME', () => {
+  expect(homeOf('win32', { USERPROFILE: HOME })).toBe(HOME)
+  // Git Bash gives what it starts a home of its own way of writing.
+  expect(homeOf('win32', { USERPROFILE: HOME, HOME: '/c/Users/Myat Min' })).toBe(HOME)
+  expect(homeOf('darwin', { HOME: '/Users/me' })).toBe('/Users/me')
+  expect(homeOf('linux', {})).toBeNull()
+})
+
+test('a path in the home folder is short on Windows too, on every screen', () => {
+  expect(shortPath(`${HOME}\\Code\\shop`, HOME)).toBe('~\\Code\\shop')
+  expect(shortPath('c:/users/myat min/Code/shop', HOME)).toBe('~\\Code\\shop')
+  expect(shortPath(HOME, `${HOME}\\`)).toBe('~')
+  expect(shortPath(`${HOME}-2\\shop`, HOME)).toBe(`${HOME}-2\\shop`)
+  expect(shortPath('D:\\shop', HOME)).toBe('D:\\shop')
+  expect(shortPath('/Users/me/Code/shop', '/Users/me/')).toBe('~/Code/shop')
+  expect(shortPath('/Users/meg/shop', '/Users/me')).toBe('/Users/meg/shop')
+  // A word of a command that only looks like the way to the home folder.
+  expect(shortPath('Users/me/shop', '/Users/me')).toBe('Users/me/shop')
+  expect(plainOf([{ k: 'folder', path: `${HOME}\\shop` }], () => null, HOME)).toBe('~\\shop')
+  expect(shortCommand(`del ${HOME}\\shop\\a.txt ${HOME}/b.txt`, HOME)).toBe('del ~\\shop\\a.txt ~/b.txt')
+})
+
+test('the details of a key name the place where Windows keeps it', async () => {
+  vi.resetModules()
+  vi.stubGlobal('window', { vecdo: { platform: 'win32', home: HOME } })
+  const { detailsOf } = await import('../src/renderer/settings/plan.ts')
+  const key: Partial<Account> = { id: 'k', family: 'claude', kind: 'key', home: null, info: null, budget: 5 }
+  expect(detailsOf(key as Account, [], { macOS: false, home: HOME })[1]).toEqual({
+    label: 'Kept in',
+    value: 'The Credential Manager of Windows',
+  })
 })

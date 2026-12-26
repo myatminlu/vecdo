@@ -195,8 +195,6 @@ export const selectedNote = (projects: ProjectChoice[]) =>
 export const readyNote = (agents: AgentChoice[]) =>
   `${agents.filter(({ state }) => state === 'ready').length} of ${agents.length} ready`
 
-/** A path in the home folder starts with "~", like in the terminal. */
-export const shortPath = (path: string, home: string | null) =>
-  home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+export { shortPath } from '../../shared/paths.ts'
 
 const newId = () => crypto.randomUUID()

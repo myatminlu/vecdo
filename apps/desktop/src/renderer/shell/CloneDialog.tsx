@@ -2,7 +2,7 @@ import type { EngineClient } from '@vecdo/client'
 import type { GithubRepo, Project } from '@vecdo/protocol'
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { below, folderOf } from '../../shared/paths.ts'
+import { below, folderOf, shortPath } from '../../shared/paths.ts'
 import dialog from '../accounts/AddAccount.module.css'
 import { bridge } from '../engine.ts'
 import { Button } from '../parts/parts.tsx'
@@ -51,7 +51,7 @@ export function CloneDialog({
   const rows = githubRows(repos ?? [], words)
   const folder = name ?? repositoryName(url)
   const path = parent && folder ? below(parent, folder) : ''
-  const shown = bridge?.home && path.startsWith(`${bridge.home}/`) ? `~${path.slice(bridge.home.length)}` : path
+  const shown = shortPath(path, bridge?.home ?? null)
 
   const clone = async () => {
     if (!url.trim() || !path || busy) return

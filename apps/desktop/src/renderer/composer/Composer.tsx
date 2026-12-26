@@ -11,7 +11,7 @@ import {
   type SharedFolder,
 } from '@vecdo/protocol'
 import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { folderOf, namesIn } from '../../shared/paths.ts'
+import { folderOf, namesIn, shortPath } from '../../shared/paths.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChat from '../assets/icon-chat.svg'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
@@ -117,10 +117,7 @@ const MAC = (bridge?.platform ?? 'darwin') === 'darwin'
 const SECRET_KEYS = MAC
 
 /** A path with the home folder as ~. */
-const homeShort = (path: string) => {
-  const home = bridge?.home?.replace(/\/$/, '')
-  return home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-}
+const homeShort = (path: string) => shortPath(path, bridge?.home ?? null)
 
 /** The icon of each kind of row of "/" and "@". */
 const ROW_ICONS: Record<Suggestion['kind'], string> = {
