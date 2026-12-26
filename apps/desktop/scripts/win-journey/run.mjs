@@ -1,5 +1,6 @@
-// Walks the whole way of a new user of Vecdo on Windows with the real installer: see walk.mjs. It runs only on a runner of
-// GitHub Actions (windows-journey.yml), because it takes Git away from the computer and makes a new user on it.
+// Walks the way of a user of Vecdo on Windows with the real installer: that of a new one (walk.mjs), or that of one who
+// is in the middle of the setup of an older Vecdo, when JOURNEY_BEFORE is its installer (over.mjs). It runs only on a
+// runner of GitHub Actions (windows-journey.yml), because it takes Git away from the computer and makes a new user on it.
 //
 //   node run.mjs <Vecdo-Setup-x.y.z.exe> [steps, with commas]
 //
@@ -26,7 +27,10 @@ if (process.platform !== 'win32' || !process.env.GITHUB_ACTIONS) {
   throw new Error('The journey makes a user and takes Git away: it runs only on a runner of GitHub Actions')
 }
 const [setup = '', only = ''] = process.argv.slice(2)
-if (!existsSync(setup)) throw new Error(`There is no installer at ${setup}`)
+const before = process.env.JOURNEY_BEFORE || null
+for (const file of [setup, before])
+  if (file !== null && !existsSync(file)) throw new Error(`There is no installer at ${file}`)
+const nameOf = (file) => file.split(/[\\/]/).at(-1)
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repository = join(here, '..', '..', '..', '..')
@@ -57,13 +61,17 @@ const shell = (script, more = {}) =>
 
 console.log('▸ What the walk needs')
 for (const folder of ['bin', 'fakes', 'out', 'seed']) mkdirSync(join(JOURNEY, folder), { recursive: true })
-for (const file of ['walk.mjs', 'window.mjs', 'in-guard.mjs']) copyFileSync(join(here, file), join(JOURNEY, file))
+const WAY = before ? 'over.mjs' : 'walk.mjs'
+for (const file of [WAY, 'user.mjs', 'window.mjs', 'in-guard.mjs']) copyFileSync(join(here, file), join(JOURNEY, file))
 copyFileSync(process.execPath, join(JOURNEY, 'bin', 'node.exe'))
-const installer = join(JOURNEY, setup.split(/[\\/]/).at(-1))
-copyFileSync(resolve(setup), installer)
+const inJourney = (file) => {
+  if (file === null) return null
+  copyFileSync(resolve(file), join(JOURNEY, nameOf(file)))
+  return join(JOURNEY, nameOf(file))
+}
 writeFileSync(
   join(JOURNEY, 'journey-settings.json'),
-  JSON.stringify({ setup: installer, onlySteps: only ? only.split(',') : null }),
+  JSON.stringify({ setup: inJourney(setup), before: inJourney(before), onlySteps: only ? only.split(',') : null }),
 )
 shell(
   'Add-Type -TypeDefinition (Get-Content -Raw -Encoding UTF8 $env:SOURCE) -OutputAssembly $env:TARGET -OutputType ConsoleApplication -ReferencedAssemblies System.Drawing, System.Windows.Forms, System.Management, System.Web.Extensions',
@@ -115,7 +123,7 @@ const out = join(JOURNEY, 'out')
 let code = null
 const walk = spawn(
   join(JOURNEY, 'bin', 'desk.exe'),
-  ['run-as', USER, JOURNEY, join(JOURNEY, 'bin', 'node.exe'), join(JOURNEY, 'walk.mjs')],
+  ['run-as', USER, JOURNEY, join(JOURNEY, 'bin', 'node.exe'), join(JOURNEY, WAY)],
   { stdio: 'inherit', env: { ...env, JOURNEY_PASSWORD: password } },
 )
 walk.on('exit', (exit) => {
@@ -157,7 +165,7 @@ const { steps = [] } = existsSync(join(out, 'journey.json'))
   : {}
 const cell = (words) => String(words).replaceAll('|', '\\|').replace(/\s+/g, ' ')
 const table = [
-  `### The journey of a new user with ${setup.split(/[\\/]/).at(-1)}`,
+  before ? `### ${nameOf(setup)} over the setup of ${nameOf(before)}` : `### A new user with ${nameOf(setup)}`,
   '| Step | Worked | Seconds | Why not |',
   '|---|---|---|---|',
   ...steps.map(
