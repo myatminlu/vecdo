@@ -12,9 +12,6 @@ import {
 
 const PATH = 'C:\\Users\\Ann Lee\\AppData\\Local\\Programs\\Vecdo\\Vecdo.exe'
 
-/** The program of a line, as Electron reads it: up to the first space outside quotes. */
-const programOf = (line = '') => /^"([^"]*)"|^\S+/.exec(line)?.[1] ?? line.split(' ')[0]
-
 /**
  * What Windows keeps, as Electron 45 says it on a real one: `openAtLogin` only of an entry with the id of the app, and the
  * others by the program that they start. `ruled`: a rule of the computer keeps it as it is.
@@ -30,7 +27,7 @@ function windows({ ruled = false } = {}) {
     },
     items: {
       getLoginItemSettings: (asked?: { path?: string }) => {
-        const found = entry?.path === programOf(asked?.path) ? [{ name: entry?.name, enabled: entry?.enabled }] : []
+        const found = entry?.path === asked?.path ? [{ name: entry?.name, enabled: entry?.enabled }] : []
         return { openAtLogin: false, launchItems: found } as LoginItemSettings
       },
       setLoginItemSettings: (settings: Settings) => {
