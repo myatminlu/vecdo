@@ -1,6 +1,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { Account, AgentEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -264,6 +265,24 @@ async function inEdge(url: string): Promise<string> {
   return /ERR_[A-Z_]+/.exec(shown)?.[0] ?? shown.replace(/<[^>]*>/g, ' ').trim()
 }
 
+/** What is in the files below `folder` that were written since `time`, but for those that go away or cannot be read. */
+function writtenSince(time: number, folder: string): string[] {
+  // Another test may remove one meanwhile, and a program may share one with nobody.
+  const tried = <T>(read: () => T[]): T[] => {
+    try {
+      return read()
+    } catch {
+      return []
+    }
+  }
+  return tried(() => readdirSync(folder, { withFileTypes: true })).flatMap((entry) => {
+    const path = join(folder, entry.name)
+    if (entry.isDirectory()) return writtenSince(time, path)
+    if (!entry.isFile()) return []
+    return tried(() => (statSync(path).mtimeMs < time ? [] : [readFileSync(path, 'latin1')]))
+  })
+}
+
 // On 2026-12-26 the browser of a user came back from Google and got no answer: ERR_CONNECTION_TIMED_OUT. So the way back
 // is tried here from outside the guard, by both addresses of localhost and by a real browser, up to agy's own answer.
 test.runIf(guarded && existsSync(agy))(
@@ -294,6 +313,7 @@ test.runIf(guarded && existsSync(agy))(
     // As on a Windows before the update of 22 September 2026: Vecdo gives the way back up at once.
     const { folder, account, adapter, pages } = setup({ cancel: false, reachedWithinMs: 0 })
     const one = account('code')
+    const started = Date.now()
     const signingIn = adapter.login(one).catch((error: Error) => error)
     await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 120_000 })
     expect(backOf(pages[0] ?? '')).toBe('https://antigravity.google/oauth-callback')
@@ -304,10 +324,11 @@ test.runIf(guarded && existsSync(agy))(
     expect(String(failed)).toMatch(/The sign-in of Antigravity did not finish: .*token exchange failed/s)
     const appData = join(one.home ?? '', 'agy')
     expect(existsSync(join(appData, LOGIN_FILE))).toBe(false)
-    const written = readdirSync(folder, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => readFileSync(join(entry.parentPath, entry.name), 'latin1'))
-    expect(written.length).toBeGreaterThan(0)
+    // Nor in any other file that was written meanwhile where the guard lets agy write. The last of them is of this test, to
+    // show that they were looked at.
+    writeFileSync(join(folder, 'last'), 'the last file of this test')
+    const written = writtenSince(started, tmpdir())
+    expect(written).toContain('the last file of this test')
     for (const text of [String(failed), adapter.diagnose(one).join('\n'), ...written])
       expect(text).not.toContain('made-up-code-of-the-test')
   },
