@@ -598,6 +598,31 @@ async function heldAlone(path: string): Promise<() => Promise<void>> {
   }
 }
 
+test('the guard of Windows names nothing in a folder that it closes already, like the cookies that a browser or Vecdo itself keeps to itself', () => {
+  const home = realPath(temporaryFolder())
+  const roaming = join(home, 'AppData', 'Roaming')
+  const folders = [
+    join(home, 'AppData', 'Local', 'Google', 'Chrome', 'User Data', 'Default', 'Network'),
+    join(roaming, 'Vecdo', 'Network'),
+    join(roaming, 'Vecdo', 'Partitions', 'vecdo-browser', 'Network'),
+    join(roaming, 'Opera Software', 'Opera Stable', 'Network'),
+  ]
+  const [account, open] = [join(home, 'account'), join(home, 'account', 'open')]
+  const login = join(open, 'login.json')
+  for (const folder of [...folders, open]) mkdirSync(folder, { recursive: true })
+  for (const folder of folders)
+    for (const name of ['Cookies', 'Cookies-journal']) writeFileSync(join(folder, name), 'x')
+  writeFileSync(join(account, 'auth.json'), 'x')
+  writeFileSync(login, 'x')
+  keepUnreadable(account, join(account, 'auth.json'), login)
+  const guard = windowsGuard('vecdo-windows.exe', join(home, 'policies'), home)
+  const [, , , file = ''] = guard(['program'], [open])
+  const { unreadable } = JSON.parse(readFileSync(file, 'utf8')) as { unreadable: string[] }
+  expect(unreadable.filter((path) => folders.some((folder) => path.startsWith(folder))).sort()).toEqual(folders.sort())
+  // But what lies in a folder that is open again inside a closed one is named, else it would be open too.
+  expect(unreadable.filter((path) => path.startsWith(account))).toEqual([account, login])
+})
+
 test.runIf(guarded)(
   'in the guard of Windows an agent starts while a browser keeps its cookies to itself, and reads them neither then nor once the browser ended',
   async () => {
@@ -608,14 +633,19 @@ test.runIf(guarded)(
     mkdirSync(dirname(cookies), { recursive: true })
     writeFileSync(cookies, 'secret')
     writeFileSync(join(profile, 'Bookmarks'), 'x')
-    const letGo = await heldAlone(cookies)
+    // The window of Vecdo itself is one too, and always open.
+    const own = join(home, 'AppData', 'Roaming', 'Vecdo', 'Network', 'Cookies')
+    mkdirSync(dirname(own), { recursive: true })
+    writeFileSync(own, 'secret')
+    const held = await Promise.all([cookies, own].map(heldAlone))
     const guard = windowsGuard(helper as string, join(home, 'policies'), home)
     // An agent that waits for the browser to end, and tries every way to what was closed to it when it started.
     const script = `const fs = require('node:fs'), path = require('node:path')
 const tryTo = (what, act) => { try { act(); console.log(what + ' yes') } catch { console.log(what + ' no') } }
-const [profile, work] = process.argv.slice(1), folder = path.join(profile, 'Network'), cookies = path.join(folder, 'Cookies')
+const [profile, work, own] = process.argv.slice(1), folder = path.join(profile, 'Network'), cookies = path.join(folder, 'Cookies')
 const all = (when) => {
   tryTo(when + ' read', () => fs.readFileSync(cookies))
+  tryTo(when + ' own', () => fs.readFileSync(own))
   tryTo(when + ' list', () => fs.readdirSync(folder))
   tryTo(when + ' link', () => fs.linkSync(cookies, path.join(work, when)))
   tryTo(when + ' move', () => fs.renameSync(folder, path.join(work, when)))
@@ -626,19 +656,19 @@ const wait = setInterval(() => {
   if (!fs.existsSync(path.join(work, 'ended'))) return
   clearInterval(wait); all('ended'); tryTo('new', () => fs.readFileSync(path.join(folder, 'Cookies-new')))
 }, 50)`
-    const [file = '', ...args] = guard([process.execPath, '-e', script, '--', profile, work], [work])
+    const [file = '', ...args] = guard([process.execPath, '-e', script, '--', profile, work, own], [work])
     const agent = spawn(file, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     onTestFinished(() => void agent.kill())
     let said = ''
     for (const from of [agent.stdout, agent.stderr]) from.on('data', (data) => (said += data))
     const over = new Promise<void>((resolve) => agent.once('close', () => resolve()))
     while (!existsSync(join(work, 'tried')) && agent.exitCode === null) await sleep(50)
-    await letGo()
+    for (const letGo of held) await letGo()
     expect(readFileSync(cookies, 'utf8')).toBe('secret') // the browser ended, and the user reads them again
     writeFileSync(join(profile, 'Network', 'Cookies-new'), 'made later')
     writeFileSync(join(work, 'ended'), '')
     await over
-    const no = (when: string) => ['read', 'list', 'link', 'move'].map((what) => `${when} ${what} no`)
+    const no = (when: string) => ['read', 'own', 'list', 'link', 'move'].map((what) => `${when} ${what} no`)
     expect(said.trim().split(/\r?\n/)).toEqual([...no('held'), 'bookmarks yes', ...no('ended'), 'new no'])
   },
   120_000,

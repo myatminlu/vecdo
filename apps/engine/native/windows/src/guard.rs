@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,7 +16,9 @@ use mxc_sdk::v1::{
 };
 use serde::Deserialize;
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
 
 use crate::holders::Inside;
@@ -143,9 +146,10 @@ fn has_store_shell(folder: &Path) -> bool {
     matches!(crate::reparse::tag(&folder.join("pwsh.exe")), Ok(Some(tag)) if tag == crate::reparse::APPEXECLINK)
 }
 
-/// What Windows says instead of making a container when another program has a file that the policy names open and shares
-/// it with nobody (ERROR_SHARING_VIOLATION), as Chrome and Edge have their cookies while they run. A folder that the
-/// policy names is no such file, whatever is open in it, so the engine names their folder (`WINDOWS_SECRET_READS`).
+/// What Windows says instead of making a container when another program has a place that the policy names open and shares
+/// it with nobody, or may delete it (ERROR_SHARING_VIOLATION), as Chrome, Edge and Vecdo itself have their cookies while
+/// they run. What is open in a folder that the policy names is never in the way, so the engine names the folders of the
+/// cookies (`WINDOWS_SECRET_READS`) and nothing in a folder that is closed already.
 const HELD: &str = "0x80070020";
 /// How often the container is asked for again then, and after how long: a virus scanner or a program that writes its file
 /// anew has it for a moment only. In all less than the two seconds that a stop takes (stop.rs).
@@ -179,10 +183,16 @@ pub fn run(command: String, policy: &Policy) -> Result<u32, String> {
     }
 }
 
-/// Whether another program has a file open and shares it with nobody. Opened and closed again, never read. A folder does
-/// not open this way at all, with another error.
+/// Whether another program has a file or a folder open in a way that Windows makes no container beside: it shares it with
+/// nobody, or may delete it, as Windows itself lets nobody delete what it opens for the policy. Opened the same way and
+/// closed again, never read.
 fn is_held(path: &str) -> bool {
-    std::fs::File::open(path).is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
 }
 
 /// The policy with more closed: the folder of each file that may not be read and that a program keeps to itself, in the
@@ -220,8 +230,9 @@ fn held(policy: &Policy) -> Option<String> {
     let file = policy.unreadable.iter().chain(&policy.closed).chain(&policy.writable).find(|path| is_held(path))?;
     let programs = crate::holders::of_files(&[PathBuf::from(file)]);
     let who = if programs.is_empty() { "another program".to_owned() } else { programs.join(", ") };
+    let what = if Path::new(file).is_dir() { "folder" } else { "file" };
     Some(format!(
-        "{who} keeps a file to itself that the guard has to protect. Try again when that program is done with it or closed. The file: {file} ({HELD})"
+        "{who} keeps a {what} to itself that the guard has to protect. Try again when that program is done with it or closed. The {what}: {file} ({HELD})"
     ))
 }
 
@@ -263,6 +274,7 @@ pub fn check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
 
     #[test]
     fn the_path_in_the_guard_leaves_out_the_aliases_of_the_store() {
@@ -280,7 +292,6 @@ mod tests {
 
     #[test]
     fn a_file_that_a_program_keeps_to_itself_is_named_with_the_program() {
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = std::env::temp_dir().join(format!("vecdo-held-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let (free, kept) = (folder.join("free"), folder.join("kept"));
@@ -306,12 +317,27 @@ mod tests {
         ];
         drop(open);
         let later = held(&policy);
+        // As Photoshop has its temporary files: shared with all, but it may delete them, which Windows does not share.
+        let deletes = std::fs::OpenOptions::new().access_mode(DELETE).share_mode(7).open(&free).unwrap();
+        let may_delete = is_held(&free.to_string_lossy());
+        drop(deletes);
+        let deletes = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)
+            .unwrap();
+        let in_the_way = held(&policy);
+        drop(deletes);
         std::fs::remove_dir_all(&folder).unwrap();
         assert_eq!(wider, [None, Some(vec![free.to_string_lossy().into_owned(), here]), None]);
         let said = said.expect("the file that is kept");
         assert!(said.contains(&format!("(process {}) keeps a file to itself", std::process::id())), "{said}");
         assert!(said.ends_with(&format!("The file: {} ({HELD})", kept.display())), "{said}");
         assert_eq!(later, None);
+        assert!(may_delete);
+        let in_the_way = in_the_way.expect("the folder that a program may delete");
+        assert!(in_the_way.contains("keeps a folder to itself"), "{in_the_way}");
     }
 
     #[test]
