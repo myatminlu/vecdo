@@ -143,7 +143,7 @@ import { accessOf, fullGuardOf, goesOnWith, maySwitch, toldAccess } from './vecd
 import { BOT_WRITES, OWNER_WRITES } from './vecdo-bot-words.ts'
 import { VOICE_WRITES } from './voice-words.ts'
 import { askedIn } from './wakes.ts'
-import { sealPrivate } from './windows-helper.ts'
+import { isGuardFailure, sealPrivate } from './windows-helper.ts'
 import { gitCommonDir, type TaskFolder, type Trees, type Workspaces } from './workspaces.ts'
 
 export type Adapters = Record<Family, AgentAdapter>
@@ -3280,9 +3280,11 @@ export class Runner {
           running.run?.stop()
       }
     } catch (error) {
-      // A program that is not there or may not run does not come back by trying again often: its kind is not known.
-      const missing = ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '')
       const message = error instanceof Error ? error.message : String(error)
+      // A program that is not there or may not run does not come back by trying again often, nor does a guard in which
+      // Windows starts nothing: its kind is not known.
+      const missing =
+        ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '') || isGuardFailure(message)
       end = { type: 'turn.failed', reason: missing || error instanceof RequestError ? 'other' : 'crashed', message }
     }
     shownAll()

@@ -32,13 +32,13 @@ import {
 const PATIENTLY = { timeout: 15_000, interval: 30 }
 const moment = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** `plays`: what the agent does in its first runs, one list for each, instead of echoing. */
+/** `plays`: what the agent does in its first runs, one list for each, instead of echoing, or how its program ends. */
 async function setup({
   retryWait,
   plays = [],
 }: {
   retryWait?: (attempt: number) => number
-  plays?: AgentEvent[][]
+  plays?: (AgentEvent[] | Error)[]
 } = {}) {
   const net = { online: true }
   const plan: { limits: LimitWindow[] } = { limits: [] }
@@ -53,6 +53,7 @@ async function setup({
       const run = play ? null : echo.run(input)
       // Like a CLI, which says that it has taken the conversation up before anything else.
       const events = async function* (): AsyncGenerator<AgentEvent> {
+        if (play instanceof Error) throw play
         yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
         if (run) yield* run.events
         else yield* play ?? []
@@ -236,6 +237,24 @@ test('an error of no known kind is tried twice, not ten times', async () => {
     reason: 'other',
     message: expect.stringContaining('Tried again 2 times'),
   })
+})
+
+test('an agent that Windows does not start in the guard is tried twice, not ten times, and the chat says what is in the way', async () => {
+  const why =
+    'Could not start the program in the guard: msedge.exe (process 4711) keeps a file to itself that the guard has to protect. Try again when that program is done with it or closed. The file: C:\\x (0x80070020)'
+  const { inputs, say } = await setup({ plays: Array.from({ length: 5 }, () => new Error(why)) })
+  const events = await say('Go')
+  expect(triesIn(events).map(({ attempt, of }) => [attempt, of])).toEqual([
+    [1, RETRIES_UNKNOWN],
+    [2, RETRIES_UNKNOWN],
+  ])
+  expect(inputs).toHaveLength(3)
+  expect(events.at(-1)?.event).toMatchObject({ reason: 'other', message: expect.stringContaining(why) })
+  // Which program, and what to do, stands in the part that the line of a try shows.
+  const [first] = events.filter(({ event }) => event.type === 'retry')
+  const line = first?.event.type === 'retry' ? retryLine(first.event, first.at) : ''
+  expect(line).toContain('msedge.exe (process 4711) keeps a file to itself')
+  expect(line).toContain('Try again when that program is done with it or closed.')
 })
 
 test('while the internet is not there no try is used: it waits for the network and tries then', async () => {
