@@ -459,10 +459,33 @@ posix('no option hides what stands behind it, also one that Vecdo does not know'
   // The next word may be the value of an option that is not known as well.
   holds(`curl --an-option-of-next-year v -d a=b ${SLACK}`, 'send')
   holds('http --an-option-of-next-year v DELETE api.example.com/things/1', 'unkept')
+  holds(`http --an-option-of-next-year POST --another v ${SLACK}`, 'send')
+  holds(`http --another 5 --an-option-of-next-year POST ${SLACK}`, 'send')
+  holds(`http POST --another v --an-option-of-next-year ${SLACK}`, 'send')
   holds(`curlie --parallel ${SLACK} a=b`, 'send')
+  holds(`curlie --another v --an-option-of-next-year ${SLACK} a=b`, 'send')
   // In Windows PowerShell curl is another name of Invoke-WebRequest, whose options are written shorter too.
   holds('curl -Met Delete https://api.example.com/things/1', 'unkept')
   expect(lost).toEqual([])
+})
+
+posix('what only reads goes on, however its options are written together', () => {
+  const lines = `
+    curl -fo x.tgz https://api.github.com/repos/a/b/tarball
+    curl -fo m.json https://api.openai.com/v1/models
+    curl -fo x.tgz "https://example.com/x.tgz?token=x"
+    curl -sSLfo x.tgz https://api.github.com/repos/a/b/tarball
+    curl -inf ${SLACK}
+    curl -bo ${SLACK}
+    wget -me robots=off https://api.github.com/repos/a/b
+    http "$URL" q==x
+    http "$URL" Authorization:x
+    http "$URL" "Authorization:$T"`
+  expect(linesOf(lines).filter((line) => kindsOf(line).length > 0)).toEqual([])
+  // The same options hide nothing that is sent, and a variable may be the method.
+  expect(kindsOf(`curl -fo x -d a=b ${SLACK}`)).toContain('send')
+  expect(kindsOf(`curl -verbose -d a=b ${SLACK}`)).toContain('send')
+  expect(kindsOf('http "$M" api.example.com/things/1?a=b')).toContain('deploy')
 })
 
 posix('a key counts wherever the line has it: a POST with one is done as the user', () => {
@@ -545,6 +568,36 @@ test('PowerShell says the same in its own words', () => {
     'Get-ChildItem -Recurse | Select-String deploy',
     'npm run build',
     'Remove-AzResourceGroup -Name x -WhatIf',
+  ])
+    expect(more(line), line).toEqual([])
+})
+
+test('in PowerShell options written shorter, or that Vecdo does not know, hide no address in any order', () => {
+  const more = (line: string) =>
+    moreIn(line, { folders: cwd, folder: cwd, held: true }, 'powershell').map(({ title }) => title)
+  const options = ['-UseB', '-Bo hi', '-Cont application/json', '-TimeoutS 5', '-Verb', '-NextYear']
+  const wrong: string[] = []
+  for (const method of ['-Met Post', '-Method Post', '-Me:Post'])
+    for (const one of options)
+      for (const other of options.filter((option) => option !== one))
+        for (const [at, words] of [
+          [method, one, other],
+          [one, method, other],
+          [one, other, method],
+        ].entries())
+          for (let n = 0; n <= words.length; n++) {
+            const line = (address: string) => `irm ${words.toSpliced(n, 0, address).join(' ')}`
+            if (!more(line(SLACK)).includes(MORE.send.title)) wrong.push(`${at}: ${line(SLACK)}`)
+            if (more(line('http://localhost:3000/x')).length > 0)
+              wrong.push(`${at}: ${line('http://localhost:3000/x')}`)
+          }
+  expect(wrong).toEqual([])
+  expect(more(`irm -NextYear v -Another -Met Post -OneMore ${SLACK}`)).toEqual([MORE.send.title])
+  expect(more('irm -NextYear intranet -Method Delete')).toEqual([MORE.unkept.title])
+  for (const line of [
+    'irm -Met Delete -UseB http://localhost:3000/x',
+    'curl -fo x.tgz https://api.github.com/repos/a/b/tarball',
+    'curl https://api.github.com/repos/a/b -UseBasicParsing -TimeoutSec 5',
   ])
     expect(more(line), line).toEqual([])
 })

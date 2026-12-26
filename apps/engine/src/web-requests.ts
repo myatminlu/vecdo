@@ -113,24 +113,27 @@ interface Given {
   value: string
 }
 
-/** The options and the other words of a line. `sure`: those words that are no value of an option that is not known. */
+/** Another word of a line. `maybe`: it stands behind an option that is not known, so it may be the value of that. */
+interface Word {
+  text: string
+  maybe: boolean
+  /** That option is a shorter form of one with a value, as far as anybody knows: then it hardly is a word of its own. */
+  hardly?: boolean
+}
 interface Line {
   given: Given[]
-  words: string[]
-  sure: string[]
+  words: Word[]
 }
 
 function read(args: readonly string[], options: Options): Line {
   const { letters, names, alone } = options
   const given: Given[] = []
-  const words: string[] = []
-  const sure: string[] = []
+  const words: Word[] = []
   let maybe = -1
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
     if (arg === '--') {
-      words.push(...args.slice(n + 1))
-      sure.push(...args.slice(n + 1))
+      words.push(...args.slice(n + 1).map((text) => ({ text, maybe: false })))
       break
     }
     const [, long, joined] = /^--([^=]+)(?:=(.*))?$/s.exec(arg) ?? []
@@ -144,8 +147,7 @@ function read(args: readonly string[], options: Options): Line {
       continue
     }
     if (!/^-./.test(arg)) {
-      words.push(arg)
-      if (n !== maybe) sure.push(arg)
+      words.push({ text: arg, maybe: n === maybe })
       continue
     }
     // Letters together, up to one with a value, which is the rest of the word or the next one.
@@ -156,7 +158,7 @@ function read(args: readonly string[], options: Options): Line {
       if (isValued) break
     }
   }
-  return { given, words, sure }
+  return { given, words }
 }
 
 /** --expand-data of curl is --data with variables. */
@@ -185,7 +187,10 @@ function ofCurl({ given, words }: Line): WebRequest[] {
     if (long === 'next') parts.push([])
     else parts.at(-1)?.push({ name: long, value })
   }
-  const addresses = [...words, ...given.flatMap(({ name, value }) => (name === 'url' ? [value] : []))]
+  const addresses = [
+    ...words.map(({ text }) => text),
+    ...given.flatMap(({ name, value }) => (name === 'url' ? [value] : [])),
+  ]
   return parts.map((options) => {
     const value = (name: string) => options.findLast((one) => one.name === name)?.value
     const has = (pattern: RegExp) => options.some(({ name }) => pattern.test(name))
@@ -211,20 +216,43 @@ function ofWget(args: readonly string[]): WebRequest[] {
   const signed =
     given.some(({ name }) => /^(?:(?:http-)?(?:user|password)|load-cookies|certificate)$/.test(name)) ||
     OF_SOMEBODY.test(headers)
-  return [{ addresses: words, method: said === undefined ? (sends ? 'POST' : 'GET') : methodOf(said), signed }]
+  return [
+    {
+      addresses: words.map(({ text }) => text),
+      method: said === undefined ? (sends ? 'POST' : 'GET') : methodOf(said),
+      signed,
+    },
+  ]
 }
 
 /** What divides an item of HTTPie: a=b, a:=1 and a@file are sent, a==b is part of the address, and a:b is a header. */
 const ITEM = /^(?:\\.|[^\\=:@])*(==|:=|=|@|:)/s
 
+/** What can only be an item, like q==x or Accept:json, and no address, like localhost:3000 or shop.example.com/?a=b. */
+const ONLY_ITEM = /^(?!localhost:)[\w-]+(?:==|:=|=|@|:(?!\/\/|\d|[$`][^/]*\/))/i
+
 function itemsOf([first = '', ...rest]: readonly string[]): { method?: string; address: string; items: string[] } {
-  // A word of letters alone before the address is the method.
-  const isMethod = (/^[A-Za-z]+$/.test(first) || /^["']?\$/.test(first)) && rest.length > 0
+  // A word of letters alone before the address is the method, and so may be a variable before what may be the address.
+  const isVariable = /^["']?[$`]/.test(first) && !ONLY_ITEM.test(rest[0] ?? '')
+  const isMethod = (/^[A-Za-z]+$/.test(first) || isVariable) && rest.length > 0
   const [address = '', ...items] = isMethod ? rest : [first, ...rest]
   return { ...(isMethod ? { method: methodOf(first) } : {}), address, items }
 }
-/** The words of a line in each way that they may be meant, because in HTTPie their order says what they are. */
-const eachWay = ({ words, sure }: Line): string[][] => (words.length === sure.length ? [words] : [words, sure])
+/**
+ * The words of a line of HTTPie in each way that they may be meant, because their order says what they are: a method or
+ * none, the address, and then the items. What stands before the address and is neither has to be the value of an option.
+ */
+function eachWay(words: readonly Word[]): string[][] {
+  const texts = words.map(({ text }) => text)
+  if (!words.some(({ maybe }) => maybe)) return [texts]
+  return texts.flatMap((_, at) => {
+    const before = words.slice(0, at)
+    const sure = before.filter(({ maybe }) => !maybe)
+    if (sure.length > 1) return []
+    const methods = (sure.length === 1 ? sure : before).map(({ text }) => [text, ...texts.slice(at)])
+    return sure.length === 1 ? methods : [texts.slice(at), ...methods]
+  })
+}
 const sendsItems = (items: readonly string[]) => items.some((item) => /^(?::?=|@)$/.test(ITEM.exec(item)?.[1] ?? ''))
 
 function ofHttpie(args: readonly string[], hasInput: boolean): WebRequest[] {
@@ -232,7 +260,7 @@ function ofHttpie(args: readonly string[], hasInput: boolean): WebRequest[] {
   const has = (pattern: RegExp) => line.given.some(({ name }) => pattern.test(name))
   if (has(/^(?:offline|curl)$/)) return []
   const reads = hasInput && !has(/^(?:ignore-stdin|I)$/)
-  return eachWay(line).map((words) => {
+  return eachWay(line.words).map((words) => {
     const { method, address, items } = itemsOf(words)
     const sends = reads || sendsItems(items) || has(/^raw$/)
     const signed = has(/^(?:a|auth|session.*|cert)$/) || items.some((item) => OF_SOMEBODY.test(item))
@@ -243,10 +271,10 @@ function ofHttpie(args: readonly string[], hasInput: boolean): WebRequest[] {
 /** curl with the words of HTTPie. */
 function ofCurlie(args: readonly string[]): WebRequest[] {
   const line = read(args, CURL)
-  return eachWay(line).flatMap((words) => {
+  return eachWay(line.words).flatMap((words) => {
     const { method, address, items } = itemsOf(words)
     const sent = method ?? (sendsItems(items) ? 'POST' : null)
-    return ofCurl({ ...line, words: address ? [address] : [] }).map((request) => ({
+    return ofCurl({ ...line, words: address ? [{ text: address, maybe: false }] : [] }).map((request) => ({
       ...{ ...request, method: sent && request.method === 'GET' ? sent : request.method },
       signed: request.signed || items.some((item) => OF_SOMEBODY.test(item)),
     }))
@@ -272,30 +300,31 @@ const isShort = (name: string, long: string, least: number) => name.length >= le
 
 function ofPowerShell(args: readonly string[]): WebRequest[] {
   const given: Given[] = []
-  const words: string[] = []
-  const sure: string[] = []
+  const words: Word[] = []
   let maybe = -1
+  let hardly = -1
   for (let n = 0; n < args.length; n++) {
     const arg = args[n] ?? ''
     const [, name = '', joined] = /^-([A-Za-z]+)(?::(.*))?$/s.exec(arg) ?? []
     const low = name.toLowerCase()
-    if (low === '') {
-      words.push(arg)
-      if (n !== maybe) sure.push(arg)
-    } else if (joined !== undefined || SWITCHES.has(low)) given.push({ name: low, value: joined ?? '' })
+    if (low === '') words.push({ text: arg, maybe: n === maybe, hardly: n === hardly })
+    else if (joined !== undefined || SWITCHES.has(low)) given.push({ name: low, value: joined ?? '' })
     else {
       given.push({ name: low, value: args[n + 1] ?? '' })
       if (VALUES.has(low)) n++
-      else maybe = n + 1
+      else {
+        maybe = n + 1
+        const begins = (one: string) => one.startsWith(low)
+        if ([...VALUES].some(begins) && ![...SWITCHES].some(begins)) hardly = n + 1
+      }
     }
   }
   const value = (long: string, least: number) => given.findLast(({ name }) => isShort(name, long, least))?.value
   const said = value('method', 2) ?? value('custommethod', 2) ?? given.find(({ name }) => name === 'cm')?.value
   const puts = value('infile', 3) !== undefined
   const sends = puts || value('body', 1) !== undefined || value('form', 2) !== undefined
-  // Only one word without a name is the address. After an option that is not known it may be the first or the next one.
   const uri = value('uri', 2)
-  const addresses = [...new Set(uri === undefined ? [words[0], sure[0]] : [uri])].filter((one) => !!one)
+  const addresses = uri === undefined ? mayBeAddress(words) : [uri]
   const headers = value('headers', 1)
   const signed =
     (headers !== undefined && headers !== '') ||
@@ -304,17 +333,39 @@ function ofPowerShell(args: readonly string[]): WebRequest[] {
     value('websession', 1) !== undefined ||
     given.some(({ name }) => isShort(name, 'usedefaultcredentials', 4))
   const method = said === undefined ? (sends ? 'POST' : 'GET') : methodOf(said)
-  return [{ addresses: addresses as string[], method, signed }]
+  return [{ addresses, method, signed }]
 }
 
-/** Whether a word is an option of PowerShell that says what is sent, also written shorter. */
-function isOfPowerShell(arg: string): boolean {
-  const name = /^-([A-Za-z]{2,})(?::|$)/.exec(arg)?.[1]?.toLowerCase()
-  return (
-    name !== undefined &&
-    ['method', 'custommethod', 'body', 'infile', 'form', 'uri'].some((one) => isShort(name, one, 2))
-  )
+/**
+ * The words of a line of PowerShell that may be its address: the first one that is surely no value of an option, and all
+ * before it. The value of a shorter form, like Post in `-Met Post`, counts only where there is nothing else.
+ */
+function mayBeAddress(words: readonly Word[]): string[] {
+  const first = words.findIndex(({ maybe }) => !maybe)
+  const all = first < 0 ? words : words.slice(0, first + 1)
+  const likely = all.filter(({ hardly }) => !hardly)
+  const some = likely.length > 0 ? likely : all
+  const like = some.filter(({ text, maybe }) => !maybe || /[.:/$`]|^localhost$/i.test(text))
+  return (like.length > 0 ? like : some).map(({ text }) => text)
 }
+
+/**
+ * Whether what is called curl or wget may be Invoke-WebRequest, by what that needs to send something: -Method, also
+ * shorter, or another whole name. -fo of curl is -f and -o, and -me of wget is -m and -e, so what follows counts too.
+ */
+function isInPowerShell(args: readonly string[]): boolean {
+  return args.some((arg, n) => {
+    const [, name = '', joined] = /^-([A-Za-z]+)(?::(.*))?$/s.exec(arg) ?? []
+    const low = name.toLowerCase()
+    if (/^(?:method|body|infile|uri)$/.test(low)) return true
+    return (
+      isShort(low, 'method', 2) &&
+      /^["']?(?:[$`(]|(?:post|put|patch|delete|merge)\b)/i.test(joined ?? args[n + 1] ?? '')
+    )
+  })
+}
+/** Those of its options that curl would take for -T, an upload. */
+const NO_UPLOAD = /^-(?:TimeoutSec|TransferEncoding)$/i
 
 /** The programs that it knows. */
 export const WEB: ReadonlySet<string> = split(
@@ -345,8 +396,11 @@ export function webRequests(program: string, args: readonly string[], beside: Be
 function requestsOf(program: string, args: readonly string[], hasInput: boolean): WebRequest[] {
   if (/^(?:invoke-|irm$|iwr$)/.test(program)) return ofPowerShell(args)
   // Which of both it is the line does not say for sure, so it counts as both.
-  const other = /^(?:curl|wget)$/.test(program) && args.some(isOfPowerShell) ? ofPowerShell(args) : []
-  if (program === 'curl') return [...ofCurl(read(args, CURL)), ...other]
+  const other = /^(?:curl|wget)$/.test(program) && isInPowerShell(args) ? ofPowerShell(args) : []
+  if (program === 'curl') {
+    const own = args.filter((arg) => !NO_UPLOAD.test(arg))
+    return [...ofCurl(read(own, CURL)), ...other]
+  }
   if (program === 'curlie') return ofCurlie(args)
   if (program.startsWith('wget')) return [...ofWget(args), ...other]
   return ofHttpie(args, hasInput)
