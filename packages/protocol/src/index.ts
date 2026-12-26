@@ -1494,6 +1494,17 @@ export const Pause = z.object({
 })
 export type Pause = z.infer<typeof Pause>
 
+/**
+ * How a sign-in that waits gets its answer: from the browser, which comes back to the CLI by itself, or with a code that
+ * the browser shows and the user pastes. `why` a code: the user asked for it, or nothing on this computer reaches the CLI
+ * in the guard, so the browser would not either.
+ */
+export const SignInState = z.object({
+  by: z.enum(['browser', 'code']),
+  why: z.enum(['asked', 'unreachable']).nullable(),
+})
+export type SignInState = z.infer<typeof SignInState>
+
 export const Account = z.object({
   id: Id,
   family: Family,
@@ -3936,8 +3947,29 @@ export const methods = {
    * says to stop it (`Pause.stop`). A time that has passed is refused.
    */
   'account.pause': { params: z.object({ id: Id, pause: Pause.nullable() }), result: Account },
-  /** Opens the sign-in page of the CLI in the browser and answers when the user is done. */
+  /**
+   * Opens the sign-in page of the CLI in the browser and answers when the user is done. What the browser says is not
+   * known: one that refuses the account never comes back, and then this waits until it is stopped, or for some minutes. It
+   * ends with the connection that asked for it.
+   */
   'account.login': { params: z.object({ id: Id }), result: Account },
+  /**
+   * Stops the sign-in of an account that `account.login` or `account.separate` waits for, which answers with an error at
+   * once. The program of the CLI ends behind it, and what the browser brings then is not taken. Nothing when none is open.
+   */
+  'account.stopLogin': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
+   * How the sign-in of an account that waits gets its answer. `null` when none waits, or when only the browser can give
+   * it, as for every agent but Antigravity on Windows.
+   */
+  'account.signInState': { params: z.object({ id: Id }), result: SignInState.nullable() },
+  /** The browser of the user does not come back: the sign-in that waits goes on with a new page, which shows a code. */
+  'account.signInByCode': { params: z.object({ id: Id }), result: z.object({}) },
+  /**
+   * The code that the page shows, for the CLI that waits for it, and for nothing else: Vecdo stores and logs it nowhere.
+   * Whether it was right says the answer of the `account.login` that waits.
+   */
+  'account.signInCode': { params: z.object({ id: Id, code: z.string().min(1).max(4096) }), result: z.object({}) },
   /**
    * The account is the login the CLI has now, after the terminal signed in with another one in the CLI's own folder:
    * "Use it here". Its chats go on with that login.
@@ -4583,8 +4615,14 @@ export const methods = {
     params: z.object({ what: z.enum(['claude', 'codex', 'antigravity']) }),
     result: z.object({}),
   },
-  /** Where git is. `null` when this computer has none, like a new Windows. */
-  'git.find': { params: z.object({}), result: z.object({ path: z.string().nullable() }) },
+  /**
+   * Where git is. `null` when this computer has none, like a new Windows. `getting`: how far Vecdo is with getting one
+   * by itself, from 0 to 1, where 1 is the unpacking, and `null` when none comes.
+   */
+  'git.find': {
+    params: z.object({}),
+    result: z.object({ path: z.string().nullable(), getting: z.number().nullable().optional() }),
+  },
   /** The git repositories that have chats of Claude Code or Codex, the most recent first. */
   'import.scan': { params: z.object({}), result: z.array(FoundProject) },
   /** The chats of the CLIs in a project and its worktrees, the newest first. */

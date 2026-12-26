@@ -1,4 +1,5 @@
 import { AgentProcess } from './agent-process.ts'
+import { withDetails } from './problems.ts'
 
 // biome-ignore lint/suspicious/noExplicitAny: the formats belong to the CLIs and change between versions
 export type Json = any
@@ -6,8 +7,8 @@ export type Json = any
 /** The CLI refused a request. */
 export class RpcError extends Error {
   readonly code: number
-  constructor({ code, message }: { code: number; message: string }) {
-    super(message)
+  constructor({ code, message, data }: { code: number; message?: string; data?: unknown }) {
+    super(withDetails(typeof message === 'string' && message ? message : 'Error', data))
     this.code = code
   }
 }
@@ -19,6 +20,8 @@ export class RpcProcess {
   onRequest = async (message: Json): Promise<Json> => {
     throw new Error(`Not supported by this client: ${message.method}`)
   }
+  /** Hears the whole line in which the CLI refused a request, for the log. */
+  onRefusal: (line: string) => void = () => {}
   readonly #header: Json
   readonly #waiting = new Map<number, { resolve: (result: Json) => void; reject: (error: Error) => void }>()
   #nextId = 1
@@ -52,8 +55,10 @@ export class RpcProcess {
       } else {
         const waiting = this.#waiting.get(message.id)
         this.#waiting.delete(message.id)
-        if (message.error) waiting?.reject(new RpcError(message.error))
-        else waiting?.resolve(message.result)
+        if (message.error) {
+          this.onRefusal(line)
+          waiting?.reject(new RpcError(message.error))
+        } else waiting?.resolve(message.result)
       }
     }
     const error = new Error(this.process.stderr.trim() || 'The CLI ended')

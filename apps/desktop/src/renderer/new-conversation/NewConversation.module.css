@@ -91,6 +91,19 @@
   white-space: nowrap;
 }
 
+/* Nobody can work on it yet, and the way to a login. Not in the design. */
+.noLogin {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 0 0 8px;
+}
+
+.noLoginText {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+}
+
 /* Why the task could not start. Not in the design. */
 .problem {
   composes: meta from "../type.module.css";

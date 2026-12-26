@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs'
-import { mkdir, statfs } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { BACKUP_DAYS, type Backup, RequestError } from '@vecdo/protocol'
@@ -26,7 +26,7 @@ import { envFilesIn, stampOf } from './env-files.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
-import { isInside, sshCommand } from './platform.ts'
+import { freeOn, isInside, sshCommand } from './platform.ts'
 import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
@@ -1955,11 +1955,6 @@ function removeHalfPacks(repository: string, since: number): void {
 
 /** An address of a server without the name and the password that it may have in it. */
 const shownAddress = (address: string) => address.replace(/^(\w+:\/\/)[^/@]*@/, '$1')
-
-async function freeOn(folder: string): Promise<number | null> {
-  const space = await statfs(folder).catch(() => null)
-  return space ? space.bavail * space.bsize : null
-}
 
 /** A path as the system finds it, `null` when it is not there. */
 function realOf(path: string): string | null {

@@ -1,6 +1,17 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { once } from 'node:events'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import { type AddressInfo, createServer } from 'node:net'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { type Account, type AgentEvent, percentLeft } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -9,11 +20,13 @@ import {
   AntigravityAdapter,
   FILE_STORE,
   isGoogleSignIn,
+  isGoogleSignInForCode,
   LOGIN_FILE,
   PLUGIN_SECRETS,
-  withoutAddresses,
 } from '../src/adapters/antigravity.ts'
+import { withoutAddresses } from '../src/agent-process.ts'
 import { macGuard, ownBranch } from '../src/guard.ts'
+import { needOf } from '../src/levels.ts'
 import { fake, setup } from './adapters-setup.ts'
 import { collect, ended, newChat, temporaryFolder } from './helpers.ts'
 
@@ -128,6 +141,21 @@ test('antigravity on Windows: a sign-in that is cancelled, or a page that is not
   expect(opened).toHaveLength(1) // only the first page
 })
 
+test('antigravity on Windows: a sign-in whose agy never started says why, and nothing of a browser', async () => {
+  const why =
+    'Could not start the program in the guard: msedge.exe keeps a file to itself. The file: C:\\x (0x80070020)'
+  const home = join(temporaryFolder(), 'account')
+  mkdirSync(home)
+  const says = `console.error(${JSON.stringify(why)}); process.exit(1)`
+  const guard = () => [process.execPath, '-e', says]
+  const adapter = new AntigravityAdapter({ guard, rootDir: home, command: ['agy'], platform: 'win32' })
+  const account = { id: 'a', family: 'antigravity', label: 'a', kind: 'login', home } as Account
+  await expect(adapter.login(account)).rejects.toThrow(
+    `The sign-in of Antigravity did not finish: ${why}. Try again.`, // and not "and finish it in the browser"
+  )
+  await expect(adapter.check(account)).rejects.toThrow(why)
+})
+
 // macOS and Linux keep agy as it was: its own login in the keychain, no app data folder of Vecdo, no variable for the file.
 test.each(['darwin', 'linux'] as const)(
   'antigravity on %s: agy as before, with its own login, and a turn that cannot sign in renews it once',
@@ -191,7 +219,15 @@ test('antigravity on Windows: the sign-in ends with the engine, and nothing of i
 })
 
 /** The adapter of Antigravity on Windows with the stand-in of agy, whose sign-in waits until a test comes back to it. */
-function signingIn({ loginTimeoutMs, pageTimeoutMs }: { loginTimeoutMs?: number; pageTimeoutMs?: number } = {}) {
+function signingIn({
+  loginTimeoutMs,
+  pageTimeoutMs,
+  reachedWithinMs,
+}: {
+  loginTimeoutMs?: number
+  pageTimeoutMs?: number
+  reachedWithinMs?: number
+} = {}) {
   const folder = temporaryFolder()
   const guard = vi.fn((command: string[], _writable: string[]) => command)
   const pages: string[] = []
@@ -200,6 +236,7 @@ function signingIn({ loginTimeoutMs, pageTimeoutMs }: { loginTimeoutMs?: number;
     open: async (url) => void pages.push(url),
     ...(loginTimeoutMs ? { loginTimeoutMs } : {}),
     ...(pageTimeoutMs ? { pageTimeoutMs } : {}),
+    ...(reachedWithinMs ? { reachedWithinMs } : {}),
   })
   const home = join(folder, 'accounts', 'a')
   mkdirSync(home, { recursive: true })
@@ -274,7 +311,7 @@ test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long
   const stopped = adapter.login(account, stop.signal)
   await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
   stop.abort()
-  await expect(stopped).rejects.toThrow('The sign-in of Antigravity ended, as Vecdo stopped')
+  await expect(stopped).rejects.toThrow('The sign-in of Antigravity was stopped')
   await expect(comeBack(pages[0] ?? '')).rejects.toThrow()
   await expect(adapter.login(account, stop.signal)).rejects.toThrow() // and none starts after the stop
 
@@ -287,6 +324,122 @@ test('antigravity on Windows: a sign-in that Vecdo stops, or that waits too long
   expect(adapter.diagnose(account).join('\n')).toContain(
     'last sign-in through Vecdo: The sign-in of Antigravity waited',
   )
+})
+
+const backOf = (page = '') => new URL(page).searchParams.get('redirect_uri')
+
+// On 2026-12-26 the browser of a user on Windows came back from Google and got no answer from agy in the guard: a
+// Windows before the update of 22 September 2026 lets nobody outside into it, and a firewall can do the same.
+test('antigravity on Windows: where nobody outside the guard reaches agy, the user gets a page with a code instead', async () => {
+  const { adapter, guard, pages, account, home } = signingIn({ reachedWithinMs: 300 })
+  const nobody = createServer().listen(0, '127.0.0.1')
+  await once(nobody, 'listening')
+  vi.stubEnv('FAKE_BACK_PORT', String((nobody.address() as AddressInfo).port))
+  onTestFinished(() => void vi.unstubAllEnvs())
+  nobody.close()
+  await once(nobody, 'close')
+  expect(adapter.signInState(account)).toBeNull()
+  const done = adapter.login(account)
+  expect(adapter.signInState(account)).toEqual({ by: 'browser', why: null })
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  // Never the page that would have ended with an error of the browser.
+  expect(backOf(pages[0])).toBe('https://antigravity.google/oauth-callback')
+  expect(adapter.signInState(account)).toEqual({ by: 'code', why: 'unreachable' })
+  // The same guard for both, with nothing more open.
+  const logins = guard.mock.calls.filter(([command]) => command.includes('login'))
+  expect(logins.map(([command]) => command.at(-1))).toEqual(['login', '--no-browser'])
+  expect(logins[1]?.slice(1)).toEqual(logins[0]?.slice(1))
+
+  // What is no code never gets to agy, and the sign-in goes on waiting.
+  const wrong = ['http://localhost:4321/auth/callback?code=a-code', 'localhost:4321/auth/callback', 'a', 'a–code']
+  for (const pasted of wrong) expect(() => adapter.giveSignInCode(account, pasted), pasted).toThrow(/^That is/)
+  adapter.giveSignInCode(account, ' a-\r\ncode\n')
+  await done
+  expect(existsSync(join(home, 'agy', LOGIN_FILE))).toBe(true)
+  expect(adapter.signInState(account)).toBeNull()
+  expect(() => adapter.giveSignInCode(account, 'a-code')).toThrow(
+    'No sign-in of Antigravity waits for a code any more.',
+  )
+  expect(adapter.diagnose(account).join('\n')).toContain('with a code, because nothing outside the guard reached agy')
+})
+
+test('antigravity on Windows: the user goes on with a code, which nothing that Vecdo keeps or says has', async () => {
+  const { adapter, pages, account, home, comeBack } = signingIn()
+  const failed = adapter.login(account).catch((error: Error) => error)
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  expect(adapter.signInState(account)).toEqual({ by: 'browser', why: null })
+  adapter.signInByCode(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(2), { timeout: 10_000 })
+  expect(adapter.signInState(account)).toEqual({ by: 'code', why: 'asked' })
+  await expect(comeBack(pages[0] ?? '')).rejects.toThrow() // nothing waits for the first page any more
+  adapter.signInByCode(account) // a second press changes nothing
+  adapter.giveSignInCode(account, 'made-up-code-of-the-test')
+  const { message } = (await failed) as Error
+  expect(message).toBe(
+    'The sign-in of Antigravity did not finish: Error: login failed: the code … is not valid. Try again, and paste the new code that the browser shows.',
+  )
+  expect(pages).toHaveLength(2)
+  expect(adapter.diagnose(account).join('\n')).not.toContain('made-up-code')
+  expect(existsSync(join(home, 'agy', LOGIN_FILE))).toBe(false)
+  expect(() => adapter.signInByCode(account)).toThrow('No sign-in of Antigravity waits any more.')
+})
+
+test('antigravity on Windows: the app goes on with a code through the engine, and only the app can', async () => {
+  const { folder, client, account, opened, close } = await setup({ platform: 'win32' })
+  const [id, claude] = [await account('antigravity', 'one'), await account('claude', 'two')]
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+  onTestFinished(() => logged.mockRestore())
+  vi.stubEnv('FAKE_SIGN_IN', 'wait')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  expect(await client.request('account.signInState', { id })).toBeNull()
+  const wrong = client.request('account.login', { id }).catch((error: Error) => error)
+  await vi.waitFor(() => expect(opened).toHaveLength(1), { timeout: 10_000 })
+  expect(await client.request('account.signInState', { id })).toEqual({ by: 'browser', why: null })
+  await client.request('account.signInByCode', { id })
+  await vi.waitFor(() => expect(opened).toHaveLength(2), { timeout: 10_000 })
+  expect(await client.request('account.signInState', { id })).toEqual({ by: 'code', why: 'asked' })
+  await expect(client.request('account.signInCode', { id, code: 'http://localhost:1/' })).rejects.toThrow('an address')
+  // A code that is wrong or too old ends this one, which says what to do.
+  await client.request('account.signInCode', { id, code: 'made-up-code-of-the-test' })
+  expect(String(await wrong)).toContain('Try again, and paste the new code that the browser shows.')
+  expect(await client.request('account.signInState', { id })).toBeNull()
+
+  // The next one goes on with a code at once. It is cancelled, and tried again in the same moment.
+  const cancelled = client.request('account.login', { id }).catch((error: Error) => error)
+  await vi.waitFor(() => expect(opened).toHaveLength(3), { timeout: 10_000 })
+  await client.request('account.stopLogin', { id })
+  const signingIn = client.request('account.login', { id })
+  expect(String(await cancelled)).toContain('The sign-in was cancelled.')
+  await vi.waitFor(() => expect(opened).toHaveLength(4), { timeout: 10_000 })
+  expect(await client.request('account.signInState', { id })).toEqual({ by: 'code', why: 'asked' })
+  await client.request('account.signInCode', { id, code: 'a-code' })
+  expect((await signingIn).info?.signedIn).toBe(true)
+
+  // The others have only their browser.
+  expect(await client.request('account.signInState', { id: claude })).toBeNull()
+  await expect(client.request('account.signInCode', { id: claude, code: 'a-code' })).rejects.toThrow('takes no code')
+  // Never a terminal, nor a request that waits for a yes, where the code would stand.
+  expect(needOf('account.signInCode', { id, code: 'a-code' })).toBe('app')
+  // And no code is in the database, a log or any other file of the engine.
+  await close()
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+  const kept = files.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'latin1'))
+  expect(kept.some((text) => text.startsWith('SQLite format 3'))).toBe(true)
+  for (const text of [...kept, JSON.stringify(logged.mock.calls)]) expect(text).not.toContain('made-up-code')
+})
+
+test('antigravity on Windows: the wait for a code ends too, and so does it with a stop', async () => {
+  const { adapter, pages, account } = signingIn({ loginTimeoutMs: 1_500 })
+  const waited = adapter.login(account)
+  await vi.waitFor(() => expect(pages).toHaveLength(1), { timeout: 10_000 })
+  adapter.signInByCode(account)
+  await expect(waited).rejects.toThrow('waited 1 minute for the code, so Vecdo ended it.')
+  const stop = new AbortController()
+  const stopped = adapter.login(account, stop.signal)
+  await vi.waitFor(() => expect(pages).toHaveLength(3), { timeout: 10_000 })
+  stop.abort()
+  await expect(stopped).rejects.toThrow()
+  expect(pages).toHaveLength(3)
 })
 
 // The wait for the browser starts when the page is opened, not when agy starts: on a busy computer, like a runner of CI
@@ -375,6 +528,18 @@ test('antigravity: Vecdo opens only a sign-in page of Google that comes back to 
     `${page('accounts.google.com')}&response_type=token`,
   ]
   for (const url of refused) expect(isGoogleSignIn(url), url).toBe(false)
+  // The page with a code goes to Antigravity's own page and nowhere else, and is opened only where a code is asked for.
+  expect(isGoogleSignInForCode(page('accounts.google.com', 'https://antigravity.google/oauth-callback'))).toBe(true)
+  const others = ['http://localhost:4321/auth/callback', 'https://antigravity.google.example.net/oauth-callback']
+  for (const back of [
+    ...others,
+    'https://antigravity.google/oauth-callback?next=x',
+    'http://antigravity.google/oauth-callback',
+  ])
+    expect(isGoogleSignInForCode(page('accounts.google.com', back)), back).toBe(false)
+  expect(
+    isGoogleSignInForCode(page('accounts.google.com.example.net', 'https://antigravity.google/oauth-callback')),
+  ).toBe(false)
   // What Vecdo keeps or shows of an address: never its query.
   expect(
     withoutAddresses(

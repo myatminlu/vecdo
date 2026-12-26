@@ -4,7 +4,7 @@ import type { Socket } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AgentProcess, START } from '../src/agent-process.ts'
+import { AgentProcess, cleanEnv, START } from '../src/agent-process.ts'
 import { isAlive, temporaryFolder } from './helpers.ts'
 
 /**
@@ -171,4 +171,16 @@ test('a command that does not exist ends with an explanation', async () => {
   await agent.finish()
   expect(agent.stderr).toContain('ENOENT')
   expect(existsSync('/does/not/exist')).toBe(false)
+})
+
+test('what a program is given replaces a variable of the user that Windows takes for the same', () => {
+  vi.stubEnv('NPM_CONFIG_CACHE', 'of the user')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const caches = (windows: boolean) =>
+    Object.entries(cleanEnv({ npm_config_cache: 'of the task' }, windows)).filter(([name]) =>
+      /^npm_config_cache$/i.test(name),
+    )
+  expect(caches(true)).toEqual([['npm_config_cache', 'of the task']])
+  // Elsewhere they are two, and each program knows which one it reads.
+  expect(caches(false)).toContainEqual(['NPM_CONFIG_CACHE', 'of the user'])
 })

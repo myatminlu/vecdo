@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   efforts,
   type LimitWindow,
@@ -24,13 +25,14 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, envOf, findCli, runLogin } from '../agent-process.ts'
+import { cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { isInside, realPath, samePath } from '../platform.ts'
+import { withDetails } from '../problems.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -64,6 +66,7 @@ interface Options {
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /** How often a running Codex is asked whether a server it loaded again is there, and how long between. */
 const RECONNECT_TRIES = 40
 const STATUS_EVERY_MS = 500
@@ -79,6 +82,8 @@ const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly reaches = 'chatgpt.com'
+  /** The browser comes back to a port that is always the same, 1455: a second `codex login` would end the first. */
+  readonly signsInOneAtATime = true
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
@@ -164,7 +169,12 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account), signal)
+    const end = await runLogin([...this.#cli(), 'login'], env(account), signal)
+    if (!signal?.aborted) finishedLogin(AGENT_NAMES.codex, end)
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#cli(), 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
@@ -471,6 +481,7 @@ async function* follow(
   let ended = false
   let thread: Thread | undefined
   server.onRequest = (message) => answerRequest(message, input, (text) => thread?.steer(text).catch(() => {}))
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
@@ -861,9 +872,8 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
       case 'turn/completed': {
         const { status, error } = params.turn
         if (status === 'completed') return [{ type: 'turn.finished' }]
-        return [
-          { type: 'turn.failed', reason: failureReason(error), message: error?.message ?? `Codex ended: ${status}` },
-        ]
+        const message = error?.message ? withDetails(error.message, error.additionalDetails) : `Codex ended: ${status}`
+        return [{ type: 'turn.failed', reason: failureReason(error), message }]
       }
     }
     return []

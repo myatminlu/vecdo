@@ -713,7 +713,7 @@ test('suggestions that cannot be found are no suggestions, and the screen goes o
   terminal.type('/diff ') // asks the engine for the changed files, which fails without the folder
   await new Promise((resolve) => setTimeout(resolve, 500))
   terminal.type(ENTER)
-  await sees('Internal error') // from /diff itself, which is shown
+  await sees('Git could not do its part') // from /diff itself, which is shown
   await send('/help')
   await sees('ctrl+l')
 })

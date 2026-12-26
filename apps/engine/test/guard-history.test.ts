@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
 import { macGuard, ownBranch, windowsGuard, windowsHasGuard, withoutUpkeep } from '../src/guard.ts'
+import { withLongPaths } from '../src/platform.ts'
 import { afterTurn, asTheUserLet, gitAtStart, onlyThere, toldAfterTurn, vecdoChanges } from '../src/turn-git.ts'
 import { windowsHelper } from '../src/windows-helper.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -554,11 +555,12 @@ test.each(environments)('with what the guard of %s gives it, git packs nothing a
   expect(spawnSync('git', ['-C', history, 'fsck', '--no-progress', '--no-dangling']).status).toBe(0)
 })
 
-test('the settings that the user gave git in the environment stay in the guard', () => {
+test('the settings that the user and the engine gave git in the environment stay in the guard', () => {
   const settingOf = (name: string, env: NodeJS.ProcessEnv) =>
     execFileSync('git', ['config', '--get', name], { encoding: 'utf8', env: { ...process.env, ...env } }).trim()
-  const own = withoutUpkeep({ GIT_CONFIG_PARAMETERS: "'user.name=Their Name'" })
-  expect(settingOf('user.name', own)).toBe('Their Name')
+  // As the engine starts on Windows, where the paths of a task can be too long for git without it.
+  const own = withoutUpkeep({ GIT_CONFIG_PARAMETERS: withLongPaths("'user.name=Their Name'") })
+  expect([settingOf('user.name', own), settingOf('core.longpaths', own)]).toEqual(['Their Name', 'true'])
   expect([settingOf('maintenance.auto', own), settingOf('gc.auto', own)]).toEqual(['false', '0'])
   expect(settingOf('maintenance.auto', withoutUpkeep({}))).toBe('false')
 })

@@ -37,7 +37,20 @@ const fail = (text) => {
   process.exit(1)
 }
 
-if (args[0] === 'login') {
+if (args[0] === 'login' && args.includes('--no-browser')) {
+  // Like `agy login --no-browser`: Google's page shows a code, which the user pastes. FAKE_CODE_WORDS: what it says then.
+  const redirect = encodeURIComponent('https://antigravity.google/oauth-callback')
+  const url = `https://accounts.google.com/o/oauth2/auth?client_id=fake-client&redirect_uri=${redirect}&response_type=code&state=${randomUUID()}`
+  console.log(`Open this URL in a browser to sign in with Google:\n\n  ${url}\n`)
+  console.log('Paste the authorization code (or full callback URL) and press Enter: ')
+  createInterface({ input: process.stdin }).once('line', (code) => {
+    if (code !== 'a-code') fail(`Error: login failed: the code ${code} is not valid`)
+    mkdirSync(appData, { recursive: true })
+    writeFileSync(tokenFile, JSON.stringify({ fake: true }))
+    console.log('Signed in.')
+    process.exit(0)
+  })
+} else if (args[0] === 'login') {
   // Like `agy login`: a page of Google that comes back to it on this computer, with the code or why not.
   const state = randomUUID()
   const server = createServer((request, response) => {
@@ -65,7 +78,9 @@ if (args[0] === 'login') {
   const delay = Number(process.env.FAKE_PAGE_DELAY_MS ?? 0)
   server.listen(0, '127.0.0.1', () => setTimeout(showPage, delay))
   function showPage() {
-    const redirect = encodeURIComponent(`http://localhost:${server.address().port}/auth/callback`)
+    // FAKE_BACK_PORT: another port than its own, where nobody answers, like the one of a guard that lets nobody in.
+    const port = process.env.FAKE_BACK_PORT ?? server.address().port
+    const redirect = encodeURIComponent(`http://localhost:${port}/auth/callback`)
     const page = process.env.FAKE_LOGIN_PAGE ?? 'https://accounts.google.com/o/oauth2/auth'
     // A line of its log that names an address, which is not the page.
     console.error('W1211 12:00:00.000000 1 server.go:1] fetching https://daily-cloudcode-pa.googleapis.com/v1 failed')
@@ -127,6 +142,8 @@ async function acp() {
   async function work(sessionId, request) {
     const text = (words) => update(sessionId, 'agent_message_chunk', { content: { type: 'text', text: words } })
     const tool = (toolCallId, status, more) => update(sessionId, 'tool_call_update', { toolCallId, status, ...more })
+    // Like its protocol answers an error of its own: only with these two words, and what happened beside them.
+    if (request.startsWith('refuse')) throw { message: 'Internal error', data: { details: request.slice(7) } }
     update(sessionId, 'usage_update', { used: 0, size: 1048576 })
     if (request === 'question') {
       const toolCallId = 'q'
@@ -245,7 +262,7 @@ async function acp() {
         .then(() => methods[method](params))
         .then(
           (answer) => id !== undefined && say({ id, result: answer }),
-          ({ code = -32603, message }) => say({ id, error: { code, message } }),
+          ({ code = -32603, message, data }) => say({ id, error: { code, message, data } }),
         )
     }
   }

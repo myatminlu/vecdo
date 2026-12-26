@@ -31,6 +31,7 @@ import { PAGE_POLICY, PAGE_SCHEME, PAGES_KEPT, SHOWN_TYPES, withEscapeScript } f
 import { lidAwakeScript, sleepDisabledIn } from '../shared/power.ts'
 import { secretsOnClipboard } from '../shared/secrets.ts'
 import type { RestartWhen } from '../shared/updates.ts'
+import { ComesBack } from '../shared/window-back.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
@@ -178,6 +179,7 @@ function createWindow(): void {
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  bringBack(window)
   watchTyping(window)
   offerSpelling(window)
   // Ctrl+Q ends the app on Windows, like ⌘Q of the menu on a Mac.
@@ -253,6 +255,42 @@ function createWindow(): void {
   // While developing, the page comes from the dev server of electron-vite.
   if (process.env.ELECTRON_RENDERER_URL) void window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void window.loadFile(join(import.meta.dirname, '../renderer/index.html'))
+}
+
+/**
+ * Opens the page of the window again when it stopped, like when something killed its process: else the window stays
+ * empty. The engine and the agents are other processes and go on meanwhile.
+ */
+function bringBack(window: BrowserWindow): void {
+  const back = new ComesBack()
+  window.webContents.on('render-process-gone', (_, { reason, exitCode }) => {
+    if (quitting || CAPTURE || window.isDestroyed()) return
+    console.error(`The page of the window stopped: ${reason} (${exitCode})`)
+    // Nobody can see that it listens, or stop it.
+    closeMicrophone(window)
+    // Not within the event, where Chromium still puts the page away.
+    setImmediate(async () => {
+      if (quitting || window.isDestroyed()) return
+      if (back.stopped(Date.now()) === 'ask') {
+        const { response } = await dialog.showMessageBox(window, {
+          type: 'warning',
+          message: 'The window of Vecdo keeps stopping',
+          detail: 'Your agents go on. Open the window again, or do it later from the Dock or the taskbar.',
+          buttons: ['Open again', 'Later'],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        if (response !== 0) return
+        back.startOver()
+      }
+      reopenPage(window)
+    })
+  })
+}
+
+/** Loads the page of a window again where it stopped. */
+function reopenPage(window: BrowserWindow): void {
+  if (!quitting && !window.isDestroyed() && window.webContents.isCrashed()) window.webContents.reload()
 }
 
 /** Waits until the screen has its data, then saves its picture. Ends with an error when the page cannot be loaded. */
@@ -671,6 +709,7 @@ function showWindow(): void {
     createWindow()
     return
   }
+  reopenPage(window)
   if (window.isMinimized()) window.restore()
   window.show()
   window.focus()
@@ -693,8 +732,9 @@ if (!SECOND)
   })
 app.on('activate', () => {
   const window = appWindow()
-  if (window) window.show()
-  else createWindow()
+  if (!window) return createWindow()
+  reopenPage(window)
+  window.show()
 })
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()

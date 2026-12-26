@@ -1481,7 +1481,7 @@ function runnerCommand(
  * `inner`: a command line that a wrapper runs itself, like env -S '…'. The same for every check, as the re-review of
  * the freedom fixes asked, so that none of them is easier to get around than another.
  */
-function runs(words: readonly string[]): {
+export function runs(words: readonly string[]): {
   path: string
   args: string[]
   env: Record<string, string>
