@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { isAbsolute, win32 } from 'node:path'
 
 // Why a program did not start, in words for the user that say what they do about it: the CLI of an agent that Windows
@@ -100,6 +101,13 @@ export function notStarted(said: string, wanted: string): NotStarted | null {
   if (NOT_ASKED.has(code))
     return new NotStarted(
       `Windows could not ask Microsoft whether ${name} is safe, so it did not start it ${error}. Look whether this computer is online. The program: ${program}`,
+      'little',
+    )
+  // In the guard Windows says of a damaged program too that it is not there. Tried again a little, as it may have come
+  // back just now, like while it was updated.
+  if (GONE.has(code) && existsSync(program))
+    return new NotStarted(
+      `Windows cannot run ${name}, although it is there: its file is damaged, or made for another kind of computer ${error}. Install it again, then try again. The program: ${program}`,
       'little',
     )
   if (GONE.has(code))

@@ -14,11 +14,16 @@ import { makeOwnFolder, removeTree } from './own-files.ts'
 // data folder of Vecdo, which only its own agent and its own checks change, and which nothing outside the guard uses.
 // The folder goes when the folder of the task is gone.
 
+const PNPM_CACHE = 'pnpm-cache'
+
 /** The variables by which each tool takes another folder, and the name of that folder. */
 const TOOLS = {
   npm_config_cache: 'npm',
   // pnpm: its store, and the versions of itself that a package.json asks for. Corepack keeps those that it starts.
   PNPM_HOME: 'pnpm',
+  // What pnpm 11 knows of the packages. In that AppData Windows lets it rename no file, and pnpm tries that for a minute
+  // after all its work is done, before it ends (seen on the same Windows on 2026-12-27).
+  pnpm_config_cache_dir: PNPM_CACHE,
   COREPACK_HOME: 'corepack',
   // Not YARN_CACHE_FOLDER: it goes before the settings of a repository that keeps its packages in itself (`.yarn/cache`),
   // whose new ones would then be missing in its commits. Yarn 1 knows only that one, and downloads anew as before.
@@ -28,12 +33,23 @@ const TOOLS = {
   GOCACHE: 'go-build',
 } as const
 
-/** The variables that send the tools to `folder`. */
-export const cachesIn = (folder: string): Record<string, string> =>
-  Object.fromEntries(Object.entries(TOOLS).map(([variable, name]) => [variable, join(folder, name)]))
-
 /** Beside the folder of each task, where nothing in the guard writes: which folder it belongs to. */
 const OF = '.of'
+
+/** The variables that send the tools to `folder`. */
+export function cachesIn(folder: string): Record<string, string> {
+  const variables = Object.entries(TOOLS).map(([variable, name]) => [variable, join(folder, name)])
+  // The name for pnpm 10 and before. npm warns about it each time, so only a task that works with pnpm has it.
+  if (usesPnpm(folder)) variables.push(['npm_config_cache_dir', join(folder, PNPM_CACHE)])
+  return Object.fromEntries(variables)
+}
+
+/** Whether the task that the caches in `folder` belong to installs its packages with pnpm. */
+function usesPnpm(folder: string): boolean {
+  const note = `${folder}${OF}`
+  return existsSync(note) && existsSync(join(readFileSync(note, 'utf8'), 'pnpm-lock.yaml'))
+}
+
 const SWEEP_MS = 60 * 60_000
 const sweptAt = new Map<string, number>()
 

@@ -42,3 +42,15 @@ test('the tools hear of the folder by their own variables, in the guard of Windo
   const without = networkEnvironment({ proxy: '127.0.0.1:1', bin: null }, 'vecdo-windows.exe', {})
   expect(Object.keys(without)).not.toContain('npm_config_cache')
 })
+
+test('pnpm keeps what it knows of the packages there too, by the name that each of its versions reads', () => {
+  const root = join(temporaryFolder(), 'caches')
+  const task = temporaryFolder()
+  const folder = cachesOf(root, task) as string
+  const kept = join(folder, 'pnpm-cache')
+  // Of the name for pnpm 10 and before, npm says each time that it does not know it.
+  expect(cachesIn(folder)).toMatchObject({ pnpm_config_cache_dir: kept })
+  expect(cachesIn(folder)).not.toHaveProperty('npm_config_cache_dir')
+  writeFileSync(join(task, 'pnpm-lock.yaml'), '')
+  expect(cachesIn(folder)).toMatchObject({ pnpm_config_cache_dir: kept, npm_config_cache_dir: kept })
+})

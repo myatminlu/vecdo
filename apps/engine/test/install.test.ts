@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { detectCli } from '../src/agent-process.ts'
 import { startEngine } from '../src/engine.ts'
 import { findGit, type Installing, install } from '../src/install.ts'
 import {
@@ -301,6 +302,16 @@ test('a native shell installer uses the maker’s allowed redirect and a .sh fil
   expect(ran[0]?.file).toMatch(/codex-.*\.sh$/)
 })
 
+test('a program that an installer left broken does not stand in the way of the next one', async () => {
+  const { options } = await installing({ [SCRIPTS.claude.address]: script("console.log('Installed')") })
+  // As a restart of Vecdo leaves it when it ends the installer: there, but no whole program.
+  const half = join(options.dataDir, process.platform === 'win32' ? 'claude.exe' : 'claude')
+  writeFileSync(half, Buffer.alloc(100, 'M'), { mode: 0o755 })
+  options.adapters.claude.detect = () => detectCli('claude', half)
+  await expect(options.adapters.claude.detect()).rejects.toThrow(/^spawn /)
+  expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
+})
+
 test('updating reuses the native updater, while an external binary is left to its installer', async () => {
   const { options, asked } = await installing({})
   const program = join(options.dataDir, 'claude')
@@ -332,6 +343,30 @@ test('an updater is done when it ends, also when a program that it left holds it
   })
   expect(await install({ what: 'claude', update: true }, options)).toEqual({ ok: true, output: 'Updated' })
 }, 30_000)
+
+test('a CLI that does not start any more after its update is not told as one that is missing', async () => {
+  const folder = temporaryFolder()
+  const marker = join(folder, 'updated')
+  const echo = echoAdapter()
+  const codex = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    detect: async () => {
+      if (existsSync(marker)) throw new Error('spawn UNKNOWN')
+      return { path: join(folder, 'codex'), version: '1.0.0' }
+    },
+    canUpdateCli: () => true,
+    updateCli: () => [process.execPath, '-e', `require('node:fs').writeFileSync(process.argv[1], '')`, marker],
+  } satisfies Adapters['codex']
+  const adapters = { echo, claude: echo, antigravity: echo, codex }
+  const engine = await startEngine(join(folder, 'engine'), adapters, { secrets: memorySecrets() })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toEqual({
+    ok: false,
+    output: expect.stringMatching(/^Codex is installed, but this computer does not start it \(spawn UNKNOWN\)/),
+  })
+})
 
 test('the idle updater honors the setting and publishes the models from the updated CLI', async () => {
   const folder = temporaryFolder()

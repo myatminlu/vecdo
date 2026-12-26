@@ -3,7 +3,8 @@
 //! `vecdo-windows trash <path>` moves one file or folder there, and never deletes anything for good: Windows itself does
 //! that without a word with what the Recycle Bin does not take, like something that is larger than it, on a drive without
 //! one, or where the user turned it off. So it is asked before each item whether it goes to the Recycle Bin
-//! (`PreDeleteItem`, in the same way as Chromium), and else nothing happens and the user hears why.
+//! (`PreDeleteItem`, in the same way as Chromium), and else nothing happens and the user hears why. Of a file that is
+//! larger than the Recycle Bin the answer to that is wrong, so its size is compared first (`largest_in_the_bin`).
 //!
 //! `vecdo-windows size <path>` says how many bytes a file or a folder has, without following a link out of it.
 
@@ -30,14 +31,20 @@ use windows::Win32::UI::Shell::{
     TSF_DELETE_RECYCLE_IF_POSSIBLE,
 };
 use windows::core::{Error, HRESULT, PCWSTR, Ref, Result as Outcome, implement};
-use windows_sys::Win32::Foundation::{CloseHandle, FALSE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FALSE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+    FILE_SHARE_WRITE, FileIdInfo, GetDiskFreeSpaceExW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+    OPEN_EXISTING, VOLUME_NAME_GUID,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW,
 };
 
 const NOT_TAKEN: &str = "the Recycle Bin does not take it: it is too big for it, its drive has none, or it is turned off. Windows would delete it for good, so it stays where it is";
+/// Where the settings of the Recycle Bin are, those of the user and those of a rule of the computer.
+const SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion";
 /// ERROR_SHARING_VIOLATION as an HRESULT.
 const SHARING_VIOLATION: HRESULT = HRESULT(0x8007_0020_u32 as i32);
 
@@ -124,7 +131,16 @@ pub fn recycle(path: &OsStr) -> Result<(), String> {
     if !is_whole(path) {
         return Err("it is no whole path on a drive of this computer".into());
     }
+    recycle_below(path, largest_in_the_bin(path))
+}
+
+/// The same for a whole path, with the bytes from which on the Recycle Bin does not take a file.
+fn recycle_below(path: &OsStr, limit: u64) -> Result<(), String> {
     let asked = identity(path).ok_or("it is not there, or Windows does not let this user look at it")?;
+    // Windows says itself that a folder is too large, and the size of one is not told here.
+    if fs::symlink_metadata(path).map_err(|error| error.to_string())?.len() >= limit {
+        return Err(NOT_TAKEN.into());
+    }
     let seen = Rc::new(Seen::default());
     let done = perform(path, &asked, &seen);
     if seen.in_the_bin.get() {
@@ -207,6 +223,70 @@ struct Identity(u64, [u8; 16]);
 
 /// Of the link itself, not of what it points to. `None` when nothing is there.
 fn identity(path: &OsStr) -> Option<Identity> {
+    with_handle(path, |handle| {
+        let mut info: FILE_ID_INFO = unsafe { zeroed() };
+        let read = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                &mut info as *mut FILE_ID_INFO as *mut c_void,
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        (read != FALSE).then_some(Identity(info.VolumeSerialNumber, info.FileId.Identifier))
+    })
+}
+
+/// How large the Recycle Bin of the drive of `path` is, in bytes: as the user or a rule of the computer set it, and
+/// where nothing says so, a twentieth of the drive, which is less than Windows takes by itself. Windows deletes a file
+/// that is larger for good, although it says before that it goes there, as a Windows 11 of GitHub did on 2026-12-27. 0
+/// where no drive is known, which has none.
+fn largest_in_the_bin(path: &OsStr) -> u64 {
+    let Some(volume) = with_handle(path, volume_of) else { return 0 };
+    let mut all = 0;
+    let read = unsafe { GetDiskFreeSpaceExW(with_zero(volume.as_ref()).as_ptr(), null_mut(), &mut all, null_mut()) };
+    if read == FALSE {
+        return 0;
+    }
+    let id = volume.trim_start_matches(r"\\?\Volume").trim_end_matches('\\');
+    let set = number_in(HKEY_CURRENT_USER, &format!(r"{SETTINGS}\Explorer\BitBucket\Volume\{id}"), "MaxCapacity");
+    let mut largest = set.map_or(all / 20, |megabytes| u64::from(megabytes) * 1024 * 1024);
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if let Some(percent) = number_in(root, &format!(r"{SETTINGS}\Policies\Explorer"), "RecycleBinSize") {
+            largest = largest.min(all / 100 * u64::from(percent.min(100)));
+        }
+    }
+    largest
+}
+
+/// The drive that a file is on, by the name that Windows gave it: `\\?\Volume{…}\`.
+fn volume_of(handle: HANDLE) -> Option<String> {
+    let mut name = vec![0u16; 32 * 1024];
+    let length = unsafe { GetFinalPathNameByHandleW(handle, name.as_mut_ptr(), name.len() as u32, VOLUME_NAME_GUID) };
+    let name = String::from_utf16_lossy(name.get(..length as usize)?);
+    let end = name.starts_with(r"\\?\Volume{").then(|| name.find('}'))??;
+    Some(format!(r"{}\", &name[..=end]))
+}
+
+fn number_in(root: HKEY, key: &str, value: &str) -> Option<u32> {
+    let (key, value) = (with_zero(key.as_ref()), with_zero(value.as_ref()));
+    let (mut number, mut length) = (0u32, size_of::<u32>() as u32);
+    let read = unsafe {
+        RegGetValueW(
+            root,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            &mut number as *mut u32 as *mut c_void,
+            &mut length,
+        )
+    };
+    (read == ERROR_SUCCESS).then_some(number)
+}
+
+/// What `look` finds of the file, the folder or the link itself at `path`. `None` when nothing is there.
+fn with_handle<T>(path: &OsStr, look: impl FnOnce(HANDLE) -> Option<T>) -> Option<T> {
     let mut whole = OsString::from(r"\\?\");
     whole.push(path);
     let name = with_zero(&whole);
@@ -224,17 +304,9 @@ fn identity(path: &OsStr) -> Option<Identity> {
     if handle == INVALID_HANDLE_VALUE {
         return None;
     }
-    let mut info: FILE_ID_INFO = unsafe { zeroed() };
-    let read = unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileIdInfo,
-            &mut info as *mut FILE_ID_INFO as *mut c_void,
-            size_of::<FILE_ID_INFO>() as u32,
-        )
-    };
+    let found = look(handle);
     unsafe { CloseHandle(handle) };
-    (read != FALSE).then_some(Identity(info.VolumeSerialNumber, info.FileId.Identifier))
+    found
 }
 
 fn with_zero(text: &OsStr) -> Vec<u16> {
@@ -296,6 +368,20 @@ mod tests {
         assert_eq!(recycle(inside.as_os_str()), Ok(()));
         assert!(!file.exists() && !inside.exists() && here.exists());
         assert!(recycle(file.as_os_str()).unwrap_err().contains("not there"));
+        fs::remove_dir_all(&here).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_larger_than_the_recycle_bin_stays() {
+        let here = folder("large");
+        let file = here.join("film.mp4");
+        fs::write(&file, "0123456789").unwrap();
+        assert_eq!(recycle_below(file.as_os_str(), 10), Err(NOT_TAKEN.into()));
+        assert_eq!(fs::read(&file).unwrap().len(), 10);
+        let largest = largest_in_the_bin(file.as_os_str());
+        assert!(largest > 1024 * 1024, "{largest}");
+        assert_eq!(largest_in_the_bin(OsStr::new(r"C:\not there")), 0);
+        assert_eq!(recycle_below(file.as_os_str(), 11), Ok(()));
         fs::remove_dir_all(&here).unwrap();
     }
 

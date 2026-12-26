@@ -47,7 +47,15 @@ test('in the guard the number of the error says the same, and what the guard say
     retry: 'never',
     message: expect.stringContaining('Windows does not trust claude.exe and blocks it (Windows error 4551)'),
   })
-  expect(notStarted(inGuard(2), CLAUDE)?.retry).toBe('little')
+  expect(notStarted(inGuard(2), CLAUDE)).toMatchObject({
+    retry: 'little',
+    message: expect.stringContaining('claude.exe is not there any more'),
+  })
+  // Of a damaged one it says the same there.
+  expect(notStarted(inGuard(2), process.execPath)).toMatchObject({
+    retry: 'little',
+    message: expect.stringContaining('although it is there: its file is damaged'),
+  })
   // A rule against the container itself is about no program.
   const none =
     'Could not start the program in the guard: backend_error: failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x800704EC). Windows blocked creation of the requested sandbox because of an IT-managed policy rule (ERROR_ACCESS_DISABLED_BY_POLICY, 1260).'
