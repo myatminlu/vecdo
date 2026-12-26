@@ -122,9 +122,10 @@ console.log('▸ Edge is the only browser, as on a new computer')
 shell(
   "$apps = 'HKLM:\\SOFTWARE\\RegisteredApplications'; (Get-Item $apps).Property | Where-Object { $_ -match 'Chrome|Firefox' } | ForEach-Object { Remove-ItemProperty $apps $_; $_ }",
 )
-// The first questions of Windows 11 itself, which cover the desktop of the runner.
+// The first questions of Windows 11 itself, which cover the desktop of the runner. That one of these programs does not
+// run is no error.
 shell(
-  "$oobe = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\OOBE'; New-Item -Force $oobe | Out-Null; Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord; Get-Process WWAHost, UserOOBEBroker, WebExperienceHostApp -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force -ErrorAction SilentlyContinue }",
+  "$oobe = 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\OOBE'; New-Item -Force $oobe | Out-Null; Set-ItemProperty $oobe DisablePrivacyExperience 1 -Type DWord; Get-Process WWAHost, UserOOBEBroker, WebExperienceHostApp -ErrorAction SilentlyContinue | ForEach-Object { $_.ProcessName; Stop-Process $_ -Force -ErrorAction SilentlyContinue }; exit 0",
 )
 console.log(execFileSync(join(JOURNEY, 'bin', 'desk.exe'), ['windows'], { encoding: 'utf8' }).slice(0, 3_000))
 
