@@ -41,8 +41,10 @@ const PASSES = new Set([32, 33, 8, 1455])
 /** What the helper says of a program that Windows did not start, outside the guard (main.rs) and in it (guard.rs). */
 const OUTSIDE = /^Could not start (?:"([^"]*)"|(\S+))[^\n]*: Windows error (\d+)\s*$/m
 const IN_GUARD = /^Could not start the program in the guard: ([^\n]*)/m
-/** An error of Windows as an HRESULT, like 0x800704EC for 1260. */
-const HRESULT = /\b0x8007([0-9a-f]{4})\b/i
+/** The number in it when Windows did not start the program there, as MXC writes it (launch_diagnostics.rs of its SDK). */
+const NOT_IN_GUARD = /\bWIN32_ERROR\((\d+)\)/
+/** What MXC says when a rule of the computer lets it make no container: 1260 again, as an HRESULT, and of no program. */
+const NO_GUARD = /security environment: .*\b0x800704EC\b/i
 
 const nameOf = (path: string) => win32.basename(path).toLowerCase()
 
@@ -56,8 +58,8 @@ function failureIn(said: string, program: string): { program: string; code: numb
     const named = outside[1] ?? outside[2] ?? ''
     return [nameOf(program), HELPER].includes(nameOf(named)) ? { program: named, code: Number(outside[3]) } : null
   }
-  const code = HRESULT.exec(IN_GUARD.exec(said)?.[1] ?? '')
-  return code ? { program, code: Number.parseInt(code[1] ?? '', 16) } : null
+  const code = NOT_IN_GUARD.exec(IN_GUARD.exec(said)?.[1] ?? '')
+  return code ? { program, code: Number(code[1]) } : null
 }
 
 /**
@@ -65,6 +67,11 @@ function failureIn(said: string, program: string): { program: string; code: numb
  * better itself, like which program keeps a file. The most important first: a chat shows only the beginning of it.
  */
 export function notStarted(said: string, wanted: string): NotStarted | null {
+  if (NO_GUARD.test(IN_GUARD.exec(said)?.[1] ?? ''))
+    return new NotStarted(
+      'A rule of this computer does not let Vecdo make its data guard, in which agents work (Windows error 1260). Ask who looks after this computer to allow it, then try again.',
+      'never',
+    )
   const failure = failureIn(said, wanted)
   if (!failure) return null
   const { program, code } = failure

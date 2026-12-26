@@ -34,10 +34,26 @@ test('one that is being updated is tried as often as before, and what nobody kno
 })
 
 test('in the guard the number of the error says the same, and what the guard says better itself stays', () => {
-  const blocked = 'Could not start the program in the guard: This program is blocked by group policy. (0x800704EC)'
-  expect(notStarted(blocked, CLAUDE)).toMatchObject({
+  // As it is on a real Windows, with the helper of today.
+  const inGuard = (code: number, words = `CreateProcessW failed with error code ${code} (0x${code.toString(16)}).`) =>
+    `Could not start the program in the guard: backend_error: ${words} (CreateProcessW(PROC_THREAD_ATTRIBUTE_SECURITY_ENVIRONMENT) failed: WIN32_ERROR(${code}) (working directory: C:\\shop (from process.cwd)))\r\n`
+  const ruled =
+    'Windows blocked the sandboxed process launch because of an IT-managed policy rule (ERROR_ACCESS_DISABLED_BY_POLICY, 1260). Contact your system administrator to allow the target executable to run in an MXC sandbox.'
+  expect(notStarted(inGuard(1260, ruled), CLAUDE)).toMatchObject({
     retry: 'never',
     message: expect.stringContaining('A rule of this computer blocks claude.exe (Windows error 1260)'),
+  })
+  expect(notStarted(inGuard(4551), CLAUDE)).toMatchObject({
+    retry: 'never',
+    message: expect.stringContaining('Windows does not trust claude.exe and blocks it (Windows error 4551)'),
+  })
+  expect(notStarted(inGuard(2), CLAUDE)?.retry).toBe('little')
+  // A rule against the container itself is about no program.
+  const none =
+    'Could not start the program in the guard: backend_error: failed to create the process security environment: CreateProcessSecurityEnvironment failed (HRESULT = 0x800704EC). Windows blocked creation of the requested sandbox because of an IT-managed policy rule (ERROR_ACCESS_DISABLED_BY_POLICY, 1260).'
+  expect(notStarted(none, CLAUDE)).toMatchObject({
+    retry: 'never',
+    message: expect.stringMatching(/^A rule of this computer does not let Vecdo make its data guard/),
   })
   const held =
     'Could not start the program in the guard: msedge.exe (process 4711) keeps a file to itself that the guard has to protect. The file: C:\\x (0x80070020)'
