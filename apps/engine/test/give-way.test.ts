@@ -119,20 +119,17 @@ test.runIf(allowed && process.platform !== 'win32')('a command gives way in the 
 })
 
 const helper = windowsHelper()
-const guard: Guard | null = onMac
-  ? macGuard
-  : helper && (await windowsHasGuard(helper))
-    ? windowsGuard(helper, join(temporaryFolder(), 'policies'))
-    : null
+const guarded = onMac || (helper !== null && (await windowsHasGuard(helper)))
 
-test.runIf(allowed && guard !== null)('an agent and a check give way in the data guard too', async () => {
+test.runIf(allowed && guarded)('an agent and a check give way in the data guard too', async () => {
+  const guard: Guard = helper ? windowsGuard(helper, join(temporaryFolder(), 'policies')) : macGuard
   const one = family()
-  const command = (guard as Guard)(one.command, [one.folder])
+  const command = guard(one.command, [one.folder])
   const agent = new AgentProcess(command, { cwd: one.folder, env: process.env })
   expect(await one.look(), agent.stderr).toEqual([true, true])
   await agent.finish()
   const two = family()
-  const check = runCheck(two.line, two.folder, guard as Guard, [two.folder], never)
+  const check = runCheck(two.line, two.folder, guard, [two.folder], never)
   expect(await two.look()).toEqual([true, true])
   expect(await check).toMatchObject({ ok: true, output: 'done' })
 })
