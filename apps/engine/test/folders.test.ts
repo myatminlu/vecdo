@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
@@ -410,3 +410,34 @@ test('the files of a folder without git are kept without compression, those of a
   await other.say('more.md=More')
   expect(keptSize(join(repository.path, '.git'), join(other.workspace.path, 'data.txt'))).toBeLessThan(big.length / 10)
 })
+
+test('large files that do not change are kept once, however many turns and tasks there are', async () => {
+  const { client, dataDir, task } = await setup()
+  // Above `core.bigFileThreshold` of Vecdo's own repositories, so that git keeps each in a pack of its own.
+  const size = 11 * 1024 * 1024
+  const folder = plainFolder()
+  writeFileSync(join(folder, 'teaser.mp4'), randomBytes(size))
+  const project = await client.request('project.add', { id: randomUUID(), path: folder })
+  const { workspace, say } = await task(project.id, 'Video')
+  // One that the agent made and nobody committed, too.
+  writeFileSync(join(workspace.path, 'render.mp4'), randomBytes(size))
+  await say('note.md=1')
+  const taken = () => [bytesIn(join(dataDir, 'folders')), bytesIn(join(dataDir, 'backups'))]
+  const [history = 0, backups = 0] = taken()
+  expect(history).toBeGreaterThan(2 * size)
+  expect(backups).toBeGreaterThan(2 * size)
+  for (const text of ['note.md=2', 'note.md=3', 'note.md=4']) await say(text)
+  // Another task takes the folder as it is, and the first one is put into it.
+  await (await task(project.id, 'Second')).say('other.md=1')
+  await client.request('workspace.apply', { id: workspace.id })
+  await say('note.md=5')
+  const [historyAfter = 0, backupsAfter = 0] = taken()
+  expect(historyAfter - history).toBeLessThan(size / 10)
+  expect(backupsAfter - backups).toBeLessThan(size / 10)
+})
+
+/** The bytes of all files below a folder. */
+const bytesIn = (folder: string): number =>
+  readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .reduce((sum, entry) => sum + statSync(join(entry.parentPath, entry.name)).size, 0)

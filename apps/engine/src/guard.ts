@@ -1372,17 +1372,41 @@ function reachKept(own: string[], open: string[]): string {
 }
 
 /**
- * A command with its own temporary folder, and with Docker through the filter of its task, where it has one: env takes a
- * first word with `=` for a variable, so then it is run by sh.
+ * A command with its own temporary folder, with Docker through the filter of its task, where it has one, and with `more`
+ * variables: env takes a first word with `=` for a variable, so then it is run by sh.
  */
-function withTemporary(command: string[], folder: string | null, docker: string | null = null): string[] {
+function withTemporary(
+  command: string[],
+  folder: string | null,
+  docker: string | null = null,
+  more: Record<string, string> = {},
+): string[] {
   const variables = [
     ...(folder === null ? [] : [`TMPDIR=${folder}/`]),
     ...(docker === null ? [] : dockerVariables(docker, folder)),
+    ...Object.entries(more).map(([name, value]) => `${name}=${value}`),
   ]
   if (variables.length === 0) return command
   const program = (command[0] ?? '').includes('=') ? ['/bin/sh', '-c', 'exec "$0" "$@"'] : []
   return ['/usr/bin/env', ...variables, ...program, ...command]
+}
+
+/**
+ * No upkeep of git by itself in a guard that keeps the packs of the repositories (`keptHistory`, `windowsHistory`). After
+ * a commit, a merge, a rebase or a fetch, git starts `git maintenance run --auto`, which writes the packs together into a
+ * new one and then takes the old ones away. There it may not, so that nothing was freed, and it began anew after the
+ * next commit: in a folder without git with 6 GB of videos each commit of one line took another 6 GB of the disk, until
+ * its history had 54 GB (measured on 2026-12-26). Outside the guard git goes on with it, like the user's own and the
+ * fetches of the engine, and there it takes the old packs away.
+ *
+ * With `gc.auto` too, for a git before 2.29, which starts `git gc --auto`, and for that command itself. In the variable of
+ * `git -c`, after what the user's own has, which every version of git reads, in the form that all of them know. Not as
+ * GIT_CONFIG_KEY_0 and the like: a CLI that leaves variables with KEY in their names out of its commands, as Codex can,
+ * would leave only their number, and then no git command works.
+ */
+export function withoutUpkeep(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const own = variable(env, 'GIT_CONFIG_PARAMETERS')
+  return { GIT_CONFIG_PARAMETERS: `${own && `${own} `}'maintenance.auto=false' 'gc.auto=0'` }
 }
 
 /**
@@ -1499,7 +1523,8 @@ export const macGuard: Guard = (
     // The places through which programs of the user take orders: last, so that no open folder lets anything through.
     keptOut(),
   ].join('\n')
-  return ['/usr/bin/sandbox-exec', '-p', profile, ...withTemporary(command, temporary?.named ?? null, docker)]
+  const run = withTemporary(command, temporary?.named ?? null, docker, withoutUpkeep())
+  return ['/usr/bin/sandbox-exec', '-p', profile, ...run]
 }
 
 /**
@@ -2137,10 +2162,9 @@ function windowsGuardThrough(
       sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    const reach = network
-      ? { environment: networkEnvironment(network, helper), path: network.bin ? [network.bin] : [] }
-      : {}
-    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, ...reach }), { mode: 0o600 })
+    const environment = { ...withoutUpkeep(), ...(network ? networkEnvironment(network, helper) : {}) }
+    const path = network?.bin ? [network.bin] : []
+    writeFileSync(file, JSON.stringify({ writable: open, closed, unreadable, environment, path }), { mode: 0o600 })
     return [helper, 'run', '--guard', file, '--', ...command]
   }
   if (network) guard.through = (proxy) => windowsGuardThrough(helper, folder, home, { ...network, proxy }, sealed)
