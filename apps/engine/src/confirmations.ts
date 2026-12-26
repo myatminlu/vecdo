@@ -18,6 +18,8 @@ import { clock } from './vecdo-bot-board.ts'
 
 /** How long a terminal waits for the yes. */
 const WAIT_MS = 10 * 60_000
+/** How long Vecdo Bot waits for the app that sent the message in which the user asked for it, which answers by itself. */
+const ASKED_WAIT_MS = 60_000
 /** Whose values are never shown: a key of an API, the variables and headers of a server. */
 const SECRET = /key|token|secret|password|authorization|env|headers/i
 const DETAIL_MAX = 2_000
@@ -53,9 +55,15 @@ export class Confirmations {
 
   /**
    * Waits until the user says yes in an app, and gives the app that said so, with its signature when the request needs
-   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed.
+   * one. A no, a terminal that went away and too long a wait end it with an error, and nothing was changed. `asked`: the
+   * user asked Vecdo Bot for it with this message (in-their-place.ts), so the app that they wrote it in says yes itself.
    */
-  ask(from: object, method: string, params: unknown): Promise<{ by: string; proof: Proof | undefined }> {
+  ask(
+    from: object,
+    method: string,
+    params: unknown,
+    asked?: Confirmation['asked'],
+  ): Promise<{ by: string; proof: Proof | undefined }> {
     const id = randomUUID()
     const { title, detail } = describe(this.#store, method, params)
     const confirmation = {
@@ -66,12 +74,19 @@ export class Confirmations {
       detail,
       proven: isProven(method),
       at: Date.now(),
+      ...(asked ? { asked } : {}),
     }
+    const late = asked
+      ? 'The app of the owner has to sign this, and none did, so it is probably closed. Nothing was changed. It is done when they write it again with the app open.'
+      : 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#drop(id)
-        reject(new RequestError('unauthorized', 'Nobody confirmed it in the Vecdo app in time. Nothing was changed.'))
-      }, this.#waitMs)
+      const timer = setTimeout(
+        () => {
+          this.#drop(id)
+          reject(new RequestError('unauthorized', late))
+        },
+        asked ? Math.min(ASKED_WAIT_MS, this.#waitMs) : this.#waitMs,
+      )
       timer.unref()
       this.#waiting.set(id, { confirmation, from, resolve, reject, timer })
       this.#changed()

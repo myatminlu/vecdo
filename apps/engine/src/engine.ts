@@ -59,6 +59,7 @@ import {
 import { Hub } from './hub.ts'
 import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
+import { InTheirPlace } from './in-their-place.ts'
 import { type CliFamily, ensureCliReady, install } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
@@ -573,6 +574,14 @@ export async function startEngine(
   })
   decisions.useGate(authority)
   vecdoBot.useGate(authority)
+  // What Vecdo Bot does in the place of the user, decided in one place for all of its tools.
+  const inTheirPlace = new InTheirPlace({
+    ...{ store, bot: vecdoBot, authority, checker, now: options.vecdoBot?.now },
+    gate: new OwnerGate({
+      ...{ store, carries: (turnId) => authority.carries(turnId) },
+      fromTerminal: (messageId) => !store.hasWords(messageId),
+    }),
+  })
   // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
   const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
   decisions.useSetAside(setAside)
@@ -1037,6 +1046,7 @@ export async function startEngine(
       cards,
       letDo,
       switches,
+      inTheirPlace,
       computer,
       pauses,
       ideas,

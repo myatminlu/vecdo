@@ -66,6 +66,11 @@ export const Confirmation = z.object({
   detail: z.string().nullable(),
   /** Whether the answer has to be signed (`PROVEN`), with `requestText` of exactly this method and these params. */
   proven: z.boolean(),
+  /**
+   * The message of the user to Vecdo Bot that asked for it (`words`). The app that sent it says yes by itself, because
+   * they said it there already. Without it a terminal asks.
+   */
+  asked: z.object({ messageId: z.uuid(), words: z.string() }).optional(),
   at: z.int(),
 })
 export type Confirmation = z.infer<typeof Confirmation>
@@ -119,6 +124,15 @@ export const PROVEN = [
 ] as const
 export type Proven = (typeof PROVEN)[number]
 export const isProven = (method: string): method is Proven => (PROVEN as readonly string[]).includes(method)
+
+/**
+ * What an app signs of a message that the user writes, beside the message itself (`turn.start`), so that the engine knows
+ * later that they wrote it in an app of theirs: their words are what lets Vecdo Bot and the tasks do what they asked for.
+ */
+export const WORDS = 'turn.words'
+/** A longer message is mostly what somebody passes on, and asks for nothing that needs this. */
+export const MOST_WORDS = 4_000
+export const wordsSubject = (messageId: string, text: string): Subject => ({ what: `words ${messageId}`, value: text })
 
 /**
  * The settings that say what agents, the Decider and Vecdo may do by themselves. Changing one needs an app, and a value
@@ -313,6 +327,12 @@ export function covers(method: string, params: unknown): Subject[] {
     const words = [category, title, rule, read].every((each) => typeof each === 'string')
     if (!words || (projectId !== null && typeof projectId !== 'string')) return []
     return [learnedSubject({ projectId, category, title, rule, covers: read } as LearnedKey)]
+  }
+  if (method === WORDS) {
+    const { id, text } = given
+    return typeof id === 'string' && typeof text === 'string' && text.length <= MOST_WORDS
+      ? [wordsSubject(id, text)]
+      : []
   }
   if (method === 'grant.adopt') return subjects(given.subjects)
   if (method === 'device.accept' || method === 'device.add') {

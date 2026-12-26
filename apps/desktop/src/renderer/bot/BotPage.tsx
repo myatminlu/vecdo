@@ -449,24 +449,27 @@ function BotChat({
 
   /**
    * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
-   * composer is kept, so what is named here only says which ones the window showed.
+   * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
+   * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
    */
   const say = async (
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
     if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
-    await client.request('turn.start', {
+    const params = {
       ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     following.current = true
     happened.fold(true)
   }
@@ -481,7 +484,7 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply)
+      await say(turnId.current, message, null, reply, true)
       turnId.current = null
       setText('')
       setReply(null)

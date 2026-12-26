@@ -9,7 +9,15 @@ import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { botWorker, toldAccess } from './vecdo-bot-rules.ts'
-import { CHECKER_INSTRUCTIONS, checkText, type RuleTold, untrusted } from './vecdo-bot-words.ts'
+import {
+  ASKED_INSTRUCTIONS,
+  type AskedTold,
+  askedText,
+  CHECKER_INSTRUCTIONS,
+  checkText,
+  type RuleTold,
+  untrusted,
+} from './vecdo-bot-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -42,6 +50,14 @@ const unsure = (why: string): BotCheck => ({ says: 'unsure', why })
 type ToCheck = Pick<Decision, 'chatId' | 'category' | 'title' | 'detail' | 'also' | 'backup'> &
   // The turn that asked, where one did: what it was given to do goes with a script.
   Partial<Pick<Decision, 'turnId'>>
+
+type Works = Extract<ReturnType<typeof botWorker>, { model: string }>
+
+/** Something that the user wrote, and when. */
+interface Written {
+  at: number
+  text: string
+}
 
 interface Job {
   family: Family
@@ -100,19 +116,50 @@ export class Checker {
     rule: RuleTold | null = null,
     script: Script | null = null,
   ): Promise<BotCheck> {
-    const worker = botWorker(this.#store, { now: this.#now() })
-    if (this.#closed || stop.aborted) return unsure('It was stopped.')
-    if ('problem' in worker) return unsure('There was no login to check it with.')
+    const worker = this.#worker(stop)
+    if ('says' in worker) return worker
     // Of a task that another chat split off, the user may have said there what they want.
     const main = script && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
     const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId])
     if (!words.written) return unsure('You wrote nothing that it could be compared with.')
-    const { account, model } = worker
-    const { family } = account
+    return this.#ask(turn, worker, CHECKER_INSTRUCTIONS, this.#text(decision, words, rule, script), stop)
+  }
+
+  /**
+   * Whether the user asked, in their own words, for exactly what Vecdo Bot would do in their place (in-their-place.ts).
+   * It sees these words and what would be done as the engine says it, and nothing of what the bot read or wants. Never
+   * fails: what goes wrong is unsure.
+   */
+  async asked(
+    turn: Turn,
+    told: Omit<AskedTold, 'words' | 'heard'> & { words: Written[]; heard: Written[] },
+  ): Promise<BotCheck> {
+    const { signal } = new AbortController()
+    const worker = this.#worker(signal)
+    if ('says' in worker) return worker
+    const text = (words: Written[]) => wordsIn(words.map((one) => this.#store.quoted(turn.chatId, one)))
+    const words = text(told.words)
+    if (!words) return unsure('You wrote nothing that it could be compared with.')
+    return this.#ask(turn, worker, ASKED_INSTRUCTIONS, askedText({ ...told, words, heard: text(told.heard) }), signal)
+  }
+
+  /** The login that it runs with, or why there is none. */
+  #worker(stop: AbortSignal): Works | BotCheck {
+    const worker = botWorker(this.#store, { now: this.#now() })
+    if (this.#closed || stop.aborted) return unsure('It was stopped.')
+    if ('problem' in worker) return unsure('There was no login to check it with.')
+    const { family } = worker.account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))
       return unsure('The program that checks was being updated.')
+    return worker
+  }
+
+  /** Asks it once, in a clean session, for as long as it may take. */
+  async #ask(turn: Turn, worker: Works, instructions: string, text: string, stop: AbortSignal): Promise<BotCheck> {
+    const { account, model } = worker
+    const { family } = account
     const job: Job = { family, run: null }
-    const input = this.#input(worker, this.#text(decision, words, rule, script))
+    const input = this.#input(worker, instructions, text)
     const running = run(this.#adapters[family], input, job, (used) =>
       this.#store.recordUsage({ turnId: turn.id, accountId: account.id, model, kind: 'check', ...used }),
     )
@@ -224,12 +271,12 @@ export class Checker {
     })
   }
 
-  #input({ account, model }: Extract<ReturnType<typeof botWorker>, { model: string }>, text: string): TurnInput {
+  #input({ account, model }: Works, instructions: string, text: string): TurnInput {
     mkdirSync(this.#folder, { recursive: true, mode: 0o700 })
     const no = { allowed: false as const, message: 'You have no tools. Answer from what you were given.' }
     return {
       ...{ account, model, effort: null, key: null, session: null, text },
-      ...{ instructions: CHECKER_INSTRUCTIONS, withoutConversation: '', attachments: [] },
+      ...{ instructions, withoutConversation: '', attachments: [] },
       // Of the hub alone, and there is no hub: its CLI gives it no tool of its own either.
       ...{ cwd: this.#folder, writable: [], readOnly: true, onlyHub: true, hub: null, direct: [] },
       skills: { user: null, project: null, builtin: null, off: [] },
@@ -239,6 +286,19 @@ export class Checker {
       log: () => {},
     }
   }
+}
+
+/** What they wrote, the oldest first, as much of the newest as fits. */
+function wordsIn(words: readonly Written[]): string {
+  const parts: string[] = []
+  let letters = 0
+  for (const { at, text } of words.toSorted((a, b) => b.at - a.at)) {
+    const part = `(${clock(at)}) ${withoutSecrets(text).trim()}`
+    letters += part.length
+    if (letters > LETTERS && parts.length > 0) break
+    parts.push(part.slice(0, LETTERS))
+  }
+  return parts.toReversed().join('\n\n')
 }
 
 /**

@@ -367,10 +367,12 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
+  /** `typed`: the user wrote it in the box, and it was not put together for them (`EngineClient.write`). */
   const say = async (
     message: Outgoing,
     account: Account | null = next?.account ?? null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     if (!next || !account) {
       throw new Error(
@@ -380,11 +382,12 @@ export function TaskView({
       )
     }
     turnId.current ??= crypto.randomUUID()
-    await client.request('turn.start', {
+    const params = {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     turnId.current = null
     setAbout(null)
   }
@@ -395,7 +398,7 @@ export function TaskView({
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) throw new Error('Choose an available account and model first.')
-    await client.request('turn.start', {
+    await client.write({
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
@@ -435,7 +438,7 @@ export function TaskView({
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other, reply)
+        await say(message, other, reply, true)
         if (!running) setPicked(null)
       }
       setText('')

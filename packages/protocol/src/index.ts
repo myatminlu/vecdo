@@ -4747,6 +4747,8 @@ export const methods = {
         .array(TextChip)
         .max(MESSAGE_FILES + MESSAGE_FOLDERS)
         .optional(),
+      /** The signature of the app over what the user wrote (`WORDS`), which `EngineClient` adds. */
+      signed: Proof.optional(),
     }),
     result: Turn,
   },
