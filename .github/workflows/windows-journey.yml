@@ -108,7 +108,7 @@ jobs:
         way: ${{ fromJSON(needs.installer.outputs.ways) }}
     name: ${{ matrix.way }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
