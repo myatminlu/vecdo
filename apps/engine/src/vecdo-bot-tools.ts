@@ -34,7 +34,7 @@ import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
-import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -563,8 +563,7 @@ export class BotTools {
     const main = mainOf(this.#store, task.workspace) ?? task
     const name = `"${inLine(main.workspace.name, 80)}"`
     if (main.workspace.archivedAt !== null) throw new BotRefused(`${name} is archived.`)
-    if (main.chat.status === 'paused' || this.#store.held(main.chat.id))
-      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+    if (main.chat.status === 'paused' || this.#store.held(main.chat.id)) throw new BotRefused(pausedNote(name))
     return main
   }
 
@@ -605,8 +604,7 @@ export class BotTools {
     if (message.length > MESSAGE_LETTERS) throw new BotRefused(`At most ${MESSAGE_LETTERS} letters.`)
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
-    if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(`"${workspace.name}" is paused, and only the owner lets it go on.`)
+    if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(`"${workspace.name}"`))
     if (chat.status === 'waiting')
       throw new BotRefused(
         this.#gate.isAnswering(chat.id)

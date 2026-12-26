@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import {
   type Account,
+  buttonsOf,
   type Chat,
   type ChatStatus,
   type Decision,
+  holdingOf,
   isPaused,
   methods,
   type Params,
   type Project,
+  RESUME_ALL,
   todoOf,
   type VoiceAction,
   type VoiceHere,
@@ -209,7 +212,7 @@ export class VoiceTools {
       .trim()
     const begins = () => {
       if (this.#store.held()) {
-        throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
+        throw new VoiceRefused(`Everything is paused. Nothing new starts before a click on "${RESUME_ALL}".`)
       }
       if (here.start) return this.#turn(here.start, words)
       throw new VoiceRefused('No login is chosen for new tasks.', {
@@ -318,7 +321,11 @@ export class VoiceTools {
       throw new VoiceRefused(`${name} is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      throw new VoiceRefused(`${name} is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
+      // "Pause all" and the stop of Vecdo Bot each have a button of their own, and one does not end the other.
+      const bot = this.#store.heldWithBot(chat.id) ? this.#store.getBot() : null
+      const buttons = buttonsOf(holdingOf(this.#store.getPause(), bot)).map((button) => `"${button}"`)
+      const button = buttons.join(' and ') || 'Continue in its chat'
+      throw new VoiceRefused(`${name} is paused. Only a click lets it go on: ${button}.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)

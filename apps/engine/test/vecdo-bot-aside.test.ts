@@ -203,7 +203,7 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   await task('Beside', 'ask Which? | A | B')
   await has('Beside', 'finished')
   expect(await tell('Go', tool('message_task', { task: 'Loop', message: 'Go on.' }))).toContain(
-    '"Loop" is paused, and only the owner lets it go on.',
+    '"Loop" is paused by the owner, and only they let it go on',
   )
   expect(botInputs().at(-1)?.text).toMatch(/Paused \(1\):\n- [0-9a-f]{8} "Loop"/)
   // It goes on when they say so, knows why it stopped, and is counted anew.

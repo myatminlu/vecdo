@@ -1,5 +1,14 @@
 import type { Tool } from '@modelcontextprotocol/server'
-import { MESSAGE_FILES, MESSAGE_FOLDERS, type ProjectAccess, STATUS_FENCE, type VecdoBot } from '@vecdo/protocol'
+import {
+  buttonsOf,
+  type Holding,
+  MESSAGE_FILES,
+  MESSAGE_FOLDERS,
+  PAUSE_ALL,
+  type ProjectAccess,
+  STATUS_FENCE,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { z } from 'zod'
 import { HUB, STYLE_EVERYWHERE } from './instructions.ts'
 
@@ -211,9 +220,22 @@ Vecdo woke you because of what happened, which stands below. The owner wrote not
 # ENGINE: what happened
 `
 
-/** While the user has stopped the bot and writes to it all the same: it answers, and starts nothing. */
-export const STOPPED_NOTE =
-  'The owner has stopped you and all your tasks. You may answer them, but you cannot start, write to or stop a task until they press Resume.'
+/**
+ * While the user holds the bot with its tasks and writes to it all the same: it answers, and starts nothing. It says which
+ * of the two holds there are and names the button of each as the app shows it, because one does not end the other.
+ */
+export function heldNote(holding: Holding): string {
+  const holds = [
+    holding.all !== null && `The owner has paused everything with "${PAUSE_ALL}".`,
+    holding.bot !== null && 'The owner has stopped you and all your tasks.',
+  ].filter(Boolean)
+  const buttons = buttonsOf(holding).map((button) => `"${button}"`)
+  return `${holds.join(' ')} You may answer them, but you cannot start, write to or stop a task until they press ${buttons.join(' and ')} in the app.`
+}
+
+/** Why it may not write to a task that the user paused, with how that one goes on. */
+export const pausedNote = (name: string): string =>
+  `${name} is paused by the owner, and only they let it go on, with Continue in its chat.`
 
 /** Words of a task or of something it read, so that no line of them can be taken for one of Vecdo. */
 export const untrusted = (text: string): string =>

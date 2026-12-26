@@ -482,7 +482,8 @@ export class Authority {
     const without = chatId ? this.#store.withoutAsking(chatId) : this.#store.handedEverything() !== null
     if (!without && this.#store.getSettings().vecdoBot?.answers !== true) return 'Vecdo Bot does not answer for you.'
     const { stopped, halted } = this.#store.getBot()
-    if (stopped || this.#store.held()) return 'Vecdo Bot is stopped.'
+    if (stopped) return 'Vecdo Bot is stopped.'
+    if (this.#store.held()) return 'Everything is paused.'
     return halted && `Vecdo Bot answers nothing now: ${halted.why}`
   }
 
@@ -1006,7 +1007,7 @@ export class Authority {
     return turn ? this.carries(turn.id) : null
   }
 
-  /** The same in one turn of the bot, also after a restart. */
+  /** The same in one turn of the bot, also after a restart, for what it does there because of words of the user (`OwnerGate`). */
   carries(turnId: string): string | null {
     return this.#store.carriedBy(turnId)
   }

@@ -1280,6 +1280,25 @@ export function letDoWords(
     : `${what}They have looked at it, and let you do exactly this, once, within a day. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, leave it, and say why. ${then}`
 }
 
+/**
+ * In the chat of a turn that was told to stop and did not end in time (`Running.leave` of runner.ts), so it ended without
+ * what worked on it. `there`: its agent may still be there and change files.
+ */
+export function didNotEnd(withinMs: number, paused: boolean, there: boolean): string {
+  const seconds = `${Math.max(1, Math.round(withinMs / 1000))} seconds`
+  const how = paused ? 'paused' : 'stopped'
+  return there
+    ? `The agent did not end within ${seconds} after Vecdo told it to, so the task is ${how} without waiting for it. It may still change files, so nothing new starts in this chat before it has ended, and Vecdo says here when it has. If that takes long, restart the computer.`
+    : `What Vecdo does at the end of this turn takes longer than ${seconds}, so the task is ${how} without waiting for it. No agent works on it any more.`
+}
+
+/** When that agent has ended after all. */
+export const HAS_ENDED = 'The agent that did not end when it was told to has ended now, so the task can go on.'
+
+/** Why nothing starts in a chat meanwhile. */
+export const STILL_THERE =
+  'The last agent of this task did not end when Vecdo told it to, and it may still change files. Nothing new starts here before it has ended, and the chat says when it has. If that takes long, restart the computer.'
+
 /** Why a task pauses, for the user, when it may spend nothing more with a key and they are not asked. */
 export const spendAside = (label: string): string =>
   `It works with "${label}", which costs money, and only you decide how much more it may spend. That is on your list.`

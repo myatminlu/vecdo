@@ -2655,10 +2655,22 @@ export class Store {
   }
 
   /**
+   * What works on `turn` did not end when it was told to, so the turn ended without it (`Runner`): what it still reports
+   * with this very object is not stored any more, but what Vecdo itself found out after it, like files that it kept.
+   */
+  leave(turn: Turn): void {
+    this.#left.add(turn)
+  }
+
+  readonly #left = new WeakSet<object>()
+
+  /**
    * Adds an event to the log. An event that ends the turn also sets its status. Its words go through `hides` first,
    * but for those of the user. `row`: what went on without a question (`pass`), kept in the same moment.
    */
   append(turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>, said: TurnEvent, row?: typeof passed.$inferInsert): void {
+    // What went on without a question (`row`) stays in the log of the user, whoever did it and whenever.
+    if (this.#left.has(turn) && !row && said.type !== 'notice' && said.type !== 'backup') return
     const event = withoutValues(said, (text) => this.hides(turn.chatId, text))
     const dropped: string[] = []
     let charged: string | null = null

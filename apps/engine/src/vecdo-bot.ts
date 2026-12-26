@@ -12,7 +12,10 @@ import {
   type ChatEvent,
   type Decision,
   FAMILY_NAMES,
+  type Holding,
   handedEverythingSubject,
+  holdingOf,
+  isHeld,
   isPaused,
   lasted,
   leftNow,
@@ -20,8 +23,10 @@ import {
   MOST_HANDED_MS,
   type Params,
   type Project,
+  RESUME_ALL,
   RequestError,
   type Result,
+  type Resumed,
   type Turn,
   type TurnEvent,
   troubleCount,
@@ -77,8 +82,9 @@ import {
   BOT_WAKE_STATUS,
   botInstructions,
   handedText,
+  heldNote,
   NOBODY_WRITES,
-  STOPPED_NOTE,
+  pausedNote,
   stateText,
   untrusted,
 } from './vecdo-bot-words.ts'
@@ -195,6 +201,8 @@ export class VecdoBot implements BotWakes {
   #starting = 0
   /** The wake-up that is due waited for the look at the computer already. */
   #measured = false
+  /** The messages of the user in the turn that runs now which came from a terminal while an app of theirs is known. */
+  readonly #fromTerminal = new Set<string>()
   #switching: Promise<unknown> = Promise.resolve()
   #closed = false
 
@@ -474,10 +482,15 @@ export class VecdoBot implements BotWakes {
     const { chatId, stopped } = this.#store.getBot()
     if (!chatId || !this.#isOn()) throw new RequestError('invalid', 'Vecdo Bot is off')
     // The same request again, like of a client whose connection broke, also when the bot goes on by now.
-    if (stopped?.by === 'user' || this.#store.didBot(id)) return this.get()
+    if (this.#store.didBot(id)) return this.get()
+    // Pressed while its resume is still at work, this one counts: what has gone on pauses again, and the rest stays.
+    const before = stopped?.by === 'user' ? stopped.chatIds : []
+    if (stopped?.by === 'user' && this.#resuming === 0) return this.get()
+    this.#stops++
     const { pausing } = this.#store.getPause()
     // What the user is pausing themselves stays theirs, also when the bot goes on.
-    const chatIds = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    const working = this.#working().filter((id) => pausing[id]?.by !== 'user')
+    const chatIds = [...new Set([...before, ...working])]
     // Written down before anything stops: from here on nothing of it starts, whatever comes first.
     this.#store.changeBot({ stopped: { at: this.#now(), by: 'user', chatIds } })
     this.#log('stopped', `You stopped it and ${count(chatIds.length, 'task')}.`, null, id)
@@ -499,11 +512,18 @@ export class VecdoBot implements BotWakes {
     const asked = { id, chatIds, ...(keys === undefined ? {} : { keys }), ...(offline ? { offline } : {}) }
     // After "Pause all" too, only its own stop ends here: its tasks go on when the user resumes everything.
     const everything = this.#store.getPause().all !== null
+    const stops = this.#stops
+    this.#resuming++
     // Nobody chose the accounts for this one by one: one that the user paused since is not gone on with.
-    const resumed = everything ? nothing : await this.#pauses.resume(asked, { chosen: false })
+    const resumed = await (everything
+      ? Promise.resolve({ ...nothing, failed: this.#waitForAll(chatIds) })
+      : this.#pauses.resume(asked, { chosen: false })
+    ).finally(() => this.#resuming--)
     if (!stopped || resumed.offline || (resumed.keys.length > 0 && keys === undefined)) {
       return { bot: this.get(), resumed }
     }
+    // The user stopped it once more meanwhile, and that counts.
+    if (this.#stops !== stops) return { bot: this.get(), resumed }
     const now = this.#now()
     this.#store.changeBot({ stopped: null, lookedAt: now })
     this.#awakeSince = now
@@ -513,6 +533,21 @@ export class VecdoBot implements BotWakes {
     this.#store.addWake(wake)
     this.#released()
     return { bot: this.get(), resumed }
+  }
+
+  /** How often the user has stopped it since the engine began, and how many requests to resume it are at work. */
+  #stops = 0
+  #resuming = 0
+
+  /** Its paused tasks, which "Pause all" still holds after its own stop has ended. */
+  #waitForAll(chatIds: readonly string[]): Resumed['failed'] {
+    return chatIds.flatMap((chatId) => {
+      const chat = this.#store.findChat(chatId)
+      if (chat?.status !== 'paused') return []
+      return [
+        { chatId, title: chat.title, reason: 'all', why: `Everything is paused. It goes on with "${RESUME_ALL}".` },
+      ]
+    })
   }
 
   /**
@@ -739,8 +774,7 @@ export class VecdoBot implements BotWakes {
       throw new BotRefused(`The owner chose who manages the tasks of ${name}, and only they change it.`)
     const cannot = who === 'main' ? notWoken(this.#store, main) : null
     if (cannot) throw new BotRefused(`${name} cannot manage its tasks: ${cannot}. So you do.`)
-    if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+    if (chat.status === 'paused' || this.#store.held(chat.id)) throw new BotRefused(pausedNote(name))
     if (this.#store.countBotLog(['manage'], dayStart(this.#now()), chat.id) >= MANAGES_A_DAY)
       throw new BotRefused(`Who manages the tasks of ${name} changed ${MANAGES_A_DAY} times today. Leave it as it is.`)
     this.#log(
@@ -833,22 +867,25 @@ export class VecdoBot implements BotWakes {
    * The user writes to Vecdo Bot. It answers at once, on the login that the engine chooses, by what the user set for it
    * (`BotSettings.worksOn`): the login and model of the message are not looked at, so that a client never makes it work
    * with another model or with a key. What happened meanwhile and was not told yet comes along, and so does what the
-   * user chose from the lists of "@" and "/" (references.ts).
+   * user chose from the lists of "@" and "/" (references.ts). `fromTerminal`: from `vecdo` in a terminal, while an app of
+   * the user is known.
    */
-  say(params: Params<'turn.start'>): Turn {
+  say(params: Params<'turn.start'>, fromTerminal = false): Turn {
     const { chatId } = params
     const known = this.#store.findTurn(params.id) ?? this.#store.findMessage(chatId, params.id)
     if (known) return known
     if (!this.#isOn())
       throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings › Vecdo Bot to write to it.')
-    const { stopped } = this.#store.getBot()
+    // Before its agent has the words, so that no tool of it is asked for without this.
+    if (fromTerminal) this.#fromTerminal.add(params.id)
     const last = this.#store.getChat(chatId).lastTurn
     const named = namedText(this.#named(params))
     if (last?.status === 'running') return this.#runner.start(params, 'user', named)
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
     if ('problem' in worker) throw new RequestError('invalid', worker.problem)
-    // While it is stopped it only answers: what happened is told when it goes on.
-    const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
+    // While the user holds it, it only answers: what happened is told when it goes on. So no words of tasks come with
+    // their message either, which could make it doubtful that they themselves asked for something (vecdo-bot-owner.ts).
+    const ready = isHeld(this.holding()) ? [] : (this.#wakes?.ready(chatId) ?? [])
     const { account, model, effort } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
     const said = this.#untrusted(ready)
@@ -885,6 +922,11 @@ export class VecdoBot implements BotWakes {
     })
   }
 
+  /** Whether a message of the turn that runs now came from a terminal, which may do less than an app (levels.ts). */
+  wroteInTerminal(messageId: string): boolean {
+    return this.#fromTerminal.has(messageId)
+  }
+
   /** What the user chose from the lists in a message of theirs. */
   #named(message: Parameters<typeof namedIn>[0]): Named[] {
     return namedIn(message, { store: this.#store, skills: this.#skills })
@@ -912,7 +954,10 @@ export class VecdoBot implements BotWakes {
   heard({ chatId, turnId, event }: ChatEvent): void {
     if (this.#closed) return
     if (!this.is(chatId)) return
-    if (event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped') {
+    const ended = event.type === 'turn.finished' || event.type === 'turn.failed' || event.type === 'turn.stopped'
+    // Only what it does while its turn runs goes by where a message came from.
+    if (ended || event.type === 'turn.paused') this.#fromTerminal.clear()
+    if (ended) {
       // While nothing works, it looks once at the steps that are open, and then not again at the same ones.
       const looked = this.#store.listWakes({ turnId }).some(({ kind }) => kind === 'bot.heartbeat')
       const idle = looked && this.#working().length === 0
@@ -1116,8 +1161,13 @@ export class VecdoBot implements BotWakes {
   /** Throws while the bot may do nothing to tasks, because the user stopped it or turned it off. */
   mayAct(): void {
     if (!this.#isOn()) throw new BotRefused('The owner has turned Vecdo Bot off.')
-    const { stopped } = this.#store.getBot()
-    if (stopped?.by === 'user' || this.#store.held()) throw new BotRefused(STOPPED_NOTE)
+    const holding = this.holding()
+    if (isHeld(holding)) throw new BotRefused(heldNote(holding))
+  }
+
+  /** What holds it and its tasks now, as the app shows it too: "Pause all", the stop of the user, or both. */
+  holding(): Holding {
+    return holdingOf(this.#store.getPause(), this.#store.getBot())
   }
 
   /**
@@ -1487,14 +1537,15 @@ export class VecdoBot implements BotWakes {
    */
   #state(ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
-    const { board, stopped } = bot
+    const { board } = bot
+    const holding = this.holding()
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
     const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({
       at: clock(board.at),
-      news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
+      news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
       authority: [
         authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
         answeringText(bot),

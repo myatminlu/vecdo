@@ -5,7 +5,7 @@ import type { ChatEvent, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { CONVERSATION_LOST } from '../src/adapter.ts'
 import { setup } from './adapters-setup.ts'
-import { ended, isAlive, newChat, STOPS_WITHIN_MS, temporaryFolder, textOf } from './helpers.ts'
+import { collect, ended, isAlive, newChat, STOPS_WITHIN_MS, temporaryFolder, textOf } from './helpers.ts'
 
 // A conversation goes on: with another account, another agent, after a stop and after a limit. The rest of what the
 // adapters do is in adapters.test.ts.
@@ -221,6 +221,56 @@ test('a task ends and can be stopped, also while a program that its agent left h
   // So the engine ends as well, like for an update.
   await close()
 }, 90_000)
+
+test('Pause all ends with programs like the real ones too, and Resume all goes on with each task', async () => {
+  const { folder, client, account } = await setup()
+  // The task whose agent breaks off waits for its next try until long after the pause.
+  vi.stubEnv('VECDO_RETRY_MS', '60000')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const accountId = await account('claude', 'one')
+  const left: number[] = []
+  onTestFinished(() => {
+    for (const pid of left) if (isAlive(pid)) process.kill(pid, 'SIGKILL')
+  })
+  const slowly = { timeout: 60_000, interval: 50 }
+  const start = async (text: string) => {
+    const { chat } = await newChat(client)
+    const events = await collect(client, chat.id)
+    await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'any', text })
+    return { id: chat.id, events }
+  }
+  const pidIn = async (file: string) => {
+    const read = () => (existsSync(file) ? Number(readFileSync(file, 'utf8')) : 0)
+    await vi.waitFor(() => expect(read()).toBeGreaterThan(0), slowly)
+    left.push(read())
+    return read()
+  }
+  const [hangsIn, breaksIn] = [join(folder, 'hangs'), join(folder, 'breaks')]
+  const [waits, hangs, breaks] = await Promise.all([
+    // It has answered, and waits for its command in the background, like for the checks of a pull request.
+    start('job 600000 gh pr checks 1 --watch'),
+    // Its CLI reacts to nothing any more.
+    start(`hang ${hangsIn}`),
+    // Its CLI broke off, and what it left in the background holds its output.
+    start(`leave breaks ${breaksIn}`),
+  ])
+  const command = await pidIn(hangsIn)
+  await pidIn(breaksIn)
+  await vi.waitFor(() => expect(waits.events.some(({ event }) => event.type === 'jobs')).toBe(true), slowly)
+
+  const tasks = [waits, hangs, breaks]
+  await client.request('pause.start', { id: randomUUID(), chatIds: null })
+  await Promise.all(tasks.map(({ events }) => ended(events, 1, 60_000)))
+  for (const { events } of tasks) expect(events.at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user' })
+  await vi.waitFor(async () => expect((await client.request('pause.get', {})).pausing).toEqual([]), slowly)
+  await vi.waitFor(() => expect(isAlive(command)).toBe(false), slowly)
+
+  const { resumed, failed, pause } = await client.request('pause.resume', { id: randomUUID(), chatIds: null })
+  expect({ failed, pause }).toMatchObject({ failed: [], pause: { all: null, pausing: [] } })
+  expect(resumed.toSorted()).toEqual(tasks.map(({ id }) => id).toSorted())
+  await Promise.all(tasks.map(({ events }) => ended(events, 2, 60_000)))
+  for (const { events } of tasks) expect(events.at(-1)?.event).toMatchObject({ type: 'turn.finished' })
+}, 180_000)
 
 // ---- Going on with another account at the limit ----
 
