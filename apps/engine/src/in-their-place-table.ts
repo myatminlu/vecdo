@@ -45,6 +45,10 @@ export interface Row<P = unknown> {
   stops?: true
   /** Whether it is done to everything in the app, which their words have to say then. */
   toAll?: (params: P) => boolean
+  /** What of the request it is done to, where something else in it names what is left out. */
+  to?: (params: P) => unknown
+  /** Whether `says` is enough for it. Not when it has something besides that the user has to have said too. */
+  plain?: (params: P) => boolean
 }
 
 const looks = (does: string): Row => ({ place: 'looks', does })
@@ -59,7 +63,12 @@ const inside = (does: string): Row => ({ place: 'inside', does })
 
 const ARCHIVE = wordsOf('archive|put (?:it |them |all )?away|clean (?:it |them |all )?up', 'သိမ်း(?:လိုက်|ပေး|ပါ)|archive')
 const RESTORE = wordsOf('restore|unarchive|bring (?:it |them )?back', 'ပြန်(?:ယူ|ထုတ်)')
-const DELETE = wordsOf('delete|remove|erase', 'ဖျက်')
+
+/** Tasks that work with an API key cost money when they go on, so only they themselves say yes to those. */
+const WITH_KEYS = {
+  place: ({ keys }: { keys?: boolean | undefined }): Place => (keys ? 'person' : 'askedNow'),
+  where: 'the button Resume of the app',
+}
 
 /** Every request of a client. */
 export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
@@ -92,18 +101,18 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'service.set': askedNow('Let Vecdo start with the computer, or not', 'the same switch'),
 
   'account.add': person('Add a login or an API key', 'Settings › Accounts'),
-  // A key is typed by nobody but them.
-  'account.change': {
-    place: ({ secret }) => (secret === undefined ? 'askedNow' : 'person'),
-    does: 'Change the monthly budget of an API key',
-    back: 'the amount from before, which the log has',
-    where: 'Settings › Accounts',
-  },
+  // A key is typed by nobody but them, and what it may spend is money.
+  'account.change': person('Change an API key, or its budget of the month', 'Settings › Accounts'),
   'account.list': looks('List the logins, with what is left of each'),
   'account.rename': asked('Rename a login', 'the name from before'),
   'account.remove': askedNow('Remove a login'),
   'account.check': itself('Ask what is left of a login'),
-  'account.pause': asked('Pause a login, or let it be used again', 'the same switch'),
+  // Words from before would let one be used again that they paused since.
+  'account.pause': {
+    place: ({ pause }) => (pause === null ? 'askedNow' : 'asked'),
+    does: 'Pause a login, or let it be used again',
+    back: 'the same switch',
+  },
   'account.login': person('Sign in to a login', 'Settings › Accounts'),
   'account.follow': person('Follow the login of the CLI', 'Settings › Accounts'),
   'account.separate': person('Give a login a folder of its own, which signs in anew', 'Settings › Accounts'),
@@ -114,13 +123,16 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'project.list': looks('List the projects'),
   'github.repos': looks('List the repositories on GitHub'),
   'project.rename': itself('Rename a project', 'the name from before'),
-  'project.repositories': asked('Choose the repositories of a project', 'the same list'),
+  'project.repositories': asked('Choose the repositories of a project', 'the list from before, which the log has'),
   'project.branches': looks('List the branches that a task can begin from'),
   'project.prefetch': itself('Fetch a branch ahead of a new task'),
   'branch.list': looks('List the branches'),
   'branch.fetch': itself('Fetch the branches'),
   'branch.sync': itself('Bring the branches up to date'),
-  'branch.cleanup': kept('Delete the merged branches'),
+  'branch.cleanup': {
+    ...kept('Delete the merged branches'),
+    back: 'make the branch again, since all of its commits are in the main branch',
+  },
   'branch.preview': looks("Say what switching the branch of the owner's own folder would do"),
   'branch.switch': askedNow("Switch the branch of the owner's own folder", 'the branch from before'),
   'project.connectGit': asked('Connect a project with its repository'),
@@ -139,12 +151,18 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'workspace.move': itself('Move a task to another project', 'Move it back'),
   'workspace.archive': { ...itself('Archive a task', 'Restore it'), says: ARCHIVE, against: RESTORE },
   'workspace.restore': { ...itself('Restore an archived task', 'Archive it'), says: RESTORE, against: ARCHIVE },
-  'workspace.delete': { ...askedNow('Delete a task for good'), says: DELETE, against: ARCHIVE },
+  // "Remove the dark toggle" may mean the toggle and not the task that is called so, so the check always looks at it.
+  'workspace.delete': askedNow('Delete a task for good'),
   'workspace.list': looks('List the tasks'),
   'storage.get': looks('Say what takes room'),
   'storage.finished': looks('List the finished tasks that could be archived'),
   'storage.sizes': looks('Say how big tasks are'),
-  'storage.clean': askedNow('Free room'),
+  'storage.clean': {
+    // The copies that Vecdo kept of its own database are a way back too.
+    place: ({ what }) => (what === 'copies' ? 'person' : 'askedNow'),
+    does: 'Free room',
+    where: 'Settings › Storage',
+  },
   'usage.get': looks('Say what was used'),
   'limits.history': looks('Say how the limits of a login were'),
   'workspace.changes': reads('List what a task changed'),
@@ -194,11 +212,14 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'pause.start': {
     ...itself('Pause tasks', 'Resume them'),
     ...{ says: PAUSE, against: RESUME, stops: true, own: true },
-    toAll: ({ chatIds, except = [] }) => chatIds === null && except.length === 0,
+    toAll: ({ chatIds }) => chatIds === null,
+    to: ({ chatIds }) => chatIds,
+    plain: ({ except = [] }) => except.length === 0,
   },
   // What the user stopped or paused goes on only because they say so.
   'pause.resume': {
     ...askedNow('Let paused tasks go on', 'Pause them'),
+    ...WITH_KEYS,
     ...{ says: RESUME, against: PAUSE, whileStopped: true, own: true },
     toAll: ({ chatIds }) => chatIds === null,
   },
@@ -210,6 +231,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'bot.stop': { ...itself('Stop Vecdo Bot and all that it leads', 'Resume it'), stops: true, own: true },
   'bot.resume': {
     ...askedNow('Let Vecdo Bot go on after a stop', 'Stop it'),
+    ...WITH_KEYS,
     ...{ says: RESUME, against: PAUSE, whileStopped: true },
   },
   'bot.hand': askedNow('Hand a task over to Vecdo Bot, or take it back', 'the same again, the other way'),
@@ -241,7 +263,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   },
   'turn.undo': kept('Undo what a turn changed'),
   'context.read': reads('Read the rules and notes of a project'),
-  'context.write': askedNow('Write the rules or notes that agents follow', 'the text from before'),
+  'context.write': askedNow('Write the rules or notes that agents follow', 'the text from before, which the log has'),
   'context.memoryDays': looks('List the days of the memory of a project'),
   'context.readMemoryDay': reads('Read a day of the memory of a project'),
   'agent.list': looks('List the CLIs of the agents'),
@@ -253,12 +275,13 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'import.open': asked('Go on with a chat of a CLI as a task'),
   'checks.get': looks('Read the checks of a project'),
   // What proves the work of the bot is not for the bot to choose.
-  'checks.set': askedNow('Change the checks of a project', 'the checks from before'),
+  'checks.set': askedNow('Change the checks of a project', 'the checks from before, which the log has'),
   'ci.get': looks('Read the CI of a project on this computer'),
-  'ci.set': askedNow('Change the CI of a project on this computer', 'the commands from before'),
+  'ci.set': askedNow('Change the CI of a project on this computer', 'the commands from before, which the log has'),
 
   'skill.list': looks('List the skills'),
-  'skill.look': looks('Look at skills before they are added'),
+  // It fetches any address and reads any folder, so an address could carry something out, and a text bring something in.
+  'skill.look': { ...asked('Look at skills before they are added'), brings: true },
   'skill.add': askedNow('Add skills', 'Remove them'),
   'skill.write': askedNow('Write a skill', 'Remove it'),
   'skill.read': reads('Read a skill'),
@@ -274,7 +297,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'mcp.check': itself('Look whether an MCP server works'),
   'mcp.remove': askedNow('Remove an MCP server'),
   'mcp.trust': askedNow('Trust an MCP server, or not', 'the same switch'),
-  'mcp.folders': askedNow('Say which folders an MCP server gets', 'the folders from before'),
+  'mcp.folders': askedNow('Say which folders an MCP server gets', 'the folders from before, which the log has'),
 
   'decision.list': reads('List the questions and permissions'),
   'passed.list': reads('Read what went on without a question'),
@@ -290,7 +313,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'allowed.remove': asked('Take back something that is always allowed'),
 
   'automation.list': looks('List the automations'),
-  'automation.save': askedNow('Make or change an automation', 'the automation from before'),
+  'automation.save': askedNow('Make or change an automation', 'the automation from before, which the log has'),
   // Off only stops something.
   'automation.switch': {
     place: ({ on }) => (on ? 'askedNow' : 'asked'),
@@ -298,20 +321,26 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
     back: 'the same switch',
   },
   'automation.remove': askedNow('Remove an automation'),
-  'automation.run': asked('Run an automation now', 'Stop its task'),
+  'automation.run': askedNow('Run an automation now', 'Stop its task'),
   'automation.runs': looks('List the runs of an automation'),
   'automation.notes': reads('Read the notes of an automation'),
-  'automation.writeNotes': askedNow('Write the notes of an automation', 'the notes from before'),
+  'automation.writeNotes': askedNow('Write the notes of an automation', 'the notes from before, which the log has'),
   'idea.list': looks('List the ideas'),
-  'idea.save': itself('Keep an idea', 'Remove it'),
+  // One that is there already is the user's, and what they wrote (`#thing` in in-their-place.ts).
+  'idea.save': itself('Keep an idea', 'Remove it, or write what it said before, which the log has'),
   'idea.use': itself('Mark an idea as used, or not', 'the same again, the other way'),
   'idea.remove': asked('Remove an idea'),
   'preference.list': looks('List how the owner likes to work'),
   'preference.save': askedNow('Write how the owner likes to work', 'Remove it'),
   'preference.remove': askedNow('Forget how the owner likes to work in one thing'),
   'followup.list': reads('List the follow-ups'),
-  'followup.change': itself('Change or cancel a follow-up'),
-  'followup.start': itself('Start a follow-up now'),
+  // Its words start a task, also one that they paused, so the bot only cancels one by itself. It writes to a task with
+  // message_task, which looks whether that may go on.
+  'followup.change': {
+    place: ({ cancelled }) => (cancelled ? 'itself' : 'asked'),
+    does: 'Change or cancel a follow-up',
+  },
+  'followup.start': askedNow('Start a follow-up now', 'Stop its task'),
 
   'backup.list': looks('List what Vecdo kept'),
   'backup.inTheWay': looks('Say what an Undo would write over'),

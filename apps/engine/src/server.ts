@@ -170,7 +170,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
   })
   // What Vecdo Bot does in the place of the user goes the same way as what an app asks, without a connection.
   const own = new Connection(NO_SOCKET, engine, token)
-  engine.inTheirPlace.useRequests((method, params, because) => own.inTheirPlace(method, params, because))
+  engine.inTheirPlace.useRequests((...request) => own.inTheirPlace(...request))
   wss.on('connection', (socket) => {
     const connection = new Connection(socket, engine, token)
     connections.add(connection)
@@ -771,8 +771,9 @@ class Connection implements Viewer, Speaker {
   /**
    * Does a request for Vecdo Bot in the place of the user, which only `InTheirPlace` lets it. What needs a signature is
    * signed by the app in which they asked for it, over exactly this request, so that it counts like one of their own.
+   * `still` throws when it may not be done any more after that.
    */
-  async inTheirPlace(method: Method, params: unknown, because: Because): Promise<unknown> {
+  async inTheirPlace(method: Method, params: unknown, because: Because, still?: () => void): Promise<unknown> {
     const parsed = methods[method].params.safeParse(params)
     if (!parsed.success) throw new RequestError('invalid', parsed.error.message)
     const handler = this.#handlers[method] as (params: unknown) => unknown
@@ -780,6 +781,7 @@ class Connection implements Viewer, Speaker {
     if (because.by !== 'words') throw new RequestError('unauthorized', 'Only the owner grants this')
     const { messageId, words } = because
     const said = await this.#confirmations.ask(this, method, params, { messageId, words: excerpt(words, []) })
+    still?.()
     return this.#granting(said.by, said.proof, method, params, parsed.data, handler)
   }
 

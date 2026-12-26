@@ -22,7 +22,7 @@ import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { withoutSecrets } from './masking.ts'
 import { cardOf, eachText, type Store, type StoredCard } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
-import { clock } from './vecdo-bot-board.ts'
+import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine, shortId, withoutUnseen } from './vecdo-bot-lines.ts'
 import { afterOwner, isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { cardTool } from './vecdo-bot-words.ts'
@@ -193,8 +193,10 @@ export class Cards {
     }
     try {
       const more = [words.warning, `Back: ${words.back}`].filter(Boolean).join(' ')
+      // The check reads what the card would have shown, like which values are only the default of the app.
+      const known = [`The app would tell it to them like this:\n${cutTo(inText(words), 4_000)}`]
       const { result } = await this.#place.do(turn, does, params as never, {
-        ...{ more, hasCard: true },
+        ...{ more, known, hasCard: true },
         ...(words.settings ? {} : { work }),
       })
       const said = words.settings ? '' : ` ${withoutSecrets(String(result))}`

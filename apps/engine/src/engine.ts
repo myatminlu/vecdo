@@ -586,6 +586,7 @@ export async function startEngine(
   // What Vecdo Bot does in the place of the user, decided in one place for all of its tools.
   const inTheirPlace = new InTheirPlace({
     ...{ store, bot: vecdoBot, authority, checker, now: options.vecdoBot?.now },
+    pausedAt: (chatId) => pauses.pausedAt(chatId),
     gate: new OwnerGate({
       ...{ store, carries: (turnId) => authority.carries(turnId) },
       fromTerminal: (messageId) => !store.hasWords(messageId),

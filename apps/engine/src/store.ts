@@ -3764,7 +3764,10 @@ export class Store {
    * task, an automation or a follow-up wrote in their place. `id`: of the message. `byVoice`: they said it, and Talk
    * wrote it down.
    */
-  ownerWords(chatId: string, most: number): { id: string; at: number; text: string; byVoice: boolean }[] {
+  ownerWords(
+    chatId: string,
+    most: number,
+  ): { id: string; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
     const rows = this.#db
       .select({ event: events.event, at: events.at, turnId: events.turnId })
       .from(events)
@@ -3776,7 +3779,8 @@ export class Store {
       .flatMap(({ event, at, turnId }) => {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
-        return event.byCorrection ? [] : [{ id, at, text: event.text, byVoice: event.byVoice === true }]
+        const { text, chips, byVoice } = event
+        return event.byCorrection ? [] : [{ id, at, text, chips, byVoice: byVoice === true }]
       })
       .toReversed()
   }

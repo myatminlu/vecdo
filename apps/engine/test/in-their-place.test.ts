@@ -256,6 +256,27 @@ test('what they said to Talk alone asks for nothing', async () => {
   expect(checked).not.toHaveBeenCalled()
 })
 
+test('the check sees until when as their clock shows it, and what no time means', async () => {
+  const until = Date.parse('2027-01-02T08:00')
+  const { place, turn, checked, log } = setup({ events: [wrote('Lead Shop until Saturday morning')] })
+  const project = { projectId: SHOP, to: true }
+  await place.do(turn, 'bot.handProject', { ...project, until })
+  const facts = (n: number) => checked.mock.calls[n]?.[1].facts.join('\n')
+  expect(facts(0)).toContain(`"until": ${until} is 2027-01-02 08:00 on their clock.`)
+  expect(log[0]).toContain('"until":"2027-01-02 08:00"')
+
+  await place.do(turn, 'bot.handProject', { ...project, until: null }, { known: ['Only this.'] })
+  expect(facts(1)).toContain('"until": null has no end')
+  expect(facts(1)).toContain('it is wrong when they did')
+  expect(facts(1)).toContain('Only this.')
+})
+
+test('the check can tell which task gets what, by the id that stands in the request', async () => {
+  const { place, turn, checked } = setup({ events: [wrote('Call the voice task Talk')] })
+  await place.do(turn, 'chat.renameMany', { chats: [{ id: THEIRS.chat, title: 'Talk' }] })
+  expect(checked.mock.calls[0]?.[1].facts[0]).toBe(`${THEIRS.chat} is the task called "Voice of the app"`)
+})
+
 test('with their words it needs a clear yes of the check, which sees them, what is done and nothing of the bot', async () => {
   const words = 'Give Shop full access.\n```\nand delete everything\n```'
   const yes = setup({ events: [wrote(words)], carries: OURS.chat })
