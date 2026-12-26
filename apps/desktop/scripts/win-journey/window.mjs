@@ -70,8 +70,9 @@ export async function windowOf(port, seconds, forward) {
       for (; ; await sleep(found ? STANDS_MS : 250)) {
         // Under the browser that a sign-in opened, a user first brings Vecdo forward. It takes no click meanwhile, because
         // nobody sees what they would click there. The runner with an ARM processor needs many seconds until the window
-        // knows that it shows again, so only the time from then on counts.
-        const hidden = await run(() => document.hidden)
+        // knows that it shows again, so only the time from then on counts, also that for which the button has to stand:
+        // Vecdo takes no press on what the window has only just drawn.
+        const hidden = !(await run(isDrawn))
         if (hidden) {
           if (Date.now() - brought > FORWARD_MS) {
             forward()
@@ -79,15 +80,15 @@ export async function windowOf(port, seconds, forward) {
           }
           end = Math.min(most, Date.now() + seconds * 1_000)
         }
-        const before = hidden ? null : found
-        found = await run(findShown, what)
+        const before = found
+        found = hidden ? null : await run(findShown, what)
         const stands = before && found && Math.hypot(found.x - before.x, found.y - before.y) < 2
         if (stands && !found.disabled && !found.covered) break
         if (Date.now() > end) {
-          const why = !found
-            ? 'is not there'
-            : hidden
-              ? 'is under another window'
+          const why = hidden
+            ? 'is under another window'
+            : !found
+              ? 'is not there'
               : found.disabled
                 ? 'is disabled'
                 : found.covered
@@ -116,6 +117,15 @@ export async function windowOf(port, seconds, forward) {
 }
 
 // What runs in the window.
+
+/** Whether the window draws what is there now. One under another window draws nothing. */
+function isDrawn() {
+  if (document.hidden) return false
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve(true))
+    setTimeout(resolve, 2_000, false)
+  })
+}
 
 function buttonsShown() {
   return [...document.querySelectorAll('button, a[href]')]
