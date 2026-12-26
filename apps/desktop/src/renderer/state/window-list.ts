@@ -32,6 +32,14 @@ export class WindowList<T> {
       )
   }
 
+  change(client: EngineClient, which: (one: T) => boolean, change: (one: T) => T): void {
+    if (this.of(client).some(which))
+      this.#set(
+        client,
+        this.of(client).map((one) => (which(one) ? change(one) : one)),
+      )
+  }
+
   #set(client: EngineClient, list: readonly T[]): void {
     this.#lists.set(client, list)
     for (const listener of this.#listeners) listener()

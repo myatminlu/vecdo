@@ -3,8 +3,16 @@ import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
 import { runInstall } from '../accounts/installs.ts'
-import { SignInButtons, Since } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, NEEDS, runSignIn, type SignIn, useSignIns, WAITING_HELP } from '../accounts/sign-ins.ts'
+import { SignInButtons, SignInCode, Since } from '../accounts/SigningIn.tsx'
+import {
+  cancelSignIn,
+  codeHelp,
+  NEEDS,
+  runSignIn,
+  type SignIn,
+  useSignIns,
+  WAITING_HELP,
+} from '../accounts/sign-ins.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconFolder from '../assets/icon-folder.svg'
@@ -321,7 +329,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         {waiting.length > 0 && (
           // One for all rows, below them, so that no button moves away under a user who clicks one after the other.
           <div className={styles.help} role="status">
-            <p>{WAITING_HELP}</p>
+            {waiting.some((agent) => signInOf(agent)?.answer?.by !== 'code') && <p>{WAITING_HELP}</p>}
             <ul className={styles.needs}>
               {waiting.map(({ family }) => (
                 <li key={family}>
@@ -329,6 +337,20 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
                 </li>
               ))}
             </ul>
+            {waiting.map((agent) => {
+              const signIn = signInOf(agent)
+              if (!signIn?.answer) return null
+              return (
+                <div key={agent.family} className={styles.code}>
+                  {signIn.answer.by === 'code' && (
+                    <p>
+                      <span className={styles.needsName}>{AGENT_NAMES[agent.family]}</span> {codeHelp(signIn.answer)}
+                    </p>
+                  )}
+                  <SignInCode client={client} signIn={signIn} />
+                </div>
+              )
+            })}
           </div>
         )}
         <button type="button" className={styles.addAccount} disabled={agents === null} onClick={() => setAdding(true)}>
@@ -499,9 +521,15 @@ function Agent({
           <p className={styles.agentName}>{name}</p>
           <p className={styles.agentDetail}>
             {signIn && agent.state === 'sign-in' ? (
-              <>
-                Waiting for your browser, <Since at={signIn.since} />. An error there? Cancel or try again.
-              </>
+              signIn.answer?.by === 'code' ? (
+                <>
+                  Waiting for the code, <Since at={signIn.since} />. Paste it below.
+                </>
+              ) : (
+                <>
+                  Waiting for your browser, <Since at={signIn.since} />. An error there? Cancel or try again.
+                </>
+              )
             ) : (
               <InstallDetail since={agent.state === 'install' ? installs : undefined} detail={rowDetail(agent)} />
             )}

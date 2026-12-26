@@ -13,7 +13,7 @@ import { MEANT_MS } from '../voice/presses.ts'
 import styles from './AddAccount.module.css'
 import { connectLogin } from './connect.ts'
 import { signInsToOffer } from './plan.ts'
-import { WaitingText } from './SigningIn.tsx'
+import { SignInCode, WaitingText } from './SigningIn.tsx'
 import { cancelSignIn, NEEDS, runSignIn, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -238,13 +238,18 @@ export function AddAccount({
             </>
           )}
         </p>
+        {signIn && <SignInCode client={client} signIn={signIn} />}
         {problem && <p className={styles.problem}>{problem}</p>}
         <div className={styles.buttons}>
           <p className={styles.note}>{signIn ? '' : (busy ?? 'Rename the account anytime in Accounts.')}</p>
           <Button look="ghost" onClick={close}>
             Cancel
           </Button>
-          <Button disabled={busy !== null && !signIn} onClick={() => void add()}>
+          <Button
+            look={signIn?.answer?.by === 'code' ? 'secondary' : 'primary'}
+            disabled={busy !== null && !signIn}
+            onClick={() => void add()}
+          >
             {signIn ? 'Try again' : kind === 'key' ? 'Add key' : 'Connect account'}
           </Button>
         </div>
