@@ -1182,7 +1182,7 @@ test.runIf(guarded)('in the guard of Windows the PATH has no folder of App Execu
 
 // Where Vecdo runs as an administrator, like the user of GitHub, what it makes belongs to the group of the
 // administrators, in which nobody is in the guard, and git refused the folder of every task there. A normal user, whose
-// files are their own, sees no difference (tried by hand on windows-11-arm on 2026-12-26).
+// files are their own, sees no difference: tried by hand on windows-11-arm on 2026-12-26, before the change and after it.
 test.runIf(guarded)('in the guard of Windows git works in the folder of a task that an administrator made', () => {
   // Not in the folder of temporary files, which the guard opens.
   const base = realPath(mkdtempSync(join(homedir(), 'vecdo-owner-')))
