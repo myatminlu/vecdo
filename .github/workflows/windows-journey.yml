@@ -64,15 +64,18 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
-      # A number that no release has, so that this Vecdo neither finds a newer one while it is tried, nor is taken for one.
       - if: env.VERSION == ''
-        shell: bash
+        run: pnpm install --frozen-lockfile
+      # Not in bash, whose tar takes the C: of a path for a server. The number is one that no release has, so that this
+      # Vecdo neither finds a newer one while it is tried, nor is taken for one.
+      - if: env.VERSION == ''
+        run: pnpm win
         env:
           VECDO_VERSION: 99.0.0
+      - if: env.VERSION == ''
+        shell: bash
         run: |
           git log -1 --format='The installer of %H, %s' >> "$GITHUB_STEP_SUMMARY"
-          pnpm install --frozen-lockfile
-          pnpm win
           mkdir -p "$RUNNER_TEMP/installer"
           cp apps/desktop/dist/Vecdo-Setup-*.exe "$RUNNER_TEMP/installer/"
       - shell: bash
