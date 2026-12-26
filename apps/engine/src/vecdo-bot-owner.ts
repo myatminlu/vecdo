@@ -11,7 +11,8 @@ import { BotRefused } from './vecdo-bot.ts'
 //   it is refused. Where the bot has words from outside before it as well, a card asks them, and only their press counts.
 // - The bot does it by its own judgment, or because of a note that it kept from such a text. A sentence of the user has to
 //   ask for it, in words that the engine knows itself. What it cannot tell for sure is a card, never a guess.
-// - It is done to something else than they meant. What it is done to has to stand in their words too (`Wanted.to`).
+// - It is done to something else than they meant, perhaps because an agent called a task so that their words fit it. What
+//   it is done to has to stand in the sentence that asks for it, by something that fits nothing else (`Wanted.to`).
 // - Words of before count for now. Only this turn counts, and only what they wrote after they did the opposite, so that
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
@@ -78,13 +79,16 @@ export interface Wanted {
   after?: number | null | undefined
   /** Only an app does it (`needOf` in levels.ts), so words from a terminal bring a card up, which an app presses. */
   onlyApp?: boolean | undefined
-  /** What it is done to. The bot says it, so their message has to name each one of it. Else a card asks them. */
-  to?: readonly Target[] | undefined
+  /**
+   * What it is done to, and all else that the same could be done to now. The bot says which ones, so the words that ask
+   * for it have to name each of `these`, by something that fits nothing else of both. Else a card asks them.
+   */
+  to?: { these: readonly Target[]; others: readonly Target[] } | undefined
   /** What asks for the opposite, like "pause" for "resume": a sentence with it names nothing for this. */
   against?: RegExp | undefined
 }
 
-/** One thing that something is done to, like a task: its ids, and all that it is called. */
+/** One thing that something is done to, like a task: its ids, also the short one, and all that it is called. */
 export interface Target {
   ids: readonly string[]
   names: readonly string[]
@@ -123,10 +127,10 @@ export class OwnerGate {
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
-    const names = this.#names()
-    const message = asking(own, names, wanted)
-    if (!message) return { how: 'card', why: 'Vecdo is not sure that you asked for exactly this.' }
-    if (to && !namesEach(sentencesOf(message.own, names, message.picked), to, { says: wanted.says, against }))
+    const found = asking(own, this.#names(), wanted)
+    if (!found) return { how: 'card', why: 'Vecdo is not sure that you asked for exactly this.' }
+    const { message, sentences } = found
+    if (to && !namesEach(sentences, to, { says: wanted.says, against }))
       return { how: 'card', why: 'Vecdo is not sure which ones you mean.' }
     if (this.#carries(turn.id) !== null)
       return { how: 'card', why: 'Vecdo Bot has read words from outside with your message.' }
@@ -197,22 +201,30 @@ function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: TurnEvent
 /** In a longer message nobody can tell for sure what is an order, a story or something that was pasted. */
 const MOST_LETTERS = 600
 
-/** The newest message with a sentence that asks for it, unless what they wrote after that takes it back. */
+/**
+ * The newest message with a sentence that asks for it, unless what they wrote after that takes it back, and those of its
+ * sentences that ask for it: not what they took back before the last of them, like the first one of "Resume the voice. No,
+ * wait. Resume the login."
+ */
 function asking(
   messages: Message[],
   names: readonly string[],
   { says, also, everything = false, stops = false }: Pick<Wanted, 'says' | 'also' | 'everything' | 'stops'>,
-): Message | null {
-  const sentences = messages.flatMap((message) =>
+): { message: Message; sentences: Sentence[] } | null {
+  const all = messages.flatMap((message) =>
     sentencesOf(message.own, names, message.picked).map((sentence) => ({ ...sentence, message })),
   )
-  const at = sentences.findLastIndex(({ said, own, isNamed }) => {
+  const asks = ({ said, own, isNamed }: Sentence) => {
     if (!says.test(own) || (also && !also.test(own)) || doubts(said, stops)) return false
     return !everything || (!isNamed && !LESS.test(said))
-  })
-  const found = sentences[at]?.message
-  if (!found || found.text.length > MOST_LETTERS) return null
-  return sentences.slice(at + 1).some(({ said }) => takesBack(said, stops)) ? null : found
+  }
+  const takes = ({ said }: Sentence) => takesBack(said, stops)
+  const last = all.findLastIndex(asks)
+  const message = all[last]?.message
+  if (!message || message.text.length > MOST_LETTERS || all.slice(last + 1).some(takes)) return null
+  const first = all.slice(0, last).findLastIndex(takes) + 1
+  const sentences = all.slice(first, last + 1).filter((sentence) => sentence.message === message && asks(sentence))
+  return { message, sentences }
 }
 
 /**
@@ -236,7 +248,7 @@ function sentencesOf(words: string, names: readonly string[], picked: readonly s
   const found: string[] = []
   // Who they write to is nothing that they name.
   let plain = plainly(words).replaceAll('vecdo bot', ' ')
-  for (const name of names.map((name) => plainly(name.replace(SIGNS, ' ')).trim())) {
+  for (const name of names.map(calledOf)) {
     if (name.length < SHORTEST_NAME || !plain.includes(name)) continue
     plain = plain.replaceAll(name, String.fromCodePoint(NAMES + found.length))
     found.push(name)
@@ -260,44 +272,81 @@ function sentencesOf(words: string, names: readonly string[], picked: readonly s
 }
 
 /**
- * Whether the sentences of a message name each of these: it was chosen from a list, its name or its id stands there, or a
- * word of its name does, like "the login one" for "Fix the login". A sentence that leaves something out, says no or asks
- * for the opposite names nothing. Nor does a name that is another one's: "Login page" is not "Login of the shop".
+ * Whether the sentences that ask for it name each of these: something that they chose from a list, an id, its name, or a
+ * word of that, like "the login one" for "Fix the login". A name or a word has to fit nothing else that it could be done
+ * to: "the login one" says nothing where there is a "Login of the shop" as well. And a sentence that leaves something out,
+ * or asks for the opposite too, names nothing.
  */
 function namesEach(
-  sentences: Sentence[],
-  targets: readonly Target[],
+  sentences: readonly Sentence[],
+  { these, others }: NonNullable<Wanted['to']>,
   { says, against }: Pick<Wanted, 'says' | 'against'>,
 ): boolean {
-  const count = sentences.filter(({ said }) => !NOT.test(said) && !LEAVES.test(said) && !against?.test(said))
-  return targets.every(({ ids, names }) => {
-    const called = [...ids, ...names].map((name) => plainly(name).trim())
-    const parts = names.flatMap(partsOf).filter((part) => !says.test(part))
-    return count.some(
-      ({ own, names, picked }) =>
-        picked.some((id) => ids.includes(id)) ||
-        names.some((name) => called.includes(name)) ||
-        [...ids.map(plainly), ...parts].some((part) => stands(part, own)),
+  const naming = sentences.filter(({ said }) => !LEAVES.test(said) && !against?.test(said))
+  const tells = (name: string) => tellingOf(calledOf(name), says)
+  return these.every((one) => {
+    const rest = [...these, ...others]
+      .filter((other) => other !== one)
+      .flatMap(({ names }) => names.map((name) => tells(name).join(' ')))
+    const fitsOnly = (telling: string) => telling !== '' && !rest.some((other) => other.includes(telling))
+    const names = one.names.filter((name) => fitsOnly(tells(name).join(' '))).map(calledOf)
+    const words = [...one.ids.map(plainly), ...one.names.flatMap(tells).filter(fitsOnly)]
+    return naming.some(
+      (sentence) =>
+        sentence.picked.some((id) => one.ids.includes(id)) ||
+        sentence.names.some((name) => names.includes(name)) ||
+        wordsIn(sentence.own).some((word) => words.includes(word)),
     )
   })
 }
 
-/** The words of a name by which somebody may call it. Those of a few letters, or that stand in any sentence, tell nothing. */
-const partsOf = (name: string): string[] =>
-  (plainly(name).match(/[a-z0-9]+(?:\.[0-9]+)*|[\u1000-\u109f]+|\p{L}+/gu) ?? []).filter(
-    (part) => part.length >= (/^[\u1000-\u109f]/.test(part) ? 5 : 3) && !COMMON.has(part),
-  )
-const COMMON = new Set(
-  'the and for with from into that this than then when what which while who why how are was were has have had not but its our your their you all any one two new old more most some only also just can may get let set use make made task tasks chat chats project projects agent agents work works bot app'.split(
-    ' ',
+/** A name as it is looked for in what they wrote. */
+const calledOf = (name: string) => plainly(name.replace(SIGNS, ' ')).trim()
+
+/** The words of a text, with numbers like "0.1.8" as one. Not those of Burmese, which has no spaces between them. */
+const wordsIn = (text: string): string[] => text.match(/[\p{Script=Latin}0-9]+(?:\.[0-9]+)*/gu) ?? []
+
+/** A name of so many letters stands nowhere by chance. */
+const LONG_NAME = 20
+
+/**
+ * What of a name tells which one is meant: its words, without the ordinary ones, numbers and what asks for it. Agents choose
+ * the names, so the "please" of "Please update the docs" names nothing, nor does a task that is called only "Please". A
+ * long name without a telling word, like many in Burmese, tells it as a whole.
+ */
+function tellingOf(name: string, says: RegExp): string[] {
+  const words = wordsIn(name).filter((word) => /\p{L}{3}/u.test(word) && !ORDINARY.has(word) && !says.test(word))
+  return words.length === 0 && name.length >= LONG_NAME && !says.test(name) ? [name] : words
+}
+
+/**
+ * Words that stand in any sentence, or in the name of any task. No list has them all. One that is missing here names a task
+ * only where no other one has it in its name, and only when the bot means that task as well.
+ */
+const ORDINARY = new Set(
+  `the and but for nor yet from with into onto over under about above across against along among around behind below beside
+  between beyond down during inside near off out outside past per since through toward towards upon via within than that
+  this these those then there here where when while who whom whose what which why how because though although until till
+  unless whether either neither both each every any all some such same other others another own one ones two three four
+  five six seven eight nine ten first second third last next only also just even too very really quite almost already still
+  again always never ever often sometimes now soon later today tonight tomorrow yesterday once twice maybe perhaps
+  you your yours she her hers him his its our ours they them their theirs mine everything everyone everybody something
+  someone anything anyone nothing nobody none not are was were been being has have had having did does doing done can could
+  may might must shall should will would
+  please thanks thank okay yes yeah yep hey hello dear sure sorry kindly bro sir
+  get gets got give gives gave given let lets put puts take takes took make makes made making use uses used using see look
+  looks show shows tell tells told say says said ask asks asked know think want wants need needs like try tries tried keep
+  keeps kept leave come comes came going goes gone went start starts started begin run runs running stop stops stopped pause
+  paused resume resumed continue hold wait waits waiting finish finished end ends ended complete completed work works worked
+  working fix fixes fixed add adds added change changes changed update updates updated check checks checked test tests
+  tested build builds write writes read reads open opens close closes closed create delete remove move merge push pull
+  review clean improve support handle help find send set sets
+  new old good great nice fine right wrong well better best bad big small long short high low full quick quickly slow fast
+  whole entire more most less least few many much several enough time times day days week weeks hour hours minute minutes
+  task tasks chat chats project projects agent agents bot vecdo app apps thing things stuff part parts job jobs way`.split(
+    /\s+/,
   ),
 )
-
-/** Whether a word stands in a text as a whole. Burmese goes on right after it, without a space. */
-const stands = (word: string, text: string): boolean =>
-  new RegExp(`(?<![a-z0-9])${word.replace(/[.*+?^${'$'}{}()|[\]\\]/g, String.raw`\$&`)}(?![a-z0-9]|\\.[0-9])`).test(
-    text,
-  )
 
 /** Letters like those of Burmese can be written in more than one way, and some that nobody sees stand between them. */
 const plainly = (text: string) =>

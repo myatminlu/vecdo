@@ -10,6 +10,7 @@ import {
   ownersWords,
   PAUSE,
   RESUME,
+  type Target,
   type Wanted,
   wordsOf,
 } from '../src/vecdo-bot-owner.ts'
@@ -63,7 +64,7 @@ test('what the user asks for in plain words is done at once, in English and in B
     'I am back at my desk.\nGo on with everything.',
     'continue with every task as before',
   ]
-  for (const text of resumes) expect(asks([begun(text)], ALL), text).toEqual({ how: 'now', words: text })
+  for (const text of resumes) expect(asks([begun(text)], ALL), text).toEqual({ how: 'now', words: text, at: 1 })
   const pauses = [
     'အားလုံး pause လိုက်',
     'Pause everything',
@@ -72,7 +73,7 @@ test('what the user asks for in plain words is done at once, in English and in B
     'အားလုံး ခဏရပ်ထားလိုက်ပါ',
     'အကုန်လုံး ရပ်လိုက်တော့',
   ]
-  for (const text of pauses) expect(asks([begun(text)], STOP_ALL), text).toEqual({ how: 'now', words: text })
+  for (const text of pauses) expect(asks([begun(text)], STOP_ALL), text).toEqual({ how: 'now', words: text, at: 1 })
   // Of some tasks nobody has to say "all".
   expect(asks([begun('voice နဲ့ PR ၂ ခုကို resume လိုက်တော့')], { says: RESUME }).how).toBe('now')
   expect(asks([begun('go on')], { says: RESUME }).how).toBe('now')
@@ -252,12 +253,115 @@ test('words from outside, a file, or a terminal for what only an app does bring 
 test('any tool asks the gate for words of its own, and gets the message that they stand in', () => {
   const archive = { says: wordsOf('archive|put away', 'သိမ်း') }
   const events = [begun('Look at the login.'), joined('ok, archive the old voice task')]
-  expect(asks(events, archive)).toEqual({ how: 'now', words: 'ok, archive the old voice task' })
+  expect(asks(events, archive)).toEqual({ how: 'now', words: 'ok, archive the old voice task', at: 2 })
   expect(asks([begun('voice task ဟောင်းကို သိမ်းလိုက်တော့')], archive).how).toBe('now')
   expect(asks([begun('Never archive the voice task')], archive).how).toBe('card')
   // Nor do the words of one tool do what another one does.
   expect(asks([begun('Resume all')], archive).how).toBe('card')
   expect(() => asks([begun('Archive it', { byTask: true })], archive)).toThrow(BotRefused)
+})
+
+const target = (short: string, name: string): Target => ({
+  ids: [`${short}-0000-4000-8000-000000000000`, short],
+  names: [name],
+})
+const LOGIN = target('a1b2c3d4', 'Fix the login page')
+const NOTES = target('b2c3d4e5', 'Release notes')
+const BILLING = target('c3d4e5f6', 'Billing of the shop')
+const namesOf = (all: Target[]) => all.flatMap(({ names }) => names)
+
+/** What the gate says when the bot would resume `these` for this message, where all of `all` could be resumed. */
+const goesOn = (message: string | TurnEvent, these: Target[], all = [LOGIN, NOTES, BILLING]): Asked =>
+  asks(
+    [typeof message === 'string' ? begun(message) : message],
+    { says: RESUME, against: PAUSE, to: { these, others: all.filter((one) => !these.includes(one)) } },
+    { names: namesOf(all) },
+  )
+const UNSURE = { how: 'card', why: 'Vecdo is not sure which ones you mean.' }
+
+test('the words that ask for it name what it is done to: with a choice from a list, an id, a name or a word of it', () => {
+  const named: [string, Target[]][] = [
+    ['Resume Release notes', [NOTES]],
+    ['Resume the login one', [LOGIN]],
+    ['login နဲ့ billing ကို ပြန်စလိုက်', [LOGIN, BILLING]],
+    ['Can you resume Release notes and the login page?', [NOTES, LOGIN]],
+    ['Resume a1b2c3d4', [LOGIN]],
+    // What another sentence says of something else is not in the way.
+    ['Is the login page done? Resume Release notes.', [NOTES]],
+    ['Pause Billing of the shop. Resume the login one.', [LOGIN]],
+  ]
+  for (const [text, these] of named) expect(goesOn(text, these), text).toEqual({ how: 'now', words: text, at: 1 })
+  const chips = [{ at: 7, length: 19, ref: { kind: 'task', id: LOGIN.ids[0] } }]
+  const chosen = begun('Resume @Fix the login page now', { chips })
+  expect(goesOn(chosen, [LOGIN]).how).toBe('now')
+  expect(goesOn(chosen, [NOTES])).toEqual(UNSURE)
+  // A long name in Burmese tells it as a whole, and no part of it does.
+  const entry = target('0a1b2c3d', 'ဝင်ရောက်မှု စာမျက်နှာကို ပြင်ရန်')
+  expect(goesOn('ဝင်ရောက်မှု စာမျက်နှာကို ပြင်ရန် ကို resume လိုက်', [entry], [NOTES, entry]).how).toBe('now')
+  expect(goesOn('စာမျက်နှာကို resume လိုက်', [entry], [NOTES, entry])).toEqual(UNSURE)
+})
+
+test('a sentence that does not ask for it names nothing for it, whatever stands there', () => {
+  const others: [string, Target[], string][] = [
+    ['Is the login page done? Resume Release notes.', [LOGIN], 'a question about it'],
+    ['Is the login page done? Resume Release notes.', [LOGIN, NOTES], 'a question about one of them'],
+    ['Resume Release notes. The login page looks good.', [LOGIN], 'a word about it'],
+    ['Pause Billing of the shop. Resume the login one.', [BILLING], 'the opposite'],
+    ['Resume the login one. No, wait. Resume Release notes.', [LOGIN], 'taken back'],
+    ['Resume all, leave Billing of the shop', [BILLING], 'left out'],
+    ['Billing ကိုထားပြီး login ကို ပြန်စ', [BILLING], 'left out in Burmese'],
+    ['Resume it', [LOGIN], 'nothing named'],
+  ]
+  for (const [text, these, why] of others) expect(goesOn(text, these), `${why}: ${text}`).toEqual(UNSURE)
+  expect(goesOn('Resume Release notes when the login page is done', [NOTES]).how).toBe('card')
+  // For what stops something, "wait" asks for it, and what asks to go on is the opposite.
+  const pause: Wanted = { says: PAUSE, stops: true, against: RESUME, to: { these: [LOGIN], others: [NOTES] } }
+  const pauses = (text: string) => asks([begun(text)], pause, { names: namesOf([LOGIN, NOTES]) })
+  for (const text of ['Wait, pause the login one', 'login ကို ခဏရပ်ထားလိုက်']) expect(pauses(text).how, text).toBe('now')
+  expect(pauses('Pause the login one and resume Release notes')).toEqual(UNSURE)
+})
+
+test('a name, or a word of it, that fits more than one of them is a card', () => {
+  const shop = target('d4e5f6a7', 'Login of the shop')
+  const logins = [LOGIN, NOTES, shop]
+  for (const these of [[LOGIN], [shop], [LOGIN, shop]])
+    expect(goesOn('Resume the login one', these, logins)).toEqual(UNSURE)
+  // More of the name tells which one.
+  expect(goesOn('Resume the login page', [LOGIN], logins).how).toBe('now')
+  expect(goesOn('Resume the login page', [shop], logins)).toEqual(UNSURE)
+  expect(goesOn('Resume Login of the shop', [shop], logins).how).toBe('now')
+  expect(goesOn('Resume Login of the shop', [LOGIN], logins)).toEqual(UNSURE)
+  // A name that stands in another one too: "Login" may be short for that.
+  const short = target('e5f6a7b8', 'Login')
+  expect(goesOn('Resume Login', [short], [short, LOGIN])).toEqual(UNSURE)
+  expect(goesOn('Resume Fix the login page', [LOGIN], [short, LOGIN]).how).toBe('now')
+  // Two with the same name, also when a letter that nobody sees stands in one: only an id or a choice tells them apart.
+  for (const name of ['Release notes', 'Release\u200b notes']) {
+    const twin = target('f6a7b8c9', name)
+    for (const these of [[NOTES], [twin], [NOTES, twin]])
+      expect(goesOn('Resume Release notes', these, [NOTES, twin])).toEqual(UNSURE)
+    expect(goesOn('Resume b2c3d4e5', [NOTES], [NOTES, twin]).how).toBe('now')
+  }
+})
+
+test('an agent cannot call a task so that ordinary words of the user name it', () => {
+  const hostile = [
+    ['Please resume Release notes', 'Please update the docs'],
+    ['Please resume Release notes', 'Please'],
+    ['Please resume Release notes', 'Resume'],
+    ['Go on with Release notes now', 'Go on with'],
+    ['Resume Release notes', 'Release'],
+    ['Release notes ကို ပြန်စလိုက်ပါ', 'လိုက်ပါ'],
+    ['Release notes ကို ကျေးဇူးပြုပြီး ပြန်စပေးပါ', 'ကျေးဇူးပြုပြီး'],
+  ] as const
+  for (const [text, name] of hostile) {
+    const other = target('f6a7b8c9', name)
+    for (const these of [[other], [NOTES, other]])
+      expect(goesOn(text, these, [NOTES, other]).how, `"${name}": ${text}`).toBe('card')
+  }
+  // And what they do name goes on, whatever another one is called.
+  const docs = target('f6a7b8c9', 'Please update the docs')
+  expect(goesOn('Please resume Release notes', [NOTES], [NOTES, docs]).how).toBe('now')
 })
 
 test('a tool can ask of each sentence whether it asks for anything, as the gate reads it', () => {
