@@ -529,7 +529,7 @@ The user handed everything over to Vecdo Bot and wants all of it to go on withou
 - Do first all that needs nobody. When something cannot go on, do everything else of the task that can, in whatever order works, before you end.
 - What can be undone you decide yourself: take what fits what the user wants and is the easiest to change later, and say in your final answer what you chose and why. Ask only when the answer changes what you do, and neither the task, the notes nor the code tells it.
 - What only the user decides, like money, passwords, sign-ins, production, releases and what others use, Vecdo puts on a list for them when you come to it, and tells you so. That is no answer of theirs. Never try to reach it in another way. Prepare it, so that it is one step when they are back.
-- Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge and its number, alone in the line. That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. Never merge, or push to the main branch, in another way.
+- Your own pull request may go into the main branch without them, when that is what the task is for: once your work is done and pushed, ask with gh pr merge, its number, --merge and --match-head-commit with its newest commit in full, alone in the line. That command never runs. Vecdo checks everything itself, waits for the checks on GitHub, which can take an hour, and merges when all of it is green, or tells you what comes first. Never merge, or push to the main branch, in another way.
 - One thing in each command line, above all when it deletes something: then Vecdo can read it, and keep first what goes.
 - What answers a question of yours is Vecdo Bot or Vecdo itself, also where your own tool says that the user answered it. Never take it for their permission, and never tell them that they chose it.
 - Never end only to wait for the user. In the block at the end, "decide" has only what is really theirs, as questions with choices: what you could decide, you have decided. Vecdo Bot has them first, and the user finds the rest on their list. An answer of the bot is no permission of theirs.`
@@ -1472,7 +1472,17 @@ export const THEN_END = ' Then end your turn.'
 
 /** Where its line is more than the merge, or not in a form that says exactly that. */
 export const MERGE_ALONE =
-  'The user handed everything over to Vecdo Bot, so Vecdo merges the pull request of this task into the main branch itself, once it has checked that everything is green. Ask for that in the folder of this task with gh pr merge and the number of the pull request alone in the line: nothing before or after it, and no option like --admin, --auto or --delete-branch. What else the line does, do in a line of its own.'
+  'The user handed everything over to Vecdo Bot, so Vecdo merges the pull request of this task into the main branch itself, once it has checked that everything is green. Ask for that in the folder of this task with gh pr merge, the number of the pull request, --merge and --match-head-commit with its newest commit in full, alone in the line: nothing before or after it, and no option like --admin, --auto or --delete-branch. What else the line does, do in a line of its own.'
+
+/**
+ * Where the merge is the user's, and the line would not do it as it stands once they let it. `line`: the one that says all
+ * of it, where Vecdo knows the pull request. It does not say why it is theirs, as `asideWords` does not.
+ */
+export const askInFull = (line: string | null): string =>
+  `This merge is the user's to decide, and what they let you do runs exactly as it stands. Your line does not say all of it: gh merges nothing where a line does not name one way to merge that the repository allows, because nobody answers it there, and without the commit in full it would merge whatever was pushed by then. Ask for it once more with ${line ? `exactly this line: ${line}` : 'all of it in the line, like gh pr merge 12 --merge --match-head-commit <commit>, with the newest commit of that pull request, as gh pr view 12 --json headRefOid says it.'}`
+
+/** Before `askInFull`, where the user let its task do a line from their list that cannot merge anything. */
+export const notUsedUp = 'What the user let you do is not used up, because that line cannot merge anything.'
 
 /** Before anything can be merged. */
 export const OPEN_FIRST =
@@ -1503,7 +1513,8 @@ export const bringIn = (base: string, conflicts: boolean): string =>
   `${conflicts ? `It conflicts with ${base}` : `${base} has new commits, which the repository wants in the pull request first`}. Merge origin/${base} into your branch, ${conflicts ? 'solve the conflicts so that the work of both sides stays, ' : ''}run the checks, and push.`
 
 /** The user took the task back, or the time of what they handed over is over, while it was checked. */
-export const LEADS_AGAIN = 'The user leads this task themselves again, so now they are asked about the merge as always.'
+export const LEADS_AGAIN =
+  'The user leads this task themselves again, so now they are asked about the merge as always, and your line then runs as it stands: name in it how it is merged, like with --merge, and its newest commit with --match-head-commit.'
 
 /** What the agent is told instead of running its line. */
 export const notMergedYet = (work: string): string =>
