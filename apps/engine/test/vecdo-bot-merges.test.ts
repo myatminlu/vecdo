@@ -763,12 +763,13 @@ test.each([
   await decide(world, row)
   const after = await afterTurns(world, own.id, 2)
   expect(ranIn(after)).toEqual([])
-  expect(after).toContain('What the user let you do is not used up')
-  expect(await linesOf(world)).toEqual(expect.arrayContaining([less, whole()]))
-  expect((await rowOf(world, less)).why).toContain('although you let it')
+  expect(after).toContain('what the user let you do is not used up')
+  // Its task ended its answer without it, so that what says too little is closed, and only the whole line stands there.
+  expect(await stateOf(world, row)).toMatchObject({ state: 'closed', why: expect.stringContaining('you let it') })
+  expect(await linesOf(world)).toEqual([whole()])
 
   // Taken off the list, it is not put there again in other words.
-  for (const line of [less, whole()]) await decide(world, await rowOf(world, line), PERMISSION.no)
+  await decide(world, await rowOf(world, whole()), PERMISSION.no)
   const again = tool('message_task', { task: 'Shop', message: together(`run ${less}`, `run ${whole()}`) })
   await world.tell('Go on', again)
   const last = await afterTurns(world, own.id, 3)

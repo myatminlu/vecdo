@@ -1758,6 +1758,12 @@ export class VecdoBot implements BotWakes {
     return this.#say({ type: 'handed', did, text, projectIds: [], workspaceIds: [], everything: true })
   }
 
+  /** What stood on the list of the user is left out now, once full permission holds there (set-aside.ts). */
+  saysLeftOut(text: string): void {
+    this.#say({ type: 'handed', did: 'left', text, projectIds: [], workspaceIds: [] })
+    this.#log('leftOut', text)
+  }
+
   /** Says something in its chat as Vecdo, beside its last turn. Whether there is a place for it: none before its first. */
   #say(event: TurnEvent): boolean {
     const { chatId } = this.#store.getBot()

@@ -110,6 +110,7 @@ export const PROVEN = [
   'project.access',
   'project.fullPermission',
   'settings.set',
+  'permission.begin',
   'decision.answer',
   'grant.adopt',
   'device.accept',
@@ -288,6 +289,13 @@ export function covers(method: string, params: unknown): Subject[] {
     const { project, on } = given
     const says = on === null || typeof on === 'boolean'
     return says && typeof project === 'string' ? [fullPermissionSubject(project, on)] : []
+  }
+  if (method === 'permission.begin') {
+    const { answerAfter } = given
+    return [
+      ...settingSubjects('fullPermission', true),
+      ...(answerAfter === undefined ? [] : settingSubjects('answerAfter', answerAfter)),
+    ]
   }
   if (method === 'settings.set') {
     return Object.entries(given)

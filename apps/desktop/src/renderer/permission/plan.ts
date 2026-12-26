@@ -9,17 +9,28 @@ export const knowsFullPermission = (settings: Pick<Settings, 'fullPermission'> |
   settings?.fullPermission !== undefined
 
 /**
- * Whether the user still has to hear of it: they have Vecdo from before it, and nothing changes for them until they have
- * read the risk and said so. Also who added their accounts in the terminal, and so never saw the first launch, which
- * asks the same before this window opens.
+ * Whether nobody has said anything about it yet: they have Vecdo from before it, so this app turns it on and tells them.
+ * Also who added their accounts in the terminal, and so never saw the first launch, which asks the same before this
+ * window opens.
  */
 export const isToldNext = (settings: Pick<Settings, 'fullPermission'> | null): boolean =>
   settings !== null && settings.fullPermission === null
 
+/** How it came that it is on, where nobody pressed anything, for the page of it. */
+export const beganWords = (at: number): string =>
+  `Vecdo turned it on with an update, on ${new Date(at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}.`
+
+/** How it began, while the user has not closed the notice of it. The engine remembers that, for every app of theirs. */
+export function toldNow(settings: Pick<Settings, 'fullPermission' | 'fullPermissionBegan'> | null) {
+  const began = settings?.fullPermission === true ? settings.fullPermissionBegan : null
+  return began && !began.told ? began : null
+}
+
 /**
  * Whether the agent of a chat works with full permission, as the engine has it (`Store.fullPermissionIn`): as its project
- * says, but never where an automation with "Ask first" started its task, or the one that split it off. Of an automation
- * that was removed nobody knows it here, so nothing says that it is on.
+ * says, but never where an automation with "Ask first" started its task, or the one that split it off, nor where
+ * something waited for the user when an update turned it on. Of an automation that was removed nobody knows it here, so
+ * nothing says that it is on.
  */
 export function isOnIn(
   chatId: string,
@@ -32,6 +43,7 @@ export function isOnIn(
   const task = taskOf(chatId)
   const project = data.projects.find(({ id }) => id === task?.projectId)
   if (!project || !hasFullPermission(data.settings, project)) return false
+  if (project.fullPermission !== true && data.settings?.fullPermissionBegan?.asks.includes(chatId)) return false
   const seen = new Set<string>()
   for (let at = task; at && !seen.has(at.id); at = taskOf(at.leadChatId)) {
     seen.add(at.id)

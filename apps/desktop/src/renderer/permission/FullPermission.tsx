@@ -3,19 +3,22 @@ import {
   ASK_ME_FIRST,
   ASK_ME_FIRST_IS,
   AT_ONCE,
+  beginning,
   doneAnyway,
   FULL_PERMISSION,
   FULL_PERMISSION_IS,
   FULL_PERMISSION_RISK,
   hasFullPermission,
+  ON_NOW,
   type Project,
   questionsThen,
   type Settings,
   STILL_GUARDED,
+  stillAsking,
   turningOn,
   unguardedWords,
 } from '@vecdo/protocol'
-import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react'
 import iconClock from '../assets/icon-clock.svg'
 import iconInbox from '../assets/icon-inbox.svg'
 import iconSettings from '../assets/icon-settings.svg'
@@ -25,6 +28,7 @@ import { Menu } from '../parts/Menu.tsx'
 import { Icon } from '../parts/parts.tsx'
 import { MEANT_MS } from '../voice/presses.ts'
 import styles from './FullPermission.module.css'
+import { isToldNext, toldNow } from './plan.ts'
 
 /** What the window knows of full permission and what can be done with it. `null` where nobody can, like in a preview. */
 export const PermissionHere = createContext<{
@@ -117,12 +121,8 @@ export function TurnOn({
   onConfirm: () => Promise<unknown>
   onClose: () => void
 }) {
-  const [ready, setReady] = useState(false)
+  const ready = useReady()
   const done = doneAnyway(settings.askBefore)
-  useEffect(() => {
-    const timer = setTimeout(() => setReady(true), MEANT_MS)
-    return () => clearTimeout(timer)
-  }, [])
   return (
     <Confirm
       title={title}
@@ -161,6 +161,16 @@ export function TurnOn({
   )
 }
 
+/** Whether a dialog that came by itself has stood long enough that a press or a key can be meant for it. */
+function useReady(): boolean {
+  const [ready, setReady] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(true), MEANT_MS)
+    return () => clearTimeout(timer)
+  }, [])
+  return ready
+}
+
 function Point({ look, children }: { look: 'done' | 'words' | 'asked'; children: ReactNode }) {
   return (
     <li className={styles.point}>
@@ -171,9 +181,10 @@ function Point({ look, children }: { look: 'done' | 'words' | 'asked'; children:
 }
 
 /**
- * For who has Vecdo from before full permission, as the owner chose on 2026-12-25: once the app opens, the risk, and one
- * press that turns it on. Until they have said it, agents ask as before. Esc says nothing: it comes again with the next
- * start of the app.
+ * For who has Vecdo from before full permission. As the owner decided on 2026-12-27, it is on for them after the update,
+ * once: this window turns it on when it opens, so that nothing goes on by it before somebody can read of it, and tells
+ * them in the same moment. The engine refuses it where the user has said already how it shall be. Where it is still not
+ * said then, the window asks, as it did at first: Esc says nothing, and it comes again with the next start of the app.
  */
 export function FullPermissionNotice({
   client,
@@ -185,17 +196,102 @@ export function FullPermissionNotice({
   projects: readonly Project[]
 }) {
   const [later, setLater] = useState(false)
+  const [refused, setRefused] = useState(false)
+  const isNew = isToldNext(settings)
+  const begin = useEffectEvent(() => {
+    client.request('permission.begin', beginning(settings)).catch(() => setRefused(true))
+  })
+  useEffect(() => {
+    if (isNew) begin()
+  }, [isNew])
   if (later) return null
+  const began = toldNow(settings)
+  if (began)
+    return (
+      <OnNow
+        client={client}
+        settings={settings}
+        projects={projects}
+        asks={began.asks.length}
+        onClose={() => setLater(true)}
+      />
+    )
+  if (!isNew || !refused) return null
   return (
     <TurnOn
       title="Agents can now work without asking you"
       settings={settings}
       projects={projects}
       cancel="Keep asking me"
-      onCancel={() => void client.request('settings.set', { fullPermission: false }).catch(() => {})}
+      onCancel={() => client.request('settings.set', { fullPermission: false })}
       onConfirm={() => client.request('settings.set', turningOn(settings))}
       onClose={() => setLater(true)}
     />
+  )
+}
+
+/**
+ * The notice after an update, once: what has changed, what nobody asks any more and what they still do, with a button
+ * that turns it off at once. It is on already, so closing it, with whatever, leaves it on.
+ */
+function OnNow({
+  client,
+  settings,
+  projects,
+  asks,
+  onClose,
+}: {
+  client: EngineClient
+  settings: Settings
+  projects: readonly Project[]
+  /** How many chats still ask, because something waited there. */
+  asks: number
+  onClose: () => void
+}) {
+  const ready = useReady()
+  const done = doneAnyway(settings.askBefore)
+  const still = stillAsking(asks)
+  const close = () => {
+    // A key that was meant for what was there before closes nothing that comes only once.
+    if (!ready) return
+    // What the engine does not hear now, it shows again with the next start.
+    client.request('permission.told', {}).catch(() => {})
+    onClose()
+  }
+  return (
+    <Confirm
+      title={ON_NOW.title}
+      action="Got it"
+      cancel="Turn it off"
+      look="primary"
+      enter={false}
+      ready={ready}
+      {...(ready ? { onCancel: () => client.request('settings.set', { fullPermission: false }) } : {})}
+      onConfirm={async () => {}}
+      onClose={close}
+    >
+      <p>{ON_NOW.lead}</p>
+      <Risk projects={projects} />
+      <ul className={styles.points}>
+        <Point look="done">
+          <b>{ON_NOW.notAsked.lead}</b> {ON_NOW.notAsked.text}
+        </Point>
+        <Point look="words">
+          <b>{ON_NOW.words.lead}</b> {ON_NOW.words.text} {done && <b>{done}</b>}
+        </Point>
+        <Point look="asked">
+          <b>{ON_NOW.yours.lead}</b> {ON_NOW.yours.text}
+        </Point>
+        <Point look="asked">{questionsThen(settings)}</Point>
+        <Point look="done">
+          <b>Everything is written down</b> in the Decision Box: what was done without asking, when and by which task.
+        </Point>
+      </ul>
+      <p className={styles.quiet}>
+        {ON_NOW.nothingRan} {still && <b>{still} </b>}Closing this leaves it on. Turn it off here now, or at any time in
+        Settings › When to ask, for every project or for one.
+      </p>
+    </Confirm>
   )
 }
 

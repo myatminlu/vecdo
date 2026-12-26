@@ -5,7 +5,10 @@ import type { PassedBy, Project, Settings } from './index.ts'
 // worked out here for the engine and the apps, and here are its words, so that the app and the terminal say the same.
 // What it lets through and what it leaves out is the engine's (full-permission.ts there).
 
-/** What the settings say for every project. `null`: the user was not told the risk yet. An older engine says nothing. */
+/**
+ * What the settings say for every project. `null`: nobody has said anything about it yet, so agents ask until an app of the
+ * user opens, which turns it on and tells them (`permission.begin`). An older engine says nothing.
+ */
 export interface PermissionOfAll {
   fullPermission?: boolean | null | undefined
 }
@@ -22,15 +25,6 @@ export interface PermissionOfOne {
  */
 export const hasFullPermission = (settings: PermissionOfAll | null, project: PermissionOfOne): boolean =>
   project.fullPermission ?? (!project.computer && settings?.fullPermission === true)
-
-/**
- * The systems on which a new Vecdo asks first until the user chooses otherwise, by the names that Node has for them.
- * Windows stays here until what agents run there in its own shells was tried on a real Windows with full permission:
- * then this one line goes, and the first launch has it chosen there too.
- */
-const ASKS_AT_FIRST: readonly string[] = ['win32']
-/** Whether full permission is chosen on the first launch of a new Vecdo. An app that does not say its system has it. */
-export const isOnAtFirst = (platform: string | undefined): boolean => !ASKS_AT_FIRST.includes(platform ?? '')
 
 /** The name of it, everywhere the same, and of what it is without it. */
 export const FULL_PERMISSION = 'Full permission'
@@ -93,8 +87,42 @@ export const GO_ON_AFTER = 15
 export const turningOn = ({ answerAfter }: Pick<Settings, 'answerAfter'>): Partial<Settings> =>
   answerAfter === null ? { fullPermission: true, answerAfter: GO_ON_AFTER } : { fullPermission: true }
 
+/**
+ * What an app asks when it turns full permission on by itself, once, in a Vecdo that has it from an update
+ * (`permission.begin`). A time for questions that the user chose stays.
+ */
+export const beginning = ({ answerAfter }: Pick<Settings, 'answerAfter'>): { answerAfter?: number } =>
+  answerAfter === null ? { answerAfter: GO_ON_AFTER } : {}
+
+/** What the user reads then, once, in the app and in a terminal that stands in for it. */
+export const ON_NOW = {
+  title: 'Full permission is on now',
+  lead: 'With this update agents work without asking you. They run scripts, delete temporary files and push their own branch by themselves, until they are done.',
+  notAsked: {
+    lead: 'Not asked any more:',
+    text: 'commands, scripts and installs, changing and deleting files, pushing a branch, pull requests, tools and sites. Vecdo keeps files and git history first where it can, with Undo for 7 days.',
+  },
+  words: {
+    lead: 'Only when you write it yourself:',
+    text: 'production, releases, the main branch, and deleting what nothing brings back. Else the agent leaves it out, goes on and tells you at the end.',
+  },
+  yours: {
+    lead: 'Still yours:',
+    text: 'passwords, sign-ins and money. This computer still asks you, and so does each project and automation that you set to ask first.',
+  },
+  nothingRan: 'Nothing that waited for you has run by this.',
+} as const
+
+/** The tasks that still ask, because a permission waited there for the user when it was turned on. Empty when none does. */
+export function stillAsking(tasks: number): string {
+  if (tasks === 0) return ''
+  const [which, them] = tasks === 1 ? ['One task still asks', 'it goes'] : [`${tasks} tasks still ask`, 'they go']
+  return `${which} you first, because something waited there for your answer. Once you answer or write there, ${them} on like the others.`
+}
+
 /** When it takes effect, for what the user can still answer themselves before (`Decisions.judgeAgain` of the engine). */
-export const AT_ONCE = 'It counts at once: what waits for you now goes on too, or is left out.'
+export const AT_ONCE =
+  'It counts at once: what waits for you now goes on too, or is left out. Nothing of what is set aside for you runs by this.'
 
 /** What becomes of the questions of agents once it is on. */
 export const questionsThen = ({ answerAfter }: Pick<Settings, 'answerAfter'>): string =>

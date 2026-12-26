@@ -44,6 +44,7 @@ import {
   namesOf,
   nextDue,
   OLD_LEFT,
+  ON_NOW,
   offeredWhy,
   type Project,
   type ProjectBranch,
@@ -54,6 +55,7 @@ import {
   percentLeft,
   problemsIn,
   type Quote,
+  questionsThen,
   quotedWho,
   quoteLine,
   retriesOf,
@@ -64,6 +66,7 @@ import {
   STILL_GUARDED,
   type StatusKind,
   shownSoFar,
+  stillAsking,
   type TriedInGuard,
   type TurnEvent,
   triedInWords,
@@ -488,6 +491,26 @@ export function describeRisk({ askBefore }: Pick<Settings, 'askBefore'>, project
     `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
     `${LEFT_OUT_THEN}${done ? ` ${bold(done)}` : ''}`,
   ]
+}
+
+/** What the terminal says once, where it stands in for the app, after it turned full permission on after an update. */
+export function describeOnNow(settings: Settings, projects: readonly Project[]): string {
+  const done = doneAnyway(settings.askBefore)
+  const open = unguardedWords(projects)
+  const still = stillAsking(settings.fullPermissionBegan?.asks.length ?? 0)
+  const { title, lead, notAsked, words, yours, nothingRan } = ON_NOW
+  return [
+    bold(`${title}. Turn it off: vecdo ask full off`),
+    lead,
+    `${bold(FULL_PERMISSION_RISK.lead)} ${FULL_PERMISSION_RISK.text}`,
+    `${STILL_GUARDED}${open ? ` ${bold(open)}` : ''}`,
+    `${bold(notAsked.lead)} ${notAsked.text}`,
+    `${bold(words.lead)} ${words.text}${done ? ` ${bold(done)}` : ''}`,
+    `${bold(yours.lead)} ${yours.text}`,
+    questionsThen(settings),
+    `${nothingRan}${still ? ` ${still}` : ''} ${dim('What was done without asking: vecdo log')}`,
+    '',
+  ].join('\n')
 }
 
 /** Whether agents work with full permission, with the projects that are not as the others. */

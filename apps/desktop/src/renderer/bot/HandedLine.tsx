@@ -27,7 +27,7 @@ export function HandedLine({
   const over = did === 'week' && here && still.length === 0
   return (
     <div className={styles.line}>
-      <span className={styles.chip}>{did === 'day' ? 'summary' : 'handed over'}</span>
+      <span className={styles.chip}>{did === 'day' ? 'summary' : did === 'left' ? 'left out' : 'handed over'}</span>
       <span className={styles.words}>
         {text}
         {over && (

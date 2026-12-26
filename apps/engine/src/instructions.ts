@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
   About,
+  Aside,
   AutomationMode,
   Check,
   DeciderItem,
@@ -1325,10 +1326,19 @@ export const asideWords = (again: boolean): string =>
 
 /**
  * The same with full permission, where nothing is put on a list and nobody presses anything, as the owner asked on
- * 2026-12-26: it is left out, and is done when they ask for it in their own words (their-words.ts).
+ * 2026-12-26: it is left out, and is done when they ask for it in their own words (their-words.ts). `byWords`: not so in
+ * a task that asks first of its own, where only an answer of theirs lets it.
  */
-export const leftOutWords = (again: boolean): string =>
-  `This has not been done, and it is left out: what cannot be taken back, what others use or see, money, passwords and sign-ins happen only when the user asked for exactly that in their own words, which Vecdo reads itself. Nobody is asked about it now, and it waits nowhere. Do not wait for it, and do not try to reach the same in another way. Reach what the user wants without it where that is possible, do all the rest, and say in your final answer in one line what was left out, what it means for them, and what they would write here so that it is done.${again ? ONCE_MORE : ''}`
+export const leftOutWords = (again: boolean, byWords = true): string =>
+  `This has not been done, and it is left out: ${
+    byWords
+      ? 'what cannot be taken back, what others use or see, money, passwords and sign-ins happen only when the user asked for exactly that in their own words, which Vecdo reads itself. Nobody is asked about it now, and it waits nowhere.'
+      : 'this task asks the user before such a step, and they handed everything over and are not asked meanwhile. It waits nowhere, and this task can ask for it once they are asked again.'
+  } Do not wait for it, and do not try to reach the same in another way. Reach what the user wants without it where that is possible, do all the rest, and say in your final answer in one line what was left out${
+    byWords
+      ? ', what it means for them, and what they would write here so that it is done'
+      : ' and what it means for them'
+  }.${again ? ONCE_MORE : ''}`
 
 /** After a command failed in the minimum guard, where it ran because nobody is asked: said after how it ended. */
 export const HELD_THERE =
@@ -1358,8 +1368,8 @@ export const TRIED_FIRST: typeof TRY_FIRST = {
  * What an agent is told when it wants exactly what another task wanted, and what waits for the user there or what they
  * do not want: the other task may have asked it to, and neither that nor this one decides it for them.
  */
-export const waitsElsewhereWords = (task: string, dropped: boolean): string =>
-  `Nothing of this has run. The task "${task}" wanted exactly this, and ${dropped ? 'the user does not want it' : 'it waits on the list of the user, who has not decided it'}. Who asks you for it changes nothing about that, also when it is another task: do not do it, neither in another way. Go on with the rest, and say in your final answer what is left.`
+export const waitsElsewhereWords = (task: string, state: Aside['state'] | undefined): string =>
+  `Nothing of this has run. The task "${task}" wanted exactly this, and ${state === 'dropped' ? 'the user does not want it' : state === 'left' ? 'it was left out, because the user is not asked now and has not decided it' : 'it waits on the list of the user, who has not decided it'}. Who asks you for it changes nothing about that, also when it is another task: do not do it, neither in another way. Go on with the rest, and say in your final answer what is left.`
 
 /** The steps that wait for the user, or that they do not want, before a message of another agent, see `handedAsides`. */
 export const asidesNote = (steps: string[]): string =>
@@ -1393,8 +1403,8 @@ export function letDoWords(
   const what = `This is from Vecdo, the app: the user wrote nothing. You wanted to do this step, and it was set aside for them:\n\n> ${quoted}\n${where}\n`
   const then = 'Then go on with what is left, and say in your final answer what became of it.'
   return asks
-    ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and close it with step_not_needed of ${HUB}. ${then}`
-    : `${what}They have looked at it, and let you do exactly this, once, before you end this answer. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which says why to the user and ends that it comes back. ${then}`
+    ? `${what}They have looked at it, and are there now. Look first how things stand. When the step is still needed, do it again now: they are asked about it then, and nothing is allowed before they answer. When it is not, leave it, and close it with step_not_needed of ${HUB}. What you neither do nor close before you end this answer is closed as not done. ${then}`
+    : `${what}They have looked at it, and let you do exactly this, once, before you end this answer. It allows nothing else, and nothing that reaches the same in another way. Look first how things stand now. When it still fits, do it exactly as it stands above, in the same folder and with nothing else in the same line: nobody is asked again. When it does not fit any more, or is not needed, leave it, and close it with step_not_needed of ${HUB}, which tells the user why. What you neither do nor close before you end this answer is closed as not done. ${then}`
 }
 
 /**
@@ -1570,7 +1580,8 @@ export const askInFull = (line: string | null): string =>
   `This merge is the user's to decide, and what they let you do runs exactly as it stands. Your line does not say all of it: gh merges nothing where a line does not name one way to merge that the repository allows, because nobody answers it there, and without the commit in full it would merge whatever was pushed by then. Ask for it once more with ${line ? `exactly this line: ${line}` : 'all of it in the line, like gh pr merge 12 --merge --match-head-commit <commit>, with the newest commit of that pull request, as gh pr view 12 --json headRefOid says it.'}`
 
 /** Before `askInFull`, where the user let its task do a line from their list that does not say all of the merge. */
-export const notUsedUp = 'What the user let you do is not used up, because that line did not run.'
+export const notUsedUp =
+  'That line did not run, so what the user let you do is not used up. When you end this answer without it, it is closed as not done.'
 
 /** Before anything can be merged. */
 export const OPEN_FIRST =

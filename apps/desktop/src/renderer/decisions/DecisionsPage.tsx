@@ -51,7 +51,7 @@ export function DecisionsPage({
   // The same while the page shows, so that a picture that could not be read is not read again with every change.
   const read = useCallback((id: string) => client.request('attachment.read', { id }), [client])
   const aside = useContext(SetAside)?.list ?? []
-  const [tab, setTab] = useState<Tab>(first ?? (part ? 'bot' : aside.length > 0 ? 'aside' : 'decided'))
+  const [chosen, setTab] = useState<Tab>(first ?? (part ? 'bot' : aside.length > 0 ? 'aside' : 'decided'))
   const [only, setOnly] = useState(part)
   const knows = data.settings !== null && knowsFullPermission(data.settings)
   const [decided, setDecided] = useState<Decision[] | null>(null)
@@ -98,6 +98,8 @@ export function DecisionsPage({
     ...(data.bot?.chatId ? [{ id: 'bot' as const, name: 'By the bot' }] : []),
     { id: 'allowed', name: allowed ? `Always allowed ${allowed.length}` : 'Always allowed' },
   ]
+  // The one that was open can go, like the list when full permission is turned on: what stood there is decided now.
+  const tab = tabs.some(({ id }) => id === chosen) ? chosen : 'decided'
 
   return (
     <div className={styles.page}>

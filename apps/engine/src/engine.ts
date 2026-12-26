@@ -613,8 +613,11 @@ export async function startEngine(
       fromTerminal: (messageId) => !store.hasWords(messageId),
     }),
   })
-  // The same in a task that they lead themselves with full permission: what stays theirs there waits on their list.
-  const setAside = new SetAside({ store, decisions, pause, now: options.vecdoBot?.now })
+  // The same in a task that they lead themselves with full permission: what stays theirs there is left out.
+  const setAside = new SetAside({
+    ...{ store, decisions, pause, now: options.vecdoBot?.now },
+    tell: (text) => vecdoBot.saysLeftOut(text),
+  })
   decisions.useSetAside(setAside)
   const switches = new BotSwitches({
     ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },

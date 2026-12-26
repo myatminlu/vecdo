@@ -202,19 +202,20 @@ test('a skill that has something else in it now is not the one that they let it 
   expect(await listOf(world)).toEqual([])
 })
 
-test('what is not done stands on the list again, but not while they are asked about it', () => {
+test('what is not done stands on the list again, or is closed where its task ended its answer, but not while they are asked', () => {
   const rows = (['answered', 'waiting', 'held', 'dropped'] as const).map((status) => ({
     ...{ id: status, status, chatId: 'chat', title: 'Deploy?', detail: null },
     aside: { state: 'allowed', at: 0, times: 1, until: 5 },
   }))
   const after = (event: Partial<TurnEvent> | null, now = 0) => {
-    const back: [string, string | undefined][] = []
+    const became: [string, string, string | undefined][] = []
     const parts = {
       store: {
         listLetDo: () => rows as unknown as Decision[],
         listOpenSteps: () => [],
+        readTurn: () => [],
         changeAside: (id: string, { state, why }: { state: string; why?: string }) => {
-          if (state === 'open') back.push([id, why])
+          became.push([id, state, why])
         },
         getWorkspace: () => ({ name: 'Shop' }),
         getChat: () => ({ workspaceId: 'shop' }),
@@ -226,10 +227,11 @@ test('what is not done stands on the list again, but not while they are asked ab
     const letDo = new LetDo(parts as unknown as ConstructorParameters<typeof LetDo>[0])
     if (event) letDo.heard({ chatId: 'chat', event } as ChatEvent)
     else letDo.tick()
-    return back
+    return became
   }
-  const both = (why: string) => ['answered', 'dropped'].map((id) => [id, expect.stringContaining(why)])
-  expect(after({ type: 'turn.finished' })).toEqual(both('ended its answer without doing this'))
+  const both = (why: string, state = 'open') =>
+    ['answered', 'dropped'].map((id) => [id, state, expect.stringContaining(why)])
+  expect(after({ type: 'turn.finished' })).toEqual(both('ended its answer without doing this', 'closed'))
   expect(after({ type: 'turn.stopped', by: 'user' })).toEqual(both('was stopped before it did this'))
   expect(after({ type: 'turn.undone' })).toEqual(both('You undid what its task changed'))
   expect(after({ type: 'task.moved', did: 'moved' })).toEqual(both('moved to another project'))

@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util'
+import type { EngineClient } from '@vecdo/client'
 import {
   type BotAside,
   type ChatEvent,
@@ -11,6 +12,7 @@ import {
 } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { asideNote, describeAside, describeAsides, findAside, shortIds } from '../src/aside.ts'
+import { beginPermission } from '../src/begin.ts'
 import { DoneCount } from '../src/done.ts'
 import { describeLog, logAsJson } from '../src/log.ts'
 import { describeAsking, Transcript as Printer } from '../src/print.ts'
@@ -182,6 +184,46 @@ test('when agents ask says whether full permission is on, its risk, and which pr
 test('turning it on lets questions go on too, but keeps what the user chose about them', () => {
   expect(turningOn({ answerAfter: null })).toEqual({ fullPermission: true, answerAfter: 15 })
   expect(turningOn({ answerAfter: 60 })).toEqual({ fullPermission: true })
+})
+
+test('without an app the terminal turns it on once after an update, before somebody who reads it', async () => {
+  const begins = async (
+    now: Partial<Settings>,
+    { standsIn = true, isThere = true, refused = false, projects = [] as Project[] } = {},
+  ) => {
+    const asked: [string, unknown][] = []
+    const request = async (method: string, params: unknown) => {
+      asked.push([method, params])
+      if (method === 'settings.get') return settings(now)
+      if (method === 'project.list') return projects
+      if (refused) throw new Error('The user has said already')
+      const fullPermissionBegan = { at: AT, told: false, asks: ['c1'] }
+      return settings({ fullPermission: true, answerAfter: 15, fullPermissionBegan })
+    }
+    const told = await beginPermission({ standsIn, request } as unknown as EngineClient, isThere)
+    return { told: told && plain(told), changed: asked.filter(([method]) => method.startsWith('permission.')) }
+  }
+  const { told, changed } = await begins({}, { projects: [project('api', { access: 'full' })] })
+  expect(changed).toEqual([
+    ['permission.begin', { answerAfter: 15 }],
+    ['permission.told', {}],
+  ])
+  expect(told?.split('\n')[0]).toBe('Full permission is on now. Turn it off: vecdo ask full off')
+  for (const words of ['Not asked any more:', 'Only when you write it yourself:', 'Still yours:', 'within 15 minutes'])
+    expect(told).toContain(words)
+  expect(told).toContain('Nothing that waited for you has run by this. One task still asks you first')
+  expect(told).toContain('there: api.')
+  // A time that they chose for questions stays.
+  expect((await begins({ answerAfter: 60 })).changed[0]).toEqual(['permission.begin', {}])
+
+  const nothing = { told: null, changed: [] }
+  // An app does it itself, a script on a server has nobody who reads it, and what they said counts.
+  expect(await begins({}, { standsIn: false })).toEqual(nothing)
+  expect(await begins({}, { isThere: false })).toEqual(nothing)
+  for (const fullPermission of [true, false]) expect(await begins({ fullPermission })).toEqual(nothing)
+  // An engine from before it.
+  expect(await begins({ fullPermission: undefined })).toEqual(nothing)
+  expect((await begins({}, { refused: true })).told).toBeNull()
 })
 
 const aside = (decisionId: string, more: Partial<BotAside> = {}): BotAside => ({

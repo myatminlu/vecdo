@@ -11,9 +11,10 @@ import { askedOf, DEPLOY, ofType, RELEASE } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import { PATIENTLY, RAN, settled, setup, works } from './vecdo-bot-setup.ts'
 
-// What somebody finds who had Vecdo 0.1.8 or 0.1.9 and gets 0.1.10, whose agents need no permission any more: all that they chose
-// stays, also what is stricter than Vecdo starts with now, and nothing that waited for them goes on by itself. What stood
-// on the list of what was set aside is in full-permission-tasks.test.ts.
+// What somebody finds who had Vecdo 0.1.8 or 0.1.9, whose database is the same, and gets 0.1.10, whose agents need no
+// permission any more: all that they chose stays, also what is stricter than Vecdo starts with now, and nothing that waited
+// for them goes on by itself. What stood on the list of what was set aside is in full-permission-tasks.test.ts, and how full
+// permission begins after an update in full-permission-update.test.ts.
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 /** The last migration of 0.1.8, and of 0.1.9, which brought none. */
@@ -86,7 +87,7 @@ test('what waited, was allowed, stood on the list or runs by itself is there as 
       VALUES ('${turn}', '${chat}', '${account}', 'm', 'Publish it', 'finished', 1);
     INSERT INTO decision (id, chat_id, turn_id, category, title, detail, options, multiple, status, created_at, aside)
       VALUES ${decision(waits, DEPLOY, 'NULL')},
-        ${decision(listed, RELEASE, `'${JSON.stringify({ at: 1, times: 1 })}'`)};
+        ${decision(listed, RELEASE, `'${JSON.stringify({ state: 'open', at: 1, times: 1 })}'`)};
     INSERT INTO automation (id, project_id, name, prompt, schedule, mode, account_id, model, since, created_at)
       VALUES ('${automation}', '${project}', 'Nightly', 'Test it', '{"every":"day","at":"22:00"}', 'ask', '${account}', 'm', 1, 1);
     INSERT INTO idea (id, text, chips, attachments, folders, created_at, changed_at)
@@ -101,6 +102,16 @@ test('what waited, was allowed, stood on the list or runs by itself is there as 
   expect(store.findAutomation(automation ?? '')).toMatchObject({ mode: 'ask', stopped: null })
   expect(store.findIdea(idea ?? '')).toMatchObject({ text: 'A shop' })
   expect(store.outsideOf(chat ?? '')).toBeNull()
+
+  // Then an app turns full permission on: what stood on the list is left out, and what waited there still waits.
+  expect(store.beginPermission(15)).toMatchObject({ fullPermission: true, fullPermissionBegan: { asks: [chat] } })
+  expect(store.fullPermissionIn(chat ?? '')).toBe(false)
+  expect(store.leaveOut().map(({ id }) => id)).toEqual([listed])
+  expect(store.getDecision(waits ?? '')).toMatchObject({ status: 'waiting', answer: null })
+  expect(store.listPassed({}).passed).toEqual([])
+  expect(store.findAutomation(automation ?? '')).toMatchObject({ mode: 'ask' })
+  store.asksNoMore(chat ?? '')
+  expect(store.fullPermissionIn(chat ?? '')).toBe(true)
 })
 
 test('a task that waits for a yes at the update is asked again, and one that works goes on', async () => {

@@ -69,7 +69,7 @@ export function asideWords(decision: OfAside): string {
     dropped: 'you dropped it',
     same: 'wanted again',
     left: 'left out',
-    closed: 'closed, not needed any more',
+    closed: 'closed, not done',
   }
   return words[aside.state]
 }

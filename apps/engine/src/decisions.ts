@@ -193,7 +193,7 @@ export class Decisions {
   #decider: Decider | null = null
   #gate: Gate | null = null
   #letDo: Pick<LetDo, 'take' | 'hasLet'> | null = null
-  #setAside: Pick<SetAside, 'takes' | 'put'> | null = null
+  #setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'> | null = null
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
@@ -414,7 +414,7 @@ export class Decisions {
   }
 
   /** What only the user decides does not wait for them in a task that they lead with full permission (set-aside.ts). */
-  useSetAside(setAside: Pick<SetAside, 'takes' | 'put'>): void {
+  useSetAside(setAside: Pick<SetAside, 'takes' | 'put' | 'leaveOut'>): void {
     this.#setAside = setAside
   }
 
@@ -431,11 +431,11 @@ export class Decisions {
   /**
    * What waits already when the user turns full permission on, or changes how long a question waits. No permission waits
    * for them there any more, so each is taken back and judged as if it came only now: it runs, or is kept first, or is left
-   * out, as is what stands on their list already. What they let a task ask from their list waits on, because they are there. The time of a question about the
-   * work begins anew.
+   * out, as is what stands on their list already. What they let a task ask from their list waits on, because they are
+   * there. The time of a question about the work begins anew.
    */
   judgeAgain(): void {
-    this.#store.leaveOut()
+    this.#setAside?.leaveOut()
     for (const [id, waiting] of this.#waiting) {
       const { category, chatId, aside } = this.#store.getDecision(id)
       if (category === 'question') this.#goesOnAfter(id)
@@ -444,6 +444,14 @@ export class Decisions {
         waiting.reject(new JudgedAgain())
       }
     }
+  }
+
+  /**
+   * An app turned full permission on by itself after an update (`permission.begin`). What stands on their list is left
+   * out, as always. But the user has read nothing of it yet, so what waits for them now is not judged by it: it waits on.
+   */
+  began(): void {
+    this.#setAside?.leaveOut()
   }
 
   /** Vecdo Bot leaves a question to the user, so the Decider thinks about it as without the bot. */
@@ -1389,7 +1397,7 @@ export class Decisions {
     if (!left && !this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
     // It could have been the bot's, and nobody has decided it: once more, never again and again.
     const again = aside.state !== 'same' && this.#store.ledByBot(chatId) && isUndecided({ bot, authority })
-    return `${left ? leftOutWords(again) : asideWords(again)}${others}`
+    return `${left ? leftOutWords(again, this.#store.fullPermissionIn(chatId)) : asideWords(again)}${others}`
   }
 
   /**
@@ -1640,6 +1648,7 @@ export class Decisions {
     waiting?.resolve(answer)
     this.#waiting.delete(id)
     const decision = this.#store.getDecision(id)
+    if (by === 'user' && decision.category !== 'question') this.#store.asksNoMore(decision.chatId)
     // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
     // there, with why the bot said it.
     if (decision.aside?.state === 'allowed') {

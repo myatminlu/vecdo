@@ -41,8 +41,11 @@ export function Confirm({
   enter?: boolean | 'cancel'
   /** The words of the button that closes it, like "Not now" where the user can do it later as well. */
   cancel?: string
-  /** What that button says besides closing it, where it is an answer of its own. Esc only closes. */
-  onCancel?: () => void
+  /**
+   * What that button says besides closing it, where it is an answer of its own. Esc only closes. With a promise the dialog
+   * stays until it is done, and says what went wrong, as with the other one.
+   */
+  onCancel?: () => unknown
   /** `false` while there is nothing to do yet, like before a choice was made in it. */
   ready?: boolean
   /**
@@ -64,14 +67,18 @@ export function Confirm({
     return () => document.removeEventListener('keydown', key)
   }, [busy, onClose])
 
-  const confirm = () => {
-    if (busy) return
+  const [doing, setDoing] = useState<'action' | 'cancel'>('action')
+  const run = (which: 'action' | 'cancel', work: Promise<unknown>) => {
+    setDoing(which)
     setBusy(true)
     setProblem(null)
-    onConfirm().then(onClose, (error: unknown) => {
+    work.then(onClose, (error: unknown) => {
       setBusy(false)
       setProblem(messageOf(error))
     })
+  }
+  const confirm = () => {
+    if (!busy) run('action', onConfirm())
   }
   return createPortal(
     <div className={styles.dim} data-dim>
@@ -84,12 +91,13 @@ export function Confirm({
             look="ghost"
             disabled={busy}
             onClick={() => {
-              onCancel?.()
-              onClose()
+              const said = onCancel?.()
+              if (said instanceof Promise) run('cancel', said)
+              else onClose()
             }}
             autoFocus={enter === 'cancel'}
           >
-            {cancel}
+            {busy && doing === 'cancel' ? `${cancel}…` : cancel}
           </Button>
           {other && (
             <Button
@@ -106,7 +114,7 @@ export function Confirm({
           {/* The dialog asks one thing, and Enter answers it. */}
           <span ref={says === undefined ? undefined : meant}>
             <Button look={look} disabled={busy || !ready} onClick={confirm} autoFocus={enter === true}>
-              {busy ? `${action}…` : action}
+              {busy && doing === 'action' ? `${action}…` : action}
             </Button>
           </span>
         </div>

@@ -285,6 +285,90 @@ test('what stood on the list is left out once full permission is on, and comes b
   expect(await asked()).toMatchObject([{ detail: DEPLOY }])
 })
 
+test('however many stand on the list, turning it on leaves out all of them, runs none, and says so in one line', async () => {
+  const world = await unasked()
+  const { client, data, restart, plan, start, task, has, log } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  const other = await aside(world, 'Other', RELEASE)
+  // As many as the owner had on 2026-12-27, each another one of the first task.
+  await restart(() =>
+    writeDatabase(data, (db) => {
+      const row = db.prepare('SELECT * FROM decision WHERE id = ?').get(shop.row.decisionId) as Record<string, unknown>
+      const names = Object.keys(row)
+      const add = db.prepare(`INSERT INTO decision (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`)
+      for (let n = 1; n <= 83; n++)
+        add.run(
+          ...names.map((name) => (name === 'id' ? randomUUID() : name === 'detail' ? `${DEPLOY} ${n}` : row[name])),
+        )
+    }),
+  )
+  expect(await listOf(world)).toHaveLength(85)
+  const passed = async () => (await client().request('passed.list', {})).passed
+  const turnsOf = async (id: string) => ofType(await world.eventsOf(id), 'turn.started').length
+  const turns = await Promise.all([shop, other].map(({ id }) => turnsOf(id)))
+  const { chatId: botChat } = await world.get()
+  const lines = async () =>
+    ofType(await world.eventsOf(botChat ?? ''), 'handed').flatMap(({ did, text }) => (did === 'left' ? [text] : []))
+
+  await client().request('settings.set', { fullPermission: true })
+  await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
+  await settled()
+  const said = [expect.stringContaining('85 steps of 2 tasks that stood on it were left out. None of them has run')]
+  expect(await lines()).toEqual(said)
+  expect((await log('leftOut')).map(({ text }) => text)).toEqual(said)
+  // Nothing of it ran, no agent began, and nobody has answered: all of it is still written down.
+  expect(await passed()).toEqual([])
+  expect(await Promise.all([shop, other].map(({ id }) => turnsOf(id)))).toEqual(turns)
+  const states = (await client().request('decision.list', {})).flatMap(({ aside }) => (aside ? [aside.state] : []))
+  expect(states).toEqual(Array.from({ length: 85 }, () => 'left'))
+  await expect(
+    client().request('decision.answer', { id: shop.row.decisionId, answer: PERMISSION.once }),
+  ).rejects.toMatchObject({ code: 'invalid' })
+
+  // What only they decide and comes after that is left out as well: nothing runs, nothing is listed, no second line.
+  await start(shop.id, `run ${DEPLOY}`)
+  expect(times(await afterTurns(world, shop.id, 2), LEFT_OUT)).toBe(1)
+  await task('Money', together(`run ${MERGE}`, `run ${TOKEN}`, 'The rest.'))
+  await has('Money', 'finished')
+  expect(await listOf(world)).toEqual([])
+  expect(await world.decisions()).toEqual([])
+  expect(await passed()).toEqual([])
+  expect(await lines()).toHaveLength(1)
+
+  // Turned off, what is left out does not come back by itself. Turned on again there is nothing to say.
+  await client().request('settings.set', { fullPermission: false })
+  await settled()
+  expect(await listOf(world)).toEqual([])
+  await client().request('settings.set', { fullPermission: true })
+  await settled()
+  expect(await lines()).toHaveLength(1)
+  plan.tasks.clear()
+})
+
+test('while it is on nothing is listed in a project that asks first either, and nothing goes on there by that', async () => {
+  const world = await unasked()
+  const { client, project, start, asked } = world
+  await client().request('project.fullPermission', { project: project.id, on: false })
+  const shop = await aside(world, 'Shop', DEPLOY)
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'open' })
+  // The one of all other projects ends the list, also what this project had on it.
+  await client().request('settings.set', { fullPermission: true })
+  await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'left' })
+  await start(shop.id, together(`run ${DEPLOY}`, `run ${RELEASE}`))
+  const said = await afterTurns(world, shop.id, 2)
+  expect([times(said, RAN), times(said, LEFT_OUT)]).toEqual([0, 2])
+  // Its agent hears that it may ask again, and not that words of the user let it: here only their answer does.
+  expect(said).toContain('this task can ask for it once they are asked again')
+  expect(said).not.toContain('what they would write here so that it is done')
+  expect(await listOf(world)).toEqual([])
+  expect((await client().request('passed.list', {})).passed).toEqual([])
+  // Once they are asked again, this project asks as they chose for it.
+  await client().request('bot.handEverything', { to: false })
+  await start(shop.id, `run ${DEPLOY}`)
+  expect(await asked()).toMatchObject([{ detail: DEPLOY }])
+})
+
 /** Makes a database what Vecdo 0.1.9 left, from before full permission: without its columns, its log and its settings. */
 function asBefore(data: string): void {
   writeDatabase(data, (db) => {
@@ -302,7 +386,7 @@ function asBefore(data: string): void {
   })
 }
 
-test('an update turns nothing on, changes no setting of the user, and lets nothing go that stood on the list', async () => {
+test('the engine turns nothing on after an update, keeps every setting, and lets nothing go that stood on the list', async () => {
   const world = await unasked()
   const { client, data, restart, start, project, asked, answer } = world
   // Stricter than Vecdo starts with.
@@ -322,10 +406,10 @@ test('an update turns nothing on, changes no setting of the user, and lets nothi
   const passed = async () => (await client().request('passed.list', {})).passed
   expect(await passed()).toEqual([])
 
-  // Turned on, they are left out: not one of them runs, and no agent is told to go on with it.
+  // Turned on by the app itself, they are left out: not one of them runs, and no agent is told to go on with it.
   const turnsOf = async (id: string) => ofType(await world.eventsOf(id), 'turn.started').length
   const turns = await Promise.all([shop, other].map(({ id }) => turnsOf(id)))
-  await client().request('settings.set', { fullPermission: true })
+  await client().request('permission.begin', { answerAfter: 15 })
   await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
   await settled()
   for (const { row } of [shop, other]) expect(await stateOf(world, row)).toMatchObject({ state: 'left', times: 1 })
@@ -595,6 +679,8 @@ test('only an app of the user turns it on: not a terminal beside an app, and not
   expect(await asked()).toMatchObject([{ detail: RELEASE }])
   await answer(PERMISSION.no)
   expect(await isOn()).toEqual({ settings: null, project: null })
+  // Nor does an app take it for a Vecdo in which nobody has said anything yet.
+  await expect(client().request('permission.begin', {})).rejects.toThrow('The user has said already')
 })
 
 test('turning it off needs no yes in an app: it grants nothing', async () => {

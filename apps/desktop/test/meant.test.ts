@@ -275,6 +275,7 @@ test('the card in the chat of a task, which moves with every line of its agent, 
   const answered = { instead: 'aside', answer: PERMISSION.no }
   const card = { question: 'Deploy 1?', answered, at: 0, decision: decision(one), folder: null }
   await draw(() => createElement(SetAside, { value }, createElement(InsteadLine, card)))
+  await opens()
   seen()
   // The pointer rests on words over the card, and the card comes there.
   const place = { ...middle(nth(0)), y: 60 }
@@ -310,10 +311,15 @@ test('the card in the chat of another task is another one, also where it says th
     const card = { question: 'Deploy 1?', answered, at: 0, decision: decision(now), folder: null }
     return createElement(SetAside, { value }, createElement(InsteadLine, card))
   })
+  await opens()
   seen()
   const place = middle(nth(0))
   now = other
   await again()
+  // It is one line again, and what comes when it opens counts as new: also for the second half of the click that opened it.
+  expect(() => nth(0)).toThrow('There is no "Do it"')
+  await opens()
+  await press(place, { count: 2 })
   await press(place)
   expect(asked).toEqual([])
   seen()

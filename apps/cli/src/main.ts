@@ -31,6 +31,7 @@ import {
 } from '@vecdo/protocol'
 import { parseAnswer, readSecret } from './answer.ts'
 import { asideNote, describeAside, describeAsides, describeLeftOut, findAside, leftOutNote } from './aside.ts'
+import { beginPermission } from './begin.ts'
 import { editText } from './edit.ts'
 import { describeLog, LOG_ROWS, logAsJson } from './log.ts'
 import { describePausing, pauseFrom } from './pause-time.ts'
@@ -1442,6 +1443,11 @@ async function main([name, ...args]: string[]): Promise<void> {
   if (name && !command) throw new Error(`Unknown command "${name}". See: vecdo --help`)
   const client = await openEngine()
   await takeOver(client)
+  // Who says something about it now needs nobody to say it first.
+  if (!(name === 'ask' && args[0] === 'full')) {
+    const told = await beginPermission(client, isInteractive)
+    if (told) console.error(told)
+  }
   // What says what agents may do waits for a yes in the app, where an app of the user is known.
   if (command) client.onConfirming(() => console.error(dim(CONFIRM_IN_APP)))
   try {

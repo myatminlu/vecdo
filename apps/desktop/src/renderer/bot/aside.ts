@@ -126,14 +126,17 @@ export function asideFacts(
   ].filter(Boolean)
 }
 
-/** What the list says of one after it was decided, while its task goes on with it. `null`: it still waits for the user. */
-export function decidedWords(state: AsideState | null, asks: boolean): string | null {
+/**
+ * What the list says of one after it was decided, while its task goes on with it. `why`: of one that is closed. `null`: it
+ * still waits for the user.
+ */
+export function decidedWords(state: AsideState | null, asks: boolean, why?: string | null): string | null {
   if (state === 'allowed') return asks ? 'You are asked when its task comes to it.' : 'You let its task do it next.'
   if (state === 'used') return asks ? 'Its task came to it.' : 'Done, as you let it.'
   if (state === 'dropped') return 'Dropped. Its task does not do it.'
   if (state === 'same') return 'It is on your list again.'
   if (state === 'left') return 'Left out. Nobody is asked about it.'
-  if (state === 'closed') return 'Closed. Its task does not need it any more.'
+  if (state === 'closed') return `Not done, and closed.${why ? ` ${why}` : ''}`
   return null
 }
 
@@ -148,12 +151,15 @@ export function insteadWords(
 ): string | null {
   const state = decision?.aside?.state
   if (state === 'closed' && (answered.instead === 'aside' || answered.instead === 'left'))
-    return `Not done, and not needed any more.${decision?.aside?.why ? ` ${decision.aside.why}` : ''}`
+    return `Not done, and closed.${decision?.aside?.why ? ` ${decision.aside.why}` : ''}`
   if (answered.instead !== 'aside' || !decision || !state || state === 'open') return insteadLine(answered)
   if (state === 'left') return insteadLine({ ...answered, instead: 'left' })
   if (state === 'dropped') return 'It was set aside for you, and you dropped it.'
   if (state === 'same') {
     if (first?.aside?.state === 'dropped') return 'You dropped this before. The task goes on without it.'
+    // The list ended since, like when full permission was turned on.
+    if (first?.aside?.state === 'left') return insteadLine({ ...answered, instead: 'left' })
+    if (first?.aside?.state === 'closed') return 'Not done, and closed.'
     return 'It is on your list already. The task goes on with the rest.'
   }
   const asks = asksThen(decision)

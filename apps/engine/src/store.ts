@@ -249,6 +249,9 @@ const AFTER = 'vecdoBotAfter'
 const WAITS = 'vecdoBotWaits'
 /** The key of how long the microphone was open on the last day that it was, beside the settings. */
 const VOICE_DAY = 'voiceDay'
+/** The setting that says how full permission began after an update (`beginPermission`), which only the engine changes. */
+const BEGAN = 'fullPermissionBegan'
+type Began = NonNullable<Settings['fullPermissionBegan']>
 
 /**
  * What is paused, as the engine keeps it: since when everything is held (`all`), and the chats that are pausing, whose
@@ -665,7 +668,7 @@ export class Store {
     const changed = this.#db.select().from(settings).all()
     // Going around a limit by itself may break the terms of a provider, so the user has to turn it on.
     const defaults = {
-      // Until the user was told the risk, agents ask as before.
+      // Nobody has said anything about it: agents ask until an app turns it on and tells the user (`beginPermission`).
       fullPermission: null,
       autoSwitch: false,
       review: true,
@@ -1407,8 +1410,12 @@ export class Store {
       }
     }
     const set = this.getSettings()
+    const began = set.fullPermissionBegan
+    // What came with full permission after an update goes with it: a question waits as long as it did before.
+    const takesTime = !!began?.time && changes.fullPermission === false && changes.answerAfter === undefined
     const merged = {
       ...changes,
+      ...(takesTime ? { answerAfter: null } : {}),
       ...(decider ? { decider: { ...set.decider, ...decider } } : {}),
       // Whether it is on is never changed here, whatever the request holds (`switchBot`).
       ...(vecdoBot
@@ -1429,6 +1436,11 @@ export class Store {
           .onConflictDoUpdate({ target: settings.key, set: { value } })
           .run()
     }
+    // The user says themselves how it is now, so nothing of how it began counts or is told any more.
+    if (changes.fullPermission !== undefined) this.#db.delete(settings).where(eq(settings.key, BEGAN)).run()
+    // Nor does a time that they set themselves go with it any more.
+    else if (began?.time && changes.answerAfter !== undefined) this.#keepBegan({ ...began, time: false })
+    if (takesTime) for (const { what } of settingSubjects('answerAfter', null)) this.removeGranted(what)
     // What turned full permission on before grants nothing once it was turned off without a signature (levels.ts).
     if (changes.fullPermission === false) {
       const [off] = settingSubjects('fullPermission', false)
@@ -1437,6 +1449,81 @@ export class Store {
     const now = this.getSettings()
     this.#changed({ kind: 'settings', settings: now })
     return now
+  }
+
+  /**
+   * Whether anybody has said something about full permission for every project: that it is on or off, also where no
+   * device granted it, or that a device of the user signed something about it, whatever became of the row.
+   */
+  saidOfPermission(): boolean {
+    const row = this.#db.select({ key: settings.key }).from(settings).where(eq(settings.key, 'fullPermission')).get()
+    return row !== undefined || settingSubjects('fullPermission', true).some(({ what }) => this.findGranted(what))
+  }
+
+  /**
+   * Full permission turned on by an app itself after an update (`permission.begin`), in one step with what the user is
+   * told of it and with the chats that still ask, because something waited there for them.
+   */
+  beginPermission(answerAfter?: number): Settings {
+    const time = answerAfter !== undefined
+    const began: Began = { at: Date.now(), told: false, asks: this.#waitedForUser(), time }
+    this.#db.transaction(() => {
+      this.changeSettings({ fullPermission: true, ...(time ? { answerAfter } : {}) })
+      this.#keepBegan(began)
+    })
+    return this.getSettings()
+  }
+
+  /** The user closed the notice of it. Without one there is nothing to remember. */
+  toldOfPermission(): Settings {
+    const began = this.getSettings().fullPermissionBegan
+    if (began && !began.told) this.#keepBegan({ ...began, told: true })
+    return this.getSettings()
+  }
+
+  /**
+   * In this chat full permission counts from now on, also where it began while something waited there for the user: they
+   * answered it or wrote there, or its turn ended without it.
+   */
+  asksNoMore(chatId: string): void {
+    const began = this.getSettings().fullPermissionBegan
+    if (!began?.asks.includes(chatId)) return
+    this.#keepBegan({ ...began, asks: began.asks.filter((id) => id !== chatId) })
+  }
+
+  #keepBegan(value: Began): void {
+    this.#db
+      .insert(settings)
+      .values({ key: BEGAN, value })
+      .onConflictDoUpdate({ target: settings.key, set: { value } })
+      .run()
+    this.#changed({ kind: 'settings', settings: this.getSettings() })
+  }
+
+  /**
+   * The chats in which a permission waits for the user now, is kept for them by a pause, or waited when the engine ended
+   * and is asked again when the turn goes on: no turn has ended there since.
+   */
+  #waitedForUser(): string[] {
+    const cutOff = or(
+      inArray(decisions.status, ['waiting', 'held']),
+      and(eq(decisions.status, 'dropped'), eq(turns.status, 'interrupted')),
+    )
+    const rows = this.#db
+      .select({ chatId: decisions.chatId, at: turns.createdAt })
+      .from(decisions)
+      .innerJoin(turns, eq(turns.id, decisions.turnId))
+      .where(and(cutOff, ne(decisions.category, 'question'), isNull(decisions.aside), isNull(decisions.answer)))
+      .all()
+    const ended = (chatId: string, after: number) =>
+      this.#db
+        .select({ id: turns.id })
+        .from(turns)
+        .where(
+          and(eq(turns.chatId, chatId), gt(turns.createdAt, after), inArray(turns.status, ['finished', 'stopped'])),
+        )
+        .get() !== undefined
+    return [...new Set(rows.filter(({ chatId, at }) => !ended(chatId, at)).map(({ chatId }) => chatId))]
   }
 
   addAccount({ id, family, label, home, budget, keyHint }: NewAccount): Account {
@@ -1985,7 +2072,20 @@ export class Store {
   fullPermissionIn(chatId: string): boolean {
     const task = this.#taskOf(chatId)
     if (!task || chatId === this.getBot().chatId || this.#asksFirst(task)) return false
-    return hasFullPermission(this.getSettings(), this.getProject(task.projectId))
+    const [settings, project] = [this.getSettings(), this.getProject(task.projectId)]
+    // What waited there for a yes when an app turned it on by itself is asked as before, until they said something.
+    if (project.fullPermission !== true && settings.fullPermissionBegan?.asks.includes(chatId)) return false
+    return hasFullPermission(settings, project)
+  }
+
+  /**
+   * Whether what only the user decides is left out in the task of a chat, and not put on a list of theirs. So it is with
+   * full permission there, and so it is everywhere while it is on in the settings, as they asked on 2026-12-27: also in a
+   * task that asks first of its own, like a run of an automation with "Ask first" while everything is handed over. This
+   * says only where it is written down. It lets nothing go, and such a task asks again once they are asked.
+   */
+  leavesOut(chatId: string): boolean {
+    return this.getSettings().fullPermission === true || this.fullPermissionIn(chatId)
   }
 
   #taskOf(chatId: string): Workspace | undefined {
@@ -3100,6 +3200,8 @@ export class Store {
       if (row) tx.insert(passed).values(row).run()
       return this.#insertEvent(tx, turn, event)
     })
+    // Its agent ended its answer without what waited for the user: what it wants later is new.
+    if (event.type === 'turn.finished') this.asksNoMore(turn.chatId)
     const rests = !afterEnd && this.#restsAfter(turn, event, record.seq)
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)
@@ -3323,7 +3425,7 @@ export class Store {
 
   /** How a chat says what became of a permission that nobody gave: it waits on the list of the user, or it was left out. */
   #asideNow(id: string): 'aside' | 'left' {
-    return this.fullPermissionIn(this.getDecision(id).chatId) ? 'left' : 'aside'
+    return this.leavesOut(this.getDecision(id).chatId) ? 'left' : 'aside'
   }
 
   #insertDecision(
@@ -3537,7 +3639,7 @@ export class Store {
     const folder = this.teachesOf(id)?.folder
     const row = { at, times: 1, ...(folder ? { folder } : {}) }
     const dropped = this.droppedAside(decision)
-    const state = this.fullPermissionIn(decision.chatId) ? 'left' : 'open'
+    const state = this.leavesOut(decision.chatId) ? 'left' : 'open'
     const first = this.#sameAside(decision)
     const isSame = !dropped && first?.aside?.state === state && this.#sameFacts(first, decision)
     if (isSame) this.asideAgain(decision, why, at)
@@ -3694,13 +3796,19 @@ export class Store {
 
   /**
    * With full permission nothing waits on the list of the user, so what stands there of such a task was left out, also
-   * when they turned it on only now. It stays written down, and what its task still needs it tries again. How many.
+   * when they turned it on only now. It stays written down, and what its task still needs it tries again. Which.
    */
-  leaveOut(): number {
+  leaveOut(): Decision[] {
     const open = this.#db.select().from(decisions).where(eq(ASIDE_STATE, 'open')).all()
-    const those = open.filter(({ chatId }) => this.fullPermissionIn(chatId))
+    const there = new Map<string, boolean>()
+    const isThere = (chatId: string) => {
+      const known = there.get(chatId) ?? this.leavesOut(chatId)
+      there.set(chatId, known)
+      return known
+    }
+    const those = open.filter(({ chatId }) => isThere(chatId))
     for (const { id, aside } of those) if (aside) this.#setAside(id, { ...aside, state: 'left' })
-    return those.length
+    return those.map(({ id }) => this.getDecision(id))
   }
 
   /** The signature that let a task do something from the list counts once: it goes with the state that it made. */
@@ -3721,7 +3829,7 @@ export class Store {
       // Back on the list it stands for itself, whatever let it be asked before. The same step may stand there already,
       // which its task wanted once more meanwhile: once only. With full permission there is no list.
       const { of: _, ...before } = aside
-      const itself: Aside = { ...before, state: this.fullPermissionIn(decision.chatId) ? 'left' : 'open' }
+      const itself: Aside = { ...before, state: this.leavesOut(decision.chatId) ? 'left' : 'open' }
       const there = this.#sameAside(decision)
       aside = there ? { ...itself, state: 'same', of: there.id } : itself
     }

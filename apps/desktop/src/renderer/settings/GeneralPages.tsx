@@ -9,7 +9,7 @@ import { Menu, type MenuSection } from '../parts/Menu.tsx'
 import { Button, logoColour, Toggle } from '../parts/parts.tsx'
 import { PermissionHere, Risk, TurnOn, Ways } from '../permission/FullPermission.tsx'
 import { OwnWordRow } from '../permission/OwnWordRow.tsx'
-import { knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
+import { beganWords, knowsFullPermission, withFullPermission, withOwnWord } from '../permission/plan.ts'
 import { useUpdateRestart, WhatsNew } from '../shell/UpdateCard.tsx'
 import { updateRow } from '../shell/update-plan.ts'
 import { useCuts } from '../shell/use-cuts.ts'
@@ -744,6 +744,9 @@ export function WhenToAskPage({
               value={full ? 'full' : 'ask'}
               onChange={(way) => (way === 'full' ? setTurning(true) : change({ fullPermission: false }))}
             />
+            {full && settings.fullPermissionBegan && (
+              <p className={page.note}>{beganWords(settings.fullPermissionBegan.at)}</p>
+            )}
           </>
         )}
         {turning && (

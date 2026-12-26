@@ -969,10 +969,13 @@ export const TurnEvent = z.discriminatedUnion('type', [
    *
    * `day`: what happened since the last one, once a day while everything is handed over, and at its end (`BotAway`). It
    * asks for nothing and names nothing but in its `text`.
+   *
+   * `left`: full permission holds now where steps still stood on the list of the user, so all of them were left out and
+   * none ran. Said once, however many they were.
    */
   z.object({
     type: z.literal('handed'),
-    did: z.enum(['ended', 'week', 'soon', 'day']),
+    did: z.enum(['ended', 'week', 'soon', 'day', 'left']),
     text: z.string(),
     projectIds: z.array(Id),
     workspaceIds: z.array(Id),
@@ -2607,11 +2610,22 @@ export const Settings = z.object({
    * Full permission, as the owner decided on 2026-12-25: agents work until they are done and no permission holds them up.
    * What Vecdo can keep first is kept and goes on with Undo, what nothing undoes is set aside for the user (`Aside`), and
    * the guards stay as they are. In every project but one that says otherwise (`Project.fullPermission`), and never in
-   * This computer, where only its own word counts. `true` counts only with the signature of an app. `null`: the user was
-   * not told the risk yet, so agents ask as before. Questions about the work are no permissions, and stay. Older engines
-   * do not say it.
+   * This computer, where only its own word counts. `true` counts only with the signature of an app. `null`: nobody has
+   * said anything about it yet, so agents ask until an app of the user opens and turns it on (`permission.begin`).
+   * Questions about the work are no permissions, and stay. Older engines do not say it.
    */
   fullPermission: z.boolean().nullable().optional(),
+  /**
+   * That an app turned full permission on by itself after an update (`permission.begin`), when, and whether the user has
+   * closed the notice of it (`told`). `asks`: the chats in which a permission waited for them then. They ask as before
+   * until the user answers or writes there, or the turn ends, so that nothing runs that waited for a yes. `time`: how long
+   * a question waits (`answerAfter`) came with it too, and goes with it again when the user turns it off. Gone once they
+   * say themselves how it shall be. Only the engine changes it.
+   */
+  fullPermissionBegan: z
+    .object({ at: z.number(), told: z.boolean(), asks: z.array(Id), time: z.boolean().optional() })
+    .nullable()
+    .optional(),
   /** When an account reaches its limit, go on with the account of the same family that has the most left. */
   autoSwitch: z.boolean(),
   /** After a turn that changed more than documentation and passed the checks, an agent in a clean session reviews it. */
@@ -4478,13 +4492,27 @@ export const methods = {
    * turned on and off with `bot.switch`, never here.
    */
   'settings.set': {
-    params: Settings.partial().extend({
-      decider: DeciderSettings.partial().optional(),
-      vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
-      voice: VoiceSettings.partial().optional(),
-    }),
+    params: Settings.omit({ fullPermissionBegan: true })
+      .partial()
+      .extend({
+        decider: DeciderSettings.partial().optional(),
+        vecdoBot: BotSettings.omit({ on: true }).partial().optional(),
+        voice: VoiceSettings.partial().optional(),
+      }),
     result: Settings,
   },
+  /**
+   * An app turns full permission on for every project by itself, once, as the owner decided on 2026-12-27: in a Vecdo that
+   * has it from an update, as soon as its window is there, which tells the user in the same moment. Refused where anybody
+   * has said something about it already, on or off, so that no later update turns it on again. `answerAfter`: how long a
+   * question waits from then on, where the user chose nothing. What waits for them now is not judged by it.
+   */
+  'permission.begin': {
+    params: z.object({ answerAfter: z.int().min(1).max(1440).optional() }),
+    result: Settings,
+  },
+  /** The user has closed the notice of that, so that no app shows it any more. */
+  'permission.told': { params: z.object({}), result: Settings },
   /** Without `home` the account gets a new folder and has to sign in. With `key` it uses an API key instead. */
   'account.add': {
     params: z.object({

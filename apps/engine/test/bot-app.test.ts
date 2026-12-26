@@ -24,6 +24,8 @@ const NO_TOOL: Does[] = [
   ...(['browser.host', 'browser.result', 'terminal.resize'] as const),
   ...(['voice.sound', 'voice.done', 'voice.stop', 'voice.here', 'voice.mute'] as const),
   ...(['bot.cards', 'bot.leaveCard'] as const),
+  // Of an app by itself, once after an update. When the user wants it on or off, that is `settings.set`.
+  ...(['permission.begin', 'permission.told'] as const),
 ]
 /** What only the user does: a sign-in, a password, a key and its budget, a device, their own terminal and the last way back. */
 const THEIRS: Does[] = [

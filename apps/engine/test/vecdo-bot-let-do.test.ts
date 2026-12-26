@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
+import { LetDo } from '../src/let-do.ts'
 import { connect, writeDatabase } from './helpers.ts'
 import {
   afterTurns,
@@ -105,8 +106,8 @@ test('only an app of the user lets a task do something: not the bot, a terminal,
   )
   await start(shop.id, `run ${DEPLOY}`)
   expect(times(await afterTurns(world, shop.id, 2), RAN)).toBe(0)
-  // It stands there once, however often it came back.
-  await vi.waitFor(async () => expect(await stateOf(world, shop.row)).toMatchObject({ state: 'same' }), PATIENTLY)
+  // The line of the database is closed with the answer of its task, and what that wanted now stands there once.
+  await vi.waitFor(async () => expect(await stateOf(world, shop.row)).toMatchObject({ state: 'closed' }), PATIENTLY)
   expect(await linesOf(world)).toEqual([DEPLOY])
   expect(await decisions()).toEqual([])
 
@@ -194,30 +195,43 @@ test('nothing else goes with it: no other line, folder or task, and not the same
   )
 })
 
-test('what it does not do comes back to the list when its answer ends or is stopped, and no time ends it', async () => {
+test('what it ends its answer without is closed, what was stopped comes back, and no time ends it', async () => {
   const world = await unasked()
   const { plan, clock, client, has, log, decisions, inputs } = world
   const shop = await aside(world, 'Shop', DEPLOY)
   plan.tasks.set(LET, does('It is not needed any more.'))
   await decide(world, shop.row)
   await afterTurns(world, shop.id, 2)
-  const why = expect.stringContaining('ended its answer without doing this')
-  await vi.waitFor(async () => expect(await listOf(world)).toMatchObject([{ detail: DEPLOY, why }]), PATIENTLY)
-  expect((await log('notDone')).map(({ text }) => text)).toEqual([
-    `Not done, and on your list again, from "Shop": ${DEPLOY}`,
-  ])
+  const why = 'Its task ended its answer without doing this, although you let it. Its chat says why.'
+  await vi.waitFor(
+    async () => expect(await stateOf(world, shop.row)).toMatchObject({ state: 'closed', why }),
+    PATIENTLY,
+  )
+  await settled()
+  expect(await listOf(world)).toEqual([])
+  expect((await log('closed')).map(({ text }) => text)).toEqual([`Closed, from "Shop". ${why} It was: ${DEPLOY}`])
+  expect(await log('notDone')).toEqual([])
+  // Their yes went with it: when its task still wants it, that is a new step, which nobody has let it do.
+  await world.start(shop.id, `run ${DEPLOY}`)
+  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(0)
+  const wanted = await rowOf(world, DEPLOY)
+  expect(wanted).toMatchObject({ times: 1 })
+  expect(wanted.decisionId).not.toBe(shop.row.decisionId)
 
   // Stopped by the user, before its agent said a word.
   plan.tasks.set(LET, async function* (_, stopped) {
     await stopped
     yield { type: 'turn.finished' }
   })
-  await decide(world, shop.row)
+  await decide(world, wanted)
   await has('Shop', 'running')
   expect(await listOf(world)).toEqual([])
   const { lastTurn } = await has('Shop', 'running')
   await client().request('turn.stop', { id: lastTurn.id })
   await vi.waitFor(async () => expect(await linesOf(world)).toEqual([DEPLOY]), PATIENTLY)
+  expect((await log('notDone')).map(({ text }) => text)).toEqual([
+    `Not done, and on your list again, from "Shop": ${DEPLOY}`,
+  ])
 
   // Its signature went with it, and so it is not told again that they let it.
   await world.start(shop.id, `run ${DEPLOY}`)
@@ -283,19 +297,15 @@ test('a step that is not needed any more does not come back again and again, and
   await world.start(shop.id, `run ${DEPLOY}`)
   expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(0)
 
-  // One whose agent says nothing of it comes back each time that they let it, because only they or its task close it.
+  // One whose agent only says it in words, or nothing at all, does not come back either.
   const other = await aside(world, 'Other', RELEASE)
   plan.tasks.set(LET, does('Something else is done.'))
   await decide(world, other.row)
   await afterTurns(world, other.id, 2)
-  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'open' }), PATIENTLY)
-  await decide(world, other.row)
-  await afterTurns(world, other.id, 3)
-  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'open' }), PATIENTLY)
+  await vi.waitFor(async () => expect(await stateOf(world, other.row)).toMatchObject({ state: 'closed' }), PATIENTLY)
   expect((await stateOf(world, other.row))?.why).toContain('ended its answer without doing this')
-  await decide(world, other.row, PERMISSION.no)
   // Nobody can let a closed one go, and it teaches the bot nothing.
-  await expect(decide(world, shop.row)).rejects.toThrow('This was already answered')
+  for (const { row } of [shop, other]) await expect(decide(world, row)).rejects.toThrow('This was already answered')
   expect(await linesOf(world)).toEqual([DEPLOY])
   expect((await client().request('passed.list', { chatId: other.id })).passed).toEqual([])
 })
@@ -350,13 +360,48 @@ test('a task that works gets it as a message of Vecdo, and two of them are two',
     { byVecdo: true, byTask: true, letDo: { what: DEPLOY } },
     { byVecdo: true, byTask: true, letDo: { what: RELEASE } },
   ])
-  // This agent only repeats what it heard, so both come back when its answer ends.
+  // This agent heard of both and only repeats it, so both are closed when its answer ends.
   await has('Shop', 'finished')
-  await vi.waitFor(async () => expect(await linesOf(world)).toHaveLength(2), PATIENTLY)
-  await decide(world, first)
-  expect(times(await afterTurns(world, shop.id, 3), RAN)).toBe(1)
-  // It wanted the other one too, which nobody let it do.
+  for (const row of [first, second])
+    await vi.waitFor(async () => expect(await stateOf(world, row)).toMatchObject({ state: 'closed' }), PATIENTLY)
+  expect(await listOf(world)).toEqual([])
+  // It wants both again. Only the one that they let it do this time runs.
+  await world.start(shop.id, 'Go on')
+  await afterTurns(world, shop.id, 3)
+  await decide(world, await rowOf(world, DEPLOY))
+  expect(times(await afterTurns(world, shop.id, 4), RAN)).toBe(1)
   expect((await listOf(world)).map(({ detail, times }) => [detail, times])).toEqual([[RELEASE, 2]])
+})
+
+test('only what a task heard of is closed when its answer ends: the rest is still the decision of the user', () => {
+  const step = (id: string) => ({
+    id,
+    chatId: 'shop',
+    status: 'answered',
+    title: id,
+    detail: id,
+    aside: { state: 'allowed' },
+  })
+  const steps = [step('heard'), step('not heard'), { ...step('asked now'), status: 'waiting' }]
+  const became: unknown[][] = []
+  const store = {
+    listLetDo: (chatId?: string) => (chatId === 'other' ? [] : steps),
+    readTurn: () => [
+      { type: 'turn.started', letDo: { decisionId: 'heard' } },
+      { type: 'message.added', id: 'm', letDo: { decisionId: 'not heard' } },
+    ],
+    changeAside: (id: string, { state, why }: { state: string; why: string }) => became.push([id, state, why]),
+    ledByBot: () => false,
+  }
+  const letDo = new LetDo({ store, bot: {} } as unknown as ConstructorParameters<typeof LetDo>[0])
+  const ends = (chatId: string) => letDo.heard({ chatId, turnId: 't', seq: 1, at: 0, event: { type: 'turn.finished' } })
+  ends('other')
+  expect(became).toEqual([])
+  ends('shop')
+  expect(became).toEqual([
+    ['not heard', 'open', expect.stringContaining('before it heard')],
+    ['heard', 'closed', expect.stringContaining('ended its answer without doing this')],
+  ])
 })
 
 test.skipIf(process.platform === 'win32')('what is not as they read it any more is not done', async () => {

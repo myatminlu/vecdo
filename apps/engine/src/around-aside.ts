@@ -24,9 +24,20 @@ const LINES: ReadonlySet<Decision['category']> = new Set<Decision['category']>([
 const wroteSince = (store: Store, chatId: string, aside: Aside | null | undefined, from = 0) =>
   (store.ownerWords(chatId, 1)[0]?.at ?? 0) > Math.max(aside?.at ?? 0, from)
 
+/**
+ * Whether something is still the user's to decide: on their list, or left out in a task that asks first of its own, while
+ * they are not asked there (`Store.leavesOut`). What was left out with full permission is judged anew each time instead.
+ */
+const isTheirs = (store: Store, { chatId, aside }: Decision) =>
+  aside?.state === 'open' || (aside?.state === 'left' && !store.fullPermissionIn(chatId) && store.withoutAsking(chatId))
+
 /** Whether something waits for the user, or they do not want it: until they write in its task, as `droppedAside` has it. */
-const stands = (store: Store, { chatId, aside }: Decision) =>
-  aside?.state === 'open' || (aside?.state === 'dropped' && !wroteSince(store, chatId, aside))
+const stands = (store: Store, decision: Decision) =>
+  isTheirs(store, decision) ||
+  (decision.aside?.state === 'dropped' && !wroteSince(store, decision.chatId, decision.aside))
+
+/** How what `stands` may be written down. */
+const STANDS: Aside['state'][] = ['open', 'left', 'dropped']
 
 /** The folder of a task, in which the commands of its agent run. */
 const folderOf = (store: Store, chatId: string) => store.getWorkspace(store.getChat(chatId).workspaceId).path
@@ -48,7 +59,7 @@ function outsideOf(store: Store, chatId: string, command: string, folder: string
  * let once, or not wanted. Then nobody is told to try it first, and it is asked or refused as that says.
  */
 export const isAsideOutside = (store: Store, chatId: string, command: string): boolean =>
-  outsideOf(store, chatId, command, folderOf(store, chatId), ['open', 'allowed', 'dropped']).some(
+  outsideOf(store, chatId, command, folderOf(store, chatId), [...STANDS, 'allowed']).some(
     (decision) => decision.aside?.state === 'allowed' || stands(store, decision),
   )
 
@@ -65,8 +76,8 @@ export function waitsOutside(
   folder?: string | null,
 ): 'open' | 'dropped' | null {
   const at = folder === null ? null : resolve(folderOf(store, chatId), folder ?? '')
-  const same = outsideOf(store, chatId, command, at, ['open', 'dropped']).filter(
-    ({ aside }) => !wroteSince(store, chatId, aside),
+  const same = outsideOf(store, chatId, command, at, STANDS).filter(
+    (decision) => stands(store, decision) && !wroteSince(store, chatId, decision.aside),
   )
   if (same.some(({ aside }) => aside?.state === 'dropped')) return 'dropped'
   return same.some(({ tried }) => (tried?.state ?? 'untried') === 'untried') ? 'open' : null
@@ -112,7 +123,7 @@ export function waitsElsewhere(
   const own = [path, ...repositories.map((repository) => repository.path)].map(realOf)
   const away = steps.filter(({ at }) => at !== null && !own.some((one) => isIn(one, at)))
   if (away.length === 0) return null
-  const same = store.asidesOf(chatId, ['open', 'dropped'], true).findLast((decision) => {
+  const same = store.asidesOf(chatId, STANDS, true).findLast((decision) => {
     if (!LINES.has(decision.category) || !decision.detail || !stands(store, decision)) return false
     // Its own message is stored in the same moment as its turn.
     if (wroteSince(store, chatId, decision.aside, createdAt - 1)) return false
@@ -121,13 +132,13 @@ export function waitsElsewhere(
   })
   if (!same) return null
   const task = store.getWorkspace(store.getChat(same.chatId).workspaceId).name
-  return waitsElsewhereWords(inLine(task, 80), same.aside?.state === 'dropped')
+  return waitsElsewhereWords(inLine(task, 80), same.aside?.state)
 }
 
 /** The steps of a task that wait for the user, or that they do not want, for the agent that gets or writes a message. */
 export function asidesOfTask(store: Store, chatId: string): string[] {
   const standing = store
-    .asidesOf(chatId, ['open', 'dropped'])
+    .asidesOf(chatId, STANDS)
     .filter((decision) => LINES.has(decision.category) && decision.detail && stands(store, decision))
   const lines = standing.map(({ title, detail }) => `\n- ${title}: ${inLine(detail ?? '', MOST_OF_LINE)}`)
   const newest = [...new Set(lines.toReversed())]

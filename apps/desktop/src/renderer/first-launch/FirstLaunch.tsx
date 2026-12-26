@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { AGENT_NAMES, ago, type Family, isOnAtFirst, type Settings } from '@vecdo/protocol'
+import { AGENT_NAMES, ago, type Family, type Settings } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
 import { runInstall } from '../accounts/installs.ts'
@@ -60,27 +60,14 @@ const LOOKING_MS = 15_000
  * chats, and when to ask. Nothing on it holds the user: every sign-in can be cancelled, whatever its browser and its
  * program do, and Start waits for none of them, because one agent is enough and all of it can be done later.
  */
-export function FirstLaunch({
-  client,
-  onDone,
-  platform = bridge?.platform,
-}: {
-  client: EngineClient
-  onDone: () => void
-  /** The system of this computer, as Node names it. */
-  platform?: string | undefined
-}) {
+export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: () => void }) {
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
   /** `null` until the engine said them. */
   const [settings, setSettings] = useState<Settings | null>(null)
-  /**
-   * Full permission is chosen at first, as the owner decided on 2026-12-25: the user reads its risk under it. Where that
-   * is not so yet (`isOnAtFirst`), they can still choose it.
-   */
-  const onAtFirst = isOnAtFirst(platform)
-  const [way, setWay] = useState<'full' | 'ask'>(onAtFirst ? 'full' : 'ask')
+  /** Full permission is chosen at first on every system, as the owner decided: the user reads its risk under it. */
+  const [way, setWay] = useState<'full' | 'ask'>('full')
   const [adding, setAdding] = useState(false)
   const [showAll, setShowAll] = useState(false)
   /** The agents could not be looked for: the user can start all the same, or look again. */
@@ -430,7 +417,7 @@ export function FirstLaunch({
       {knows && (
         <>
           <Heading title="Permissions" note="Change it at any time in Settings › When to ask" />
-          <Ways value={way} recommended={onAtFirst} onChange={setWay} />
+          <Ways value={way} recommended onChange={setWay} />
         </>
       )}
       {knows && way === 'full' && (
