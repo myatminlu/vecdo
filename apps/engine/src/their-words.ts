@@ -4,6 +4,7 @@ import type { Checker } from './checker.ts'
 import type { Critical } from './full-permission.ts'
 import { ownWords } from './in-their-place.ts'
 import { withoutSecrets } from './masking.ts'
+import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -241,7 +242,8 @@ export class TheirWords {
   /**
    * How a step ended, as the CLI said it and never as an agent says it: the log has a step before it runs, so one that
    * failed stands there too. Of the same line more than once in a turn one that went well counts for all of them, and
-   * where not each of them has ended, or Vecdo does not find it again, like a tool, it is not known.
+   * where not each of them has ended, its words hide how (`endOf`), or Vecdo does not find it again, like a tool, it is
+   * not known.
    */
   #endOf({ turnId, detail }: Passed, done: Passed[]): keyof typeof ENDED {
     if (detail === null) return 'unknown'
@@ -250,11 +252,12 @@ export class TheirWords {
     const ended = events.flatMap((event) => {
       if (event.type !== 'tool.started' || event.kind !== 'command' || !isKeptOf(detail, event.title)) return []
       const end = ends.get(event.id)
-      return end && !end.instead ? [end.ok] : []
+      return end && !end.instead ? [endOf(event.title, end.ok)] : []
     })
-    if (ended.includes(true)) return 'well'
+    if (ended.includes('well')) return 'well'
     const times = done.filter((one) => one.turnId === turnId && one.detail === detail).length
-    return ended.length > 0 && ended.length >= times ? 'failed' : 'unknown'
+    const allFailed = ended.length > 0 && ended.length >= times && ended.every((end) => end === 'failed')
+    return allFailed ? 'failed' : 'unknown'
   }
 
   /** What the agent of the task was given to do in this turn, where the user did not write it. */

@@ -239,7 +239,11 @@ test('what the checks of a commit come to', () => {
 
 /** The pull request of one task, as GitHub says it, which an engine that began anew looks at again (`open`). */
 function pullOfOne() {
-  const workspace = { id: 'w', projectId: 'p', branch: 'vecdo/a', archivedAt: null as number | null, copy: false }
+  const workspace = {
+    ...{ id: 'w', projectId: 'p', path: '/w', branch: 'vecdo/a', archivedAt: null as number | null, copy: false },
+  }
+  /** The branches that the engine saw the task make itself. */
+  const made: { path: string; branch: string; since: number }[] = []
   const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
   /** What the folder of the task has: the commit that it is on, and how often it was read. */
   const folder = { commit: 'one', read: 0 }
@@ -248,6 +252,7 @@ function pullOfOne() {
     findChat: () => chat,
     findWorkspace: () => workspace,
     getProject: () => ({ name: 'cafe-app' }),
+    ownBranches: () => made,
     getPulls: () => kept,
     setPulls: (pulls: KnownPulls) => {
       kept = pulls
@@ -261,6 +266,8 @@ function pullOfOne() {
     fails: false,
     mergeable: 'MERGEABLE',
     isDraft: false,
+    /** Those of other branches, by their name. */
+    others: {} as Record<string, object>,
   }
   const heard: string[] = []
   const open = () =>
@@ -273,17 +280,19 @@ function pullOfOne() {
       },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
       github: {
-        pullRequestOf: async () => {
+        pullRequestOf: async (_repo: string, which: string | number) => {
           github.asked++
           if (github.fails) throw new Error('No internet')
           const { state, sha: headRefOid, mergeable, isDraft } = github
-          return { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft } as never
+          const first = { number: 7, title: 'A', url: 'https://x/7', state, headRefOid, mergeable, isDraft }
+          if (which !== workspace.branch) return (github.others[which] ?? null) as never
+          return { ...first, headRefName: which, isCrossRepository: false } as never
         },
         ci: async () => [{ name: 'test', state: github.checks }] as never,
         filesOf: async () => ({ count: 1, paths: ['src/app.ts'] }),
       },
     })
-  return { workspace, chat, folder, github, heard, open }
+  return { workspace, chat, folder, github, heard, made, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -372,6 +381,42 @@ test('one in conflict is told so, also while GitHub finds out, and one of an old
   chat.updatedAt = now
   await others.look(['c'], now + HOUR)
   expect(none.github.asked).toBe(asked)
+})
+
+test('once its first pull request is merged, the next one of the task is shown and told, and never the first again', async () => {
+  const { chat, github, heard, made, open } = pullOfOne()
+  const pulls = open()
+  let at = 2_000
+  const look = async () => {
+    chat.updatedAt = at++
+    await pulls.look(['c'], at++)
+    return pulls.known().list.map(({ number, state }) => `${number} ${state}`)
+  }
+  const next = (number: number, headRefName: string, more = {}) => {
+    const is = { number, title: 'B', url: `https://x/${number}`, state: 'OPEN', headRefOid: `sha-${number}` }
+    github.others[headRefName] = { ...is, headRefName, mergeable: 'MERGEABLE', isCrossRepository: false, ...more }
+  }
+  // The first is still open: that is the one.
+  github.checks = 'pass'
+  next(8, 'next')
+  made.push({ path: '/w', branch: 'next', since: 1 }, { path: '/elsewhere', branch: 'other', since: 9 })
+  next(20, 'other')
+  expect(await look()).toEqual(['7 green'])
+  github.state = 'MERGED'
+  expect(await look()).toEqual(['8 green'])
+  expect(heard).toEqual(['c one green', 'c sha-8 green'])
+  next(8, 'next', { state: 'MERGED' })
+  expect(await look()).toEqual(['8 merged'])
+  // Its branch is gone here, or a newer one has none yet or only one of a fork: the one that is known stays.
+  made.length = 0
+  expect(await look()).toEqual(['8 merged'])
+  made.push({ path: '/w', branch: 'third', since: 3 })
+  expect(await look()).toEqual(['8 merged'])
+  next(30, 'third', { isCrossRepository: true })
+  expect(await look()).toEqual(['8 merged'])
+  expect(heard).toEqual(['c one green', 'c sha-8 green', 'c sha-8 merged'])
+  next(9, 'third')
+  expect(await look()).toEqual(['9 green'])
 })
 
 test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {

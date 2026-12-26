@@ -315,6 +315,9 @@ test('the check hears how each step ended, as the CLI said it, so that what fail
   expect(await facts(ran('a'))).toContain(UNKNOWN)
   expect(await facts(ran('a', false, 'npm test'))).toContain(UNKNOWN)
   expect(await facts(ran('a', false, 'npm publish', { instead: 'left' }))).toContain(UNKNOWN)
+  // A line that hides how one of its programs ended does not say that it went well.
+  const hides = 'npm publish || true'
+  expect(await facts(ran('a', true, hides), { detail: hides })).toContain('of which Vecdo does not know how it ended')
   // The log has only the beginning of a long one.
   const long = `npm publish ${'--tag next '.repeat(9_000)}`.trim()
   const kept = `${long.slice(0, 64_000)}… (${(long.length - 64_000).toLocaleString('en-US')} more letters)`

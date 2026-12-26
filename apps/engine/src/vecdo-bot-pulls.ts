@@ -1,4 +1,4 @@
-import type { BotPull } from '@vecdo/protocol'
+import type { BotPull, Workspace } from '@vecdo/protocol'
 import { pullLine } from './bot-pull-line.ts'
 import { type CiCheck, type GitHub, type PullRequest, repositoryOf } from './github.ts'
 import type { KnownPull, KnownPulls, Store } from './store.ts'
@@ -152,7 +152,7 @@ export class BotPulls {
       if (this.#closed) return
       this.#lookedAt.set(workspace.id, now)
       try {
-        const pull = await this.#one(workspace.id, workspace.projectId, workspace.branch, now)
+        const pull = await this.#one(workspace, now)
         worked++
         this.#asked.set(workspace.id, now)
         if (!pull) continue
@@ -207,16 +207,35 @@ export class BotPulls {
     return isAll === true && ended() === turnId ? turnId : undefined
   }
 
-  async #one(
-    workspaceId: string,
-    projectId: string,
-    branch: string,
-    now: number,
-  ): Promise<Omit<KnownPull, 'since'> | null> {
+  /**
+   * The pull request of a task: that of the branch that Vecdo made for it, and once nothing changes in that one any more,
+   * that of the newest branch that the engine saw the task make itself (own-branches.ts). One of these that is known stays
+   * the one that is meant, also when its branch is gone here, so that none that was merged is told once more. It is only
+   * shown and told by this: whether it is the task's own, a merge looks at itself (merging.ts).
+   */
+  async #pullOf(repository: string, { id, path, branch }: Workspace): Promise<PullRequest | null> {
+    const first = await this.#github.pullRequestOf(repository, branch)
+    if (first?.state === 'OPEN') return first
+    const made = this.#store
+      .ownBranches(id)
+      .filter((one) => one.path === path)
+      .toSorted((a, b) => b.since - a.since)
+      .map((one) => one.branch)
+    const known = first ? this.#known.get(id)?.branch : undefined
+    for (const name of new Set([...made, ...(known ? [known] : [])])) {
+      const next = name === branch ? null : await this.#github.pullRequestOf(repository, name)
+      // One from a fork only has a branch with the same name.
+      if (next && !next.isCrossRepository) return next
+    }
+    return first
+  }
+
+  async #one(workspace: Workspace, now: number): Promise<Omit<KnownPull, 'since'> | null> {
+    const { id: workspaceId, projectId } = workspace
     const origin = await this.#origin(workspaceId)
     const repository = origin && repositoryOf(origin)
     if (!repository) return null
-    const found = await this.#github.pullRequestOf(repository, branch)
+    const found = await this.#pullOf(repository, workspace)
     if (!found) return null
     const state =
       found.state === 'MERGED'
