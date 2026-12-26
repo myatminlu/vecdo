@@ -355,11 +355,14 @@ export function copyOwn(
  * scanner, and a process that outlived its turn can still make one in it meanwhile, so it tries again for about five
  * seconds, waiting without stopping the engine. The rmSync runs in a thread of its own, so that the engine goes on
  * meanwhile, also while a task with a hundred thousand files of node_modules goes.
+ *
+ * `opens`: it opens folders of the engine's own user that are closed to writing before it tries again, as the packages of
+ * Go are, from which nothing can be removed else. Only for what is Vecdo's own as a whole.
  */
-export async function removeTree(folder: string): Promise<void> {
+export async function removeTree(folder: string, { opens = false }: { opens?: boolean } = {}): Promise<void> {
   for (let tries = 1; ; tries++) {
     try {
-      await removeInThread(folder)
+      await removeInThread(folder, opens)
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? ''
@@ -369,20 +372,51 @@ export async function removeTree(folder: string): Promise<void> {
   }
 }
 
-/** The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. */
+/**
+ * The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. `opens`: it gives the user of
+ * the engine the right to write back in each folder that is theirs, by what it opened and not through a link, so that a
+ * folder elsewhere keeps its rights, and not of files, which can have a second name elsewhere.
+ */
 const REMOVE_IN_THREAD = `
-const { rmSync } = require('node:fs')
+const { closeSync, constants, fchmodSync, fstatSync, openSync, readdirSync, realpathSync, rmSync } = require('node:fs')
+const { join } = require('node:path')
 const { parentPort, workerData } = require('node:worker_threads')
+const { folder, opens } = workerData
+const remove = () => rmSync(folder, { recursive: true, force: true })
+const open = (path) => {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const { mode, uid } = fstatSync(fd)
+    if (realpathSync(path) !== path || uid !== process.getuid()) return
+    if ((mode & 0o700) !== 0o700) fchmodSync(fd, (mode & 0o777) | 0o700)
+  } finally {
+    closeSync(fd)
+  }
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    try {
+      open(join(path, entry.name))
+    } catch {} // It stays closed, and what is in it with it.
+  }
+}
 try {
-  rmSync(workerData, { recursive: true, force: true })
+  try {
+    remove()
+  } catch (error) {
+    if (!opens || process.platform === 'win32' || !['EACCES', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error
+    try {
+      open(realpathSync(folder))
+    } catch {}
+    remove()
+  }
   parentPort.postMessage(null)
 } catch (error) {
   parentPort.postMessage({ message: error.message, code: error.code })
 }`
 
-function removeInThread(folder: string): Promise<void> {
+function removeInThread(folder: string, opens: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: folder })
+    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: { folder, opens } })
     worker.once('message', (failed: { message: string; code?: string } | null) =>
       failed ? reject(Object.assign(new Error(failed.message), { code: failed.code })) : resolve(),
     )

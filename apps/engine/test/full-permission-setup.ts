@@ -16,9 +16,16 @@ export const SCRIPT = 'bash "$F" --check'
 export const free = (options: Parameters<typeof setup>[0] = {}) =>
   setup({ on: false, ...options, settings: { fullPermission: true, ...options.settings } })
 
-/** A command that the data guard blocked, which its agent wants to run outside it. */
+/**
+ * A command that its agent wants to run outside the guard, and did not try in it: Vecdo tells it that once in a turn, and
+ * what it asks again is judged as it is (tried.ts).
+ */
 export const outside = (command: string, more: { no_guard?: boolean } = {}) =>
   tool('run_outside_guard', { command, why: 'The guard blocks it.', ...more })
+export const outsideAgain = (command: string, more: { no_guard?: boolean } = {}) => [
+  outside(command, more),
+  outside(command, more),
+]
 
 /** The log of what a task did without a question, in its order. */
 export const logOf = async ({ client }: Pick<World, 'client'>, chatId: string): Promise<Passed[]> =>

@@ -6,7 +6,7 @@ import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { beforeEach, expect, onTestFinished, test, vi } from 'vitest'
 import { notOnWindowsYet } from './helpers.ts'
 import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
-import { does, PATIENTLY, says, setup, tool } from './vecdo-bot-setup.ts'
+import { outsideGuard, PATIENTLY, says, setup } from './vecdo-bot-setup.ts'
 
 // Vecdo Bot and the databases of this computer (R4): what it lets go on is kept first and proven, whatever else the
 // question is about, and what cannot be kept is the user's.
@@ -33,7 +33,7 @@ async function withShop(options: Parameters<typeof setup>[0] = {}) {
   const task = await world.led('Shop')
   /** The agent wants this command to run outside the data guard. */
   const outside = (command: string) => {
-    world.plan.tasks.set('Outside', does(tool('run_outside_guard', { command, why: 'The guard blocks it.' })))
+    world.plan.tasks.set('Outside', outsideGuard(command))
     return world.start(task.id, 'Outside')
   }
   const backups = () => world.client().request('backup.list', {})
@@ -130,7 +130,7 @@ test('a push of its own branch does not carry the data of a database along', asy
 
 notOnWindowsYet('a task that reads the web while it waits gets no yes, also with a proof', async () => {
   const { plan, start, decided, task, busy, backups } = await withShop()
-  const outside = does(tool('run_outside_guard', { command: DROP, why: 'The guard blocks it.' }))
+  const outside = outsideGuard(DROP)
   let read = () => {}
   const reads = new Promise<'read'>((resolve) => {
     read = () => resolve('read')

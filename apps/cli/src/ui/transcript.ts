@@ -6,7 +6,6 @@ import {
   type Effort,
   findStatus,
   forUser,
-  goesOnAt,
   letDoLine,
   pausedBy,
   pausedDetail,
@@ -18,6 +17,7 @@ import {
   TurnReviews,
   WorkClock,
   waitingFor,
+  waitsWords,
   wokeLine,
   wokeTasks,
   workedUntil,
@@ -28,6 +28,7 @@ import {
   describeAbout,
   dollars,
   forUserWords,
+  goalLine,
   keptWords,
   lastLines,
   learnedWords,
@@ -40,7 +41,7 @@ import {
   whenWords,
 } from '../print.ts'
 import { deliveredText, STATUS_COLOURS, statusText } from '../status.ts'
-import { Lines, spokenText } from './parts.ts'
+import { cardText, Lines, spokenText } from './parts.ts'
 import { amber, blue, bold, colored, green, markdownTheme, quiet, red } from './theme.ts'
 
 /**
@@ -193,8 +194,10 @@ export class Transcript extends Container {
         this.#add(new Text(quiet('It takes this in at its next step.'), 3, 0))
         break
       case 'account.switched':
-        if (event.by === 'user') this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}.`, quiet)
-        else
+        if (event.by) {
+          const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
+          this.say(`You switched to ${this.#accountName(event.to)}, ${event.model}${how}.`, quiet)
+        } else
           this.say(`${this.#accountName(event.from)} reached its limit. ${this.#accountName(event.to)} goes on.`, amber)
         break
       case 'cost':
@@ -232,8 +235,19 @@ export class Transcript extends Container {
         break
       case 'lead.asked':
       case 'lend.asked':
+      case 'app.asked':
+      case 'tasks.renamed':
       case 'handed':
         this.say(event.text, quiet)
+        break
+      case 'card.asked':
+        this.#add(cardText(event.text))
+        break
+      case 'tasks.switched':
+        this.say([event.text, event.warning].filter(Boolean).join('\n'), quiet)
+        break
+      case 'goal':
+        this.say(goalLine(event), quiet)
         break
       case 'followup':
         this.say(`Looks again ${whenWords(event.dueAt)}: ${event.title}`, quiet)
@@ -258,7 +272,7 @@ export class Transcript extends Container {
         this.#add(new Text(secretWords(event).line, 2, 0))
         break
       case 'turn.waits':
-        this.say(goesOnAt(event.until), amber)
+        this.say(waitsWords(event), amber)
         break
       case 'review.started': {
         this.#lastTool = 'review'

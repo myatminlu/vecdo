@@ -218,10 +218,20 @@ test('a chat gets another title, and watching clients hear it', async () => {
   changes.length = 0
   const renamed = await client.request('chat.rename', { id: chat.id, title: '  Upgrade Next.js ' })
   expect(renamed).toMatchObject({ id: chat.id, title: 'Upgrade Next.js', status: 'new' })
-  await until(() => expect(changes).toEqual([{ kind: 'chat', chat: renamed }]))
+  const task = { ...workspace, name: 'Upgrade Next.js' }
+  await until(() =>
+    expect(changes).toEqual([
+      { kind: 'workspace', workspace: task },
+      { kind: 'chat', chat: renamed },
+    ]),
+  )
   expect(await client.request('chat.list', {})).toEqual([renamed])
-  // The task keeps its branch and folder.
-  expect(await client.request('workspace.list', {})).toEqual([workspace])
+  // The task is called so too, for the board and the questions, and keeps its branch and folder. Another chat names itself.
+  expect(await client.request('workspace.list', {})).toEqual([task])
+  const second = { id: randomUUID(), workspaceId: workspace.id, title: 'Second' }
+  await client.request('chat.create', second)
+  await client.request('chat.rename', { id: second.id, title: 'Its review' })
+  expect(await client.request('workspace.list', {})).toEqual([task])
   await expect(client.request('chat.rename', { id: chat.id, title: '  ' })).rejects.toMatchObject({ code: 'invalid' })
   await expect(client.request('chat.rename', { id: randomUUID(), title: 'Nothing' })).rejects.toMatchObject({
     code: 'not_found',

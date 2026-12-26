@@ -39,9 +39,9 @@ function readTold(): BotToldLast {
   const at = (value: unknown) => (typeof value === 'number' ? value : null)
   try {
     const kept = JSON.parse(localStorage.getItem(TOLD) ?? '{}') as Record<string, unknown>
-    return { day: at(kept.day), halted: at(kept.halted) }
+    return { day: at(kept.day), halted: at(kept.halted), goals: at(kept.goals) }
   } catch {
-    return { day: null, halted: null }
+    return { day: null, halted: null, goals: null }
   }
 }
 
@@ -49,7 +49,7 @@ function readTold(): BotToldLast {
 export const botToldLast = (): BotToldLast => toldLast
 
 export function keepBotTold(told: BotToldLast): void {
-  if (told.day === toldLast.day && told.halted === toldLast.halted) return
+  if (told.day === toldLast.day && told.halted === toldLast.halted && told.goals === toldLast.goals) return
   toldLast = told
   try {
     localStorage.setItem(TOLD, JSON.stringify(told))

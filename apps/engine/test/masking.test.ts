@@ -172,6 +172,10 @@ test('a login in a link, in an .env file and after an email address is hidden', 
   expect(withoutSecrets('use root@10.0.0.5, Hunter2Hunter2 to get in')).toBe(
     'use root@10.0.0.5, [hidden password] to get in',
   )
+  // Of a repository only the address stays, not a login that is called git.
+  for (const login of ['git@example.com, Hunter2Hunter2', 'git@example.com Hunter2Hunter2', 'git@example.com:Hunter2x'])
+    expect(withoutSecrets(login)).toMatch(/^git@example\.com[,: ]+\[hidden password\]$/)
+  expect(withoutSecrets('me@example.com:team2/shop.git')).toBe('me@example.com:[hidden password]')
   // A comma or a semicolon is a sign of a password like any other: in an .env file, after export, after ENV of a
   // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect. Also after the set of
   // cmd.exe, and with spaces around the = as in an INI file.
@@ -378,6 +382,10 @@ test('words of a sentence and code stay as they are', () => {
     'The secret is out.',
     'Ask the client for the api key first.',
     'Use git@github.com:myatminlu/vecdo.git',
+    // The port and the path of a repository, with a letter and a digit.
+    'git clone ssh://git@example.com:2222/team/shop.git',
+    'git@ssh.dev.azure.com:v3/team/My%20Project/shop',
+    'origin git@example.com:shop2.git (fetch)',
     'The commit 3c87aed4b1d2e5f60718293a4b5c6d7e8f901234 fixed it.',
     'a task-specific-name-that-is-very-long-indeed',
     'git checkout -b feature && git push -u origin main',

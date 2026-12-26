@@ -31,6 +31,7 @@ import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { isInside, realPath, samePath } from '../platform.ts'
+import { withDetails } from '../problems.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
@@ -123,6 +124,7 @@ export class CodexAdapter implements AgentAdapter {
         thread?.interrupt()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
       say: (message) => thread?.add(message) ?? false,
       async reconnect(name) {
         const running = server
@@ -471,11 +473,14 @@ async function* follow(
   let ended = false
   let thread: Thread | undefined
   server.onRequest = (message) => answerRequest(message, input, (text) => thread?.steer(text).catch(() => {}))
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
       tokens.read(message)
       if (message.method === 'mcpServer/startupStatus/updated') heardSignIn(message.params ?? {}, input)
+      const result = codexResult(message)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {
@@ -748,7 +753,7 @@ async function answerRequest(
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
       const tool = typeof params.itemId === 'string' ? params.itemId : undefined
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
+      const permission = await permit(params.command ?? '', params.cwd ?? null, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }
@@ -861,9 +866,8 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
       case 'turn/completed': {
         const { status, error } = params.turn
         if (status === 'completed') return [{ type: 'turn.finished' }]
-        return [
-          { type: 'turn.failed', reason: failureReason(error), message: error?.message ?? `Codex ended: ${status}` },
-        ]
+        const message = error?.message ? withDetails(error.message, error.additionalDetails) : `Codex ended: ${status}`
+        return [{ type: 'turn.failed', reason: failureReason(error), message }]
       }
     }
     return []
@@ -915,6 +919,14 @@ function skillsRead(item: Json, folders: string[], cwd: string): { skills: strin
     (action) => typeof action?.path !== 'string' || !isInside(resolve(cwd), resolve(where, action.path)),
   )
   return { skills, only: skills.length > 0 && outside && actions.every((action) => of(action) !== null) }
+}
+
+/** How a command of Codex ended, with what it printed. One that was refused did not run. */
+export function codexResult({ method, params }: Json): { tool: string; ok: boolean; printed: string } | null {
+  const item = method === 'item/completed' ? params?.item : null
+  if (item?.type !== 'commandExecution' || typeof item.id !== 'string' || item.status === 'declined') return null
+  const ok = item.status !== 'failed' && (item.exitCode ?? 0) === 0
+  return { tool: item.id, ok, printed: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '' }
 }
 
 /** Nothing for items that are not tools, like messages and reasoning. */

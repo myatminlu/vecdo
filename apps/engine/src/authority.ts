@@ -21,11 +21,12 @@ import { HUB } from './instructions.ts'
 import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
 import { readsOutside } from './outside-text.ts'
-import type { Teaches } from './schema.ts'
+import { CARRIED_SURE, type Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
 import { isShownWhole } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
 import { botWorker } from './vecdo-bot-rules.ts'
 import { botHalted } from './vecdo-bot-words.ts'
 
@@ -281,9 +282,19 @@ const blank = (did: BotAnswer['did'], at: number): BotAnswer => ({
 /** Who allows something in the name of the bot: the bot in a turn of its own, or the engine by a rule of the user. */
 type By = Turn | LearnedRow
 
+/**
+ * Whose words from outside a turn of the bot had before it: the marked task. `earlier`: only maybe, because a wake-up
+ * further back brought them, and what the user and the bot said since then may be about something else.
+ */
+export type Carried = { chatId: string; earlier?: true } | null
+
+/** The same as it is kept of each turn. `here`: sure in that turn itself, and for those after it only maybe. */
+type Kept = ReturnType<Store['carriedBy']>
+
 /** What the gate needs of Vecdo Bot (vecdo-bot.ts). */
 export interface GateOfBot {
   is(chatId: string): boolean
+  recalls(turn: Pick<Turn, 'id'>): { turnId: string; byOwner: boolean }[]
   mayAct(): void
   noteAction(kind: string, text: string, chatId?: string, decisionId?: string): void
   changed(): void
@@ -306,8 +317,6 @@ export class Authority {
   readonly #busy = new Map<string, AbortController>()
   /** Chats that are marked already, so that no step of an agent is written twice. */
   readonly #marked = new Set<string>()
-  /** The turn of the bot that has words of a marked task before it, and that task, see `spreads`. */
-  #carries: { turnId: string; from: string } | null = null
   /** The questions that the bot has before it in a turn, each to its end, see `shows`. */
   #shown: { turnId: string; ids: ReadonlySet<string> } | null = null
   /** The engine ends: what waits is asked again when it runs the next time, so nothing is settled any more. */
@@ -477,7 +486,8 @@ export class Authority {
     const without = chatId ? this.#store.withoutAsking(chatId) : this.#store.handedEverything() !== null
     if (!without && this.#store.getSettings().vecdoBot?.answers !== true) return 'Vecdo Bot does not answer for you.'
     const { stopped, halted } = this.#store.getBot()
-    if (stopped || this.#store.held()) return 'Vecdo Bot is stopped.'
+    if (stopped) return 'Vecdo Bot is stopped.'
+    if (this.#store.held()) return 'Everything is paused.'
     return halted && `Vecdo Bot answers nothing now: ${halted.why}`
   }
 
@@ -976,35 +986,78 @@ export class Authority {
    * they carry what the first one read outside. Vecdo Bot reads of every task that it leads, so a mark on its chat would
    * soon be on all of them and say nothing. It carries the words only in the turn that has them before it, to what it
    * writes to, starts or answers after that, because each of its turns is a session of its own. What it takes along
-   * itself, in its notes and its own last words, carries no mark.
+   * itself, in its notes and its own last words, carries no mark, but for a card that brings its words to agents
+   * (`stands`). `turnId`: in which turn it was said, when these are words of an older one, like those that a search finds
+   * or that the user replies to (`answered`). They may be from outside only maybe, which its turn says then; a task has no
+   * maybe, so it is marked.
    */
-  spreads(from: string, to: string): void {
-    if (from === to) return
+  spreads(from: string, to: string, turnId: string | null = null, answered = false): void {
     const byBot = this.#bot.is(from)
-    const source = byBot ? this.#carriedIn(from) : this.#store.outsideOf(from) ? from : null
-    if (source === null) return
+    if (from === to && !(byBot && turnId)) return
+    const outside = this.#store.outsideOf(from) ? { chatId: from, sure: 'always' as const } : null
+    const isAsked = () => answered && turnId !== null && this.#store.readTurn(turnId).some(isOwners)
+    const carried = !byBot ? outside : turnId ? this.said(turnId, isAsked()) : this.#carriedIn(from)
+    if (!carried) return
     if (this.#bot.is(to)) {
       const turn = this.#store.findChat(to)?.lastTurn
-      if (turn) this.reads(turn.id, [source])
-    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(source)}`)
+      if (turn) this.#store.addCarried(turn.id, carried)
+    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(carried.chatId)}`)
   }
 
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
-    if (this.#carries?.turnId === turnId) return
     const from = chatIds.find((chatId) => this.#store.outsideOf(chatId) !== null)
-    if (from) this.#carries = { turnId, from }
+    if (from) this.#store.addCarried(turnId, { chatId: from, sure: 'always' })
   }
 
-  /** The marked task whose words the bot has before it in the turn that it works on. */
-  #carriedIn(botId: string): string | null {
+  /** The marked task whose words the bot surely has before it in the turn that it works on. */
+  #carriedIn(botId: string): Kept {
     const turn = this.#store.findChat(botId)?.lastTurn
-    return turn ? this.carries(turn.id) : null
+    const carried = turn ? this.#store.carriedBy(turn.id) : null
+    return carried?.sure === 'maybe' ? null : carried
   }
 
-  /** The same in one turn of the bot, for what it does there because of words of the user (`OwnerGate`). */
+  /** The same in one turn of the bot, also after a restart, for what it does there because of words of the user (`OwnerGate`). */
   carries(turnId: string): string | null {
-    return this.#carries?.turnId === turnId ? this.#carries.from : null
+    const carried = this.#store.carriedBy(turnId)
+    return carried && carried.sure !== 'maybe' ? carried.chatId : null
+  }
+
+  /**
+   * The same for what brings its words on to agents again and again, like the card of an automation: also of the turns
+   * whose words stand before it again in this one, because "yes, do that" is about those. What it answers now, or changes
+   * after a word of the user, is what it said there. After a wake-up further back it only may be.
+   */
+  stands(turnId: string): Carried {
+    const recalled = this.#bot.recalls({ id: turnId })
+    const last = recalled.findIndex(({ byOwner }) => byOwner)
+    const carried = surest([
+      this.#store.carriedBy(turnId),
+      ...recalled.map(({ turnId: before, byOwner }, back) => {
+        const said = this.said(before, back === last)
+        return back === 0 || byOwner ? said : atMost('maybe', said)
+      }),
+    ])
+    return carried && { chatId: carried.chatId, ...(carried.sure === 'maybe' ? { earlier: true } : {}) }
+  }
+
+  /**
+   * The same for what it said in a turn, which may be what it said before in other words: surely what the user asked it
+   * for before. What woke it right before the user wrote in that turn is what they may have asked it to write out, or they
+   * asked for something else, which nobody can tell apart. So that counts as sure only for the turn in which they answer
+   * just this (`answered`), and else as a maybe, like all that woke it before. This looks back once from there and no
+   * further, so that a mark ends by itself, about two times as far back as the bot reads its last words, however many
+   * cards say so meanwhile.
+   */
+  said(turnId: string, answered = false): Kept {
+    const after = (carried: Kept): Kept => (carried?.sure === 'here' ? { ...carried, sure: 'maybe' } : carried)
+    return surest([
+      after(this.#store.carriedBy(turnId)),
+      ...this.#bot.recalls({ id: turnId }).map(({ turnId: before, byOwner }, back) => {
+        const carried = after(this.#store.carriedBy(before))
+        return byOwner ? carried : atMost(answered && back === 0 ? 'here' : 'maybe', carried)
+      }),
+    ])
   }
 
   close(): void {
@@ -1012,6 +1065,14 @@ export class Authority {
     for (const stop of this.#busy.values()) stop.abort()
   }
 }
+
+/** The newest of the surest. */
+const surest = (all: Kept[]): Kept =>
+  CARRIED_SURE.flatMap((sure) => all.find((one) => one?.sure === sure) ?? []).at(0) ?? null
+
+/** The same mark, no surer than this. */
+const atMost = (most: (typeof CARRIED_SURE)[number], carried: Kept): Kept =>
+  carried && CARRIED_SURE.indexOf(carried.sure) < CARRIED_SURE.indexOf(most) ? { ...carried, sure: most } : carried
 
 /** Whether the bot answered this already, and it is the user's all the same. */
 export const triedBefore = ({ bot }: Pick<Decision, 'bot'>) =>

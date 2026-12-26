@@ -1,0 +1,435 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { APP_PLACES, methods } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { BotApp, INSTEAD, PLACES } from '../src/bot-app.ts'
+import { NotInTheirPlace } from '../src/in-their-place.ts'
+import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
+import { BotRefused } from '../src/vecdo-bot.ts'
+import { BOT_TOOLS } from '../src/vecdo-bot-words.ts'
+import { temporaryFolder } from './helpers.ts'
+import { agreed, PATIENTLY, type Script, setup, tool, works, write } from './vecdo-bot-setup.ts'
+
+// All of the app for Vecdo Bot with four tools over the list of the app itself (bot-app.ts): that nothing of the app is
+// missing there, that names, times and ids are what the user means, and what is done with a whole engine. Whether the bot
+// may is decided elsewhere (in-their-place.test.ts).
+
+/**
+ * What the bot has no tool for, because nobody wants it: how an app and the engine talk to each other, and the cards, which
+ * are between Vecdo and the user. A new request that the bot cannot use has to be written here, with a reason.
+ */
+const NO_TOOL: Does[] = [
+  ...(['hello', 'device.prove', 'engine.watch', 'chat.watch', 'chat.unwatch'] as const),
+  ...(['browser.host', 'browser.result', 'terminal.resize'] as const),
+  ...(['voice.sound', 'voice.done', 'voice.stop', 'voice.here', 'voice.mute'] as const),
+  ...(['bot.cards', 'bot.leaveCard'] as const),
+]
+/** What only the user does: a sign-in, a password, a key, a device, their own terminal and the last way back. */
+const THEIRS: Does[] = [
+  ...(['device.accept', 'device.add', 'device.remove', 'device.startOver', 'device.terminal'] as const),
+  ...(['grant.adopt', 'confirmation.answer', 'engine.quit'] as const),
+  ...(['account.add', 'account.login', 'account.follow', 'account.separate', 'mcp.login'] as const),
+  ...(['terminal.open', 'terminal.write', 'terminal.close', 'terminal.running'] as const),
+  ...(['voice.key', 'voice.start', 'voice.answer', 'bot.pressCard', 'backup.remove'] as const),
+  ...(['secret.add', 'secret.reveal', 'secret.remove'] as const),
+]
+
+const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+const TURN = { id: id(1), chatId: id(2) } as never
+const SHOP = { id: id(10), name: 'Shop', access: 'guarded', fullPermission: null }
+const TASK = {
+  workspace: { id: id(20), name: 'Fix the login', path: '/tmp/fix', projectId: SHOP.id },
+  chat: { id: id(21), lastTurn: { id: id(22) } },
+}
+const NEW = { workspace: { ...TASK.workspace, id: id(30), name: 'New' }, chat: { id: id(31), lastTurn: null } }
+const LOGIN = { id: id(12), family: 'claude', label: 'YEC', removedAt: null, info: null }
+const NIGHTLY = { id: id(40), name: 'Nightly', projectId: SHOP.id }
+
+/** The tools without an engine. `reads`: what a request gives. `refuses`: why nothing is done. */
+function tools({ reads = {} as unknown, refuses = null as Error | null, woken = false } = {}) {
+  const did: { does: string; params: unknown; before?: string | undefined; hasWork: boolean }[] = []
+  const looked: { method: string; params: unknown }[] = []
+  const said: { type: string }[] = []
+  const folder = temporaryFolder()
+  const store = {
+    eventsOf: () => [{ event: { type: 'turn.started', text: 'Show me', ...(woken ? { byVecdo: true } : {}) } }],
+    append: (_: unknown, event: { type: string }) => void said.push(event),
+    listProjects: () => [SHOP],
+    getProject: () => SHOP,
+    listAccounts: () => [LOGIN],
+    listAutomations: () => [NIGHTLY],
+    findAutomation: () => NIGHTLY,
+    findWorkspace: () => ({ ...TASK.workspace, path: folder }),
+    findChat: () => ({ ...TASK.chat, title: 'Fix the login' }),
+    findIdea: () => ({ text: 'A shop' }),
+    listPreferences: () => [],
+    getSettings: () => ({ sound: true, review: true, defaults: {} }),
+  }
+  const app = new BotApp({
+    store: store as never,
+    place: {
+      look: async (_: unknown, method: string, params: unknown) => {
+        looked.push({ method, params })
+        return reads as never
+      },
+      do: async (_: unknown, does: string, params: unknown, with_: { work?: unknown; before?: string } = {}) => {
+        if (refuses) throw refuses
+        did.push({ does, params, before: with_.before, hasWork: with_.work !== undefined })
+        return { result: {}, because: { by: 'itself' } } as never
+      },
+      may: async () => ({ how: 'now', because: { by: 'itself' } }) as never,
+      list: () =>
+        Object.entries({ ...REQUESTS, ...APP })
+          .filter(([, { place }]) => place !== 'inside')
+          .map(([does, row]) => ({ does: does as Does, what: row.does, place: String(row.place) })),
+    },
+    pauses: { start: vi.fn(), resume: vi.fn() } as never,
+    runner: { notice: vi.fn() } as never,
+    bot: { stop: vi.fn() } as never,
+  })
+  const task = (which: string) => {
+    if (which === 'Fix the login') return TASK as never
+    if (which === 'New') return NEW as never
+    throw new BotRefused(`There is no task "${which}"`)
+  }
+  return {
+    ...{ app, did, looked, said, folder },
+    does: (request: string, params: unknown) => app.do(TURN, { request, params }, task),
+    look: (request: string, params: unknown, more: { fields?: string[]; find?: string } = {}) =>
+      app.look(TURN, { request, params, fields: [], find: '', ...more }, task),
+    open: (place: string, which = '') => app.open(TURN, place, which, task),
+  }
+}
+
+test('nothing of the app is without a tool of the bot, but what is written here with its reason', async () => {
+  const all = Object.entries({ ...REQUESTS, ...APP }) as [Does, { place: unknown; own?: true }][]
+  const placed = (which: string) => all.flatMap(([does, { place }]) => (place === which ? [does] : [])).toSorted()
+  expect(placed('inside')).toEqual(NO_TOOL.toSorted())
+  expect(placed('person')).toEqual(THEIRS.toSorted())
+
+  // A tool that the general ones name instead of doing it themselves is there.
+  const names = new Set(BOT_TOOLS.map(({ name }) => name))
+  for (const each of Object.values(INSTEAD).flat()) expect(names, each).toContain(each)
+  for (const each of ['what_vecdo_can', 'look_in_vecdo', 'do_in_vecdo', 'open_in_vecdo']) expect(names).toContain(each)
+
+  // What would write down that the user did it has a work of the engine, or a tool of its own.
+  const { app, does, did } = tools()
+  const works: Partial<Record<Does, object>> = {
+    'pause.start': { chatIds: null },
+    'pause.resume': { chatIds: null },
+    'bot.stop': {},
+    'app.settings': { theme: 'dark' },
+    'app.update': {},
+  }
+  const own = all.flatMap(([one, { own }]) => (own || one in APP ? [one] : [])).filter((one) => !INSTEAD[one])
+  expect(own.toSorted()).toEqual(Object.keys(works).toSorted())
+  for (const [one, params] of Object.entries(works)) await does(one, params)
+  expect(did.every(({ hasWork }) => hasWork)).toBe(true)
+
+  // The bot reads each in the list, with its params when it looks for it.
+  const whole = app.list('')
+  for (const [one] of all) {
+    if (NO_TOOL.includes(one)) expect(whole, one).not.toContain(`${one}:`)
+    else expect(whole, one).toContain(`\n${one}: `)
+    if (!NO_TOOL.includes(one) && !INSTEAD[one]) expect(app.list(one), one).toMatch(/\n {2}params: \S/)
+  }
+  expect(whole.length).toBeLessThan(16_000)
+})
+
+test('the list says of each who has to want it and what it takes, in the words of the app itself', () => {
+  const { app } = tools()
+  expect(app.list('project.rename')).toContain(
+    'project.rename: Rename a project [you]\n  params: { id: id, name: string }',
+  )
+  expect(app.list('turn.switch')).toContain('(with switch_tasks)')
+  expect(app.list('sign in')).toContain('[only the owner]')
+  expect(app.list('make coffee')).toContain('Nothing in Vecdo is called "make coffee"')
+})
+
+test('a name counts for an id only where that kind of thing is meant', async () => {
+  const { does, did, look, looked } = tools()
+  await does('project.rename', { id: 'shop', name: 'Fix the login' })
+  await does('workspace.archive', { id: 'Fix the login' })
+  await does('account.rename', { id: 'yec', label: 'YEC' })
+  await does('automation.switch', { id: 'nightly', on: false })
+  await does('pause.start', { chatIds: ['Fix the login'] })
+  await look('workspace.changes', { id: 'Fix the login' })
+  expect(did.map(({ params }) => params)).toEqual([
+    // The name that a project gets is a name, also when a task has it.
+    { id: SHOP.id, name: 'Fix the login' },
+    { id: TASK.workspace.id },
+    { id: LOGIN.id, label: 'YEC' },
+    { id: NIGHTLY.id, on: false },
+    { id: expect.stringMatching(/^[0-9a-f-]{36}$/), chatIds: [TASK.chat.id] },
+  ])
+  expect(looked[0]?.params).toMatchObject({ id: TASK.workspace.id })
+  // One that nobody has, and one of another kind, is refused before anything is decided.
+  await expect(does('project.rename', { id: 'Fix the login', name: 'x' })).rejects.toThrow('There is no project')
+  await expect(does('workspace.archive', { id: 'Shop' })).rejects.toThrow('There is no task')
+  await expect(does('account.rename', { id: 'Nobody', label: 'x' })).rejects.toThrow('There is no login "Nobody"')
+  await expect(does('turn.undo', { id: 'New' })).rejects.toThrow()
+  expect(did).toHaveLength(5)
+})
+
+test('params that do not fit are refused with what it takes, and never guessed', async () => {
+  const { does, did, look } = tools()
+  await expect(does('project.rename', { id: 'Shop' })).rejects.toThrow('It takes: { id: id, name: string }')
+  await expect(does('project.rename', 'x')).rejects.toThrow('params has to be an object')
+  await expect(does('project.rename', [1])).rejects.toThrow('params has to be an object')
+  await expect(does('project.burn', {})).rejects.toThrow('Vecdo has no "project.burn"')
+  await expect(does('constructor', {})).rejects.toThrow('Vecdo has no "constructor"')
+  await expect(does('settings.get', {})).rejects.toThrow('Use look_in_vecdo')
+  await expect(does('turn.start', {})).rejects.toThrow('new_task and message_task')
+  await expect(does('app.settings', {})).rejects.toThrow('Say which setting')
+  await expect(does('app.settings', { colour: 'red' })).rejects.toThrow('do not fit "app.settings"')
+  await expect(look('app.settings', {})).rejects.toThrow('reads nothing')
+  // Some models give an object as its text.
+  await does('project.rename', JSON.stringify({ id: 'Shop', name: 'House' }))
+  expect(did).toHaveLength(1)
+})
+
+test('a time is given as one reads it', async () => {
+  const { does, did } = tools()
+  await does('account.pause', { id: 'YEC', pause: { from: '2026-12-27T08:00', until: null } })
+  expect(did[0]?.params).toMatchObject({ pause: { from: new Date(2026, 11, 27, 8).getTime(), until: null } })
+})
+
+test('the log gets what was there before, only of what changes', async () => {
+  const { does, did } = tools()
+  const said = await does('settings.set', { review: false })
+  expect(did[0]?.before).toBe('{"review":true}')
+  expect(said).toContain('Before it was: {"review":true}')
+  await does('project.rename', { id: 'Shop', name: 'House' })
+  expect(did[1]?.before).toContain('"name":"Shop"')
+  // Nothing is written over by what is new.
+  await does('idea.save', { projectId: 'Shop', text: 'A shop' })
+  expect(did[2]?.before).toBeUndefined()
+  expect(did[2]?.params).toMatchObject({ projectId: SHOP.id, chips: [], attachments: [] })
+})
+
+test('what is read is quoted, short, without secrets, and only what was asked for', async () => {
+  const many = Array.from({ length: 900 }, (_, n) => ({ id: id(n), name: `Number ${n}`, note: 'x'.repeat(40) }))
+  const said = await tools({ reads: many }).look('project.list', {})
+  expect(said.length).toBeLessThan(13_000)
+  expect(said).toMatch(/… and \d+ more\. Use find, fields or narrower params\./)
+  const one = await tools({ reads: many }).look('project.list', {}, { find: 'number 899', fields: ['name'] })
+  expect(one).toContain('{"name":"Number 899"}')
+  expect(one).not.toContain('Number 898')
+  const key = `sk-ant-api03-${'a1B2'.repeat(20)}`
+  const settings = { rules: `Use ${key} there`, review: true, long: 'y'.repeat(9_000) }
+  const read = await tools({ reads: settings }).look('settings.get', {})
+  expect(read).not.toContain(key)
+  expect(read).toContain('9000 letters in all')
+  expect(await tools({ reads: settings }).look('settings.get', {}, { find: 'review' })).toContain('{"review":true}')
+  expect(await tools({ reads: [] }).look('project.list', {})).toBe('There is nothing.')
+})
+
+test('a file with passwords is not read, whatever way it is named', async () => {
+  const { look, looked, folder } = tools({ reads: { text: 'x' } })
+  for (const file of ['.env', 'config/.env.production', '.ssh/id_ed25519']) {
+    mkdirSync(dirname(join(folder, file)), { recursive: true })
+    writeFileSync(join(folder, file), 'a secret')
+  }
+  for (const path of ['.env', 'config/.env.production', '.ssh/id_ed25519'])
+    await expect(look('workspace.read', { id: 'Fix the login', path }), path).rejects.toThrow('which you never read')
+  expect(looked).toEqual([])
+  await look('workspace.read', { id: 'Fix the login', path: 'src/index.ts' })
+  expect(looked).toHaveLength(1)
+})
+
+test('where full permission is off, it says how the user does it instead, and else what they have to write', async () => {
+  const off = new NotInTheirPlace({ how: 'card', why: 'Full permission is off there.' })
+  await expect(tools({ refuses: off }).does('project.rename', { id: 'Shop', name: 'x' })).rejects.toThrow(
+    /Full permission is off there\. Use prepare_card .* open_in_vecdo/,
+  )
+  const write = new NotInTheirPlace({ how: 'write', why: 'The owner wrote nothing.' })
+  await expect(tools({ refuses: write }).does('project.rename', { id: 'Shop', name: 'x' })).rejects.toThrow(
+    /^The owner wrote nothing\.$/,
+  )
+})
+
+test('every place of the app opens by its name, and one that is not there is refused', async () => {
+  const { open, said } = tools()
+  for (const place of APP_PLACES) await open(place)
+  await open('task', 'Fix the login')
+  await open('project', 'Shop')
+  await open('automation', 'Nightly')
+  await open('settings')
+  await open('settings', 'usage')
+  await open('settings', 'Shop')
+  expect(said.slice(-6)).toMatchObject([
+    {
+      ask: { do: 'open', place: { kind: 'task', workspaceId: TASK.workspace.id }, asked: true },
+      text: 'Open “Fix the login”.',
+    },
+    { ask: { place: { kind: 'project', projectId: SHOP.id } }, text: 'Open the project “Shop”.' },
+    { ask: { place: { kind: 'automation', id: NIGHTLY.id } }, text: 'Open the automation “Nightly”.' },
+    { ask: { place: { kind: 'settings', page: 'general' } }, text: 'Open Settings › General.' },
+    { ask: { place: { kind: 'settings', page: 'usage' } }, text: 'Open Settings › Usage.' },
+    { ask: { place: { kind: 'settings', page: null, projectId: SHOP.id } }, text: 'Open the settings of “Shop”.' },
+  ])
+  // Nothing opens by itself in front of a user who wrote nothing.
+  const waked = tools({ woken: true })
+  expect(await waked.open('ideas')).not.toContain('by itself')
+  expect(waked.said).toMatchObject([{ ask: { do: 'open', asked: false } }])
+  await expect(open('settings', 'bank')).rejects.toThrow('There is no project "bank"')
+  await expect(open('https://example.com')).rejects.toThrow(`Places: ${PLACES.join(', ')}`)
+})
+
+// ---- With a whole engine ----
+
+const doing = (request: string, params: object = {}) => tool('do_in_vecdo', { request, params })
+
+test('in a whole engine the user says what they want, and it is read, changed and asked of their app', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, tell, plan, chat, log, project, checks } = world
+  const told = await tell('What are my settings?', tool('look_in_vecdo', { request: 'settings.get', find: 'review' }))
+  expect(told).toContain('"review":false')
+  expect(checks()).toHaveLength(0)
+
+  const words = 'Turn keep awake off please'
+  plan.checks = [agreed(words)]
+  expect(await tell(words, doing('settings.set', { keepAwake: false }))).toContain('because the owner asked for it')
+  expect((await client().request('settings.get', {})).keepAwake).toBe(false)
+  const [line] = await log('forYou')
+  expect(line?.text).toContain(`You asked for it: “${words}”. Before: {"keepAwake":`)
+
+  // A project that it does not lead is renamed only because they ask, and an idea is kept by itself.
+  plan.checks = [JSON.stringify({ says: 'no', why: 'They spoke of the weather.' })]
+  expect(await tell('Nice weather', doing('project.rename', { id: project.name, name: 'Mine' }))).toContain(
+    'They spoke of the weather.',
+  )
+  expect((await client().request('project.list', {})).map(({ name }) => name)).toContain(project.name)
+
+  // What only an app does stands in the chat for it, once each.
+  const dark = 'Make the app dark and turn the sound off'
+  plan.checks = [agreed(dark)]
+  // What the engine cannot prove that they wrote in their app reaches no app.
+  const looks = doing('app.settings', { theme: 'dark', notifications: { sound: false } })
+  expect(await tell(dark, looks)).toContain('wrote nothing in this chat that could ask for it')
+  await write(world, dark, looks)
+  await tell('Show me the ideas', tool('open_in_vecdo', { place: 'ideas' }))
+  const asked = chat.events.flatMap(({ event }) => (event.type === 'app.asked' ? [event] : []))
+  expect(asked).toMatchObject([
+    { ask: { do: 'settings', settings: { theme: 'dark' } }, text: 'In your app: theme dark, sound off.' },
+    { ask: { do: 'open', place: { kind: 'ideas' } }, text: 'Open Ideas.' },
+  ])
+  expect(new Set(asked.map(({ id: one }) => one)).size).toBe(2)
+})
+
+test('six tasks of the user get another name after one sentence of theirs, whatever they do, and Undo gives it back', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, tell, plan, task, led, has, chat, log, checks } = world
+  plan.tasks.set('Work', works)
+  const main = await task('0.1.8: Everything of the bot', 'All of it')
+  const parts = { leadChatId: main.id }
+  const six = [
+    main,
+    await task('0.1.8: Its first part', 'Do it', parts),
+    await task('0.1.8: Its second part', 'Work on it', parts),
+    await task('0.1.8: Not begun'),
+    await led('0.1.8: Of the bot', 'Do it'),
+    await task('0.1.8: Works now', 'Work on it'),
+  ]
+  await task('0.1.8 without a colon stays')
+  for (const name of ['Everything of the bot', 'Its first part', 'Of the bot']) await has(`0.1.8: ${name}`, 'finished')
+  const second = await has('0.1.8: Its second part', 'running')
+  await client().request('turn.stop', { id: second.lastTurn.id })
+  await has('0.1.8: Its second part', 'stopped')
+  await has('0.1.8: Works now', 'running')
+
+  const names = async () =>
+    (await client().request('chat.list', {})).flatMap(({ id: one, title }) =>
+      six.some((each) => each.id === one) ? [title] : [],
+    )
+  const folders = async () =>
+    (await client().request('workspace.list', {})).map(({ id: one, branch, path }) => [one, branch, path])
+  const [before, places] = [await names(), await folders()]
+  const newer = (name: string) => name.replace('0.1.8:', '0.1.9:')
+  const words = 'Rename all tasks that begin with "0.1.8:" to "0.1.9:"'
+  plan.checks = [agreed(words)]
+  const chats = before.map((name) => ({ id: name, title: newer(name) }))
+  const said = await tell(words, doing('chat.renameMany', { chats }))
+  expect(said).toContain('because the owner asked for it')
+  expect(checks()).toHaveLength(1)
+  expect(await names()).toEqual(before.map(newer))
+  // Their branches and folders stay, and what works goes on.
+  expect(await folders()).toEqual(places)
+  await has('0.1.9: Works now', 'running')
+  // The bot knows them by the new names from now on, and the log has the old ones.
+  expect((await log('forYou'))[0]?.text).toContain('0.1.8: Not begun')
+  const read = await tell(
+    'Which is it?',
+    tool('look_in_vecdo', { request: 'chat.list', params: { workspaceId: '0.1.9: Not begun' } }),
+  )
+  expect(read).toContain('0.1.9: Not begun')
+
+  // "Undo" of the line, but not over a name that the user chose since.
+  const [line] = chat.events.flatMap(({ event }) => (event.type === 'tasks.renamed' ? [event] : []))
+  expect(line).toMatchObject({ text: '6 tasks have other names now.' })
+  await client().request('chat.rename', { id: main.id, title: 'Mine' })
+  const undo = (line?.renamed ?? []).map(({ chatId, from, to }) => ({ id: chatId, title: from, from: to }))
+  expect((await client().request('chat.renameMany', { chats: undo })).renamed).toHaveLength(5)
+  expect(await names()).toEqual(before.map((name) => (name === before[0] ? 'Mine' : name)))
+  // Once more changes nothing.
+  expect((await client().request('chat.renameMany', { chats: undo })).renamed).toEqual([])
+})
+
+test('what is no word of the user renames none of their tasks', async () => {
+  const { tell, plan, task, chat } = await setup({ settings: { fullPermission: true } })
+  await task('Shop')
+  plan.checks = [JSON.stringify({ says: 'no', why: 'They asked how it is.' })]
+  const said = await tell('How is it?', doing('chat.renameMany', { chats: [{ id: 'Shop', title: 'Deleted' }] }))
+  expect(said).toContain('They asked how it is.')
+  expect(chat.events.some(({ event }) => event.type === 'tasks.renamed')).toBe(false)
+})
+
+test('it pauses and resumes the tasks of the user as they say, and itself goes on until its turn ends', async () => {
+  const { client, tell, plan, task, has, eventsOf, chat, decisions } = await setup({
+    settings: { fullPermission: true },
+  })
+  plan.tasks.set('Work', works)
+  const made = await task('Mine', 'Work on it')
+  await has('Mine', 'running')
+  await vi.waitFor(async () => {
+    expect((await eventsOf(made.id)).some(({ event }) => event.type === 'text.delta')).toBe(true)
+  }, PATIENTLY)
+  // They say it for sure, so no check is asked, and it is not written down as something that they pressed.
+  const said = await tell('Pause all tasks', doing('pause.start', { chatIds: null }))
+  expect(said).toContain('because the owner asked for it')
+  await has('Mine', 'paused')
+  const notices = async () =>
+    (await eventsOf(made.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+  expect(await notices()).toContain('Vecdo Bot paused this task, as you asked it to.')
+  expect(chat.events.at(-1)?.event.type).toBe('turn.finished')
+  expect(await decisions()).toEqual([])
+
+  // It does not let it go on by itself.
+  expect(await tell('What is paused?', doing('pause.resume', { chatIds: null }))).not.toContain('Done.')
+  await has('Mine', 'paused')
+  await tell('Resume all tasks', doing('pause.resume', { chatIds: null }))
+  await has('Mine', 'running')
+  await client().request('pause.start', { id: randomUUID(), chatIds: null })
+})
+
+test('it stops itself when they ask, and nothing that it read stops or starts it', async () => {
+  const { client, get, plan, tell, led, start, has } = await setup({ settings: { fullPermission: true } })
+  plan.tasks.set('Work', works)
+  const own = await led('Own')
+  await start(own.id, 'Work on it')
+  await has('Own', 'running')
+  const ends: Script = async function* () {
+    yield { type: 'turn.finished' }
+  }
+  await tell('Is it well?', ends)
+  expect((await get()).stopped).toBeNull()
+  await tell('Stop yourself and everything that you lead', doing('bot.stop')).catch(() => null)
+  await vi.waitFor(async () => expect((await get()).stopped).not.toBeNull(), PATIENTLY)
+  await has('Own', 'paused')
+  expect((await client().request('bot.get', {})).stopped).toMatchObject({ by: expect.any(String) })
+})
+
+test('the methods of the protocol are those of the table, so that a new one is there for the bot at once', () => {
+  expect(Object.keys(REQUESTS).toSorted()).toEqual(Object.keys(methods).toSorted())
+})

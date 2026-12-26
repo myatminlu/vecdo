@@ -31,6 +31,7 @@ import {
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { computerPlace, instructions, type Notes, type Rules } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import { notCommitted } from './not-committed.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import { linkFolder, linkTargetOf, samePath } from './platform.ts'
 import { execFile } from './processes.ts'
@@ -241,8 +242,12 @@ export class Context {
     )
     replace(join(folders.task, 'brief.md'), brief(turns, decisions, added, byVecdo, quotes), this.#root)
     replace(join(folders.task, 'conversation.md'), conversation(done), this.#root)
-    const changedIn = async (path: string) =>
-      (await git(path, 'status', '--porcelain').catch(() => '')).split('\n').filter(Boolean).slice(0, 50)
+    // One file is one line, whatever its name is.
+    const named = (name: string) => (/\p{Cc}/u.test(name) ? JSON.stringify(name) : name)
+    const changedIn = async (folder: string) =>
+      (await notCommitted(folder).catch(() => []))
+        .slice(0, 50)
+        .map(({ state, path, from }) => `${state} ${from ? `${named(from)} -> ` : ''}${named(path)}`)
     const now = { branch: workspace.branch, changed: await changedIn(workspace.path) }
     const there = workspace.repositories.filter(({ path }) => existsSync(path))
     const others = await Promise.all(
@@ -260,7 +265,10 @@ export class Context {
     const decisions = this.#decisions(project.id)
     replace(join(folder, 'decisions.md'), decisionLog(decisions), this.#root)
     const workspaces = this.#store.listWorkspaces(project.id)
-    const tasks = workspaces.map((workspace) => ({ workspace, turns: this.#turns(workspace.id) }))
+    const lined = new Set(this.#store.listChats().flatMap((chat) => (chat.lined ? [chat.workspaceId] : [])))
+    const tasks = workspaces.map((workspace) => {
+      return { workspace, turns: this.#turns(workspace.id), soon: lined.has(workspace.id) }
+    })
     replace(join(folder, 'tasks.md'), taskList(tasks), this.#root)
     if (!read(join(folder, 'memory.md'), this.#root))
       replace(join(folder, 'memory.md'), `${MEMORY_TITLE}\n\n## Pinned\n\n## Key Facts\n`, this.#root)

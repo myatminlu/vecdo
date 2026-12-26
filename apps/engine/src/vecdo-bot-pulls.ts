@@ -31,9 +31,15 @@ export class BotPulls {
   readonly #store: Store
   readonly #github: Pick<GitHub, 'pullRequestOf' | 'ci'>
   readonly #origin: (workspaceId: string) => Promise<string | null>
+  /** Whether a commit is all that a task has done in its folders. */
+  readonly #isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
   /** The checks of a pull request have ended, or it was merged or closed. */
   readonly #ended: (pull: BotPull, chatId: string) => void
   readonly #known: Map<string, KnownPull>
+  /** When GitHub was last asked for the pull request of a task, also where there is none. */
+  readonly #asked = new Map<string, number>()
+  /** The turn and the commit for which the folders of a task had more than its pull request, so that it is read once. */
+  readonly #more = new Map<string, string>()
   /** Since when GitHub gives no answer. */
   #silent: number | null
   #looking: Promise<void> | null = null
@@ -45,11 +51,13 @@ export class BotPulls {
     store: Store
     github: Pick<GitHub, 'pullRequestOf' | 'ci'>
     origin: (workspaceId: string) => Promise<string | null>
+    isAllIn: (workspaceId: string, commit: string) => Promise<boolean>
     ended: (pull: BotPull, chatId: string) => void
   }) {
     this.#store = parts.store
     this.#github = parts.github
     this.#origin = parts.origin
+    this.#isAllIn = parts.isAllIn
     this.#ended = parts.ended
     const { list, silent } = this.#store.getPulls()
     this.#known = new Map(list.map((pull) => [pull.workspaceId, pull]))
@@ -69,12 +77,17 @@ export class BotPulls {
         return !isOver(pull) || pull.since >= from
       })
       .toSorted((a, b) => b.number - a.number)
-      .map(({ since: _, ...pull }) => pull)
+      .map(({ since: _since, passed: _passed, covers: _covers, ...pull }) => pull)
   }
 
   /** All that it knows, also of tasks that were put away since, each with since when it is so. */
   known(): KnownPulls {
     return { list: [...this.#known.values()], silent: this.#silent }
+  }
+
+  /** When GitHub last said whether a task has a pull request, and how it is. `null`: not since Vecdo runs. */
+  askedAt(workspaceId: string): number | null {
+    return this.#asked.get(workspaceId) ?? null
   }
 
   /** Looks at the pull requests of the tasks with these chats. A round that still runs is the one that is meant. */
@@ -109,12 +122,17 @@ export class BotPulls {
       try {
         const pull = await this.#one(workspace.id, workspace.projectId, workspace.branch, now)
         worked++
+        this.#asked.set(workspace.id, now)
         if (!pull) continue
         const before = this.#known.get(workspace.id)
         const same = before?.sha === pull.sha && before.state === pull.state
+        const wasGreen = before?.sha === pull.sha && (before.state === 'green' || before.passed === true)
         // One that was not known yet may be so for long: not later than its task last did something.
         const since = same ? before.since : before ? now : Math.min(now, chat.updatedAt)
-        this.#known.set(workspace.id, { ...pull, since })
+        const passed = pull.state === 'merged' ? wasGreen || pull.passed : pull.state === 'green'
+        const covers = passed ? await this.#covers(chat.id, pull, before) : undefined
+        if (this.#closed) return
+        this.#known.set(workspace.id, { ...pull, since, passed, ...(covers ? { covers } : {}) })
         if (!same && pull.state !== 'running' && pull.state !== 'none') this.#ended(pull, chat.id)
       } catch {
         // No `gh`, not signed in to it, or no internet: the board shows what was known, and it looks again later.
@@ -132,7 +150,35 @@ export class BotPulls {
     this.#store.setPulls(this.known())
   }
 
-  async #one(workspaceId: string, projectId: string, branch: string, now: number): Promise<BotPull | null> {
+  /**
+   * The last turn of a task, when what GitHub says of this commit is about all that the task has done until its end.
+   * `undefined`: it works, or it has something that is not committed or not pushed, or Vecdo cannot tell.
+   */
+  async #covers(
+    chatId: string,
+    { workspaceId, sha }: BotPull,
+    before: KnownPull | undefined,
+  ): Promise<string | undefined> {
+    const ended = () => {
+      const turn = this.#store.findChat(chatId)?.lastTurn
+      return turn && turn.status !== 'running' ? turn.id : undefined
+    }
+    const turnId = ended()
+    if (!turnId || (before?.covers === turnId && before.sha === sha)) return turnId
+    const of = `${turnId} ${sha}`
+    if (this.#more.get(workspaceId) === of) return undefined
+    const isAll = await this.#isAllIn(workspaceId, sha).catch(() => null)
+    if (isAll === false) this.#more.set(workspaceId, of)
+    // It may have begun to work again while its files were read.
+    return isAll === true && ended() === turnId ? turnId : undefined
+  }
+
+  async #one(
+    workspaceId: string,
+    projectId: string,
+    branch: string,
+    now: number,
+  ): Promise<(BotPull & { passed: boolean }) | null> {
     const origin = await this.#origin(workspaceId)
     const repository = origin && repositoryOf(origin)
     if (!repository) return null
@@ -145,6 +191,10 @@ export class BotPulls {
           ? 'closed'
           : stateOf(await this.#github.ci(repository, found.headRefOid))
     const { number, title, url, headRefOid: sha } = found
-    return { workspaceId, project: this.#store.getProject(projectId).name, number, title, url, state, sha, at: now }
+    // Merged before Vecdo saw its checks: whether they passed is asked once, and not known when GitHub does not say it.
+    const checks = state === 'merged' ? await this.#github.ci(repository, sha).catch(() => []) : []
+    const passed = state === 'green' || stateOf(checks) === 'green'
+    const project = this.#store.getProject(projectId).name
+    return { workspaceId, project, number, title, url, state, sha, at: now, passed }
   }
 }

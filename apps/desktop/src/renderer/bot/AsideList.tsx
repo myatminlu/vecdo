@@ -1,10 +1,11 @@
-import type { BotAside, Decision } from '@vecdo/protocol'
+import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
 import { type ComponentProps, type ReactNode, useContext, useState } from 'react'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import { isPermission } from '../decisions/plan.ts'
 import { Button, Icon } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import { commandOf } from '../task/decisions.ts'
+import { Tried } from '../task/Tried.tsx'
 import { VecdoLine } from '../task/WakeLine.tsx'
 import styles from './AsideList.module.css'
 import {
@@ -38,11 +39,13 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
   /** What the user decided here, which stays where it was and says what became of it. */
   const [decided, setDecided] = useState(NONE)
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
+  const left = here?.left ?? []
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
-  if (!here || items.length === 0) return none ?? null
+  if (!here || items.length + left.length === 0) return none ?? null
   const open = Boolean(none) || opened
-  const heading = waiting > 0 ? `Set aside · ${waiting}` : 'Set aside'
+  const count = waiting + left.length
+  const heading = count > 0 ? `Set aside · ${count}` : 'Set aside'
   return (
     <div className={none ? undefined : styles.end}>
       <section className={styles.card} aria-label="Set aside for you">
@@ -57,7 +60,9 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
         <p className={styles.what}>
           {waiting > 0
             ? 'You need not do anything: their tasks went on without it, and what you leave here stays undone. Open one to let its task do exactly that, once, or to drop it.'
-            : 'Nothing waits any more.'}
+            : left.length > 0
+              ? 'Tasks asked this at the end of an answer, and went on with the rest.'
+              : 'Nothing waits any more.'}
         </p>
         {(open ? shown : []).map(({ aside, state }) => (
           <AsideRow
@@ -77,7 +82,70 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
             Show all {waiting}
           </button>
         )}
+        {open && left.map((one) => <LeftRow key={one.chatId} left={one} />)}
       </section>
+    </div>
+  )
+}
+
+/**
+ * What a task asks at the end of its answer, which Vecdo Bot left to the user. They answer it in the chat of the task, in
+ * their own words or on its card: nothing here is a yes to anything.
+ */
+function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { left: BotLeft }) {
+  const here = useContext(SetAside)
+  const { busy, problem, say } = useSaying()
+  const meant = useMeant(JSON.stringify([chatId, asks]))
+  if (!here) return null
+  const task = [project, name].filter(Boolean).join(' · ')
+  return (
+    <div ref={meant} className={styles.row}>
+      <div className={styles.head}>
+        <div className={styles.words}>
+          <p>
+            <button
+              type="button"
+              className={styles.task}
+              title="Open this task"
+              data-copy="skip"
+              data-shows
+              onClick={() => here.openTask(workspaceId)}
+            >
+              {task}
+            </button>{' '}
+            asks you{' '}
+            {asks.length === 1
+              ? 'something that Vecdo Bot left to you'
+              : `${asks.length} things that Vecdo Bot left to you`}
+          </p>
+        </div>
+        <div className={styles.buttons} data-copy="skip">
+          <Button
+            look="ghost"
+            disabled={busy}
+            aria-label={`Drop: ${name}`}
+            onClick={() => say(async () => here.dropLeft?.({ chatId, at }))}
+          >
+            Drop
+          </Button>
+          <Button look="secondary" aria-label={`Answer: ${name}`} data-shows onClick={() => here.openTask(workspaceId)}>
+            Answer
+          </Button>
+        </div>
+      </div>
+      {asks.map(({ text, options, recommended }) => (
+        <div key={text} className={styles.words}>
+          <b>{text}</b>
+          {options.length > 0 && (
+            <p>{options.map((one) => (one === recommended ? `${one} (recommended)` : one)).join(' · ')}</p>
+          )}
+        </div>
+      ))}
+      {problem && (
+        <p role="alert" className={styles.problem}>
+          {problem}
+        </p>
+      )}
     </div>
   )
 }
@@ -134,7 +202,7 @@ function AsideWhole({
   const detail = decision?.detail ?? aside.detail
   const facts = asideFacts(aside, decision?.authority)
   // All of it can change while its buttons stay where they are, like why nobody did it once the bot refused it too.
-  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts]))
+  const meant = useMeant(JSON.stringify([decisionId, title, why, detail, facts, aside.tried]))
   if (!here) return null
   const task = [project, name].filter(Boolean).join(' · ')
   const about = named && (
@@ -188,6 +256,7 @@ function AsideWhole({
         </div>
       </div>
       {detail && (isPermission({ category }) ? <Command detail={detail} folder={folder} /> : <p>{detail}</p>)}
+      {aside.tried && <Tried tried={aside.tried} />}
       {unread && <p>Only its beginning is here. Open its task to read all of it and to let it.</p>}
       {facts.map((fact) => (
         <p key={fact}>{fact}</p>

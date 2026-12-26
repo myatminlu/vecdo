@@ -874,6 +874,7 @@ const WRAPPER_VALUES: Record<string, Set<string>> = {
   time: new Set(['-f', '-o', '--format', '--output']),
   doas: new Set(['-a', '-C', '-u']),
   flock: new Set(['-w', '--wait', '--timeout', '-E', '--conflict-exit-code']),
+  wsl: new Set(['-d', '--distribution', '--distribution-id', '-u', '--user', '--cd', '--shell-type']),
 }
 
 /** The options with which a wrapper runs a line of its own, like env -S '…' and flock x.lock -c '…'. */
@@ -918,6 +919,8 @@ export const WRAPPERS = new Set([
   // Sets the variables before the program, like env, as hyderabad's rows of #176 found
   // pnpm cross-env NODE_ENV=production prisma migrate reset --force free.
   'cross-env',
+  // The Linux of Windows, like wsl -d Ubuntu git push.
+  'wsl',
 ])
 
 /**

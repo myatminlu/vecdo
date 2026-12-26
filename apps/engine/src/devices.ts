@@ -278,6 +278,8 @@ export class Devices {
       return await work()
     } catch (error) {
       for (const { what, was } of before) {
+        // Work can take minutes: what another request granted meanwhile stays.
+        if (this.#store.findGranted(what)?.proof.id !== kept.id) continue
         if (was) this.#store.keepGranted(was.proof, [{ what, value: was.value }])
         else this.#store.removeGranted(what)
       }

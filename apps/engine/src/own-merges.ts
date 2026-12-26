@@ -10,6 +10,7 @@ import { runsForEachPull } from './github-workflows.ts'
 import { changesItsChecks, type Files, filesAt, goesLive } from './goes-live.ts'
 import {
   andList,
+  askInFull,
   bringIn,
   ciDidNotRun,
   ciFailed,
@@ -20,6 +21,7 @@ import {
   mergedItself,
   namesOldCommit,
   notMergedYet,
+  notUsedUp,
   PUSHED_MEANWHILE,
 } from './instructions.ts'
 import {
@@ -59,22 +61,29 @@ import { weakensChecks } from './weakens-checks.ts'
 // What its agent can do something about, it is told, once for the same commit. All else is set aside for the user, as
 // everything that is theirs (authority.ts), whatever was allowed before: also with Full access or "Always", which they
 // gave while they looked on.
+//
+// A merge that they let its task do from their list runs as its line stands there (let-do.ts), and nothing adds to it what
+// the engine adds when it merges itself. So only a line that says all of it comes onto the list: which pull request, how it
+// is merged, and which commit, so that what they read is what is merged, or nothing. Its agent is told that line, and asks
+// for it itself.
 
 /** What becomes of a line that merges a pull request while the user is not asked. */
 export type Answer =
-  /** What its agent is told instead: that it is merged, or what comes first. */
-  | { told: string }
-  /** It is the user's, for `aside`. */
-  | { aside: string }
+  /** What its agent is told instead: that it is merged, or what comes first. `theirs`: it is the user's, asked in full. */
+  | { told: string; theirs?: true }
+  /** It is the user's, for `aside`. `dropped`: the same merge, which they took off their list already, by its id. */
+  | { aside: string; dropped?: string }
 
 /**
  * Why a pull request is not merged. `work`: what its agent does first. Without it, it is the user's. `done`: it is merged
- * already, which `work` says, and nobody has to do anything.
+ * already, which `work` says, and nobody has to do anything. `read`: how far the independent check read what the user
+ * wrote, see `#lastRead`.
  */
 interface Not {
   why: string
   work?: string | undefined
   done?: boolean | undefined
+  read?: number | undefined
 }
 
 /** What a line that asks for one merge names, each `null` where it does not say it. */
@@ -83,7 +92,15 @@ interface Asked {
   which: string | null
   repo: string | null
   commit: string | null
+  /** How it is merged. Also `null` where it says more than one way, of which `gh` takes none. */
+  way: MergeMethod | null
 }
+
+/** The ways to merge, by the option of `gh` for each. */
+const WAYS: Readonly<Record<string, MergeMethod>> = {
+  ...{ '--merge': 'merge', '-m': 'merge', '--squash': 'squash', '-s': 'squash', '--rebase': 'rebase', '-r': 'rebase' },
+}
+const FULL_COMMIT = /^([0-9a-f]{40}|[0-9a-f]{64})$/i
 
 /**
  * What a line asks for that is the merge of one pull request and nothing else: `gh pr merge`, plain, with no option but
@@ -93,10 +110,15 @@ interface Asked {
 export function mergeIn(line: string, shell: Dialect): Asked | null {
   const words = plainWords(line, shell)?.map(({ text }) => text) ?? []
   if (words.splice(0, 3).join(' ') !== 'gh pr merge') return null
-  const asked: Asked = { which: null, repo: null, commit: null }
+  const asked: Asked = { which: null, repo: null, commit: null, way: null }
+  const ways = new Set<MergeMethod>()
   while (words.length > 0) {
     const word = words.shift() ?? ''
-    if (/^(--(merge|squash|rebase)|-[msr])$/.test(word)) continue
+    const way = Object.hasOwn(WAYS, word) ? WAYS[word] : undefined
+    if (way) {
+      ways.add(way)
+      continue
+    }
     const [, option, joined] = /^(--repo|-R|--match-head-commit)(?:=(.*))?$/.exec(word) ?? []
     if (option) {
       const value = joined ?? words.shift()
@@ -106,11 +128,29 @@ export function mergeIn(line: string, shell: Dialect): Asked | null {
     } else if (word === '' || word.startsWith('-') || asked.which !== null) return null
     else asked.which = word
   }
-  return asked
+  const [way = null] = ways
+  return { ...asked, way: ways.size === 1 ? way : null }
 }
 
+/** The line that merges what was found, and nothing else: in the way that the engine takes too, and exactly this commit. */
+const lineOf = ({ repo, pr, head, methods }: Pick<Found, 'repo' | 'pr' | 'head' | 'methods'>): string =>
+  `gh pr merge ${pr.number} --repo ${repo} --${methods[0] ?? 'merge'} --match-head-commit ${head}`
+
+/**
+ * Whether a line merges as it stands: `gh` asks how where the line does not say it, and nobody answers there, and without
+ * the commit it would merge whatever was pushed by then. `found`: the pull request that it is about, where that is known.
+ */
+function saysAll({ which, commit, way }: Asked, found: Pick<Found, 'head' | 'methods'> | null): boolean {
+  if (which === null || way === null || commit === null || !FULL_COMMIT.test(commit)) return false
+  if (!found) return true
+  return commit.toLowerCase() === found.head && (found.methods.length === 0 || found.methods.includes(way))
+}
+
+/** Whether two lines about the same pull request are the same merge in other words, like for its next commit. */
+const isSameWay = (one: Asked, other: Asked): boolean => one.way === null || other.way === null || one.way === other.way
+
 /** Whether what a line names is the pull request that was found for the task. */
-export function isAbout({ which, repo }: Omit<Asked, 'commit'>, found: Pick<Found, 'repo' | 'pr'>): boolean {
+export function isAbout({ which, repo }: Pick<Asked, 'which' | 'repo'>, found: Pick<Found, 'repo' | 'pr'>): boolean {
   const { number, url, headRefName } = found.pr
   const plain = (text: string) =>
     text
@@ -263,7 +303,10 @@ interface Rules {
 
 /** How often in a row GitHub may fail to answer while a merge waits for it. */
 const UNHEARD = 5
-/** How often the agent of a turn is told to do something first. Then it is the user's, so that nothing goes on for ever. */
+/**
+ * How often the agent of a turn is told to do something first, and how often to say all of it in its line. Then it is the
+ * user's, so that nothing goes on for ever.
+ */
 const TELLS = 6
 /** How long the engine waits, when it ends, for a merge that GitHub was told of. */
 const LAST_MS = 20_000
@@ -302,6 +345,13 @@ export class OwnMerges {
   readonly #running = new Map<string, { line: string; done: Promise<Answer> }>()
   /** What the agent of a turn was told to do first, each once. */
   readonly #told = new Map<string, Set<string>>()
+  /** How often it was told to say all of the merge in its line. */
+  readonly #toldInFull = new Map<string, number>()
+  /**
+   * Why the merge of a commit is the user's, for the line in full that the agent of a turn was told to ask with. It counts
+   * until they write something (`read`), which may change it.
+   */
+  readonly #theirs = new Map<string, { head: string; why: string; read: number }>()
   /** The merges that GitHub was told of and that are not written down yet. */
   readonly #going = new Set<Promise<unknown>>()
 
@@ -363,9 +413,22 @@ export class OwnMerges {
     }
   }
 
+  /**
+   * What becomes of a `line` that the user let its task do from their list (let-do.ts), whoever leads the task now. It is
+   * theirs, and runs as it stands, but for a plain merge that does not say all of it, like what older versions put there:
+   * it would merge nothing, and use up what they allowed, or merge what was pushed after they read it.
+   */
+  asLet(line: string, dialect: Dialect): Answer {
+    const asked = mergeIn(line, dialect)
+    if (asked && !saysAll(asked, null)) return { told: notMergedYet(`${notUsedUp} ${askInFull(null)}`) }
+    return { aside: 'It is no merge that Vecdo does itself.' }
+  }
+
   /** The turn ends or is stopped: nothing is merged for it any more. */
   cancel(turnId: string): void {
     this.#told.delete(turnId)
+    this.#toldInFull.delete(turnId)
+    this.#theirs.delete(turnId)
     for (const own of this.#asking) if (own.turnId === turnId) own.stop.abort()
   }
 
@@ -379,19 +442,33 @@ export class OwnMerges {
   }
 
   async #answer(turn: Turn, asked: Asked | null, signal: AbortSignal): Promise<Answer> {
-    const answer = await this.#merge(turn, asked, signal).catch((error) => this.#not(turn, unchecked(error)))
+    const answer = await this.#merge(turn, asked, signal).catch((error) => this.#not(turn, unchecked(error), asked))
     if (signal.aborted) throw new TurnEnded()
     return answer
   }
 
-  /** What its agent can do something about it is told, once for the same `commit`. Else it is the user's. */
-  #not(turn: Turn, { why, work, done }: Not, commit = ''): Answer {
+  /**
+   * What its agent can do something about it is told, once for the same `commit`. Else it is the user's: with a line that
+   * says all of it, which its agent is told first where it `asked` with less. `found`: the pull request that it asks for.
+   */
+  #not(
+    turn: Turn,
+    { why, work, done }: Not,
+    asked: Asked | null,
+    { found = null, commit = found?.head ?? '' }: { found?: Found | null; commit?: string | undefined } = {},
+  ): Answer {
     if (done && work) return { told: work }
     const told = this.#told.get(turn.id) ?? new Set()
     const about = `${commit} ${why}`
-    if (!work || told.has(about) || told.size >= TELLS) return { aside: why }
-    this.#told.set(turn.id, told.add(about))
-    return { told: notMergedYet(work) }
+    if (work && told.size < TELLS && !told.has(about)) {
+      this.#told.set(turn.id, told.add(about))
+      return { told: notMergedYet(work) }
+    }
+    // Each time, unlike the rest, and whatever it was told to do first: a line that says less does nothing on their list.
+    const times = this.#toldInFull.get(turn.id) ?? 0
+    if (!asked || saysAll(asked, found) || times >= TELLS) return { aside: why }
+    this.#toldInFull.set(turn.id, times + 1)
+    return { told: notMergedYet(askInFull(found && lineOf(found))), theirs: true }
   }
 
   /** Why nothing may be merged for the user any more, else `null`: looked at until the very moment of the merge. */
@@ -400,32 +477,44 @@ export class OwnMerges {
     if (!this.#store.withoutAsking(turn.chatId)) return TAKEN_BACK
     const why = this.#whyNot(turn)
     if (why !== null) return { why }
-    return found && this.#isUnwanted(turn.chatId, found) ? UNWANTED : null
+    return found && this.#unwanted(turn.chatId, found) ? UNWANTED : null
   }
 
   /**
-   * Whether the last that the user answered to the merge of this task was no, when they were asked or from their list, and
-   * they wrote nothing in that chat since, which may change that. In every chat of the task, because all have the same
+   * The last that the user answered to the merge of this task, where that was no, when they were asked or from their list,
+   * and they wrote nothing in that chat since, which may change that. In every chat of the task, because all have the same
    * branch, and whatever number a no names, because a branch may get another pull request. Of a line that says more than
-   * one plain merge nobody knows which pull request it is about, so it counts too.
+   * one plain merge nobody knows which pull request it is about, so it counts too. `null`: it was not no. Else the plain
+   * merges of this pull request that they took off their list since they wrote there.
    */
-  #isUnwanted(ofTask: string, found: Found): boolean {
+  #unwanted(ofTask: string, found: Found): { id: string; chatId: string; asked: Asked }[] | null {
     const { workspaceId } = this.#store.getChat(ofTask)
     const decided = this.#store
       .listChats(workspaceId)
       .flatMap(({ id }) => this.#store.listDecisions({ status: 'answered', chatId: id }))
     const answers = decided.flatMap((decision) => {
-      const { chatId, title, also, detail, answer, answeredAt, byBot, byDecider, byVecdo, aside } = decision
+      const { id, chatId, title, also, detail, answer, answeredAt, byBot, byDecider, byVecdo, aside } = decision
       if (![title, ...also.map((one) => one.title)].some((one) => MERGES.has(one)) || isElsewhere(decision)) return []
       // Of what was set aside, only what they decided of it: `used` is done, or they let its task do it.
       if (aside ? aside.state !== 'dropped' && aside.state !== 'used' : byBot || byDecider || byVecdo) return []
       const no = aside ? aside.state === 'dropped' : !allows(decision, answer ?? '')
       const asked = detail === null ? null : mergeIn(detail, 'sh')
       if (asked && !isAbout(no ? { which: null, repo: asked.repo } : asked, found)) return []
-      return [{ chatId, no, at: aside?.at ?? answeredAt ?? 0 }]
+      const dropped = aside && no && asked && isAbout(asked, found) ? { id, chatId, asked } : null
+      return [{ chatId, no, at: aside?.at ?? answeredAt ?? 0, dropped }]
     })
     const last = answers.toSorted((one, other) => one.at - other.at).at(-1)
-    return last?.no === true && this.#wroteAt(last.chatId) <= last.at
+    if (!last?.no || this.#wroteAt(last.chatId) > last.at) return null
+    return answers.flatMap(({ chatId, at, dropped }) => (dropped && this.#wroteAt(chatId) <= at ? [dropped] : []))
+  }
+
+  /**
+   * The merge that the user took off their list, by its id, where one is asked for in the same chat that is the same but
+   * for its words, like with the commit that was pushed since: their no is to the merge, and not to one line of it.
+   */
+  #dropped({ chatId }: Turn, asked: Asked, found: Found): string | undefined {
+    const dropped = this.#unwanted(chatId, found) ?? []
+    return dropped.findLast((one) => one.chatId === chatId && isSameWay(one.asked, asked))?.id
   }
 
   /** When the user wrote last in one of these chats. */
@@ -433,23 +522,52 @@ export class OwnMerges {
     return Math.max(0, ...chatIds.map((id) => this.#store.ownerWords(id, 1).at(-1)?.at ?? 0))
   }
 
+  /** When the user wrote last what the independent check of a turn reads: in its chat, or in that of Vecdo Bot. */
+  #lastRead({ chatId }: Turn): number {
+    const { chatId: ofBot } = this.#store.getBot()
+    return this.#wroteAt(chatId, ...(ofBot ? [ofBot] : []))
+  }
+
   /** Has all of the rule verified, and merges. */
   async #merge(turn: Turn, asked: Asked | null, signal: AbortSignal): Promise<Answer> {
     const over = this.#over(turn, signal)
-    if (over) return this.#not(turn, over)
-    if (!asked) return this.#not(turn, { why: 'Its line is more than one plain merge.', work: MERGE_ALONE })
+    if (over) return this.#not(turn, over, asked)
+    if (!asked) return this.#not(turn, { why: 'Its line is more than one plain merge.', work: MERGE_ALONE }, asked)
     const found = await this.#merging.find(turn)
     if (found.kind !== 'found') {
       const { why = 'It has no pull request into the main branch.', work } = found
       const done = found.kind === 'left' && found.done
-      return this.#not(turn, { why, work, done }, found.kind === 'fix' ? found.commit : undefined)
+      return this.#not(turn, { why, work, done }, asked, { commit: found.kind === 'fix' ? found.commit : undefined })
     }
     const { pr, base, head } = found
-    const not = (why: Not) => this.#not(turn, why, head)
-    if (!isAbout(asked, found)) return not({ why: `It names something else than its own pull request, #${pr.number}.` })
-    if (asked.commit !== null && asked.commit.toLowerCase() !== head)
-      return not({ why: 'It names another commit than the newest of its pull request.', work: namesOldCommit(head) })
-    if (this.#isUnwanted(turn.chatId, found)) return not(UNWANTED)
+    if (!isAbout(asked, found)) {
+      const why = `It names something else than its own pull request, #${pr.number}.`
+      return this.#not(turn, { why }, asked, { commit: head })
+    }
+    // What they took off their list is not asked for in other words, like for the newest commit: that would put it there
+    // again.
+    const dropped = this.#dropped(turn, asked, found)
+    if (dropped) return { aside: UNWANTED.why, dropped }
+    if (asked.commit !== null && asked.commit.toLowerCase() !== head) {
+      const why = 'It names another commit than the newest of its pull request.'
+      return this.#not(turn, { why, work: namesOldCommit(head) }, asked, { found })
+    }
+    // From here on it asks for exactly this commit. What is found of it now counts for the same line in full too, or to
+    // say all of it would be a second try, also with the independent check. But a no of the user is looked at each time.
+    const not = (why: Not): Answer => {
+      if (signal.aborted) return { aside: why.why }
+      // They may have taken it off their list while it was checked.
+      const dropped = why === UNWANTED ? this.#dropped(turn, asked, found) : undefined
+      if (dropped) return { aside: why.why, dropped }
+      const answer = this.#not(turn, why, asked, { found })
+      if ('told' in answer && answer.theirs && why !== UNWANTED)
+        this.#theirs.set(turn.id, { head, why: why.why, read: why.read ?? this.#lastRead(turn) })
+      else this.#theirs.delete(turn.id)
+      return answer
+    }
+    if (this.#unwanted(turn.chatId, found)) return not(UNWANTED)
+    const before = this.#theirs.get(turn.id)
+    if (before?.head === head && before.read === this.#lastRead(turn)) return not(before)
 
     // What bars it whatever its checks say comes before any of them runs.
     const first = await this.#now(found, signal)
@@ -469,7 +587,7 @@ export class OwnMerges {
       for (const step of card.merge.steps)
         if (step.state === 'running') card.step({ ...step, state: 'failed', text: 'did not end' })
       const answer = not(bars)
-      const fixes = 'told' in answer && !bars.done && bars !== TAKEN_BACK
+      const fixes = 'told' in answer && !answer.theirs && !bars.done && bars !== TAKEN_BACK
       card.end(fixes ? 'fixing' : 'left', bars.why)
       return answer
     }
@@ -546,23 +664,21 @@ export class OwnMerges {
     if (green.tree !== tree) return { why: 'The files that Vecdo checked are not those of the commit on GitHub.' }
     // Whenever something took a while, all is looked at again. What the independent check agreed to counts as long as
     // the user has written nothing since, in either of the chats that it reads.
-    const { chatId: ofBot } = this.#store.getBot()
-    const wroteAt = () => this.#wroteAt(turn.chatId, ...(ofBot ? [ofBot] : []))
     // Whether nothing goes live was asked before all of this, and somebody may have put the repository on a host since.
     let isFresh = false
     for (let agreedTo = -1; ; ) {
       const green = await this.#untilGreen(turn, found, { needed: rules.needed, card, signal })
       if ('why' in green) return green
-      if (agreedTo !== wroteAt()) {
+      if (agreedTo !== this.#lastRead(turn)) {
         card.step({ kind: 'merge', state: 'running', text: 'an independent check looks at it' })
-        const reads = wroteAt()
+        const read = this.#lastRead(turn)
         const check = await this.#check(turn, found, signal)
         if (signal.aborted) return STOPPED
         if (check.says !== 'yes') {
           card.step({ kind: 'merge', state: 'failed', text: 'the independent check did not agree' })
-          return { why: saidOf(check) }
+          return { why: saidOf(check), read }
         }
-        agreedTo = reads
+        agreedTo = read
         isFresh = false
       } else if (!isFresh || green.waited || green.now.main.tip !== rules.tip) {
         rules = await this.#rulesAt(turn, green.now.main.tip, found, known)
@@ -613,7 +729,7 @@ export class OwnMerges {
   }
 
   /** Whether what the user wrote themselves has nothing against it, by an agent that sees nothing of the task. */
-  async #check(turn: Turn, { repo, pr, head, methods }: Found, signal: AbortSignal): Promise<BotCheck> {
+  async #check(turn: Turn, found: Found, signal: AbortSignal): Promise<BotCheck> {
     const { chatId } = this.#store.getBot()
     const ofBot = chatId && this.#store.findChat(chatId)?.lastTurn
     const everything = this.#store.handedEverything()
@@ -621,7 +737,7 @@ export class OwnMerges {
     const until = everything.until === null ? 'until it is taken back' : `until ${clock(everything.until)}`
     const command = {
       ...{ chatId: turn.chatId, category: 'push' as const, title: MERGE_PULL, also: [], backup: null },
-      detail: `gh pr merge ${pr.number} --repo ${repo} --${methods[0] ?? 'merge'} --match-head-commit ${head}`,
+      detail: lineOf(found),
     }
     const why = `You handed everything over on ${clock(everything.at)}, ${until}, and with it that Vecdo merges a task’s own pull request into the main branch once everything is green and nothing goes live with it. Vecdo itself has checked both for this commit, and runs the command itself.`
     return this.#checker.check(ofBot, command, signal, { by: 'user', isKind: true, everywhere: true, why })
@@ -645,7 +761,8 @@ export class OwnMerges {
       const { chatId, detail, aside } = decision
       if (chatId !== turn.chatId || detail === null || isElsewhere(decision)) continue
       const asked = mergeIn(detail, 'sh')
-      if (asked && isAbout(asked, found)) this.#store.settleRun(chatId, detail, aside?.folder ?? null)
+      // Vecdo merges outside every guard, so also one that was asked to run there.
+      if (asked && isAbout(asked, found)) this.#store.settleRun(chatId, detail, aside?.folder ?? null, true)
     }
     return mergedItself({ number: pr.number, base, head, commit })
   }

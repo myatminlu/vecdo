@@ -176,6 +176,11 @@ test('a time in which nothing ran is told, and why Vecdo Bot itself does nothing
   time.ahead += HOUR
   await vi.waitFor(async () => expect((await awayOf(world))?.off[0]?.to).toBeGreaterThan(slept + 3 * HOUR), PATIENTLY)
   expect((await awayOf(world))?.off).toHaveLength(1)
+  // The bot has ended what it was woken for, or the end of the engine would cut that off.
+  await settled()
+  await vi.waitFor(async () => {
+    expect((await world.chats()).find(({ id }) => id === chat.id)?.status).toBe('finished')
+  }, PATIENTLY)
   await restart(() => {
     time.ahead += 5 * HOUR
   })

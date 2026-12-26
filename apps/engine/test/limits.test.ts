@@ -3,6 +3,7 @@ import {
   type Account,
   type Family,
   type LimitWindow,
+  leftAgainAt,
   leftNow,
   loginsByLeft,
   newTaskModel,
@@ -35,6 +36,17 @@ test('a limit for one model only counts for that model', () => {
 test('a limit that was reset does not count any more', () => {
   expect(percentLeft([limit(100, { resetsAt: 999 })], 'opus', now)).toBe(100)
   expect(percentLeft([limit(100, { resetsAt: null })], 'opus', now)).toBe(0)
+})
+
+test('something is left again once the last of the full limits has reset, when all of them say when', () => {
+  const [session, week] = [limit(100, { period: 'session', resetsAt: 1_500 }), limit(100, { resetsAt: 9_000 })]
+  expect(leftAgainAt([session, week], 'opus', now)).toBe(9_000)
+  expect(leftAgainAt([session, limit(99, { resetsAt: 9_000 })], 'opus', now)).toBe(1_500)
+  // Neither one of another model counts nor one that has reset.
+  expect(leftAgainAt([session, limit(100, { model: 'Fable', resetsAt: 9_000 })], 'opus', now)).toBe(1_500)
+  expect(leftAgainAt([limit(100, { resetsAt: 999 })], 'opus', now)).toBeNull()
+  expect(leftAgainAt([session, limit(100, { resetsAt: null })], 'opus', now)).toBeNull()
+  expect(leftAgainAt([limit(50)], 'opus', now)).toBeNull()
 })
 
 test('a period runs out at the speed of its use so far, or lasts until it resets', () => {

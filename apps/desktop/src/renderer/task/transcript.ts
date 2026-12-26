@@ -2,6 +2,7 @@ import {
   type About,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type ChatEvent,
   checksWaitFor,
   type DeciderMerge,
@@ -9,7 +10,6 @@ import {
   type FailureReason,
   findStatus,
   forUser,
-  goesOnAt,
   type Job,
   type LetDo,
   lastStatusJson,
@@ -28,6 +28,7 @@ import {
   TurnReviews,
   type Woke,
   WorkClock,
+  waitsWords,
   writerOf,
 } from '@vecdo/protocol'
 import type { DoneStep } from '../decisions/done.ts'
@@ -210,10 +211,23 @@ export type Block =
   | { type: 'done'; key: string; steps: DoneStep[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
+  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
+  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
+  | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
   | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
+  /** In the chat of Vecdo Bot: a card that it prepared for something that only the user does. */
+  | ({ type: 'card.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'card.asked' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it gave another name. */
+  | ({ type: 'tasks.renamed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'tasks.renamed' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it switched to another login, model or effort. `undone`: taken back since. */
+  | ({ type: 'tasks.switched'; key: string; undone: boolean } & Omit<
+      Extract<ChatEvent['event'], { type: 'tasks.switched' }>,
+      'type'
+    >)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -269,7 +283,13 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
+        | {
+            kind: 'switched'
+            from: string
+            to: string
+            at: number
+            byUser?: { model: string; effort: Effort | null; byBot: boolean }
+          }
         /** The user paused the account that worked on it, and Vecdo goes on with another one. */
         | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
@@ -568,7 +588,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'account.switched':
         note(key, {
           ...{ kind: 'switched', from: event.from, to: event.to, at },
-          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+          ...(event.by
+            ? { byUser: { model: event.model ?? '', effort: event.effort ?? null, byBot: event.by === 'bot' } }
+            : {}),
         })
         break
       case 'notice':
@@ -585,10 +607,25 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'handed':
+      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
+      case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'tasks.renamed':
+        blocks.push({ ...event, key })
+        break
+      case 'app.asked':
+        blocks.push({ ...event, key, at })
+        break
+      case 'tasks.switched': {
+        // One of which nothing could be given back is not taken back.
+        const before = blocks.find((block) => block.type === 'tasks.switched' && block.id === event.back)
+        if (before?.type === 'tasks.switched' && event.moved.length > 0) before.undone = true
+        blocks.push({ ...event, key, undone: false })
+        break
+      }
       case 'unread.ran':
         unread.push({ command: event.command, guarded: event.guarded })
         break
@@ -656,7 +693,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'turn.waits':
-        note(key, { kind: 'notice', text: goesOnAt(event.until) })
+        note(key, { kind: 'notice', text: waitsWords(event) })
         break
       case 'turn.failed':
         ended(turnId, key)
@@ -797,7 +834,7 @@ function steadyCarry(id: string, list: Carried[]): Carried[] {
 const agentCards = new Map<string, { text: string; card: CardLeft | null }>()
 
 /**
- * What the status at the end of a finished answer leaves to the user, as the things of its card, `null` for none. A
+ * What the status at the end of a finished answer asks the user, as the things of its card, `null` for none. A
  * finished answer does not change, so its card is made once, and the memo of the card holds while an agent writes; with
  * other words under the same id, it is made again.
  */
@@ -805,7 +842,8 @@ function agentCardOf(id: string, text: string): CardLeft | null {
   const known = agentCards.get(id)
   if (known?.text === text) return known.card
   const decide = findStatus(text)?.status?.find(({ kind }) => kind === 'decide')
-  const card = decide ? agentLeft(decide) : null
+  const asks = decide ? askingPart(decide, true) : null
+  const card = asks ? agentLeft(asks) : null
   // The newest few hundred are enough for the chats that are open.
   if (!known && agentCards.size >= 500) agentCards.delete(agentCards.keys().next().value ?? '')
   agentCards.set(id, { text, card })

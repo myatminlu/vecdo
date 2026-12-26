@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import {
   type Automation,
   type AutomationRun,
+  type Chat,
   isPaused,
   latestDue,
   type News,
@@ -13,18 +14,21 @@ import {
   triggerWords,
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
+import { fieldsOf } from './automation-words.ts'
 import type { GitHub } from './github.ts'
 import { type AutomationNote, startedByAutomation } from './instructions.ts'
 import type { McpServers } from './mcp-servers.ts'
 import type { Runner } from './runner.ts'
 import type { WatchState } from './schema.ts'
 import type { Store } from './store.ts'
+import { shortId } from './vecdo-bot-lines.ts'
 import {
   EMPTY,
   FolderWatcher,
   GithubWatcher,
   githubRepository,
   type Look,
+  RUNS_A_DAY,
   ServiceWatcher,
   WATCH_MS,
 } from './watchers.ts'
@@ -44,8 +48,6 @@ const TICK_MS = 30_000
 const RECENT_RUNS = 20
 /** How many tasks of the runs of each automation stay. Older ones that nobody wrote in are archived (3B). */
 const KEPT_RUNS = 5
-/** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
-const RUNS_A_DAY = 10
 /** From where the news of a run are, as its task is marked: anyone may have written them, like the title of an issue. */
 const NEWS_FROM = {
   github: 'GitHub',
@@ -65,6 +67,8 @@ export class Automations {
   #timer: NodeJS.Timeout | null = null
   /** The automations whose run is being made now, so that a look of the clock does not start it twice. */
   readonly #starting = new Set<string>()
+  /** When the first look of an automation failed, for what it waited then, so that the next one is not at once. */
+  readonly #failed = new Map<string, { at: number; waits: string }>()
   /** The looks of the clock that run now, one at a time. */
   #ticking: Promise<void> = Promise.resolve()
   #closed = false
@@ -133,12 +137,15 @@ export class Automations {
     this.#watchFolders()
     // After "Pause all" no run starts by itself. The times that pass meanwhile make one run when the user resumes, and
     // what the watchers would find is found then.
-    const held = this.#store.held()
-    for (const automation of this.#store.listAutomations()) {
-      if (held || !automation.on || this.#starting.has(automation.id)) continue
+    for (const { id } of this.#store.listAutomations()) {
+      // Each as it is at its turn: a run before it may take a while to begin, and the user may have changed it meanwhile.
+      const automation = this.#store.findAutomation(id)
+      if (this.#closed || this.#store.held() || !automation?.on || this.#starting.has(id)) continue
       if (automation.trigger.kind !== 'schedule') {
         const state = this.#store.getWatch(automation.id)
-        if (!state || now - state.checkedAt >= WATCH_MS) await this.#watch(automation, state, now)
+        const failed = this.#failed.get(id)
+        const last = state?.checkedAt ?? (failed?.waits === waitsFor(automation) ? failed.at : 0)
+        if (now - last >= WATCH_MS) await this.#watch(automation, state, now)
         continue
       }
       const after = Math.max(automation.since, this.#store.lastDue(automation.id) ?? 0)
@@ -182,25 +189,42 @@ export class Automations {
   async #watch(automation: Automation, state: WatchState | null, now: number): Promise<void> {
     const { trigger } = automation
     const project = this.#store.getProject(automation.projectId)
+    // What was seen counts only for one that still waits for the same, since the same moment, and of which "Run now" took
+    // nothing meanwhile. Else the next look of the clock finds it again.
+    const known = (is: Automation) => JSON.stringify([waitsFor(is), this.#store.getWatch(is.id)])
+    const before = known(automation)
+    const asBefore = () => {
+      const is = this.#store.findAutomation(automation.id)
+      return is && known(is) === before ? is : null
+    }
     let look: Look
     try {
       if (trigger.kind === 'github') look = await this.#watchers.github.look(trigger, project.path, state, now)
       else if (trigger.kind === 'folder') {
+        // The user may have turned it on, or chosen this folder, since the clock began to look.
+        this.#watchFolders()
         look = this.#watchers.folders.look(automation.id, trigger.path ?? project.path, state, now)
       } else if (trigger.kind === 'service' && this.#watchers.services) {
         look = await this.#watchers.services.look(trigger, state, now)
       } else return
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
-      if (error instanceof RequestError && this.#store.findAutomation(automation.id)?.on) {
+      if (!asBefore()) return
+      if (error instanceof RequestError) {
         this.#store.stopAutomation(automation.id, `Vecdo could not look for what is new: ${reason}`)
       } else console.error(`The watcher of "${automation.name}" could not look`, error)
-      this.#store.setWatch(automation.id, { ...(state ?? EMPTY), checkedAt: now })
+      // Without a look that worked, the next one is still the first, which only notes what is there.
+      if (state) this.#store.setWatch(automation.id, { ...state, checkedAt: now })
+      else this.#failed.set(automation.id, { at: now, waits: waitsFor(automation) })
       return
     }
-    this.#store.setWatch(automation.id, look.state)
-    if (look.news.length === 0 || this.#busy(automation) || this.#runsToday(automation, now) >= RUNS_A_DAY) return
-    await this.#run(automation, now, randomUUID(), look.news)
+    const still = asBefore()
+    if (!still) return
+    this.#store.setWatch(still.id, look.state)
+    // It waits there, also while everything is paused, or while a run that the user started is being made.
+    if (this.#closed || this.#store.held() || this.#starting.has(still.id)) return
+    if (look.news.length === 0 || this.#busy(still) || this.#runsToday(still, now) >= RUNS_A_DAY) return
+    await this.#run(still, now, randomUUID(), look.news)
   }
 
   /** The runs that Vecdo started itself today, not those the user started with "Run now". */
@@ -212,10 +236,26 @@ export class Automations {
   }
 
   /**
-   * Makes an automation or changes it. Only a login of a project that is there, never an API key. One that may change
-   * code needs git, and gets its one branch the first time.
+   * Makes an automation or changes it, when it may be so (`check`). One that may change code gets its one branch the
+   * first time. `still`: throws when what the user agreed to is not so any more, asked in the same moment as the database
+   * is written. `outside`: the task from which text of outside may be in its words, when Vecdo Bot wrote them. `on`: turns
+   * it on or off in the same moment. Without it a new one is on, and the others stay as they are.
    */
-  async save(params: Params<'automation.save'>): Promise<Automation> {
+  async save(
+    params: Params<'automation.save'>,
+    { still = () => {}, ...given }: { still?: () => void; outside?: string | null | undefined; on?: boolean } = {},
+  ): Promise<Automation> {
+    await this.check(params)
+    const branch = await this.#branchOf(params, this.#store.getProject(params.projectId))
+    still()
+    return this.#store.saveAutomation({ ...params, branch, ...given }, this.#now())
+  }
+
+  /**
+   * Throws what is in the way of an automation like this: only a login of a project that is there, never an API key, and
+   * git where it has to change code on a branch. It changes nothing.
+   */
+  async check(params: Params<'automation.save'>): Promise<void> {
     const project = this.#store.getProject(params.projectId)
     const account = this.#store.usableAccount(params.accountId)
     if (account.kind === 'key') {
@@ -255,8 +295,6 @@ export class Automations {
         throw new RequestError('invalid', `${path} is no folder of this computer`)
       }
     }
-    const branch = await this.#branchOf(params, project)
-    return this.#store.saveAutomation({ ...params, branch }, this.#now())
   }
 
   /**
@@ -348,7 +386,9 @@ export class Automations {
       this.#store.markRun(workspace.id, automation.id)
       this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: automation.name }, null, true)
       const { kind } = automation.trigger
+      const task = this.#store.outsideIn(automation.id)
       if (run.news.length > 0 && kind !== 'schedule') this.#gate.readOutside(chatId, NEWS_FROM[kind])
+      else if (task) this.#gate.readOutside(chatId, `through Vecdo Bot, from the task ${shortId(task)}`)
       const when = triggerWords(automation.trigger, automation.schedule)
       const note: AutomationNote = {
         name: automation.name,
@@ -381,12 +421,14 @@ export class Automations {
       // What blocks it for a while, like a branch that another folder has or the engine ending, may work next time. The
       // rest would fail at every time, so it is turned off until the user has fixed it.
       const passing = error instanceof RequestError && error.code === 'busy'
-      // What happened waits for the next run then.
-      if (run.news.length > 0) {
-        const state = this.#store.getWatch(automation.id) ?? EMPTY
+      // What happened waits for the next run then, unless it waits for something else by now, or counts from now.
+      const state = this.#store.getWatch(automation.id)
+      if (run.news.length > 0 && state)
         this.#store.setWatch(automation.id, { ...state, waiting: [...run.news, ...state.waiting] })
-      }
-      if (!passing && !this.#closed && this.#store.findAutomation(automation.id)?.on) {
+      const is = this.#store.findAutomation(automation.id)
+      // One that the user has changed meanwhile may work.
+      const same = is && JSON.stringify(fieldsOf(is)) === JSON.stringify(fieldsOf(automation))
+      if (!passing && !this.#closed && same && is.on) {
         this.#store.stopAutomation(automation.id, `The run could not start: ${reason}`)
       }
       return failed
@@ -468,7 +510,8 @@ export class Automations {
   }
 
   /** Whether a chat still goes on: it works, waits for the user, or waits for its limit to reset to go on by itself. */
-  #going(chat: { status: string; lastTurn: { failure: { reason: string } | null } | null }): string | null {
+  #going(chat: Pick<Chat, 'status' | 'lastTurn' | 'lined'>): string | null {
+    if (chat.lined) return 'The run before still waited for its turn to go on.'
     if (chat.status === 'running') return 'The run before still worked.'
     if (chat.status === 'waiting') return 'The run before still waited for you.'
     if (chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit' && this.#store.getSettings().goOnAtReset)
@@ -476,6 +519,9 @@ export class Automations {
     return null
   }
 }
+
+/** What an automation waits for, and since when. */
+const waitsFor = ({ on, since, projectId, trigger }: Automation) => JSON.stringify([on, since, projectId, trigger])
 
 /** Like "dec 10", for the name of the task of a run, and so its branch. */
 const dayName = (at: number) =>

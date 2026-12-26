@@ -2,9 +2,10 @@
 // in <folder>/github.json, and
 // `node gh-watch.mjs <folder> api -i [-H "If-None-Match: <etag>"] <address>` answers like `gh api -i` from its "api" part, by
 // the start of the address, with "304 Not Modified" and an error when the ETag is the same. Each call is written to
-// <folder>/calls.log.
-import { appendFileSync, readFileSync } from 'node:fs'
+// <folder>/calls.log, and answers only once there is no <folder>/hold any more.
+import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
 
 const [folder = '', command = '', ...args] = process.argv.slice(2)
 let kept = {}
@@ -15,6 +16,7 @@ try {
 }
 // After its answers are read: a test that waits for this call may change them at once for the next one.
 appendFileSync(join(folder, 'calls.log'), `${[command, ...args].join(' ')}\n`)
+while (existsSync(join(folder, 'hold'))) await wait(10)
 
 if (command === 'pr' && args[0] === 'view') {
   const [pull] = kept.pulls ?? []

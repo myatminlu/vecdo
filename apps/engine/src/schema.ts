@@ -4,6 +4,7 @@ import type {
   Attachment,
   AuthorityClass,
   AutomationTrigger,
+  CardWords,
   Check,
   CiCommand,
   DeciderCouncil,
@@ -23,6 +24,7 @@ import type {
   TaskRepository,
   TextChip,
   TrashItem,
+  TriedInGuard,
   TurnEvent,
   Workspace,
 } from '@vecdo/protocol'
@@ -460,7 +462,9 @@ export const passed = sqliteTable(
  * where its command runs, from the folder of its task, `null` there. Questions from before 2026-12-24 do not say it.
  * `exact`: a digest of what it brings that its words do not say, like the files of a skill, and `cut`: its words are too
  * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
- * and Vecdo Bot allows nothing that is cut.
+ * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
+ * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
+ * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts).
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
@@ -468,6 +472,8 @@ export interface Teaches {
   folder?: string | null
   exact?: string
   cut?: true
+  tried?: TriedInGuard
+  dropped?: string
 }
 
 /**
@@ -724,6 +730,8 @@ export const automations = sqliteTable(
     on: integer('enabled', { mode: 'boolean' }).notNull().default(true),
     /** Why Vecdo turned it off itself. */
     stopped: text(),
+    /** The marked task whose words Vecdo Bot had before it when it wrote those of this one. Its runs are marked too. */
+    outside: text(),
     /** Since when its times count: made, turned on or its times changed. */
     since: integer().notNull(),
     createdAt: integer('created_at').notNull(),
@@ -918,6 +926,8 @@ export interface WakeAbout {
   pull?: { number: number; title: string; url: string }
   /** For Vecdo Bot: the project that the user handed over (`bot.project`). */
   projectId?: string
+  /** For Vecdo Bot: the card that the user pressed, after which it goes on with something (`bot.card`). */
+  cardId?: string
 }
 
 /**
@@ -968,4 +978,52 @@ export const botLog = sqliteTable(
     at: integer().notNull(),
   },
   (t) => [index('bot_log_at').on(t.at)],
+)
+
+/** How sure a mark is, the surest first, see `Authority.said`. */
+export const CARRIED_SURE = ['always', 'here', 'maybe'] as const
+
+/**
+ * The turns of Vecdo Bot that had words from outside before them, each with the marked task of which it had them
+ * (`Authority.spreads`). `sure`: that they are from there, only for this turn itself, or maybe. Written before the turn
+ * begins, so without references. No row is ever taken away, and none gets less sure.
+ */
+export const botCarried = sqliteTable('bot_carried', {
+  turnId: text('turn_id').primaryKey(),
+  chatId: text('chat_id').notNull(),
+  sure: text({ enum: CARRIED_SURE }).notNull().default('always'),
+})
+
+/**
+ * The cards that Vecdo Bot prepared for the user (`cards.ts`). `change`: what the kind of the card worked out then, which
+ * is exactly what its button does, and `words` all that the card says of it. `about`: what it is about within its kind.
+ * `chatId` and `turnId`: where it was prepared, without references, so that what the user pressed stays written down when
+ * that is deleted.
+ */
+export const botCards = sqliteTable(
+  'bot_card',
+  {
+    id: text().primaryKey(),
+    kind: text().notNull(),
+    chatId: text('chat_id').notNull(),
+    turnId: text('turn_id').notNull(),
+    about: text().notNull(),
+    change: text({ mode: 'json' }).$type<unknown>().notNull(),
+    words: text({ mode: 'json' }).$type<CardWords>().notNull(),
+    /** The task from which the bot had words of the outside before it when it prepared the card, see `CardAt.outside`. */
+    outside: text({ mode: 'json' }).$type<{ chatId: string; name: string; earlier?: true }>(),
+    state: text({ enum: ['open', 'doing', 'done', 'left', 'changed', 'failed', 'over'] }).notNull(),
+    /** What the user chose on it, as its kind read it. */
+    choice: text({ mode: 'json' }).$type<unknown>(),
+    said: text(),
+    result: text({ mode: 'json' }).$type<unknown>(),
+    /** What the bot is told after it, when it goes on with something then. */
+    tells: text(),
+    at: integer().notNull(),
+    until: integer().notNull(),
+    /** When its change began, written down before anything of it happens, so that it never happens twice. */
+    begunAt: integer('begun_at'),
+    endedAt: integer('ended_at'),
+  },
+  (t) => [index('bot_card_at').on(t.at)],
 )

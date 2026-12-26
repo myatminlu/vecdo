@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BotSettings, MESSAGE_FILES, type Reference, type TextChip } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { BOT_TOOLS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
 import { PATIENTLY, setup, tool, type World } from './vecdo-bot-setup.ts'
 
@@ -393,7 +393,7 @@ test('it works itself on the login, the Opus and the effort that the user chose,
   await expect(choose({ accountId: key, model: 'opus', effort: null })).rejects.toThrow()
 })
 
-test('what the user changes while the bot works leaves that turn alone and counts from the next, and no tool changes it', async () => {
+test('what the user changes while the bot works leaves that turn alone and counts from the next', async () => {
   const world = await setup()
   const { client, idOf, chat, botInputs, get } = world
   const lastTurn = async () => (await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.lastTurn
@@ -411,8 +411,11 @@ test('what the user changes while the bot works leaves that turn alone and count
   await send(world, { text: 'Next' })
   expect(botInputs().at(-1)).toMatchObject({ model: 'opus', effort: 'high' })
   expect((await lastTurn())?.accountId).toBe(idOf('YEC'))
-  // It is a setting of the user: the bot has no tool for it.
-  expect(JSON.stringify(BOT_TOOLS)).not.toMatch(/worksOn|settings\.set/)
+  // It is a setting of the user: by itself the bot changes nothing in it.
+  const worksOn = { accountId: idOf('Saya'), model: 'opus', effort: 'low' }
+  const changes = tool('do_in_vecdo', { request: 'settings.set', params: { vecdoBot: { worksOn } } })
+  await send(world, { text: 'What is there?' }, changes)
+  expect((await get()).next).toEqual({ accountId: idOf('YEC'), model: 'opus', effort: 'high' })
 })
 
 test('two projects of one name are told apart by their ids', async () => {

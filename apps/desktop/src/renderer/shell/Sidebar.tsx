@@ -198,6 +198,9 @@ export const Sidebar = memo(function Sidebar({
     data.waiting,
     // Vecdo Bot reads what the tasks that it leads left.
     ({ id, workspaceId, lastTurn }) => led.has(workspaceId) || answeredSince(answers, id, lastTurn?.endedAt ?? 0),
+    undefined,
+    ({ id, lastTurn }) =>
+      data.bot?.dropped.find(({ chatId, turnId }) => chatId === id && turnId === lastTurn?.id)?.asks ?? [],
   )
   const leftCount = waiting.filter(({ left }) => left !== undefined).length
   // Hidden projects and archived tasks are out of the lists, until the user wants them again.
@@ -864,7 +867,13 @@ function ProjectRows({
                           <MarkOrCheck
                             workspaceId={member.workspace.id}
                             chat={member.chat}
-                            mark={<TaskMark status={markStatus(member.chat)} colour={colourOf(member.chat)} />}
+                            mark={
+                              <TaskMark
+                                status={markStatus(member.chat)}
+                                next={!!member.chat.lined}
+                                colour={colourOf(member.chat)}
+                              />
+                            }
                           />
                           <span className={styles.memberNumber}>{number}</span>
                           <span className={styles.taskTitle}>{member.chat.title}</span>
@@ -945,7 +954,7 @@ function TaskRow({
         <MarkOrCheck
           workspaceId={workspace.id}
           chat={chat}
-          mark={<TaskMark status={markStatus(chat)} colour={colour} />}
+          mark={<TaskMark status={markStatus(chat)} next={!!chat.lined} colour={colour} />}
         />
         <span className={styles.taskText}>
           <span className={styles.taskTitle}>{chat.title}</span>

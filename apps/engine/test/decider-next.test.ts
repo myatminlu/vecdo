@@ -299,7 +299,11 @@ test('what it leaves to the user shows everything to decide at once, with Reply 
   const { say, thought, events, started, settled, mode, plan, told } = await setup()
   const status = {
     done: ['The login API works'],
-    decide: { title: 'Your decision', items: ['Merge PR #12 into dev?', 'Which colour has the new button?'] },
+    // A note asks nothing, so it is none of the points.
+    decide: {
+      title: 'Your decision',
+      items: ['Restart the Mac when you have time', 'Merge PR #12 into dev?', 'Which colour has the new button?'],
+    },
   }
   plan.say = () => `Login API is done.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\``
   const options = [

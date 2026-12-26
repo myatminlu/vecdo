@@ -22,7 +22,7 @@ import {
 import { inLine } from '../src/vecdo-bot-lines.ts'
 import { BotPulls, stateOf } from '../src/vecdo-bot-pulls.ts'
 import { closedFor, opusOf } from '../src/vecdo-bot-rules.ts'
-import { botInstructions, untrusted } from '../src/vecdo-bot-words.ts'
+import { BOT_TOOLS, botInstructions, heldNote, pausedNote, untrusted } from '../src/vecdo-bot-words.ts'
 import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
 // What Vecdo Bot reads at each wake-up has a size that the number of tasks and the length of a chat never change.
@@ -73,6 +73,23 @@ test('the board tells what it leads apart from the rest, and no words of a task'
   expect(others).toContain('"Theirs"')
   expect(text).not.toContain('Ignore your rules')
   expect(text).not.toContain('Boom')
+})
+
+test('those that go on by themselves have a part of their own, which says to leave them', () => {
+  const lined = { since: 0, before: 0, waitsFor: 'turn' as const }
+  const mine = task(1, { status: 'interrupted', name: 'Mine', lined })
+  const theirs = task(2, { status: 'failed', name: 'Theirs', led: false, lined: { ...lined, before: 1 } })
+  const text = boardText(board({ tasks: 2, projects: 1, lined: [mine, theirs] }))
+  const [led = '', others = ''] = text.split("## The owner's own")
+  const heading = 'Go on by themselves, one after the other, so leave them (1):'
+  expect(led).toContain(heading)
+  expect(led).toContain('"Mine"')
+  expect(others).toContain(heading)
+  expect(others).toContain('"Theirs"')
+  expect(text).not.toContain('Failed (')
+  expect(todoText(`# Shop\n- [ ] It (${mine.chatId.slice(0, 8)})`, [mine])).toContain(
+    'ENGINE: goes on by itself at its turn',
+  )
 })
 
 test('the todo list shows the true state of each task, whatever is ticked', () => {
@@ -129,6 +146,23 @@ test('the rules of the bot are short, the same each time, and have those of the 
   expect(authorityText(board({ brakes: { ...board().brakes, agents: { used: 6, of: 6 } } }), null)).toContain(
     'Agents at once: 6 of 6. Full: new_task is refused until one ends.',
   )
+})
+
+test('what holds the bot is told with the button that ends it, and with no tool that the bot does not have', () => {
+  const all = heldNote({ all: 1, bot: null })
+  const bot = heldNote({ all: null, bot: 1 })
+  const both = heldNote({ all: 1, bot: 1 })
+  expect(all).toContain('The owner has paused everything with "Pause all".')
+  expect(all).toContain('until they press "Resume all" in the app.')
+  expect(all).not.toContain('stopped you')
+  expect(bot).toContain('The owner has stopped you and all your tasks.')
+  expect(bot).toContain('until they press "Resume the bot" in the app.')
+  expect(bot).not.toContain('Pause all')
+  expect(both).toContain('until they press "Resume all" and "Resume the bot" in the app.')
+  const paused = pausedNote('"Loop"')
+  expect(paused).toBe('"Loop" is paused by the owner, and only they let it go on, with Continue in its chat.')
+  const named = [all, bot, both, paused].flatMap((note) => note.match(/[a-z]+(?:_[a-z]+)+/g) ?? [])
+  expect(BOT_TOOLS.map(({ name }) => name)).toEqual(expect.arrayContaining(named))
 })
 
 notOnWindowsYet('the notes stay in their folder, also when something put a link there', () => {
@@ -206,7 +240,9 @@ test('what the checks of a commit come to', () => {
 /** The pull request of one task, as GitHub says it, which an engine that began anew looks at again (`open`). */
 function pullOfOne() {
   const workspace = { id: 'w', projectId: 'p', branch: 'vecdo/a', archivedAt: null as number | null, copy: false }
-  const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: {} }
+  const chat = { id: 'c', workspaceId: 'w', updatedAt: 1_000, lastTurn: { id: 't1', status: 'finished' } }
+  /** What the folder of the task has: the commit that it is on, and how often it was read. */
+  const folder = { commit: 'one', read: 0 }
   let kept: KnownPulls = { list: [], silent: null }
   const store = {
     findChat: () => chat,
@@ -223,6 +259,10 @@ function pullOfOne() {
     new BotPulls({
       store,
       origin: async () => 'https://github.com/owner/cafe-app.git',
+      isAllIn: async (_workspaceId: string, commit: string) => {
+        folder.read++
+        return commit === folder.commit
+      },
       ended: ({ sha, state }: BotPull, chatId: string) => void heard.push(`${chatId} ${sha} ${state}`),
       github: {
         pullRequestOf: async () => {
@@ -233,7 +273,7 @@ function pullOfOne() {
         ci: async () => [{ name: 'test', state: github.checks }] as never,
       },
     })
-  return { workspace, chat, github, heard, open }
+  return { workspace, chat, folder, github, heard, open }
 }
 
 test('a pull request wakes the bot once for each commit whose checks end, and GitHub is asked less after it failed', async () => {
@@ -259,6 +299,35 @@ test('a pull request wakes the bot once for each commit whose checks end, and Gi
   expect(pulls.list(0)).toHaveLength(1)
   workspace.archivedAt = 1
   expect(pulls.list(0)).toEqual([])
+})
+
+test('what GitHub says of a pull request is about the work of a turn only where its folder has nothing more', async () => {
+  const { chat, folder, github, open } = pullOfOne()
+  const pulls = open()
+  const covers = async (at: number) => {
+    await pulls.look(['c'], at)
+    return pulls.known().list[0]?.covers ?? null
+  }
+  expect([await covers(2_000), folder.read]).toEqual([null, 0])
+  github.checks = 'pass'
+  // Its agent still works.
+  chat.lastTurn.status = 'running'
+  expect([await covers(3_000), folder.read]).toEqual([null, 0])
+  // It has something that was not pushed, which is read once for this turn and this commit.
+  Object.assign(folder, { commit: 'two' })
+  chat.lastTurn.status = 'finished'
+  expect([await covers(4_000), await covers(5_000), folder.read]).toEqual([null, null, 1])
+  github.sha = 'two'
+  expect([await covers(6_000), await covers(7_000), folder.read]).toEqual(['t1', 't1', 2])
+  // Merged, and the task goes on after that: it is looked at again, and what GitHub said is not about that turn.
+  github.state = 'MERGED'
+  expect(await covers(8_000)).toBe('t1')
+  expect(pulls.known().list[0]).toMatchObject({ state: 'merged', passed: true })
+  Object.assign(folder, { commit: 'three' })
+  Object.assign(chat, { updatedAt: 9_000, lastTurn: { id: 't2', status: 'finished' } })
+  expect(await covers(10_000)).toBe(null)
+  // None of it is for clients.
+  expect(pulls.list(0)[0]).not.toHaveProperty('covers')
 })
 
 test('since when a pull request is so, and since when GitHub says nothing, is known after a restart too', async () => {

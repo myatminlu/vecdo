@@ -6,6 +6,7 @@ import {
   type BotAside,
   type BotSettings,
   type ChatEvent,
+  type Confirmation,
   type Decision,
   PERMISSION,
   type Project,
@@ -15,6 +16,7 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
@@ -139,6 +141,22 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/**
+ * An agent that wants a command to run outside the guard and did not try it in it. Where Vecdo tells it to do that first,
+ * nothing is asked, and it asks for the same again, which is asked as it is (tried.ts).
+ */
+export const outsideGuard = (command: string, why = 'The guard blocks it.'): Script =>
+  async function* (input, stopped) {
+    const asks = tool('run_outside_guard', { command, why })
+    let told = ''
+    for await (const event of does(asks)(input, stopped)) {
+      if (event.type === 'text.delta') told += event.text
+      if (event.type !== 'turn.finished') yield event
+    }
+    if (told.includes('Nobody was asked')) yield* does(asks)(input, stopped)
+    else yield { type: 'turn.finished' }
+  }
+
 const TOGETHER = 'One after the other:'
 /**
  * What a task is told, so that its agent does all these lines in one turn. Every turn starts about twenty programs, most
@@ -164,6 +182,10 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
+  online = async () => true,
+  /** How long tasks that go on by themselves wait for each other. Not at all, unless a test wants it. */
+  startLine = { gapMs: 0 } as { gapMs: number; lookMs?: number },
   /** The folder of the project, a temporary one unless a test wants another. */
   repository = undefined as string | undefined,
   /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
@@ -176,6 +198,8 @@ export async function setup({
   local = undefined as LocalEyes | undefined,
   /** How the engine sees how this computer is and what uses it. Without them it does not look. */
   computer = undefined as ComputerEyes | undefined,
+  /** The kinds of cards that the bot can prepare. Those of Vecdo, unless a test pretends some. */
+  cards = undefined as readonly AnyCardKind[] | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
   /** How long a merge waits for GitHub, and how often it asks. */
@@ -271,7 +295,8 @@ export async function setup({
           secrets: memorySecrets(),
           keeping: { servers },
           goOnRetryMs,
-          online: async () => true,
+          startLine,
+          online,
           retryWait: () => 1,
         },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
@@ -280,6 +305,7 @@ export async function setup({
           ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
           ...delays,
           ...gate,
+          ...(cards ? { cards } : {}),
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
@@ -470,6 +496,46 @@ const saying = (what: string | Script): Script =>
     : what
 
 export type World = Awaited<ReturnType<typeof setup>>
+
+/** The window of an app, which says yes to what was asked for in a message that was written in it (TerminalAsks.tsx). */
+export async function windowOf(client: EngineClient) {
+  const cards: Confirmation[] = []
+  await client.watchEngine((change) => {
+    if (change.kind !== 'confirmations') return
+    for (const one of change.confirmations) {
+      if (cards.some(({ id }) => id === one.id)) continue
+      cards.push(one)
+      if (!one.asked || !client.wrote(one.asked.messageId)) continue
+      void client
+        .signFor(one.method, one.params)
+        .then((proof) => client.request('confirmation.answer', { id: one.id, yes: true, ...(proof ? { proof } : {}) }))
+    }
+  })
+  return cards
+}
+
+/** What the independent check says of what the user asked for in these words of theirs, which it copies. */
+export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/**
+ * The user writes it in their app, which signs it, and the bot does this. In a turn of its own: one that Vecdo has just
+ * woken takes a message in and has its own things to do.
+ */
+export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+  const { client, plan, chat, idOf } = world
+  await vi.waitFor(() => {
+    const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
+    expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
+  }, PATIENTLY)
+  const id = randomUUID()
+  const [first, ...later] = does
+  plan.owner = first === undefined ? [] : [first]
+  plan.bot.unshift(...later)
+  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  const own = () => chat.events.filter(({ turnId }) => turnId === id)
+  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
+  return textOf(own())
+}
 
 /** How a question waits: for the owner, because the bot left it to them, or first for the bot. */
 export const waits = ({ status }: Decision) => status === 'waiting'

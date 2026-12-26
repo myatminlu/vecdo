@@ -13,6 +13,7 @@ import {
   logOf,
   ofType,
   outside,
+  outsideAgain,
   RELEASE,
   SCRIPT,
   TO_MAIN,
@@ -78,7 +79,7 @@ test.skipIf(process.platform === 'win32')(
 test('what Vecdo does not keep first is left out, also when it can read all of it', async () => {
   const world = await free()
   const lines = ['echo made > report.txt', 'node clean.js', 'make install', SCRIPT]
-  const shop = await world.task('Shop', together(...lines.map((line) => outside(line)), 'The rest.'))
+  const shop = await world.task('Shop', together(...lines.flatMap((line) => outsideAgain(line)), 'The rest.'))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toEqual([])
@@ -102,7 +103,7 @@ test.runIf(hasMinimumGuard())('it runs in the minimum guard, and an Undo brings 
 test.runIf(hasMinimumGuard())('its agent is told how to go on when that guard is what stopped it', async () => {
   const world = await free()
   // There is no such branch, so nothing goes, and git fails.
-  const shop = await world.task('Shop', outside('git branch -D nowhere'))
+  const shop = await world.task('Shop', together(...outsideAgain('git branch -D nowhere')))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toContain(
     "It ran in Vecdo's minimum guard. When that is what stopped it, call this again with no_guard: true",
@@ -113,7 +114,10 @@ test('what every guard keeps closed is left out at once, and never runs without 
   const world = await free()
   const { task, has, start } = world
   const command = 'echo made > report.txt'
-  const shop = await task('Shop', together(outside('docker ps'), outside(command, { no_guard: true }), 'The rest.'))
+  const shop = await task(
+    'Shop',
+    together(outside('docker ps'), ...outsideAgain(command, { no_guard: true }), 'The rest.'),
+  )
   await has('Shop', 'finished')
   const said = await wordsOf(world, shop.id)
   expect(times(said, LEFT_OUT)).toBe(2)
@@ -139,7 +143,7 @@ test('what every guard keeps closed is left out at once, and never runs without 
 test('without full permission the argument changes nothing: the user is asked, and what they allow runs without a guard', async () => {
   const world = await setup({ on: false })
   const command = 'echo made > report.txt'
-  const shop = await world.task('Shop', outside(command, { no_guard: true }))
+  const shop = await world.task('Shop', together(...outsideAgain(command, { no_guard: true })))
   expect(await world.asked()).toMatchObject([{ category: 'guard', detail: command, about: 'The guard blocks it.' }])
   await world.answer(PERMISSION.once)
   await world.has('Shop', 'finished')
@@ -150,7 +154,7 @@ test('without full permission the argument changes nothing: the user is asked, a
 test('where this computer has no minimum guard, like Linux and Windows, nothing runs outside without the user', async () => {
   const world = await free({ gate: { minimum: () => false } })
   const command = 'echo made > report.txt'
-  const shop = await world.task('Shop', together(outside(command), 'The rest.'))
+  const shop = await world.task('Shop', together(...outsideAgain(command), 'The rest.'))
   await world.has('Shop', 'finished')
   expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
   expect(await logOf(world, shop.id)).toEqual([])
@@ -180,7 +184,7 @@ test('a task that read text from outside gets nothing outside the data guard, an
   const skill = { title: 'Add the skill release for every project', why: expect.stringContaining('Every agent') }
   expect(await leftRows(world)).toMatchObject([skill])
 
-  const web = await task('Web', together(READS, outside('pnpm check'), `run ${SCRIPT}`, 'The rest.'))
+  const web = await task('Web', together(READS, ...outsideAgain('pnpm check'), `run ${SCRIPT}`, 'The rest.'))
   await has('Web', 'finished')
   const said = await wordsOf(world, web.id)
   expect(said).toMatch(/The rest\.$/)

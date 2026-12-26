@@ -1,6 +1,7 @@
 import {
   type AwayTrouble,
   answeredItself,
+  asksIn,
   type BotAction,
   type BotAway,
   type Chat,
@@ -9,21 +10,13 @@ import {
   type Turn,
   type TurnEvent,
   TurnReviews,
-  todoOf,
   unaskedTasks,
   type Workspace,
 } from '@vecdo/protocol'
 import { allows } from './aside.ts'
+import { openAsks, stillOpen } from './asks.ts'
 import { isOpen, managesOf } from './managing.ts'
-import {
-  type AwayTime,
-  type KnownPull,
-  type KnownPulls,
-  pointsLeft,
-  type StoppedByAgent,
-  type Store,
-  todoIn,
-} from './store.ts'
+import { type AwayTime, type KnownPull, type KnownPulls, type StoppedByAgent, type Store, todoOfAsks } from './store.ts'
 import { count, inLine, upperFirst } from './vecdo-bot-lines.ts'
 
 // What the user is told when they come back after they handed over everything and were not asked, as the owner decided on
@@ -65,7 +58,7 @@ const NEARLY_USED = 80
 const TONES: AwayTrouble['tone'][] = ['failed', 'stands', 'look', 'yours']
 
 /** How a task or a part of Vecdo stands, before it is said whose it is. */
-type Stands = Pick<AwayTrouble, 'tone' | 'what' | 'at'> & { detail?: string | null; until?: number | null }
+export type Stands = Pick<AwayTrouble, 'tone' | 'what' | 'at'> & { detail?: string | null; until?: number | null }
 
 /** A task that was not asked about, with the last turn that began in that time. */
 interface Task {
@@ -282,17 +275,23 @@ function troubleOf(
     const { status } = chat
     if (status === 'running' || status === 'waiting') {
       const still = known.stands(turn.id)
-      const is = asking.has(chat.id) ? null : standsNow(chat, still)
+      const is = asking.has(chat.id) ? null : standsNow(chat, openAsks(store, chat), still)
       if (!is) working.add(workspace.id)
       // One in which nothing moves was one that works until that lasted long enough.
       else found.push({ task, is, known: is.at === still ? still + known.stuckMs : is.at })
+      continue
+    }
+    // It goes on by itself at its turn, so it neither stands still nor needs anyone.
+    if (chat.lined) {
+      working.add(workspace.id)
       continue
     }
     const events = ends.get(turn.id) ?? []
     const at = turn.endedAt ?? chat.updatedAt
     if (status === 'paused' && isTogether(task)) continue
     const pull = pullOf.get(workspace.id)
-    const leaves = isNew(at) ? todoIn(turn.result) : null
+    // Without what they dropped on their list: that is decided.
+    const leaves = status === 'finished' && isNew(at) ? todoOfAsks(stillOpen(openAsks(store, chat))) : null
     const left = leaves && !isPassedOn(store, botId, task) ? leaves : null
     const is =
       status === 'finished'
@@ -320,21 +319,31 @@ function troubleOf(
 /** Words of a task, as clients may show them: in one line, without what the task keeps as secrets. */
 const said = (store: Store, chatId: string, text: string, most: number) => inLine(store.quoted(chatId, text), most)
 
-/** Why a task that works does not go on, `null` when it does. */
-function standsNow(chat: Chat, still: number | null): Stands | null {
+/**
+ * Why a task that works does not go on, `null` when it does. `asks`: what it asks while it only waits, also where nobody
+ * asks them now, because they read this when they are back.
+ */
+export function standsNow(chat: Chat, asks: ReturnType<typeof openAsks>, still: number | null): Stands | null {
   const { status, waitingFor, updatedAt, rests } = chat
-  const asks = todoOf(chat)
   if (status === 'waiting') {
     return { tone: 'stands', what: 'Waits for your answer', detail: waitingFor?.title ?? null, at: updatedAt }
   }
-  if (asks) return { tone: 'stands', what: 'Waits for something that only you can do', detail: asks.text, at: asks.at }
+  if (asks) {
+    const [first] = stillOpen(asks)
+    return {
+      tone: 'stands',
+      what: 'Waits for something that only you can do',
+      detail: first?.text ?? null,
+      at: asks.at,
+    }
+  }
   if (still === null) return null
   const what = rests ? 'Waits for a command in the background, and nothing moves' : 'Works, but nothing moves in it'
   return { tone: 'stands', what, at: still }
 }
 
 /** How a turn ended that is not finished, from what the engine wrote then. */
-function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
+export function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now: number): Stands | null {
   if (status === 'interrupted') {
     return { tone: 'failed', what: 'Cut off when Vecdo ended, and nobody went on with it', at }
   }
@@ -352,6 +361,9 @@ function endedAs({ status, failure }: Turn, events: TurnEvent[], at: number, now
   if (failure?.reason !== 'limit') return { tone: 'failed', what: 'Failed', detail, at }
   const waits = events.findLast((event) => event.type === 'turn.waits')
   if (!waits) return { tone: 'stands', what: 'Stopped at a limit, and does not go on by itself', detail, at }
+  // Its limit has reset, and it goes on by itself when one of them has ended.
+  if (waits.waitsFor === 'agents')
+    return { tone: 'stands', what: 'Waits for a place among the agents of Vecdo Bot', at }
   const isOver = waits.until !== null && waits.until < now
   const what = isOver ? 'Still waits at a limit that should have reset' : 'Waits until its limit resets'
   return { tone: 'stands', what, at, until: isOver ? null : waits.until }
@@ -381,11 +393,11 @@ function isPassedOn(store: Store, botId: string, { turn, workspace: { leadChatId
  * What the engine knows that speaks against a turn which ended well, and what its answer leaves to the user (`left`).
  * `null` for nothing.
  */
-function notFine(
+export function notFine(
   events: TurnEvent[],
   at: number,
   pull: KnownPull | undefined,
-  left: ReturnType<typeof todoIn>,
+  left: ReturnType<typeof todoOfAsks>,
 ): Stands | null {
   const checks = new Map(events.flatMap((event) => (event.type === 'check.finished' ? [[event.name, event.ok]] : [])))
   const reviews = new TurnReviews()
@@ -444,7 +456,7 @@ function togetherByRun(found: Found[]): Found[] {
 }
 
 /** What a run that finished leaves to the user. */
-const pointsOf = ({ status, result }: Turn) => (status === 'finished' ? pointsLeft(result) : [])
+const pointsOf = ({ status, result }: Turn) => (status === 'finished' ? asksIn(result).map(({ text }) => text) : [])
 
 /** The automations that Vecdo turned off by itself in that time, and that are off now. */
 function automationsOff(

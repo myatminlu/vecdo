@@ -5,12 +5,14 @@ import {
   type BotAside,
   type BotCheck,
   type BotFamily,
+  type BotLeft,
   type BotLogin,
   type BotPull,
   type BotTask,
   type Chat,
   type ChatEvent,
   type Decision,
+  GOES_ON_SOON,
   isPaused,
   lasted,
   ledTasks,
@@ -180,13 +182,17 @@ export interface BotSide {
   led: string[]
   /** Everything as it is handed over at once, for the mark on the projects that came with it. */
   everything: VecdoBot['everything']
+  /** What the user dropped of what the last answers of tasks ask, which the Decision Box leaves out. */
+  dropped: NonNullable<VecdoBot['board']['dropped']>
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
 
+/** `left`: how many tasks asked something that Vecdo Bot left to them (`listedLeft`), which stands on the same list. */
 export function sideOf(
   data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats' | 'waiting'>,
   seeing: boolean,
+  left = 0,
 ): BotSide | null {
   const { bot } = data
   // An engine from before Vecdo Bot: nothing of it shows.
@@ -196,8 +202,9 @@ export function sideOf(
   const asks = botQuestions(led, data.waiting, data.chats).length
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
+  const soon = data.chats.filter(({ lined, workspaceId }) => lined && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
-  const aside = listedAside(bot)?.length ?? 0
+  const aside = (listedAside(bot)?.length ?? 0) + left
   const words: Record<BotLook, string> = {
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
@@ -209,7 +216,8 @@ export function sideOf(
     ]
       .filter(Boolean)
       .join(' · '),
-    quiet: aside > 0 ? '' : 'Nothing to do now',
+    quiet:
+      soon > 0 ? `${count(soon, 'task')} ${soon === 1 ? 'goes' : 'go'} on soon` : aside > 0 ? '' : 'Nothing to do now',
   }
   const said = [words[look], aside > 0 && look !== 'off' ? `${aside} set aside for you` : '']
     .filter(Boolean)
@@ -219,7 +227,8 @@ export function sideOf(
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
   const all = bot.on ? (bot.everything ?? null) : null
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
+  const dropped = bot.board?.dropped ?? []
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, dropped, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -273,6 +282,16 @@ export function haltedWords(
  * every screen read this, and the window never fails for it.
  */
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
+
+/**
+ * What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list, without what they took off it
+ * in this app (`dealtWith`, by `answeredSince` of left-answers.ts).
+ */
+export const listedLeft = (bot: VecdoBot | null, dealtWith: DealtWith = () => false): BotLeft[] =>
+  (bot?.board?.left ?? []).filter(({ chatId, at }) => !dealtWith(chatId, at))
+
+/** Whether the user dealt with what a chat asked them at a time. */
+export type DealtWith = (chatId: string, at: number) => boolean
 
 /** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
 export const BY_THE_BOT = 'by the bot'
@@ -359,7 +378,7 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
 ]
 
 /** The colour of a state on the board, one of the status colours of the app. */
-export type Tone = 'working' | 'paused' | 'waiting' | 'done' | 'failed'
+export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'
 
 export interface BoardRow {
   key: Tone
@@ -367,25 +386,30 @@ export interface BoardRow {
   tasks: BotTask[]
 }
 
-/** The first part of the board: how many tasks of all projects do what. Paused shows only while something is. */
+/** The first part of the board: how many tasks of all projects do what. Some lines show only while something is in them. */
 export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
   const rows: BoardRow[] = [
     { key: 'working', name: 'Working', tasks: board.working },
+    { key: 'next', name: GOES_ON_SOON, tasks: board.lined ?? [] },
     { key: 'paused', name: 'Paused', tasks: board.paused },
     { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
     { key: 'done', name: 'Finished today', tasks: board.finished },
     { key: 'failed', name: 'Failed', tasks: board.failed },
   ]
-  return rows.filter(({ key, tasks }) => key !== 'paused' || tasks.length > 0 || stopped?.by === 'user')
+  return rows.filter(
+    ({ key, tasks }) =>
+      tasks.length > 0 || (key !== 'next' && key !== 'paused') || (key === 'paused' && stopped?.by === 'user'),
+  )
 }
 
 /** How a task on the board stands, in a word, and its colour. */
-export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'>): {
+export function taskWord({ status, asksBot, lined }: Pick<BotTask, 'status' | 'asksBot' | 'lined'>): {
   text: string
   tone: Tone | null
 } {
   // What only the bot is asked waits for nobody yet, as in the lines of the board.
   if (status === 'running' || asksBot) return { text: 'Working', tone: 'working' }
+  if (lined) return { text: GOES_ON_SOON, tone: 'next' }
   switch (status) {
     case 'waiting':
       return { text: 'Waits for you', tone: 'waiting' }
@@ -405,7 +429,7 @@ export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'
 }
 
 /** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'paused', 'done']
+const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'paused', 'done']
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
 export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {
@@ -583,6 +607,7 @@ const ACTIONS: Record<string, string> = {
   again: 'Went on',
   stop: 'Stopped a task',
   suggest: 'Suggested',
+  switch: 'Switched tasks',
   manage: 'Who manages',
   day: 'Summary',
   stopped: 'Stopped',
@@ -605,6 +630,7 @@ const ACTIONS: Record<string, string> = {
   answers: 'Answering',
   learned: 'Learned',
   offered: 'Hand over?',
+  card: 'Card',
   handedOver: 'Handed over',
   kept: 'You keep it',
   takenBack: 'Asks again',
@@ -622,6 +648,12 @@ const ACTIONS: Record<string, string> = {
   done: 'Done once',
   notDone: 'Not done',
   dropped: 'You dropped',
+  // What a task asked at the end of its answer: what the bot answered, what it left to the user, what they dropped of it,
+  // and that it left nothing any more.
+  replied: 'Answered for you',
+  stays: 'Left to you',
+  passed: 'You dropped',
+  settled: 'Answered',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 

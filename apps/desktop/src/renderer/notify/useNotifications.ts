@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { Note } from '../../shared/notes.ts'
+import { inGoals } from '../bot/goals.ts'
 import { lookedAfter, unaskedNow } from '../bot/plan.ts'
 import { openAway } from '../bot/useWhileAway.ts'
 import { bridge } from '../engine.ts'
@@ -58,6 +59,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
       automations: data.automations,
       followUps: data.followUps,
       looked: lookedAfter(data),
+      goals: inGoals(data),
       unasked: unaskedNow(data),
     }
     // Also with the first lists: by what was told last on this computer, not by what this window has seen.
@@ -81,7 +83,7 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     () =>
       state.onDecision((decision) => {
         const { data: now, prefs: wanted } = latest.current
-        const note = decidedNote(decision, now.chats, wanted, unaskedNow(now))
+        const note = decidedNote(decision, now.chats, wanted, unaskedNow(now), inGoals(now))
         if (note) queue([note])
       }),
     [state, queue],
@@ -93,8 +95,8 @@ export function useNotifications(state: EngineState, data: EngineData, go: (rout
     return bridge.onNote((response) => {
       const { data: now, prefs: wanted, go: open } = latest.current
       const place = placeOf(response.id, now.chats)
-      // What it is about is on the card, which opens again for that.
-      if (place?.kind === 'bot') openAway()
+      // What it is about is on the card, which opens again for that. That of a goal stands at the end of the chat.
+      if (place?.kind === 'bot' && !response.id.startsWith('bot:goals:')) openAway()
       const show = () => place && open(place.kind === 'accounts' ? { kind: 'accounts', adding: false } : place)
       const answer = answerOf(response, now.waiting, wanted)
       if (!answer) return show()

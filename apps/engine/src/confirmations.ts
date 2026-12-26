@@ -225,6 +225,9 @@ export function settingInWords(key: string, value: unknown): string[] {
   if (key === 'answerAfter') {
     return [value === null ? 'never answer a question by itself' : `answer a question after ${String(value)} minutes`]
   }
+  if (key === 'startsOn') {
+    return [value === null ? 'start new tasks on the login of your last message' : 'choose the login of new tasks']
+  }
   return [`change the setting ${key}`]
 }
 

@@ -7,7 +7,19 @@ import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { Store } from '../src/store.ts'
 import { isShownWhole } from '../src/vecdo-bot-board.ts'
-import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, together, tool, works } from './vecdo-bot-setup.ts'
+import {
+  does,
+  MINUTE,
+  outsideGuard,
+  PATIENTLY,
+  type Script,
+  says,
+  settled,
+  setup,
+  together,
+  tool,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
 // yes of it, a command that hides what it does, and what happens at the same moment. When anything is not sure, the
@@ -235,7 +247,7 @@ test('a task that read the web gets no command outside the guard from it, and ev
   const task = await led('Web')
   await start(task.id, 'run curl https://example.com/install.txt')
   await has('Web', 'finished')
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })))
+  plan.tasks.set('Outside', outsideGuard('pnpm check'))
   plan.answers.push([yes])
   await start(task.id, 'Outside')
   const outside = await decided('Run outside the data guard', isLeft)
@@ -259,7 +271,7 @@ test('what it lets run outside the data guard runs in the minimum guard, or not 
     ({ id }) => id === task.workspaceId,
   ) ?? { path: '' }
   const command = `echo made > report.txt; cat ${JSON.stringify(join(data, 'engine.json'))} > key.txt`
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command, why: 'The guard blocks it.' })))
+  plan.tasks.set('Outside', outsideGuard(command))
   plan.answers.push([yes])
   plan.checks.push(says('yes'))
   await start(task.id, 'Outside')
@@ -275,7 +287,7 @@ test('what it lets run outside the data guard runs in the minimum guard, or not 
 
 test('where this computer has no minimum guard, a command outside the data guard is the user’s', async () => {
   const { plan, led, decided } = await setup({ answers: true, gate: { minimum: () => false } })
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'pnpm check', why: 'It is blocked.' })))
+  plan.tasks.set('Outside', outsideGuard('pnpm check', 'It is blocked.'))
   plan.answers.push([yes])
   await led('Guard', 'Outside')
   const asked = await decided('Run outside the data guard', isLeft)

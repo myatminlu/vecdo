@@ -250,8 +250,8 @@ test('in a chat that nobody wrote to, the last one that the user decides says th
 })
 
 test('its row in the sidebar says quietly how much there is, and first what holds a task up', async () => {
-  const row = async (data: EngineData) => {
-    const bot = sideOf(data, false)
+  const row = async (data: EngineData, left?: number) => {
+    const bot = sideOf(data, false, left)
     if (!bot) throw new Error('No row')
     const holder = await draw(createElement(app.BotRow, { bot, selected: false, onOpen: () => {} }))
     return [holder.textContent, bot.look, bot.words]
@@ -259,6 +259,8 @@ test('its row in the sidebar says quietly how much there is, and first what hold
   const { data, led } = world({}, 3)
   // Nothing waits for them: no dot, no colour of waiting, only the number.
   expect(await row(data)).toEqual(['Vecdo Bot3', 'quiet', '3 set aside for you'])
+  // With what tasks asked at the end of an answer and the bot left to them.
+  expect(await row(data, 2)).toEqual(['Vecdo Bot5', 'quiet', '5 set aside for you'])
   const question = setAside(led.chat, 'open', { status: 'waiting', aside: null, byBot: false, bot: null })
   expect(await row({ ...data, waiting: [question] })).toEqual([
     'Vecdo Bot1',

@@ -116,6 +116,9 @@ export function machineOf(all: Running[]): Running[] {
   return own.length === 1 ? own : all.filter(({ file }) => OF_DESKTOP.test(file))
 }
 
+/** Whether Docker Desktop runs, also while its machine sleeps. */
+export const hasDockerDesktop = (all: Running[]): boolean => all.some(({ file }) => DESKTOP.test(file))
+
 /**
  * Whether Docker can be asked for its containers. `false`: nothing runs that there could be any in. `null`: something
  * does that may not be of Docker, like the machine of another app or the Linux of Windows, while Docker itself sleeps.
@@ -123,7 +126,7 @@ export function machineOf(all: Running[]): Running[] {
  */
 export function canAskDocker(all: Running[], system: ComputerNow['system']): boolean | null {
   if (machineOf(all).length > 0) return true
-  const desktop = all.some(({ file }) => DESKTOP.test(file))
+  const desktop = hasDockerDesktop(all)
   // Linux needs no machine for containers, so one says nothing of them, unless Docker Desktop brings its own there too.
   // Those without the server of Docker are of others, like Podman, and systemd would start that server for a question.
   if (system === 'linux' && !desktop) return all.some(({ file }) => BESIDE_ONE.test(file)) ? null : false

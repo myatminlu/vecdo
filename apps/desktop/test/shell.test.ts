@@ -454,6 +454,9 @@ test('the page of a project has its tasks by the day they last did something, an
     ['Dec 6', ['Older']],
   ])
   expect(tasks.map((one) => stateOf(one).text)).toEqual(['', 'Waits for you', 'Stopped by a problem', 'Working'])
+  const [, , failed] = tasks
+  const lined = { since: now, before: 2, waitsFor: 'turn' as const }
+  expect(failed && stateOf({ ...failed, chat: { ...failed.chat, lined } }).text).toBe('Goes on soon')
 })
 
 test('the projects of the sidebar go by the one used last, when they were made, by name, or as dragged, either way', () => {
@@ -651,6 +654,12 @@ test('the tasks of the sidebar can go by day, by what they do, or in one list, o
     ['Stopped by a problem', ['Login']],
     ['Done', ['Translate']],
     ['Stopped', ['Archive']],
+  ])
+  // Whatever stopped them, those that wait for their turn to go on by themselves are together.
+  const soon = { since: now, before: 0, waitsFor: 'computer' as const }
+  const going = tasks.map((one) => (one.chat.title === 'Login' ? { ...one, chat: { ...one.chat, lined: soon } } : one))
+  expect(taskGroups(going, { ...DEFAULT_VIEW, group: 'status' }, now).map(({ name }) => name)).toEqual([
+    ...['Working', 'Goes on soon', 'Done', 'Stopped'],
   ])
   expect(shown({ group: 'none', sort: 'name' })).toEqual([[null, ['Archive', 'Coupons', 'Login', 'Translate']]])
   expect(shown({ group: 'none', sort: 'name', reversed: true })).toEqual([

@@ -41,7 +41,7 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
       models: [{ id: 'echo', name: 'Echo', isDefault: true, efforts: ['low', 'high'], defaultEffort: null }],
     }),
     login: async () => {},
-    run({ text: message, ask, permit, hub, cwd }) {
+    run({ text: message, ask, permit, ended: hears, hub, cwd }) {
       const abort = new AbortController()
       const inbox: { id: string; text: string }[] = []
       let ended = false
@@ -118,7 +118,8 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
             const [ms = '1000', ...what] = rest.split(' ')
             const [title, todo] = what.join(' ').split(' | ')
             const jobs = [{ id: 'job-1', title: title || 'A job', since: Date.now() }]
-            const left = todo ? `\n\n\`\`\`vecdo-status\n${JSON.stringify({ decide: { items: [todo] } })}\n\`\`\`` : ''
+            const status = JSON.stringify({ decide: { items: [{ text: todo, waits: true }] } })
+            const left = todo ? `\n\n\`\`\`vecdo-status\n${status}\n\`\`\`` : ''
             for (const word of `It runs in the background.${left}`.split(/(?<= )/)) {
               await sleep(delayMs, undefined, { signal: abort.signal })
               yield { type: 'text.delta' as const, text: word }
@@ -135,14 +136,18 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
             // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where
-            // the command runs, like the CLIs that do.
+            // the command runs, like the CLIs that do, or with "?" that it does not say it, like Claude after a cd.
+            // "— fails: <words>" and "— prints: <words>" are how it ended there.
             const [command = '', ...notes] = rest.split(' — ')
             const folder = notes.find((note) => note.startsWith('in: '))?.slice(4)
-            const about = notes.find((note) => !note.startsWith('in: ')) ?? null
+            const about = notes.find((note) => !/^(in|fails|prints): /.test(note)) ?? null
+            const [, how, printed = ''] = notes.map((note) => /^(fails|prints): (.*)$/s.exec(note)).find(Boolean) ?? []
             const id = randomUUID()
             yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
-            const permission = await permit(command, folder, about, 'sh', id)
-            yield { type: 'tool.finished' as const, id, ok: permission.allowed }
+            const permission = await permit(command, folder === '?' ? null : folder, about, 'sh', id)
+            const ok = permission.allowed && how !== 'fails'
+            if (permission.allowed) hears?.(id, ok, printed)
+            yield { type: 'tool.finished' as const, id, ok }
             text = permission.allowed ? `I would run it now: ${command}` : permission.message
           } else if (verb === 'tool' || verb === 'tools') {
             text = await useHub(hub, verb === 'tools' ? null : rest, abort.signal)

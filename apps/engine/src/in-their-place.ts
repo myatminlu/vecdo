@@ -135,25 +135,38 @@ export class InTheirPlace {
   /**
    * Does something in the place of the user, or throws `NotInTheirPlace` with why not. It is written down first, with the
    * words that it is done for and how it is taken back. `work`: what does it, where a tool has more to do than the request
-   * alone, like the brakes of a new task. `more`: what else the log says, like the values from before.
+   * alone, like the brakes of a new task. `before`: how it is now, by the engine and never by the bot, for the log and for
+   * the check, which cannot judge “two more” without it. `more`: what else the log says. `hasCard`: the tool has a card for
+   * it, so where full permission is off the user presses that, also for what the bot leads.
    */
   async do<D extends Does>(
     turn: Turn,
     does: D,
     params: ParamsOf<D>,
-    { work, more }: { work?: (because: Because) => Promise<unknown> | unknown; more?: string } = {},
+    {
+      work,
+      before,
+      more,
+      hasCard = false,
+    }: {
+      work?: (because: Because) => Promise<unknown> | unknown
+      before?: string
+      more?: string
+      hasCard?: boolean
+    } = {},
   ): Promise<{ result: D extends Method ? Result<D> : unknown; because: Because }> {
-    let may = await this.may(turn, does, params)
+    if (hasCard && !this.#isOn(this.#thingsIn(params))) throw new NotInTheirPlace(CARD)
+    let may = await this.may(turn, does, params, before)
     // What was looked at took a while: they may have written something else, or pressed Stop, since.
     if (may.how === 'now' && may.because.by === 'words' && this.#newer(turn, may.because.at))
-      may = await this.may(turn, does, params)
+      may = await this.may(turn, does, params, before)
     if (may.how !== 'now') throw new NotInTheirPlace(may)
     const { because } = may
     const row = rowOf(does)
     if (!work && (row.own || does in APP)) throw new Error(`A tool has to do "${does}" itself`)
     this.#mayStill(turn, row)
     const [first] = this.#thingsIn(params).filter(({ chatId }) => chatId !== null)
-    this.#bot.noteAction('forYou', this.#line(does, params, because, more), first?.chatId ?? undefined)
+    this.#bot.noteAction('forYou', this.#line(does, params, because, { before, more }), first?.chatId ?? undefined)
     try {
       const result = work ? await work(because) : await this.#request(does as Method, params, because)
       return { result: result as never, because }
@@ -164,7 +177,7 @@ export class InTheirPlace {
   }
 
   /** What would become of it now. Nothing is done, and only the independent check costs something. */
-  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>): Promise<May> {
+  async may<D extends Does>(turn: Turn, does: D, params: ParamsOf<D>, before?: string): Promise<May> {
     const row = rowOf(does)
     const place = typeof row.place === 'function' ? row.place(params as never) : row.place
     if (place === 'looks') return { how: 'now', because: { by: 'itself' } }
@@ -177,10 +190,11 @@ export class InTheirPlace {
     }
     const things = this.#thingsIn(params)
     const isOn = this.#isOn(things)
-    const isOurs = things.every(({ led }) => led !== false)
+    // What is done to everything in the app is done to the tasks of the user too, though it names none of them.
+    const isOurs = things.every(({ led }) => led !== false) && row.toAll?.(params as never) !== true
     if (place === 'itself' && isOurs) return { how: 'now', because: { by: 'itself' } }
     if (place === 'kept' && isOurs && isOn) return { how: 'now', because: { by: 'itself' } }
-    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow' })
+    return this.#asked(turn, does, params, { row, things, isOn, onlyNow: place === 'askedNow', before })
   }
 
   /** Whether the user asked for it in their own words. */
@@ -188,7 +202,13 @@ export class InTheirPlace {
     turn: Turn,
     does: Does,
     params: unknown,
-    { row, things, isOn, onlyNow }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean },
+    {
+      row,
+      things,
+      isOn,
+      onlyNow,
+      before: was,
+    }: { row: Row<never>; things: Thing[]; isOn: boolean; onlyNow: boolean; before: string | undefined },
   ): Promise<May> {
     // Only an app does it, so what came from a terminal does not count (levels.ts).
     const onlyApp = does in APP || needOf(does as Method, params as never) !== 'work'
@@ -201,7 +221,7 @@ export class InTheirPlace {
       const message = sure?.how === 'now' ? now.find(({ at }) => at === sure.at) : undefined
       if (message) return { how: 'now', because: becauseOf(message) }
     }
-    if (!isOn) return { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' }
+    if (!isOn) return CARD
     const before = onlyNow ? [] : this.#standing(turn.chatId).filter(({ id }) => now.every((one) => one.id !== id))
     const said = [...before, ...now]
     const written = said.filter(({ byVoice }) => !byVoice)
@@ -212,7 +232,7 @@ export class InTheirPlace {
       answered: now.length > 0 ? this.#answered(turn, now) : null,
       what: this.#what(does, params),
       exact: withoutSecrets(canonical(params)),
-      facts: this.#facts(turn, row, things),
+      facts: this.#facts(turn, row, things, was),
     })
     const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
     if (asks) return { how: 'now', because: becauseOf(asks) }
@@ -330,7 +350,12 @@ export class InTheirPlace {
     const automation = store.findAutomation(id)
     if (automation) return { ...none, kind: 'automation', name: automation.name, projectId: automation.projectId }
     const idea = store.findIdea(id)
-    return idea ? { ...none, kind: 'idea', name: inLine(idea.text, 80) } : null
+    if (idea) return { ...none, kind: 'idea', name: inLine(idea.text, 80) }
+    // Of whom the task is that looks at something again later, or the project that has a database here.
+    const followUp = store.listFollowUps().find((one) => one.id === id)
+    if (followUp && followUp.chatId !== store.getBot().chatId) return this.#thing(followUp.chatId)
+    const local = store.findLocal(id)
+    return local ? this.#thing(local.projectId) : null
   }
 
   /** What is done, in the words of the engine, with what it is done to. */
@@ -340,20 +365,30 @@ export class InTheirPlace {
   }
 
   /** The line of the log: what, for which words, and how it is taken back. */
-  #line(does: Does, params: unknown, because: Because, more: string | undefined): string {
+  #line(
+    does: Does,
+    params: unknown,
+    because: Because,
+    { before, more }: { before: string | undefined; more: string | undefined },
+  ): string {
     const given = plain(params, does)
     const why = because.by === 'words' ? `You asked for it: “${inLine(because.words, 200)}”.` : 'By itself.'
     const { back } = rowOf(does)
     return [
       `${this.#what(does, params)}${given ? ` (${given})` : ''}.`,
-      ...[why, ...(more ? [more] : []), ...(back ? [`Back: ${back}.`] : [])],
+      ...[why, ...(before ? [`Before: ${shownValue(before)}.`] : []), ...(more ? [more] : [])],
+      ...(back ? [`Back: ${back}.`] : []),
     ].join(' ')
   }
 
   /** What the engine knows of it, for the check. */
-  #facts(turn: Turn, { back }: Row<never>, things: Thing[]): string[] {
+  #facts(turn: Turn, { back }: Row<never>, things: Thing[], before: string | undefined): string[] {
     return [
       ...things.map(({ id, kind, name }) => `${id} is the ${kind} called ${JSON.stringify(inLine(name, 120))}`),
+      // Quoted, because a value of a task can have been written by an agent.
+      ...(before
+        ? [`Until now it is, as a value of Vecdo and no word of theirs: ${JSON.stringify(shownValue(before))}`]
+        : []),
       back ? `It can be taken back: ${back}` : 'Nothing takes it back.',
       this.#authority.carries(turn.id) === null
         ? 'The agent that wants it read no text from outside in this turn, as far as Vecdo knows.'
@@ -388,6 +423,9 @@ const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const rowOf = (does: Does): Row<never> =>
   does in APP ? APP[does as AppThing] : (REQUESTS[does as Method] as Row<never>)
+
+/** How something was before, in one line and without what looks like a secret. */
+const shownValue = (before: string) => inLine(withoutSecrets(before), 400)
 
 const lower = (text: string) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`
 
@@ -425,6 +463,7 @@ function plain(params: unknown, does: Does): string {
   return given.length === 0 ? '' : inLine(withoutSecrets(canonical(Object.fromEntries(given))), 300)
 }
 
+const CARD = { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' } as const
 const NOT_NOW =
   'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
 const NOTHING =

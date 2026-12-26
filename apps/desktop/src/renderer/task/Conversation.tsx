@@ -2,11 +2,14 @@ import {
   type Account,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type DeciderRun,
   type Decision,
   EFFORT_NAMES,
   type Job,
+  type Lined,
   letDoLine,
+  linedWords,
   type News,
   pausedBy,
   problemsIn,
@@ -44,16 +47,21 @@ import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
+import { AppAskedLine } from '../bot/AppAskedLine.tsx'
 import { InsteadLine } from '../bot/AsideList.tsx'
 import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
 import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
 import { isAboutAll } from '../bot/everything.ts'
+import { GoalSaidLine } from '../bot/GoalSaid.tsx'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
+import { PreparedCard } from '../bot/PreparedCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
+import { RenamedLine } from '../bot/RenamedLine.tsx'
+import { SwitchedLine } from '../bot/SwitchedLine.tsx'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -168,6 +176,7 @@ export function Conversation({
   folder,
   computer = false,
   onContinue,
+  lined = null,
   onRun,
   onReply,
   places = [],
@@ -216,6 +225,8 @@ export function Conversation({
   computer?: boolean
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
+  /** While the task waits for its turn to go on by itself: where it is in that line. */
+  lined?: Lined | null
   /** Runs a command of an answer in the terminal of the task. */
   onRun?: (command: string) => void
   /** Starts an answer to a point that the user decides, from the status at the end of an answer. */
@@ -329,6 +340,9 @@ export function Conversation({
     blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
     blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
   ])
+
+  // Of the reports of its goals the last one is open.
+  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -564,6 +578,24 @@ export function Conversation({
               )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
+            case 'card.asked':
+              return (
+                <PreparedCard
+                  key={block.key}
+                  id={block.cardId}
+                  kind={block.kind}
+                  words={block.words}
+                  text={block.text}
+                />
+              )
+            case 'app.asked':
+              return <AppAskedLine key={block.key} id={block.id} at={block.at} ask={block.ask} text={block.text} />
+            case 'tasks.renamed':
+              return <RenamedLine key={block.key} renamed={block.renamed} text={block.text} />
+            case 'tasks.switched': {
+              const { key, type: _, ...switched } = block
+              return <SwitchedLine key={key} {...switched} />
+            }
             case 'learned':
               return (
                 <LearnedLine
@@ -592,6 +624,23 @@ export function Conversation({
                   text={block.text}
                   projectIds={block.projectIds}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
+                />
+              )
+            case 'goal':
+              return (
+                <GoalSaidLine
+                  key={block.key}
+                  id={block.key}
+                  did={block.did}
+                  title={block.title}
+                  text={block.text}
+                  report={block.report}
+                  last={lastReport === block.key}
+                  picture={({ file, title }) => (
+                    <AgentFile file={file} title={title} from={null} read={readAttachment} />
+                  )}
+                  onOpenTask={onOpenTask}
+                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':
@@ -767,7 +816,7 @@ export function Conversation({
                   const same = from.account && to.account && from.account.family === to.account.family
                   return (
                     <Note key={block.key} account={to.account}>
-                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}${note.byUser.byBot ? ', as you wrote to Vecdo Bot' : ''}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
                     </Note>
                   )
                 }
@@ -846,6 +895,7 @@ export function Conversation({
           }
           return null
         })}
+        {lined && !turn && <Note>{linedWords(lined)}</Note>}
         {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
       </div>
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
@@ -1202,7 +1252,8 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       if (!card || !decidesApart(card.apart, card.replyId ?? null, keptOf(card.id))) return drawn
       // What the user decides shows in the card under the answer, not in it, and is still what the agent said, like
       // with ⌥: its points come after the answer, where the card is.
-      return [...drawn, ...statusBlocks(statusIn(text).filter(({ kind }) => kind === 'decide'))]
+      const asks = statusIn(text).flatMap((one) => (one.kind === 'decide' ? (askingPart(one, true) ?? []) : []))
+      return [...drawn, ...statusBlocks(asks)]
     })
     const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
     const item = new ClipboardItem({

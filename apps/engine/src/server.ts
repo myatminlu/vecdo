@@ -32,6 +32,7 @@ import type { Attachments } from './attachments.ts'
 import type { Automations } from './automations.ts'
 import type { Backups } from './backups.ts'
 import type { Browser } from './browser.ts'
+import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { Confirmations } from './confirmations.ts'
 import type { Context } from './context.ts'
@@ -53,6 +54,7 @@ import type { McpServers } from './mcp-servers.ts'
 import type { Moves } from './moves.ts'
 import type { Pauses } from './pauses.ts'
 import type { Preferences } from './preferences.ts'
+import { problemOf } from './problems.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
 import type { SkillInstaller } from './skill-install.ts'
@@ -62,6 +64,7 @@ import type { Store } from './store.ts'
 import { SecretRefused, type TaskSecrets } from './task-secrets.ts'
 import type { Terminals, Viewer } from './terminals.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
+import type { BotSwitches } from './vecdo-bot-switch.ts'
 import type { Speaker, Voice } from './voice.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -99,7 +102,9 @@ interface Parts {
   automations: Automations
   followUps: FollowUps
   vecdoBot: VecdoBot
+  cards: Cards
   letDo: LetDo
+  switches: BotSwitches
   inTheirPlace: InTheirPlace
   computer: Computer
   pauses: Pauses
@@ -200,6 +205,7 @@ class Connection implements Viewer, Speaker {
   readonly #handlers: Handlers
   readonly #live = new Set<string>()
   readonly #devices: Devices
+  readonly #cards: Cards
   readonly #confirmations: Confirmations
   readonly #letDo: LetDo
   readonly #vecdoBot: VecdoBot
@@ -238,7 +244,9 @@ class Connection implements Viewer, Speaker {
       automations,
       followUps,
       vecdoBot,
+      cards,
       letDo,
+      switches,
       computer,
       pauses,
       ideas,
@@ -267,6 +275,7 @@ class Connection implements Viewer, Speaker {
     this.#socket = socket
     this.#store = store
     this.#devices = devices
+    this.#cards = cards
     this.#confirmations = confirmations
     this.#letDo = letDo
     this.#vecdoBot = vecdoBot
@@ -463,6 +472,7 @@ class Connection implements Viewer, Speaker {
       'chat.create': (params) => store.createChat(params),
       'chat.list': ({ workspaceId }) => store.listChats(workspaceId),
       'chat.rename': ({ id, title }) => store.renameChat(id, title),
+      'chat.renameMany': ({ chats }) => ({ renamed: store.renameChats(chats) }),
       'chat.read': ({ id, seq }) => store.readChat(id, seq),
       'chat.unread': ({ id }) => store.unreadChat(id),
       'chat.search': ({ query, projectId }) =>
@@ -499,14 +509,22 @@ class Connection implements Viewer, Speaker {
       'bot.handEverything': (params) => vecdoBot.handEverything(params),
       'bot.manage': (params) => vecdoBot.manage(params),
       'bot.lend': (params) => vecdoBot.lend(params),
+      'bot.cards': () => cards.list(),
+      // Only with the signature of the user's app, see `#granting`.
+      'bot.pressCard': () => {
+        throw new RequestError('unauthorized', 'Only your app presses a card')
+      },
+      'bot.leaveCard': (params) => cards.leave(params),
       'bot.log': ({ limit, ...some }) => vecdoBot.log(limit, some),
       'bot.away': () => vecdoBot.away(),
       'bot.awaySeen': (params) => vecdoBot.awaySeen(params),
+      'bot.dropLeft': (params) => vecdoBot.dropLeft(params),
       'bot.handOver': (params) => vecdoBot.handOver(params),
       'bot.takeBack': (params) => vecdoBot.takeBack(params),
       'bot.notes': () => vecdoBot.notes.list(),
       'bot.note': (params) => vecdoBot.writeNote(params),
       'turn.switch': (params) => runner.switch(params),
+      'bot.switchBack': (params) => switches.undo(params),
       'turn.undo': ({ id }) => runner.undo(id),
       'context.read': (params) => context.read(params),
       'context.write': (params) => context.write(params),
@@ -743,7 +761,8 @@ class Connection implements Viewer, Speaker {
       if (!known) console.error(`${method} failed`, error)
       const reply = known
         ? { code: error.code, message: error.message }
-        : { code: 'internal' as const, message: 'Internal error' }
+        : // Who has not proven the key of the engine is told nothing about this computer.
+          { code: 'internal' as const, message: this.#trusted ? problemOf(error) : 'Internal error' }
       this.#send({ type: 'error', id, ...reply })
       if (!this.#trusted) this.#socket.close(1008, reply.code)
     }
@@ -813,6 +832,12 @@ class Connection implements Viewer, Speaker {
       subjects = this.#devices.adoptable(subjects, deviceId)
       await this.#devices.keeping(deviceId, proof, method, raw, subjects, () => undefined)
       return { adopted: subjects.length }
+    }
+    // Its card looks at everything again first, and only then keeps the signature with what the press grants.
+    if (method === 'bot.pressCard') {
+      return this.#cards.press(params as Params<'bot.pressCard'>, (some, work) =>
+        this.#devices.keeping(deviceId, proof, method, raw, some, work),
+      )
     }
     // A time that ran out ends with its own signature, which the new one replaces, and while the bot is still on.
     if (method === 'bot.handEverything' || method === 'bot.switch') this.#vecdoBot.catchUp()

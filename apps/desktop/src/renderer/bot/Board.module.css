@@ -114,6 +114,12 @@ button.line:enabled:hover {
   background: var(--status-danger);
 }
 
+/* They go on by themselves at their turn: a ring in the colour of what works. */
+.dot[data-tone="next"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--status-running);
+}
+
 /* Paused: an empty ring, like the mark of a paused task. */
 .dot[data-tone="paused"] {
   background: transparent;
@@ -251,6 +257,10 @@ button.line:enabled:hover {
 
 .step[data-done] .tick {
   color: var(--status-done);
+}
+
+.how {
+  color: var(--text-quiet);
 }
 
 .empty {

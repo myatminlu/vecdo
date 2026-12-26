@@ -11,30 +11,14 @@ import {
   type McpServer,
   type Model,
   type Settings,
+  type SettingsPlace,
   type Skill,
 } from '@vecdo/protocol'
 
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage =
-  | 'general'
-  | 'appearance'
-  | 'notifications'
-  | 'voice'
-  | 'storage'
-  | 'usage'
-  | 'shortcuts'
-  | 'agents'
-  | 'instructions'
-  | 'about'
-  | 'bot'
-  | 'models'
-  | 'decider'
-  | 'skills'
-  | 'when'
-  | 'devices'
-  | `project:${string}`
+export type SettingsPage = SettingsPlace | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'
@@ -71,6 +55,15 @@ export function shortPath(path: string, home: string | null): string {
 export function statusOf(account: Account): { text: string; connected: boolean } {
   if (account.info === null) return { text: 'Not checked yet', connected: false }
   return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
+}
+
+/**
+ * Whether the user set an account as the one that new tasks start on. `null`: it cannot be, like a key, which costs money,
+ * or a login that is not signed in, or the engine is older and knows no such setting.
+ */
+export function startsHere(settings: Settings | null, { id, kind, info }: Account): boolean | null {
+  if (kind !== 'login' || !settings || settings.startsOn === undefined) return null
+  return settings.startsOn === id || (info?.signedIn ? false : null)
 }
 
 /** The second line of an account: the email of a login, or which API and the end of a key. */

@@ -1,4 +1,5 @@
 import { styleText } from 'node:util'
+import { wrapTextWithAnsi } from '@earendil-works/pi-tui'
 import type { EngineClient } from '@vecdo/client'
 import {
   type About,
@@ -25,10 +26,10 @@ import {
   FULL_PERMISSION_RISK,
   findStatus,
   forUser,
-  goesOnAt,
   hasFullPermission,
   insteadLine,
   isPaused,
+  isStepOver,
   LEFT_OUT_THEN,
   LEFT_TITLE,
   type LeftToYou,
@@ -63,11 +64,14 @@ import {
   STILL_GUARDED,
   type StatusKind,
   shownSoFar,
+  type TriedInGuard,
   type TurnEvent,
+  triedInWords,
   triggerWords,
   unguardedWords,
   type Workspace,
   waitingFor,
+  waitsWords,
   wokeLine,
   wokeTasks,
 } from '@vecdo/protocol'
@@ -445,6 +449,16 @@ export const movedWords = ({ did, from, to, why }: Omit<Extract<TurnEvent, { typ
     ? `All tasks of this chat are in ${to.name}${offeredWhy(why)}. Move it there in the app, if you want.`
     : `Moved to the project ${to.name} from ${from.name}. The app has Undo.`
 
+/** How a goal of Vecdo Bot goes on. What came out of it stands whole in the app, and here what was not done. */
+export function goalLine({ did, title, text, report }: Extract<TurnEvent, { type: 'goal' }>): string {
+  const word = { step: 'Step done', done: 'Goal done', stuck: 'Goal stuck', dropped: 'Goal given up' }[did]
+  const left = report
+    ? [...report.steps.filter(({ is }) => !isStepOver(is)).map((step) => ({ ...step, why: step.what })), ...report.left]
+    : []
+  const lines = left.map((one) => `  Not done: ${one.text} (${one.why})`)
+  return [`${word}: ${title}. ${text}${report ? ' The app has the report.' : ''}`, ...lines].join('\n')
+}
+
 /** What Vecdo Bot learned from the user's own answers. A rule is handed over only in an app, whose key signs it. */
 export const learnedWords = ({ did, text }: { did: string; text: string }): string =>
   did === 'offered' || did === 'week' ? `${text} Hand it over in the app, in Settings › Vecdo Bot.` : text
@@ -791,8 +805,10 @@ export class Transcript {
         )
         break
       case 'account.switched':
-        if (event.by === 'user') this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}.\n`))
-        else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
+        if (event.by) {
+          const how = event.by === 'bot' ? ', as you wrote to Vecdo Bot' : ''
+          this.#line(dim(`You switched to ${this.#name(event.to)}, ${event.model}${how}.\n`))
+        } else this.#line(warn(`${this.#name(event.from)} reached its limit. ${this.#name(event.to)} goes on.\n`))
         break
       case 'decision.asked':
         // With full permission nothing waits: what became of it is said right after.
@@ -822,8 +838,21 @@ export class Transcript {
         break
       case 'lead.asked':
       case 'lend.asked':
+      case 'app.asked':
+      case 'tasks.renamed':
       case 'handed':
         this.#line(dim(`${event.text}\n`))
+        break
+      case 'card.asked': {
+        const { columns } = process.stdout
+        this.#line(dim(`${columns ? cardRows(event.text, columns).join('\n') : event.text}\n`))
+        break
+      }
+      case 'tasks.switched':
+        this.#line(dim(`${[event.text, event.warning].filter(Boolean).join('\n')}\n`))
+        break
+      case 'goal':
+        this.#line(dim(`${goalLine(event)}\n`))
         break
       case 'followup':
         this.#line(dim(`Looks again ${whenWords(event.dueAt)}: ${event.title}\n`))
@@ -846,7 +875,7 @@ export class Transcript {
         if (event.waiting && event.jobs.length > 0) this.#line(dim(waitingFor(event.jobs)))
         break
       case 'turn.waits':
-        this.#line(warn(goesOnAt(event.until)))
+        this.#line(warn(waitsWords(event)))
         break
       case 'review.started':
         this.#fixes = event.fixes === true
@@ -950,6 +979,24 @@ export class Transcript {
   }
 }
 
+/** Before each line of a long text on a card, as the engine writes it (`cards.ts`). */
+const SET_IN = '  | '
+
+/**
+ * The words of a card of Vecdo Bot in rows of this width. A line of a long text on it, which the bot may have written, stays
+ * set in where it breaks, so that no part of it looks like a line of Vecdo. Tabs are spaces, because a terminal goes further
+ * for one than what is counted here, and would break the row itself.
+ */
+export const cardRows = (text: string, width: number): string[] =>
+  text
+    .replaceAll('\t', '   ')
+    .split('\n')
+    .flatMap((line) => {
+      const before = line.startsWith(SET_IN) ? SET_IN : ''
+      const rows = wrapTextWithAnsi(line.slice(before.length), Math.max(1, width - before.length))
+      return rows.map((row) => `${before}${row}`)
+    })
+
 function describeEnd(
   event: Extract<TurnEvent, { type: 'turn.finished' | 'turn.failed' | 'turn.stopped' | 'turn.paused' }>,
   cost: number,
@@ -970,12 +1017,19 @@ function describeEnd(
   return warn(event.by === 'user' ? 'Stopped.' : 'Cut off, because the engine was stopped.') + spent
 }
 
+/** How a command ended in the guard, in one line, with what it printed in quotes. */
+export function triedLine(tried: TriedInGuard): string {
+  const { words, printed } = triedInWords(tried)
+  return printed ? `${words} “${printed}”` : words
+}
+
 export function printDecision(decision: Decision): void {
   const { about, detail, options, multiple } = decision
   for (const line of botWords(decision)) console.log(dim(line))
   // What the agent says its command does, before the command.
   if (about) console.log(about)
   if (detail) console.log(dim(detail))
+  if (decision.tried) console.log(dim(triedLine(decision.tried)))
   for (const [n, { label, description, picture }] of options.entries()) {
     console.log(`  ${n + 1}  ${label}${description ? dim(`  ${description}`) : ''}`)
     // Its picture, which the app shows on the choice: here where it is.

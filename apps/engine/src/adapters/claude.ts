@@ -48,8 +48,9 @@ import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
 import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
-import { withoutWay } from '../shell.ts'
+import { type Dialect, withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
+import { mayLeave } from '../steps.ts'
 import { kindOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
@@ -259,6 +260,7 @@ export class ClaudeAdapter implements AgentAdapter {
         process?.send({ type: 'control_request', request_id: randomUUID(), request })
         setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => process?.hasEnded ?? true,
       say({ id, text, attachments = [] }) {
         if (!process || inbox.closed) return false
         // Claude takes it in after the tool that runs now, or answers it in another round after this one. Its own id,
@@ -1041,6 +1043,7 @@ async function* follow(
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
   const usage = new UsageMeter(fresh)
+  const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
   // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
@@ -1084,7 +1087,7 @@ async function* follow(
     if (inbox.answered(line)) continue
     const request = requestIn(line)
     if (request) {
-      answerRequest(request, input).then(
+      answerRequest(request, input, shell).then(
         (response) => process.send({ type: 'control_response', response }),
         (error: unknown) => {
           // Never no answer, or Claude waits for it for ever, as the re-review of the freedom fixes found: a refusal that
@@ -1103,6 +1106,7 @@ async function* follow(
       )
       continue
     }
+    shell.read(line)
     yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
@@ -1123,6 +1127,7 @@ async function* follow(
     // A message of the user that is still in the queue of the CLI gets another round too.
     if (answered && background.over && !inbox.pending) return yield* end(answered)
     watchTheClock()
+    for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
@@ -1215,10 +1220,38 @@ function requestIn(line: string): ControlRequest | null {
 /** The tools of Claude Code that read files themselves, which Vecdo checks for files with keys. */
 const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 
+/**
+ * Where the shell of Claude stands. It keeps a `cd` into a folder of the task for the commands after it, and goes back to
+ * the first folder only after one that leads out of those, as its own tool says it (2.1.358). It never says so with a
+ * command, so after a line that may have left the folder of the task, that of the next ones is not known until the CLI
+ * starts anew. That they went back is not believed either: another command may have run in between.
+ */
+export class ShellFolder {
+  readonly #root: string
+  #left = false
+
+  constructor(root: string) {
+    this.#root = root
+  }
+
+  /** The folder of a command that is about to run, as `permit` takes it, before what that one changes. */
+  of(command: string, dialect: Dialect): undefined | null {
+    const folder = this.#left ? null : undefined
+    this.#left ||= mayLeave(command, this.#root, dialect)
+    return folder
+  }
+
+  /** Its own tool for a worktree takes the whole conversation to another folder. */
+  read(line: string): void {
+    if (line.includes('"name":"EnterWorktree"')) this.#left = true
+  }
+}
+
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
   { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
+  folder: ShellFolder,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -1253,7 +1286,7 @@ async function answerRequest(
     const about = typeof input.description === 'string' ? input.description : null
     const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
     const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
-    const permission = await permit(input.command, undefined, about, shell, tool)
+    const permission = await permit(input.command, folder.of(input.command, shell), about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
@@ -1280,6 +1313,37 @@ interface ClaudeQuestion {
 }
 
 const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
+
+/** How Claude says that a command goes on in the background: that is no end of it (2.1.340). */
+const IN_BACKGROUND = /^Command running in background with ID/
+
+/** How tools ended, with what they gave the agent, also those of agents that Claude started itself. */
+export function claudeResults(line: string): { tool: string; ok: boolean; printed: string }[] {
+  if (!line.includes('"tool_result"')) return []
+  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+  let message: any
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return []
+  }
+  const content = message?.type === 'user' ? message.message?.content : null
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => {
+    if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') return []
+    const printed = printedIn(block.content)
+    if (IN_BACKGROUND.test(printed)) return []
+    return [{ tool: block.tool_use_id, ok: !block.is_error, printed }]
+  })
+}
+
+/** The words of a result, which is a text or a list of blocks with texts and pictures. */
+const printedIn = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
+      : ''
 
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {

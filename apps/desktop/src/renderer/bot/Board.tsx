@@ -1,13 +1,23 @@
-import type { BotAside, BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
+import {
+  type BotAside,
+  type BotGoal,
+  type BotLeft,
+  type BotSettings,
+  type BotTask,
+  isStepOver,
+  type Manages,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
-import { asideName, byWeight } from './aside.ts'
+import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
 import { Everything } from './everything.ts'
 import { Families } from './Families.tsx'
+import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
 import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord } from './plan.ts'
@@ -85,7 +95,7 @@ export function Board({
         ))}
       </Part>
 
-      <Asides aside={board.aside ?? []} onOpen={onOpenTask} />
+      <Asides aside={board.aside ?? []} left={useContext(SetAside)?.left ?? []} onOpen={onOpenTask} />
 
       {families.length > 0 && (
         <Part title={`MAIN CHATS · ${families.length}`}>
@@ -220,26 +230,38 @@ const Dot = ({ tone }: { tone: Tone }) => <span className={styles.dot} data-tone
  * What is set aside for the user, who is not asked now: each opens its task, where its whole command stands and they
  * decide it. Nothing is decided on the board, where only its name fits.
  */
-function Asides({ aside, onOpen }: { aside: readonly BotAside[]; onOpen: (workspaceId: string) => void }) {
-  if (aside.length === 0) return null
+function Asides({
+  aside,
+  left,
+  onOpen,
+}: {
+  aside: readonly BotAside[]
+  left: readonly BotLeft[]
+  onOpen: (workspaceId: string) => void
+}) {
+  const all = [
+    ...byWeight(aside).map((one) => {
+      const { name, which } = asideName(one)
+      return { ...one, key: one.decisionId, says: [name, which].filter(Boolean).join(' · ') }
+    }),
+    ...left.map((one) => ({ ...one, key: one.chatId, says: one.asks[0]?.text ?? '' })),
+  ]
+  if (all.length === 0) return null
   return (
-    <Part title={`SET ASIDE · ${aside.length}`}>
-      {byWeight(aside)
-        .slice(0, ASIDE_SHOWN)
-        .map((one) => ({ ...one, says: asideName(one) }))
-        .map(({ decisionId, workspaceId, says, project, name }) => (
-          <button
-            key={decisionId}
-            type="button"
-            className={styles.handedWhat}
-            title="Open its task, where you decide it. It stands at the end of this chat too."
-            onClick={() => onOpen(workspaceId)}
-          >
-            <span className={styles.handedName}>{[says.name, says.which].filter(Boolean).join(' · ')}</span>
-            <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
-          </button>
-        ))}
-      {aside.length > ASIDE_SHOWN && <span className={styles.more}>and {aside.length - ASIDE_SHOWN} more</span>}
+    <Part title={`SET ASIDE · ${all.length}`}>
+      {all.slice(0, ASIDE_SHOWN).map(({ key, workspaceId, says, project, name }) => (
+        <button
+          key={key}
+          type="button"
+          className={styles.handedWhat}
+          title="Open its task, where you decide it. It stands at the end of this chat too."
+          onClick={() => onOpen(workspaceId)}
+        >
+          <span className={styles.handedName}>{says}</span>
+          <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
+        </button>
+      ))}
+      {all.length > ASIDE_SHOWN && <span className={styles.more}>and {all.length - ASIDE_SHOWN} more</span>}
     </Part>
   )
 }
@@ -331,7 +353,10 @@ function keyed<T extends { text: string }>(steps: readonly T[]): (T & { key: str
   })
 }
 
-/** A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. */
+/**
+ * A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. A step has its tick
+ * from the engine: what nobody tested has another mark, and what is only said to be done has none.
+ */
 function Goal({
   goal: { title, steps },
   open,
@@ -343,22 +368,26 @@ function Goal({
   onToggle: () => void
   onOpen: (workspaceId: string) => void
 }) {
-  const done = steps.filter((step) => step.done).length
   return (
     <div>
       <button type="button" className={styles.line} aria-expanded={open} title={title} onClick={onToggle}>
         <span className={styles.name}>{title}</span>
-        <span className={styles.of}>{steps.length > 0 ? `${done}/${steps.length}` : ''}</span>
+        <span className={styles.of}>{overOf({ steps })}</span>
       </button>
       {open && steps.length > 0 && (
         <div className={styles.tasks}>
-          {keyed(steps).map(({ key, text, done: ticked, task }) => {
+          {keyed(steps).map(({ key, text, done, task, now }) => {
+            const ticked = now ? isStepOver(now.is) : done
+            const how = now ? now.what : null
             const parts = (
               <>
                 <span className={styles.tick} aria-hidden>
-                  {ticked ? '✓' : '·'}
+                  {now?.is === 'untested' ? '◌' : ticked ? '✓' : '·'}
                 </span>
-                <span>{text}</span>
+                <span>
+                  {text}
+                  {how && <span className={styles.how}>{` · ${how}`}</span>}
+                </span>
               </>
             )
             return task ? (

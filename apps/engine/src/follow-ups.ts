@@ -161,6 +161,8 @@ export class FollowUps {
       if (!byHand && this.#store.held(chatId))
         return waits(chat.status === 'paused' ? 'Its task is paused.' : 'Everything is paused.')
       if (chat.status === 'running' || chat.status === 'waiting') return waits('It starts when its chat is done.')
+      // Its chat is about to go on with what a shutdown or a limit cut off, and that comes first.
+      if (!byHand && chat.lined) return waits('It starts when its chat is done.')
       if (!byHand && isFull(this.#store, chatId)) return waits('As many agents of Vecdo Bot work as you allow.')
       const atLimit = chat.status === 'failed' && chat.lastTurn?.failure?.reason === 'limit'
       const by = this.#login(chat)
@@ -189,7 +191,7 @@ export class FollowUps {
    */
   #login({ id: chatId, lastTurn }: Chat): { account: Account; model: string; effort: Turn['effort'] } | null {
     if (!lastTurn) return null
-    const { accountId, model, effort } = lastTurn
+    const { accountId, model, effort } = this.#store.goesOnAs(lastTurn)
     const last = this.#store.getAccount(accountId)
     const works = (account: Account) => {
       if (account.kind !== 'login' || account.removedAt !== null || isPaused(account, this.#now())) return false

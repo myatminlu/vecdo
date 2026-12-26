@@ -87,7 +87,7 @@ test('what waits goes on when the user turns full permission on: it runs, or it 
     script.asks('run ./build.sh'),
     notes.asks('tool notes__add_note {"text": "Ship on Friday"}'),
     merge.asks('run gh pr merge 12 --squash'),
-    outside.asks('tool run_outside_guard {"command": "make install", "why": "It links the program"}'),
+    outside.asks('tool run_outside_guard {"command": "brew install jq", "why": "It needs the program"}'),
   ])
   // One project keeps asking, whatever the others do.
   await client.request('project.fullPermission', { project: keeps.project.id, on: false })
@@ -111,7 +111,7 @@ test('what waits goes on when the user turns full permission on: it runs, or it 
     ]),
   )
   expect(passed).toHaveLength(2)
-  expect((await leftOut()).sort()).toEqual(['gh pr merge 12 --squash', 'make install'])
+  expect((await leftOut()).sort()).toEqual(['brew install jq', 'gh pr merge 12 --squash'])
 
   // As in the settings, for this project too.
   await client.request('project.fullPermission', { project: keeps.project.id, on: null })

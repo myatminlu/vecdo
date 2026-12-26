@@ -115,6 +115,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'chat.create': 'work',
   'chat.list': 'read',
   'chat.rename': 'work',
+  'chat.renameMany': 'work',
   'chat.read': 'work',
   'chat.unread': 'work',
   'chat.search': 'read',
@@ -150,13 +151,20 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // What it does by itself from now on. Taking it back only brings the question back.
   'bot.handOver': 'authority',
   'bot.takeBack': 'work',
+  'bot.cards': 'read',
+  // The signature covers the words that the user saw, so only the app that shows the card presses it.
+  'bot.pressCard': 'app',
+  'bot.leaveCard': 'work',
   'bot.log': 'read',
   'bot.away': 'read',
   'bot.awaySeen': 'work',
+  // Only their no to a question of a task: it takes one off a list, and allows nothing.
+  'bot.dropLeft': 'work',
   'bot.notes': 'read',
   // Its notes are what it goes by the next time, like those of an automation.
   'bot.note': 'authority',
   'turn.switch': 'work',
+  'bot.switchBack': 'work',
   'turn.undo': 'work',
   'context.read': 'read',
   'context.write': 'work',

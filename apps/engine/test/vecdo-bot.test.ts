@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
-import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
+import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
@@ -92,9 +92,7 @@ test('it has its own tools and no other, also when it names one', async () => {
   const names = (await tell('Which tools?', 'tools')).split(' ').sort()
   // The one that answers for the user is not even shown until they let it answer.
   expect(names).toEqual(
-    BOT_TOOLS.map(({ name }) => name)
-      .filter((name) => name !== 'answer_task')
-      .sort(),
+    [...BOT_TOOLS.map(({ name }) => name), CARD_TOOL].filter((name) => name !== 'answer_task').sort(),
   )
   const others = [
     ...[
@@ -485,7 +483,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain(
     'You do not lead "Mine"',
   )
-  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('You do not lead "Mine"')
+  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('"Mine" does not work now')
   expect((await get()).board.finished).toMatchObject([{ name: 'Mine', led: false }])
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   await woken(1)
@@ -502,9 +500,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   // Back: it hears and does nothing more there.
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: false })
   const heard = wakesOf().length
-  await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' })).then((said) =>
-    expect(said).toContain('do not lead'),
-  )
+  expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain('You do not lead')
   await settled()
   expect(wakesOf().length).toBe(heard)
   expect((await log()).map(({ kind }) => kind)).toEqual(expect.arrayContaining(['on', 'handed', 'again', 'taken']))

@@ -1,5 +1,15 @@
 import { createTask, type EngineClient } from '@vecdo/client'
-import { BOT_DEFAULTS, type Chat, type LearnedRule, type Params, PERMISSION, type Project } from '@vecdo/protocol'
+import {
+  type AppPlace,
+  BOT_DEFAULTS,
+  type BotLeft,
+  type Chat,
+  EFFORT_NAMES,
+  type LearnedRule,
+  type Params,
+  PERMISSION,
+  type Project,
+} from '@vecdo/protocol'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AccountsPage } from '../accounts/AccountsPage.tsx'
 import iconBranch from '../assets/icon-branch-14.svg'
@@ -18,6 +28,7 @@ import iconUsers from '../assets/icon-users.svg'
 import { AutomationEditor } from '../automations/AutomationEditor.tsx'
 import { AutomationsPage } from '../automations/AutomationsPage.tsx'
 import { useBotActions } from '../bot/actions.tsx'
+import { AppAsked } from '../bot/app-asked.ts'
 import { SetAside } from '../bot/aside.ts'
 import { BotIcon } from '../bot/BotIcon.tsx'
 import { BotMood } from '../bot/BotMood.tsx'
@@ -27,6 +38,7 @@ import { answersAsked, questionWords, unaskedOf } from '../bot/everything.ts'
 import { handables, ledUntil } from '../bot/hand-overs.ts'
 import { LearnedRules } from '../bot/learned.ts'
 import { Lending } from '../bot/lending.ts'
+import { loginName } from '../bot/mentions.ts'
 import type { BotPages } from '../bot/panel.ts'
 import {
   BOT_NAME,
@@ -34,11 +46,14 @@ import {
   headWords,
   ledByBot,
   listedAside,
+  listedLeft,
   managesTasksOf,
   sideOf,
   whileBotLooks,
   withoutBot,
 } from '../bot/plan.ts'
+import { PreparedCards, preparedCards } from '../bot/prepared.ts'
+import { Switching } from '../bot/switching.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { withoutSigns } from '../composer/chips.ts'
 import { pickedOf, startChoice } from '../composer/choice.ts'
@@ -52,7 +67,7 @@ import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
 import { NewConversation } from '../new-conversation/NewConversation.tsx'
-import { type Place, placeParams } from '../new-conversation/plan.ts'
+import { modelName, type Place, placeParams } from '../new-conversation/plan.ts'
 import { useNotifications } from '../notify/useNotifications.ts'
 import { changePages, NO_PAGES, showPage, type TaskPages } from '../panel/pages.ts'
 import {
@@ -95,6 +110,7 @@ import { VoicePage } from '../settings/VoicePage.tsx'
 import { type EngineData, EngineState, useBrowsed, useEngineData } from '../state/engine-state.ts'
 import { useLists, useStable } from '../state/same.ts'
 import { FollowUps } from '../task/follow-ups.ts'
+import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { NewTab } from '../task/NewTab.tsx'
 import { type PendingTask, StartingTaskView } from '../task/StartingTaskView.tsx'
 import { TaskView } from '../task/TaskView.tsx'
@@ -585,7 +601,9 @@ export function Shell({ client }: { client: EngineClient }) {
     [bot, everything.projects, everything.workspaces, everything.chats],
   )
   /** How it is, for the sidebar and for its character. */
-  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered)
+  const keptAnswers = useAllKept()
+  const left = listedLeft(bot, (chatId, at) => answeredSince(keptAnswers, chatId, at))
+  const side = sideOf(whileBotLooks(everything), botChat !== undefined && front && !covered, left.length)
   const { projects: allProjects, workspaces: allWorkspaces } = everything
   const paused = data.pause.all !== null
   const answering = answersAsked(bot, data.settings?.vecdoBot?.answers === true, paused)
@@ -1155,9 +1173,43 @@ export function Shell({ client }: { client: EngineClient }) {
     keep: data.settings?.vecdoBot?.keep ?? BOT_DEFAULTS.keep,
     lend: (accountId: string, until: number | null) => client.request('bot.lend', { accountId, until }),
   }
+  const prepared = preparedCards(data.cards, client)
+  // The tasks that the user switched with their words to the bot, as they are now.
+  const switching = {
+    find: (chatId: string) => {
+      const chat = everything.chats.find(({ id }) => id === chatId)
+      const workspace = chat && allWorkspaces.find(({ id }) => id === chat.workspaceId)
+      return chat && workspace ? { chat, name: workspace.name } : null
+    },
+    nameOf: ({ accountId, model, effort }: NonNullable<Chat['next']>) => {
+      const account = data.allAccounts.find(({ id }) => id === accountId)
+      const parts = [account && loginName(account), account ? modelName(account, model) : model]
+      return [...parts, effort && EFFORT_NAMES[effort]].filter(Boolean).join(' · ')
+    },
+    back: (switchId: string) => client.request('bot.switchBack', { id: crypto.randomUUID(), switchId }),
+    rename: (chats: Params<'chat.renameMany'>['chats']) => client.request('chat.renameMany', { chats }),
+  }
+  // What Vecdo Bot asks of this window, because the user wrote so.
+  const appAsked = {
+    go,
+    isThere: (place: AppPlace) =>
+      place.kind === 'task'
+        ? allWorkspaces.some(({ id }) => id === place.workspaceId)
+        : place.kind === 'project' || (place.kind === 'settings' && place.projectId !== undefined)
+          ? data.projects.some(({ id }) => id === place.projectId)
+          : place.kind !== 'automation' || data.automations.some(({ id }) => id === place.id),
+    mayOpen: () => {
+      const wrote = bot?.chatId ? readDraft(`chat:${bot.chatId}`) : ''
+      return botChat !== undefined && document.hasFocus() && !covered && wrote.trim() === ''
+    },
+    works: botChat?.status === 'running',
+  }
   // What is set aside for the user, for the chat of Vecdo Bot and those of its tasks, where they decide it.
   const setAside = {
     list: listedAside(bot),
+    left,
+    // By the engine, which tells every device, also for the Decision Box.
+    dropLeft: ({ chatId, at }: Pick<BotLeft, 'chatId' | 'at'>) => client.request('bot.dropLeft', { chatId, at }),
     decisionOf: (decisionId: string) =>
       [everything.byBot, everything.setAside].flatMap((all) => all.find(({ id }) => id === decisionId) ?? [])[0] ??
       null,
@@ -1613,11 +1665,17 @@ export function Shell({ client }: { client: EngineClient }) {
           <PermissionHere value={permission}>
             <AllHandOvers each={handOvers} everything={bots.everything}>
               <Lending value={lending}>
-                <SetAside value={setAside}>
-                  <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
-                    <VoiceContext value={voice}>{screen}</VoiceContext>
-                  </BotMood>
-                </SetAside>
+                <PreparedCards value={prepared}>
+                  <SetAside value={setAside}>
+                    <Switching value={switching}>
+                      <AppAsked value={appAsked}>
+                        <BotMood look={side?.look ?? 'off'} data={everything} led={led}>
+                          <VoiceContext value={voice}>{screen}</VoiceContext>
+                        </BotMood>
+                      </AppAsked>
+                    </Switching>
+                  </SetAside>
+                </PreparedCards>
               </Lending>
             </AllHandOvers>
           </PermissionHere>

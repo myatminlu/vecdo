@@ -1,4 +1,4 @@
-import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
+import { type BotAside, type BotLeft, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
 import { asksThen, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
@@ -13,6 +13,12 @@ type AsideState = NonNullable<Decision['aside']>['state']
 export const SetAside = createContext<{
   /** The newest first. `null` while the engine did not say it, like an older one. */
   list: readonly BotAside[] | null
+  /**
+   * What tasks ask at the end of an answer and Vecdo Bot left to them, the newest first: no step that anyone could let
+   * them do, so they answer it in the chat of the task, or take it off the list.
+   */
+  left?: readonly BotLeft[]
+  dropLeft?: (left: Pick<BotLeft, 'chatId' | 'at'>) => Promise<unknown>
   /** All of one, with its whole command and how it stands now, once the window has it. */
   decisionOf: (decisionId: string) => Decision | null
   /** The folder of a task, without which its commands show. */
@@ -162,12 +168,13 @@ export function insteadWords(
 
 /** What was set aside, as its own decision tells it, for a task whose chat shows it: like the list has it. */
 export function asideOf(decision: Decision): BotAside | null {
-  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside } = decision
+  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside, tried } = decision
   if (!aside) return null
   return {
     ...{ decisionId, workspaceId: '', chatId, name: '', project: '', category, title, detail, about, also },
     consequence,
     backup: backup ? { kept: backup.kept, text: backup.text } : null,
+    ...(tried ? { tried } : {}),
     ...{ why: aside.why ?? decision.bot?.left ?? null, times: aside.times, at: aside.at },
     ...(aside.folder ? { folder: aside.folder } : {}),
     ...(asksThen(decision) ? { asks: true } : {}),
