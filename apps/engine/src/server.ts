@@ -462,7 +462,8 @@ class Connection implements Viewer, Speaker {
         return {}
       },
       // Vecdo Bot works on the login that the engine chooses, with what happened meanwhile.
-      'turn.start': (params) => (vecdoBot.is(params.chatId) ? vecdoBot.say(params) : runner.start(params)),
+      'turn.start': (params) =>
+        vecdoBot.is(params.chatId) ? vecdoBot.say(params, this.#level() === 'terminal') : runner.start(params),
       'attachment.read': ({ id }) => attachments.read(id),
       'folder.describe': ({ path }) => runner.describeFolder(path),
       'turn.stop': ({ id }) => runner.stop(id, 'user'),

@@ -11,7 +11,6 @@ import {
   nextAccounts,
   type Project,
   type Turn,
-  type TurnEvent,
   type Workspace,
 } from '@vecdo/protocol'
 import type { Attachments } from './attachments.ts'
@@ -30,6 +29,7 @@ import { clock } from './vecdo-bot-board.ts'
 import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
+import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
@@ -71,14 +71,6 @@ function hasNoKeys(...texts: string[]): void {
 
 /** How many tasks and projects one card names, so that the user can read all of them. */
 const LEAD_AT_ONCE = 20
-
-/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
-function isOwners(event: TurnEvent): boolean {
-  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
-  if (event.type !== 'turn.started') return false
-  const { byVecdo, byDecider, byTask, byBot, byCorrection, automationId, followUp, woke } = event
-  return !(byVecdo || byDecider || byTask || byBot || byCorrection || automationId || followUp || woke)
-}
 
 export class BotTools {
   readonly #bot: VecdoBot
@@ -460,15 +452,8 @@ export class BotTools {
     return `The owner sees a card for ${name}. You may not use it yet: you are woken when they lend it. Say in a sentence that the card is there.`
   }
 
-  /** Throws without words of the user in this turn, or when they have a card of this kind for their last words already. */
   #afterOwner(turn: Turn, card: 'lead.asked' | 'lend.asked'): void {
-    const events = this.#store.readTurn(turn.id)
-    const last = events.findLastIndex(isOwners)
-    if (last < 0) {
-      throw new BotRefused('The owner wrote nothing in this turn, so there is nothing to ask them for. Tell them why.')
-    }
-    if (events.slice(last).some(({ type }) => type === card))
-      throw new BotRefused('You showed them a card for this already. Wait for what they do with it.')
+    afterOwner(this.#store, turn, ({ type }) => type === card)
   }
 
   /** The login that the bot names, by its id or its name. Never the first of several: the owner may have meant another. */

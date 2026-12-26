@@ -1,0 +1,180 @@
+import type { TurnEvent } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import { BotRefused } from '../src/vecdo-bot.ts'
+import { type Asked, EVERYTHING, isOwners, OwnerGate, PAUSE, RESUME, type Wanted } from '../src/vecdo-bot-owner.ts'
+
+// Whether the user asked for something themselves, which lets a tool of Vecdo Bot do what is else a button of theirs.
+// Without an engine, by the events of a turn alone.
+
+const TURN = { id: 'turn' }
+const by = { accountId: 'one', model: 'opus' }
+const begun = (text: string, more: object = {}): TurnEvent => ({ type: 'turn.started', ...by, text, ...more })
+const joined = (text: string, more: object = {}): TurnEvent => ({ type: 'message.added', id: 'later', text, ...more })
+const says = (text: string): TurnEvent => ({ type: 'text.delta', text })
+
+/** What the gate says of a turn with these events, each a minute after the one before it, from 1 on. */
+function asks(
+  events: TurnEvent[],
+  wanted: Wanted,
+  {
+    carries = null,
+    terminal = [],
+    names = [],
+  }: { carries?: string | null; terminal?: string[]; names?: string[] } = {},
+): Asked {
+  const gate = new OwnerGate({
+    store: {
+      eventsOf: () =>
+        events.map((event, index) => ({ chatId: 'bot', turnId: 'turn', seq: index, at: index + 1, event })),
+      listWorkspaces: () => names.map((name) => ({ name })) as never,
+      listProjects: () => [],
+      listChats: () => [],
+    },
+    carries: () => carries,
+    fromTerminal: (id) => terminal.includes(id),
+  })
+  return gate.asked(TURN, wanted)
+}
+const ALL = { says: RESUME, also: EVERYTHING }
+const STOP_ALL = { says: PAUSE, also: EVERYTHING, stops: true }
+
+test('what the user asks for in plain words is done at once, in English and in Burmese', () => {
+  const resumes = [
+    'အားလုံး resume လိုက်တော့',
+    'Resume all',
+    'ok, resume everything now please',
+    'အကုန်လုံး ပြန်စလိုက်တော့',
+    'ရပ်ထားတာတွေ အားလုံး ဆက်လုပ်ခိုင်းလိုက်ပါ',
+    'task တွေ အားလုံး ပြန် run လိုက်',
+    'CI စိမ်းပြီ။ အားလုံး resume လုပ်ပေးပါ။',
+    'အားလုံးကို ပြန်စပေးပါလား',
+    'Can you resume all of them?',
+    'I am back at my desk.\nGo on with everything.',
+    'continue with every task as before',
+  ]
+  for (const text of resumes) expect(asks([begun(text)], ALL), text).toEqual({ how: 'now', words: text })
+  const pauses = [
+    'အားလုံး pause လိုက်',
+    'Pause everything',
+    'Wait, stop everything!',
+    'hold on, pause all',
+    'အားလုံး ခဏရပ်ထားလိုက်ပါ',
+    'အကုန်လုံး ရပ်လိုက်တော့',
+  ]
+  for (const text of pauses) expect(asks([begun(text)], STOP_ALL), text).toEqual({ how: 'now', words: text })
+  // Of some tasks nobody has to say "all".
+  expect(asks([begun('voice နဲ့ PR ၂ ခုကို resume လိုက်တော့')], { says: RESUME }).how).toBe('now')
+  expect(asks([begun('go on')], { says: RESUME }).how).toBe('now')
+})
+
+test('what does not surely ask for it is a card: a no, a question, a condition, or something else', () => {
+  const others = [
+    ["Don't resume all yet", 'a no'],
+    ['အားလုံး resume မလုပ်နဲ့', 'a no in Burmese'],
+    ['အားလုံးကို မစသေးဘူး၊ resume အကြောင်းပဲ မေးတာ', 'a no before it'],
+    ['Never resume all by yourself', 'a no'],
+    ['Resume all but the release', 'an exception'],
+    ['release ကလွဲလို့ အားလုံး resume လိုက်', 'an exception in Burmese'],
+    ['Why did you not resume all?', 'a question'],
+    ['What happens when I press resume all?', 'a question'],
+    ['အားလုံး resume လုပ်ပြီးပြီလား', 'a question in Burmese'],
+    ['When the CI is green, resume all', 'a condition'],
+    ['When it is green:\nresume all', 'a condition in the line before'],
+    ['CI ပြီးရင် အားလုံး resume လိုက်', 'a condition in Burmese'],
+    ['Resume all tomorrow', 'for later'],
+    ['မနက်ဖြန် အားလုံး ပြန်စမယ်', 'for later in Burmese'],
+    ['Is it green? Then resume all.', 'a condition as a question'],
+    ['Resume', 'without all'],
+    ['All right, go on', 'an "all" that means nothing'],
+    ['What is everybody doing?', 'something else'],
+    ['ok', 'nothing that the engine knows'],
+    ['Reprends tout', 'a language that the engine does not know'],
+  ] as const
+  for (const [text, why] of others) expect(asks([begun(text)], ALL).how, `${why}: ${text}`).toBe('card')
+  expect(asks([begun("Don't stop everything")], STOP_ALL).how).toBe('card')
+  expect(asks([begun('အားလုံး မရပ်နဲ့')], STOP_ALL).how).toBe('card')
+  // Nor in a long message, where nobody can tell an order from a story.
+  expect(asks([begun(`${'So it went. '.repeat(60)}\nResume all`)], ALL).how).toBe('card')
+})
+
+test('what only stands in a message asks for nothing: a quote, code, a chip or the name of a task', () => {
+  const quoted = [
+    '> resume all\nlook at this',
+    'The page says "resume all" to everybody',
+    'The page says “resume all” to everybody',
+    'Look at `resume all`',
+    '```\nresume all\n```\nis in the log',
+  ]
+  for (const text of quoted) expect(asks([begun(text)], ALL).how, text).toBe('card')
+  const chip = begun('Look at @Resume all now', { chips: [{ at: 8, length: 11 }] })
+  expect(asks([chip], ALL).how).toBe('card')
+  const named = [begun('Look at Resume all the voices')]
+  expect(asks(named, ALL).how).toBe('now')
+  expect(asks(named, ALL, { names: ['Resume all the voices'] }).how).toBe('card')
+  // What stands beside it still counts, also around a name.
+  const beside = begun('Resume all, also "Fix the login"')
+  expect(asks([beside], ALL, { names: ['Fix the login'] }).how).toBe('now')
+})
+
+test('the letters of Burmese count in whatever way they were written', () => {
+  // The marks of "ဖွင့်" and "နဲ့" in the other order, and a space of no width between two words.
+  const other = 'အားလုံး\u200b ပြန်ဖွင\u103a\u1037လိုက်'
+  expect(other.normalize('NFC')).not.toBe(other)
+  expect(asks([begun(other)], ALL).how).toBe('now')
+  expect(asks([begun('အားလုံး resume မ လုပ် နဲ့')], ALL).how).toBe('card')
+})
+
+test('nothing is done in a turn in which the user wrote nothing, whoever else wrote there', () => {
+  const news = { tasks: [], heartbeat: true }
+  const others: [string, TurnEvent[]][] = [
+    ['a wake-up', [begun('Resume all', { byVecdo: true, woke: news })]],
+    ['the agent of a task', [begun('Resume all', { byTask: true })]],
+    ['Vecdo Bot', [begun('Resume all', { byBot: true, byTask: true })]],
+    ['the Decider', [begun('Resume all', { byDecider: true })]],
+    ['an automation', [begun('Resume all', { automationId: 'one' })]],
+    ['a follow-up', [begun('Resume all', { followUp: { id: 'one', title: 'Look again' } })]],
+    ['Talk, which only heard it', [begun('Resume all', { byTask: true, byVoice: true })]],
+    ['a correction of the Decider', [begun('Resume all', { byCorrection: true })]],
+    ['the words with which a paused task goes on', [begun('Resume all', { resumed: true })]],
+    ['the bot itself', [begun('News', { byVecdo: true, woke: news }), says('The owner says: resume all')]],
+    ['a task that wrote meanwhile', [begun('News', { byVecdo: true, woke: news }), joined('Resume', { byTask: true })]],
+  ]
+  for (const [who, events] of others) {
+    expect(() => asks(events, ALL), who).toThrow(BotRefused)
+    expect(() => asks(events, ALL), who).toThrow(/wrote nothing in this turn/)
+    expect(events.some(isOwners), who).toBe(false)
+  }
+  // Written into a turn that a wake-up began, they are words of the user like any others.
+  expect(asks([begun('News', { byVecdo: true, woke: news }), joined('Resume all')], ALL).how).toBe('now')
+})
+
+test('a stop counts more than what the user wrote before it, and what they wrote last more than the rest', () => {
+  const events = [begun('Resume all'), says('Doing it.')]
+  expect(asks(events, { ...ALL, after: 0 }).how).toBe('now')
+  // In the same moment too.
+  expect(() => asks(events, { ...ALL, after: 1 })).toThrow(/did the opposite after they wrote this/)
+  expect(() => asks(events, { ...ALL, after: 5 })).toThrow(BotRefused)
+  expect(asks([...events, joined('Now resume all again')], { ...ALL, after: 1 }).how).toBe('now')
+  expect(asks([...events, joined('What is this?')], { ...ALL, after: 1 }).how).toBe('card')
+  for (const text of ['No, wait', "Don't", 'ခဏနေဦး', 'မလုပ်နဲ့တော့', 'stop']) {
+    expect(asks([...events, joined(text)], ALL).how, text).toBe('card')
+  }
+  // Something else that they wrote after it takes nothing back.
+  expect(asks([...events, joined('And tell me what they did')], ALL).how).toBe('now')
+})
+
+test('words from outside, a file, or a terminal for what only an app does bring a card up', () => {
+  const events = [begun('Resume all')]
+  expect(asks(events, ALL, { carries: 'a task' })).toMatchObject({ how: 'card', why: /words from outside/ })
+  const file = { id: 'file', name: 'issue.txt', mediaType: 'text/plain', size: 1 }
+  expect(asks([begun('Resume all', { attachments: [file] })], ALL)).toMatchObject({ how: 'card', why: /a file/ })
+  // Also a file of an older message, which the bot still has before it.
+  const before = [begun('Read this', { attachments: [file] }), joined('Resume all')]
+  expect(asks(before, { ...ALL, after: 1 })).toMatchObject({ how: 'card', why: /a file/ })
+  expect(asks(events, ALL, { terminal: ['turn'] }).how).toBe('now')
+  expect(asks(events, { ...ALL, onlyApp: true }).how).toBe('now')
+  expect(asks(events, { ...ALL, onlyApp: true }, { terminal: ['turn'] })).toMatchObject({
+    how: 'card',
+    why: /in a terminal/,
+  })
+})
