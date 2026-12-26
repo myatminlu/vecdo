@@ -127,6 +127,8 @@ export class Terminals {
     const forSure = () => (isWindows ? terminal.end(null) : terminal.pty.kill('SIGKILL'))
     terminal.closing = setTimeout(forSure, KILL_AFTER_MS)
     terminal.closing.unref()
+    // A shell that waits for a slow client cannot end either, also not when it is killed.
+    this.#goOn(terminal)
     terminal.pty.kill()
   }
 
@@ -227,17 +229,26 @@ export class Terminals {
       const { cols, rows } = terminal.size
       if (cols !== terminal.pty.cols || rows !== terminal.pty.rows) this.#resize(terminal, cols, rows)
     }
-    for (const viewer of terminal.viewers) viewer.output(id, terminal.unsent)
+    const isBehind = () => [...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)
+    // What it still writes while it closes does not go to a client that is behind: only its end does.
+    const { unsent } = terminal
     terminal.unsent = ''
+    if (terminal.closing && isBehind()) return
+    for (const viewer of terminal.viewers) viewer.output(id, unsent)
     // The shell waits until slow clients have caught up, instead of filling the memory.
-    if (terminal.waiting || ![...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
+    if (terminal.waiting || terminal.closing || !isBehind()) return
     terminal.pty.pause()
     terminal.waiting = setInterval(() => {
-      if ([...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
-      if (terminal.waiting) clearInterval(terminal.waiting)
-      terminal.waiting = null
-      terminal.pty.resume()
+      if (!isBehind()) this.#goOn(terminal)
     }, CATCH_UP_MS)
+  }
+
+  /** Lets a shell that waits for a slow client write again. */
+  #goOn(terminal: Terminal): void {
+    if (!terminal.waiting) return
+    clearInterval(terminal.waiting)
+    terminal.waiting = null
+    terminal.pty.resume()
   }
 }
 
