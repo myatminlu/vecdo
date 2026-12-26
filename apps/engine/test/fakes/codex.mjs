@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFil
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { callHub, hubTools } from './agent-tools.mjs'
+import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CODEX_HOME
 const settings = process.argv.flatMap((arg, n, all) => (all[n - 1] === '-c' ? [arg] : []))
@@ -18,12 +19,15 @@ const complete = (status, error = null) => {
 }
 
 const limited = home.endsWith('-limited')
-const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
+// FAKE_SIGNED_OUT: also the folders that Vecdo made itself, whose names say nothing.
+const signedOut = home.endsWith('-signed-out') || Boolean(process.env.FAKE_SIGNED_OUT)
+const signedIn = !signedOut || existsSync(join(home, 'signed-in'))
 
 if (process.argv[2] === 'login') {
-  writeFileSync(join(home, 'signed-in'), '')
-  process.exit(0)
+  signIn(home)
+  await new Promise(() => {})
 }
+if (process.argv[2] === 'logout') signOut(home)
 // The sign-in to a server it connects to itself, which keeps what it was given. Like the real one (0.174.0), it needs no
 // terminal. A server whose name says so refuses it.
 if (process.argv[2] === 'mcp' && process.argv[3] === 'login') {

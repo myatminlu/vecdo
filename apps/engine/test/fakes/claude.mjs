@@ -6,12 +6,15 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { callHub, hubTools, skillsIn } from './agent-tools.mjs'
+import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CLAUDE_CONFIG_DIR
 const args = process.argv.slice(2)
 const say = (message) => console.log(JSON.stringify(message))
 const limited = home.endsWith('-limited')
-const signedIn = !home.endsWith('-signed-out') || existsSync(join(home, 'signed-in'))
+// FAKE_SIGNED_OUT: also the folders that Vecdo made itself, whose names say nothing.
+const signedOut = home.endsWith('-signed-out') || Boolean(process.env.FAKE_SIGNED_OUT)
+const signedIn = !signedOut || existsSync(join(home, 'signed-in'))
 
 // The servers of the settings of the login, and its own sign-ins to them, in files of its folder.
 const listed = (file) => (existsSync(join(home, file)) ? readFileSync(join(home, file), 'utf8').split('\n') : [])
@@ -36,8 +39,16 @@ if (args[0] === 'mcp' && args[1] === 'login') {
 
 if (args[0] === 'auth' && args[1] === 'login') {
   console.log('Opening browser to sign in…')
-  if (!home.includes('changed-their-mind')) writeFileSync(join(home, 'signed-in'), '')
-  process.exit(0)
+  signIn(home, () => home.includes('changed-their-mind') || writeFileSync(join(home, 'signed-in'), ''))
+  await new Promise(() => {})
+}
+if (args[0] === 'auth' && args[1] === 'logout') signOut(home)
+
+// FAKE_CHECK_WAITS: a check of the login says that it began, in the file `<this>.began`, and answers once this file is there.
+const checkWaits = process.env.FAKE_CHECK_WAITS
+if (checkWaits && args.includes('--no-session-persistence')) {
+  writeFileSync(`${checkWaits}.began`, '')
+  while (!existsSync(checkWaits)) await new Promise((resolve) => setTimeout(resolve, 20))
 }
 
 // An API key comes from a command in the settings. The cost belongs to the conversation, also in the next process.
@@ -85,6 +96,11 @@ const answers = {
 }
 
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined)
+/** What it is told, which is in a file where the command line has no room for it. */
+const told = (name) => {
+  const file = option(`${name}-file`)
+  return file === undefined ? option(name) : readFileSync(file, 'utf8')
+}
 function mcpServers() {
   const { mcpServers: servers = {} } = JSON.parse(option('--mcp-config') ?? '{}')
   return Object.keys(servers).map((name) => ({
@@ -454,7 +470,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     steps(Number(request.slice(6)))
   } else if (request === 'jobs told') {
     // Whether the agent was told that Vecdo waits for its jobs in the background.
-    text(option('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
+    text(told('--append-system-prompt')?.includes('# Long work and watching') ? 'told' : 'not told')
     end('ok')
   } else if (request.startsWith('signin ') || /figma\.com\/design\//.test(request)) {
     // "signin <server>", or a link to a Figma file: asks for the sign-in of its login with sign_in of the hub, and goes
@@ -489,7 +505,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     text(JSON.stringify(Object.fromEntries(own.map((name) => [name, option(name) ?? null]))))
     end('ok')
   } else if (request === 'instructions') {
-    text(option('--append-system-prompt') ?? 'none')
+    text(told('--append-system-prompt') ?? 'none')
     end('ok')
   } else if (request === 'effort') {
     text(`${option('--effort') ?? 'none'}${settings.ultracode ? ' with ultracode' : ''}`)

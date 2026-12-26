@@ -53,6 +53,7 @@ import type { Preferences } from './preferences.ts'
 import { problemOf } from './problems.ts'
 import type { Adapters, Runner } from './runner.ts'
 import type { Service } from './service.ts'
+import type { Asker } from './sign-ins.ts'
 import type { SkillInstaller } from './skill-install.ts'
 import type { Skills } from './skills.ts'
 import type { StorageOfData } from './storage.ts'
@@ -114,7 +115,7 @@ interface Parts {
   addAccount(params: Params<'account.add'>): Promise<Account>
   changeAccount(params: Params<'account.change'>): Promise<Account>
   removeAccount(params: Params<'account.remove'>): Promise<Result<'account.remove'>>
-  separateAccount(params: Params<'account.separate'>): Promise<Account>
+  separateAccount(params: Params<'account.separate'>, by: Asker): Promise<Account>
   /** Installs a CLI, or git on Windows, with the installer of its maker (install.ts). */
   install(params: Params<'agent.install'>): Promise<Result<'agent.install'>>
   findGit(): Result<'git.find'>
@@ -170,6 +171,7 @@ export async function startServer(engine: Parts, token: string): Promise<Server>
       engine.browser.leave(connection)
       engine.voice.leave(connection)
       engine.confirmations.left(connection)
+      engine.runner.signIns.left(connection)
     })
   })
   return {
@@ -340,10 +342,14 @@ class Connection implements Viewer, Speaker {
       },
       'account.check': ({ id }) => runner.check(id),
       'account.pause': ({ id, pause }) => store.pauseAccount(id, pause),
-      'account.login': ({ id }) => runner.login(id),
+      'account.login': ({ id }) => runner.login(id, this),
+      'account.stopLogin': ({ id }) => {
+        runner.signIns.stop(id)
+        return {}
+      },
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
-        const separate = await separateAccount(params)
+        const separate = await separateAccount(params, this)
         mcp.accountsChanged(params.id) // its new folder has signed in to nothing yet
         return separate
       },

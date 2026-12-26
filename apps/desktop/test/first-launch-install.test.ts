@@ -16,7 +16,8 @@ beforeAll(async () => {
   window.matchMedia = (query: string) =>
     ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList
   // The bridge of the app on Windows, which the screen reads when it is loaded.
-  ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'win32', home: 'C:\\Users\\me' }
+  const updates = { status: async () => null, onStatus: () => {} }
+  ;(window as unknown as { vecdo: unknown }).vecdo = { platform: 'win32', home: 'C:\\Users\\me', updates }
   ;({ FirstLaunch } = await import('../src/renderer/first-launch/FirstLaunch.tsx'))
 }, 60_000)
 
@@ -48,6 +49,7 @@ function engine(automatic = false, git: string | null = 'C:\\Program Files\\Git\
     'settings.get': { askBefore: { push: true, publish: true, branch: false } },
     'git.find': { path: installed.has('git') ? 'C:\\Users\\me\\vecdo\\git\\cmd\\git.exe' : git },
     'import.scan': [],
+    'account.list': [],
   })
   const client = {
     request: (method: string, params: Params<'agent.install'>) => {

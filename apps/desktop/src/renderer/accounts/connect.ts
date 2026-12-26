@@ -1,15 +1,21 @@
 import type { EngineClient } from '@vecdo/client'
 import { type Account, FAMILY_NAMES, type Family } from '@vecdo/protocol'
+import { requestSignIn } from './sign-ins.ts'
 
-/** Use the official CLI's login for the first account. Additional logins need their own folders. */
+/**
+ * Use the official CLI's login for the first account. Additional logins need their own folders. `signal`: the user cancels
+ * it, after which nothing more is asked of the engine, but to end the sign-in that runs.
+ */
 export async function connectLogin(
   client: EngineClient,
   id: string,
   family: Family,
   label = '',
   mode: 'auto' | 'additional' | 'local' = 'auto',
+  signal?: AbortSignal,
 ): Promise<Account> {
   const accounts = await client.request('account.list', {})
+  signal?.throwIfAborted()
   const familyLogins = accounts.filter((a) => a.family === family && a.kind === 'login')
   const byId = accounts.find((a) => a.id === id)
   const sameId = byId && byId.family === family && byId.kind === 'login' ? byId : undefined
@@ -36,5 +42,5 @@ export async function connectLogin(
     const checked = await client.request('account.check', { id: account.id })
     if (checked.info?.signedIn) return checked
   }
-  return client.request('account.login', { id: account.id })
+  return requestSignIn(client, 'account.login', account.id, signal)
 }

@@ -189,6 +189,14 @@ test('zero selectable accounts shows Open Accounts button', () => {
   expect(holder.textContent).toContain('Open Accounts')
 })
 
+test('without a login that works the screen says so before anything is sent, with the way to one', () => {
+  const out = renderNewConversation([account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], false)])
+  expect(out.holder.textContent).toContain('No agent is signed in yet. Sign in to one, and your task can start.')
+  expect([...out.holder.querySelectorAll('button')].some((button) => button.textContent === 'Sign in')).toBe(true)
+  const signed = renderNewConversation([account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], true)])
+  expect(signed.holder.textContent).not.toContain('No agent is signed in yet')
+})
+
 test('ModelMenu keeps signed-out and loginChanged accounts with cached models disabled and non-selectable', async () => {
   const claude = account(crypto.randomUUID(), 'Claude Work', 'claude', [opus], true)
   const signedOutCodex = account(crypto.randomUUID(), 'Codex Out', 'codex', [gpt], false)

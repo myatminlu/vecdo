@@ -20,6 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   type Effort,
   efforts,
@@ -39,12 +40,12 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, envOf, findCli, runLogin } from '../agent-process.ts'
+import { AgentProcess, cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
+import { copyOwn, makeOwnFolder, removeTree, writeOwn } from '../own-files.ts'
 import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
@@ -89,7 +90,19 @@ interface Options {
   command?: string[]
   /** How long a run waits for the CLI to go on by itself, other than `WAKE_MS`, for tests. */
   wakeMs?: number
+  /** The longest command line it starts the CLI with, other than `LONGEST_COMMAND`, for tests. */
+  longestCommand?: number
 }
+
+/**
+ * The longest command line with which a program starts on Windows is 32,767 characters, with the helper of the guard in
+ * front. What an agent is told is most of it already, and with the rules of the user it was longer: Claude Code did not
+ * start at all then ("spawn ENAMETOOLONG"), in any task. Other systems take a million.
+ */
+const LONGEST_COMMAND = ON_WINDOWS ? 30_000 : Number.POSITIVE_INFINITY
+/** How long a command line is at most, once Windows has its quotes and every quote in it has its own. */
+const commandLength = (command: string[]) =>
+  command.reduce((sum, part) => sum + part.length + (part.match(/["\\]/g)?.length ?? 0) + 3, 0)
 
 /** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
 const TIDY_AFTER_MS = 7 * 24 * 60 * 60_000
@@ -99,6 +112,7 @@ const TIDY_LOOKS = 100_000
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /**
  * How long a run waits after an answer for the CLI to begin another round, or to say that it is idle, when nothing runs in
  * the background any more. It does one of them at once (within 20 ms, 2.1.353), so this is only for a CLI that does not:
@@ -150,13 +164,19 @@ export class ClaudeAdapter implements AgentAdapter {
 
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
+    /** What the agent is told, while its command line has no room for it. */
+    let told: string | null = null
     const inbox = new Inbox()
-    const { wakeMs = WAKE_MS } = this.#options
+    const { wakeMs = WAKE_MS, longestCommand = LONGEST_COMMAND } = this.#options
     const start = () => {
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
       const known = existsSync(join(history, `${sessionId}.jsonl`))
-      const command = [
+      // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
+      const words = input.onlyHub
+        ? ['--system-prompt', input.instructions]
+        : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]
+      const command = (instructions: string[]) => [
         ...this.#command(),
         '-p',
         ...[
@@ -189,10 +209,8 @@ export class ClaudeAdapter implements AgentAdapter {
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
-        // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...(input.onlyHub
-          ? onlyHub(input)
-          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
+        ...(input.onlyHub ? NO_TOOLS : []),
+        ...instructions,
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
@@ -200,6 +218,16 @@ export class ClaudeAdapter implements AgentAdapter {
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
+      let whole = command(words)
+      if (commandLength(whole) > longestCommand) {
+        // Where the links are, nothing in the guard writes.
+        const folder = this.#toldDir
+        mkdirSync(folder, { recursive: true, mode: 0o700 })
+        told ??= join(folder, `${randomUUID()}.md`)
+        const [flag, text = ''] = words
+        writeOwn(told, text)
+        whole = command([`${flag}-file`, told])
+      }
       // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
       const scratch = this.#scratch(input)
       const writable = [
@@ -214,7 +242,7 @@ export class ClaudeAdapter implements AgentAdapter {
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
         guardFor(this.#options.guard, input)(
-          command,
+          whole,
           writable,
           claudeSettings(input.account),
           // Another account has its login in its own folder of Vecdo.
@@ -227,6 +255,10 @@ export class ClaudeAdapter implements AgentAdapter {
           env: {
             ...env(input.account),
             ...envOf(input),
+            // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
+            // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
+            // "Exit code 8", also those that worked (measured with 2.1.310 to 2.1.358 on 2026-12-26). This leaves it out.
+            ...(inWindowsGuard(input) ? { CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER: '1' } : {}),
             CLAUDE_CODE_TMPDIR: scratch,
             CLAUDE_CODE_SUBAGENT_MODEL: input.model,
             // It says when it is idle, so when nothing comes any more after an answer (`Background`).
@@ -251,6 +283,7 @@ export class ClaudeAdapter implements AgentAdapter {
           yield* follow(start, input, inbox, wakeMs)
         } finally {
           inbox.closed = true
+          if (told) rmSync(told, { force: true })
         }
       })(),
       stop() {
@@ -312,7 +345,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    const end = await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    if (!signal?.aborted) finishedLogin(AGENT_NAMES.claude, end)
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /**
@@ -542,6 +580,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
    */
   async tidy(): Promise<void> {
+    await this.#forgetTold()
     const root = this.#options.tmpDir
     const before = Date.now() - TIDY_AFTER_MS
     let names: string[]
@@ -558,6 +597,17 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!isRealFolder(root) || !isRealFolder(folder)) continue
       await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
     }
+  }
+
+  /** Where a run finds what it is told when that is too long for its command line. The file goes with the run. */
+  get #toldDir(): string {
+    return join(this.#options.linkDir, 'told')
+  }
+
+  /** What an engine that was ended in the middle of a run left there: the rules of the user, which nobody reads again. */
+  async #forgetTold(): Promise<void> {
+    if (!isRealFolder(this.#options.linkDir) || !isRealFolder(this.#toldDir)) return
+    await removeTree(this.#toldDir).catch((error) => console.error(`${this.#toldDir} could not be removed`, error))
   }
 
   /**
@@ -1406,6 +1456,9 @@ function skillOf(input: Record<string, unknown>): string | null {
   return typeof name === 'string' && name.trim() ? name.trim() : null
 }
 
+/** Whether a turn runs in the guard of Windows, as a reviewer also does with Full access. */
+const inWindowsGuard = (input: TurnInput) => ON_WINDOWS && (!input.unguarded || input.readOnly)
+
 /**
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
@@ -1417,11 +1470,11 @@ function skillOf(input: Record<string, unknown>): string | null {
  * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
  * code, which it does not, and which cost about 2,400 tokens in each of its turns.
  */
-const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+const NO_TOOLS = ['--tools', '']
 
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
-    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...(inWindowsGuard(input) ? ['Bash'] : []),
     ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
   ]
   return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
