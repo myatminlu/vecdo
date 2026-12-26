@@ -51,7 +51,7 @@ import { loginName, type Named, namedIn, namedShort, namedText } from './referen
 import type { Runner } from './runner.ts'
 import type { Skills } from './skills.ts'
 import type { Store, Wake } from './store.ts'
-import { BOT, FLOOD_MS, type Round, ToAndFro } from './to-and-fro.ts'
+import { BOT, type Round, ToAndFro } from './to-and-fro.ts'
 import {
   authorityText,
   BOT_LIMITS,
@@ -1127,9 +1127,8 @@ export class VecdoBot implements BotWakes {
       return stands === wake.id ? ready(null) : { gone: 'It moved.' }
     }
     if (wake.kind === 'task.round') {
-      const chats = round?.chatIds.flatMap((id) => (id === BOT ? [] : (this.#store.findChat(id) ?? []))) ?? []
-      if (!round || !chats.some(({ status }) => status === 'running')) return { gone: 'They stopped by themselves.' }
-      if (chats.some(({ id }) => (this.#store.userWroteTo(id) ?? 0) > wake.createdAt))
+      // Not whether one of them works now: a main chat rests until it is woken with the end of the task that it wrote to.
+      if (!round || round.chatIds.some((id) => (this.#store.userWroteTo(id) ?? 0) > wake.createdAt))
         return { gone: 'The user wrote there since.' }
       return ready(this.#roundWords(round), `${this.#roundWords(round, true)}. ${ROUND_NOTE}`)
     }
@@ -1279,8 +1278,8 @@ export class VecdoBot implements BotWakes {
 
   /**
    * One task wrote to another, or the bot did (`from: null`). No message is held back by how many there were, as the
-   * owner decided on 2026-12-26. When they go round and round, the bot is told, which looks and decides (to-and-fro.ts):
-   * it is woken, or where it wrote itself, this returns what it hears of it at once.
+   * owner decided on 2026-12-26. When they go round and round, or one writes on and on, the bot is told, which looks and
+   * decides (to-and-fro.ts): it is woken, or where it wrote itself, this returns what it hears of it at once.
    */
   wrote(from: string | null, to: string): string {
     const now = this.#now()
@@ -1288,7 +1287,7 @@ export class VecdoBot implements BotWakes {
     const wroteTo = (id: string) => this.#store.userWroteTo(id === BOT ? (botId ?? id) : id)
     const round = this.#toAndFro.wrote(from ?? BOT, to, now, wroteTo)
     // Of a task that the user leads it is not told, but where one of its own is in it.
-    const chatId = round && [from ?? to, ...round.chatIds].find((id) => id !== BOT && this.leads(id))
+    const chatId = round && [from ?? to, ...round.chatIds].find((id) => this.leads(id))
     if (!round || !chatId) return ''
     this.#log('round', `${this.#roundWords(round)}. Nothing was held back.`, chatId)
     if (from !== null) {
@@ -1304,7 +1303,7 @@ export class VecdoBot implements BotWakes {
       const name = id === BOT ? 'Vecdo Bot' : `"${inLine(this.#nameOf(id), 70)}"`
       return ids && id !== BOT ? `${name} (${shortId(id)})` : name
     })
-    if (is === 'flood') return `${names[0]} wrote to ${names[1]} ${times} times in ${FLOOD_MS / 60_000} minutes`
+    if (is === 'oneWay') return `${names[0]} wrote to ${names[1]} ${times} times`
     return `${names.slice(0, -1).join(', ')} and ${names.at(-1)} wrote to each other, ${times} rounds`
   }
 

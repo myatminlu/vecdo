@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { BOT, FLOOD, FLOOD_MS, ROUNDS, type Round, ToAndFro } from '../src/to-and-fro.ts'
+import { BOT, ONE_WAY, ROUNDS, type Round, ToAndFro } from '../src/to-and-fro.ts'
 
 // What goes round among the tasks that write to each other. How the engine tells it stands in vecdo-bot-brakes.test.ts.
 
@@ -35,10 +35,32 @@ test('a ring of three is found too, and who only began it is not in it', () => {
   expect(first?.chatIds.toSorted()).toEqual(['a', 'b', 'c'])
 })
 
-test('Vecdo Bot that writes to a task again and again goes round with it', () => {
-  const [first, ...more] = told(repeat<[string, string]>(ROUNDS + 1, [BOT, 'a']))
-  expect(first).toMatchObject({ is: 'round', times: ROUNDS, chatIds: [BOT, 'a'] })
+test('one that starts the other again and again, which only finishes, is told, like a main chat that is woken for that', () => {
+  const [first, second, ...more] = told(repeat<[string, string]>(2 * ONE_WAY, ['main', 'a']))
+  expect(first).toMatchObject({ is: 'oneWay', times: ONE_WAY, chatIds: ['main', 'a'], at: ONE_WAY })
+  expect(second).toMatchObject({ is: 'oneWay', times: 2 * ONE_WAY })
   expect(more).toEqual([])
+  // Vecdo Bot is woken the same way.
+  expect(told(repeat<[string, string]>(ONE_WAY, [BOT, 'a']))).toMatchObject([
+    { is: 'oneWay', times: ONE_WAY, chatIds: [BOT, 'a'] },
+  ])
+})
+
+test('a message of Vecdo Bot neither completes nor ends a round of the tasks that it writes to', () => {
+  const both: [string, string][] = [
+    ['a', 'b'],
+    ['b', 'a'],
+  ]
+  // Right before the round that is told, and in every one before.
+  for (const messages of [
+    [...repeat(ROUNDS - 1, ...both), [BOT, 'a'] as [string, string], ...both],
+    repeat(ROUNDS, ...both, [BOT, 'a'] as [string, string]),
+  ]) {
+    const rounds = told(messages)
+    expect(rounds).toMatchObject([{ is: 'round', times: ROUNDS }])
+    expect(rounds[0]?.chatIds.toSorted()).toEqual(['a', 'b'])
+    expect(messages[(rounds[0]?.at ?? 0) - 1]).toEqual(['b', 'a'])
+  }
 })
 
 test('many tasks that each write to one, and one that writes to many, are no round', () => {
@@ -64,15 +86,18 @@ test('words of the user begin it anew, wherever in it they write', () => {
   expect(told(messages, { apart: 25 * 60 * MINUTE })).toEqual([])
 })
 
-test('one that writes on and on without an answer is told, and seldom', () => {
-  const on = repeat<[string, string]>(4 * FLOOD, ['a', 'b'])
-  const floods = told(on, { apart: 100 })
-  expect(floods.map(({ is, times }) => [is, times])).toEqual([
-    ['flood', FLOOD],
-    ['flood', 2 * FLOOD],
-    ['flood', 4 * FLOOD],
-  ])
-  expect(floods[0]?.chatIds).toEqual(['a', 'b'])
-  // The same many over a day are only work.
-  expect(told(on, { apart: FLOOD_MS / 5 })).toEqual([])
+test('one that writes on and on without an answer is told, however slowly, and seldom', () => {
+  const on = repeat<[string, string]>(4 * ONE_WAY, ['a', 'b'])
+  for (const apart of [100, 2 * MINUTE, 60 * MINUTE]) {
+    const all = told(on, { apart })
+    expect(all.map(({ is, times }) => [is, times])).toEqual([
+      ['oneWay', ONE_WAY],
+      ['oneWay', 2 * ONE_WAY],
+      ['oneWay', 4 * ONE_WAY],
+    ])
+    expect(all[0]?.chatIds).toEqual(['a', 'b'])
+  }
+  // Words of the user in between begin it anew, and one answer of the other makes no round of it.
+  expect(told(on.slice(0, ONE_WAY + 5), { wrote: { b: 11 * MINUTE } })).toMatchObject([{ at: 5 + ONE_WAY }])
+  expect(told([['b', 'a'], ...on.slice(0, ONE_WAY + 1)])).toMatchObject([{ is: 'oneWay', times: ONE_WAY }])
 })

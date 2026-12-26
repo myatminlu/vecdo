@@ -261,7 +261,7 @@ export const BOT_WRITES =
 
 /** What the bot does about tasks that write to each other on and on, after who they are and how often (to-and-fro.ts). */
 export const ROUND_NOTE =
-  'Nothing was held back, and the owner wrote nothing to them meanwhile. See with read_task whether it moves the work ahead. When it does, leave them. When they only answer each other, or a text that one of them read made it write, tell one of them what ends it, or stop the one that writes with stop_task.'
+  'Nothing was held back, and the owner wrote nothing to them meanwhile. See with read_task whether it moves the work ahead. When it does, leave them. When they only answer each other, one starts the other again and again for the same, or a text that one of them read made it write, tell the one that writes what ends it, or stop it with stop_task.'
 
 /** What the events of the bot's own kinds say, after the name of the task. */
 export const BOT_WAKE_STATUS: Record<string, string> = {

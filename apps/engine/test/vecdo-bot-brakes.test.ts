@@ -4,7 +4,7 @@ import { PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
-import { FLOOD, ROUNDS } from '../src/to-and-fro.ts'
+import { ONE_WAY, ROUNDS } from '../src/to-and-fro.ts'
 import { FAILS_IN_A_ROW } from '../src/vecdo-bot.ts'
 import { ended, textOf } from './helpers.ts'
 import {
@@ -619,6 +619,9 @@ test('no message is held back by how many there were, and the bot is told when t
     expect(await ping('Pong')).toContain('Sent.')
     expect(await pong('Ping')).toContain('Sent.')
     clock.ahead += 2 * MINUTE
+    // A message of the bot right before that is no part of it.
+    if (n === ROUNDS - 1)
+      expect(await tell('Write', tool('message_task', { task: 'Ping', message: 'Go on' }))).not.toContain('You wrote')
     // It is told once, and again only after twice as many.
     const told = [ROUNDS, 2 * ROUNDS, 4 * ROUNDS].filter((times) => times <= n).length
     if ([ROUNDS, 2 * ROUNDS, 4 * ROUNDS].includes(n))
@@ -633,12 +636,12 @@ test('no message is held back by how many there were, and the bot is told when t
   )
   // Who and how often, never what they wrote.
   expect(first?.text).not.toContain('Hello')
-  expect(await log('tell')).toHaveLength(50)
+  expect(await log('tell')).toHaveLength(51)
   expect((await log('round')).map(({ text }) => text)).toHaveLength(3)
 }, 180_000)
 
 test('a task that something made write on and on is told to the bot, which stops it, and none of it is refused', async () => {
-  const { tell, plan, project, client, wakesOf, has, chatNamed } = await setup()
+  const { tell, plan, project, client, wakesOf, has, chatNamed, clock } = await setup()
   await client().request('project.access', { id: project.id, access: 'full' })
   const flood = writer(plan, 'Flood')
   plan.tasks.set('Quiet', works)
@@ -646,15 +649,21 @@ test('a task that something made write on and on is told to the bot, which stops
   await tell('Go', newTask(project, 'Flood'))
   await has('Quiet', 'running')
   await has('Flood', 'running')
-  for (let n = 0; n < 35; n++) expect(await flood('Quiet')).toContain('Sent.')
+  // One every two minutes, so nothing tells it by how fast they come.
+  for (let n = 0; n < 35; n++) {
+    expect(await flood('Quiet')).toContain('Sent.')
+    clock.ahead += 2 * MINUTE
+  }
   const rounds = () => wakesOf().flatMap(({ tasks }) => tasks.filter(({ kind }) => kind === 'task.round'))
-  await vi.waitFor(() => expect(rounds()[0]?.detail).toContain(`"Flood" wrote to "Quiet" `), PATIENTLY)
+  await vi.waitFor(() => expect(rounds()).toHaveLength(2), PATIENTLY)
+  expect(rounds().map(({ detail }) => detail)).toEqual(
+    [ONE_WAY, 2 * ONE_WAY].map((times) => `"Flood" wrote to "Quiet" ${times} times`),
+  )
   expect(rounds()[0]?.chatId).toBe((await chatNamed('Flood'))?.id)
-  expect(Number(/ (\d+) times in 10 minutes/.exec(rounds()[0]?.detail ?? '')?.[1])).toBeGreaterThanOrEqual(FLOOD)
   expect(await tell('Stop', tool('stop_task', { task: 'Flood', why: 'It only writes' }))).toContain('Stopped "Flood"')
 }, 180_000)
 
-test('the bot itself writes to one task more than thirty times in a day, and hears when it goes round with it', async () => {
+test('the bot itself writes to one task more than thirty times in a day, and hears that it writes there on and on', async () => {
   const { tell, plan, project, has, clock, wakesOf } = await setup()
   plan.tasks.set('Long', works)
   await tell('Go', newTask(project, 'Long'))
@@ -664,7 +673,7 @@ test('the bot itself writes to one task more than thirty times in a day, and hea
   const said = await tell('Write', uses(...Array.from({ length: 35 }, () => line)))
   expect(said.match(/Sent\. "Long" works now/g)).toHaveLength(35)
   expect(said.match(/You wrote to it \d+ times since the owner last wrote/g)).toEqual(
-    [ROUNDS, 2 * ROUNDS, 4 * ROUNDS].map((times) => `You wrote to it ${times} times since the owner last wrote`),
+    [ONE_WAY, 2 * ONE_WAY].map((times) => `You wrote to it ${times} times since the owner last wrote`),
   )
   // It heard it at once, so nothing wakes it for that.
   clock.ahead += MINUTE
