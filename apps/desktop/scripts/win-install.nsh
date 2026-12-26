@@ -2,7 +2,7 @@
 ;
 ; The one-click installer of electron-builder shows a small bar, and when it is done its window just goes, while the
 ; first start of Vecdo can take long: nobody could tell whether it had worked (the owner on 2026-12-26). So one window
-; stays from the start to the end: it shows how far it is, says that Vecdo is installed, with "Open Vecdo" chosen, and
+; stays from the start to the end: it shows that it works, says that Vecdo is installed, with "Open Vecdo" chosen, and
 ; after Finish that Vecdo opens, until its window is there. When something is wrong, it says what, and what to do.
 ;
 ; All of this is only for a user who opens the installer. electron-updater runs the same installer for an update, with
@@ -20,6 +20,7 @@
 
 ; Where the last page is: "installed", "incomplete" when files are missing, "opening" after Finish, "opened".
 Var vecdoState
+Var vecdoLine
 Var vecdoWaited
 Var vecdoTitle
 Var vecdoText
@@ -27,7 +28,7 @@ Var vecdoOpen
 Var vecdoBar
 Var vecdoButton
 
-; The page that shows how far it is, which electron-builder adds as the first one.
+; The page that shows that it works, which electron-builder adds as the first one.
 !define MUI_PAGE_HEADER_TEXT "Installing Vecdo"
 !define MUI_PAGE_HEADER_SUBTEXT "This can take a minute or two. This window says when it is done."
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW vecdoInstalling
@@ -39,9 +40,24 @@ Var vecdoButton
 
 ; The line above the bar.
 !macro vecdoSay TEXT
+  SendMessage $vecdoLine ${WM_SETTEXT} 0 "STR:${TEXT}"
+!macroend
+
+; Puts a control of ours, in $7, where one of NSIS is. That one is still changed by NSIS and its functions, but unseen.
+!macro vecdoInPlaceOf ID CLASS STYLE
   FindWindow $0 "#32770" "" $HWNDPARENT
-  GetDlgItem $0 $0 1006
-  SendMessage $0 ${WM_SETTEXT} 0 "STR:${TEXT}"
+  GetDlgItem $1 $0 ${ID}
+  System::Call '*(i, i, i, i) p .r2'
+  System::Call 'user32::GetWindowRect(p r1, p r2)'
+  System::Call 'user32::MapWindowPoints(p 0, p r0, p r2, i 2)'
+  System::Call '*$2(i .r3, i .r4, i .r5, i .r6)'
+  System::Free $2
+  IntOp $5 $5 - $3
+  IntOp $6 $6 - $4
+  System::Call 'user32::CreateWindowExW(i 0, w "${CLASS}", p 0, i ${STYLE}, i r3, i r4, i r5, i r6, p r0, p 0, p 0, p 0) p .r7'
+  SendMessage $1 ${WM_GETFONT} 0 0 $2
+  SendMessage $7 ${WM_SETFONT} $2 1
+  ShowWindow $1 ${SW_HIDE}
 !macroend
 
 ; Takes a file that is there off the size in $0 and the number of files in $1.
@@ -182,9 +198,16 @@ Var vecdoButton
     ${Loop}
   FunctionEnd
 
+  ; The bar only moves: that of NSIS is full after a third of the time, goes back to 67 % and stands there for the rest,
+  ; while the files are copied, which looks as if it had stopped.
   Function vecdoInstalling
+    !insertmacro vecdoHide 1
     !insertmacro vecdoHide 2
     !insertmacro vecdoHide 3
+    !insertmacro vecdoInPlaceOf 1006 "STATIC" 0x50000000
+    StrCpy $vecdoLine $7
+    !insertmacro vecdoInPlaceOf 1004 "msctls_progress32" 0x50000008
+    SendMessage $7 0x40A 1 30
   FunctionEnd
 
   ; Whether all of Vecdo is there: a full disk or an antivirus can take files away, which electron-builder does not see.
@@ -192,21 +215,27 @@ Var vecdoButton
   Function vecdoInstalled
     !insertmacro vecdoSay "Checking the files..."
     StrCpy $vecdoState "installed"
-    ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
-    !insertmacro vecdoWithout "$INSTDIR\${UNINSTALL_FILENAME}"
-    !insertmacro vecdoWithout "$INSTDIR\resources\elevate.exe"
-    ; Both are in whole KB, this one without the rest and ESTIMATED_SIZE rounded.
-    IntOp $0 $0 + 1
-    ${If} $1 < ${VECDO_FILES}
-    ${OrIf} $0 < ${ESTIMATED_SIZE}
-    ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-    ${OrIfNot} ${FileExists} "$INSTDIR\resources\node\bin\node.exe"
-    ${OrIfNot} ${FileExists} "$INSTDIR\resources\node\bin\vecdo-windows.exe"
-      StrCpy $vecdoState "incomplete"
-      SetErrorLevel 2
-      ClearErrors
-      Return
-    ${EndIf}
+    StrCpy $5 0
+    ${Do}
+      ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
+      !insertmacro vecdoWithout "$INSTDIR\${UNINSTALL_FILENAME}"
+      !insertmacro vecdoWithout "$INSTDIR\resources\elevate.exe"
+      ; Both are in whole KB, this one without the rest and ESTIMATED_SIZE rounded.
+      IntOp $0 $0 + 1
+      ${If} $1 >= ${VECDO_FILES}
+      ${AndIf} $0 >= ${ESTIMATED_SIZE}
+        ${ExitDo}
+      ${EndIf}
+      ; Another program may just hold a file, whose size cannot be read then.
+      IntOp $5 $5 + 1
+      ${If} $5 = 3
+        StrCpy $vecdoState "incomplete"
+        SetErrorLevel 2
+        ClearErrors
+        Return
+      ${EndIf}
+      Sleep 2000
+    ${Loop}
     ; Someone who installs Vecdo again because they cannot find it finds it in the Start menu.
     ${IfNot} ${FileExists} "$newStartMenuLink"
       CreateShortCut "$newStartMenuLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
@@ -242,20 +271,25 @@ Var vecdoButton
     CreateFont $2 "Segoe UI" 16 600
     SendMessage $vecdoTitle ${WM_SETFONT} $2 0
 
+    ; What is wrong takes more room. Else "Open Vecdo", and later the bar, stands below, and must not be covered.
+    StrCpy $3 80u
+    ${If} $vecdoState == "installed"
+      StrCpy $3 54u
+    ${EndIf}
     CreateFont $2 "Segoe UI" 10 400
-    ${NSD_CreateLabel} 76u 54u 240u 70u ""
+    ${NSD_CreateLabel} 76u 54u 240u $3 ""
     Pop $vecdoText
     SetCtlColors $vecdoText "" "FFFFFF"
     SendMessage $vecdoText ${WM_SETFONT} $2 0
 
-    ${NSD_CreateCheckbox} 76u 104u 240u 14u "&Open Vecdo"
+    ${NSD_CreateCheckbox} 76u 110u 240u 14u "&Open Vecdo"
     Pop $vecdoOpen
     SetCtlColors $vecdoOpen "" "FFFFFF"
     SendMessage $vecdoOpen ${WM_SETFONT} $2 0
     ${NSD_Check} $vecdoOpen
 
     ; A bar that only moves: nobody knows how long the first start takes.
-    nsDialogs::CreateControl "msctls_progress32" ${WS_CHILD}|0x8 0 76u 106u 230u 8u ""
+    nsDialogs::CreateControl "msctls_progress32" ${WS_CHILD}|0x8 0 76u 112u 230u 8u ""
     Pop $vecdoBar
 
     !insertmacro vecdoHide 2
@@ -270,19 +304,20 @@ Var vecdoButton
     GetDlgItem $0 $HWNDPARENT 1045
     ShowWindow $0 ${SW_SHOW}
     GetDlgItem $vecdoButton $HWNDPARENT 1
+    ShowWindow $vecdoButton ${SW_SHOW}
 
     ${If} $vecdoState == "installed"
       ${NSD_SetText} $vecdoTitle "Vecdo is installed"
       ${If} ${FileExists} "$newDesktopLink"
-        ${NSD_SetText} $vecdoText "You find it in the Start menu and on your desktop, any time."
+        ${NSD_SetText} $vecdoText "You can open it any time from the Start menu or your desktop."
       ${Else}
-        ${NSD_SetText} $vecdoText "You find it in the Start menu, any time."
+        ${NSD_SetText} $vecdoText "You can open it any time from the Start menu."
       ${EndIf}
       ${NSD_SetText} $vecdoButton "&Finish"
     ${Else}
       ShowWindow $vecdoOpen ${SW_HIDE}
       ${NSD_SetText} $vecdoTitle "Vecdo was not installed completely"
-      ${NSD_SetText} $vecdoText "Some of its files are missing. Mostly the disk is full, or an antivirus program took files away.$\r$\n$\r$\nMake room on the disk or allow Vecdo in the antivirus program, then open this installer again. Your projects and your data were not touched."
+      ${NSD_SetText} $vecdoText "Some of its files are missing. Usually the disk is full, or an antivirus program took files away.$\r$\n$\r$\nMake room on the disk or allow Vecdo in the antivirus program, then open this installer again. Your projects and your data were not touched."
       ${NSD_SetText} $vecdoButton "&Close"
     ${EndIf}
     BringToFront

@@ -126,21 +126,40 @@ function installedOnce() {
   check(existsSync(startMenu), 'It is in the Start menu')
 }
 
-/** Follows the installer up to its last page, with pictures and how far its bar was. */
+/** What stands over something else in a window, so that a person cannot see it. */
+const covered = ({ parts }) => {
+  const shown = parts.filter((part) => ['Button', 'msctls_progress32'].includes(part.kind) || part.text)
+  return shown.flatMap((one, at) =>
+    shown
+      .slice(at + 1)
+      .filter(
+        ({ place }) =>
+          one.place[0] < place[2] && place[0] < one.place[2] && one.place[1] < place[3] && place[1] < one.place[3],
+      )
+      .map((other) => `"${one.text || one.kind}" and "${other.text || other.kind}"`),
+  )
+}
+
+/** Follows the installer up to its last page, with pictures. Its bar has to be there, and to move, all the time. */
 async function follow(name, words = /Vecdo is installed/) {
   const began = Date.now()
   let taken = 0
   let line = ''
+  let strange = ''
+  const bars = []
   const page = await until(
     `the last page of the installer (${words})`,
     () => {
       const window = installerWindow()
       if (!window) return null
       if (words.test(wordsOf(window))) return window
-      const bar = window.parts.find((part) => part.kind === 'msctls_progress32')
-      const now = `${bar ? Math.round((100 * bar.at) / bar.most) : '-'} % ${wordsOf(window).replaceAll('\n', ' | ')}`
+      const now = wordsOf(window).replaceAll('\n', ' | ')
       if (now !== line) console.log(`  ${((Date.now() - began) / 1000).toFixed(1)} s: ${now}`)
       line = now
+      if (/(Getting ready|Closing Vecdo|Installing Vecdo|Checking the files)\.\.\./.test(now)) {
+        bars.push(window.parts.some((part) => part.kind === 'msctls_progress32' && part.moves))
+        if (window.parts.some((part) => part.kind === 'Button' || /Kb|Files:/.test(part.text))) strange = now
+      }
       if (Date.now() - began > taken * 5000 && taken < 5) shot(`${name}-progress-${++taken}`, window)
       return null
     },
@@ -151,6 +170,10 @@ async function follow(name, words = /Vecdo is installed/) {
   )
   await sleep(500)
   shot(`${name}-end`, page)
+  check(bars.every(Boolean), `A bar moved at each of ${bars.length} looks`)
+  check(!strange, `It showed only its own words, and nothing to press${strange && `: ${strange}`}`)
+  const hidden = covered(installerWindow(words))
+  check(hidden.length === 0, `Nothing covers anything on the last page${hidden.map((one) => `: ${one}`).join('')}`)
   return page
 }
 
@@ -164,7 +187,10 @@ async function finish(name, child, page) {
   press(button(page, /^Finish$/))
   await until('the page to say that Vecdo opens', () => installerWindow(/Opening Vecdo/) || vecdoWindow(), 10)
   const opening = installerWindow(/Opening Vecdo/)
-  if (opening) shot(`${name}-opening`, opening)
+  if (opening) {
+    shot(`${name}-opening`, opening)
+    check(covered(opening).length === 0, 'Nothing covers anything while it opens')
+  }
   const window = await until('the window of Vecdo', () => vecdoWindow(), 180)
   console.log(`  The window of Vecdo came ${((Date.now() - pressed) / 1000).toFixed(1)} s after Finish`)
   const { code } = await ended(child, 'the installer to end')
@@ -189,7 +215,7 @@ const cases = {
     const page = await follow('new')
     installedOnce()
     check(existsSync(desktop), 'It is on the desktop')
-    check(/Start menu and on your desktop/.test(wordsOf(page)), 'The page says where to find it')
+    check(/Start menu or your desktop/.test(wordsOf(page)), 'The page says where to find it')
     await finish('new', child, page)
   },
 

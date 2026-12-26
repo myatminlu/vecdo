@@ -37,6 +37,7 @@ static class Windows {
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Focus focus);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int which);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr window, int what);
   [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint rights, bool inherit, uint process);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder name, ref int size);
@@ -88,14 +89,16 @@ static class Windows {
         GetGUIThreadInfo(thread, ref focus);
         var parts = new List<object>();
         EnumChildWindows(window, (child, more) => {
-          if (!IsWindowVisible(child)) return true;
+          Rect where;
+          if (!IsWindowVisible(child) || !GetWindowRect(child, out where)) return true;
           var what = Kind(child);
           var part = new Dictionary<string, object> {
             { "handle", child.ToInt64() }, { "id", GetDlgCtrlID(child) }, { "kind", what }, { "text", Text(child) },
             { "enabled", IsWindowEnabled(child) }, { "focus", child == focus.Focused },
+            { "place", new[] { where.Left, where.Top, where.Right, where.Bottom } },
           };
           if (what == "Button") part["checked"] = Ask(child, 0x00F0) == 1;
-          if (what == "msctls_progress32") { part["at"] = Ask(child, 0x0408); part["most"] = Ask(child, 0x0407); }
+          if (what == "msctls_progress32") part["moves"] = (GetWindowLong(child, -16) & 8) != 0;
           parts.Add(part);
           return true;
         }, IntPtr.Zero);
