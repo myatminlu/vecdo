@@ -34,6 +34,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: windows-journey
@@ -56,26 +57,26 @@ jobs:
         run: |
           if [ "$VERSION" = "$BEFORE" ]; then ways='["new"]'; else ways='["new", "over"]'; fi
           echo "ways=$ways" >> "$GITHUB_OUTPUT"
-      - if: env.VERSION == ''
+      - if: false
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.commit || github.sha }}
-      - if: env.VERSION == ''
+      - if: false
         uses: pnpm/action-setup@v6
-      - if: env.VERSION == ''
+      - if: false
         uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: pnpm
-      - if: env.VERSION == ''
+      - if: false
         run: pnpm install --frozen-lockfile
       # Not in bash, whose tar takes the C: of a path for a server. The number is one that no release has, so that this
       # Vecdo neither finds a newer one while it is tried, nor is taken for one.
-      - if: env.VERSION == ''
+      - if: false
         run: pnpm win
         env:
           VECDO_VERSION: 99.0.0
-      - if: env.VERSION == ''
+      - if: false
         shell: bash
         run: |
           git log -1 --format='The installer of %H, %s' >> "$GITHUB_STEP_SUMMARY"
@@ -87,6 +88,8 @@ jobs:
         run: |
           get() { gh release download "v$1" --repo "$GITHUB_REPOSITORY" --dir "$2" --pattern "Vecdo-Setup-$1.exe"; }
           mkdir -p "$RUNNER_TEMP/installer" "$RUNNER_TEMP/before"
+          # Vecdo is as in that run: only the journey changed since then.
+          gh run download 51912662294 --repo "$GITHUB_REPOSITORY" --name journey-installer --dir "$RUNNER_TEMP/installer"
           if [ -n "$VERSION" ]; then get "$VERSION" "$RUNNER_TEMP/installer"; fi
           get "$BEFORE" "$RUNNER_TEMP/before"
       - uses: actions/upload-artifact@v7
