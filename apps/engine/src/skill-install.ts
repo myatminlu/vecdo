@@ -18,7 +18,7 @@ import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } fro
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
 import { type Guard, gitProgram } from './guard.ts'
 import { renameInto, renameOver } from './own-files.ts'
-import { linkFolder, linkTargetOf, samePath, sshCommand } from './platform.ts'
+import { linkFolder, linkTargetOf, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { execFile } from './processes.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -830,9 +830,10 @@ function runGit(args: string[], cwd: string): Promise<string> {
       args,
       {
         ...{ cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000 },
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() },
+        env: { ...process.env, ...serverEnv() },
       },
-      (error, stdout, stderr) => (error ? fail(new Error(String(stderr || error.message))) : done(String(stdout))),
+      (error, stdout, stderr) =>
+        error ? fail(new Error(whatGitSaid(String(stderr)) || error.message)) : done(String(stdout)),
     ),
   )
 }

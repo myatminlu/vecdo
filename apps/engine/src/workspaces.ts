@@ -59,7 +59,7 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { isInside, isWindows, realPath, sameIn, samePath, sshCommand } from './platform.ts'
+import { isInside, isWindows, realPath, sameIn, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
@@ -138,8 +138,6 @@ const START_FETCH_MS = 10_000
 const PREFETCH_FRESH_MS = 15_000
 /** Minimum gap between repeated explicit prefetches of the same branch (e.g. mount + immediate window focus). */
 const PREFETCH_COOLDOWN_MS = 1_500
-/** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
-const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 /** How long a fetch of all branches may take, like the first one of a large repository over a slow connection. */
 const SYNC_FETCH_MS = 60_000
 /** Opening the menu of branches this soon after a fetch of all branches that worked asks the server nothing. */
@@ -389,9 +387,13 @@ export class Workspaces {
 
   /**
    * Clones a repository into a new folder and adds it. Git asks nobody for a password here: a repository that needs a
-   * login works when git has one already, like in the keychain or with an SSH key.
+   * login works when git has one already, like in the keychain or with an SSH key. Only when the user asked for it in the
+   * app (`userAsked`), and git has a window of its own for that, like on Windows, they sign in there.
    */
-  async cloneProject({ id, url, path, repositoryOf }: Params<'project.clone'>): Promise<Project> {
+  async cloneProject(
+    { id, url, path, repositoryOf }: Params<'project.clone'>,
+    { userAsked = false } = {},
+  ): Promise<Project> {
     const owner = repositoryOf ? this.#store.getProject(repositoryOf) : null
     if (owner && sameIn(owner.repositories, path)) return owner // the same request again
     const known = this.#store.listProjects().find((project) => project.id === id)
@@ -403,12 +405,12 @@ export class Workspaces {
     await this.#haveGit()
     try {
       await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
-        env: { ...process.env, ...serverEnv() },
+        env: { ...process.env, ...serverEnv({ userAsked }) },
         timeout: CLONE_TIMEOUT_MS,
       })
     } catch (error) {
       rmSync(path, { recursive: true, force: true }) // what a broken clone left
-      const said = (error as { stderr?: string }).stderr?.trim() || String(error)
+      const said = whatGitSaid((error as { stderr?: string }).stderr ?? '') || String(error)
       throw new RequestError('invalid', `The repository could not be cloned: ${said}`)
     }
     if (owner) return this.setRepositories(owner.id, [...owner.repositories, path])

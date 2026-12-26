@@ -199,6 +199,21 @@ export function sshCommand(): string {
 }
 
 /**
+ * With these the git of the engine talks to a server without asking anybody, so that it never waits for a password, a
+ * host key or a window: without the last, the Git Credential Manager, which comes with Git for Windows, opens "Connect to
+ * GitHub" in front of the user, also for a fetch in the background. What it keeps of an earlier sign-in still counts.
+ * `userAsked`: the user just asked for exactly this themselves, and that window is how they sign in for it.
+ */
+export function serverEnv({ userAsked = false } = {}): Record<string, string> {
+  const quiet = { GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() }
+  return userAsked ? quiet : { ...quiet, GCM_INTERACTIVE: 'never' }
+}
+
+/** What git said, without the line of its credential manager that it may not ask: the next one says what is missing. */
+export const whatGitSaid = (said: string): string =>
+  said.replace(/^.*user interactivity has been disabled.*(?:\r?\n|$)/gim, '').trim()
+
+/**
  * The folders of the programs of the system, which only an administrator can change: never a folder of PATH that the
  * user may write in, and so an agent outside the guard, like ~/.local/bin or /opt/homebrew/bin. NixOS has its own.
  */

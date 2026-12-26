@@ -10,9 +10,15 @@ import {
   startsAtLogin,
 } from '../src/main/start-at-login.ts'
 
-const PATH = 'C:\\Users\\Ann\\AppData\\Local\\Programs\\Vecdo\\Vecdo.exe'
+const PATH = 'C:\\Users\\Ann Lee\\AppData\\Local\\Programs\\Vecdo\\Vecdo.exe'
 
-/** What Windows keeps, as Electron says it. `ruled`: a rule of the computer keeps it as it is. */
+/** The program of a line, as Electron reads it: up to the first space outside quotes. */
+const programOf = (line = '') => /^"([^"]*)"|^\S+/.exec(line)?.[1] ?? line.split(' ')[0]
+
+/**
+ * What Windows keeps, as Electron 45 says it on a real one: `openAtLogin` only of an entry with the id of the app, and the
+ * others by the program that they start. `ruled`: a rule of the computer keeps it as it is.
+ */
 function windows({ ruled = false } = {}) {
   const set: Settings[] = []
   let entry: Settings | null = null
@@ -23,10 +29,9 @@ function windows({ ruled = false } = {}) {
       entry = entry && { ...entry, enabled: false }
     },
     items: {
-      getLoginItemSettings: (asked?: { path?: string; args?: string[] }) => {
-        const same = entry?.path === asked?.path && entry?.args?.join() === asked?.args?.join()
-        const on = entry !== null && same
-        return { openAtLogin: on, executableWillLaunchAtLogin: on && entry?.enabled === true } as LoginItemSettings
+      getLoginItemSettings: (asked?: { path?: string }) => {
+        const found = entry?.path === programOf(asked?.path) ? [{ name: entry?.name, enabled: entry?.enabled }] : []
+        return { openAtLogin: false, launchItems: found } as LoginItemSettings
       },
       setLoginItemSettings: (settings: Settings) => {
         set.push(settings)

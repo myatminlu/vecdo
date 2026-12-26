@@ -17,10 +17,14 @@ export const startedInBackground = (argv = process.argv, platform = process.plat
 
 type LoginItems = Pick<App, 'getLoginItemSettings' | 'setLoginItemSettings'>
 
-/** Whether Windows starts the program at `path`, as far as the user has not turned it off in the Task Manager. */
+/**
+ * Whether Windows starts the program at `path`, as far as the user has not turned it off in the Task Manager. Electron
+ * reads this path as the line of a command, so without quotes it would end at a space, like that in the name of a user.
+ * Its `openAtLogin` looks for an entry with the id of the app, not with this name, and is never true here.
+ */
 export function startsAtLogin(items: LoginItems, path: string): boolean {
-  const { openAtLogin, executableWillLaunchAtLogin } = items.getLoginItemSettings({ path, args: [IN_BACKGROUND] })
-  return openAtLogin && executableWillLaunchAtLogin
+  const { launchItems } = items.getLoginItemSettings({ path: `"${path}"` })
+  return launchItems.some(({ name, enabled }) => name === LOGIN_NAME && enabled)
 }
 
 /** Turns it on or off, and gives how it is then: a rule of the computer can keep it as it was. */

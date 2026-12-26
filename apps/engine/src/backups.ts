@@ -26,7 +26,7 @@ import { envFilesIn, stampOf } from './env-files.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { copyTree, digestOf, lookAtTree, NotKept, readTree, sameTree, type TreeEntry, tooBig } from './kept-files.ts'
 import { copyOwn, readOwn, removeTree, writeOwn } from './own-files.ts'
-import { freeOn, isInside, sshCommand } from './platform.ts'
+import { freeOn, isInside, serverEnv } from './platform.ts'
 import { type Goes, isTemporary, SHARED, sharedWhy } from './policy.ts'
 import { execFile } from './processes.ts'
 import { backupOf, type KeptRow, type Store } from './store.ts'
@@ -1665,9 +1665,6 @@ const KEPT_REFS = 'refs/vecdo/kept/'
 
 /** How long git may talk to a server for a backup. */
 const SERVER_MS = 60_000
-
-/** Git talks to a server without asking for anything, so that it never waits for a password or a host key. */
-const serverEnv = () => ({ GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() })
 
 /** How much Vecdo keeps of what commands take away, as the owner decided on 2026-12-19. */
 export interface KeepLimits {
