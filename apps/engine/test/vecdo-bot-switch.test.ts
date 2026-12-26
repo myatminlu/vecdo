@@ -111,7 +111,7 @@ test('in their own words, all tasks go on with another login, model and effort, 
   // The one that works goes on in its turn, the one at a limit does not wait for that any more, and nothing else starts.
   await vi.waitFor(async () => {
     expect((await now('Working')).lastTurn).toMatchObject({ accountId: world.tech, model: 'opus-new', effort: 'xhigh' })
-    expect((await now('Limited')).lastTurn).toMatchObject({ accountId: world.tech, status: 'running' })
+    expect((await now('Limited')).lastTurn).toMatchObject({ accountId: world.tech, model: 'opus-new' })
   }, PATIENTLY)
   const switched = (await world.eventsOf(working.id)).flatMap(({ event }) =>
     event.type === 'account.switched' ? [event.by] : [],
@@ -133,10 +133,11 @@ test('in their own words, all tasks go on with another login, model and effort, 
 })
 
 test('those that work do not all begin again in one moment', async () => {
-  const { plan, tell, task, has, eventsOf } = await switchWorld()
+  const { plan, tell, task, typesOf, eventsOf } = await switchWorld()
   plan.tasks.set('Work', works)
   const both = [await task('First', 'Work on it'), await task('Second', 'Work on it')]
-  for (const name of ['First', 'Second']) await has(name, 'running')
+  // One whose agent has not begun yet begins with the other login at once.
+  for (const { id } of both) await vi.waitFor(async () => expect(await typesOf(id)).toContain('text.delta'), PATIENTLY)
   await tell(ALL, switches(EVERYTHING))
   const at = await vi.waitFor(async () => {
     const all = (await Promise.all(both.map(({ id }) => eventsOf(id)))).flat()
