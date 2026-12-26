@@ -168,6 +168,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  ownBranches,
   passed,
   pauseRequests,
   preferences,
@@ -2260,6 +2261,7 @@ export class Store {
       const set = { projectId, path, branch, base, copy, repositories: [] }
       tx.update(workspaces).set(set).where(eq(workspaces.id, id)).run()
       tx.delete(madeBranches).where(eq(madeBranches.workspaceId, id)).run()
+      tx.delete(ownBranches).where(eq(ownBranches.workspaceId, id)).run()
     })
     const workspace = this.getWorkspace(id)
     this.#changed({ kind: 'workspace', workspace })
@@ -2338,6 +2340,29 @@ export class Store {
         .run()
       for (const branch of new Set(branches)) tx.insert(madeBranches).values({ workspaceId, path, branch }).run()
     })
+  }
+
+  /** The branches that the engine saw a task make itself, or all tasks (own-branches.ts). */
+  ownBranches(workspaceId?: string): (typeof ownBranches.$inferSelect)[] {
+    const whose = workspaceId === undefined ? undefined : eq(ownBranches.workspaceId, workspaceId)
+    return this.#db.select().from(ownBranches).where(whose).all()
+  }
+
+  /** One of them, since the first turn that had it. */
+  addOwnBranch(branch: typeof ownBranches.$inferInsert): void {
+    this.#db.insert(ownBranches).values(branch).onConflictDoNothing().run()
+  }
+
+  /** Forgets those of a task that are not among these any more. */
+  keepOwnBranches(workspaceId: string, there: string[]): void {
+    const those = this.ownBranches(workspaceId).filter(({ branch }) => !there.includes(branch))
+    for (const { path, branch } of those) {
+      const which = [eq(ownBranches.workspaceId, workspaceId), eq(ownBranches.path, path)]
+      this.#db
+        .delete(ownBranches)
+        .where(and(...which, eq(ownBranches.branch, branch)))
+        .run()
+    }
   }
 
   /** A task that goes on on another branch. What it started from no longer counts. */

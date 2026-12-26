@@ -358,6 +358,20 @@ export class GitHub {
     return pullOf(data)
   }
 
+  /** When a pull request was opened. */
+  async openedAt(repo: string, number: number): Promise<number | null> {
+    return Date.parse(textOf(asRecord(await this.#api(repo, `pulls/${number}`)).created_at)) || null
+  }
+
+  /** When a branch was made on the server last, and by whom. `null`: GitHub does not say it. */
+  async branchMade(repo: string, branch: string): Promise<{ at: number; by: string } | null> {
+    const ref = encodeURIComponent(`refs/heads/${branch}`)
+    const made = await this.#api(repo, `activity?ref=${ref}&activity_type=branch_creation&per_page=1`)
+    const [{ timestamp, actor } = {}] = listOf(made)
+    const at = Date.parse(textOf(timestamp))
+    return at ? { at, by: textOf(asRecord(actor).login) } : null
+  }
+
   /** The files that a pull request changes: how many, and the first hundred of them, which is all that `gh` says. */
   async filesOf(repo: string, number: number): Promise<{ count: number; paths: string[] }> {
     const said = await this.#gh(['pr', 'view', String(number), '--repo', repo, '--json', 'changedFiles,files'])

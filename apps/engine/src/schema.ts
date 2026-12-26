@@ -197,6 +197,24 @@ export const madeBranches = sqliteTable(
   (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
 )
 
+/**
+ * The branches of which the engine saw that a task made them itself and stood on them, so that a pull request from one
+ * can be the task's own (own-branches.ts). Unlike those above, they open nothing in a guard.
+ */
+export const ownBranches = sqliteTable(
+  'own_branch',
+  {
+    workspaceId: text('workspace_id')
+      .notNull()
+      .references(() => workspaces.id),
+    path: text().notNull(),
+    branch: text().notNull(),
+    /** When the turn began in which it was made: it was not there before. */
+    since: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.path, t.branch] })],
+)
+
 export const chats = sqliteTable(
   'chat',
   {

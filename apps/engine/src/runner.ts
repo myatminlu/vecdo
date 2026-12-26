@@ -154,6 +154,7 @@ import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
+import type { OwnBranches } from './own-branches.ts'
 import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
@@ -476,6 +477,7 @@ const ROOM_LOOK_MS = 5_000
 export class Runner {
   readonly #store: Store
   readonly #workspaces: Workspaces
+  readonly #ownBranches: Pick<OwnBranches, 'begins' | 'ended'>
   readonly #context: Context
   readonly #decisions: Decisions
   readonly #adapters: Adapters
@@ -553,6 +555,8 @@ export class Runner {
   constructor(parts: {
     store: Store
     workspaces: Workspaces
+    /** Which branches tasks make themselves, which it sees before and after each turn. */
+    ownBranches: Pick<OwnBranches, 'begins' | 'ended'>
     context: Context
     decisions: Decisions
     adapters: Adapters
@@ -588,6 +592,7 @@ export class Runner {
   }) {
     this.#store = parts.store
     this.#workspaces = parts.workspaces
+    this.#ownBranches = parts.ownBranches
     this.#context = parts.context
     this.#decisions = parts.decisions
     this.#adapters = parts.adapters
@@ -973,7 +978,7 @@ export class Runner {
     }
     const account = this.#mayWork(params, byHand)
     const { workspaceId } = this.#store.getChat(params.chatId)
-    const { path: cwd, branch } = this.#store.getWorkspace(workspaceId)
+    const { path: cwd, branch, copy } = this.#store.getWorkspace(workspaceId)
     const folders = this.#workspaces.folders(workspaceId)
     // A task that goes on after a pause may do what its paused turn could: what the user wrote keeps the rights of the
     // user, and what Vecdo sent, like the run of an automation that only reports, keeps its limits.
@@ -1057,6 +1062,7 @@ export class Runner {
         : [{ path: cwd, branch }, ...repositories].flatMap(
             ({ path, branch }) => gitAtStart(path, [branch, ...made(path)]) ?? [],
           )
+    if (!readOnly && !copy) this.#ownBranches.begins(turn)
     const input = {
       ...{ model: params.model, effort: params.effort ?? null, cwd, writable, readOnly, unguarded, key: null },
       ...{ led, onlyHub: bot, docker: readOnly ? null : this.#dockerOf(turn) },
@@ -1120,6 +1126,8 @@ export class Runner {
         .settleEnv(turn)
         .catch((error) => console.error(`What became of the env files after turn ${turn.id} could not be told`, error))
         .then(() => this.#gitAfter(turn, workspaceId, gitBefore))
+        .then(() => this.#ownBranches.ended(turn.id))
+        .catch((error) => console.error(`Which branch turn ${turn.id} made could not be told`, error))
       return looked
     }
     const { promise: left, resolve: goOnWithout } = Promise.withResolvers<void>()

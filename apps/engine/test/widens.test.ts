@@ -221,6 +221,21 @@ test('words of the user have to name it, where a line that they asked for brings
   )
 })
 
+test('a merge without a name is looked at by the branch that the folder is on, as gh takes it', async () => {
+  const change = repository({ 'CLAUDE.md': 'a\n' }, { 'CLAUDE.md': 'b\n' })
+  const which = async (line: string) => {
+    const { line: ofLine, github } = setup(change, { says: 'no' })
+    expect(await ofLine(line)).toContain(CHANGES_RIGHTS)
+    return github.pullRequestOf.mock.calls as unknown[]
+  }
+  git(change.path, 'switch', '--quiet', '-c', 'next')
+  expect(await which('gh pr merge --merge')).toEqual([['me/shop', 'next']])
+  expect(await which('gh pr merge 12 --merge')).toEqual([['me/shop', '12']])
+  // On none, that of its task.
+  git(change.path, 'switch', '--quiet', '--detach')
+  expect(await which('gh pr merge --merge')).toEqual([['me/shop', 'vecdo/shop']])
+})
+
 test('a merge by a tool or by a button on a site is looked at as one of a line is', async () => {
   const rights = repository({ 'CLAUDE.md': 'a\n' }, { 'CLAUDE.md': 'b\n' })
   for (const [given, repo, which] of [
