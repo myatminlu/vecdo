@@ -242,6 +242,8 @@ test('what is written while the agent works goes to it without stopping it, or w
 
   await send('a b c d e f g h i j k l m n o p q r s t u v')
   await sees('esc to stop')
+  // Its agent has begun: what no agent had begun with comes again itself.
+  await sees(/t u v\s[\s\S]*a b c/)
   await send('not any more')
   await sees(/not any more\s+It takes this in/)
   terminal.type(ESC)

@@ -171,9 +171,12 @@ test('what no agent had begun with comes again with its files, however many turn
   await ended(events, 2)
   await send(id, CONTINUE)
   await ended(events, 3)
-  broken = false
+  // Sent once more, like with "Try again": it comes once.
   await send(id, 'And the wall')
   await ended(events, 4)
+  broken = false
+  await send(id, 'And the wall')
+  await ended(events, 5)
 
   const { text = '', attachments = [] } = inputs.at(-1) ?? {}
   const places = ['Paint the door', 'Like this', 'door.png: ', 'This comes now:', 'And the wall'].map((words) => {
@@ -189,7 +192,7 @@ test('what no agent had begun with comes again with its files, however many turn
 
   // This one took it all up, so nothing of it comes a second time.
   await send(id, 'Thanks')
-  await ended(events, 5)
+  await ended(events, 6)
   expect(inputs.at(-1)?.text).toBe('Thanks')
   expect(inputs.at(-1)?.attachments).toEqual([])
 })

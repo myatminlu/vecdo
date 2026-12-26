@@ -431,6 +431,11 @@ interface Said {
 /** A message that is stored already and that its agent may not have got. */
 type Stored = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 
+/** What makes a message the same as another one: its words, with the files and folders that came with it. */
+type Sent = Pick<Stored, 'text' | 'attachments' | 'folders'>
+const sentAs = ({ text, attachments = [], folders = [] }: Sent): string =>
+  JSON.stringify([text, attachments.map(({ name, size }) => [name, size]), folders.map(({ path }) => path)])
+
 /** Who wrote such a message, as far as its agent is told. */
 const byOf = ({ byBot, byVoice, letDo, byTask }: Stored): TurnBy =>
   byBot ? 'bot' : byVoice ? 'voice' : letDo ? 'letDo' : byTask ? 'task' : 'user'
@@ -975,7 +980,7 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const { before, late } = this.#before(params.chatId)
+    const { before, late } = this.#before(params.chatId, { text: params.text, attachments: files, folders: shared })
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
       : (by === 'automation' || typeof by === 'object' ? note : '') +
@@ -1412,19 +1417,21 @@ export class Runner {
   /**
    * What happened since the agent with a conversation was last here, to be said in front of the next message. It knows
    * how things are before that message, so that a switch to another agent meanwhile can ask for that one too. With what
-   * was written for turns that ended before any agent had begun with them, and `late`, the files of that.
+   * was written for turns that ended before any agent had begun with them, and `late`, the files of that. `now`: that
+   * message, which may be one of them, sent once more.
    */
-  #before(chatId: string): { before: (session: Session | null) => string; late: Kept[] } {
+  #before(chatId: string, now: Sent): { before: (session: Session | null) => string; late: Kept[] } {
     const { lastTurn: newest, workspaceId, continues } = this.#store.getChat(chatId)
     // The agent of a chat of a CLI still thinks it works in the folder of that chat.
     const here = (session: Session | null) =>
       continues && session ? continuedHere(continues.path, this.#store.getWorkspace(workspaceId)) : ''
     if (!newest) return { before: here, late: [] }
     const turns = this.#store.listTurns(workspaceId)
-    const missed = this.#missed(turns.filter((turn) => turn.chatId === chatId))
+    const own = turns.filter((turn) => turn.chatId === chatId)
+    const missed = this.#missed(own, now)
     const neverRan = new Set(missed.map(({ turn }) => turn.id))
     // The last one that an agent had begun with: that is as far as it knows.
-    const lastTurn = turns.findLast((turn) => turn.chatId === chatId && !neverRan.has(turn.id))
+    const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
     const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
     const again = (said: Stored[]) => said.flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
@@ -1462,10 +1469,13 @@ export class Runner {
 
   /**
    * The last turns of a chat, `own`, that ended before any agent had begun with them, like while they waited until the
-   * computer has room (`#untilRoom`), oldest first, with what was written for each: its agent has no word of that. Vecdo
-   * Bot begins anew each time, and is told of what it did not get in its own way (vecdo-bot.ts).
+   * computer has room (`#untilRoom`), oldest first, with what was written for each: its agent has no word of that. What
+   * was sent again after it, also with `now`, is there only once, in its newest place. Vecdo Bot begins anew each time,
+   * and is told of what it did not get in its own way (vecdo-bot.ts).
    */
-  #missed(own: Turn[]) {
+  #missed(own: Turn[], now: Sent) {
+    const sent = new Set([sentAs(now)])
+    const isNew = (event: Stored) => !sent.has(sentAs(event)) && sent.add(sentAs(event))
     const missed: { turn: Turn; events: TurnEvent[]; said: Stored[] }[] = []
     for (const turn of own.toReversed()) {
       if (turn.status === 'finished' || turn.status === 'running' || this.#isBot(turn.chatId)) break
@@ -1475,7 +1485,8 @@ export class Runner {
         event.type === 'decision.asked' && this.#store.findDecision(event.decisionId)?.category !== 'spend'
       if (isTakenUp(events) || events.some(asks)) break
       const started = events.filter((event) => event.type === 'turn.started')
-      missed.unshift({ turn, events, said: [...started, ...unreadIn(events)] })
+      const said = [...started, ...unreadIn(events)].toReversed().filter(isNew)
+      missed.unshift({ turn, events, said: said.toReversed() })
     }
     return missed
   }
