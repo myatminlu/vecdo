@@ -1,6 +1,7 @@
 import { createTask, taskTitle } from '@vecdo/client'
 import { type Account, ago, EFFORT_NAMES, type GithubRepo, type Project, type ProjectBranch } from '@vecdo/protocol'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { below, folderOf, lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
 import { Mark } from '../appearance/Brand.tsx'
 import iconBranch from '../assets/icon-branch.svg'
@@ -270,7 +271,7 @@ export const NewConversation = memo(function NewConversation({
   /** A repository of the GitHub account, cloned next to the folder of the project as another repository of it. */
   const cloneRepository = async (repo: GithubRepo) => {
     if (!project || cloningNow.includes(repo.url)) return
-    const path = `${project.path.replace(/\/[^/]+$/, '')}/${repositoryName(repo.url)}`
+    const path = below(folderOf(project.path), repositoryName(repo.url))
     setProblem(null)
     setCloningNow((now) => [...now, repo.url])
     try {
@@ -494,7 +495,7 @@ export const NewConversation = memo(function NewConversation({
   ]
 
   // Where the folders of this product are, so that a repository of GitHub that is one of them is not offered twice.
-  const parent = project ? project.path.replace(/\/[^/]+$/, '') : ''
+  const parent = project ? folderOf(project.path) : ''
   const ofProduct = new Set([project?.path ?? '', ...(project?.repositories ?? [])])
   const onMac = recentProjects(data.projects).filter((other) => other.git && !ofProduct.has(other.path))
   const known = new Set(data.projects.map(({ path }) => path))
@@ -506,7 +507,7 @@ export const NewConversation = memo(function NewConversation({
       rows: [project?.path ?? '', ...(project?.repositories ?? [])].filter(Boolean).map((path, index) => ({
         key: path,
         icon: iconRepository,
-        name: path.split('/').filter(Boolean).at(-1) ?? path,
+        name: lastName(path),
         // The whole name, and where it is under it: repositories of different products are often called alike.
         under: shortPath(path, home),
         detail: index === 0 ? 'main' : undefined,

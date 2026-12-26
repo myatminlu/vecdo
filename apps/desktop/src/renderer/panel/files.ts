@@ -1,4 +1,5 @@
 import type { FileEntry } from '@vecdo/protocol'
+import { lastName } from '../../shared/paths.ts'
 
 // The file tree of the tool panel, without React, so that tests can check it.
 
@@ -66,9 +67,6 @@ export const isSameFile = (a: TaskFile | null, b: TaskFile | null) =>
 
 /** A key for React that differs for files of the same path in different repositories. */
 export const fileKey = ({ repository, path }: TaskFile) => (repository ? `${repository}\n${path}` : path)
-
-/** The last part of a path, like the name of a repository. */
-export const lastName = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path
 
 /** A folder of a task, for the tool panel: its own first, then those of other repositories, each with its name. */
 export interface TaskFolder {

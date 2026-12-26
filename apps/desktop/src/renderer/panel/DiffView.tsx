@@ -1,5 +1,6 @@
 import type { About } from '@vecdo/protocol'
 import { useContext, useEffect, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import iconFile from '../assets/icon-file-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import { Button, Icon } from '../parts/parts.tsx'
@@ -9,7 +10,7 @@ import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../
 import { ChangedLines } from './ChangesTool.tsx'
 import styles from './DiffView.module.css'
 import { aboutLines, type DiffLine, diffLines, fileLines } from './diff.ts'
-import { lastName, type TaskFile } from './files.ts'
+import type { TaskFile } from './files.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 

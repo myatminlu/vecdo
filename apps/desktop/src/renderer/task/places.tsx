@@ -1,9 +1,9 @@
 import type { ArtifactKind, Located } from '@vecdo/protocol'
 import { createContext, useContext, useEffect, useReducer } from 'react'
 import { revealLabel } from '../../shared/files.ts'
+import { below, lastName } from '../../shared/paths.ts'
 import { bridge } from '../engine.ts'
 import type { TaskFile } from '../panel/files.ts'
-import { lastName } from '../panel/files.ts'
 import type { Locator } from './paths.ts'
 import { whereOf } from './paths.ts'
 import type { PlaceInTask, TaskPlace } from './steps.ts'
@@ -21,7 +21,7 @@ export const REVEAL_LABEL = revealLabel(bridge?.platform)
 export function diskPathOf(places: TaskPlace[], repository: string | null, path: string): string | null {
   const place = places.find((known) => known.repository === repository)
   if (!place) return null
-  return path ? `${place.path}/${path}` : place.path
+  return path ? below(place.path, path) : place.path
 }
 
 /** What can be done with a file or folder of the task from outside the app: show it, and copy where it is. */

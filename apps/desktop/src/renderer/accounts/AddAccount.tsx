@@ -8,6 +8,7 @@ import choiceKey from '../assets/choice-key.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
+import { theKeychain } from '../where.ts'
 import styles from './AddAccount.module.css'
 import { connectLogin } from './connect.ts'
 import { signInsToOffer } from './plan.ts'
@@ -190,7 +191,7 @@ export function AddAccount({
         )}
         <p className={styles.how}>
           {kind === 'key'
-            ? 'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.'
+            ? `The key goes into ${theKeychain()} of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.`
             : kind === 'antigravity'
               ? `${agent} has one login for this computer, the one of its own app. Vecdo never sees your password.`
               : isAdditional

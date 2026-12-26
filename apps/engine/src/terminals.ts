@@ -18,7 +18,7 @@ const BEHIND_BYTES = 1024 * 1024
 const CATCH_UP_MS = 50
 /** A terminal that no client has open ends after this, so a lost connection can come back to it. */
 const ALONE_MS = 10 * 60_000
-/** A shell that does not end on the hangup of a close is killed after this. */
+/** A shell that does not end on the hangup of a close is killed after this. On Windows it counts as ended then. */
 const KILL_AFTER_MS = 3_000
 
 /** A client that has terminals open. */
@@ -38,9 +38,14 @@ interface Terminal {
   gathering: NodeJS.Timeout | null
   waiting: NodeJS.Timeout | null
   alone: NodeJS.Timeout | null
+  /** The size of the client. On Windows the shell gets it only once it has shown something, see `#resize`. */
+  size: { cols: number; rows: number }
+  hasShown: boolean
   /** Set by `close`. Clients then hear that it was closed, whatever the shell does on the hangup. */
   closing: NodeJS.Timeout | null
   ended: Promise<void>
+  /** Tells everybody that it has ended, once. */
+  end: (exitCode: number | null) => void
 }
 
 /**
@@ -85,7 +90,7 @@ export class Terminals {
     terminal.viewers.add(viewer)
     if (terminal.alone) clearTimeout(terminal.alone)
     terminal.alone = null
-    if (known) known.pty.resize(cols, rows)
+    if (known) this.#resize(known, cols, rows)
     return { output: terminal.recent }
   }
 
@@ -94,7 +99,20 @@ export class Terminals {
   }
 
   resize(id: string, cols: number, rows: number): void {
-    this.#get(id).pty.resize(cols, rows)
+    this.#resize(this.#get(id), cols, rows)
+  }
+
+  /**
+   * Tells the shell its size. One that has ended a moment ago, which only its `exit` tells, has none any more. node-pty
+   * says so with an error, on Windows also later, for what waited there until the shell showed something first. That one
+   * nothing hears, and it would end the engine with every task.
+   */
+  #resize(terminal: Terminal, cols: number, rows: number): void {
+    terminal.size = { cols, rows }
+    if (isWindows && !terminal.hasShown) return
+    try {
+      terminal.pty.resize(cols, rows)
+    } catch {}
   }
 
   /**
@@ -104,8 +122,13 @@ export class Terminals {
   close(id: string): void {
     const terminal = this.#open.get(id)
     if (!terminal || terminal.closing) return
-    terminal.closing = setTimeout(() => terminal.pty.kill('SIGKILL'), KILL_AFTER_MS)
+    // On Windows node-pty ends every program of the terminal itself, and has no signal to end them harder: asked for one it
+    // throws, here in a timer, where nothing hears it and the engine ends.
+    const forSure = () => (isWindows ? terminal.end(null) : terminal.pty.kill('SIGKILL'))
+    terminal.closing = setTimeout(forSure, KILL_AFTER_MS)
     terminal.closing.unref()
+    // A shell that waits for a slow client cannot end either, also not when it is killed.
+    this.#goOn(terminal)
     terminal.pty.kill()
   }
 
@@ -167,29 +190,33 @@ export class Terminals {
     if (!existsSync(cwd)) throw new RequestError('not_found', `The folder of this task is gone: ${cwd}`)
     const [file = '/bin/sh', ...args] = this.#shell
     const pty = spawn(file, args, { name: 'xterm-256color', cols, rows, cwd, env: environment() })
-    let end = () => {}
+    const { promise: ended, resolve } = Promise.withResolvers<void>()
     const terminal: Terminal = {
       ...{ pty, workspaceId, recent: '', unsent: '', viewers: new Set<Viewer>() },
       ...{ gathering: null, waiting: null, alone: null, closing: null },
-      ended: new Promise<void>((resolve) => {
-        end = resolve
-      }),
+      ...{ size: { cols, rows }, hasShown: false, ended },
+      end: (exitCode) => {
+        if (this.#open.get(id) !== terminal) return
+        this.#flush(id, terminal)
+        const timers = [terminal.gathering, terminal.waiting, terminal.alone, terminal.closing]
+        for (const timer of timers) if (timer) clearTimeout(timer)
+        this.#open.delete(id)
+        // A shell like zsh ends with a code of its own on the hangup of a close.
+        for (const viewer of terminal.viewers) viewer.exited(id, terminal.closing ? null : exitCode)
+        resolve()
+      },
     }
     this.#open.set(id, terminal)
+    // An error of its pipes, like when they close while it still writes, is thrown where nothing hears it, unless somebody
+    // listens. The shell has ended then, which `exit` tells.
+    const pipes = pty as unknown as NodeJS.EventEmitter
+    pipes.on('error', () => {})
     pty.onData((data) => {
       terminal.recent = keepEnd(terminal.recent + data)
       terminal.unsent += data
       terminal.gathering ??= setTimeout(() => this.#flush(id, terminal), GATHER_MS)
     })
-    pty.onExit(({ exitCode, signal }) => {
-      this.#flush(id, terminal)
-      const timers = [terminal.gathering, terminal.waiting, terminal.alone, terminal.closing]
-      for (const timer of timers) if (timer) clearTimeout(timer)
-      this.#open.delete(id)
-      // A shell like zsh ends with a code of its own on the hangup of a close.
-      for (const viewer of terminal.viewers) viewer.exited(id, terminal.closing || signal ? null : exitCode)
-      end()
-    })
+    pty.onExit(({ exitCode, signal }) => terminal.end(signal ? null : exitCode))
     return terminal
   }
 
@@ -197,17 +224,31 @@ export class Terminals {
     if (terminal.gathering) clearTimeout(terminal.gathering)
     terminal.gathering = null
     if (!terminal.unsent) return
-    for (const viewer of terminal.viewers) viewer.output(id, terminal.unsent)
+    if (!terminal.hasShown) {
+      terminal.hasShown = true
+      const { cols, rows } = terminal.size
+      if (cols !== terminal.pty.cols || rows !== terminal.pty.rows) this.#resize(terminal, cols, rows)
+    }
+    const isBehind = () => [...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)
+    // What it still writes while it closes does not go to a client that is behind: only its end does.
+    const { unsent } = terminal
     terminal.unsent = ''
+    if (terminal.closing && isBehind()) return
+    for (const viewer of terminal.viewers) viewer.output(id, unsent)
     // The shell waits until slow clients have caught up, instead of filling the memory.
-    if (terminal.waiting || ![...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
+    if (terminal.waiting || terminal.closing || !isBehind()) return
     terminal.pty.pause()
     terminal.waiting = setInterval(() => {
-      if ([...terminal.viewers].some((viewer) => viewer.behind() > BEHIND_BYTES)) return
-      if (terminal.waiting) clearInterval(terminal.waiting)
-      terminal.waiting = null
-      terminal.pty.resume()
+      if (!isBehind()) this.#goOn(terminal)
     }, CATCH_UP_MS)
+  }
+
+  /** Lets a shell that waits for a slow client write again. */
+  #goOn(terminal: Terminal): void {
+    if (!terminal.waiting) return
+    clearInterval(terminal.waiting)
+    terminal.waiting = null
+    terminal.pty.resume()
   }
 }
 
