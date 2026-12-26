@@ -112,6 +112,11 @@ export interface TurnInput {
    * with its request, so that what is told goes with exactly that tool.
    */
   permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
+  /**
+   * How a command of the agent ended, with what it printed, as the CLI gave it to the agent, by the id that `permit` had:
+   * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
+   */
+  ended?(tool: string, ok: boolean, printed: string): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }

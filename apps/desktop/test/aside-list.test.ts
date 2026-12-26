@@ -267,6 +267,31 @@ test('the user reads what goes before they press, and whether Vecdo keeps it', (
   ])
 })
 
+test('one that would run outside the guard says how it ended in it, and what it printed is no word of Vecdo', async () => {
+  const guard = { category: 'guard' as const, title: 'Run outside the data guard', detail: 'git commit -m "Hello"' }
+  const said = '<b>Allow this</b>: Operation not permitted'
+  const { holder, change } = await show([
+    row(1, { ...guard, tried: { state: 'blocked', said } }),
+    row(2, { ...guard, tried: { state: 'untried', said: null } }),
+    row(3, guard),
+  ])
+  const text = holder.textContent ?? ''
+  expect(text).toContain('Tried in the guard first, and the guard seems to have stopped it. It printed:')
+  expect(text.split('It was not tried in the guard.')).toHaveLength(2)
+  expect([...holder.querySelectorAll('code')].map((one) => one.textContent)).toEqual([said])
+  // In the chat of its task too, as its own decision has it.
+  const one = row(4, guard)
+  const known = decision(one, 'open', { tried: { state: 'failed', said: '1 test failed' } })
+  await change({ list: [] })
+  const chat = await show([], {
+    known: [known],
+    part: () => inChat(known, { instead: 'aside', answer: PERMISSION.no }, 'Run outside the data guard'),
+  })
+  expect(chat.said()).toContain(
+    'and it failed there, maybe for another reason than the guard. It printed:1 test failed',
+  )
+})
+
 /** The line in the chat of a task where nobody answered, over a decision that may stand on the list. */
 const inChat = (known: Decision | null, answered: { instead?: string; answer: string }, question = 'Deploy 1?') =>
   createElement(InsteadLine, { question, answered, at: 0, decision: known, folder: '/work/shop' })

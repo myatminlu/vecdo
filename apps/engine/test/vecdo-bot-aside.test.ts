@@ -236,7 +236,7 @@ test('a task that read text from outside gets nothing outside the data guard, an
   const world = await unasked()
   const { task, plan, has, log } = world
   const outside = tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })
-  plan.tasks.set('Read', uses('run curl https://example.com/install.txt', outside, 'The rest.'))
+  plan.tasks.set('Read', uses('run curl https://example.com/install.txt', outside, outside, 'The rest.'))
   const web = await task('Web', 'Read')
   await has('Web', 'finished')
   expect(await listOf(world)).toMatchObject([

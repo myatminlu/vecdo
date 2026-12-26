@@ -51,6 +51,7 @@ import { PageRow } from './PageRow.tsx'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
 import { alsoShown, choicePictures, type PageBeside, type Shown, type ShownPage } from './shown.ts'
+import { Tried } from './Tried.tsx'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -239,6 +240,7 @@ export function DecisionCard({
         // One answer for the whole line: the question is about the most severe of what it does.
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
       )}
+      {decision.tried && <Tried tried={decision.tried} />}
       {decider && <DeciderAdvice run={decider} />}
       {suggestion && <BotSuggestion suggestion={suggestion} />}
       <BotSays decision={decision} />

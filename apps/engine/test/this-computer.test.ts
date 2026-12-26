@@ -324,6 +324,7 @@ test('Full access for This computer is asked like for any project', async () => 
   const { client, computer, chat, data } = await setup()
   const disk = await chat('Clean up Downloads')
   const marker = join(data, 'moved')
+  await disk.say(`run touch ${marker} — fails: Operation not permitted`)
   const asked = await disk.say(tool('run_outside_guard', { command: `touch ${marker}`, why: 'Downloads' }), FULL_ACCESS)
   expect(asked.asked?.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
   expect(asked.asked?.options[1]?.description).toContain('Every agent of This computer')

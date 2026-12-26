@@ -17,6 +17,7 @@ import {
   type Script,
   settled,
   setup,
+  together,
   tool,
   works,
 } from './vecdo-bot-setup.ts'
@@ -520,7 +521,7 @@ test.skipIf(process.platform === 'win32')(
     // looks whether the file opens, and reads nothing of it.
     const opens = `test -e "${data}/engine.json" && (exec 3< "${data}/engine.json") 2>/dev/null && echo opened || echo closed`
     const line = tool('run_outside_guard', { command: opens, why: 'To look' })
-    await tell('Go', tool('new_task', { project: project.name, name: 'Looks', task: line }))
+    await tell('Go', tool('new_task', { project: project.name, name: 'Looks', task: together(line, line) }))
     // Only the user answers, for this one command, and the project has Full access already.
     const [question] = await asked()
     expect(question).toMatchObject({ category: 'guard', detail: opens })

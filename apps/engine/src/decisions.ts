@@ -17,6 +17,7 @@ import {
   RequestError,
   type Subject,
   type TrashItem,
+  type TriedInGuard,
   type Turn,
   trashChosen,
   type Way,
@@ -853,13 +854,15 @@ export class Decisions {
    * Asks before a command that the data guard blocked runs outside it: once, or with Full access for the whole project
    * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. The user answers it,
    * like every permission, never the Decider or the time, or Vecdo Bot in their place (`byBot`), after the independent
-   * check: then it runs in the minimum guard.
+   * check: then it runs in the minimum guard. `tries`: how it ended in the guard, which the question tells, or what its
+   * agent does first instead, so that nobody is asked (tried.ts). `asks`: more is asked of its line than the guard.
    */
   async outsideGuard(
     turn: Turn,
     command: string,
     why: string,
     workspace: readonly string[],
+    tries: (asks: boolean) => string | TriedInGuard | null = () => null,
   ): Promise<{ ran: 'once' | 'full'; told: string[]; byBot: boolean } | { refused: string }> {
     const project = this.#store.getProject(this.#store.projectOf(turn.chatId))
     // What else the line does that is asked comes into the same question: one for the line, and nothing hides behind it.
@@ -869,6 +872,8 @@ export class Decisions {
     if (merged && 'told' in merged) return { refused: merged.told }
     const theirs = merged?.aside ?? null
     const line = this.#judge(turn, command, concerns.map(asBefore), null, { theirs })
+    const tried = tries(line.open.length > 0)
+    if (typeof tried === 'string') return { refused: tried }
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const full = {
       label: FULL_ACCESS,
@@ -911,7 +916,8 @@ export class Decisions {
     }
     const { category, title, detail } = decision
     const inside = line.open.map((one) => ({ category: one.category, title: one.title, rule: one.rule ?? detail }))
-    const lesson = { asked: [{ category, title, rule: detail }, ...this.#hidden(turn, inside, IN_SHELL)], folder: null }
+    const asked = [{ category, title, rule: detail }, ...this.#hidden(turn, inside, IN_SHELL)]
+    const lesson = { asked, folder: null, tried }
     if (goes) this.#taken.set(id, { goes, taking })
     try {
       const answer = await this.#wait(turn, { ...decision, options, multiple: false }, parts, id, lesson)
@@ -1259,7 +1265,9 @@ export class Decisions {
     parts: readonly Part[],
     id: string = randomUUID(),
     /** What it asks to allow, by which an answer of the user teaches something. `null`: nothing. */
-    lesson: (Pick<Lesson, 'asked' | 'folder'> & Pick<Asking, 'exact' | 'cut'>) | null = null,
+    lesson:
+      | (Pick<Lesson, 'asked' | 'folder'> & Pick<Asking, 'exact' | 'cut'> & { tried?: TriedInGuard | null })
+      | null = null,
   ): Promise<string> {
     // Only the running turn can wait, as the store keeps it: what a turn waits for is dropped when it ends. A turn that
     // ended while this question was made ready, which may take a while, asks nothing. Checked in the same tick as the
@@ -1270,10 +1278,10 @@ export class Decisions {
       // Kept with the question in the same moment, so that no app tells the user of what Vecdo Bot looks at first.
       const authority = this.#gate?.judge(turn.chatId, parts) ?? null
       const line = decision.detail ?? null
-      const { asked, folder, exact, cut } = lesson ?? { asked: [], folder: null }
+      const { asked, folder, exact, cut, tried } = lesson ?? { asked: [], folder: null }
       const learned = lesson && this.#gate?.teaches(turn.chatId, { asked, folder, parts, line }, authority)
       const teaches: Teaches | null = learned
-        ? { ...learned, folder, ...(exact ? { exact } : {}), ...(cut ? { cut } : {}) }
+        ? { ...learned, folder, ...(exact ? { exact } : {}), ...(cut ? { cut } : {}), ...(tried ? { tried } : {}) }
         : null
       // As the store has them, so that a command with a secret of the task is the same command again.
       const step = this.#store.quoted(turn.chatId, { ...decision, detail: line })

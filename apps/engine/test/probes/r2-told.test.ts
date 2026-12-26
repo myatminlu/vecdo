@@ -104,6 +104,7 @@ test('run_outside_guard: told notices with and without Full access', async () =>
   const db = join(shop.workspace.path, 'app.db')
   const command = `sqlite3 ${db} "CREATE TABLE IF NOT EXISTS t(x); INSERT INTO t VALUES (1); DELETE FROM t"`
   // Guarded project: the user is asked to run it outside the guard; afterwards, is the deletion told?
+  await shop.say(`run ${command} — fails: Operation not permitted`)
   const guarded = await shop.say(tool('run_outside_guard', { command, why: 'Reset the test data' }), PERMISSION.once)
   probeSays('guarded: asked =', JSON.stringify(guarded.asked.map((d) => [d.category, d.title, d.also])))
   probeSays('guarded: text =', guarded.text.slice(0, 120).replace(/\n/g, ' | '))

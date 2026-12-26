@@ -1123,6 +1123,7 @@ async function* follow(
     // A message of the user that is still in the queue of the CLI gets another round too.
     if (answered && background.over && !inbox.pending) return yield* end(answered)
     watchTheClock()
+    for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
@@ -1280,6 +1281,37 @@ interface ClaudeQuestion {
 }
 
 const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
+
+/** How Claude says that a command goes on in the background: that is no end of it (2.1.340). */
+const IN_BACKGROUND = /^Command running in background with ID/
+
+/** How tools ended, with what they gave the agent, also those of agents that Claude started itself. */
+export function claudeResults(line: string): { tool: string; ok: boolean; printed: string }[] {
+  if (!line.includes('"tool_result"')) return []
+  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+  let message: any
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return []
+  }
+  const content = message?.type === 'user' ? message.message?.content : null
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => {
+    if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') return []
+    const printed = printedIn(block.content)
+    if (IN_BACKGROUND.test(printed)) return []
+    return [{ tool: block.tool_use_id, ok: !block.is_error, printed }]
+  })
+}
+
+/** The words of a result, which is a text or a list of blocks with texts and pictures. */
+const printedIn = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
+      : ''
 
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {

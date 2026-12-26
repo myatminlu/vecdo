@@ -139,6 +139,22 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/**
+ * An agent that wants a command to run outside the guard and did not try it in it. Where Vecdo tells it to do that first,
+ * nothing is asked, and it asks for the same again, which is asked as it is (tried.ts).
+ */
+export const outsideGuard = (command: string, why = 'The guard blocks it.'): Script =>
+  async function* (input, stopped) {
+    const asks = tool('run_outside_guard', { command, why })
+    let told = ''
+    for await (const event of does(asks)(input, stopped)) {
+      if (event.type === 'text.delta') told += event.text
+      if (event.type !== 'turn.finished') yield event
+    }
+    if (told.includes('Nobody was asked')) yield* does(asks)(input, stopped)
+    else yield { type: 'turn.finished' }
+  }
+
 const TOGETHER = 'One after the other:'
 /**
  * What a task is told, so that its agent does all these lines in one turn. Every turn starts about twenty programs, most
