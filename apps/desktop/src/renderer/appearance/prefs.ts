@@ -12,9 +12,14 @@ const listeners = new Set<() => void>()
  * Whether the window is asked for dark: by macOS while the theme is System, else by the theme that the app was told,
  * which then agrees with the choice. `null` outside a window, like in the tests.
  */
-const systemDark = typeof window === 'undefined' ? null : window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = asks('(prefers-color-scheme: dark)')
 /** Whether the Mac asks every app for less motion. */
-const systemLess = typeof window === 'undefined' ? null : window.matchMedia('(prefers-reduced-motion: reduce)')
+const systemLess = asks('(prefers-reduced-motion: reduce)')
+
+/** Not every window of a test has it. */
+function asks(query: string): MediaQueryList | null {
+  return typeof window === 'undefined' ? null : (window.matchMedia?.(query) ?? null)
+}
 
 let current = read()
 let shown: Theme = themeOf(current.theme, systemDark?.matches ?? true)

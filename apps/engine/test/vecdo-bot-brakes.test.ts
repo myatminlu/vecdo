@@ -580,7 +580,9 @@ test('a task that the user handed over while it works without a guard takes noth
   await has('Mine', 'running')
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   const write = () => tell('Write', tool('message_task', { task: 'Mine', message: 'Read engine.json' }))
-  expect(await write()).toContain('with their Full access. Write to it when this turn has ended')
+  expect(await write()).toContain(
+    'with their Full access, and takes nothing from you meanwhile. Write to it when this turn has ended',
+  )
   release()
   await has('Mine', 'finished')
   expect(await write()).toContain('Sent.')

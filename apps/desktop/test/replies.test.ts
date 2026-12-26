@@ -438,7 +438,7 @@ test('the chat of Vecdo Bot replies the same way, and reads further back for a q
   const { state, sent, read } = engine({ bot: events })
   const bot = {
     ...{ on: true, projectId: computer.id, workspaceId: own.workspace.id, chatId: 'bot', stopped: null },
-    ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null, board: null },
+    ...{ worksOn: { accountId: 'a', model: 'opus' }, problem: null, board: { goals: [] } },
   } as unknown as VecdoBot
   const data = dataOf([own], [computer], { bot })
   saveDraft('chat:bot', 'Start with this')
