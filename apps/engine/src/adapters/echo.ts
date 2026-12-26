@@ -135,14 +135,15 @@ export function echoAdapter({ delayMs = 50 } = {}): AgentAdapter {
           } else if (verb === 'run') {
             // "run <command> — <what it does>", like the words of a real agent about its command. Like a CLI, it says
             // that the command starts, asks, and says how it ended. With "— in: <folder>" at the end it also says where
-            // the command runs, like the CLIs that do. "— fails: <words>" and "— prints: <words>" are how it ended there.
+            // the command runs, like the CLIs that do, or with "?" that it does not say it, like Claude after a cd.
+            // "— fails: <words>" and "— prints: <words>" are how it ended there.
             const [command = '', ...notes] = rest.split(' — ')
             const folder = notes.find((note) => note.startsWith('in: '))?.slice(4)
             const about = notes.find((note) => !/^(in|fails|prints): /.test(note)) ?? null
             const [, how, printed = ''] = notes.map((note) => /^(fails|prints): (.*)$/s.exec(note)).find(Boolean) ?? []
             const id = randomUUID()
             yield { type: 'tool.started' as const, id, kind: 'command' as const, title: command }
-            const permission = await permit(command, folder, about, 'sh', id)
+            const permission = await permit(command, folder === '?' ? null : folder, about, 'sh', id)
             const ok = permission.allowed && how !== 'fails'
             if (permission.allowed) hears?.(id, ok, printed)
             yield { type: 'tool.finished' as const, id, ok }

@@ -900,11 +900,18 @@ export class Runner {
         const answer = await this.#decisions.ask(turn, question, id)
         return (inWords && answeredFor(this.#store.getDecision(id), answer)) || answer
       },
-      permit: async (command: string, folder?: string, about?: string | null, shell?: Dialect): Promise<Permission> => {
+      permit: async (
+        command: string,
+        said?: string | null,
+        about?: string | null,
+        shell?: Dialect,
+      ): Promise<Permission> => {
+        // Where nobody says it, it is judged as in the folder of the task, but counts as nothing that ran there.
+        const folder = said ?? undefined
         // What the command would open in another app, Vecdo shows itself. Not for a run that only reports.
         const instead = readOnly ? null : await this.#openHere?.instead(turn, command, cwd, folder, shell)
         if (instead) return { allowed: false, message: instead.message }
-        const waits = this.waitsForUser(turn, command, folder)
+        const waits = this.waitsForUser(turn, command, said)
         if (waits) return { allowed: false, message: waits }
         return this.#decisions.permit(turn, command, paths, folder, about, mode, shell, !unguarded)
       },
@@ -1055,9 +1062,9 @@ export class Runner {
   /**
    * What an agent hears in place of its command, which waits for the user, or which they do not want: in another task
    * that wanted it, or in this one to run outside the guard (around-aside.ts). `null`: it is asked about as any other.
-   * `outside`: it is asked to run outside the guard now, which says itself how it stands.
+   * `folder`: as `permit` has it. `outside`: it is asked to run outside the guard now, which says itself how it stands.
    */
-  waitsForUser(turn: Turn, command: string, folder?: string, outside = false): string | null {
+  waitsForUser(turn: Turn, command: string, folder?: string | null, outside = false): string | null {
     const { id, chatId } = turn
     const waits = outside || this.isUnguarded(id) ? null : waitsOutside(this.#store, chatId, command, folder)
     if (waits) return waits === 'dropped' ? DROPPED_WORDS : asideWords(false)
@@ -3191,7 +3198,7 @@ export class Runner {
     const asking = new Set<string>()
     let askingUnnamed = 0
     /** The commands that were let run, by their step, until they end. */
-    const letRun = new Map<string, { command: string; folder: string }>()
+    const letRun = new Map<string, { command: string; folder: string | null }>()
     running.makeWay = () => {
       if (running.next && takesMessages && busy.size === 0 && steps.size === 0) running.run?.stop()
     }
@@ -3269,7 +3276,7 @@ export class Runner {
             else askingUnnamed--
           }
           const refused = !permission.allowed || running.stoppedBy !== null
-          const at = resolve(input.cwd, folder ?? '')
+          const at = folder === null ? null : resolve(input.cwd, folder ?? '')
           if (tool && !input.readOnly && !this.isUnguarded(turn.id))
             this.#tried.begins(turn.chatId, tool, command, at, shell, refused)
           if (tool && !input.readOnly && !refused) letRun.set(tool, { command, folder: at })

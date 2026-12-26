@@ -1,6 +1,6 @@
 import type { TriedInGuard } from '@vecdo/protocol'
-import { ASSIGNMENT, type Call, callsIn, type Dialect, programOf, withoutShell } from './shell.ts'
-import { isTryOf, type Step, stepsOf } from './steps.ts'
+import { ASSIGNMENT, type Dialect, programOf } from './shell.ts'
+import { isTryOf, readCalls, type Step, stepsOf } from './steps.ts'
 
 // What the agent of a task ran in the guard, and how it ended, as the engine saw it itself: before somebody is asked to
 // let a command run outside the guard, it was tried in it, as the owner asked on 2026-12-26. An agent often takes the
@@ -35,13 +35,13 @@ export class Tried {
 
   /**
    * A command is about to run in the guard, in this folder, or `refused`. `tool`: the id of its step, by which its end is
-   * found.
+   * found. `folder`: `null` when the CLI does not say it, and then only what the line itself says of it counts.
    */
   begins(
     chatId: string,
     tool: string,
     command: string,
-    folder: string,
+    folder: string | null,
     dialect: Dialect = 'sh',
     refused = false,
   ): void {
@@ -111,15 +111,6 @@ function newest<T>(all: Map<string, T>, key: string, make: () => T, most: number
   return value
 }
 
-function readCalls(command: string, dialect: Dialect): Call[] | null {
-  try {
-    const calls = callsIn(withoutShell(command), dialect)
-    return calls.length > 0 ? calls : null
-  } catch {
-    return null
-  }
-}
-
 /** What a command prints when a guard stopped it, as the systems, the tools and the filter of Docker say it. */
 const STOPPED = new RegExp(
   [
@@ -161,7 +152,7 @@ export function skipsTrial(
   command: string,
   { docker, dialect = 'sh' }: { docker: boolean; dialect?: Dialect },
 ): boolean {
-  return (readCalls(command, dialect) ?? []).some(({ words }) => {
+  return readCalls(command, dialect).some(({ words }) => {
     const [name = '', ...args] = words.slice(
       words.findIndex((word) => !ASSIGNMENT.test(word) && !word.startsWith('-') && !BEFORE_PROGRAM.has(word)),
     )

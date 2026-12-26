@@ -1465,7 +1465,7 @@ export function onlyLooking(cwd: string, message: string, began?: number): TurnI
   return async (command, folder, _about, shell = 'sh') => {
     try {
       // `began`: when the chat began, before which the files that set up a shell count without reading them (R5-1).
-      return sinceChat(began, () => forReadOnlyTurns(command, cwd, folder, shell))
+      return sinceChat(began, () => forReadOnlyTurns(command, cwd, folder ?? undefined, shell))
         ? { allowed: true }
         : { allowed: false, message }
     } catch {

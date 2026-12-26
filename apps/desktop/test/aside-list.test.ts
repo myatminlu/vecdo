@@ -277,7 +277,7 @@ test('one that would run outside the guard says how it ended in it, and what it 
   ])
   const text = holder.textContent ?? ''
   expect(text).toContain('Tried in the guard first, and the guard seems to have stopped it. It printed:')
-  expect(text.split('It was not tried in the guard.')).toHaveLength(2)
+  expect(text.split('Vecdo did not see it tried in the guard.')).toHaveLength(2)
   expect([...holder.querySelectorAll('code')].map((one) => one.textContent)).toEqual([said])
   // In the chat of its task too, as its own decision has it.
   const one = row(4, guard)

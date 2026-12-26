@@ -1179,7 +1179,7 @@ export const asideWords = (again: boolean): string =>
  * in the guard (tried.ts), as the owner asked on 2026-12-26. Said once for a command in a turn.
  */
 export const TRY_FIRST: Record<Exclude<TriedInGuard['state'], 'blocked'>, string> = {
-  untried: `Nobody was asked, and nothing has run. Vecdo did not see this command run in the guard in this task, and it may well work there, also when an older note says that it does not. Run exactly this now as an ordinary command. When the guard blocks it, call run_outside_guard again with the same command: Vecdo sees itself how it ended, and shows that to whoever decides. When a part of it worked, ask only for the rest.`,
+  untried: `Nobody was asked, and nothing has run. Vecdo did not see this command run in the guard in this task, and it may well work there, also when an older note says that it does not. Run exactly this now as an ordinary command, in the folder of this task, where it would run outside the guard too: when your shell went to another folder before, begin the line with "cd <the folder of this task> &&". When the guard blocks it, call run_outside_guard again with the same command: Vecdo sees itself how it ended, and shows that to whoever decides. When a part of it worked, ask only for the rest.`,
   runs: `Nobody was asked, and nothing has run outside the guard. Vecdo has not seen the end of this command in the guard, like when it runs in the background. Wait until it has ended, and look at what it printed. Only when the guard stopped it, call run_outside_guard again with the same command.`,
   ran: `Nobody was asked, and nothing has run outside the guard. This command ended well in the guard the last time, and outside of it it would do the same once more. Look at what it did. Only when something is missing because of the guard, call run_outside_guard again with the same command, and say in "why" what that is.`,
   failed: `Nobody was asked, and nothing has run outside the guard. This command ran in the guard and failed, and nothing that it printed says that the guard stopped it. Look for the cause in what it printed, and fix that. Only when it is the guard all the same, call run_outside_guard again with the same command, and say in "why" how you know.`,
@@ -1187,7 +1187,7 @@ export const TRY_FIRST: Record<Exclude<TriedInGuard['state'], 'blocked'>, string
 
 /** The same for the user, in the chat. */
 export const TRIED_FIRST: typeof TRY_FIRST = {
-  untried: 'It was not tried in the guard yet, so nobody was asked, and its agent tries it there first',
+  untried: 'Vecdo did not see it tried in the guard, so nobody was asked, and its agent tries it there first',
   runs: 'It has not ended in the guard yet, so nobody was asked, and its agent waits for that first',
   ran: 'It ran well in the guard, so nobody was asked, and its agent looks at that first',
   failed:

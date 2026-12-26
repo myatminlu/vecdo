@@ -855,7 +855,7 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const shell = process.platform === 'win32' ? 'powershell' : 'sh'
     const permission = await permit(
       command,
-      args?.Cwd,
+      args?.Cwd ?? null,
       about,
       shell,
       typeof toolCallId === 'string' ? toolCallId : undefined,

@@ -1,6 +1,8 @@
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { antigravityResult } from '../src/adapters/antigravity.ts'
-import { claudeResults } from '../src/adapters/claude.ts'
+import { claudeResults, ShellFolder } from '../src/adapters/claude.ts'
 import { codexResult } from '../src/adapters/codex.ts'
 import { doesAllOf, endsAsOne, stepsOf } from '../src/steps.ts'
 import { MOST_TOLD, skipsTrial, Tried } from '../src/tried.ts'
@@ -74,6 +76,65 @@ test('a try counts only in its folder, and with what goes into the command', () 
     expect(stateOf(ran(one, false, 'EPERM'), one), one).toBe('blocked')
     expect(stateOf(ran(one, false, 'EPERM'), other), other).toBe('untried')
   }
+})
+
+test('a try in a folder that nobody says shows nothing, but where the line says it', () => {
+  const stateOf = (line: string, asked: string, folder: string | null = null) => {
+    const tried = new Tried()
+    tried.begins('chat', 'one', line, folder)
+    tried.ended('chat', 'one', false, 'EPERM')
+    return tried.of('chat', asked, SHOP).state
+  }
+  for (const line of ['make install', 'cd a && make install', 'cd .. && make install', 'git -C . status', 'echo "open'])
+    expect(stateOf(line, line), line).toBe('untried')
+  expect(stateOf('echo x', 'echo x')).toBe('untried')
+  expect(stateOf('cd /shop && make install', 'make install')).toBe('blocked')
+  expect(stateOf('git -C /shop commit -m x', 'git commit -m x')).toBe('blocked')
+  // Every way to another folder counts, also back to one that the line does not name.
+  for (const line of ['pushd a && make install', 'chdir a && make install', 'builtin cd a && make install'])
+    expect(stateOf(line, 'make install', SHOP), line).toBe('untried')
+  for (const line of ['cd - && make install', 'popd && make install', 'pushd && make install', 'cd && make install'])
+    expect(stateOf(line, 'make install', SHOP), line).toBe('untried')
+  for (const line of ['cd "$WHERE" && make install', 'cd "$(git rev-parse --show-toplevel)" && make install'])
+    expect(stateOf(line, 'make install', SHOP), line).toBe('untried')
+  expect(stateOf('pushd a && pnpm i && popd && make install', 'make install', SHOP)).toBe('blocked')
+  const home = ran('cd ~/a && make install', false, 'EPERM')
+  expect(home.of('chat', 'make install', join(homedir(), 'a')).state).toBe('blocked')
+  // What waits for the user is held back there all the same.
+  for (const line of [COMMIT, `cd a && ${COMMIT}`, `git -C . ${COMMIT.slice(4)}`])
+    expect(doesAllOf(stepsOf(line, null), stepsOf(COMMIT, SHOP)), line).toBe(true)
+  expect(doesAllOf(stepsOf(`cd "$PWD" && ${COMMIT}`, SHOP), stepsOf(COMMIT, SHOP))).toBe(true)
+  expect(doesAllOf(stepsOf(`cd /other && ${COMMIT}`, null), stepsOf(COMMIT, SHOP))).toBe(false)
+})
+
+test('the shell of Claude keeps a cd, so where its next commands run is not known any more', () => {
+  const after = (line: string) => {
+    const shell = new ShellFolder(SHOP)
+    // Where a line begins is known by those before it, whatever it does itself.
+    expect(shell.of(line, 'sh'), line).toBeUndefined()
+    return shell.of('make install', 'sh')
+  }
+  for (const line of [
+    ...['cd packages/a', 'cd packages/a && make', 'make && cd packages/a', 'cd a && make && cd ..', 'cd a; cd /shop'],
+    ...['pushd a', 'popd', 'cd -', 'cd', 'cd "$WHERE"', 'A=1 cd a', 'builtin cd a', 'if true; then cd a; fi'],
+    ...['eval "cd a"', '. ./go.sh', 'source go.sh', 'echo "open'],
+  ])
+    expect(after(line), line).toBeNull()
+  for (const line of ['make install', 'cd /shop && make', 'cd . && make', 'git -C a status', 'echo cd a', 'make -C a'])
+    expect(after(line), line).toBeUndefined()
+  // It stays so, also after a way back, which another command may have run before.
+  const shell = new ShellFolder(SHOP)
+  for (const line of ['cd a', 'cd /shop', 'make']) shell.of(line, 'sh')
+  expect(shell.of('make', 'sh')).toBeNull()
+  const windows = new ShellFolder(SHOP)
+  windows.of('Set-Location packages; make', 'powershell')
+  expect(windows.of('make', 'powershell')).toBeNull()
+  // Its tool for a worktree takes the shell along.
+  const moved = new ShellFolder(SHOP)
+  moved.read(JSON.stringify({ type: 'user', message: { content: 'Say "name":"EnterWorktree"' } }))
+  expect(moved.of('make', 'sh')).toBeUndefined()
+  moved.read(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'EnterWorktree' }] } }))
+  expect(moved.of('make', 'sh')).toBeNull()
 })
 
 test('a file that keeps what a command prints makes no other command of it', () => {

@@ -114,7 +114,7 @@ test('the card of a command outside the guard says how it ended in the guard', (
   const blocked = card({ state: 'blocked', said: 'EPERM <img src=x>' })
   expect(blocked).toContain('Tried in the guard first, and the guard seems to have stopped it. It printed:')
   expect(blocked).toContain('EPERM &lt;img src=x&gt;</code>')
-  expect(card({ state: 'untried', said: null })).toContain('It was not tried in the guard.')
+  expect(card({ state: 'untried', said: null })).toContain('Vecdo did not see it tried in the guard.')
   expect(card()).not.toContain('in the guard')
 })
 

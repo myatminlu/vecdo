@@ -1077,7 +1077,7 @@ export type TriedInGuard = z.infer<typeof TriedInGuard>
  * apart from the words of Vecdo.
  */
 export function triedInWords({ state, said }: TriedInGuard): { words: string; printed: string | null } {
-  if (state === 'untried') return { words: 'It was not tried in the guard.', printed: null }
+  if (state === 'untried') return { words: 'Vecdo did not see it tried in the guard.', printed: null }
   if (state === 'runs') return { words: 'It began in the guard, and Vecdo did not see it end.', printed: null }
   if (state === 'ran')
     return { words: 'It ended well in the guard, and its agent wants it outside all the same.', printed: null }

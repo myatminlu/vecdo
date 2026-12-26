@@ -31,8 +31,11 @@ const stands = (store: Store, { chatId, aside }: Decision) =>
 /** The folder of a task, in which the commands of its agent run. */
 const folderOf = (store: Store, chatId: string) => store.getWorkspace(store.getChat(chatId).workspaceId).path
 
-/** What a task asked to run outside the guard and stands so, all of which this line would do. */
-function outsideOf(store: Store, chatId: string, command: string, folder: string, states: Aside['state'][]) {
+/**
+ * What a task asked to run outside the guard and stands so, all of which this line would do. `folder`: `null` when the
+ * CLI does not say it, and then it counts as the one of each.
+ */
+function outsideOf(store: Store, chatId: string, command: string, folder: string | null, states: Aside['state'][]) {
   const steps = stepsOf(store.hides(chatId, command), folder)
   const own = folderOf(store, chatId)
   return store
@@ -59,10 +62,10 @@ export function waitsOutside(
   store: Store,
   chatId: string,
   command: string,
-  folder?: string,
+  folder?: string | null,
 ): 'open' | 'dropped' | null {
-  const own = folderOf(store, chatId)
-  const same = outsideOf(store, chatId, command, folder ? resolve(own, folder) : own, ['open', 'dropped']).filter(
+  const at = folder === null ? null : resolve(folderOf(store, chatId), folder ?? '')
+  const same = outsideOf(store, chatId, command, at, ['open', 'dropped']).filter(
     ({ aside }) => !wroteSince(store, chatId, aside),
   )
   if (same.some(({ aside }) => aside?.state === 'dropped')) return 'dropped'
@@ -71,10 +74,17 @@ export function waitsOutside(
 
 /**
  * A command of a task ended well, so what it did waits for the user no more, and they do not let it be done once more.
- * Not where the line hides how one of its programs ended, and in the guard not where it had ended well there before
- * already and its agent wants it outside all the same. `outside`: it ran without a guard.
+ * Not where the line hides how one of its programs ended, nor where nobody says in which folder it ran (`null`), and in
+ * the guard not where it had ended well there before already and its agent wants it outside all the same. `outside`: it
+ * ran without a guard.
  */
-export function settleRan(store: Store, chatId: string, command: string, folder: string, outside: boolean): void {
+export function settleRan(
+  store: Store,
+  chatId: string,
+  command: string,
+  folder: string | null,
+  outside: boolean,
+): void {
   if (!endsAsOne(command)) return
   const ran = stepsOf(store.hides(chatId, command), folder)
   for (const { id, category, detail, tried } of store.asidesOf(chatId, ['open', 'allowed'])) {
@@ -88,17 +98,19 @@ export function settleRan(store: Store, chatId: string, command: string, folder:
  * What an agent hears when it is about to do all of what another task of its project wanted, in the same folder, and
  * what waits for the user there or what they do not want. `null`: nothing of that. Work in its own folders is its own,
  * and so is what the user themselves wrote to it in this turn: words of theirs from before are about something else.
+ * `folder`: `null` when its CLI does not say in which of its own folders its shell stands. What does not say where it
+ * runs counts as its own, or nobody could work there any more.
  */
 export function waitsElsewhere(
   store: Store,
   { chatId, createdAt }: Pick<Turn, 'chatId' | 'createdAt'>,
   command: string,
-  folder?: string,
+  folder?: string | null,
 ): string | null {
   const { path, repositories } = store.getWorkspace(store.getChat(chatId).workspaceId)
-  const steps = stepsOf(store.hides(chatId, command), folder ? resolve(path, folder) : path)
+  const steps = stepsOf(store.hides(chatId, command), folder === null ? null : resolve(path, folder ?? ''))
   const own = [path, ...repositories.map((repository) => repository.path)].map(realOf)
-  const away = steps.filter(({ at }) => !own.some((one) => isIn(one, at)))
+  const away = steps.filter(({ at }) => at !== null && !own.some((one) => isIn(one, at)))
   if (away.length === 0) return null
   const same = store.asidesOf(chatId, ['open', 'dropped'], true).findLast((decision) => {
     if (!LINES.has(decision.category) || !decision.detail || !stands(store, decision)) return false

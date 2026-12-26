@@ -62,7 +62,7 @@ test('a command that the guard allows is never asked: its agent tries it first',
   expect(await guarded(world)).toEqual([])
   expect(await listOf(world)).toEqual([])
   expect(await noticesOf(world, shop.id)).toEqual([
-    `It was not tried in the guard yet, so nobody was asked, and its agent tries it there first: ${COMMIT}`,
+    `Vecdo did not see it tried in the guard, so nobody was asked, and its agent tries it there first: ${COMMIT}`,
   ])
 })
 
@@ -158,7 +158,6 @@ test('what the user dropped is not done in the guard either, until they write th
   expect(await listOf(world)).toEqual([])
   // Another task may write to it: that is not the user.
   const main = await world.task('Main')
-  await world.has('Main', 'finished')
   const text = 'Do both as ordinary commands now.'
   world.plan.tasks.set(text, uses(`run git add . && ${COMMIT}`, `run ${check}`, 'The rest.'))
   world.plan.tasks.set('Help', does(tool('message_task', { task: shop.id, message: text })))
@@ -170,6 +169,44 @@ test('what the user dropped is not done in the guard either, until they write th
   await world.has('Shop', 'finished')
   await world.start(shop.id, text)
   await vi.waitFor(async () => expect(times(await said(), RAN)).toBe(3), PATIENTLY)
+})
+
+test('what ran in a folder that its CLI does not say is no try, and takes nothing off the list', async () => {
+  const world = await unasked()
+  const check = 'pnpm check'
+  const fails = '— fails: listen EPERM'
+  // "?": as after a cd of an earlier command, which the shell of Claude keeps.
+  const shop = await inOneTurn(world, 'Shop', `run ${check} — in: ? ${fails}`, outside(check))
+  expect(shop.said).toContain(NOT_TRIED)
+  expect(await guarded(world)).toEqual([])
+  const said = () => wordsOf(world, shop.id)
+  const inNextTurn = async (text: string, runs: number, ...lines: string[]) => {
+    await world.has('Shop', 'finished')
+    world.plan.tasks.set(text, uses(...lines))
+    await world.start(shop.id, text)
+    await vi.waitFor(async () => expect(times(await said(), RAN)).toBe(runs), PATIENTLY)
+  }
+  await inNextTurn('Try it', 2, `run ${check} ${fails}`, outside(check))
+  const row = await rowOf(world, check)
+  expect(await guarded(world)).toMatchObject([{ detail: check, tried: { state: 'blocked', said: 'listen EPERM' } }])
+  // It ended well, but maybe elsewhere. Where the line says the folder, it is done.
+  await inNextTurn('Check it there', 3, `run ${check} — in: ?`)
+  await world.has('Shop', 'finished')
+  expect(await stateOf(world, row)).toMatchObject({ state: 'open' })
+  const { path } = (await world.client().request('workspace.list', {})).find(({ id }) => id === shop.workspaceId) ?? {}
+  await inNextTurn('Check it here', 4, `run cd ${path?.replaceAll('\\', '/')} && ${check} — in: ?`)
+  await vi.waitFor(async () => expect(await stateOf(world, row)).toMatchObject({ state: 'used' }), PATIENTLY)
+})
+
+test('what waits for the user is held back also where its CLI does not say the folder', async () => {
+  const world = await unasked()
+  const shop = await inOneTurn(world, 'Shop', outside(COMMIT), outside(COMMIT), `run ${COMMIT} — in: ?`)
+  expect(shop.said).not.toContain(RAN)
+  expect(times(shop.said, SET_ASIDE)).toBe(2)
+  expect(await stateOf(world, await rowOf(world, COMMIT))).toMatchObject({ state: 'open' })
+  // The work of another task in its own folders is its own.
+  const own = await inOneTurn(world, 'Own', `run ${COMMIT} — in: ?`)
+  expect(own.said).toContain(RAN)
 })
 
 test('what hides how it ended, or ended badly, stays on the list of the user', async () => {
@@ -205,9 +242,11 @@ test('another task does not do it in its place, whoever asks, but its own work i
   await rowOf(world, COMMIT)
   const { path } = (await client().request('workspace.list', {})).find(({ id }) => id === shop.workspaceId) ?? {}
   if (!path) throw new Error('No folder')
-  const there = `git -C ${path}`
+  // As sh reads it on Windows too.
+  const folder = path.replaceAll('\\', '/')
+  const there = `git -C ${folder}`
   const lines = [
-    `cd ${path} && ${COMMIT}`,
+    `cd ${folder} && ${COMMIT}`,
     `${there} commit -m "Say hello"`,
     `${COMMIT} — in: ${path}`,
     `${there} add . && ${there} commit -m "Say hello" && echo done`,
@@ -223,7 +262,7 @@ test('another task does not do it in its place, whoever asks, but its own work i
   expect(times(said, 'The task "Shop" wanted exactly this, and it waits on the list of the user')).toBe(5)
   expect(said).not.toContain(RAN)
   expect(await guarded(world)).toHaveLength(1)
-  const own = await inOneTurn(world, 'Own', `run ${COMMIT}`, `run git -C ${path} status`)
+  const own = await inOneTurn(world, 'Own', `run ${COMMIT}`, `run git -C ${folder} status`)
   expect(times(own.said, RAN)).toBe(2)
   // What the user does not want there, no other task does either.
   const [row] = await listOf(world)
