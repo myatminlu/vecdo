@@ -26,10 +26,14 @@ export function signIn(home, done = () => writeFileSync(signedInFile(home), ''))
   const beside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   const server = createServer((_, response) => {
     done()
-    response.end('Signed in', () => {
-      // One that does not hear that it should end goes on, also after the browser came back.
-      if (how !== 'ignores') process.exit(0)
-    })
+    response.setHeader('connection', 'close').end('Signed in')
+    // One that does not hear that it should end goes on, also after the browser came back. The others end once the browser
+    // has its answer: Windows takes away what is still on its way when the program that sent it ends.
+    if (how !== 'ignores')
+      server.close(() => {
+        beside.kill()
+        process.exit(0)
+      })
   })
   server.on('error', (error) => {
     beside.kill()
