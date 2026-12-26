@@ -314,7 +314,7 @@ for (const agent of AGENTS) await hi(agent, PROJECTS[0], ' while a browser is op
 closeBrowsers()
 
 await step('stop', 'Stop while an agent works, and going on', async ({ see, shot }) => {
-  const sent = await send('wait', { project: PROJECTS[0].name, agent: 'Codex' })
+  const sent = await send('wait', { project: PROJECTS[0].name, agent: AGENTS[1] })
   const chat = await ending(sent, 60, ({ status }) => status === 'running')
   await sleep(4_000)
   const began = Date.now()
@@ -337,7 +337,7 @@ await step('stop', 'Stop while an agent works, and going on', async ({ see, shot
 })
 
 await step('close-while-working', 'Vecdo is closed and opened again while an agent works', async ({ see, shot }) => {
-  const sent = await send('wait', { project: PROJECTS[0].name, agent: 'Codex' })
+  const sent = await send('wait', { project: PROJECTS[0].name, agent: AGENTS[1] })
   await ending(sent, 60, ({ status }) => status === 'running')
   quit()
   await sleep(3_000)
