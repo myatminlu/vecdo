@@ -2301,7 +2301,7 @@ function concernsOfCallBody(call: Call, at: Place, depth: number, dialect: Diale
     inner === null || unknownScript(inner, language, file)
       ? [unreadable(wordsShown(words))]
       : inner.trim()
-        ? judgedFrom(file ? { ...at, unsure: false } : at, () =>
+        ? judgedFrom(at, () =>
             concernsOf(inner, at.workspace, at.folder, depth + 1, at.computer, language, doubtOf(at)),
           )
         : []

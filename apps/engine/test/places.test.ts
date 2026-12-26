@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
@@ -415,6 +415,32 @@ test('a folder that is not there, and that nothing in the line makes, is not gon
       'npm run build; cd dist; ls; cd ..; rm -rf dist',
     ])
       expect([line, asked(line)]).toEqual([line, false])
+  } finally {
+    rmSync(task, { recursive: true, force: true })
+  }
+})
+
+test('a script runs where the line is', () => {
+  const task = mkdtempSync(join(import.meta.dirname, '.places-'))
+  try {
+    mkdirSync(join(task, 'web'))
+    const file = (name: string, text: string) => {
+      writeFileSync(join(task, name), text)
+      return join(task, name).replaceAll('\\', '/')
+    }
+    const scripts: [Dialect, string][] = [
+      ['sh', `sh ${file('clean.sh', 'rm -rf x\n')}`],
+      ['powershell', `pwsh -File ${file('clean.ps1', 'rm x -r\n')}`],
+      ['cmd', `call "${file('clean.cmd', 'rd /s /q x\r\n')}"`],
+    ]
+    for (const [dialect, script] of scripts) {
+      const asked = (folder: string) =>
+        concernsOf(`cd ${folder}${dialect === 'cmd' ? ' & ' : '; '}${script}`, task, undefined, 0, 'full', dialect)
+          .filter(({ told, unread }) => !told && !unread)
+          .map(({ title }) => title)
+      const [unknown, outside] = dialect === 'cmd' ? ['/d %X%', '/d %USERPROFILE%'] : ['$X', '~/Documents']
+      expect([script, asked(unknown).length, asked(outside).length, asked('web')]).toEqual([script, 1, 1, []])
+    }
   } finally {
     rmSync(task, { recursive: true, force: true })
   }
