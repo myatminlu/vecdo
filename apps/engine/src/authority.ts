@@ -459,7 +459,8 @@ export class Authority {
     const without = chatId ? this.#store.withoutAsking(chatId) : this.#store.handedEverything() !== null
     if (!without && this.#store.getSettings().vecdoBot?.answers !== true) return 'Vecdo Bot does not answer for you.'
     const { stopped, halted } = this.#store.getBot()
-    if (stopped || this.#store.held()) return 'Vecdo Bot is stopped.'
+    if (stopped) return 'Vecdo Bot is stopped.'
+    if (this.#store.held()) return 'Everything is paused.'
     return halted && `Vecdo Bot answers nothing now: ${halted.why}`
   }
 

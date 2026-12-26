@@ -8,6 +8,8 @@ import {
   methods,
   type Params,
   type Project,
+  RESUME_ALL,
+  RESUME_BOT,
   todoOf,
   type VoiceAction,
   type VoiceHere,
@@ -209,7 +211,7 @@ export class VoiceTools {
       .trim()
     const begins = () => {
       if (this.#store.held()) {
-        throw new VoiceRefused('Everything is paused. Nothing new starts before a click on Resume.')
+        throw new VoiceRefused(`Everything is paused. Nothing new starts before a click on "${RESUME_ALL}".`)
       }
       if (here.start) return this.#turn(here.start, words)
       throw new VoiceRefused('No login is chosen for new tasks.', {
@@ -318,7 +320,9 @@ export class VoiceTools {
       throw new VoiceRefused(`${name} is archived. It goes on once it is restored.`)
     }
     if (chat.status === 'paused' || this.#store.held(chat.id)) {
-      throw new VoiceRefused(`${name} is paused. Only a click on Resume lets it go on.`, { open: workspace.id })
+      const alone = this.#store.heldWithBot(chat.id) ? `"${RESUME_BOT}"` : 'Continue in its chat'
+      const button = this.#store.held() ? `"${RESUME_ALL}"` : alone
+      throw new VoiceRefused(`${name} is paused. Only a click on ${button} lets it go on.`, { open: workspace.id })
     }
     if (chat.waitingFor) {
       if (chat.waitingFor.category !== 'question') throw this.#onlyThem(task)

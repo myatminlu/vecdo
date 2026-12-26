@@ -12,7 +12,10 @@ import {
   type ChatEvent,
   type Decision,
   FAMILY_NAMES,
+  type Holding,
   handedEverythingSubject,
+  holdingOf,
+  isHeld,
   isPaused,
   lasted,
   leftNow,
@@ -77,8 +80,9 @@ import {
   BOT_WAKE_STATUS,
   botInstructions,
   handedText,
+  heldNote,
   NOBODY_WRITES,
-  STOPPED_NOTE,
+  pausedNote,
   stateText,
   untrusted,
 } from './vecdo-bot-words.ts'
@@ -744,7 +748,7 @@ export class VecdoBot implements BotWakes {
     const cannot = who === 'main' ? notWoken(this.#store, main) : null
     if (cannot) throw new BotRefused(`${name} cannot manage its tasks: ${cannot}. So you do.`)
     if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+      throw new BotRefused(pausedNote(name))
     if (this.#store.countBotLog(['manage'], dayStart(this.#now()), chat.id) >= MANAGES_A_DAY)
       throw new BotRefused(`Who manages the tasks of ${name} changed ${MANAGES_A_DAY} times today. Leave it as it is.`)
     this.#log(
@@ -848,14 +852,14 @@ export class VecdoBot implements BotWakes {
       throw new RequestError('invalid', 'Vecdo Bot is off. Turn it on in Settings › Vecdo Bot to write to it.')
     // Before its agent has the words, so that no tool of it is asked for without this.
     if (fromTerminal) this.#fromTerminal.add(params.id)
-    const { stopped } = this.#store.getBot()
     const last = this.#store.getChat(chatId).lastTurn
     const named = namedText(this.#named(params))
     if (last?.status === 'running') return this.#runner.start(params, 'user', named)
     const worker = botWorker(this.#store, { byUser: true, now: this.#now() })
     if ('problem' in worker) throw new RequestError('invalid', worker.problem)
-    // While it is stopped it only answers: what happened is told when it goes on.
-    const ready = stopped?.by === 'user' ? [] : (this.#wakes?.ready(chatId) ?? [])
+    // While the user holds it, it only answers: what happened is told when it goes on. So no words of tasks come with
+    // their message either, which could make it doubtful that they themselves asked for something (vecdo-bot-owner.ts).
+    const ready = isHeld(this.holding()) ? [] : (this.#wakes?.ready(chatId) ?? [])
     const { account, model, effort } = worker
     this.#store.changeBot({ lookedAt: this.#now() })
     const said = this.#untrusted(ready)
@@ -1125,8 +1129,13 @@ export class VecdoBot implements BotWakes {
   /** Throws while the bot may do nothing to tasks, because the user stopped it or turned it off. */
   mayAct(): void {
     if (!this.#isOn()) throw new BotRefused('The owner has turned Vecdo Bot off.')
-    const { stopped } = this.#store.getBot()
-    if (stopped?.by === 'user' || this.#store.held()) throw new BotRefused(STOPPED_NOTE)
+    const holding = this.holding()
+    if (isHeld(holding)) throw new BotRefused(heldNote(holding))
+  }
+
+  /** What holds it and its tasks now, as the app shows it too: "Pause all", the stop of the user, or both. */
+  holding(): Holding {
+    return holdingOf(this.#store.getPause(), this.#store.getBot())
   }
 
   /**
@@ -1489,14 +1498,15 @@ export class VecdoBot implements BotWakes {
    */
   #state(ready: Ready[], account: Account, ends: string, said: string): string {
     const bot = this.get()
-    const { board, stopped } = bot
+    const { board } = bot
+    const holding = this.holding()
     const { board: boardTokens, memory, todo, said: words, news } = BOT_LIMITS
     const all = [...board.working, ...board.waiting, ...board.failed, ...board.paused, ...board.finished]
     const happened = ready.length > 0 ? cutTo(newsText(ready), news) : ''
     const computer = this.#computer.recent(2 * this.#delays.measuredMs)
     const state = stateText({
       at: clock(board.at),
-      news: stopped?.by === 'user' ? `${STOPPED_NOTE}\n${happened}`.trim() : happened,
+      news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
       authority: [
         authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
         answeringText(bot),

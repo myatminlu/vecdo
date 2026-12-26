@@ -31,7 +31,7 @@ import { handedOn } from './vecdo-bot-files.ts'
 import { inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { afterOwner } from './vecdo-bot-owner.ts'
 import { BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
-import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, untrusted } from './vecdo-bot-words.ts'
+import { ANSWER_TOOL, BOT_TOOLS, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -549,7 +549,7 @@ export class BotTools {
     const name = `"${inLine(main.workspace.name, 80)}"`
     if (main.workspace.archivedAt !== null) throw new BotRefused(`${name} is archived.`)
     if (main.chat.status === 'paused' || this.#store.held(main.chat.id))
-      throw new BotRefused(`${name} is paused by the owner, and only they let it go on.`)
+      throw new BotRefused(pausedNote(name))
     return main
   }
 
@@ -591,7 +591,7 @@ export class BotTools {
     this.#bot.mayAct()
     if (workspace.archivedAt !== null) throw new BotRefused(`"${workspace.name}" is archived.`)
     if (chat.status === 'paused' || this.#store.held(chat.id))
-      throw new BotRefused(`"${workspace.name}" is paused, and only the owner lets it go on.`)
+      throw new BotRefused(pausedNote(`"${workspace.name}"`))
     if (chat.status === 'waiting')
       throw new BotRefused(
         this.#gate.isAnswering(chat.id)
