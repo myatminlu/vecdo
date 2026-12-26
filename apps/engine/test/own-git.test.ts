@@ -353,16 +353,15 @@ test.runIf(isWindows && !!process.env.CI)(
     const run = (file: string, ...args: string[]) =>
       execFileSync(file, args, { cwd: task.path, encoding: 'utf8', windowsHide: true }).trim()
     // As the agents and the terminals find it, by its name alone.
-    expect(run('git', '--version')).toBe(`git version ${gitRelease()?.version.replace(/\.(\d+)$/, '.windows.$1')}`)
+    const version = `git version ${gitRelease()?.version.replace(/\.(\d+)$/, '.windows.$1')}`
+    expect(run('git', '--version')).toBe(version)
     expect(run('git', 'rev-parse', '--is-inside-work-tree')).toBe('true')
     const setting = (name: string) => run(path, 'config', '--system', '--get-all', name)
     expect(['credential.helper', 'http.sslBackend', 'core.autocrlf'].map(setting)).toEqual([
       ...['manager', 'schannel', 'true'],
     ])
     // Git Bash, in which Claude Code runs its commands.
-    expect(run(join(dirname(dirname(path)), 'bin', 'bash.exe'), '-c', 'echo "$MSYSTEM" && git --version')).toMatch(
-      /^MINGW64\r?\ngit version /,
-    )
+    expect(run(join(dirname(dirname(path)), 'bin', 'bash.exe'), '-c', 'git --version')).toBe(version)
     // Over https, with the certificates that Windows trusts.
     expect(run('git', 'ls-remote', 'https://github.com/git-for-windows/git.git', 'HEAD')).toMatch(
       /^[0-9a-f]{40}\s+HEAD$/,
