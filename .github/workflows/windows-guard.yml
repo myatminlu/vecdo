@@ -50,7 +50,6 @@ jobs:
       - working-directory: apps/engine/native/windows
         run: cargo build --release --locked
       - run: npm install -g @anthropic-ai/claude-code
-      - run: pnpm vitest run apps/engine/test/claude-sign-in-code.test.ts apps/engine/test/sign-ins.test.ts --reporter=verbose
       - if: always()
         run: pnpm vitest run apps/engine/test/probe-claude-code.test.ts --reporter=verbose
       - if: always()

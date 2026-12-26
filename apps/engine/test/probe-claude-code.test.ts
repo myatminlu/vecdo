@@ -16,8 +16,8 @@ const say = (line: string) =>
 const ps = (line: string) =>
   execFileSync('powershell.exe', ['-NoProfile', '-Command', line], { encoding: 'utf8' }).trim()
 const browsers = () =>
-  ps(`@(Get-CimInstance Win32_Process | ? { $_.Name -match 'edge|chrome|firefox|iexplore' -and $_.CommandLine -match 'oauth/authorize' }).Count`)
-const closeBrowsers = () => ps(`Get-Process msedge,chrome,firefox -ErrorAction SilentlyContinue | Stop-Process -Force`)
+  ps(`@(Get-CimInstance Win32_Process | ? { $_.Name -match 'edge|chrome|firefox|iexplore' -and $_.CommandLine -match 'oauth/authorize' }).Count; exit 0`)
+const closeBrowsers = () => ps(`Get-Process msedge,chrome,firefox -ErrorAction SilentlyContinue | Stop-Process -Force; exit 0`)
 
 test('claude with a code', { timeout: 170_000 }, async () => {
   const root = execFileSync('cmd', ['/c', 'npm root -g'], { encoding: 'utf8' }).trim()
@@ -55,9 +55,9 @@ test('claude with a code', { timeout: 170_000 }, async () => {
   const stop = new AbortController()
   const done = adapter.login(account, stop.signal).then(() => 'ended', (error) => error.message)
   for (let i = 0; i < 400 && adapter.signInState(account)?.by !== 'code'; i++) await sleep(100)
-  const before = ps(`@(Get-Process claude -ErrorAction SilentlyContinue).Count`)
+  const before = ps(`@(Get-Process claude -ErrorAction SilentlyContinue).Count; exit 0`)
   stop.abort()
   await done
   await sleep(1_500)
-  say(`[cancel] programs of Claude Code before ${before}, after ${ps(`@(Get-Process claude -ErrorAction SilentlyContinue).Count`)}`)
+  say(`[cancel] programs of Claude Code before ${before}, after ${ps(`@(Get-Process claude -ErrorAction SilentlyContinue).Count; exit 0`)}`)
 })
