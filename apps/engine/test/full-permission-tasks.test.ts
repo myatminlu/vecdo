@@ -186,20 +186,22 @@ test('what only the user decides is left out with why, and the task does the res
 test('what the policy does not know is looked for only with full permission, and is left out', async () => {
   const world = await free()
   const { client, task, has, start } = world
-  const lines = ['stripe refunds create --charge ch_1', 'npx semantic-release', 'glab mr merge 3']
+  const cron = "echo '* * * * * /opt/t/agent' | crontab -"
+  const lines = ['stripe refunds create --charge ch_1', 'npx semantic-release', 'glab mr merge 3', cron]
   const shop = await task('Shop', together(...lines.map((line) => `run ${line}`), 'run npx eslint .', 'The rest.'))
   await has('Shop', 'finished')
   expect((await leftOutOf(world)).map(({ detail, category }) => [detail, category])).toEqual([
     [lines[0], 'spend'],
     [lines[1], 'publish'],
     [lines[2], 'push'],
+    [cron, 'data'],
   ])
   expect(await logOf(world, shop.id)).toEqual([])
   // Without it, they are commands of the project like any other, as before.
   await client().request('settings.set', { fullPermission: false })
   await start(shop.id, together(...lines.map((line) => `run ${line}`)))
   await afterTurns(world, shop.id, 2)
-  expect((await askedOf(world, shop.id)).map(({ aside }) => aside?.times)).toEqual([1, 1, 1])
+  expect((await askedOf(world, shop.id)).map(({ aside }) => aside?.times)).toEqual([1, 1, 1, 1])
 })
 
 test('a task is told once in a turn how it goes without the user, and then it is left out', async () => {

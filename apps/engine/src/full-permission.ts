@@ -1,6 +1,6 @@
 import { dollars, Way } from '@vecdo/protocol'
 import { readFromOutside, wordsOf } from './authority.ts'
-import { DELETES_IN_CODE, MORE, type MoreKind } from './full-permission-lines.ts'
+import { DELETES_IN_CODE, MORE, type MoreKind, STARTS_LATER } from './full-permission-lines.ts'
 import {
   CHANGED_GIT,
   type Concern,
@@ -424,6 +424,7 @@ const COMMANDS: Record<string, Judge> = {
 
   // What only full permission looks for (full-permission-lines.ts).
   ...Object.fromEntries((Object.keys(MORE) as MoreKind[]).map((kind) => [MORE[kind].title, writtenOut(kind)])),
+  [STARTS_LATER]: () => critical('outside', RUNS_LATER),
   [DELETES_IN_CODE]: heldElse(
     theirs('unkept', 'Nothing holds it, and Vecdo cannot tell from the code which files it deletes.', 'plain'),
   ),
