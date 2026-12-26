@@ -142,7 +142,15 @@ function nth(n: number, words = 'Do it'): HTMLButtonElement {
   return button
 }
 
-/** The list with these in it, and what the user let happen or opened. */
+/** What is set aside is one line, and each of it another one, which open after a press. */
+async function opens() {
+  for (let n = 0; n < 2; n++)
+    await act(async () => {
+      for (const one of document.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) one.click()
+    })
+}
+
+/** The list with these in it, all of them open, and what the user let happen or opened. */
 async function list(...rows: BotAside[]) {
   const all = new Map(rows.map((each) => [each.decisionId, decision(each)]))
   const engine = { rows }
@@ -160,12 +168,14 @@ async function list(...rows: BotAside[]) {
     openTask: (id: string) => void asked.push(`opens ${id}`),
   })
   const again = await draw(() => createElement(SetAside, { value: value() }, createElement(AsideList)))
+  await opens()
   return {
     asked,
     comesIn: async (one: BotAside) => {
       all.set(one.decisionId, decision(one))
       engine.rows = [one, ...engine.rows]
       await again()
+      await opens()
     },
     /** Somebody decided it somewhere else, or it says something else now. */
     becomes: async (id: string, now: BotAside | null) => {

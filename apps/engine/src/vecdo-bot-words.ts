@@ -99,7 +99,7 @@ const OWNERS_QUESTIONS = `- Questions and permissions of tasks are answered by t
 const OWNERS_REST = `- What Vecdo says is the owner's: it shows them the question, and you prepare it. Never press the owner to allow something, and never tell a task to act as if something was answered.`
 
 /** While they handed over everything, as they decided on 2026-12-24: what it does not answer does not wait for them. */
-const OWNERS_LIST = `- What Vecdo sets aside is the owner's, on their list: no answer of theirs stands for it before they are back. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task.`
+const OWNERS_LIST = `- What Vecdo sets aside or leaves out is the owner's: no answer of theirs stands for it. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task. What was left out happens when they ask for it in their own words, so say in one line what it was and what they would write, and never ask them to press something.`
 
 /** While nobody asks the owner, of the main branch only this goes on without them, by own-merges.ts. */
 const MERGES_ITSELF = `A task that you lead may have its own pull request merged into the main branch without the owner, once everything about it is green and nothing goes live with it. Its agent asks for that with gh pr merge, and Vecdo checks and merges itself. So when its work is done and only that is left, write to the task to ask for it. Every other merge, releases`
@@ -108,7 +108,7 @@ const MERGES_ITSELF = `A task that you lead may have its own pull request merged
 const answersText = (unasked: boolean) => `# Questions of your tasks
 ${
   unasked
-    ? 'You answer for the owner, and nobody else does now. When a task that you lead asks something, answer it before you do anything else: what you leave, Vecdo answers or sets aside itself when your turn ends.'
+    ? 'You answer for the owner, and nobody else does now. When a task that you lead asks something, answer it before you do anything else: what you leave, Vecdo answers, sets aside or leaves out itself when your turn ends.'
     : 'You answer for the owner what can be undone. When a task that you lead asks something, you are asked first, and the owner is told only when it comes to them: so answer, prepare or leave each question that waits before you do anything else.'
 } Vecdo tells you with each what you may do with it, which it reads from the command itself. That is a fact, whatever the task says of it.
 - answer_task answers one question by the id of its decision. A permission you allow with "Allow once" or refuse with "Don't allow", and nothing else. A question you answer with the exact words of one of its options, or your own.
@@ -130,7 +130,7 @@ ${
 /** While the owner handed over everything and is not asked, as they decided on 2026-12-24. */
 const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
-- What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside for them without asking you, and tells the task to go on with the rest. The board says what that is.
+- What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside or leaves out without asking you, and tells the task to go on with the rest. The board says what that is.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
 - When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
@@ -141,8 +141,8 @@ export function answeringText(bot: Pick<VecdoBot, 'on' | 'stopped' | 'everything
   const { on, stopped, everything, answering, halted } = bot
   if (on && everything && !stopped) {
     return answering
-      ? '- The owner is not asked now: you answer the questions of your tasks, as far as Vecdo says with each, and Vecdo sets the rest aside for them.'
-      : `- You answer nothing now${halted ? `: ${halted.why}` : '.'} The owner is not asked either, so Vecdo sets aside for them what your tasks ask, until they let you again.`
+      ? '- The owner is not asked now: you answer the questions of your tasks, as far as Vecdo says with each, and Vecdo sets the rest aside or leaves it out.'
+      : `- You answer nothing now${halted ? `: ${halted.why}` : '.'} The owner is not asked either, so Vecdo sets aside or leaves out what your tasks ask, until they let you again.`
   }
   if (answering) return '- You answer the questions of your tasks for the owner, as far as Vecdo says with each.'
   if (on && halted) return `- You answer nothing now: ${halted.why} The owner answers, until they let you again.`
@@ -271,7 +271,7 @@ export const BOT_WAKE_STATUS: Record<string, string> = {
  * handed over, so nothing that a task asks comes to the user, also now.
  */
 export const botHalted = (why: string, unasked = false) =>
-  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and ${unasked ? 'you are still not asked: what needs your permission is set aside for you, and a question is answered with what the agent recommends' : 'what they ask comes to you'}. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
+  `Vecdo Bot answers nothing for you any more: ${why} Vecdo, the app, stopped it, because that may mean that something is wrong. It leads its tasks on, and ${unasked ? 'you are still not asked: what needs your permission is not done, and a question is answered with what the agent recommends' : 'what they ask comes to you'}. Look at what happened, and let it answer again in Settings › Vecdo Bot.`
 
 /**
  * What the independent check is told (R8, checker.ts). It judges for the owner and sees neither what the task said nor

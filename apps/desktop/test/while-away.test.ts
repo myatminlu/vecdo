@@ -71,7 +71,7 @@ test('a good night is a few numbers, each with its own row and only what there i
     { name: 'Finished', text: '7 tasks · 6 pull requests green', see: null },
     { name: 'Allowed', text: '31 by Vecdo Bot · 4 with a backup, Undo in each', see: 'allowed' },
     { name: 'Decided', text: '5 questions answered for you', see: 'answered' },
-    { name: 'Set aside', text: '3 for you to decide', see: null },
+    { name: 'Set aside', text: '3 steps not done', see: null },
   ])
   const over = { ...GOOD, open: false, to: NOW - HOUR }
   expect(awaySpan(over, NOW)).toBe('Dec 23, 10:50 pm – 6:50 am. Since then you are asked again.')
@@ -338,6 +338,7 @@ function engine(answers: Record<string, (params: never) => unknown> = {}) {
       asked.push({ method, params })
       return answers[method]?.(params as never) ?? null
     },
+    write: (params: Record<string, unknown>) => client.request('turn.start', params as never),
   } as unknown as EngineClient
   return { client, of: (method: string) => asked.filter((one) => one.method === method).map(({ params }) => params) }
 }
@@ -537,6 +538,9 @@ test('what is set aside stands right under the card, and the second half of a do
   places.mockImplementation(() => new DOMRect(700, card(document.body) ? 900 : 640, 60, 28))
   try {
     const holder = await draw(createElement(SetAside, { value }, pageOf(world(), client)))
+    // What is set aside is one line, and each of it another one.
+    await press(button('Set aside', holder))
+    await press(button('Deploy', holder))
     reads()
     // The card is only a line, and what stood under it comes up to the pointer.
     await press(button('Fold to a line', holder))

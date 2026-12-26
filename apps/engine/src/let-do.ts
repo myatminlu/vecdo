@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import {
   type Aside,
   answerSubject,
@@ -24,9 +26,20 @@ import { inLine } from './vecdo-bot-lines.ts'
 //
 // Nobody else decides here. Vecdo Bot, the Decider, Talk and agents answer only what waits (`Decisions.answer`), and
 // this waits no more, and a terminal may only drop.
+//
+// It ends in one of three ways, so that the same step never comes back again and again, as the owner asked on 2026-12-26:
+// it was done, they dropped it, or it is closed. Its task closes a step that is not needed any more itself, with why
+// (`notNeeded`). When it ends its answer without a word of the step, it stands on the list once more, and after the
+// second time it is closed too. Nothing is run or allowed by that, and it stays written down.
 
 /** For how long a task may do what the user let it do. */
 const LET_MS = 24 * 60 * 60_000
+/** How often a task may end its answer without a step that they let it do, until the step is closed. */
+const MOST_MISSED = 2
+const MISSED = 'Its task ended its answer without doing this, although you let it. Its chat may say why.'
+const MISSED_AGAIN =
+  'You let its task do this twice, and it ended its answer without it both times, so it does not need it any more. Its chat may say why.'
+const NO_FOLDER = 'The folder in which it would run is gone.'
 /**
  * What the user is asked about when its task comes to it, because each time is a decision of its own: how much, which
  * account, and what is shown.
@@ -210,28 +223,80 @@ export class LetDo {
     return same(first.consequence, consequence) && same(finds(known), finds(teaches)) && !keepsLess
   }
 
+  /**
+   * The agent of a task says that a step of its own is not needed any more, or is done already in another way that was
+   * allowed: it is closed, with why, and is asked no more. `step`: the command as it stands in what the agent was told, or
+   * the only one there is. Gives what was closed, or what it could have meant. It takes away what the user let it do and
+   * allows nothing.
+   */
+  notNeeded(chatId: string, step: string | null, why: string): { closed: Decision } | { open: Decision[] } {
+    const open = this.#store.listOpenSteps(chatId)
+    const plainly = (text: string) => this.#store.hides(chatId, text).replaceAll(/\s+/g, ' ').trim()
+    const named = step === null ? open : open.filter(({ detail, title }) => plainly(detail ?? title) === plainly(step))
+    const [one, another] = named
+    if (!one || another) return { open }
+    return { closed: this.#close(one, `Its task says that it is not needed any more: ${inLine(why, 300)}`) }
+  }
+
+  /** Whether a task has such a step, so that its agent gets the tool for that. */
+  hasOpen(chatId: string): boolean {
+    return this.#store.listOpenSteps(chatId).length > 0
+  }
+
+  #close(decision: Decision, why: string): Decision {
+    const closed = this.#store.changeAside(decision.id, { state: 'closed', at: this.#now(), why })
+    this.#note('closed', (name) => `Closed, from ${name}. ${why} It was`, decision)
+    return closed
+  }
+
   /** Every event that the engine has stored: a task that ended its answer without the step does not do it any more. */
   heard({ chatId, event }: ChatEvent): void {
-    if (event.type === 'turn.finished' || (event.type === 'turn.stopped' && event.by === 'user'))
-      this.#again('Its task ended its answer without doing this, although you let it. Its chat may say why.', chatId)
+    if (event.type === 'turn.finished') this.#missed(chatId)
+    if (event.type === 'turn.stopped' && event.by === 'user')
+      this.#again('Its task was stopped before it did this, although you let it.', chatId)
     // Where, and on whose files, the same line would do something else.
     if (event.type === 'task.moved' && event.did === 'moved')
       this.#again('Its task moved to another project before it did this.', chatId)
     if (event.type === 'turn.undone') this.#again('You undid what its task changed before it did this.', chatId)
   }
 
-  /** What was not done within its day stands on the list again. */
+  /** What was not done within its day stands on the list again, and what has no folder any more is closed. */
   tick(): void {
     const now = this.#now()
+    for (const decision of this.#store.listOpenSteps()) if (this.#isGone(decision)) this.#close(decision, NO_FOLDER)
     this.#again('A day went by without its task doing this, although you let it.', undefined, (until) => until <= now)
   }
 
+  /** Whether the folder in which a step would run is gone, while that of its task is there. */
+  #isGone({ chatId, aside }: Decision): boolean {
+    if (!aside?.folder) return false
+    const { path } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    return existsSync(path) && !existsSync(resolve(path, aside.folder))
+  }
+
+  /** What the user let a task do and what nobody is asked about now: not while a question of it waits. */
+  #letNow(chatId?: string): Decision[] {
+    // They are asked about it now, or when its task goes on after a pause.
+    return this.#store.listLetDo(chatId).filter(({ status }) => status !== 'waiting' && status !== 'held')
+  }
+
+  /** A task ended its answer without a step that the user let it do: once more on the list, and then closed. */
+  #missed(chatId: string): void {
+    for (const decision of this.#letNow(chatId)) {
+      const missed = (decision.aside?.missed ?? 0) + 1
+      if (missed >= MOST_MISSED) {
+        this.#close(decision, MISSED_AGAIN)
+        continue
+      }
+      this.#store.changeAside(decision.id, { missed, state: 'open', why: MISSED })
+      this.#note('notDone', (name) => `Not done, and on your list again, from ${name}`, decision)
+    }
+  }
+
   #again(why: string, chatId?: string, when: (until: number) => boolean = () => true): void {
-    for (const decision of this.#store.listLetDo(chatId)) {
-      const { id, status, aside } = decision
-      // They are asked about it now, or when its task goes on after a pause.
-      if (status === 'waiting' || status === 'held' || !when(aside?.until ?? 0)) continue
-      this.#store.changeAside(id, { state: 'open', why })
+    for (const decision of this.#letNow(chatId)) {
+      if (!when(decision.aside?.until ?? 0)) continue
+      this.#store.changeAside(decision.id, { state: 'open', why })
       this.#note('notDone', (name) => `Not done, and on your list again, from ${name}`, decision)
     }
   }

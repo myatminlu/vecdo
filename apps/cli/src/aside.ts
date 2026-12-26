@@ -1,4 +1,4 @@
-import { type BotAside, type Decision, nameWithHiddenShown, withHiddenShown } from '@vecdo/protocol'
+import { type BotAside, type BotLeftOut, type Decision, nameWithHiddenShown, withHiddenShown } from '@vecdo/protocol'
 import { doneTitle } from './done.ts'
 import { bold, dim } from './print.ts'
 
@@ -82,8 +82,31 @@ export function describeAside(aside: BotAside, decision: Decision | null): strin
   ]
 }
 
+/**
+ * What was left out with full permission, the newest last. Nothing of it can be pressed: it is done when they ask for it
+ * in their own words, in the chat of its task. `lets`: whether what they write in a terminal counts for that.
+ */
+export function describeLeftOut(list: readonly BotLeftOut[], lets: boolean): string[] {
+  if (list.length === 0) return []
+  return [
+    bold(`Left out this week · ${list.length}`),
+    dim(
+      `Nobody waits for it. It is done when you ask its task for it ${lets ? 'with: vecdo say <task>' : 'in the app'}.`,
+    ),
+    ...list
+      .toSorted((a, b) => a.at - b.at)
+      .map(({ project, name, title, why, times }) => {
+        const more = [times > 1 ? `wanted ${times} times` : '', plain(why ?? '')].filter(Boolean).join(' · ')
+        return `\n${bold(doneTitle(title))}  ${dim(plain([project, name].filter(Boolean).join(' · ')))}\n      ${dim(more)}`
+      }),
+  ]
+}
+
 /** One line for `vecdo decisions`, where nothing of it waits. */
 export const asideNote = (count: number): string => `Set aside for you: ${count}. No agent waits for it. vecdo aside`
+
+/** The same of what was left out. */
+export const leftOutNote = (count: number): string => `Left out this week: ${count}. Nobody waits for it. vecdo aside`
 
 const plain = nameWithHiddenShown
 const linesOf = (detail: string | null): string[] => (detail ? withHiddenShown(detail).trim().split('\n') : [])

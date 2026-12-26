@@ -81,6 +81,8 @@ export const BotAway = z.object({
   answered: z.object({ bot: Count, itself: Count, late: Count, decider: Count }),
   /** How much is set aside for the user now, all of `BotBoard.aside`. */
   aside: Count,
+  /** How much was left out in that time with full permission: nobody is asked about it. Older engines do not say it. */
+  leftOut: Count.optional(),
   /** What was spent with API keys, in US dollars. */
   spent: z.number().min(0),
 })

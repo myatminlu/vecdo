@@ -1,7 +1,8 @@
 import type { BotAside, BotLeft, Decision } from '@vecdo/protocol'
-import { type ReactNode, useContext, useState } from 'react'
+import { type ComponentProps, type ReactNode, useContext, useState } from 'react'
+import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import { isPermission } from '../decisions/plan.ts'
-import { Button } from '../parts/parts.tsx'
+import { Button, Icon } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import { commandOf } from '../task/decisions.ts'
 import { Tried } from '../task/Tried.tsx'
@@ -10,6 +11,7 @@ import styles from './AsideList.module.css'
 import {
   asideFacts,
   asideItems,
+  asideName,
   asideOf,
   asideTitle,
   asideWhy,
@@ -24,14 +26,16 @@ const NONE: ReadonlyMap<string, BotAside> = new Map()
 
 /**
  * At the end of the chat of Vecdo Bot, as the owner chose on 2026-12-24, and in the Decision Box: what was set aside for
- * them while they handed over everything or gave full permission, and are not asked, each with its whole command and why
- * nobody did it. "Do it" lets its task do exactly that, once, and "Drop" is their no. `onDecide`: the user decided one
- * here, whose words then stand here also when nothing waits any more. `none`: what stands there instead when there is
- * nothing, on a page of its own.
+ * them while they handed over everything, and are not asked. Nothing of it waits for a press, so in the chat it is one
+ * line, as the owner asked on 2026-12-26, and opened a line for each, what matters most first. One opens to its whole
+ * command and why nobody did it: "Do it" lets its task do exactly that, once, and "Drop" is their no. With full
+ * permission nothing comes here. `onDecide`: the user decided one here, whose words then stand here also when nothing
+ * waits any more. `none`: what stands there instead when there is nothing, on a page of its own, where the list is open.
  */
 export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: ReactNode }) {
   const here = useContext(SetAside)
   const [all, setAll] = useState(false)
+  const [opened, setOpened] = useState(false)
   /** What the user decided here, which stays where it was and says what became of it. */
   const [decided, setDecided] = useState(NONE)
   const items = here ? asideItems(here.list ?? [], decided, here.decisionOf) : []
@@ -39,17 +43,28 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
   const shown = all ? items : firstAside(items)
   const waiting = items.filter(({ state }) => state === 'open').length
   if (!here || items.length + left.length === 0) return none ?? null
-  const open = waiting + left.length
+  const open = Boolean(none) || opened
+  const count = waiting + left.length
+  const heading = count > 0 ? `Set aside · ${count}` : 'Set aside'
   return (
     <div className={none ? undefined : styles.end}>
       <section className={styles.card} aria-label="Set aside for you">
-        <p className={styles.heading}>Set aside for you · {open > 0 ? open : 'nothing waits any more'}</p>
-        {waiting > 0 && (
-          <p className={styles.what}>
-            Nobody does this without you. “Do it” lets its task do exactly that, once, within a day.
-          </p>
+        {none ? (
+          <p className={styles.heading}>{heading}</p>
+        ) : (
+          <button type="button" className={styles.fold} aria-expanded={open} onClick={() => setOpened(!opened)}>
+            <span className={styles.heading}>{heading}</span>
+            <Chevron open={open} />
+          </button>
         )}
-        {shown.map(({ aside, state }) => (
+        <p className={styles.what}>
+          {waiting > 0
+            ? 'You need not do anything: their tasks went on without it, and what you leave here stays undone. Open one to let its task do exactly that, once, or to drop it.'
+            : left.length > 0
+              ? 'Tasks asked this at the end of an answer, and went on with the rest.'
+              : 'Nothing waits any more.'}
+        </p>
+        {(open ? shown : []).map(({ aside, state }) => (
           <AsideRow
             key={aside.decisionId}
             aside={aside}
@@ -62,14 +77,12 @@ export function AsideList({ onDecide, none }: { onDecide?: () => void; none?: Re
             }}
           />
         ))}
-        {shown.length < items.length && (
+        {open && shown.length < items.length && (
           <button type="button" className={styles.more} onClick={() => setAll(true)}>
             Show all {waiting}
           </button>
         )}
-        {left.map((one) => (
-          <LeftRow key={one.chatId} left={one} />
-        ))}
+        {open && left.map((one) => <LeftRow key={one.chatId} left={one} />)}
       </section>
     </div>
   )
@@ -137,8 +150,37 @@ function LeftRow({ left: { workspaceId, chatId, name, project, asks, at } }: { l
   )
 }
 
-/** One of them. `became`: it is decided already, and only says so. `named`: with its task, which it opens. */
-function AsideRow({
+const Chevron = ({ open }: { open: boolean }) => (
+  <span className={open ? styles.chevronOpen : styles.chevron}>
+    <Icon src={iconChevronRight} size={12} />
+  </span>
+)
+
+/**
+ * One of the list: a line that says which it is, and all of it with its answers after a press. One that was decided only
+ * says so.
+ */
+function AsideRow(props: ComponentProps<typeof AsideWhole>) {
+  const [open, setOpen] = useState(false)
+  const { aside, became } = props
+  if (became) return <AsideWhole {...props} />
+  const { name, which } = asideName(aside)
+  return (
+    <>
+      <button type="button" className={styles.line} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <b>{name}</b>
+        <span className={styles.which}>{which}</span>
+        <span className={styles.whose}>{aside.name}</span>
+        <Chevron open={open} />
+      </button>
+      {open && <AsideWhole {...props} />}
+    </>
+  )
+}
+
+/** All of one. `became`: it is decided already, and only says so. `named`: with its task, which it opens, under a line
+ * that says what it is already. */
+function AsideWhole({
   aside,
   folder,
   became = null,
@@ -193,7 +235,7 @@ function AsideRow({
     <div ref={meant} className={styles.row}>
       <div className={styles.head}>
         <div className={styles.words}>
-          <b>{title}</b>
+          {!named && <b>{title}</b>}
           {(about || why) && (
             <p>
               {about}
@@ -269,7 +311,7 @@ export function InsteadLine({
     return (
       <section className={styles.card} aria-label="Set aside for you">
         <p className={styles.heading}>Set aside for you</p>
-        <AsideRow aside={aside} folder={folder} />
+        <AsideWhole aside={aside} folder={folder} />
       </section>
     )
   const first = decision?.aside?.of ? (here?.decisionOf(decision.aside.of) ?? null) : null

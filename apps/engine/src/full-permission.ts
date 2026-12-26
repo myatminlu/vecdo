@@ -16,8 +16,8 @@ import { DESTROYS_DATA } from './sql.ts'
 // What becomes of each kind of permission while full permission is on (`Settings.fullPermission`), as the owner decided
 // on 2026-12-25: nothing waits for the user, and agents go on until they are done. Nearly all of it runs, and the log
 // says so (`Passed`). What takes something away runs only once Vecdo has kept it first. What no Undo brings back, what
-// others use or see, money without a limit, passwords and sign-ins stay the user's: they are set aside for them, while
-// the agent goes on with the rest (set-aside.ts).
+// others use or see, money without a limit, passwords and sign-ins stay the user's: they are left out, while the agent
+// goes on with the rest (set-aside.ts), and nobody has to press anything, as they asked on 2026-12-26.
 //
 // This is the one table of it, and it is pure: it goes by what the engine itself found about a command or a tool, never
 // by what an agent says. A question that comes later gets its place here, or a test of the titles of policy.ts fails, and
@@ -118,10 +118,12 @@ const forcedPush: Judge = (concern, held) =>
     : keptFirst(concern, held)
 
 /** A database: here, or a file of the project, it is kept first; elsewhere never, as people may write to it. */
-const ofDatabase: Judge = ({ goes }) =>
-  goes
-    ? KEPT
-    : critical('unkept', 'Vecdo cannot tell that this database is on this computer, so it keeps nothing first.')
+const ofDatabase: Judge = ({ goes, varies }) => {
+  if (goes) return KEPT
+  // It may only read: written out, that needs nobody.
+  if (varies) return critical('unkept', 'Vecdo cannot read what it does in the database.', 'plain')
+  return critical('unkept', 'Vecdo cannot tell that this database is on this computer, so it keeps nothing first.')
+}
 
 const RUNS_LATER = 'It runs later, when no guard holds it.'
 const COMES_IN = 'What it runs comes from elsewhere, and no guard holds it.'
@@ -341,10 +343,12 @@ const COMMANDS: Record<string, Judge> = {
   'Change the database?': ofDatabase,
   // Found in the words of code, for what Vecdo Bot may allow (bot-scripts.ts): they do not say which data.
   'Delete data?': cannotKeep,
-  'Change a database elsewhere?': theirs(
-    'unkept',
-    'The database is not on this computer, so Vecdo keeps nothing first.',
-  ),
+  'Change a database elsewhere?': ({ varies }) =>
+    critical(
+      'unkept',
+      'The database is not on this computer, so Vecdo keeps nothing first.',
+      varies ? 'plain' : undefined,
+    ),
   'Run a command through the database client?': theirs('hidden', undefined, 'plain'),
 
   // Git, here and on its server.

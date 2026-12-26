@@ -1133,7 +1133,7 @@ export class TaskTools {
    * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
    * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
    * after Full access this runs without asking for the rest of the turn. With full permission nobody is asked: it runs in
-   * the minimum guard, or is set aside for the user. `noGuard`: its agent says that it needs what that one keeps closed.
+   * the minimum guard, or is left out. `noGuard`: its agent says that it needs what that one keeps closed.
    */
   async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')

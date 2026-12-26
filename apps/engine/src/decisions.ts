@@ -53,6 +53,7 @@ import {
   DROPPED_WORDS,
   isLeftToAgent,
   isOwnQuestion,
+  leftOutWords,
   onlyReports,
   wayWords,
 } from './instructions.ts'
@@ -76,6 +77,7 @@ import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
+import type { TheirStep, TheirWords } from './their-words.ts'
 import { bytesInWords, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
 import { worktreeRemoval } from './worktree-removal.ts'
@@ -190,6 +192,7 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
+  #words: Pick<TheirWords, 'ask'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
   readonly #taken = new Map<string, { goes: Goes; taking: Taking }>()
@@ -223,6 +226,11 @@ export class Decisions {
   /** While the user handed over everything, the engine merges the pull request of a task itself, or nobody does. */
   useMerges(merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'>): void {
     this.#merges = merges
+  }
+
+  /** Finds what the user asked for in their own words, for what only they decide with full permission. */
+  useWords(words: Pick<TheirWords, 'ask'>): void {
+    this.#words = words
   }
 
   /** What commands take away is kept first by these, when the engine can tell exactly what it is. */
@@ -411,11 +419,12 @@ export class Decisions {
 
   /**
    * What waits already when the user turns full permission on, or changes how long a question waits. No permission waits
-   * for them there any more, so each is taken back and judged as if it came only now: it runs, or is kept first, or is set
-   * aside. What they let a task ask from their list waits on, because they are there. The time of a question about the
+   * for them there any more, so each is taken back and judged as if it came only now: it runs, or is kept first, or is left
+   * out, as is what stands on their list already. What they let a task ask from their list waits on, because they are there. The time of a question about the
    * work begins anew.
    */
   judgeAgain(): void {
+    this.#store.leaveOut()
     for (const [id, waiting] of this.#waiting) {
       const { category, chatId, aside } = this.#store.getDecision(id)
       if (category === 'question') this.#goesOnAfter(id)
@@ -605,7 +614,7 @@ export class Decisions {
    * branch and keeps its pull request without one. `guarded`: the turn runs in the data guard, as its agent was started.
    *
    * With full permission nothing here waits for the user (full-permission.ts): what Vecdo can keep first is kept and
-   * goes on, what only the user decides is set aside for them, and the rest runs.
+   * goes on, what only the user decides is left out, and the rest runs.
    */
   async permit(
     turn: Turn,
@@ -631,12 +640,12 @@ export class Decisions {
     })
     const { worst, open, detail, fate } = line
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
-    const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null) => {
+    const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: string) => {
       // Done now, however it was allowed, it waits for the user no more.
       this.#store.settleRun(turn.chatId, detail, at)
       await this.#local?.before(turn.chatId, reached, taken)
       const databases = await this.#keepDatabases(turn, detail, taken, goes)
-      const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first })
+      const told = this.#passed(turn, line, { asked, folder: at, backup: kept ?? databases.first, words })
       return allowedWith(databases.tell(told))
     }
     if (run === 'report' && worst) {
@@ -649,7 +658,7 @@ export class Decisions {
       partsOf(detail, dialectOf(command, shell)) > 1
         ? ' Nothing of this command has run. Run its other parts without it.'
         : ''
-    const asked = distinct(
+    const rules = distinct(
       [first, ...rest].map(({ category, title, unread, rule = detail }) => ({
         ...{ category, title, rule },
         ...(unread ? { unread } : {}),
@@ -689,10 +698,23 @@ export class Decisions {
       also: line.also,
       consequence: first.consequence ?? null,
     }
-    if (goes) this.#taken.set(id, { goes, taking })
     // What could be kept, but was not, is the user's too. Why it was not stands beside it, in `backup`.
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
-    const theirs = itsFate && withReason(itsFate, first, unmerged)
+    let theirs = itsFate && withReason(itsFate, first, unmerged)
+    // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
+    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup })
+    // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
+    if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
+    const asked = step && isWrittenOut(detail) ? await this.#words?.ask(turn, step) : null
+    if (asked && 'words' in asked) {
+      const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
+      this.#mustRun(turn)
+      if (made && 'backup' in made) this.#kept(turn, made.backup, false)
+      // What was to be kept first and could not be is another thing than what they were understood to ask for.
+      if (!made || 'backup' in made || 'nothing' in made)
+        return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked.words)
+    } else if (asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
+    if (goes) this.#taken.set(id, { goes, taking })
     // What Vecdo Bot may do about it. Only files, and a database that is a file of the project, which the engine would
     // keep, and prove, are kept without the user: git history that it keeps is not even asked, but where the user wants
     // that, or where what it is stays theirs. A database elsewhere, or where Vecdo cannot tell, has no `goes`.
@@ -706,14 +728,16 @@ export class Decisions {
       const part = { category, own, apart, kept, script: look?.shown }
       const why = MERGES.has(title) ? unmerged : null
       if (!theirs) return { ...part, way: wayOf(concern, open.length), ...(why !== null && { why }) }
-      const itself = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, way: rest.length > 0 ? 'alone' : undefined }
-      return { ...part, way: itself.way, why: why ?? itself.why }
+      const its = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, way: rest.length > 0 ? 'alone' : undefined }
+      const itself = step && theirs.way === 'plain' ? { ...its, way: theirs.way } : its
+      const unsaid = asked && 'why' in asked && concern === first ? ` ${asked.why}` : ''
+      return { ...part, way: itself.way, why: `${why ?? itself.why}${itself === theirs ? '' : unsaid}` }
     })
     // A database of this computer that the line takes besides is not asked, but who answers for the user has to know
     // of it: it would go on without a proof.
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
     try {
-      const permission = await this.#ask(turn, { ...decision, backup }, asked, {
+      const permission = await this.#ask(turn, { ...decision, backup }, rules, {
         ...{ afterRefusal: others, parts, folder: at, id, theirs },
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
@@ -730,7 +754,7 @@ export class Decisions {
           // The question said that it is kept first, and it could not be: asked again, with why, before anything runs.
           const without = { ...decision, backup: { kept: false, text: `${sentence(made.why)}.` } }
           const unkept = open.map(({ category, own }) => ({ category, own }))
-          const again = await this.#ask(turn, without, asked, {
+          const again = await this.#ask(turn, without, rules, {
             ...{ afterRefusal: others, parts: unkept, folder: at },
             theirs: critical('unkept'),
           })
@@ -876,9 +900,13 @@ export class Decisions {
    * database on localhost, goes without a question, as the owner decided on 2026-12-10, and the chat says what went and
    * how to make it again.
    */
-  #passed(turn: Turn, line: Line, about: { asked: boolean; folder: string | null; backup: Backup | null }): string[] {
+  #passed(
+    turn: Turn,
+    line: Line,
+    about: { asked: boolean; folder: string | null; backup: Backup | null; words?: string | undefined },
+  ): string[] {
     const { passes, open, detail, full, own, unreadRuns } = line
-    const { asked, folder, backup } = about
+    const { asked, folder, backup, words } = about
     const hidden = (what: string) => this.#hidden(turn, what, IN_SHELL)
     const texts = new Set<string>()
     /** What the chat says of an answer that let something pass, once for the same words. */
@@ -891,7 +919,7 @@ export class Decisions {
     }
     const write = ({ concern, by, unread }: Pass, what: string, said: TurnEvent[]) => {
       const { category, title } = concern
-      const row = { category, title, detail: hidden(what), by, folder, backupId: backup?.id ?? null }
+      const row = { category, title, detail: hidden(what), by, folder, backupId: backup?.id ?? null, words }
       const [first = null, ...more] = full ? ['passed' as const] : said
       this.#store.pass(turn, { ...row, ...(unread ? { unread } : {}) }, first)
       for (const event of more) if (event !== 'passed') this.#store.append(turn, event)
@@ -903,7 +931,8 @@ export class Decisions {
       for (const { pass, rule, title } of named) write(pass, rule ?? title.replace(/\?$/, ''), noticeFor(pass))
     } else {
       // What was kept of it, or is not there, passes by that, and is what the line does first of all.
-      const kept = open.map((concern): Pass => ({ concern, by: full ? 'fullPermission' : 'kept' }))
+      const by = words !== undefined ? 'words' : full ? 'fullPermission' : 'kept'
+      const kept = open.map((concern): Pass => ({ concern, by }))
       const [worst] = bySeverity([...kept, ...passes].map((pass) => ({ ...pass, category: pass.concern.category })))
       const unread = passes.some((pass) => pass.unread) || undefined
       const said: TurnEvent[] = own
@@ -1048,7 +1077,7 @@ export class Decisions {
    * from now on, where it does not have that yet, like a project in which Vecdo Bot leads the task. The user answers it,
    * like every permission, never the Decider or the time, or Vecdo Bot in their place, after the independent check: then
    * it runs in the minimum guard (`minimum`). With full permission it runs there without a question once Vecdo has kept
-   * what it takes away, and all else is set aside: it could change the user's own files, and no Undo would bring them
+   * what it takes away, and all else is left out: it could change the user's own files, and no Undo would bring them
    * back. So is all of it where there is no such guard, where the task read text from outside, and for what that guard
    * keeps closed as well, like Docker, as its agent says (`noGuard`) or the line itself. What the user lets it do then
    * runs without a guard. `tries`: how it
@@ -1273,11 +1302,15 @@ export class Decisions {
     return `The user did not ${what}.${answer === PERMISSION.no ? '' : ` They said: ${answer}`} ${after}${others}`
   }
 
-  /** The refusal of a command. What was set aside, or shall be done in another way, shows as that and not as a failure. */
+  /**
+   * The refusal of a command. What was set aside or left out, or shall be done in another way, shows as that and not as a
+   * failure.
+   */
   #refused(id: string, message: string): Permission {
     const { bot, aside, way } = this.#store.getDecision(id)
     if (bot?.way ?? way) return { allowed: false, message, instead: 'way' }
-    return { allowed: false, message, ...(aside && this.#store.isOnList(id) ? { instead: 'aside' } : {}) }
+    const stands = !aside ? null : this.#store.isOnList(id) ? 'aside' : this.#store.isLeftOut(id) ? 'left' : null
+    return { allowed: false, message, ...(stands ? { instead: stands } : {}) }
   }
 
   /**
@@ -1292,11 +1325,12 @@ export class Decisions {
     const other = bot?.way ?? way
     if (other) return wayWords(other, full)
     // Decided by the user, who was asked when its task came to it once more.
-    if (!aside || (aside.state !== 'open' && aside.state !== 'same')) return null
-    if (!this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
+    if (!aside || (aside.state !== 'open' && aside.state !== 'left' && aside.state !== 'same')) return null
+    const left = this.#store.isLeftOut(id)
+    if (!left && !this.#store.isOnList(id)) return `${DROPPED_WORDS}${others}`
     // It could have been the bot's, and nobody has decided it: once more, never again and again.
-    const again = aside.state === 'open' && this.#store.ledByBot(chatId) && isUndecided({ bot, authority })
-    return `${asideWords(again, full)}${others}`
+    const again = aside.state !== 'same' && this.#store.ledByBot(chatId) && isUndecided({ bot, authority })
+    return `${left ? leftOutWords(again) : asideWords(again)}${others}`
   }
 
   /**
@@ -1336,20 +1370,26 @@ export class Decisions {
     const merges = this.#store.withoutAsking(turn.chatId) && mergesByTool(title)
     const given = merges ? null : this.#given(turn, decision, null, before, alsoFull)
     const full = this.#store.fullPermissionIn(turn.chatId)
-    const theirs = full ? (theirsOf(fate) ?? (merges ? critical('main') : null)) : null
-    if (given || (full && !theirs)) {
-      const by = given ? PASSED_BY[given.by] : 'fullPermission'
+    let theirs = full ? (theirsOf(fate) ?? (merges ? critical('main') : null)) : null
+    // As with a command: what they asked for in their own words is done.
+    const line = `${title}\n${whole ?? detail ?? ''}`.trim()
+    const asked = theirs && !given && (await this.#words?.ask(turn, { line, kinds: [theirs.kind], titles: [title] }))
+    const words = asked && 'words' in asked ? asked.words : undefined
+    if (words !== undefined) this.#mustRun(turn)
+    else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
+    if (given || (full && (!theirs || words !== undefined))) {
+      const by = given ? PASSED_BY[given.by] : words !== undefined ? 'words' : 'fullPermission'
       const all = (whole ?? detail) && this.#hidden(turn, whole ?? detail, IN_JSON)
       // A tool says what it is by its name; its arguments, like {} or a long JSON, say nothing to the user.
       const text = given && noticeOf(given, this.#hidden(turn, title, IN_SHELL))
       const said = full ? 'passed' : text ? { type: 'notice' as const, text } : null
-      this.#store.pass(turn, { category, title, detail: all, by }, said)
+      this.#store.pass(turn, { category, title, detail: all, by, words }, said)
       return { allowed: true, by }
     }
     const parts = [{ category, tool: reach, why: theirs?.why }]
-    const asked = [{ category, title, rule: null }]
+    const rules = [{ category, title, rule: null }]
     const permission = await orJudgedAgain(
-      this.#ask(turn, { ...decision, also: [] }, asked, { ...asking, parts, theirs }),
+      this.#ask(turn, { ...decision, also: [] }, rules, { ...asking, parts, theirs }),
     )
     // Its id is that of the question that was taken back.
     return permission ?? this.#allow(turn, decision, { ...how, id: undefined })
@@ -1632,6 +1672,35 @@ const WITHOUT_GUARD = 'Once you let it, it runs as you, without a guard.'
 /** Why something stays the user's with full permission, `null` for what does not. */
 const theirsOf = (fate: Fate): IsTheirs | null => (fate.does === 'critical' ? fate : null)
 
+/**
+ * A line of which something is only theirs, for their own words (their-words.ts). `null` where words are not enough:
+ * when it can be done in a way that needs nobody, which its agent is told, when a part of it is not written out, and when
+ * it goes around what protects the main branch of the repository.
+ */
+function stepOf(
+  open: readonly Concern[],
+  held: boolean,
+  { why, way }: IsTheirs,
+  about: { line: string; folder: string | null; unmerged: string | null; backup: Decision['backup'] },
+): TheirStep | null {
+  const { line, folder, unmerged, backup } = about
+  if ((way && way !== 'own') || open.some(({ varies }) => varies)) return null
+  if (open.some(({ title }) => MERGES.has(title)) && /\s--?(?:admin|auto)\b/.test(line)) return null
+  // What Vecdo would keep first, and could not, is nothing that an Undo brings back.
+  const kinds = open.map((concern) => theirsOf(fateOf(concern, held))?.kind ?? 'unkept')
+  const facts = [
+    why,
+    unmerged !== null ? `Vecdo merges by itself only when all is green and nothing goes live with it: ${unmerged}` : '',
+    ...open.map(({ consequence }) => consequence ?? ''),
+    backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
+  ]
+  return { line, folder, kinds, titles: open.map(({ title }) => title), facts: [...new Set(facts.filter(Boolean))] }
+}
+
+/** Whether a line says all that it does: without a variable or another command in it, but one that is a token's value. */
+const isWrittenOut = (line: string): boolean =>
+  !/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1'))
+
 /** Of a merge that the engine looked into itself while nobody is asked (own-merges.ts), it says why it is the user's. */
 const withReason = (theirs: IsTheirs, first: Concern | undefined, unmerged: string | null): IsTheirs =>
   unmerged !== null && first && MERGES.has(first.title) ? { ...theirs, why: unmerged } : theirs
@@ -1678,8 +1747,9 @@ const toldOf = (passes: readonly Pass[]): string[] => [
 ]
 
 /** How the agent can do something so that nobody has to be asked, as far as Vecdo can tell. `open`: how much is asked. */
-function wayOf({ category, title, notAlone, goes }: Concern, open: number): Way | undefined {
-  if (title === UNREADABLE) return 'plain'
+function wayOf({ category, title, notAlone, goes, varies }: Concern, open: number): Way | undefined {
+  // What it does in a database, too: it may only read there.
+  if (title === UNREADABLE || (varies && category === 'data')) return 'plain'
   if (notAlone || (goes && open > 1)) return 'alone'
   return category === 'push' && title === PUSH_ELSEWHERE ? 'own' : undefined
 }

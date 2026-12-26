@@ -644,7 +644,7 @@ notOnWindowsYet(
   },
 )
 
-notOnWindowsYet('with full permission what cannot be kept first is set aside, and nothing of it is gone', async () => {
+notOnWindowsYet('with full permission what cannot be kept first is left out, and nothing of it is gone', async () => {
   const { client, task, backups } = await setup({ limits: { each: 4 } })
   const { say, project, repository } = await task({ lasting: true })
   await client.request('project.access', { id: project.id, access: 'full' })
@@ -657,16 +657,16 @@ notOnWindowsYet('with full permission what cannot be kept first is set aside, an
     [`rm ${big}`, big, /bigger than the/],
   ] as const) {
     const said = await say(`do ${command}`)
-    expect(said.text, command).toContain('This is not possible now, so it has not been done.')
+    expect(said.text, command).toContain('This has not been done, and it is left out')
     expect(said.asked, command).toMatchObject([
-      { status: 'answered', answer: PERMISSION.no, byVecdo: true, aside: { state: 'open' } },
+      { status: 'answered', answer: PERMISSION.no, byVecdo: true, aside: { state: 'left' } },
     ])
     expect(said.asked[0]?.backup, command).toMatchObject({ kept: false, text: expect.stringMatching(why) })
     expect(existsSync(file), command).toBe(true)
   }
   expect(await backups()).toEqual([])
   const { board } = await client.request('bot.get', {})
-  expect(board.aside).toHaveLength(2)
+  expect([board.aside, board.leftOut?.length]).toEqual([[], 2])
   expect((await client.request('passed.list', {})).passed).toEqual([])
 })
 
@@ -686,7 +686,7 @@ notOnWindowsYet('with full permission git history goes as before: kept first, wi
   expect(git(path, 'rev-parse', 'feature')).toBe(tip)
   // What nobody could bring back, like the reflog itself, is the user's.
   const expires = await say('do git reflog expire --expire=now --all')
-  expect(expires.asked).toMatchObject([{ status: 'answered', aside: { state: 'open' } }])
+  expect(expires.asked).toMatchObject([{ status: 'answered', aside: { state: 'left' } }])
 })
 
 notOnWindowsYet(

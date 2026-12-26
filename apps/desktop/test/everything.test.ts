@@ -237,7 +237,7 @@ test('that a green pull request goes into main stands there only when the engine
   const { said, says } = await open(card(), { bot: { merges: true } })
   const merge = 'AlsoMerge a task’s own pull request into the main branch, when everything is green.'
   expect(said()).toContain(merge)
-  expect(said()).toContain('Never doesMoney, passwords, sign-ins, production and releases. Vecdo sets them aside')
+  expect(said()).toContain('Never doesMoney, passwords, sign-ins, production and releases. Vecdo leaves them out')
   await says({ merges: false })
   expect(said()).not.toContain('Merge a task')
   expect(said()).toContain('production, releases and the main branch.')
@@ -662,7 +662,7 @@ test('the page of a task says who answers its questions, by how the engine treat
 
   const words = (of: { unasked: boolean; answers: boolean }, more: Partial<VecdoBot> = {}) =>
     questionWords({ ...BOT, ...more }, of)
-  const itself = 'You are not asked: Vecdo itself answers what it asks, or sets it aside for you.'
+  const itself = 'You are not asked: Vecdo itself answers what it asks, or leaves it out.'
   expect(words({ unasked: true, answers: true })).toContain('You are not asked: it answers what it may')
   expect(words({ unasked: true, answers: false }, { halted })).toBe(itself)
   expect(words({ unasked: true, answers: true }, { problem: 'No login.' })).toBe(itself)
@@ -742,7 +742,7 @@ test('the banner is true when the bot is stopped, paused, answers nothing any mo
   expect(said()).not.toContain('does not ask you')
   await says({ halted: null, problem: 'No Claude login is ticked for it.' })
   expect(said()).toContain(
-    'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or sets it aside for you',
+    'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or leaves it out',
   )
   // In each of them it can be taken back.
   expect(find('Take everything back')).toBeDefined()
@@ -836,15 +836,11 @@ test('the settings begin it and take it back, and say that the bot answers while
     'Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.',
   )
   expect(said()).toContain('Everything is handed over2 h left, until Dec 24, 12:50 am.')
-  expect(said()).toContain(
-    'It answers while everything is handed over, and what it may not answer is set aside for you.',
-  )
+  expect(said()).toContain('It answers while everything is handed over, and what it may not answer is left out.')
   // Not while it cannot: then Vecdo itself does, as the lines under it say.
   for (const more of [{ halted: { at: 1, why: 'It allowed 15 things.' } }, { problem: 'No login.' }]) {
     await says(more)
-    expect(said()).toContain(
-      'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you.',
-    )
+    expect(said()).toContain('It cannot answer now, so Vecdo itself answers what its tasks ask, or leaves it out.')
     expect(said()).not.toContain('It answers while everything')
     await says({ halted: null, problem: null })
   }

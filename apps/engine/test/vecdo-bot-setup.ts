@@ -575,11 +575,25 @@ export const LET = 'This is from Vecdo, the app'
 /** What the agents of a test say of a command that may run, and what they are told of one that was set aside. */
 export const RAN = 'I would run it now'
 export const SET_ASIDE = 'put this on the list of what they decide themselves'
+/** The same with full permission, where there is no list. */
+export const LEFT_OUT = 'This has not been done, and it is left out'
 
 export const times = (text: string, part: string) => text.split(part).length - 1
 /** All that the agent of a task said, with what it was told of each step. */
 export const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf(id))
 export const linesOf = async (world: World) => (await listOf(world)).map(({ detail }) => detail)
+
+/** What was left out of all tasks with full permission, the oldest first: it stands on no list, and nothing waits. */
+export const leftOutOf = async ({ client }: Pick<World, 'client'>): Promise<Decision[]> =>
+  (await client().request('decision.list', {}))
+    .filter(({ aside }) => aside?.state === 'left')
+    .toSorted((a, b) => a.createdAt - b.createdAt)
+/** The same as rows: of which chat, what it was, and why it stayed the user's. */
+export const leftRows = async (world: Pick<World, 'client'>) =>
+  (await leftOutOf(world)).map(({ chatId, category, title, detail, aside, bot }) => ({
+    ...{ chatId, category, title, detail, times: aside?.times },
+    why: aside?.why ?? bot?.left ?? null,
+  }))
 
 /** What the user answers to something on their list, in their app. */
 export const decide = (

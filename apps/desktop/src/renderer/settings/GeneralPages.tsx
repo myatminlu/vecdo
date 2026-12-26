@@ -506,7 +506,7 @@ const RISK: { look: 'done' | 'asked' | 'never'; title: string; items: string[] }
 function Groups({
   groups,
 }: {
-  groups: readonly { look: 'done' | 'asked' | 'aside' | 'never'; title: string; items: string[] }[]
+  groups: readonly { look: 'done' | 'asked' | 'words' | 'left' | 'never'; title: string; items: string[] }[]
 }) {
   return (
     <>
@@ -619,7 +619,7 @@ function AskMeFirst({ ask, change }: { ask: Settings['askBefore']; change: (chan
   )
 }
 
-/** What agents do while nothing of it is asked: the risk first, then what is done, set aside and never done. */
+/** What agents do while nothing of it is asked: the risk first, then what is done, left out and never done. */
 function WithFullPermission({
   ask,
   projects,
@@ -638,25 +638,25 @@ function WithFullPermission({
       <Groups groups={withFullPermission(ask)} />
       <SettingsList>
         <SettingsRow
-          name="Set aside pushing to main, merging and deploying"
+          name="Push to main, merge and deploy only when I ask for it"
           detail="Off: agents do that too, also what goes live, and nothing takes it back."
           wrap
           control={
             <Toggle
               on={ask.push}
-              label="Set aside pushing to main, merging and deploying"
+              label="Push to main, merge and deploy only when I ask for it"
               onChange={(on) => change({ askBefore: { ...ask, push: on } })}
             />
           }
         />
         <SettingsRow
-          name="Set aside publishing"
+          name="Publish only when I ask for it"
           detail="Off: agents publish too, like a package or a release, and nothing takes it back."
           wrap
           control={
             <Toggle
               on={ask.publish}
-              label="Set aside publishing"
+              label="Publish only when I ask for it"
               onChange={(on) => change({ askBefore: { ...ask, publish: on } })}
             />
           }

@@ -126,6 +126,10 @@ test('each step says what it was, why nobody was asked, and what Vecdo could not
   expect(doneFacts({ by: 'fullPermission', unread: true, folder: 'apps/engine' })).toBe(
     'Full permission is on · ran in apps/engine · Vecdo could not read all of it first',
   )
+  // What the user asked for in their own words says which, on one line.
+  expect(doneFacts({ by: 'words', words: 'ok,\n  merge #41 and deploy it' })).toBe(
+    'You asked for it: “ok, merge #41 and deploy it”',
+  )
   // Whatever let it, the log has words for it.
   for (const by of PassedBy.options) expect(doneFacts({ by })).toMatch(/^[A-Z].{8,}/)
 })
@@ -265,13 +269,17 @@ test('the Decision Box opens with what is set aside when there is something, and
   const tabs = (holder: HTMLElement) => [...holder.querySelectorAll('[role="tab"]')].map((one) => one.textContent)
   const some = await page([aside])
   expect(tabs(some).slice(0, 3)).toEqual(['Set aside 1', 'Decided 0', 'Done without asking'])
+  await press('Deploy', some)
   expect(some.textContent).toContain('vercel deploy --prod')
   expect(button('Do it', some)).toBeDefined()
 
+  // With full permission nothing comes to that list, so an empty one is not there either.
   const none = await page([])
   expect(none.textContent).toContain('Nothing has been decided yet')
-  await press('Set aside', none)
-  expect(none.textContent).toContain('Nothing is set aside for you.')
+  expect(tabs(none).slice(0, 2)).toEqual(['Decided 0', 'Done without asking'])
+  const asks = await page([], { ...data, settings: { fullPermission: false } as unknown as EngineData['settings'] })
+  await press('Set aside', asks)
+  expect(asks.textContent).toContain('Nothing is set aside for you.')
 
   const older = await page([], { ...data, settings: {} as unknown as EngineData['settings'] })
   expect(tabs(older)).toEqual(['Decided 0', 'Decider', 'Always allowed 0'])

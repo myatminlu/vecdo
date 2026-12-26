@@ -125,7 +125,7 @@ export function VecdoBotPage({
             wrap
             detail={
               unasked
-                ? `${asks ?? (bot.halted || bot.problem ? 'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you' : 'It answers while everything is handed over, and what it may not answer is set aside for you')}. Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.`
+                ? `${asks ?? (bot.halted || bot.problem ? 'It cannot answer now, so Vecdo itself answers what its tasks ask, or leaves it out' : 'It answers while everything is handed over, and what it may not answer is left out')}. Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.`
                 : answers
                   ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
                   : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'

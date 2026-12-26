@@ -38,7 +38,7 @@ import { readItself } from './own-files.ts'
 import { isInside as isWithin, realPath, SYSTEM_FOLDERS as SYSTEM_PLACES } from './platform.ts'
 import { holdsSecrets, secretWords } from './secret-paths.ts'
 import { ASSIGNMENT, type Call, callsIn, type Dialect, HOME_WORD, powerShellScript, programOf } from './shell.ts'
-import { clientEffect, clientEscapes, DESTROYS_DATA } from './sql.ts'
+import { clientEffect, clientEscapes, DESTROYS_DATA, isUnseen } from './sql.ts'
 
 /** Why the user is asked before a command runs. */
 export interface Concern {
@@ -1248,7 +1248,8 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
       const here = () => clientWhere(client, place) === 'here'
       reaching?.push(...reachedByClient(client, calls, index, at.folder, here, project))
     }
-    return [{ client, at, where, effect, taken }]
+    const unseen = effect === 'change' && isUnseen(client, calls, index, at.folder)
+    return [{ client, at, where, effect, taken, unseen }]
   })
   // createdb and mysqladmin create ask nothing and are no client above, but what they make belongs into the list.
   for (const [index, { call, at }] of placed.entries()) {
@@ -1279,7 +1280,8 @@ function databaseConcerns(command: string, placed: Placed[], depth: number): Con
   if (deleting.some(away)) concerns.push(asked('Delete database data?'))
   if (changing.some(away)) {
     const elsewhere = changing.some(({ where }) => where === 'elsewhere')
-    concerns.push(asked(elsewhere ? 'Change a database elsewhere?' : 'Change the database?'))
+    const title = elsewhere ? 'Change a database elsewhere?' : 'Change the database?'
+    concerns.push({ ...asked(title), ...(changing.some(({ unseen }) => unseen) ? { varies: true as const } : {}) })
   }
   const local = deleting.filter((judgedOne) => !away(judgedOne))
   const [first] = local

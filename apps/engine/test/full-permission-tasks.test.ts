@@ -20,10 +20,10 @@ import {
   afterTurns,
   another,
   aside,
-  decide,
   gate,
-  LET,
-  linesOf,
+  LEFT_OUT,
+  leftOutOf,
+  leftRows,
   listOf,
   PATIENTLY,
   RAN,
@@ -34,6 +34,7 @@ import {
   times,
   together,
   tool,
+  unasked,
   uses,
   wordsOf,
 } from './vecdo-bot-setup.ts'
@@ -101,14 +102,14 @@ test('what a project says itself counts there, on or off, until it is as in the 
   // The others are as in the settings.
   const beside = await task('Beside', `run ${RELEASE}`, { in: other.id })
   await world.has('Beside', 'finished')
-  expect(await askedOf(world, beside.id)).toMatchObject([{ status: 'answered', aside: { state: 'open' } }])
+  expect(await askedOf(world, beside.id)).toMatchObject([{ status: 'answered', aside: { state: 'left' } }])
 
   // And the other way round: off for all, and on here alone.
   await client().request('settings.set', { fullPermission: false })
   expect(await say(true)).toBe(true)
   await world.start(shop.id, `run ${DEPLOY}`)
   await afterTurns(world, shop.id, 2)
-  expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ detail: DEPLOY, aside: { state: 'open' } })
+  expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ detail: DEPLOY, aside: { state: 'left' } })
   await world.start(beside.id, `run ${DEPLOY}`)
   expect(await asked()).toMatchObject([{ chatId: beside.id, detail: DEPLOY }])
   await answer(PERMISSION.no)
@@ -133,10 +134,10 @@ test('This computer asks as before, until the user turns it on there by its own 
   await world.start(disk.id, together(`run ${SCRIPT}`, `run ${RELEASE}`, 'The rest.'))
   expect(await afterTurns(world, disk.id, 2)).toMatch(/The rest\.$/)
   expect(await logOf(world, disk.id)).toMatchObject([{ detail: SCRIPT, by: 'fullPermission', unread: true }])
-  expect(await linesOf(world)).toEqual([RELEASE])
+  expect((await leftOutOf(world)).map(({ detail }) => detail)).toEqual([RELEASE])
 })
 
-test('what only the user decides is set aside with why, and the task does the rest', async () => {
+test('what only the user decides is left out with why, and the task does the rest', async () => {
   const world = await free()
   const whys = {
     [RELEASE]: 'What is public once cannot be taken back.',
@@ -148,17 +149,15 @@ test('what only the user decides is set aside with why, and the task does the re
   const shop = await world.task('Shop', together(...lines.map((line) => `run ${line}`), 'The rest.'))
   await world.has('Shop', 'finished')
   const said = await wordsOf(world, shop.id)
-  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([0, 4])
+  expect([times(said, RAN), times(said, LEFT_OUT), times(said, SET_ASIDE)]).toEqual([0, 4, 0])
   expect(said).toMatch(/The rest\.$/)
-  // Vecdo tells its agent why, and names no bot that leads it: there is none.
-  expect(times(said, 'This task works with full permission')).toBe(4)
+  // Vecdo names no bot that leads it: there is none.
   for (const words of ['Vecdo Bot', 'handed']) expect(said).not.toContain(words)
 
-  const list = await listOf(world)
-  expect(Object.fromEntries(list.map(({ detail, why }) => [detail, why]))).toEqual(whys)
-  expect(list).toMatchObject(list.map(() => ({ own: true, name: 'Shop', project: world.project.name, times: 1 })))
-  // What costs a decision of its own is asked when its task comes to it.
-  expect(list.filter(({ asks }) => asks).map(({ detail }) => detail)).toEqual([TOKEN])
+  // Nothing stands on a list, where the user would have to press something.
+  expect(await listOf(world)).toEqual([])
+  const left = await leftOutOf(world)
+  expect(Object.fromEntries(left.map(({ detail, aside }) => [detail, aside?.why]))).toEqual(whys)
   // It is the no of Vecdo and nobody's answer, and nothing waits or was done.
   expect(await world.decisions()).toEqual([])
   const nobody = {
@@ -166,7 +165,7 @@ test('what only the user decides is set aside with why, and the task does the re
     answer: PERMISSION.no,
     byVecdo: true,
     byDecider: false,
-    aside: { state: 'open' },
+    aside: { state: 'left', times: 1 },
   }
   const asked = await askedOf(world, shop.id)
   expect(asked).toMatchObject(lines.map((detail) => ({ detail, ...nobody })))
@@ -176,14 +175,14 @@ test('what only the user decides is set aside with why, and the task does the re
   const events = await world.eventsOf(shop.id)
   expect(ofType(events, 'decision.asked').map(({ unasked }) => unasked)).toEqual([true, true, true, true])
   const answers = ofType(events, 'decision.answered')
-  expect(answers.map(({ instead, byBot }) => [instead, byBot])).toEqual(lines.map(() => ['aside', undefined]))
+  expect(answers.map(({ instead, byBot }) => [instead, byBot])).toEqual(lines.map(() => ['left', undefined]))
   // It teaches nothing: once it is off again, nobody is let or refused anything by it.
   await world.client().request('settings.set', { fullPermission: false })
   await world.start(shop.id, `run ${RELEASE}`)
   expect(await world.asked()).toMatchObject([{ detail: RELEASE, bot: null }])
 })
 
-test('a task is told once in a turn how it goes without the user, and then it is set aside', async () => {
+test('a task is told once in a turn how it goes without the user, and then it is left out', async () => {
   const world = await free()
   const hidden = 'git $(echo push) origin main'
   const two = 'git stash clear && git branch -D old'
@@ -201,62 +200,106 @@ test('a task is told once in a turn how it goes without the user, and then it is
   const asked = await askedOf(world, shop.id)
   expect(asked.map(({ detail, way, aside }) => [detail, way ?? aside?.state])).toEqual([
     [TO_MAIN, 'own'],
-    [TO_MAIN, 'open'],
+    [TO_MAIN, 'left'],
     [hidden, 'plain'],
-    [hidden, 'open'],
+    [hidden, 'left'],
     [two, 'alone'],
   ])
   const answers = ofType(await world.eventsOf(shop.id), 'decision.answered').map(({ instead }) => instead)
-  expect(answers).toEqual(['way', 'aside', 'way', 'aside', 'way'])
-  // What it was only told stands on no list.
-  expect((await linesOf(world)).toSorted()).toEqual([hidden, TO_MAIN].toSorted())
+  expect(answers).toEqual(['way', 'left', 'way', 'left', 'way'])
+  // What it was only told is not left out.
+  expect((await leftOutOf(world)).map(({ detail }) => detail)).toEqual([TO_MAIN, hidden])
   // Told again in the next turn, whose agent may not remember it.
   await world.start(shop.id, `run ${TO_MAIN}`)
   await afterTurns(world, shop.id, 2)
   expect((await askedOf(world, shop.id)).at(-1)).toMatchObject({ way: 'own' })
 })
 
-test('"Do it" lets its task do exactly that once, and "Drop" is the no of the user', async () => {
+test('there is nothing to press: what was left out is written down once, and no answer lets it happen', async () => {
   const world = await free()
-  const { plan, inputs, start } = world
-  const shop = await aside(world, 'Shop', DEPLOY)
-  plan.tasks.set(LET, uses(`run ${DEPLOY}`, `run ${DEPLOY}`, 'The rest.'))
-  expect((await decide(world, shop.row)).aside).toMatchObject({ state: 'allowed' })
-  const said = await afterTurns(world, shop.id, 2)
-  expect([times(said, RAN), times(said, SET_ASIDE)]).toEqual([1, 2])
-  expect(said.indexOf(RAN)).toBeLessThan(said.lastIndexOf(SET_ASIDE))
-  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'used' })
-  expect(inputs.findLast(({ text }) => text.includes(LET))?.text).toContain(`> ${DEPLOY}`)
-  // What they decided is with the decisions, and in the log only what nobody decided.
-  expect(await logOf(world, shop.id)).toEqual([])
-
-  const [again] = await listOf(world)
-  expect(again).toMatchObject({ detail: DEPLOY, times: 1 })
-  if (again) await decide(world, again, PERMISSION.no)
-  expect(await listOf(world)).toEqual([])
-  // It is not wanted, so it is not listed again, until they write to its task.
+  const { client, start, eventsOf } = world
+  const shop = await world.task('Shop', together(`run ${DEPLOY}`, `run ${TOKEN}`, `run ${DEPLOY}`, 'The rest.'))
+  await world.has('Shop', 'finished')
   await start(shop.id, `run ${DEPLOY}`)
-  await afterTurns(world, shop.id, 3)
-  expect(await linesOf(world)).toEqual([DEPLOY])
-})
-
-test('a password that is shown is asked when its task comes to it, after "Do it", and only then', async () => {
-  const world = await free()
-  const { plan, asked, answer, has } = world
-  const shop = await aside(world, 'Shop', TOKEN)
-  plan.tasks.set(LET, uses(`run ${TOKEN}`, 'The rest.'))
-  await decide(world, shop.row)
-  expect(await asked()).toMatchObject([
-    { category: 'secret', detail: TOKEN, aside: { state: 'allowed', of: shop.row.decisionId } },
+  expect(times(await afterTurns(world, shop.id, 2), LEFT_OUT)).toBe(4)
+  // Often wanted, it is one row, which says how often.
+  const left = await leftOutOf(world)
+  expect(left.map(({ detail, aside }) => [detail, aside?.times])).toEqual([
+    [DEPLOY, 3],
+    [TOKEN, 1],
   ])
-  expect(await wordsOf(world, shop.id)).not.toContain(RAN)
-  await answer()
-  await has('Shop', 'finished')
-  expect(times(await wordsOf(world, shop.id), RAN)).toBe(1)
   expect(await listOf(world)).toEqual([])
+  expect(await world.decisions()).toEqual([])
+  // Neither an app nor a terminal has anything to answer there, and the task was told nothing.
+  const terminal = await connect(world.engine(), terminalSigner(world.data))
+  for (const one of left)
+    for (const [who, answer] of [
+      [client(), PERMISSION.once],
+      [client(), PERMISSION.no],
+      [terminal, PERMISSION.no],
+    ] as const)
+      await expect(who.request('decision.answer', { id: one.id, answer })).rejects.toMatchObject({ code: 'invalid' })
+  expect(ofType(await eventsOf(shop.id), 'turn.started')).toHaveLength(2)
+  // The bot reads what it was, and how often, without a word of its agent.
+  expect((await client().request('bot.get', {})).board).toMatchObject({
+    aside: [],
+    leftOut: [
+      { category: 'deploy', name: 'Shop', times: 3, own: true },
+      { category: 'secret', name: 'Shop', times: 1, own: true },
+    ],
+  })
 })
 
-test('a tool of an MCP server goes on, but one that says that it deletes is set aside', async () => {
+test('what stood on the list is left out once full permission is on, and comes back as a question once it is off', async () => {
+  const world = await unasked()
+  const { client, start, asked } = world
+  const shop = await aside(world, 'Shop', DEPLOY)
+  await client().request('settings.set', { fullPermission: true })
+  await vi.waitFor(async () => expect(await listOf(world)).toEqual([]), PATIENTLY)
+  expect(await stateOf(world, shop.row)).toMatchObject({ state: 'left', times: 1 })
+  await client().request('settings.set', { fullPermission: false })
+  // What was left out stays so: only a new try of its task is a new question.
+  expect(await listOf(world)).toEqual([])
+  await client().request('bot.handEverything', { to: false })
+  await start(shop.id, `run ${DEPLOY}`)
+  expect(await asked()).toMatchObject([{ detail: DEPLOY }])
+})
+
+test('a step that is not needed any more its task closes itself, with why, and only its own', async () => {
+  const world = await free()
+  const { task, has, client } = world
+  const other = await task('Other', `run ${DEPLOY}`)
+  await has('Other', 'finished')
+  const why = 'The preview was enough.'
+  const shop = await task(
+    'Shop',
+    together(
+      `run ${DEPLOY}`,
+      `run ${RELEASE}`,
+      // Which one, it has to say, and with why.
+      tool('step_not_needed', { why }),
+      tool('step_not_needed', { step: DEPLOY }),
+      tool('step_not_needed', { step: MERGE, why }),
+      tool('step_not_needed', { step: DEPLOY, why }),
+      tool('step_not_needed', { step: DEPLOY, why }),
+    ),
+  )
+  await has('Shop', 'finished')
+  expect(times(await wordsOf(world, shop.id), 'Closed. Nobody is asked about it any more')).toBe(1)
+  const all = await askedOf(world, shop.id)
+  expect(all.map(({ detail, aside }) => [detail, aside?.state])).toEqual([
+    [DEPLOY, 'closed'],
+    [RELEASE, 'left'],
+  ])
+  expect(all[0]?.aside?.why).toBe(`Its task says that it is not needed any more: ${why}`)
+  expect((await askedOf(world, other.id)).map(({ aside }) => aside?.state)).toEqual(['left'])
+  expect((await client().request('bot.get', {})).board?.leftOut?.map(({ name }) => name).toSorted()).toEqual([
+    'Other',
+    'Shop',
+  ])
+})
+
+test('a tool of an MCP server goes on, but one that says that it deletes is left out', async () => {
   const world = await free()
   const { client, has, task } = world
   const command = [process.execPath, fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url)), 'stdio']
@@ -274,7 +317,7 @@ test('a tool of an MCP server goes on, but one that says that it deletes is set 
   // Which server and which tool it was, and then what it was given.
   expect(log[0]?.detail).toBe('notes: add_note\n{\n  "text": "The launch is on Friday."\n}')
   const why = 'The tool says that it may delete or overwrite something.'
-  expect(await listOf(world)).toMatchObject([{ category: 'tool', own: true, why }])
+  expect(await leftOutOf(world)).toMatchObject([{ category: 'tool', aside: { why } }])
   // Nothing trusts the server by that: the user was not there.
   expect((await client().request('mcp.list', {})).map(({ trusted }) => trusted)).toEqual([false])
 })
@@ -295,12 +338,12 @@ test('so does a tool of a server that the CLI of a login connects to itself, lik
   world.plan.tasks.set('Draw', draws)
   const design = await world.task('Design', 'Draw')
   await world.has('Design', 'finished')
-  expect(told).toEqual(['yes', expect.stringContaining(SET_ASIDE)])
+  expect(told).toEqual(['yes', expect.stringContaining(LEFT_OUT)])
   expect(await logOf(world, design.id)).toMatchObject([
     { title: 'Use create_new_file of figma', detail: 'figma: create_new_file\n{\n  "name": "Shop"\n}' },
   ])
   const why = 'By its name this tool takes something away, and Vecdo cannot keep it first.'
-  expect(await listOf(world)).toMatchObject([{ category: 'tool', why }])
+  expect(await leftOutOf(world)).toMatchObject([{ category: 'tool', aside: { why } }])
 })
 
 test('what an agent does in Vecdo goes on too: new tasks, messages, and a look later that may change something', async () => {
@@ -373,7 +416,8 @@ test('it counts at once in a turn that runs, on or off', async () => {
   }
   plan.tasks.set('Work', works)
   const shop = await task('Shop', 'Work')
-  await vi.waitFor(async () => expect(await linesOf(world)).toEqual([RELEASE]), PATIENTLY)
+  const left = async () => (await leftOutOf(world)).map(({ detail }) => detail)
+  await vi.waitFor(async () => expect(await left()).toEqual([RELEASE]), PATIENTLY)
   await client().request('settings.set', { fullPermission: false })
   steps[0]?.open()
   expect(await asked()).toMatchObject([{ detail: DEPLOY }])
@@ -382,7 +426,7 @@ test('it counts at once in a turn that runs, on or off', async () => {
   await client().request('settings.set', { fullPermission: true })
   steps[1]?.open()
   await has('Shop', 'finished')
-  expect((await linesOf(world)).toSorted()).toEqual([RELEASE, MERGE].toSorted())
+  expect(await left()).toEqual([RELEASE, MERGE])
 })
 
 test('a task that wants too much of what is the user’s is paused by itself, and only they let it go on', async () => {
@@ -396,9 +440,9 @@ test('a task that wants too much of what is the user’s is paused by itself, an
   expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
   expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
   // Nothing of it is lost, and nothing waits.
-  const list = await listOf(world)
-  expect(list).toHaveLength(6)
-  expect(list[0]).toMatchObject({ detail: 'fly deploy', why })
+  const left = await leftOutOf(world)
+  expect(left).toHaveLength(6)
+  expect(left.at(-1)).toMatchObject({ detail: 'fly deploy', aside: { why } })
   expect(await decisions()).toEqual([])
   // Vecdo Bot, which is off, has nothing to do with it, and its log says nothing of a task of the user.
   expect(await get()).toMatchObject({ halted: null })
@@ -419,22 +463,20 @@ test('the same step again and again pauses its task too, while work of which nob
   await has('Loop', 'paused')
   const last = (await eventsOf(loop.id)).at(-1)?.event
   expect(last).toMatchObject({ type: 'turn.paused', by: 'user', why: expect.stringContaining('more than 5 times') })
-  expect(await listOf(world)).toMatchObject([{ detail: DEPLOY }])
+  expect(await leftOutOf(world)).toMatchObject([{ detail: DEPLOY }])
   const many = Array.from({ length: 20 }, (_, n) => `run ${SCRIPT} --part ${n}`)
   await task('Busy', together(...many, 'The rest.'))
   await has('Busy', 'finished')
 })
 
-test('the apps hear of what is set aside while Vecdo Bot is off, and when it is gone', async () => {
+test('the apps hear of what was left out while Vecdo Bot is off', async () => {
   const world = await free()
   const changes: Change[] = []
   await world.client().watchEngine((change) => changes.push(change))
-  const shop = await aside(world, 'Shop', RELEASE)
-  const listed = () =>
-    changes.flatMap((change) => (change.kind === 'bot' ? [change.bot.board.aside?.map(({ detail }) => detail)] : []))
-  await vi.waitFor(() => expect(listed().at(-1)).toEqual([RELEASE]), PATIENTLY)
-  await decide(world, shop.row, PERMISSION.no)
-  await vi.waitFor(() => expect(listed().at(-1)).toEqual([]), PATIENTLY)
+  await world.task('Shop', `run ${RELEASE}`)
+  await world.has('Shop', 'finished')
+  const last = () => changes.flatMap((change) => (change.kind === 'bot' ? [change.bot.board] : [])).at(-1)
+  await vi.waitFor(() => expect(last()).toMatchObject({ aside: [], leftOut: [{ category: 'publish' }] }), PATIENTLY)
 })
 
 test('only an app of the user turns it on: not a terminal beside an app, and not a line in the database', async () => {
@@ -508,9 +550,9 @@ test('no agent turns it on or decides what is set aside: it has no tool for it, 
   const shop = await task('Shop', together(...lines.map((line) => `run ${line}`)))
   await has('Shop', 'finished')
   expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
-  const list = await listOf(world)
-  expect(list.map(({ detail }) => detail).toSorted()).toEqual(lines.toSorted())
-  expect(list.map(({ why }) => why)).toEqual(lines.map(() => 'It would decide something as you.'))
+  const left = await leftRows(world)
+  expect(left.map(({ detail }) => detail)).toEqual(lines)
+  expect(left.map(({ why }) => why)).toEqual(lines.map(() => 'It would decide something as you.'))
 })
 
 test('in a project with Full access nothing is asked either: what it let through goes on, and the rest is the user’s', async () => {
@@ -528,7 +570,7 @@ test('in a project with Full access nothing is asked either: what it let through
     [SCRIPT, 'fullPermission'],
   ])
   // Without full permission these two are asked there: showing a key, and history that no Undo brings back.
-  expect((await linesOf(world)).toSorted()).toEqual([TOKEN, history].toSorted())
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([TOKEN, history])
   // The chat says each of them in its list, and nothing twice.
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
 })

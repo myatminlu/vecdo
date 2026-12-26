@@ -67,12 +67,17 @@ async function setup({ minuteMs }: { minuteMs?: number } = {}) {
     return { id: chat.id, project, events, starts, asks, said }
   }
   const settings = () => client.request('settings.get', {})
-  const aside = async () => (await client.request('bot.get', {})).board?.aside ?? []
-  return { client, task, waiting, settings, aside }
+  /** What was left out, in its order, and that nothing stands on a list of the user. */
+  const leftOut = async () => {
+    expect((await client.request('bot.get', {})).board?.aside).toEqual([])
+    const all = await client.request('decision.list', {})
+    return all.filter(({ aside }) => aside?.state === 'left').map(({ detail }) => detail)
+  }
+  return { client, task, waiting, settings, leftOut }
 }
 
-test('what waits goes on when the user turns full permission on: it runs, or it is set aside', async () => {
-  const { client, task, waiting, settings, aside } = await setup()
+test('what waits goes on when the user turns full permission on: it runs, or it is left out', async () => {
+  const { client, task, waiting, settings, leftOut } = await setup()
   const { askBefore } = await settings()
   await client.request('settings.set', { askBefore: { ...askBefore, unread: true } })
   await client.request('mcp.add', { id: randomUUID(), name: 'notes', command: NOTES })
@@ -82,7 +87,7 @@ test('what waits goes on when the user turns full permission on: it runs, or it 
     script.asks('run ./build.sh'),
     notes.asks('tool notes__add_note {"text": "Ship on Friday"}'),
     merge.asks('run gh pr merge 12 --squash'),
-    outside.asks('tool run_outside_guard {"command": "make install", "why": "It links the program"}'),
+    outside.asks('tool run_outside_guard {"command": "brew install jq", "why": "It needs the program"}'),
   ])
   // One project keeps asking, whatever the others do.
   await client.request('project.fullPermission', { project: keeps.project.id, on: false })
@@ -91,13 +96,13 @@ test('what waits goes on when the user turns full permission on: it runs, or it 
   await client.request('settings.set', { fullPermission: true })
   expect(await script.said()).toBe('I would run it now: ./build.sh')
   expect(await notes.said()).toBe('Done')
-  expect(await merge.said()).toContain('This is not possible now, so it has not been done.')
-  expect(await outside.said()).toContain('This is not possible now, so it has not been done.')
+  expect(await merge.said()).toContain('This has not been done, and it is left out')
+  expect(await outside.said()).toContain('This has not been done, and it is left out')
   expect((await waiting()).map(({ id }) => id)).toEqual([kept.id])
   // What waited was taken back: nobody answered it, so nothing learns from it, and it is no "Allow" of the user.
   const all = await client.request('decision.list', {})
   expect(asked.map(({ id }) => all.find((one) => one.id === id)?.status)).toEqual(Array(4).fill('dropped'))
-  // What ran is in the log, and what is theirs on their list, like when it comes later.
+  // What ran is in the log, and what is theirs was left out, like when it comes later.
   const { passed } = await client.request('passed.list', {})
   expect(passed.map(({ title, by }) => [title, by])).toEqual(
     expect.arrayContaining([
@@ -106,11 +111,11 @@ test('what waits goes on when the user turns full permission on: it runs, or it 
     ]),
   )
   expect(passed).toHaveLength(2)
-  expect((await aside()).map(({ detail }) => detail).sort()).toEqual(['gh pr merge 12 --squash', 'make install'])
+  expect((await leftOut()).sort()).toEqual(['brew install jq', 'gh pr merge 12 --squash'])
 
   // As in the settings, for this project too.
   await client.request('project.fullPermission', { project: keeps.project.id, on: null })
-  expect(await keeps.said()).toContain('This is not possible now, so it has not been done.')
+  expect(await keeps.said()).toContain('This has not been done, and it is left out')
   expect(await waiting()).toEqual([])
 }, 90_000)
 
@@ -170,7 +175,7 @@ test('a question that waits already takes the time that the user sets now', asyn
   ])
 }, 60_000)
 
-test('a command that was set aside shows as that in its chat, and not as one that failed', async () => {
+test('a command that was left out shows as that in its chat, and not as one that failed', async () => {
   const { client, task } = await setup()
   const shop = await task()
   const steps = () => shop.events.flatMap(({ event }) => (event.type === 'tool.finished' ? [event] : []))
@@ -188,7 +193,7 @@ test('a command that was set aside shows as that in its chat, and not as one tha
   await shop.starts('run ./build.sh')
   await shop.said(4)
   expect(steps().slice(1)).toEqual([
-    { type: 'tool.finished', id: expect.any(String), ok: false, instead: 'aside' },
+    { type: 'tool.finished', id: expect.any(String), ok: false, instead: 'left' },
     { type: 'tool.finished', id: expect.any(String), ok: false, instead: 'way' },
     { type: 'tool.finished', id: expect.any(String), ok: true },
   ])

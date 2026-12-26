@@ -284,7 +284,7 @@ test('while the bot cannot answer, nothing waits either, and nothing is allowed'
     chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
   await vi.waitFor(() => expect(stopped()).toHaveLength(1), PATIENTLY)
   // Not that they are asked now, because they are not.
-  expect(stopped()[0]).toContain('you are still not asked: what needs your permission is set aside for you')
+  expect(stopped()[0]).toContain('you are still not asked: what needs your permission is not done')
   await task('Asks', 'ask Which? | A | B (Recommended)')
   expect(await decided('Which?', isAnswered)).toMatchObject({
     ...{ answer: 'B (Recommended)', bot: { left: expect.stringContaining('answers nothing now') } },

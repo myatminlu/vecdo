@@ -424,7 +424,7 @@ const QUOTED = 80
  * What they wrote without what they only passed on, like code, a quoted mail or a long text in quotes: the check is told
  * that these ask for nothing, and it is better not to show it an order that is none.
  */
-function ownWords(text: string): string {
+export function ownWords(text: string): string {
   const cut = '[a text that they passed on]'
   return text
     .replace(/```[\s\S]*?(?:```|$)/g, cut)

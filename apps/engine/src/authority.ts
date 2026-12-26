@@ -741,7 +741,8 @@ export class Authority {
   #leave(decision: Decision, bot: BotAnswer, left: string): string {
     if (this.#unasked(decision)) {
       if (!this.#without(decision, left, { bot })) throw new BotRefused(GONE)
-      return `This is not yours to allow: ${left} The owner is not asked now, so it is set aside for them, and the task was told to go on with the rest. Do not try to reach the same in another way.`
+      const then = this.#store.fullPermissionIn(decision.chatId) ? 'left out' : 'set aside for them'
+      return `This is not yours to allow: ${left} The owner is not asked now, so it is ${then}, and the task was told to go on with the rest. Do not try to reach the same in another way.`
     }
     this.#note(decision, { ...bot, did: 'left', left }, 'left')
     return `This is the owner's now: ${left} They see it. Go on with your other tasks, and do not try to reach the same in another way.`
@@ -757,6 +758,8 @@ export class Authority {
     const what = inLine(decision.category === 'question' ? decision.title : (decision.detail ?? decision.title), 200)
     const name = this.#nameOf(decision.chatId)
     const files = this.#decisions.scriptOf(decision.id)?.shown.files.map((file) => file.name) ?? []
+    // With full permission nothing stands on a list of theirs (`Store.leaveOut`).
+    const aside = this.#store.fullPermissionIn(decision.chatId) ? 'Left out' : 'Set aside for you'
     const texts: Record<string, string> = {
       answer: `Answered "${name}": ${what} → ${inLine(answer ?? '', 120)}`,
       allow: `Allowed once for "${name}": ${what}`,
@@ -766,9 +769,9 @@ export class Authority {
       left: `Left to you, from "${name}": ${what}`,
       chose: `Vecdo answered "${name}" for you: ${what} → ${inLine(answer ?? '', 120)}`,
       way: `Told "${name}" to do it in another way first: ${what}`,
-      aside: `Set aside for you, from "${name}": ${what}`,
+      aside: `${aside}, from "${name}": ${what}`,
       unwanted: `Not done, because you dropped it, although "${name}" wanted it again: ${what}`,
-      unseen: `Set aside for you, from "${name}", because Vecdo Bot could not look at it: ${what}`,
+      unseen: `${aside}, from "${name}", because Vecdo Bot could not look at it: ${what}`,
     }
     const text = withoutSecrets(texts[kind] ?? what)
     return { id: randomUUID(), kind, text, chatId: decision.chatId, decisionId: decision.id, at: this.#now() }
@@ -784,7 +787,7 @@ export class Authority {
   /**
    * What becomes of something that Vecdo Bot does not answer while the user is not asked: it never waits. Vecdo answers a
    * question of an agent itself. A task that wants a permission is told how to do it so that nobody has to be asked, once
-   * in a turn for each way, and else it is set aside for the user. All of this allows nothing. `bot`: what the bot would
+   * in a turn for each way, and else it is set aside for the user, or left out with full permission. All of this allows nothing. `bot`: what the bot would
    * have answered, which the user reads with a permission. Whether it still waited.
    */
   #without(

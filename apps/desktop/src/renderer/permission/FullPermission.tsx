@@ -3,11 +3,11 @@ import {
   ASK_ME_FIRST,
   ASK_ME_FIRST_IS,
   AT_ONCE,
+  doneAnyway,
   FULL_PERMISSION,
   FULL_PERMISSION_IS,
   FULL_PERMISSION_RISK,
   hasFullPermission,
-  notSetAside,
   type Project,
   questionsThen,
   type Settings,
@@ -118,7 +118,7 @@ export function TurnOn({
   onClose: () => void
 }) {
   const [ready, setReady] = useState(false)
-  const done = notSetAside(settings.askBefore)
+  const done = doneAnyway(settings.askBefore)
   useEffect(() => {
     const timer = setTimeout(() => setReady(true), MEANT_MS)
     return () => clearTimeout(timer)
@@ -144,9 +144,10 @@ export function TurnOn({
         <Point look="done">
           <b>Undo for 7 days</b> for files and git history, which Vecdo keeps first where it can.
         </Point>
-        <Point look="aside">
-          Production, releases, the main branch, passwords and what nothing brings back are <b>set aside for you</b>,
-          and the agent goes on with the rest. {done && <b>{done}</b>}
+        <Point look="words">
+          <b>Nothing to press.</b> Production, releases, the main branch and what nothing brings back happen only when
+          you asked for it in your own words. Else the agent leaves it out, goes on and tells you at the end.{' '}
+          {done && <b>{done}</b>}
         </Point>
         <Point look="done">
           <b>Everything is written down</b> in the Decision Box: what was done without asking, when and by which task.
@@ -160,7 +161,7 @@ export function TurnOn({
   )
 }
 
-function Point({ look, children }: { look: 'done' | 'aside' | 'asked'; children: ReactNode }) {
+function Point({ look, children }: { look: 'done' | 'words' | 'asked'; children: ReactNode }) {
   return (
     <li className={styles.point}>
       <span className={`${styles.dot} ${styles[look]}`} />

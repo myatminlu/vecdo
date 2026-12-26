@@ -557,7 +557,7 @@ class App {
         text,
         about,
       }
-      await this.#client.request('turn.start', turn)
+      await this.#client.write(turn)
       this.#chosen = false
       this.#given = this.#picked()
     } catch (error) {

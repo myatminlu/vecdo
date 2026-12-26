@@ -212,6 +212,7 @@ test('what is not done stands on the list again, but not while they are asked ab
     const parts = {
       store: {
         listLetDo: () => rows as unknown as Decision[],
+        listOpenSteps: () => [],
         changeAside: (id: string, { state, why }: { state: string; why?: string }) => {
           if (state === 'open') back.push([id, why])
         },
@@ -229,7 +230,7 @@ test('what is not done stands on the list again, but not while they are asked ab
   }
   const both = (why: string) => ['answered', 'dropped'].map((id) => [id, expect.stringContaining(why)])
   expect(after({ type: 'turn.finished' })).toEqual(both('ended its answer without doing this'))
-  expect(after({ type: 'turn.stopped', by: 'user' })).toEqual(both('ended its answer without doing this'))
+  expect(after({ type: 'turn.stopped', by: 'user' })).toEqual(both('was stopped before it did this'))
   expect(after({ type: 'turn.undone' })).toEqual(both('You undid what its task changed'))
   expect(after({ type: 'task.moved', did: 'moved' })).toEqual(both('moved to another project'))
   expect(after(null, 5)).toEqual(both('A day went by'))

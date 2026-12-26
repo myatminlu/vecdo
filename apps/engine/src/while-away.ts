@@ -135,6 +135,7 @@ export function whileAway(
   const others = questions.filter((decision) => !decision.byBot && chatIds.has(decision.chatId))
 
   const aside = store.listAside(Number.MAX_SAFE_INTEGER)
+  const leftOut = store.listLeftOut(Number.MAX_SAFE_INTEGER, from).filter(({ chatId }) => chatIds.has(chatId))
   const spent = store.spentBetween(from, to).reduce((sum, { usd }) => sum + usd, 0)
   const bot = botStands(store, known, time)
   const away: BotAway = {
@@ -163,7 +164,7 @@ export function whileAway(
       late: others.filter(({ byVecdo }) => byVecdo).length,
       decider: others.filter(({ byDecider }) => byDecider).length,
     },
-    ...{ aside: aside.length, spent },
+    ...{ aside: aside.length, leftOut: leftOut.length, spent },
   }
   // A time in which nothing ran is no news by itself, nor a run that found nothing, nor what was done without asking on the
   // way there, so that a quiet day stays quiet.

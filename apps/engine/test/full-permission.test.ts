@@ -146,6 +146,13 @@ posix('what takes something away goes once it is kept, and only alone in its lin
     ['diskutil eraseDisk x', 'unkept'],
   ] as const)
     for (const guarded of [true, false]) expect([line, becomes(line, cwd, guarded)]).toEqual([line, what])
+  // What it would do stands in a variable, so the agent writes it out. Then what only reads needs nobody, as the owner
+  // found on 2026-12-26 with a function around `psql`.
+  const asks = (statement: string) => `q() { psql -h db.example.com -d shop -c "$1"; }\nq "${statement}"`
+  for (const statement of ['select kind from users', 'drop table users'])
+    expect(becomes(asks(statement), cwd, true), statement).toBe('unkept plain')
+  expect(becomes('psql -h db.example.com -d shop -c "select kind from users"', cwd, true)).toBe('-')
+  expect(becomes('psql -h db.example.com -d shop -c "drop table users"', cwd, true)).toBe('unkept')
   // A tunnel on a port of this computer may lead to a database that people use.
   listensHere('ssh')
   expect(becomes('psql postgres://me@localhost/shop -c "drop table users"', cwd, true)).toBe('unkept')

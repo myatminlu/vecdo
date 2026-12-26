@@ -73,8 +73,8 @@ export function detailOf(settings: Pick<Settings, 'fullPermission'>, project: Pr
       ? 'Its agents stop and ask you before they change or delete something. What is deleted here is yours and not a task’s, so it is off unless you turn it on here.'
       : 'Its agents stop and ask you before what cannot be undone.'
   return project.access === 'full'
-    ? 'Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish. Deleting what Vecdo cannot keep first, passwords and money are set aside for you.'
-    : 'Its agents never stop for a permission. What cannot be undone is set aside for you. They work in the data guard.'
+    ? 'Its agents never stop for a permission. It has Full access as well, so no data guard holds them, and they also merge, deploy and publish. Deleting what Vecdo cannot keep first, passwords and money are left out.'
+    : 'Its agents never stop for a permission. What cannot be undone they do only when you asked for it in your own words. They work in the data guard.'
 }
 
 /** What Full access means of a project: no data guard, whether its agents stop for a permission or not. */
@@ -85,7 +85,7 @@ export function fullAccessIs(settings: Pick<Settings, 'fullPermission'> | null, 
       ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first.'
       : 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal.'
     return hasFullPermission(settings, project)
-      ? `${work} They also merge, deploy and publish. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are set aside for you.`
+      ? `${work} They also merge, deploy and publish. With full permission nothing is asked either: Vecdo keeps first what it can, and deleting the rest, passwords and money are left out.`
       : `${work} Deleting ${computer ? 'something' : 'data'}, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.`
   }
   if (hasFullPermission(settings, project))
@@ -105,11 +105,11 @@ export const onComputerWords = (settings: Pick<Settings, 'fullPermission'> | nul
 
 /**
  * What agents do with it, in the groups of Settings › When to ask. `ask`: what the user does not want to be asked about
- * either way is not set aside, but done, so it does not stand there.
+ * either way is not left out, but done, so it does not stand there.
  */
 export const withFullPermission = (
   ask: Pick<Settings['askBefore'], 'push' | 'publish'>,
-): { look: 'done' | 'aside' | 'never'; title: string; items: string[] }[] => [
+): { look: 'done' | 'words' | 'left' | 'never'; title: string; items: string[] }[] => [
   {
     look: 'done',
     title: 'Done without asking, and written down',
@@ -123,8 +123,8 @@ export const withFullPermission = (
     ],
   },
   {
-    look: 'aside',
-    title: 'Set aside for you, while the agent goes on with the rest',
+    look: 'words',
+    title: 'Only when you asked for it in your own words, else left out and told at the end',
     items: [
       ...(ask.push
         ? [
@@ -133,9 +133,15 @@ export const withFullPermission = (
           ]
         : []),
       ...(ask.publish ? ['Publishing and releasing.'] : []),
-      'Showing a password or a key, and signing in.',
       'Deleting what Vecdo cannot keep first, like a database elsewhere or a repository on GitHub.',
-      'Tools that delete, publish, pay, send or show a password, as their name or their server says, and buttons on sites that say so, like “Merge pull request”.',
+      'Tools that delete, publish or send, as their name or their server says, and buttons on sites that say so, like “Merge pull request”.',
+    ],
+  },
+  {
+    look: 'left',
+    title: 'Always left out: you do it yourself, or not at all',
+    items: [
+      'Paying, showing a password or a key, and signing in. Agents name what they need of it once, at the start.',
       'What the data guard blocks, like changing your other files, the Simulator and what Docker refuses a task.',
       'Adding a skill for every project.',
     ],

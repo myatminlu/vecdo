@@ -216,6 +216,8 @@ export const ASK_BEFORE = { push: true, publish: true, branch: false, backedUp: 
  */
 const PASSED_DETAIL = 64_000
 const PASSED_IN_CHAT = 8_000
+/** How much of the words of the user it keeps, which stand in their chat as a whole. */
+const PASSED_WORDS = 600
 
 /** The key of the servers that the user removed, beside the settings, which `Settings` leaves out. */
 const REMOVED_MCP = 'removedMcpServers'
@@ -282,6 +284,7 @@ const isUnderWay = ({ handedAt, handedUntil }: Omit<Handed, 'id'>, now: number):
 
 /** How something stands that was set aside for the user (`Aside`): `open` is what is on their list. */
 const ASIDE_STATE = sql<Aside['state']>`${decisions.aside} ->> '$.state'`
+const ASIDE_AT = sql<number>`${decisions.aside} ->> '$.at'`
 /** Why something is on the list of the user again that they let its task do before. */
 const ASIDE_CHANGED =
   'You let its task do this before, but it is not the same any more: what it does, or what Vecdo can keep of it, is different now.'
@@ -2994,20 +2997,21 @@ export class Store {
   pass(
     turn: Pick<Turn, 'id' | 'chatId' | 'accountId'>,
     what: Pick<Passed, 'category' | 'title' | 'detail' | 'by' | 'unread'> &
-      Partial<Pick<Passed, 'folder' | 'backupId'>>,
+      Partial<Pick<Passed, 'folder' | 'backupId' | 'words'>>,
     said: 'passed' | TurnEvent | null,
   ): void {
     const task = this.#taskOf(turn.chatId)
     if (!task) return
     const { category, by, unread, backupId = null } = what
     // Without the values that the task keeps as secrets, before it is cut: half of one would no longer be found.
-    const { title, detail, folder } = this.quoted(turn.chatId, {
+    const { title, detail, folder, words } = this.quoted(turn.chatId, {
       ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
+      words: what.words === undefined ? null : shortened(withoutSecrets(what.words), PASSED_WORDS),
     })
     const row = {
       ...{ id: randomUUID(), at: Date.now(), projectId: task.projectId, workspaceId: task.id, chatId: turn.chatId },
       ...{ turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId, category, title, folder },
-      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId },
+      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId, words },
     }
     const itself = {
       ...{
@@ -3020,6 +3024,7 @@ export class Store {
       },
       ...(unread ? { unread } : {}),
       ...(backupId ? { backupId } : {}),
+      ...(words ? { words } : {}),
     }
     if (said) this.append(turn, said === 'passed' ? itself : said, row)
     else this.#db.insert(passed).values(row).run()
@@ -3059,7 +3064,12 @@ export class Store {
     const end = first.length < limit ? undefined : first.at(-1)?.at
     const page = end === undefined ? first : rows(gte(passed.at, end)).all()
     const more = end !== undefined && rows(lt(passed.at, end)).limit(1).all().length > 0
-    return { passed: page.map(({ unread, ...row }) => ({ ...row, ...(unread ? { unread } : {}) })), more }
+    const shown = page.map(({ unread, words, ...row }) => ({
+      ...row,
+      ...(unread ? { unread } : {}),
+      ...(words ? { words } : {}),
+    }))
+    return { passed: shown, more }
   }
 
   /**
@@ -3158,7 +3168,7 @@ export class Store {
       this.#publishDecision(id)
     } else this.#putAside(id, Date.now(), why)
     this.append(turn, { type: 'decision.asked', decisionId: id, title, unasked: true })
-    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: way ? 'way' : 'aside' })
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: way ? 'way' : this.#asideNow(id) })
   }
 
   /**
@@ -3188,8 +3198,13 @@ export class Store {
     this.#putAside(id, Date.now(), why)
     const { turnId } = this.getDecision(id)
     const turn = found('turn', turnId, this.findTurn(turnId))
-    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: 'aside' })
+    this.append(turn, { type: 'decision.answered', decisionId: id, answer, instead: this.#asideNow(id) })
     return true
+  }
+
+  /** How a chat says what became of a permission that nobody gave: it waits on the list of the user, or it was left out. */
+  #asideNow(id: string): 'aside' | 'left' {
+    return this.fullPermissionIn(this.getDecision(id).chatId) ? 'left' : 'aside'
   }
 
   #insertDecision(
@@ -3376,7 +3391,7 @@ export class Store {
     const turn = found('turn', decided.turnId, this.findTurn(decided.turnId))
     this.#publishDecision(id)
     const itself = answeredItself(decided) ? (isLeftToAgent(answer) ? 'decides' : 'chose') : null
-    const instead = bot?.aside ? 'aside' : bot?.said.way ? 'way' : itself
+    const instead = bot?.aside ? this.#asideNow(id) : bot?.said.way ? 'way' : itself
     const who = bot
       ? { byBot: true as const, ...(instead ? { instead } : {}) }
       : wasLet(decided)
@@ -3393,6 +3408,9 @@ export class Store {
    * words is the same as before, the row that is there stays, so that what they answer is what they read; else this one
    * takes its place. A step that they do not want is not put there again. `itsWhy`: why it is theirs, where Vecdo Bot
    * does not say it with the question itself.
+   *
+   * With full permission there is no such list, as the owner asked on 2026-12-26: it is left out (`left`), which is
+   * written down the same way and asks nobody.
    */
   #putAside(id: string, at: number, itsWhy?: string): void {
     const decision = this.getDecision(id)
@@ -3400,8 +3418,9 @@ export class Store {
     const folder = this.teachesOf(id)?.folder
     const row = { at, times: 1, ...(folder ? { folder } : {}) }
     const dropped = this.droppedAside(decision)
+    const state = this.fullPermissionIn(decision.chatId) ? 'left' : 'open'
     const first = this.#sameAside(decision)
-    const isSame = !dropped && first !== undefined && this.#sameFacts(first, decision)
+    const isSame = !dropped && first?.aside?.state === state && this.#sameFacts(first, decision)
     if (isSame) this.asideAgain(decision, why, at)
     const of = dropped ?? (isSame ? first : undefined)
     if (of) {
@@ -3416,7 +3435,7 @@ export class Store {
     }
     const isChanged = first?.aside?.until !== undefined
     this.#setAside(id, {
-      ...{ state: 'open', ...row, times: (first?.aside?.times ?? 0) + 1 },
+      ...{ state, ...row, times: (first?.aside?.times ?? 0) + 1 },
       ...(isChanged ? { why: `${ASIDE_CHANGED} ${why ?? ''}`.trim() } : itsWhy ? { why: itsWhy } : {}),
     })
   }
@@ -3441,14 +3460,17 @@ export class Store {
     return first
   }
 
-  /** What stands so about exactly the same step of the same task, in the same folder: on the list, unless it says else. */
+  /**
+   * What stands so about exactly the same step of the same task, in the same folder: on the list or left out, unless it
+   * says else.
+   */
   #sameAside(
     { id, chatId, category, title, detail, also }: Decision,
-    state: Aside['state'] = 'open',
+    states: Aside['state'][] = ['open', 'left'],
   ): Decision | undefined {
     const step = [eq(decisions.category, category), eq(decisions.title, title), eq(decisions.also, also)]
     const folder = this.teachesOf(id)?.folder ?? null
-    return this.#asideIn(chatId, detail, folder, [state], [...step, ne(decisions.id, id)]).at(-1)
+    return this.#asideIn(chatId, detail, folder, states, [...step, ne(decisions.id, id)]).at(-1)
   }
 
   /** What was set aside and stands so, of one task or of the others of its project that are open, the oldest first. */
@@ -3499,7 +3521,7 @@ export class Store {
    * was asked again. Until they write something new there, which may change what they want of it.
    */
   droppedAside(decision: Decision): Decision | undefined {
-    const dropped = this.#sameAside(decision, 'dropped')
+    const dropped = this.#sameAside(decision, ['dropped'])
     return dropped && this.#isDropped(dropped) ? dropped : undefined
   }
 
@@ -3534,8 +3556,28 @@ export class Store {
 
   /** Whether something waits on the list of the user, itself or as the same step of its task. */
   isOnList(id: string): boolean {
+    return this.#standsAs(id) === 'open'
+  }
+
+  /** Whether something was left out with full permission, itself or as the same step of its task. */
+  isLeftOut(id: string): boolean {
+    return this.#standsAs(id) === 'left'
+  }
+
+  #standsAs(id: string): Aside['state'] | undefined {
     const { state, of } = this.findDecision(id)?.aside ?? {}
-    return state === 'open' || (state === 'same' && of !== undefined && this.findDecision(of)?.aside?.state === 'open')
+    return state === 'same' && of !== undefined ? this.findDecision(of)?.aside?.state : state
+  }
+
+  /**
+   * With full permission nothing waits on the list of the user, so what stands there of such a task was left out, also
+   * when they turned it on only now. It stays written down, and what its task still needs it tries again. How many.
+   */
+  leaveOut(): number {
+    const open = this.#db.select().from(decisions).where(eq(ASIDE_STATE, 'open')).all()
+    const those = open.filter(({ chatId }) => this.fullPermissionIn(chatId))
+    for (const { id, aside } of those) if (aside) this.#setAside(id, { ...aside, state: 'left' })
+    return those.length
   }
 
   /** The signature that let a task do something from the list counts once: it goes with the state that it made. */
@@ -3554,8 +3596,9 @@ export class Store {
     let aside: Aside = { ...decision.aside, ...changes }
     if (aside.state === 'open') {
       // Back on the list it stands for itself, whatever let it be asked before. The same step may stand there already,
-      // which its task wanted once more meanwhile: once only.
-      const { of: _, ...itself } = aside
+      // which its task wanted once more meanwhile: once only. With full permission there is no list.
+      const { of: _, ...before } = aside
+      const itself: Aside = { ...before, state: this.fullPermissionIn(decision.chatId) ? 'left' : 'open' }
       const there = this.#sameAside(decision)
       aside = there ? { ...itself, state: 'same', of: there.id } : itself
     }
@@ -3568,8 +3611,8 @@ export class Store {
    * refused by the user. Then it is no longer on their list.
    */
   settleAside(decision: Decision, state: 'used' | 'dropped'): void {
-    for (const before of ['open', 'allowed'] as const) {
-      const first = this.#sameAside(decision, before)
+    for (const before of ['open', 'left', 'allowed'] as const) {
+      const first = this.#sameAside(decision, [before])
       if (first?.aside) this.#setAside(first.id, { ...first.aside, state, at: Date.now() })
     }
   }
@@ -3581,7 +3624,13 @@ export class Store {
    */
   settleRun(chatId: string, line: string, folder: string | null, outside = false): void {
     const of = outside ? [] : [ne(decisions.category, 'guard')]
-    for (const { id, aside } of this.#asideIn(chatId, this.hides(chatId, line), folder, ['open', 'allowed'], of))
+    for (const { id, aside } of this.#asideIn(
+      chatId,
+      this.hides(chatId, line),
+      folder,
+      ['open', 'left', 'allowed'],
+      of,
+    ))
       if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
   }
 
@@ -3596,8 +3645,33 @@ export class Store {
       .map((row) => this.#withAccount(row))
   }
 
+  /**
+   * The steps of a task, or of all, that did not run and may still: on the list of the user, left out, or let by them, but
+   * not what they are asked about now. The oldest first.
+   */
+  listOpenSteps(chatId?: string): Decision[] {
+    const states: Aside['state'][] = ['open', 'left', 'allowed']
+    const of = chatId === undefined ? undefined : eq(decisions.chatId, chatId)
+    return this.#db
+      .select()
+      .from(decisions)
+      .where(and(inArray(ASIDE_STATE, states), notInArray(decisions.status, ['waiting', 'held']), of))
+      .orderBy(asc(decisions.createdAt))
+      .all()
+      .map((row) => this.#withAccount(row))
+  }
+
   /** What is set aside for the user and waits for them, the newest first, but of tasks that were put away or deleted. */
   listAside(most: number): Decision[] {
+    return this.#asideNewest('open', most, 0)
+  }
+
+  /** What was left out since then with full permission, the newest first: nobody is asked about it. */
+  listLeftOut(most: number, since: number): Decision[] {
+    return this.#asideNewest('left', most, since)
+  }
+
+  #asideNewest(state: Aside['state'], most: number, since: number): Decision[] {
     const open = this.#db
       .select({ id: chats.id })
       .from(chats)
@@ -3606,8 +3680,8 @@ export class Store {
     return this.#db
       .select()
       .from(decisions)
-      .where(and(eq(ASIDE_STATE, 'open'), inArray(decisions.chatId, open)))
-      .orderBy(desc(sql`${decisions.aside} ->> '$.at'`))
+      .where(and(eq(ASIDE_STATE, state), inArray(decisions.chatId, open), gte(ASIDE_AT, since)))
+      .orderBy(desc(ASIDE_AT))
       .limit(most)
       .all()
       .map((row) => this.#withAccount(row))

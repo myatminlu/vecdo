@@ -339,12 +339,12 @@ export const AgentEvent = z.discriminatedUnion('type', [
   z.object({ type: z.literal('thinking'), text: z.string() }),
   z.object({ type: z.literal('tool.started'), id: z.string(), kind: ToolKind, title: z.string() }),
   // `instead`: a command that did not run, and did not fail either, because nobody was asked about it: it was set aside for
-  // the user, or its agent was told to do it in another way.
+  // the user, left out with full permission, or its agent was told to do it in another way.
   z.object({
     type: z.literal('tool.finished'),
     id: z.string(),
     ok: z.boolean(),
-    instead: z.enum(['aside', 'way']).optional(),
+    instead: z.enum(['aside', 'left', 'way']).optional(),
   }),
   // The agent uses one of its skills, by its name, like "code-review": with Claude Code's own tool for skills, or by
   // reading the SKILL.md of a skill it was given. The chat shows it on a line of its own. It ends with `tool.finished`
@@ -625,6 +625,7 @@ export function insteadLine({ instead, answer }: { instead?: string | undefined;
   if (!instead) return null
   if (instead === 'let') return 'It goes on, as you let it do this from your list.'
   if (instead === 'aside') return 'Set aside for you to decide. The task goes on with the rest.'
+  if (instead === 'left') return 'Left out, and nobody is asked. The task goes on with the rest.'
   if (instead === 'way') return 'Vecdo told it to do this in another way first, for which nobody has to be asked.'
   if (instead === 'decides') return 'Vecdo let the agent decide this itself, because you are not asked now.'
   if (instead === 'late') return 'Nobody answered in time, so the agent decides this itself.'
@@ -663,9 +664,11 @@ export type DecisionCategory = z.infer<typeof DecisionCategory>
  * not read it first, and the data guard held it. `settings`: they do not want to be asked about it, like about a push of
  * its own branch. `kept`: Vecdo kept first what it took away of the git history. `here`: it is data of this computer.
  * `green`: Vecdo itself merged the pull request of a task, by the Decider or while the user is not asked (`DeciderMerge`).
+ * `words`: only the user decides it, and they asked for it in their own words, which stand beside it.
  */
 export const PassedBy = z.enum([
   'fullPermission',
+  'words',
   'fullAccess',
   'always',
   'task',
@@ -864,6 +867,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     by: PassedBy,
     unread: z.literal(true).optional(),
     backupId: Id.nullable().optional(),
+    /** The words of the user that asked for it, of `words`. */
+    words: z.string().optional(),
   }),
   /**
    * In the chat of Vecdo Bot: the user asked it to lead these tasks of theirs, or whole projects, so the engine shows a
@@ -1058,8 +1063,9 @@ export const TurnEvent = z.discriminatedUnion('type', [
     /**
      * With `byBot`: Vecdo Bot did not answer it either, and the user is not asked meanwhile. Of a question, `chose`: Vecdo
      * took what the agent recommends, and `decides`: the agent decides it itself. Of a permission, `way`: the task is
-     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. Both also
-     * without `byBot`, in a task that the user leads with full permission (`Settings.fullPermission`).
+     * told to do it in another way first, and `aside`: it is set aside for the user, who has not decided it. With full
+     * permission (`Settings.fullPermission`) `left` stands for `aside`: it is not done, and nothing waits for the user.
+     * All also without `byBot`, in a task that the user leads with full permission.
      *
      * Without `byBot`, `let`: the user let the task do it before, from their list (`Aside`), so nobody was asked again.
      * And `late`: nobody answered a question in time, and its agent recommends nothing, so it decides it itself. More of
@@ -1219,9 +1225,11 @@ export const Aside = z.object({
   /**
    * `open`: it waits for the user, who answers it with `decision.answer`. `allowed`: they let its task do it, once, until
    * then. `used`: it was done, or what stands in `of` let it pass. `dropped`: they do not want it. `same`: its task
-   * wanted again what stands in `of`.
+   * wanted again what stands in `of`. `left`: with full permission, as the owner asked on 2026-12-26: it was left out,
+   * nobody is asked and nothing waits, and it is done when they ask for it in their own words. `closed`: it is not needed
+   * any more, as `why` says, so that nothing of it comes back.
    */
-  state: z.enum(['open', 'allowed', 'used', 'dropped', 'same']),
+  state: z.enum(['open', 'allowed', 'used', 'dropped', 'same', 'left', 'closed']),
   /** When its task wanted it last, or it was decided, how often it did, and why it did not get it then, in the words of the engine. */
   at: z.int(),
   times: z.int(),
@@ -1232,6 +1240,8 @@ export const Aside = z.object({
   folder: z.string().optional(),
   /** Until when it is allowed, and until when it was, for one that is on the list again. */
   until: z.int().optional(),
+  /** How often its task ended its answer without doing it, although the user let it: after the second time it is closed. */
+  missed: z.int().optional(),
 })
 export type Aside = z.infer<typeof Aside>
 
@@ -1500,6 +1510,8 @@ export const Passed = z.object({
   unread: z.literal(true).optional(),
   /** What Vecdo kept first of what it took away, which `backup.undo` puts back. */
   backupId: Id.nullable(),
+  /** The words of the user that asked for it, of `words`. */
+  words: z.string().optional(),
 })
 export type Passed = z.infer<typeof Passed>
 
@@ -4035,7 +4047,7 @@ export const BotAside = z.object({
   tried: TriedInGuard.optional(),
   /** They are asked when its task comes to it, so letting it do that allows nothing yet, see `LetDo`. */
   asks: z.boolean().optional(),
-  /** Its task is the user's own, which works with full permission, and none that Vecdo Bot leads. */
+  /** Its task is the user's own, also one that they took back since, and none that Vecdo Bot leads. */
   own: z.boolean().optional(),
   /** Why it is the user's, in the words of the engine. */
   why: z.string().nullable(),
@@ -4061,6 +4073,12 @@ export const BotLeft = z.object({
   at: z.int(),
 })
 export type BotLeft = z.infer<typeof BotLeft>
+/** Something that was left out with full permission (`Aside`, `left`): whose, what, why, how often and when last. */
+export const BotLeftOut = BotAside.pick({
+  ...{ decisionId: true, workspaceId: true, chatId: true, name: true, project: true },
+  ...{ category: true, title: true, why: true, times: true, at: true, own: true },
+})
+export type BotLeftOut = z.infer<typeof BotLeftOut>
 
 const Used = z.object({ used: z.int().min(0), of: z.int().min(0) })
 
@@ -4095,6 +4113,11 @@ export const BotBoard = z.object({
    * that no device asks it again. Older engines do not say it.
    */
   dropped: z.array(z.object({ chatId: Id, turnId: Id, asks: z.array(z.int().positive()) })).optional(),
+  /**
+   * What was left out in the last week with full permission, the newest first: nobody is asked about it, and it happens
+   * when the user asks for it in their own words. Older engines do not say it.
+   */
+  leftOut: z.array(BotLeftOut).optional(),
 })
 export type BotBoard = z.infer<typeof BotBoard>
 

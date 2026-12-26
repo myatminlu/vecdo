@@ -320,6 +320,9 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...baseState,
     client: {
       ...baseState.client,
+      write(params: Record<string, unknown>) {
+        return this.request('turn.start', params)
+      },
       request: (method: string, params: unknown) => {
         requests.push({ method, params })
         if (method === 'skill.list') return Promise.resolve([])

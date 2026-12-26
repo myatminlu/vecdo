@@ -11,7 +11,7 @@ import {
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
-import { asideTitle, SetAside } from './aside.ts'
+import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
 import { EverythingOnBoard } from './Everything.tsx'
@@ -25,6 +25,8 @@ import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
 const SHOWN = 12
+/** Of what is set aside only a few, which matter most: nobody has to do anything about it. */
+const ASIDE_SHOWN = 3
 
 /**
  * The board beside the chat of Vecdo Bot, over all projects: what tasks do, the pull requests of its tasks, the logins
@@ -238,13 +240,16 @@ function Asides({
   onOpen: (workspaceId: string) => void
 }) {
   const all = [
-    ...aside.map(({ decisionId, title, ...one }) => ({ ...one, key: decisionId, title: asideTitle(title) })),
-    ...left.map(({ asks, ...one }) => ({ ...one, key: one.chatId, title: asks[0]?.text ?? '' })),
+    ...byWeight(aside).map((one) => {
+      const { name, which } = asideName(one)
+      return { ...one, key: one.decisionId, says: [name, which].filter(Boolean).join(' · ') }
+    }),
+    ...left.map((one) => ({ ...one, key: one.chatId, says: one.asks[0]?.text ?? '' })),
   ]
   if (all.length === 0) return null
   return (
-    <Part title={`SET ASIDE FOR YOU · ${all.length}`}>
-      {all.slice(0, SHOWN).map(({ key, workspaceId, title, project, name }) => (
+    <Part title={`SET ASIDE · ${all.length}`}>
+      {all.slice(0, ASIDE_SHOWN).map(({ key, workspaceId, says, project, name }) => (
         <button
           key={key}
           type="button"
@@ -252,11 +257,11 @@ function Asides({
           title="Open its task, where you decide it. It stands at the end of this chat too."
           onClick={() => onOpen(workspaceId)}
         >
-          <span className={styles.handedName}>{title}</span>
+          <span className={styles.handedName}>{says}</span>
           <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
         </button>
       ))}
-      {all.length > SHOWN && <span className={styles.more}>and {all.length - SHOWN} more</span>}
+      {all.length > ASIDE_SHOWN && <span className={styles.more}>and {all.length - ASIDE_SHOWN} more</span>}
     </Part>
   )
 }

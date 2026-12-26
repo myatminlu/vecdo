@@ -132,14 +132,15 @@ export class Checker {
    * Whether the user asked, in their own words, for exactly what would be done in their place (in-their-place.ts). It
    * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
    * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
-   * Never fails: what goes wrong is unsure.
+   * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
     told: Omit<AskedTold, 'words' | 'heard'> & { words: (Written & { id: string })[]; heard: Written[] },
+    own: { accountId: string; model: string } | null = null,
   ): Promise<AskedCheck> {
     const { signal } = new AbortController()
-    const worker = this.#worker(signal)
+    const worker = this.#worker(signal, own)
     if ('says' in worker) return { ...worker, from: null }
     const text = (words: Written[]) => wordsIn(words.map((one) => this.#store.quoted(turn.chatId, one)))
     const words = text(told.words)
@@ -154,10 +155,18 @@ export class Checker {
     return { ...check, from: from.id }
   }
 
-  /** The login that it runs with, or why there is none. */
-  #worker(stop: AbortSignal): Works | BotCheck {
-    const worker = botWorker(this.#store, { now: this.#now() })
+  /**
+   * The login that it runs with, or why there is none: that of Vecdo Bot, else `own`, which works on the task already.
+   * Never a key, because nobody said that this may cost money.
+   */
+  #worker(stop: AbortSignal, own: { accountId: string; model: string } | null = null): Works | BotCheck {
+    const ofBot = botWorker(this.#store, { now: this.#now() })
     if (this.#closed || stop.aborted) return unsure('It was stopped.')
+    const account = own && this.#store.listAccounts().find(({ id }) => id === own.accountId)
+    const worker =
+      'problem' in ofBot && own && account?.kind === 'login'
+        ? { account, model: own.model, effort: null, instead: null }
+        : ofBot
     if ('problem' in worker) return unsure('There was no login to check it with.')
     const { family } = worker.account
     if (this.#dataDir && family !== 'echo' && cliMaintenance(this.#dataDir, family))

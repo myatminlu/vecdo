@@ -1,4 +1,4 @@
-import { PASSED_WHY, type Passed, withHiddenShown } from '@vecdo/protocol'
+import { type Passed, passedWhy, withHiddenShown } from '@vecdo/protocol'
 import { asideTitle } from '../bot/aside.ts'
 import { withoutFolder } from '../task/transcript.ts'
 import { dayLabel } from './plan.ts'
@@ -8,7 +8,7 @@ import { dayLabel } from './plan.ts'
 // here, so that tests can check it.
 
 /** What the chat and the log both know of one step. */
-export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread'> & {
+export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by' | 'unread' | 'words'> & {
   folder?: string | null | undefined
   backupId?: string | null | undefined
 }
@@ -17,8 +17,13 @@ export type DoneStep = Pick<Passed, 'id' | 'category' | 'title' | 'detail' | 'by
 export const doneTitle = asideTitle
 
 /** Why nobody was asked, where it ran when that is not the folder of its task, and what Vecdo could not see. */
-export const doneFacts = ({ by, unread, folder }: Pick<DoneStep, 'by' | 'unread' | 'folder'>): string =>
-  [PASSED_WHY[by], folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
+export const doneFacts = ({
+  by,
+  words,
+  unread,
+  folder,
+}: Pick<DoneStep, 'by' | 'words' | 'unread' | 'folder'>): string =>
+  [passedWhy({ by, words }), folder ? `ran in ${folder}` : '', unread ? 'Vecdo could not read all of it first' : '']
     .filter(Boolean)
     .join(' · ')
 

@@ -93,6 +93,7 @@ import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
+import { TheirWords } from './their-words.ts'
 import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
 import { OwnerGate } from './vecdo-bot-owner.ts'
@@ -596,12 +597,15 @@ export async function startEngine(
     ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
+  // And what they asked for in their own words is done there, without a press.
+  decisions.useWords(new TheirWords({ store, checker, now: options.vecdoBot?.now }))
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
     dropped: (decision) => authority.learned.dropped(decision),
   })
   decisions.useLetDo(letDo)
+  hub.useSteps(letDo)
   vecdoBot.useLetDo({
     tick: () => {
       letDo.tick()
