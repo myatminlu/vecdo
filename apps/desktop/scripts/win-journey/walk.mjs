@@ -146,7 +146,7 @@ await step('sign-in-cancel', 'The browser is closed without a sign-in', async ({
   if (!cancelled) throw new Error('15 s after "Cancel" the sign-in still waits')
 })
 
-await step('sign-in-all', 'All sign-ins clicked, one right after the other', async ({ see, shot, screen }) => {
+for (let round = 1; round <= 5; round++) await step(`sign-in-all-${round}`, `All sign-ins clicked, one right after the other, time ${round}`, async ({ see, shot, screen }) => {
   // Who tried to sign in and opens Vecdo again does not see the setup any more, so this is a new user again.
   await forget()
   await open()
