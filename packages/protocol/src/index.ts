@@ -1261,7 +1261,7 @@ export const Aside = z.object({
   folder: z.string().optional(),
   /** When the user let its task do it last, also of one that is on the list again. Older engines do not say it. */
   letAt: z.int().optional(),
-  /** Until when it was allowed, only of what an engine before 0.1.9 let, for a day. */
+  /** Until when it was allowed, only of what an engine before 0.1.10 let, for a day. */
   until: z.int().optional(),
 })
 export type Aside = z.infer<typeof Aside>
@@ -2571,7 +2571,7 @@ export const BOT_DEFAULTS: BotSettings = {
   ...{ on: false, logins: [], agents: null, keep: 20, tasksADay: null, wakesADay: null },
 }
 
-/** The numbers that Vecdo began with before 0.1.9. Where nobody chose them, they count no more (`BotSettings.agents`). */
+/** The numbers that Vecdo began with before 0.1.10. Where nobody chose them, they count no more (`BotSettings.agents`). */
 export const OLD_BRAKES = { agents: 6, tasksADay: 40 } as const
 
 export const Settings = z.object({

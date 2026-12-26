@@ -69,8 +69,11 @@ test('versions compare number by number, and the version of an update is in the 
   expect(isNewer('0.10.0', '0.9.0')).toBe(true)
   expect(isNewer('0.2.0', '0.2.0')).toBe(false)
   expect(isNewer('0.1.9', '0.2.0')).toBe(false)
+  expect(isNewer('0.1.10', '0.1.9')).toBe(true)
+  expect(isNewer('0.1.9', '0.1.10')).toBe(false)
   expect(isNewer('1.0.0', '0.99.99')).toBe(true)
   expect(versionInName('Vecdo 0.2.0')).toBe('0.2.0')
+  expect(versionInName('Vecdo 0.1.10')).toBe('0.1.10')
   expect(versionInName('Vecdo')).toBeNull()
 })
 

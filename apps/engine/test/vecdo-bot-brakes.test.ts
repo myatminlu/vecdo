@@ -309,7 +309,7 @@ test('a task that fails again and again is started as often as it takes, and who
   expect(await again()).not.toContain('in a row')
 }, 180_000)
 
-test('without a number of the user nothing counts what it starts, and the numbers from before 0.1.9 count no more', async () => {
+test('without a number of the user nothing counts what it starts, and the numbers from before 0.1.10 count no more', async () => {
   const { tell, plan, project, client, get, botInputs, data, restart, working, engine } = await setup()
   plan.tasks.set('Long', works)
   const names = Array.from({ length: 9 }, (_, n) => `Long ${n}`)

@@ -1,5 +1,5 @@
 // Whether the tasks that Vecdo Bot leads write to each other round and round, or one writes to another on and on.
-// Until 0.1.9 a task took thirty messages a day, so that two that write to each other never go on without an end. The
+// Until 0.1.10 a task took thirty messages a day, so that two that write to each other never go on without an end. The
 // owner wants no such limit, as they said on 2026-12-26, when a release that takes in what many tasks found was written to
 // no more: so no message is held back by how many there were. What goes round is seen by itself here, and Vecdo Bot is
 // told of it, which looks and decides.

@@ -1098,7 +1098,7 @@ export class Store {
   }
 
   /**
-   * What is stored of Vecdo Bot without the numbers that Vecdo began with before 0.1.9, which were stored with everything
+   * What is stored of Vecdo Bot without the numbers that Vecdo began with before 0.1.10, which were stored with everything
    * else as soon as anything of it was set. One that the user chose has the signature of their app, and stays.
    */
   #withoutOldBrakes(stored: Partial<BotSettings>): Partial<BotSettings> {

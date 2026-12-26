@@ -11,15 +11,15 @@ import { askedOf, DEPLOY, ofType, RELEASE } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import { PATIENTLY, RAN, settled, setup, works } from './vecdo-bot-setup.ts'
 
-// What somebody finds who had Vecdo 0.1.8 and gets 0.1.9, whose agents need no permission any more: all that they chose
+// What somebody finds who had Vecdo 0.1.8 or 0.1.9 and gets 0.1.10, whose agents need no permission any more: all that they chose
 // stays, also what is stricter than Vecdo starts with now, and nothing that waited for them goes on by itself. What stood
 // on the list of what was set aside is in full-permission-tasks.test.ts.
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
-/** The last migration of 0.1.8. */
+/** The last migration of 0.1.8, and of 0.1.9, which brought none. */
 const LAST = '20261224042732_set-aside'
 
-/** A database as 0.1.8 left it. */
+/** A database as they left it. */
 function older(rows: string): string {
   const folder = temporaryFolder()
   const then = join(folder, 'migrations')
@@ -54,7 +54,7 @@ function columnsOf(file: string): Record<string, string[]> {
   )
 }
 
-test('a database of 0.1.8 becomes the same as a new one', () => {
+test('a database of 0.1.9 becomes the same as a new one', () => {
   expect(columnsOf(older(''))).toEqual(columnsOf(join(temporaryFolder(), 'new.db')))
 })
 

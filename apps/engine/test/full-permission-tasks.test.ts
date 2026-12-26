@@ -285,7 +285,7 @@ test('what stood on the list is left out once full permission is on, and comes b
   expect(await asked()).toMatchObject([{ detail: DEPLOY }])
 })
 
-/** Makes a database what Vecdo 0.1.8 left, from before full permission: without its columns, its log and its settings. */
+/** Makes a database what Vecdo 0.1.9 left, from before full permission: without its columns, its log and its settings. */
 function asBefore(data: string): void {
   writeDatabase(data, (db) => {
     for (const sql of [
@@ -650,3 +650,27 @@ test('in a project with Full access nothing is asked either: what it let through
   // The chat says each of them in its list, and nothing twice.
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
 })
+
+// The agent of these tests runs nothing itself: it only says that it would.
+test.runIf(process.platform === 'darwin')(
+  'what would stop more programs than its agent means does not run with full permission either',
+  async () => {
+    const world = await free()
+    const { task, has, project, client } = world
+    const line = 'pkill -f vite -u 501'
+    const says = async (name: string) => {
+      const chat = await task(name, together(`run ${line}`, 'The rest.'))
+      await has(name, 'finished')
+      const words = await wordsOf(world, chat.id)
+      expect(words).toContain('Put all options before the pattern')
+      expect(words).not.toContain(RAN)
+      expect(words).toContain('The rest.')
+    }
+    await says('Shop')
+    await client().request('project.access', { id: project.id, access: 'full' })
+    await says('Shop with Full access')
+    // It is a mistake that the agent mends itself, so it is nothing that the user decides.
+    expect(await leftRows(world)).toEqual([])
+    expect(await world.decisions()).toEqual([])
+  },
+)
