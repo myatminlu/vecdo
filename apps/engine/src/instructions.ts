@@ -563,7 +563,7 @@ The user turned on full permission: nothing here waits for a permission of their
 - Name under "know", in the status at the end, each choice that you made for them, with its reason, so that they can follow it and change it. Vecdo keeps a log of all that went on without a question.
 ${LEFT_OUT}${
   git
-    ? '\n- Where work should reach the main branch, open a pull request of the branch of this task. When the user asked in their own words to merge it, ask for that with gh pr merge and its number, alone in the line, once your work is done and pushed.'
+    ? '\n- Where work should reach the main branch, open a pull request of the branch of this task. When the user asked in their own words to merge it, ask for that with gh pr merge, its number, --merge and --match-head-commit with its newest commit in full, alone in the line, once your work is done and pushed.'
     : ''
 }
 - Say that something is done only after you have seen it work yourself. In your final answer give the result first, with a picture or a link where there is one, and how each thing that you changed is taken back.

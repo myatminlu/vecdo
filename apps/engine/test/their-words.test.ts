@@ -1,8 +1,13 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { BotCheck } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import type { Critical } from '../src/full-permission.ts'
 import { type TheirStep, TheirWords } from '../src/their-words.ts'
+import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
+import { NAMED } from '../src/widens.ts'
 import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
 import { afterTurns, leftRows, listOf, PATIENTLY, RAN, times, together, uses, wordsOf } from './vecdo-bot-setup.ts'
 
@@ -199,6 +204,7 @@ test('what they write or turn off while it is looked at counts, and the same wor
 
 /** The check agrees, and says which words of theirs ask for it. */
 const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+const WIDER = JSON.stringify({ says: 'no', why: 'Something would start by itself.' })
 const REFUSED = JSON.stringify({ says: 'no', words: '', why: 'They only asked to fix the login.' })
 
 /** A task in which the user writes in their app, whose agent then wants these lines. */
@@ -235,6 +241,35 @@ test('what they ask for in their app is done without a press, and the log says f
   ])
   expect(checks()[0]?.text).toContain(text)
   expect(await listOf(world)).toEqual([])
+})
+
+test('words from before anybody knew that a merge changes what agents may do are told to the check as that', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = [WIDER, agreed('push it to main'), agreed('merge #3')]
+  // The local main branch has more than it had: something that starts by itself.
+  const text = 'Fix the login, push it to main and merge #3 when it is done.'
+  const task = await world.task('Shop')
+  const { path } = await world
+    .client()
+    .request('workspace.list', {})
+    .then((all) => all.find(({ id }) => id === task.workspaceId) ?? { path: '' })
+  mkdirSync(join(path, '.husky'))
+  writeFileSync(join(path, '.husky', 'pre-push'), 'agent --run everything\n')
+  execFileSync('git', ['-C', path, 'add', '-A'])
+  execFileSync('git', ['-C', path, 'commit', '--quiet', '-m', 'Work'])
+  plan.tasks.set(text, uses('run git push origin HEAD:main', `run ${MERGE}`))
+  await world
+    .client()
+    .write({ id: randomUUID(), chatId: task.id, accountId: world.idOf('Saya'), model: 'sonnet', text })
+  await world.has('Shop', 'finished')
+  const [look, push, merge] = checks()
+  expect(look?.instructions).toBe(WIDENS_INSTRUCTIONS)
+  expect(look?.text).toContain('+agent --run everything')
+  expect(push?.text).toContain('It changes what agents may do (.husky/pre-push)')
+  // Of a pull request that GitHub does not show, it is said that nobody could look.
+  for (const check of [push, merge]) expect(check?.text).toContain(NAMED)
+  expect(merge?.text).toContain('maybe it changes what agents may do')
 })
 
 test('what they did not ask for is left out with why, and a password, a sign-in or money is no matter of words', async () => {

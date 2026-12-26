@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { type DeciderMerge, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
+import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder, textOf } from './helpers.ts'
 import {
@@ -14,7 +15,9 @@ import {
   gate,
   HOUR,
   hands,
+  LEFT_OUT,
   LET,
+  leftRows,
   linesOf,
   listOf,
   MINUTE,
@@ -762,6 +765,31 @@ test('a line on the list that does not say how it merges is not used up for noth
   expect(await listOf(world)).toEqual([])
 })
 
+test('what changes what agents may do is looked at once more, alone, and goes in only when they may do no more', async () => {
+  const world = await shop()
+  const { plan, does, push, merged, cards, checks, why, whole } = world
+  push({ '.husky/pre-push': 'agent --run everything\n' })
+  plan.checks.push(says('no', 'Agents may run every command then.'))
+  expect(await does(`run ${MERGE}`, `run ${whole()}`)).toContain(SET_ASIDE)
+  expect(merged()).toEqual([])
+  const left =
+    'It changes what agents may do (.husky/pre-push), and a second look found that they may do more after it: Agents may run every command then.'
+  expect(await why()).toBe(left)
+  expect((await cards()).at(-1)).toMatchObject({ state: 'left', why: left })
+  // It saw that change, and neither the rest of the pull request nor a word of the task or of the user.
+  expect(checks()).toHaveLength(1)
+  expect(checks()[0]?.instructions).toBe(WIDENS_INSTRUCTIONS)
+  expect(checks()[0]?.text).toContain('+agent --run everything')
+  expect(checks()[0]?.text).not.toMatch(/login\.ts|Build the shop/)
+
+  // Without it, or with something that lets them do no more, it is a merge as any other.
+  push({ '.husky/pre-push': 'exit 0\n' })
+  plan.checks.push(says('yes'), says('yes'))
+  expect(await does(`run ${MERGE}`)).toContain(DONE)
+  expect(checks().map(({ instructions }) => instructions === WIDENS_INSTRUCTIONS)).toEqual([true, true, false])
+  expect(stepsOf((await cards()).at(-1)).review).toBe('ok: found nothing, also for what agents may do')
+}, 60_000)
+
 test('what the user writes while it is checked is read by the independent check before anything is merged', async () => {
   const world = await shop()
   const { plan, does, start, own, merged, checks, why } = world
@@ -904,8 +932,10 @@ test('with full permission too only the engine merges then, and the log of what 
   await client().request('project.access', { id: project.id, access: 'full' })
   const others = [`run ${MERGE} --admin`, `run ${MERGE} --auto`, tool('hub__merge_pull_request', { pullNumber: 12 })]
   const said = await does(...others)
-  expect([said.split(FIRST).length, said.split(SET_ASIDE).length]).toEqual([2, 3])
-  const whys = Object.fromEntries((await listOf(world)).map(({ title, why }) => [title, why]))
+  // Nothing of it waits on a list: it is left out, and the user is told why.
+  expect([times(said, FIRST), times(said, LEFT_OUT)]).toEqual([1, 2])
+  expect(await listOf(world)).toEqual([])
+  const whys = Object.fromEntries((await leftRows(world)).map(({ title, why }) => [title, why]))
   expect(whys['Merge the pull request?']).toBe('Its line is more than one plain merge.')
   expect(whys['Use merge_pull_request of hub']).toContain('merges into what others use')
   expect(await logOf(world, own.id)).toEqual([])
