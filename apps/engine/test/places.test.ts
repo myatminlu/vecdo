@@ -70,6 +70,21 @@ const ELSEWHERE: Record<Dialect, string[]> = {
     'eval "cd ~/Documents"; rm -rf x',
     'pushd -n ..; rm -rf x',
     'pushd ~/Documents; pushd +1; popd; popd; rm -rf x',
+    `cd ~/Documents; if ! cd ${HERE}; then rm -rf x; fi`,
+    `cd ~/Documents; if cd ${HERE}; then ls; else rm -rf x; fi`,
+    `cd ~/Documents; ! cd ${HERE} && rm -rf x`,
+    `cd ~/Documents; until cd ${HERE}; do rm -rf x; done`,
+    `cd ~/Documents; if cd ${HERE}; then ls; elif rm -rf x; then ls; fi`,
+    `cd ~/Documents; cd ${HERE} || rm -rf x`,
+    `for i in 1 2; do pushd ~/Documents; done; if true; then cd ${HERE}; else cd web; fi; if popd; then true; fi && case a in a) rm -rf x;; esac`,
+    'pushd web; pushd web; for i in 1 2 3 4; do pushd ~/Documents; done; popd; popd; rm -rf x',
+    'cd a/b/c/d; for i in 1 2 3 4 5; do cd ..; done; rm -rf x',
+    'cd a/b/c/d; while cd ..; do ls; done; rm -rf x',
+    'cd a/b/c/d; until [ -f package.json ]; do cd ..; done; rm -rf x',
+    'cd a/b/c/d; for i in 1 2 3 4 5 6; do rm -rf x; cd ..; done',
+    'cd a/b/c/d; for i in 1 2 3; do for j in 1 2; do cd ..; done; done; rm -rf x',
+    `true && pushd ~/Documents && cd ${HERE} & wait; rm -rf x`,
+    `cd ~/Documents && cd ${HERE} && npm run dev & sleep 2; rm -rf x`,
   ],
   cmd: [
     'pushd %USERPROFILE%\\Documents & if exist nope popd & rd /s /q x',
@@ -84,6 +99,7 @@ const ELSEWHERE: Record<Dialect, string[]> = {
     'pushd %USERPROFILE%\\Documents & @if exist nope popd & rd /s /q x',
     'pushd %USERPROFILE%\\Documents\nif exist nope (cd x) else (rd /s /q x)',
     'pushd %USERPROFILE%\\Documents & cmd /c popd & rd /s /q x',
+    'cd a\\b\\c\\d & (for %i in (1 2 3 4 5 6) do cd ..) & rmdir /s /q x',
   ],
   powershell: [
     'pushd ~\\Documents; function f { popd }; rm x -r',
@@ -122,6 +138,11 @@ const ELSEWHERE: Record<Dialect, string[]> = {
     'pushd ~\\Documents; Register-EngineEvent PowerShell.Exiting -Action { popd }; rm x -r',
     'New-PSDrive Foo FileSystem ..; cd web; cd Foo:\\; rm x -r',
     'iex "cd ~\\Documents"; rm x -r',
+    `cd ~\\Documents; try { cd ${TASK} -ErrorAction Stop } catch { rm x -r }`,
+    'cd a\\b\\c\\d; 1..6 | % { cd .. }; rm x -r',
+    'cd a\\b\\c\\d; while (-not (Test-Path x)) { cd .. }; rm x -r',
+    'pushd web; pushd web; foreach ($i in 1..4) { pushd ~\\Documents }; popd; popd; rm x -r',
+    'cd a\\b\\c\\d; do { Set-Location .. } until (Test-Path package.json); rm x -r',
   ],
 }
 
@@ -158,6 +179,18 @@ const INSIDE: Record<Dialect, string[]> = {
     'eval "$(direnv hook bash)"; cd web; rm -rf dist',
     `cd ~/Documents; ls; cd ${HERE}; rm -rf x`,
     `cd ~/Documents && ls && cd ${HERE} && rm -rf x`,
+    'if cd web; then npm test; else exit 1; fi; rm -rf ../dist',
+    'if ! cd web; then exit 1; fi; rm -rf dist',
+    'if ! npm test; then rm -rf dist; fi',
+    'until curl -s localhost:3000; do sleep 1; done; rm -rf dist',
+    'for i in 1 2 3; do cd web; pnpm build; cd ..; done; rm -rf dist',
+    'for p in web api; do pushd $p; npm test; popd; done; rm -rf dist',
+    'build() { cd web && pnpm build; }; build; rm -rf dist',
+    'rm -rf dist; mkdir -p dist/js; cd dist; ls; cd ..; rm -rf x',
+    'if [ ! -d build ]; then mkdir build; fi; cd build; cmake ..; cd ..; rm -rf dist',
+    'test -d build || mkdir build; cd build; cmake ..; cd ..; rm -rf dist',
+    'cd web && npm run dev & sleep 2; rm -rf dist',
+    '(cd web && npm run dev) & sleep 2; rm -rf dist',
   ],
   cmd: [
     'pushd src & npm test & popd & rd /s /q dist',
@@ -169,6 +202,7 @@ const INSIDE: Record<Dialect, string[]> = {
     'for %i in (a b) do rd /s /q dist',
     'if exist web (cd web & npm ci) & rd /s /q dist',
     'if not exist node_modules npm ci & rd /s /q dist',
+    'for %i in (web api) do (pushd %i & npm test & popd) & rmdir /s /q dist',
   ],
   powershell: [
     'Push-Location src; pnpm test; Pop-Location; Remove-Item dist -Recurse',
@@ -185,6 +219,9 @@ const INSIDE: Record<Dialect, string[]> = {
     'Get-ChildItem -Directory | ForEach-Object { Push-Location $_.FullName; pnpm test; Pop-Location }; rm dist -r',
     'cd HKCU:\\Software; Get-ChildItem; cd C:',
     'cd FileSystem::web; rm dist -r',
+    'try { cd web; pnpm build } catch { Write-Host no }; rm dist -r',
+    'foreach ($i in 1..3) { cd web; pnpm build; cd .. }; rm dist -r',
+    "foreach ($p in 'web','api') { pushd $p; npm test; popd }; rm dist -r",
   ],
 }
 
@@ -215,7 +252,16 @@ test('a folder that is not there, and that nothing in the line makes, is not gon
     mkdirSync(join(task, 'web'))
     const asked = (line: string) =>
       concernsOf(line, task, undefined, 0, 'full', 'sh').filter(({ told, unread }) => !told && !unread).length > 0
-    for (const line of ['cd nope; cd ..; rm -rf x', 'cd nope && ls; cd ..; rm -rf x', 'mkdir a; cd b; cd ..; rm -rf x'])
+    for (const line of [
+      'cd nope; cd ..; rm -rf x',
+      'cd nope && ls; cd ..; rm -rf x',
+      'mkdir a; cd b; cd ..; rm -rf x',
+      'for i in 1 2; do ls; done; cd nope; cd ..; rm -rf x',
+      'X=1; cd nope; cd ..; rm -rf x',
+      'rm -rf web; cd web; cd ..; rm -rf x',
+      'mkdir a; rm -rf a; cd a; cd ..; rm -rf x',
+      'mkdir web && cd web; cd ..; rm -rf x',
+    ])
       expect([line, asked(line)]).toEqual([line, true])
     for (const line of [
       'cd web; cd ..; rm -rf x',
@@ -228,6 +274,17 @@ test('a folder that is not there, and that nothing in the line makes, is not gon
   } finally {
     rmSync(task, { recursive: true, force: true })
   }
+})
+
+test.each([false, 'full'] as const)('a loop over folders asks nothing', (access) => {
+  const asked = (line: string, dialect: Dialect) => concernsOf(line, TASK, undefined, 0, access, dialect)
+  for (const line of [
+    'for d in packages/*; do (cd "$d" && npm test); done',
+    'for d in packages/*/; do cd "$d" && npm run build && cd - > /dev/null; done',
+    'for d in packages/*; do (cd "$d" && ls); done; npm test',
+  ])
+    expect([line, asked(line, 'sh')]).toEqual([line, []])
+  expect(asked('for /d %d in (packages\\*) do (cd %d & npm test & cd ..\\..)', 'cmd')).toEqual([])
 })
 
 test('many turns of a line end in a place that is not known', () => {

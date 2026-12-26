@@ -76,6 +76,7 @@ const LOOPS = { runs: 'maybe', more: { loops: true } } as const
 const BLOCKS: Record<string, { runs: Part['runs']; more?: More }> = {
   ...{ while: LOOPS, for: LOOPS, until: LOOPS, do: { runs: 'surely', more: { loops: true } }, trap: LATER },
   ...{ try: { runs: 'surely', more: { tries: true } }, finally: { runs: 'surely' } },
+  catch: { runs: 'maybe', more: { after: '||' } },
 }
 /** The commands that run a block where they stand, and not when something else calls it. */
 const RUNS_BLOCKS = new Set(

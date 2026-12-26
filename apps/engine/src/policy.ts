@@ -1020,7 +1020,29 @@ function eitherOf(spots: Spot[], others: readonly Spot[]): Spot[] {
   let all = spots
   for (const spot of others) if (!isKnown(all, spot)) all = [...all, spot]
   const [first] = all
-  return all.length > MANY_SPOTS && first ? [{ ...first, at: { ...first.at, unsure: true } }] : all
+  return all.length > MANY_SPOTS && first ? [anywhere(first.at)] : all
+}
+
+/** Somewhere that Vecdo cannot tell, with nothing known of where popd goes from there. */
+function anywhere(at: Place): Spot {
+  return { at: { ...at, unsure: true }, left: [] }
+}
+
+/**
+ * Whether what is judged in `known` is judged at least as strictly as in each of `spots`: there itself, in a folder
+ * around it, from which .. leaves the task sooner, or where Vecdo cannot tell the place.
+ */
+function covers(known: readonly Spot[], spots: readonly Spot[]): boolean {
+  const isAround = (one: Place, other: Place) =>
+    one.unsure === true || (!other.unsure && !one.inGit === !other.inGit && isWithin(one.folder, other.folder))
+  return spots.every(({ at, left }) =>
+    known.some(
+      (spot) =>
+        isAround(spot.at, at) &&
+        spot.left.length <= left.length &&
+        spot.left.every((place, n) => isAround(place, left[left.length - spot.left.length + n] ?? at)),
+    ),
+  )
 }
 
 /** What a call of a line does to the folder of those after it: the name and the words of cd, pushd, popd and the like. */
@@ -1058,6 +1080,8 @@ interface Along {
   strays: Spot[]
   /** Something in the line runs again or later. */
   returns: boolean
+  /** What runs again or later begins nowhere else than was known before. */
+  settled: boolean
 }
 
 function isFolder(path: string): boolean {
@@ -1070,24 +1094,42 @@ function isFolder(path: string): boolean {
 
 /** Leaves what it stands in, like exit in cd web || exit 1. */
 const LEAVES = new Set(['exit', 'return', 'break', 'continue', 'throw', 'goto'])
+/** The words of the shell itself, which make no folder, and what takes folders away, which are not there after it. */
+const MAKES_NONE = new Set(
+  'for select case esac done fi while until if else { } ( ) exit return break continue wait sleep kill trap'.split(' '),
+)
+const TAKES_AWAY = new Set(['rm', 'rmdir', 'rd', 'remove-item', 'ri'])
 /** Goes well wherever it runs, so that what comes after && runs. */
 const GOES_WELL = new Set(['echo', 'printf', 'true', ':', 'export', 'write-host', 'write-output'])
 
 /**
  * Goes along the calls of a line with every place where it may be: a command that may not run, or that has a shell of
  * its own, leaves the line where it was or where that command goes, and what comes after it is judged for both. `before`:
- * what the same found the first time, for what runs again or later.
+ * what the same found the last time, for what runs again or later. What begins somewhere new each time, like cd .. in a
+ * loop, may be anywhere.
  */
 function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
   const { dialect } = start
-  const found: Along = { spots: [], all: [], again: new Map(), strays: [], returns: false }
+  const found: Along = {
+    spots: [],
+    all: [],
+    again: new Map(),
+    strays: [],
+    returns: false,
+    settled: before !== undefined,
+  }
   let spots: Spot[] = [{ at: start, left: [] }]
-  const open: { part: Part; before: Spot[]; sure: boolean; during: Spot[]; leaves?: true }[] = []
+  const open: { part: Part; before: Spot[]; from: Spot[]; sure: boolean; during: Spot[]; leaves?: true }[] = []
+  /** Something in the line runs later, from wherever the line is then. */
+  let runsLater = false
   const parts = new Set<Part>()
   /** The call before: the part in which it stands, and whether it goes well for sure, which is looked at only then. */
   let last: { within: Part | null; goesWell: () => boolean } | undefined
-  /** The folders that mkdir of the line makes, and whether something else in it may have made any. */
+  /** Where the last try { … } began, whose catch runs there where its first command failed. */
+  let tried: Spot[] = []
+  /** The folders that mkdir of the line makes and rm takes away, and whether something else in it may have made any. */
   const made = new Set<string>()
+  const gone = new Set<string>()
   let mayMake = false
   const looked = new Map<string, boolean>()
   const isOnDisk = (folder: string) => {
@@ -1095,7 +1137,10 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     looked.set(folder, known)
     return known
   }
-  const isThere = ({ folder }: Place) => made.has(folder) || start.workspace.includes(folder) || isOnDisk(folder)
+  const isMadeHere = (folder: string) => made.has(folder) || [...made].some((path) => isWithin(folder, path))
+  const isGone = (folder: string) => [...gone].some((path) => isWithin(path, folder))
+  const isThere = ({ folder }: Place) =>
+    isMadeHere(folder) || (!isGone(folder) && (start.workspace.includes(folder) || isOnDisk(folder)))
   const isOutside = ({ folder }: Place) => !start.workspace.some((path) => isWithin(path, folder))
   /** Nothing is where it goes, so that it stays: told where Vecdo sees that, or where staying is outside of the task. */
   const mayFail = (from: Place, to: Place) =>
@@ -1106,21 +1151,30 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     if (!ended) return
     const { part } = ended
     parts.delete(part)
-    if (part.loops) found.again.set(part, spots)
+    if (part.loops) {
+      const isNew = before !== undefined && !covers(ended.from, spots)
+      if (isNew) found.settled = false
+      found.again.set(part, isNew ? [anywhere(start)] : spots)
+    }
     if (part.runs === 'later' && eitherOf(ended.before, spots) !== ended.before)
       found.strays = eitherOf(found.strays, spots)
+    if (part.tries) tried = ended.before
     if (ended.leaves) spots = ended.before
-    else spots = eitherOf(spots, part.tries ? ended.during : ended.sure ? [] : ended.before)
+    else spots = eitherOf(eitherOf(spots, part.tries ? ended.during : []), ended.sure ? [] : ended.before)
   }
   const begin = (part: Part) => {
     const outer = spots
     const follows = part.after === '&&' && last !== undefined && last.within === part.within
     const sure = part.runs === 'surely' || (follows && last?.goesWell() === true)
-    if (part.after === '||') spots = eitherOf(spots, open.findLast((each) => each.part === part.within)?.during ?? [])
+    if (part.after === '||') {
+      const around = open.findLast((each) => each.part === part.within)
+      spots = eitherOf(spots, around?.part.fails ? around.during : tried)
+    }
     if (part.loops || part.runs === 'later') found.returns = true
+    if (part.runs === 'later') runsLater = true
     if (part.loops) spots = eitherOf(spots, before?.again.get(part) ?? [])
     if (part.runs === 'later') spots = eitherOf(spots, before?.all ?? [])
-    open.push({ part, before: outer, sure, during: [] })
+    open.push({ part, before: outer, from: spots, sure, during: [] })
     parts.add(part)
   }
 
@@ -1133,7 +1187,7 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     for (const each of path) begin(each)
     const [program = '', ...args] = call.words
     const isTrap = dialect === 'sh' && program === 'trap'
-    if (isTrap) found.returns = true
+    if (isTrap) found.returns = runsLater = true
     found.spots.push(isTrap ? eitherOf(spots, before?.all ?? []) : spots)
     for (const each of open) if (each.part.fails) each.during = eitherOf(each.during, spots)
 
@@ -1152,10 +1206,30 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
 
     const name = dialect === 'sh' ? program : nameOfProgram(program, dialect)
     const makes = dialect === 'sh' && name === 'mkdir'
-    if (makes)
-      for (const { at } of spots) for (const arg of args) if (!arg.startsWith('-')) made.add(inFolder(at, arg).folder)
-    if (!move && !KEEPS_FILES.has(name)) mayMake = true
-    const isMade = makes && args.some((arg) => /^-\w*p|^--parents$/.test(arg))
+    const takes = TAKES_AWAY.has(name)
+    // mkdir makes one that is not there yet, in a folder that is.
+    const isNew = (at: Place, arg: string) => {
+      const { folder } = inFolder(at, arg)
+      return !at.unsure && !isThere({ ...at, folder }) && isThere({ ...at, folder: dirname(folder) })
+    }
+    const names = args.filter((arg) => !arg.startsWith('-'))
+    const isMade =
+      makes &&
+      (names.length < args.length
+        ? args.some((arg) => /^-\w*p|^--parents$/.test(arg))
+        : !mayMake && spots.every(({ at }) => names.every((arg) => isNew(at, arg))))
+    if (makes || takes)
+      for (const { at } of spots)
+        for (const arg of names) {
+          const { folder } = inFolder(at, arg)
+          if (makes) made.add(folder)
+          else {
+            made.delete(folder)
+            gone.add(folder)
+          }
+        }
+    const isOwn = KEEPS_FILES.has(name) || MAKES_NONE.has(name) || (args.length === 0 && ASSIGNMENT.test(program))
+    if (!move && !takes && !isOwn) mayMake = true
     const there = spots
     const goesWell = () => (move ? there.every(({ at }) => !at.unsure && isThere(at)) : isMade || GOES_WELL.has(name))
     last = call.part?.runs === 'surely' ? { within: call.part.within, goesWell } : undefined
@@ -1165,8 +1239,16 @@ function goAlong(calls: readonly Call[], start: Place, before?: Along): Along {
     }
   }
   while (open.length > 0) end()
+  if (before && runsLater && !(covers(before.all, found.all) && covers(before.strays, found.strays))) {
+    found.settled = false
+    found.all = [anywhere(start)]
+    if (found.strays.length > 0) found.strays = [anywhere(start)]
+  }
   return found
 }
+
+/** How often Vecdo goes along a line whose parts run again or later, before it cannot tell where they do. */
+const MANY_TIMES = 5
 
 /** A place of PowerShell that is no folder, like a key of the registry: programs run in the folder of before there. */
 const NO_FOLDER =
@@ -1213,7 +1295,10 @@ function movedBy({ name, rest }: Move, { at, left }: Spot): Spot {
  */
 function placedIn(calls: Call[], start: Place): Placed[] {
   let along = goAlong(calls, start)
-  if (along.returns && along.all.some(({ at }) => at !== start)) along = goAlong(calls, start, along)
+  if (along.returns && along.all.some(({ at }) => at !== start)) {
+    for (let times = 1; times < MANY_TIMES && !along.settled; times++) along = goAlong(calls, start, along)
+    if (!along.settled) along.spots = along.spots.map(() => [anywhere(start)])
+  }
   if (!standing)
     return calls.map((call, n) => {
       const [first, ...others] = along.spots[n] ?? []

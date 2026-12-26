@@ -10,13 +10,13 @@ export interface Part {
    * own, whose folder counts for it alone. `later`: whenever something calls it, like a function.
    */
   runs: 'surely' | 'maybe' | 'later'
-  /** It runs only after what stands before it went well, or only after that failed. */
+  /** It runs only after what stands before it went well, or only after that failed, like else after what if looks at. */
   readonly after?: '&&' | '||'
   /** It may begin again where it ended. */
   readonly loops?: true
   /** It may end after each of its commands, like try { … }. */
-  readonly tries?: true
-  /** Something in it runs where one of its commands failed, as || stands in it. */
+  tries?: true
+  /** Something in it runs where one of its commands failed, as || or an else stands in it. */
   fails?: true
 }
 
@@ -102,6 +102,7 @@ export class LineParts {
   /** Another branch of the group begins, like after then or else. */
   branch(runs: Part['runs'], more: More = {}): void {
     const top = this.#top
+    if (more.after === '||') top.group.fails = true
     top.base = this.#part(top.group, runs, more)
     this.next(';')
   }
@@ -126,8 +127,11 @@ export class LineParts {
       if (top.or) top.list.fails = true
       top.last = this.#part(around, 'maybe', { after: sign })
     } else {
-      // The whole list goes on beside the line.
-      if (sign === '&') isAside(top.list)
+      // The whole list goes on beside the line, but in zsh only the last command of it.
+      if (sign === '&') {
+        isAside(top.list)
+        top.list.tries = true
+      }
       top.list = top.last = this.#part(top.base, 'surely')
       top.or = false
     }
