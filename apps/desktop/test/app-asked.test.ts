@@ -154,7 +154,7 @@ test('what it did is remembered for the newest lines alone', () => {
 })
 
 const status = (state: UpdateState, more: Partial<UpdateStatus> = {}): UpdateStatus => ({
-  ...{ version: '0.1.8', auto: true, checkedAt: null, state, updatedFrom: null, waitingFor: null },
+  ...{ version: '0.1.8', auto: true, checkedAt: null, state, updatedFrom: null, notInstalled: null, waitingFor: null },
   ...more,
 })
 /** An app whose updates go through these states once it looks. */

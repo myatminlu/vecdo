@@ -391,7 +391,7 @@ class Connection implements Viewer, Speaker {
       },
       'project.add': (params) => workspaces.addProject(params),
       'project.computer': ({ id }) => workspaces.computer(id),
-      'project.clone': (params) => workspaces.cloneProject(params),
+      'project.clone': (params) => workspaces.cloneProject(params, { userAsked: true }),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),

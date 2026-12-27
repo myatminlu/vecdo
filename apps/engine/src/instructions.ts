@@ -176,7 +176,7 @@ export const TASK_TOOLS = {
   forward:
     'Gives a port on 127.0.0.1 that leads to a host and port elsewhere, for a program in the data guard that takes no proxy, like the client of a database on another computer: connect the program to that port, and Vecdo connects it on. Never to this computer itself, whose servers the guard reaches directly. It asks nothing.',
   move_to_trash:
-    'Moves files and folders of this computer to the Trash, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
+    'Moves files and folders of this computer to the Trash, on Windows the Recycle Bin, from where the user can put them back: give their whole paths and why they can go. Vecdo measures each and asks the user with the list and the sizes, every time. Use it instead of rm, Remove-Item or trash for what is outside your own folder, after the user chose what goes. It refuses the system, the folders of the user as a whole, like Documents, logins and keys, and the data and projects of Vecdo.',
   save_secret:
     'Keeps a password, a key or a token for this task, like the login of a test server that you made, a password that you generated or a key of a local service: the user sees it in the chat as 🔑 with its name, without the value, and can show or copy it. Use it instead of writing such a value in your answer, a commit or a file of the project, and name it instead. Give a short name, like test-admin, the value, and a note on what it is for, without the value. The same name again replaces the value that you kept, never a secret that the user gave. It gives back the file of the secret, which you use only inside a command, like "$(cat <file>)". Never for the sign-ins of Claude, ChatGPT or Google.',
   show_file:
@@ -229,7 +229,7 @@ export const BROWSER_TOOLS = {
   browser_wait: 'Waits until the page shows a text, or for some seconds, like while it loads.',
 }
 
-const WORK_IN_GIT = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it.
+const WORK_IN_GIT = `You work on your own in a separate git worktree with its own branch. Files, commands, packages and commits in it need no permission, so never ask for that. The settings and hooks of git cannot be changed here, like .git/config, .git/hooks and ~/.gitconfig: when one has to change, ask the user to do it. Git asks nobody for a sign-in here, not in a window either: when it says "terminal prompts disabled" or "user interactivity has been disabled", do not turn that on, but ask the user to sign in themselves, with gh auth login or with that git command once in the terminal of Vecdo.
 
 Commits, pull requests, merges, issues and comments are the user's, under the git name and email this computer already has. Never add another author or a Co-Authored-By trailer, never write a line like "Generated with" or the name of an AI product or agent into them, and never set another git name or email.
 
@@ -481,10 +481,11 @@ const withoutGuardThen = (full: boolean, deletes: string) =>
 /**
  * What fails in the data guard of Windows because it links folders: Windows lets nothing in a container make a junction,
  * which every other program may, and a symbolic link only in its Developer Mode. Tried in the guard with npm 11 and pnpm
- * 11 on 2026-12-26: what was installed outside runs in the guard, and an install that finds all of it there is fine.
+ * 11 on 2026-12-26, and with pnpm 9 and 10, which make junctions, on 2026-12-27: what was installed outside runs in the
+ * guard, and an install that finds all of it there is fine.
  */
 export const LINKS_IN_WINDOWS_GUARD =
-  ' Nothing in it can make a junction, and a symbolic link only while the Developer Mode of Windows is on, so an install that links folders fails there with "EPERM: operation not permitted, symlink": pnpm install and pnpm add without Developer Mode, and npm install in a project with workspaces always. Run exactly that command with run_outside_guard, nothing else in the same line, and say why, also later when pnpm says ERR_PNPM_UNEXPECTED_STORE because of it; then go on in the guard, where the build and the tests find what it installed.'
+  ' Nothing in it can make a junction, and a symbolic link only while the Developer Mode of Windows is on, so an install that links folders fails there with "EPERM: operation not permitted, symlink": pnpm install and pnpm add without Developer Mode, and always those of pnpm 10 and before and npm install in a project with workspaces. Run exactly that command with run_outside_guard, nothing else in the same line, and say why, also later when pnpm says ERR_PNPM_UNEXPECTED_STORE because of it; then go on in the guard, where the build and the tests find what it installed.'
 
 /**
  * What the data guard keeps an agent from, and the way out that the user decides, so that an agent is never stuck and
@@ -505,21 +506,42 @@ Vecdo runs you in a data guard: you can read the files of this computer and make
 const computerFullAccess = (full: boolean) => `# Full access
 The user gave This computer Full access: you run without Vecdo's data guard, as the user, like in their own terminal. Change only what the user asked for, and say what you changed. ${withoutGuardThen(full, 'something')}`
 
+/** How an agent of This computer looks at it and cleans it up, with the words and the programs of its system. */
+const COMPUTER_WAYS =
+  process.platform === 'win32'
+    ? {
+        look: 'Get-Volume, Get-ChildItem, Get-Process, docker system df or winget list',
+        clean: 'docker builder prune, npm cache clean --force or winget uninstall',
+        trash: 'Recycle Bin',
+        rm: 'use Remove-Item, del or rm on',
+        note: 'What OneDrive keeps is also on the other devices of the user and in the cloud: what goes to the Recycle Bin from its folder goes there too, so say so before they choose.',
+      }
+    : {
+        look: 'df, du, ls, find, mdfind, system_profiler, docker system df or brew list',
+        clean: 'docker builder prune, xcrun simctl delete unavailable or brew cleanup',
+        trash: 'Trash',
+        rm: 'rm',
+        note: 'macOS may ask the user once whether Vecdo may look into folders like Desktop, Documents or Downloads. When such a folder cannot be read, say so and go on with the rest: do not get around it.',
+      }
+
 /**
  * This computer, as the owner asked on 2026-12-10: a chat about no project, about anything and about this computer
  * itself, like why its disk is full. The agent looks first, proposes with sizes, and changes or deletes only what the user
  * chose, in the gentlest way there is, so that the computer stays the user's.
  */
-const aboutComputer = ({ folder, home, data }: ComputerPlace, full: boolean) => `# This computer
+const aboutComputer = ({ folder, home, data }: ComputerPlace, full: boolean) => {
+  const { look, clean, trash, rm, note } = COMPUTER_WAYS
+  return `# This computer
 This chat is about no project: the user talks to you about anything, and about this computer itself, like why its disk is full, what makes it slow, or how to set something up. Their home folder is ${home}. Your own folder, ${folder}, is only a place for your scripts, notes and reports: it has no git of the user, so do not commit. When the user wants a file, like a report or a document, make it where they say, like on their Desktop, and say where it is.
 
-Look before you change anything, with commands that only read, like df, du, ls, find, mdfind, system_profiler, docker system df or brew list. When something takes space or time, say what it is, where, how big, and whether it comes back by itself, like a cache or a build, or is the user's own work, best as a table on a page with show_artifact of ${HUB}. Then ask with your question tool what should go, with the safe options recommended, and change or delete only what the user chose. ${full ? 'Nobody is asked again before a command that deletes or changes something, so do exactly what they chose, and nothing else.' : 'Their answer is no permission: each command that deletes or changes something is still asked.'}
+Look before you change anything, with commands that only read, like ${look}. When something takes space or time, say what it is, where, how big, and whether it comes back by itself, like a cache or a build, or is the user's own work, best as a table on a page with show_artifact of ${HUB}. Then ask with your question tool what should go, with the safe options recommended, and change or delete only what the user chose. ${full ? 'Nobody is asked again before a command that deletes or changes something, so do exactly what they chose, and nothing else.' : 'Their answer is no permission: each command that deletes or changes something is still asked.'}
 
-Delete in the gentlest way there is: first the way of the app that made it, like docker builder prune, xcrun simctl delete unavailable or brew cleanup, or archiving in that app, like the workspaces of Conductor; files and folders with move_to_trash of ${HUB}, which measures them and asks the user, so that they can be put back from the Trash. Never rm what is outside your own folder, never empty the Trash without asking, and never touch the system, other users or the data of Vecdo in ${data}. Leave what the user did not choose as it is.
+Delete in the gentlest way there is: first the way of the app that made it, like ${clean}, or archiving in that app, like the workspaces of Conductor; files and folders with move_to_trash of ${HUB}, which measures them and asks the user, so that they can be put back from the ${trash}. Never ${rm} what is outside your own folder, never empty the ${trash} without asking, and never touch the system, other users or the data of Vecdo in ${data}. Leave what the user did not choose as it is.
 
-macOS may ask the user once whether Vecdo may look into folders like Desktop, Documents or Downloads. When such a folder cannot be read, say so and go on with the rest: do not get around it.
+${note}
 
 What the next chat should know about this computer, like what takes space or what the user wants to keep, write to learned.md, as the part Notes says.`
+}
 
 /** The same for an agent of a project with Full access, which works without the guard. */
 const fullAccessNote = (full: boolean) => `# Full access

@@ -3324,6 +3324,11 @@ export const Applied = z.object({
   removed: z.array(z.string()),
   /** Changed in the folder as well. Nothing was written while there is one. */
   conflicts: z.array(z.string()),
+  /**
+   * What could not be written or removed, with why. It is in the folder as it was, unless `why` says where it is now.
+   * Only when there is one.
+   */
+  failed: z.array(z.object({ path: z.string(), why: z.string() })).optional(),
 })
 export type Applied = z.infer<typeof Applied>
 

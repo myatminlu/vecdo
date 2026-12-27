@@ -15,6 +15,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { kindOf } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
 import { NoGuard } from '../src/guard.ts'
+import { notStarted } from '../src/not-started.ts'
 import { probeOf } from '../src/online.ts'
 import {
   addAccount,
@@ -269,6 +270,26 @@ test('an agent that Windows does not start in the guard is tried twice, not ten 
   const line = first?.event.type === 'retry' ? retryLine(first.event, first.at) : ''
   expect(line).toContain('msedge.exe (process 4711) keeps a file to itself')
   expect(line).toContain('Try again when that program is done with it or closed.')
+})
+
+test('a CLI that Windows blocks ends the turn at once with what to do, and is not tried again', async () => {
+  const file = 'C:\\bin\\claude.exe'
+  const blocked = notStarted(`Could not start ${file}: Windows error 1260`, file) as Error
+  const { inputs, say } = await setup({ plays: [blocked] })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'other', message: blocked.message })
+  expect(triesIn(events)).toEqual([])
+  expect(inputs).toHaveLength(1)
+})
+
+test('a CLI that is just being updated is tried again until it starts', async () => {
+  const file = 'C:\\bin\\claude.exe'
+  const held = notStarted(`Could not start ${file}: Windows error 32`, file) as Error
+  const { inputs, say } = await setup({ plays: [held, held, held] })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(triesIn(events).map(({ of }) => of)).toEqual([RETRIES, RETRIES, RETRIES])
+  expect(inputs).toHaveLength(4)
 })
 
 test('while the internet is not there no try is used: it waits for the network and tries then', async () => {

@@ -17,12 +17,20 @@ import { promisify } from 'node:util'
 import type {
   ChildProcess,
   ChildProcessWithoutNullStreams,
+  ExecFileException,
   ExecFileOptions,
   SpawnOptions,
   SpawnSyncReturns,
 } from 'node:child_process'
 
-export type { ChildProcess, ChildProcessWithoutNullStreams, ExecFileOptions, SpawnOptions, SpawnSyncReturns }
+export type {
+  ChildProcess,
+  ChildProcessWithoutNullStreams,
+  ExecFileException,
+  ExecFileOptions,
+  SpawnOptions,
+  SpawnSyncReturns,
+}
 
 /** Whether a part of a call is its options, and not its arguments, its callback or a value left out. */
 const isOptions = (part: unknown): part is Record<string, unknown> =>

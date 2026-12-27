@@ -42,11 +42,12 @@ import {
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
+import { namedByAgent } from './locate.ts'
 import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
-import { inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
+import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
@@ -59,9 +60,11 @@ import {
   hostTrash,
   MOST_IN_TRASH,
   measure,
+  TRASH,
   type Trash,
   totalOf,
   trashLines,
+  trashPath,
   trashRefusal,
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
@@ -1095,11 +1098,12 @@ export class TaskTools {
     const wanted = which.trim()
     const named = (name: string) => name.toLowerCase() === wanted.toLowerCase()
     const other = this.#store.listProjects().find((p) => p.id !== project.id && (p.id === wanted || named(p.name)))
+    // Never a path of another computer: looking at it would sign the user in to that server.
+    const whole = isAbsolute(wanted) ? namedByAgent(wanted, project.path) : null
     const path = other
       ? other.path
       : (project.repositories.find((repository) => named(basename(repository))) ??
-        // Never a path of another computer: looking at it would sign the user in to that server.
-        (isAbsolute(wanted) && !isElsewhere(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+        (whole && existsSync(whole) ? whole : null))
     if (!path) {
       const names = this.#store
         .listProjects()
@@ -1242,19 +1246,20 @@ export class TaskTools {
     const paths = [
       ...new Set(Array.isArray(given) ? given.filter((path): path is string => typeof path === 'string') : []),
     ]
-    if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
+    if (paths.length === 0) throw new Refused(`Give the whole paths of what should go to the ${TRASH}.`)
     if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
     if (!why) throw new Refused('Say why they can go.')
+    if (this.#trashCan.missing) throw new Refused(`Nothing went to the ${TRASH}. ${this.#trashCan.missing}`)
     // Before anything looks at them: a path of another computer would sign the user in to that server.
     if (paths.some(isElsewhere))
-      throw new Refused('Nothing went to the Trash. Give files and folders of this computer.')
+      throw new Refused(`Nothing went to the ${TRASH}. Give files and folders of this computer.`)
     const projects = this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories])
     const { home, move } = this.#trashCan
     const refused = paths
       .map((path) => trashRefusal(path, { dataDir: this.#dataDir, projects, home }))
       .filter((reason) => reason !== null)
-    if (refused.length > 0) throw new Refused(`Nothing went to the Trash. ${refused.join('. ')}.`)
-    const whole = paths.map((path) => resolve(path.replace(/^~(?=\/|$)/, home)))
+    if (refused.length > 0) throw new Refused(`Nothing went to the ${TRASH}. ${refused.join('. ')}.`)
+    const whole = [...new Set(paths.flatMap((path) => trashPath(path, home) ?? []))]
     const items = await measure(whole)
     const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
     if ('refused' in answer) throw new Refused(answer.refused)
@@ -1269,12 +1274,12 @@ export class TaskTools {
       const size = total === null ? '' : `, ${bytesInWords(total)}`
       this.#store.append(caller.turn, {
         type: 'notice',
-        text: `Moved to the Trash${size}:\n${trashLines(moved, home)}`,
+        text: `Moved to the ${TRASH}${size}:\n${trashLines(moved, home)}`,
       })
     }
     const lines = [
       moved.length > 0 &&
-        `Moved to the Trash${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the Trash. Their space is free only when the Trash is emptied: ask the user before you empty it.`,
+        `Moved to the ${TRASH}${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the ${TRASH}. Their space is free only when it is emptied: ask the user before you empty it.`,
       kept.length > 0 && `The user kept these, so leave them as they are:\n${trashLines(kept, home)}`,
       failed.length > 0 &&
         `These could not be moved:\n${failed.map(({ path, why: reason }) => `- ${path}: ${reason}`).join('\n')}`,
@@ -1363,10 +1368,8 @@ export class TaskTools {
   /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
   async #showFile(caller: Caller, path: string, title: string): Promise<string> {
     if (!path) throw new Refused('Give the path of the file.')
-    // Before anything looks at it: a path of another computer would sign the user in to that server.
-    if (isElsewhere(path)) throw new Refused('Give a file of this computer.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    const from = resolve(folder, path)
+    const from = fileOf(path, folder)
     const kept = await this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
     // Where the agent's file is, the original, for Show in Finder.
@@ -1413,7 +1416,7 @@ export class TaskTools {
         continue
       }
       try {
-        const from = resolve(folder, picture)
+        const from = fileOf(picture, folder)
         const { path: copy, ...file } = await this.#attachments.keepFile(from, ATTACHMENT_BYTES)
         kept.push(file.id)
         // By what the copy is, not by its name.
@@ -1567,6 +1570,13 @@ const withTheirGit = (folders: string[]): string[] =>
     }
   })
 
+/** The file that an agent names, before anything looks at it. */
+const fileOf = (path: string, folder: string) => {
+  const file = namedByAgent(path, folder)
+  if (file === null) throw new Refused('Give a file of this computer.')
+  return file
+}
+
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 const short = (text: string) => {
@@ -1606,7 +1616,8 @@ export function runOutside(
     const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
     const [shell = '', ...args] = givingWay(within ? within(line) : line)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env, detached: !isWindows, windowsHide: true })
+    const quiet = { ...env, ...gitAsksNobody() }
+    const child = spawn(shell, args, { cwd, env: quiet, detached: !isWindows, windowsHide: true })
     giveWay(child.pid)
     let output = ''
     const keep = (chunk: Buffer) => {

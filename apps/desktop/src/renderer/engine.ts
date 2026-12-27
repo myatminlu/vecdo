@@ -21,6 +21,16 @@ export class OtherVersionError extends Error {
   }
 }
 
+/** The engine did not start: the message says why, and `log` is where it wrote more. */
+export class EngineNotStartedError extends Error {
+  readonly log: string
+
+  constructor({ why, log }: { why: string; log: string }) {
+    super(why)
+    this.log = log
+  }
+}
+
 /**
  * Connects to the engine that the app has found or started. `restart` starts one of another version again, also when it
  * runs turns. In a browser the address names it after "#".
@@ -29,6 +39,7 @@ export async function connectEngine({ restart = false }: { restart?: boolean } =
   // A page in a browser has no key of a device, so it only reads, like everybody with the key of the engine alone.
   if (!bridge) return EngineClient.connect(named())
   const found = await bridge.engine(restart)
+  if ('notStarted' in found) throw new EngineNotStartedError(found.notStarted)
   if ('otherVersion' in found) throw new OtherVersionError(found.otherVersion)
   return EngineClient.connect({ ...found, device: await ownDevice(bridge) })
 }

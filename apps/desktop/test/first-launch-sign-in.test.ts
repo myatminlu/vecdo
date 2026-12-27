@@ -54,7 +54,7 @@ afterEach(() => {
 
 /** A new version that waits for a restart. */
 const READY = {
-  ...{ version: '0.1.6', auto: false, checkedAt: 0, updatedFrom: null, waitingFor: null },
+  ...{ version: '0.1.6', auto: false, checkedAt: 0, updatedFrom: null, notInstalled: null, waitingFor: null },
   state: { kind: 'ready', version: '0.1.7' },
 } as unknown as UpdateStatus
 

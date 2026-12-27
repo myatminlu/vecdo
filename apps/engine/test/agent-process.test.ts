@@ -4,7 +4,7 @@ import type { Socket } from 'node:net'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { AgentProcess, cleanEnv, START } from '../src/agent-process.ts'
+import { AgentProcess, cleanEnv, detectCli, START, whyItDoesNotRun } from '../src/agent-process.ts'
 import { isAlive, temporaryFolder } from './helpers.ts'
 
 /**
@@ -183,4 +183,33 @@ test('what a program is given replaces a variable of the user that Windows takes
   expect(caches(true)).toEqual([['npm_config_cache', 'of the task']])
   // Elsewhere they are two, and each program knows which one it reads.
   expect(caches(false)).toContainEqual(['NPM_CONFIG_CACHE', 'of the user'])
+})
+
+// A program of its own for each: a script that sh runs, which Windows does not start as a program.
+test.skipIf(process.platform === 'win32')('a CLI that does not run is told from one that is only slow', async () => {
+  const program = (script: string) => {
+    const path = join(temporaryFolder(), 'codex')
+    writeFileSync(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+    return path
+  }
+  const found = (script: string, timeout?: number) => {
+    const path = program(script)
+    return detectCli('codex', path, [], timeout).then((cli) => cli?.version)
+  }
+  expect(await found('echo codex-cli 1.2.3')).toBe('1.2.3')
+  expect(await found('echo codex-cli 1.2.3; exit 3')).toBe('1.2.3')
+  // Nothing is known of these: a virus scanner may look at a new program for longer than Vecdo waits.
+  expect(await found('echo hello')).toBeNull()
+  expect(await found('exec sleep 30', 200)).toBeNull()
+  // The words of the program are not told: nobody knows what is in them.
+  await expect(found('echo no library >&2; exit 127')).rejects.toThrow(/^it ended with 127$/)
+  await expect(found('kill -9 $$')).rejects.toThrow(/^it ended with SIGKILL$/)
+  expect(await detectCli('codex', join(temporaryFolder(), 'gone'))).toBeNull()
+})
+
+test('a program that something holds for a moment is not told as one that does not run', () => {
+  const failed = (code: string) => Object.assign(new Error(`spawn ${code}`), { code })
+  for (const code of ['EBUSY', 'ETXTBSY', 'EAGAIN', 'EMFILE', 'ENOMEM'])
+    expect(whyItDoesNotRun(failed(code))).toBeNull()
+  for (const code of ['UNKNOWN', 'EPERM', 'EACCES']) expect(whyItDoesNotRun(failed(code))).toBe(`spawn ${code}`)
 })

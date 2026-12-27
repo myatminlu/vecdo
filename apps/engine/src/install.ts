@@ -234,7 +234,13 @@ async function installCli(
     throw new RequestError('invalid', `Vecdo cannot install ${what} on this computer. Its own page says how.`)
   }
   const name = AGENT_NAMES[what]
-  const before = await adapter.detect?.()
+  // One that does not run is as good as none, like the half of a file that an installer left when a restart ended it: the
+  // installer puts a whole one in its place.
+  const found = await adapter.detect?.().catch((error: Error) => error)
+  if (update && found instanceof Error) {
+    throw new RequestError('invalid', `This computer does not start ${name} (${found.message}). Install it again.`)
+  }
+  const before = found instanceof Error ? null : found
   if (!update && before) return { ok: true, output: `${name} is already installed.` }
   if (update && (!before || !canUpdateCli(adapters, what, before.path))) {
     throw new RequestError('invalid', `Update ${name} using the installer or package manager that installed it.`)

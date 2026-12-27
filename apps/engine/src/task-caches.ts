@@ -19,6 +19,10 @@ const TOOLS = {
   npm_config_cache: 'npm',
   // pnpm: its store, and the versions of itself that a package.json asks for. Corepack keeps those that it starts.
   PNPM_HOME: 'pnpm',
+  // What pnpm 11 knows of the packages. In that AppData Windows lets it rename no file, and pnpm tries that for a minute
+  // after all its work is done, before it ends (seen on the same Windows on 2026-12-27). Those before it read another
+  // name, of which npm warns each time, and cannot make their links in the guard at all.
+  pnpm_config_cache_dir: 'pnpm-cache',
   COREPACK_HOME: 'corepack',
   // Not YARN_CACHE_FOLDER: it goes before the settings of a repository that keeps its packages in itself (`.yarn/cache`),
   // whose new ones would then be missing in its commits. Yarn 1 knows only that one, and downloads anew as before.

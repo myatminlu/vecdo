@@ -39,6 +39,7 @@ import {
 } from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
+import { notStarted } from '../not-started.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
 import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
@@ -655,8 +656,10 @@ export class AntigravityAdapter implements AgentAdapter {
     if (ended === 'with a code' && code !== 0) return 'with a code'
     // Without addresses, whose queries may hold what the sign-in sends, like its state, and without secrets.
     const words = lastWords(codes.reduce((text, each) => text.replaceAll(each, '…'), said))
+    const blocked = code === 0 ? null : notStarted(said, this.#cli()[0] ?? '')
     const failure: Error | null =
       refused ??
+      (blocked ? new RequestError('invalid', blocked.message) : null) ??
       (ended === 'timeout'
         ? new RequestError('unauthorized', waitedInVain('Antigravity', waits, byCode))
         : ended === 'no-page'
@@ -960,7 +963,7 @@ async function* follow(
       return
     }
     if (event) yield event
-    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Antigravity ended without a result')
+    else if (ended) throw problem ?? server.process.ended('Antigravity ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
 }

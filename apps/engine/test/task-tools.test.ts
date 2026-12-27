@@ -286,6 +286,13 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     title: null,
     from: join(here.workspace.path, 'shot.png'),
   })
+  if (process.platform === 'win32') {
+    // As an agent writes it that runs its commands in Git Bash.
+    const shot = join(here.workspace.path, 'shot.png')
+    const inBash = shot.replaceAll('\\', '/').replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    expect(await here.say(tool('show_file', { path: inBash }))).toBe('The user sees shot.png in the chat now.')
+    expect(here.events.filter(isType('file.shown')).at(-1)?.event).toMatchObject({ from: shot })
+  }
   // A copy: the chat still has it when the agent's file is gone.
   rmSync(join(folder, 'login.png'))
   const id = shown?.type === 'file.shown' ? shown.file.id : ''

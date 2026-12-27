@@ -153,6 +153,7 @@ import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
+import { NotStarted } from './not-started.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
@@ -3437,8 +3438,9 @@ export class Runner {
       }
       if (running.stoppedBy) return running.stoppedBy
 
-      // A computer without a data guard gets none by trying again, only by what the user does about it.
-      if (attempt.unguarded) return end
+      // A computer without a data guard gets none by trying again, nor does Windows let a CLI start that it blocks: only
+      // by what the user does about it.
+      if (attempt.final) return end
 
       // An error that passes, and a little of one that nobody knows the kind of.
       if (end.type === 'turn.failed' && retriesOf(end.reason) > 0) {
@@ -3636,7 +3638,7 @@ export class Runner {
     let end: TurnEvent = { type: 'turn.failed', reason: 'crashed', message: 'The agent ended without a result' }
     let worked = false
     let hung = false
-    let unguarded = false
+    let final = false
     /** The CLI has taken the conversation up, so it may have kept the message. */
     let began = false
     /** A step has worked: the agent got somewhere. One that failed may have failed for the same reason as the turn. */
@@ -3869,8 +3871,9 @@ export class Runner {
       // Windows starts nothing: its kind is not known.
       const missing =
         ['ENOENT', 'EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '') || isGuardFailure(message)
-      unguarded = error instanceof NoGuard
-      const passes = !missing && !unguarded && !(error instanceof RequestError)
+      const retry = error instanceof NotStarted ? error.retry : missing ? 'little' : 'often'
+      final = error instanceof NoGuard || retry === 'never'
+      const passes = !final && retry === 'often' && !(error instanceof RequestError)
       end = { type: 'turn.failed', reason: passes ? 'crashed' : 'other', message }
     }
     shownAll()
@@ -3894,7 +3897,7 @@ export class Runner {
     // of limits, and nobody is asked for more money, which would not help.
     const capped =
       kind === 'key' && end.type !== 'turn.finished' && !this.#overBudget(id) && this.#taskLeft(turn.chatId, id) === 0
-    return { end, worked, hung, unguarded, began, progressed, capped }
+    return { end, worked, hung, final, began, progressed, capped }
   }
 
   /** What a task may still spend with a key, in US dollars. */

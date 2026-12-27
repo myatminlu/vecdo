@@ -130,7 +130,12 @@ export function hostService(
   return {
     get: () => unsupported,
     set: async () => {
-      throw new RequestError('invalid', `${APP.name} cannot start by itself on this system yet`)
+      // There the app starts itself (start-at-login.ts of the app).
+      const why =
+        platform === 'win32'
+          ? `On Windows the app of ${APP.name} turns this on: Settings › General › Start when you log in`
+          : `${APP.name} cannot start by itself on this system yet`
+      throw new RequestError('invalid', why)
     },
   }
 }

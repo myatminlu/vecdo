@@ -43,6 +43,7 @@ const bridge: Bridge = {
     return () => ipcRenderer.off('vecdo:front', heard)
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
+  startAtLogin: (on) => ipcRenderer.invoke('vecdo:start-at-login', on),
   theme: (choice) => ipcRenderer.send('vecdo:theme', choice),
   keepKeyboard: (on) => ipcRenderer.send('vecdo:keep-keyboard', on),
   idea: {
