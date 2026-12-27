@@ -193,7 +193,9 @@ test.runIf(knowsNamedHooks)('git says that it would run none of them then', () =
   const repository = temporaryRepository()
   const more = join(temporaryFolder(), 'more')
   writeFileSync(more, hookOf('more'))
-  const included = `[include]\n\tpath = ${byName(more)}\n`
+  // On Windows by its whole path: from ~name nothing leads to another drive, and "\" would begin an escape.
+  const path = process.platform === 'win32' ? more.replaceAll('\\', '/') : byName(more)
+  const included = `[include]\n\tpath = ${path}\n`
   writeFileSync(join(home, 'git', 'config'), hookOf('of the user'))
   appendFileSync(settingsOf(repository), `${hookOf('own')}${hookOf('x.y=z')}${included}${NAMELESS}`)
   const list = ['hook', 'list', 'reference-transaction']

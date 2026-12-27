@@ -2,7 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, vi } from 'vitest'
-import { does, HOUR, MINUTE, PATIENTLY, type Script, settled, setup, tool, works } from './vecdo-bot-setup.ts'
+import {
+  does,
+  HOUR,
+  MINUTE,
+  PATIENTLY,
+  type Script,
+  settled,
+  setup,
+  tool,
+  type World,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // No number says how many agents work at once, as the owner asked on 2026-12-26, only whether this computer has room.
 // What Vecdo Bot and other agents start waits for that, with its turn that runs already, and what the user does never.
@@ -18,6 +29,21 @@ async function busyWorld(more: Parameters<typeof setup>[0] = {}) {
   })
   const agents = () => world.inputs.filter(({ onlyHub }) => !onlyHub).length
   return { ...world, computer, agents }
+}
+
+/**
+ * From now on the limit of each login resets five seconds after Vecdo looked at it last. So however long a slow computer
+ * needs until the agent of a task would begin, that limit has not reset by then, and the test has these seconds from when
+ * the task begins to wait for it. Gives the times that Vecdo was told.
+ */
+function resetsSoon(plan: World['plan']): number[] {
+  const told: number[] = []
+  const get = () => {
+    told.push(Date.now() + 5_000)
+    return told.at(-1)
+  }
+  Object.defineProperty(plan, 'resetsAt', { get })
+  return told
 }
 
 test('what the bot starts waits until this computer has room, shows that, and what the user starts never waits', async () => {
@@ -100,14 +126,17 @@ test('a login that others used up meanwhile is not begun on below what is kept: 
   await tell('Go', newTask(project, 'Waits 2'))
   const second = await has('Waits 2', 'running')
   plan.used.set(other, 85)
-  plan.resetsAt = Date.now() + 1_500
+  const resets = resetsSoon(plan)
   computer.busy = false
   await has('Waits 2', 'failed')
   const eventOf = async (type: string) => (await eventsOf(second.id)).find(({ event }) => event.type === type)?.event
   expect(await eventOf('turn.failed')).toMatchObject({
     ...{ reason: 'limit', message: expect.stringMatching(/ 15% left, and 20% are kept .* did not begin$/) },
   })
-  await vi.waitFor(async () => expect(await eventOf('turn.waits')).toMatchObject({ until: plan.resetsAt }), PATIENTLY)
+  await vi.waitFor(async () => {
+    const waits = await eventOf('turn.waits')
+    expect(resets).toContain(waits?.type === 'turn.waits' && waits.until)
+  }, PATIENTLY)
   expect(workers()).toHaveLength(1)
   for (const label of [own, other]) plan.used.set(label, 0)
   await has('Waits 2', 'finished')
@@ -141,7 +170,7 @@ test.each(['its login was used up', 'Vecdo restarted', 'the user paused it', 'th
     const { id, lastTurn } = await has('Talks', 'running')
     if (why === 'its login was used up') {
       for (const label of ['Saya', 'YEC']) plan.used.set(label, 85)
-      plan.resetsAt = Date.now() + 1_500
+      resetsSoon(plan)
       computer.busy = false
       await has('Talks', 'failed')
       for (const label of ['Saya', 'YEC']) plan.used.set(label, 0)
