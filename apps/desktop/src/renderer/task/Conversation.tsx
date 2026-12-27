@@ -104,6 +104,7 @@ import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
+import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { MovedLine } from './MovedLine.tsx'
@@ -265,7 +266,7 @@ export function Conversation({
   /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
   locatorOf?: (workspaceId: string) => Locator
   /** Sends the answers given in a card of what was left to the user, as one message with this id. */
-  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  onAnswers?: SendsAnswers | undefined
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */

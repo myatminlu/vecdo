@@ -1,5 +1,5 @@
 import type { Passed, TextChip, Turn } from '@vecdo/protocol'
-import { wordsSubject, writerOf } from '@vecdo/protocol'
+import { answerSubject, wordsSubject, writerOf } from '@vecdo/protocol'
 import type { Checker } from './checker.ts'
 import type { Critical } from './full-permission.ts'
 import { ownWords } from './in-their-place.ts'
@@ -10,6 +10,7 @@ import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { typedBy } from './vecdo-bot-owner.ts'
+import { quoted, type Whose, whoseWords } from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -46,6 +47,8 @@ const BY_WORDS: ReadonlySet<Critical> = new Set(['deploy', 'publish', 'main', 'u
 const STANDS_MS = 7 * 24 * 60 * 60_000
 /** How many messages of each chat the check reads. */
 const WORDS = 12
+/** How many answers of an agent before a message are looked at for words that are in it. */
+const AGENTS = 5
 /** How many of the steps that went on by their words the check reads. It is told of how many there were. */
 const SHOWN_STEPS = 20
 /** How long a no stands for the same step while they write nothing. */
@@ -80,13 +83,11 @@ export interface TheyAsked {
   at: number
 }
 
-interface Said {
+interface Said extends Whose {
   id: string
   at: number
   text: string
   chips?: TextChip[] | undefined
-  /** The same without the names of what they only picked or added (`typedBy`). */
-  own: string
   byVoice: boolean
   chatId: string
 }
@@ -109,6 +110,8 @@ export class TheirWords {
   readonly #refused = new Map<string, { at: number; why: string; chatId: string; line: string }>()
   /** What it let go on a moment ago, which the log may not have yet. */
   #goes: { at: number; chatId: string; line: string }[] = []
+  /** The messages of theirs in which the words of agents are told apart, by their ids. */
+  readonly #apart = new Map<string, Whose>()
   /** What is looked at now, by the chats whose words it hears. */
   readonly #looking = new Set<{ chats: readonly string[]; done: Promise<unknown> }>()
 
@@ -193,10 +196,11 @@ export class TheirWords {
     const check = await this.#checker.asked(
       turn,
       {
-        words: written.map(({ id, at, own, chatId: of }) => ({
+        words: written.map(({ id, at, shown, own, chatId: of }) => ({
           id,
           at,
-          text: `${this.#to(of, chatId)}${ownWords(own)}`,
+          text: `${this.#to(of, chatId)}${shown}`,
+          own,
         })),
         heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
         answered: this.#answered(newest),
@@ -230,13 +234,15 @@ export class TheirWords {
       only: named
         ? {
             what: `pull request #${named.number}${named.repo === null ? '' : ` of ${named.repo}`}`,
-            names: ({ text }) =>
-              namesPull(text, named.number) && (named.repo === null || namesRepository(text, named.repo)),
+            names: (one) => {
+              const text = namedIn(one)
+              return namesPull(text, named.number) && (named.repo === null || namesRepository(text, named.repo))
+            },
           }
         : null,
       outside: outside && {
         ...{ first: outside.at, last: outside.last ?? outside.at, what: outside.lastWhat ?? outside.what },
-        names: ({ text, chips }) => namesIt({ text, chips }, { ...target, line: step.line }),
+        names: (one) => namesIt({ text: namedIn(one), chips: one.chips }, { ...target, line: step.line }),
       },
     }
   }
@@ -255,17 +261,53 @@ export class TheirWords {
   }
 
   /**
-   * What the user wrote themselves, and what they said, where this task hears of it, the oldest first. Of what they wrote
-   * only what an app of theirs signed.
+   * What the user wrote themselves, and what they said, where this task hears of it, the oldest first, with what they
+   * answered to questions of its agents. Of what they wrote only what an app of theirs signed.
    */
   #said(chatId: string): Said[] {
+    const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS
     return this.#hears(chatId)
-      .flatMap((id) => this.#store.ownerWords(id, WORDS).map((one) => ({ ...one, own: typedBy(one), chatId: id })))
-      .filter(({ id, at, text, byVoice }) => {
-        if (this.#now() - at >= STANDS_MS) return false
-        return byVoice || this.#store.isGranted(wordsSubject(id, text))
-      })
+      .flatMap((id): Said[] => [
+        ...this.#store
+          .ownerWords(id, WORDS)
+          .filter((one) => isNow(one) && (one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text))))
+          .map((one) => ({ ...one, ...this.#whose(id, one), chatId: id })),
+        ...this.#answersIn(id).filter(isNow),
+      ])
       .toSorted((a, b) => a.at - b.at)
+  }
+
+  /** The words of agents in a message, which never change, told apart (whose-words.ts). */
+  #whose(chatId: string, one: { id: string; turnId: string; text: string; chips?: TextChip[] | undefined }): Whose {
+    const known = this.#apart.get(one.id)
+    if (known) return known
+    const before = this.#store.saidBefore({ id: one.turnId, chatId }, AGENTS)
+    const whose = whoseWords(typedBy(one), before, ownWords)
+    if (this.#apart.size > 500) this.#apart.clear()
+    this.#apart.set(one.id, whose)
+    return whose
+  }
+
+  /**
+   * What they answered themselves to questions that waited in a chat, in an app of theirs, as they answer one in a
+   * message: what the question plainly asks, and they agreed to, they ask for.
+   */
+  #answersIn(chatId: string): Said[] {
+    return this.#store
+      .listDecisions({ status: 'answered', chatId })
+      .flatMap((decision) => {
+        const { id, category, title, detail, options, answer, answeredAt: at, byBot, byDecider, byVecdo } = decision
+        if (category !== 'question' || !answer || at === null || byBot || byDecider || byVecdo) return []
+        if (decision.fromTerminal || !this.#store.isGranted(answerSubject(id, answer))) return []
+        const asked = [title, detail ?? ''].join(' ').trim()
+        const picked = options.some(({ label }) => label === answer)
+        const own = ownWords(answer)
+        const shown = `[to this question of an agent: “${quoted(asked)}”${picked ? ', they picked what it offered' : ''}] ${own}`
+        return [
+          { id, at, text: `${title} — ${answer}`, own, typed: own, shown, about: [asked], byVoice: false, chatId },
+        ]
+      })
+      .slice(-WORDS)
   }
 
   /** To whom they wrote it, for the check, where that was not to the agent of the task itself. */
@@ -490,6 +532,9 @@ export function namesIt({ text, chips = [] }: Pick<Said, 'text' | 'chips'>, targ
     return new RegExp(`(?<![\\d.])v?${plain}(?!\\.?\\d|-)`, 'i').test(said)
   })
 }
+
+/** What a message names: an answer names what it answers, which they read before they said yes to it. */
+const namedIn = ({ text, about }: Pick<Said, 'text' | 'about'>): string => [text, ...about].join('\n')
 
 /** Words with the digits of Burmese as the others. */
 const withDigits = (text: string): string => text.replace(/[၀-၉]/g, (digit) => String(digit.charCodeAt(0) - 0x1040))

@@ -18,7 +18,7 @@ import {
 // Whether the user asked for something themselves, which lets a tool of Vecdo Bot do what is else a button of theirs.
 // Without an engine, by the events of a turn alone.
 
-const TURN = { id: 'turn' }
+const TURN = { id: 'turn', chatId: 'bot' }
 const by = { accountId: 'one', model: 'opus' }
 const begun = (text: string, more: object = {}): TurnEvent => ({ type: 'turn.started', ...by, text, ...more })
 const joined = (text: string, more: object = {}): TurnEvent => ({ type: 'message.added', id: 'later', text, ...more })
@@ -32,7 +32,8 @@ function asks(
     carries = null,
     terminal = [],
     names = [],
-  }: { carries?: string | null; terminal?: string[]; names?: string[] } = {},
+    said = [],
+  }: { carries?: string | null; terminal?: string[]; names?: string[]; said?: string[] } = {},
 ): Asked {
   const gate = new OwnerGate({
     store: {
@@ -41,6 +42,7 @@ function asks(
       listWorkspaces: () => names.map((name) => ({ name })) as never,
       listProjects: () => [],
       listChats: () => [],
+      saidBefore: () => said,
     },
     carries: () => carries,
     fromTerminal: (id) => terminal.includes(id),
@@ -49,6 +51,17 @@ function asks(
 }
 const ALL = { says: RESUME, also: EVERYTHING }
 const STOP_ALL = { says: PAUSE, also: EVERYTHING, stops: true }
+
+test('what the bot wrote asks for nothing where they answer it or copy it beside words of their own', () => {
+  const said = ['Resume all the tasks that were paused yesterday evening, with their logins.']
+  const ask = (text: string) => asks([begun(text)], ALL, { said }).how
+  expect(asks([begun(`${said[0]} — go on`)], ALL).how).toBe('now')
+  expect(ask(`${said[0]} — go on`)).toBe('card')
+  expect(ask(`${said[0]} — not now`)).toBe('card')
+  expect(ask(`I read this. ${said[0]} Thank you.`)).toBe('card')
+  expect(ask(`${said[0]} — yes, resume all`)).toBe('now')
+  expect(ask('Resume all')).toBe('now')
+})
 
 test('what the user asks for in plain words is done at once, in English and in Burmese', () => {
   const resumes = [

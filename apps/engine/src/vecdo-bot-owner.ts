@@ -1,6 +1,7 @@
 import type { ChatEvent, TextChip, Turn, TurnEvent } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
+import { whoseWords } from './whose-words.ts'
 
 // What the user wrote themselves in a turn of Vecdo Bot. Only that brings a card up (`ask_to_lead` and `ask_to_borrow`),
 // so that no task, no page and no wake-up shows one by itself. And only that lets a tool of the bot do at once what is
@@ -117,12 +118,12 @@ export interface Target {
 export type Asked = { how: 'now'; words: string; at: number } | { how: 'card'; why: string }
 
 export class OwnerGate {
-  readonly #store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats'>
+  readonly #store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'saidBefore'>
   readonly #carries: (turnId: string) => string | null
   readonly #fromTerminal: (messageId: string) => boolean
 
   constructor(parts: {
-    store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats'>
+    store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'saidBefore'>
     /** The marked task whose words the bot has before it in a turn (`Authority.carries`). */
     carries: (turnId: string) => string | null
     /** Whether a message came from a terminal while an app of the user is known (`VecdoBot.say`). */
@@ -137,8 +138,9 @@ export class OwnerGate {
    * Whether the user asked for it themselves in this turn. Throws when they wrote nothing in it, or did the opposite
    * after they wrote. Asked again right before it is done, when something was waited for in between.
    */
-  asked(turn: Pick<Turn, 'id'>, { after = null, onlyApp = false, to, against, ...wanted }: Wanted): Asked {
-    const all = this.#store.eventsOf(turn.id).flatMap(({ at, event }) => messageOf(turn, at, event))
+  asked(turn: Pick<Turn, 'id' | 'chatId'>, { after = null, onlyApp = false, to, against, ...wanted }: Wanted): Asked {
+    const before = this.#store.saidBefore(turn, AGENTS)
+    const all = this.#store.eventsOf(turn.id).flatMap(({ at, event }) => messageOf(turn, at, event, before))
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
@@ -193,23 +195,35 @@ const NAMES = 0xf0001
 const PICKED = 0x100000
 const SIGNS = /[\u{f0000}-\u{ffffd}\u{100000}-\u{10fffd}]/gu
 
-function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: TurnEvent): Message[] {
+/** How many answers of the bot before a message are looked at for words that are in it (whose-words.ts). */
+const AGENTS = 5
+
+/** `before`: what the bot wrote before it, which asks for nothing where it stands in the message. */
+function messageOf(
+  turn: Pick<Turn, 'id'>,
+  at: ChatEvent['at'],
+  event: TurnEvent,
+  before: readonly string[],
+): Message[] {
   if (!isOwners(event)) return []
   const { attachments = [], chips = [] } = event
   const id = event.type === 'message.added' ? event.id : turn.id
   const picked = chips.flatMap(({ ref }) => (ref ? [ref.id] : []))
   // A chip stands in the middle of a sentence, which goes on after it. Signs of theirs, like those of some icons, would
   // stand for something else: each is two units long, so that every chip stays where it is.
-  const own = chips
+  const all = chips
     .toSorted((one, other) => other.at - one.at)
     .reduce(
       (rest, { at, length, ref }) =>
         `${rest.slice(0, at)}${ref ? String.fromCodePoint(PICKED + picked.indexOf(ref.id)) : THING}${rest.slice(at + length)}`,
       event.text.replace(SIGNS, '  '),
     )
-    .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, THING)
-    .replace(/^[ \t]*>.*$/gm, THING)
-    .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, THING)
+  const { typed: own } = whoseWords(all, before, (words) =>
+    words
+      .replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, THING)
+      .replace(/^[ \t]*>.*$/gm, THING)
+      .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, THING),
+  )
   return [{ id, at, text: event.text, own, picked, files: attachments.length > 0 }]
 }
 

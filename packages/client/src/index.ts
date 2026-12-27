@@ -147,8 +147,9 @@ export class EngineClient {
 
   /**
    * Sends a message that the user wrote themselves in the box of an app, with the signature of the app over their words
-   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Never for a message that the app puts together
-   * for them, like the answers of a card, because that has words of agents in it: `request` sends that one.
+   * (`WORDS`): what they ask for with it, Vecdo Bot and the tasks may do. Also for their answers to the points of an
+   * agent, which the engine finds in what that agent wrote and tells from their own words (whose-words.ts), but for no
+   * other message that the app puts together for them: `request` sends that one.
    */
   async write(params: Params<'turn.start'>): Promise<Turn> {
     const { id, chatId, text } = params

@@ -21,6 +21,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
+import { whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -64,6 +65,9 @@ interface Written {
 
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
 export type AskedCheck = BotCheck & { from: string | null }
+
+/** How many answers of an agent before a message of the user are looked at for words that are in it. */
+const AGENTS = 5
 
 interface Job {
   family: Family
@@ -135,11 +139,12 @@ export class Checker {
    * Whether the user asked, in their own words, for exactly what would be done in their place (in-their-place.ts). It
    * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
    * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
+   * `own` of a message: only what they may have asked for, where the words of an agent are in it (whose-words.ts).
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & { words: (Written & { id: string })[]; heard: Written[] },
+    told: Omit<AskedTold, 'words' | 'heard'> & { words: (Written & { id: string; own?: string })[]; heard: Written[] },
     own: { accountId: string; model: string } | null = null,
   ): Promise<AskedCheck> {
     const { signal } = new AbortController()
@@ -153,7 +158,7 @@ export class Checker {
     const check = await this.#ask(turn, worker, ASKED_INSTRUCTIONS, given, signal, (answer) => (said = answer))
     if (check.says !== 'yes') return { ...check, from: null }
     const asks = plainly(wordsOf(said))
-    const from = told.words.findLast((one) => asks !== '' && plainly(one.text).includes(asks))
+    const from = told.words.findLast((one) => asks !== '' && plainly(one.own ?? one.text).includes(asks))
     if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
     return { ...check, from: from.id }
   }
@@ -238,7 +243,10 @@ export class Checker {
    */
   #words(chatIds: string[]): { written: string; heard: string } {
     const said = [...new Set(chatIds)].flatMap((id) =>
-      this.#store.ownerWords(id, WORDS).map((word) => ({ ...word, text: this.#store.quoted(id, typedBy(word)) })),
+      this.#store.ownerWords(id, WORDS).map((word) => {
+        const { shown } = whoseWords(typedBy(word), this.#store.saidBefore({ id: word.turnId, chatId: id }, AGENTS))
+        return { ...word, text: this.#store.quoted(id, shown) }
+      }),
     )
     const parts: { byVoice: boolean; part: string }[] = []
     let letters = 0

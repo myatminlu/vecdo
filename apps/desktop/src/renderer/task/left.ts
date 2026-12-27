@@ -36,6 +36,12 @@ export interface CardLeft {
 /** Who left the things to the user: the Decider, or the agent in its status, whose points are optional. */
 export type CardSource = 'decider' | 'agent'
 
+/**
+ * Sends the answers of a card as one message, with its id. `isTheirs`: the user answered what an agent wrote in its
+ * answer, so the app signs the message as words of theirs (`EngineClient.write`).
+ */
+export type SendsAnswers = (words: string, id: string, isTheirs: boolean) => Promise<void>
+
 /** What happens with the answers to the points of the agent, on the button that sends them. */
 export const AGENT_NEXT = 'The agent goes on with your answers.'
 

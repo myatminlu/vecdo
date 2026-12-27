@@ -4077,7 +4077,7 @@ export class Store {
   ownerWords(
     chatId: string,
     most: number,
-  ): { id: string; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
+  ): { id: string; turnId: string; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
     const rows = this.#db
       .select({ event: events.event, at: events.at, turnId: events.turnId })
       .from(events)
@@ -4090,7 +4090,7 @@ export class Store {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
         const { text, chips, byVoice } = event
-        return event.byCorrection ? [] : [{ id, at, text, chips, byVoice: byVoice === true }]
+        return event.byCorrection ? [] : [{ id, turnId, at, text, chips, byVoice: byVoice === true }]
       })
       .toReversed()
   }

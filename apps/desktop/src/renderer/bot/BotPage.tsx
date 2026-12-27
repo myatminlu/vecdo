@@ -660,7 +660,9 @@ function BotChat({
             onContinue={null}
             readAttachment={readAttachment}
             onOpenTask={onOpenTask}
-            onAnswers={(reply, id) => say(id, { words: reply, files: [], folders: [], chips: [] })}
+            onAnswers={(reply, id, isTheirs) =>
+              say(id, { words: reply, files: [], folders: [], chips: [] }, null, null, isTheirs)
+            }
             skills={data.skills ?? []}
             onOpenSkill={onOpenSkill}
             onRef={openRef}
