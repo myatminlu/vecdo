@@ -1,4 +1,4 @@
-import type { Account, AccountInfo, AgentEvent, Decision, Effort, SignInState } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, SignInState } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
@@ -328,7 +328,7 @@ export interface AgentAdapter {
   signOut?(account: Account): Promise<void>
   /** Shows the page of the sign-in that waits once more, where Vecdo opens it itself. */
   showSignIn?(account: Account): void
-  /** How the sign-in that waits gets its answer, where the user may paste a code instead. `null` when none waits. */
+  /** How the sign-in that waits gets its answer, where a code can be another way to it. `null` when none waits. */
   signInState?(account: Account): SignInState | null
   /** Goes on with a code instead, for a browser that does not come back. */
   signInByCode?(account: Account): void | Promise<void>
@@ -337,6 +337,12 @@ export interface AgentAdapter {
    * another one, and whether it was right says `login`.
    */
   giveSignInCode?(account: Account, pasted: string): void | Promise<void>
+  /** The code that the user enters on a page of the agent's maker, while the sign-in waits for that. */
+  deviceCode?(account: Account): DeviceCode | null
+  /** Opens that page. */
+  openDevicePage?(account: Account): Promise<void>
+  /** Goes on with the browser that comes back by itself, after `signInByCode`. */
+  signInByBrowser?(account: Account): void
   /** Two sign-ins of the CLI at once get in each other's way, like at the port that the browser comes back to. */
   signsInOneAtATime?: boolean
   /**

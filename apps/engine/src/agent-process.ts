@@ -157,6 +157,18 @@ export interface LoginEnd {
   waited: number | null
 }
 
+/** Another way through a sign-in than the browser that comes back, with a code, which `runLogin` tells of its program. */
+export interface LoginWay {
+  /** `stop` ends the program, and `wait` begins the time anew that it may wait for the user, or another one. */
+  begin(login: AgentProcess, run: { stop: () => void; wait: (ms?: number) => void }): void
+  /** The program ended, or was told to. */
+  end(): void
+  /** What ended the sign-in, other than its program. */
+  readonly failure: Error | null
+  /** What the CLI said, without the code. */
+  hide(said: string): string
+}
+
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it. A browser that refuses the account says so to the user alone: the CLI goes on waiting
@@ -167,7 +179,7 @@ export async function runLogin(
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
   waitMs = LOGIN_TIMEOUT_MS,
-  byCode?: LoginCode,
+  byCode?: LoginWay,
 ): Promise<LoginEnd> {
   signal?.throwIfAborted()
   // The browser that it may open is the user's, and would keep a lower priority for as long as it runs.
@@ -178,12 +190,12 @@ export async function runLogin(
   }
   let waited: number | null = null
   let timer: NodeJS.Timeout | undefined
-  const wait = () => {
+  const wait = (ms = waitMs) => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      waited = waitMs
+      waited = ms
       stop()
-    }, waitMs)
+    }, ms)
   }
   wait()
   signal?.addEventListener('abort', stop, { once: true })
@@ -224,7 +236,7 @@ interface CodeWay {
  * what comes first and nothing after it, so the browser may still come back. The code is only for that one program, which
  * alone has the secret that belongs to it: it is in the memory of the engine until the program ends, and nowhere else.
  */
-export class LoginCode {
+export class LoginCode implements LoginWay {
   /** How the sign-in gets its answer. `null` while only the browser can give it, and when it does not wait any more. */
   state: SignInState | null = null
   /** Whether the user went on with a code. */
@@ -246,7 +258,6 @@ export class LoginCode {
     this.#way = way
   }
 
-  /** For `runLogin`: `stop` ends the program, and `wait` begins the time anew that it may wait for the user. */
   begin(login: AgentProcess, { stop, wait }: { stop: () => void; wait: () => void }): void {
     this.#run = { login, stop, wait }
     login.hear((said, from) => {

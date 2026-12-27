@@ -12,6 +12,7 @@ import {
   type CiCommand,
   CONTINUE,
   chosenWhilePaused,
+  type DeviceCode,
   dollars,
   type Effort,
   FAMILY_NAMES,
@@ -847,6 +848,24 @@ export class Runner {
     const adapter = this.#adapters[account.family]
     if (!adapter.giveSignInCode) throw new RequestError('invalid', 'This agent takes no code')
     await adapter.giveSignInCode(account, code)
+    return {}
+  }
+
+  /** The code that the user enters in their browser, which goes to their app alone. */
+  deviceCode(id: string): DeviceCode | null {
+    const account = this.#store.usableAccount(id)
+    return this.#adapters[account.family].deviceCode?.(account) ?? null
+  }
+
+  async openDevicePage(id: string): Promise<Record<string, never>> {
+    const account = this.#store.usableAccount(id)
+    await this.#adapters[account.family].openDevicePage?.(account)
+    return {}
+  }
+
+  signInByBrowser(id: string): Record<string, never> {
+    const account = this.#store.usableAccount(id)
+    this.#adapters[account.family].signInByBrowser?.(account)
     return {}
   }
 

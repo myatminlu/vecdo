@@ -55,6 +55,10 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   // Only the app in which the user signs in, and never through a list of what waits for a yes, where a code would stand.
   'account.signInByCode': 'app',
   'account.signInCode': 'app',
+  // Whoever has the code can sign this agent in with an account of their own.
+  'account.deviceCode': 'app',
+  'account.openDevicePage': 'app',
+  'account.signInByBrowser': 'app',
   'account.follow': 'authority',
   'account.separate': 'authority',
   'project.add': 'work',

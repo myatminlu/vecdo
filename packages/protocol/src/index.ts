@@ -1806,15 +1806,26 @@ export const Pause = z.object({
 export type Pause = z.infer<typeof Pause>
 
 /**
- * How a sign-in that waits gets its answer: from the browser, which comes back to the CLI by itself, or with a code that
- * the browser shows and the user pastes. `why` a code: the user asked for it, or nothing on this computer reaches the CLI
- * in the guard, so the browser would not either.
+ * How a sign-in that waits gets its answer: from the browser, which comes back to the CLI by itself, with a `code` that
+ * the browser shows and the user pastes, or the other way round with one of the CLI, which the user enters in a browser of
+ * any `device` (`DeviceCode`). `why` a code: the user asked for it, or nothing on this computer reaches the CLI in the
+ * guard, so the browser would not either.
  */
 export const SignInState = z.object({
-  by: z.enum(['browser', 'code']),
+  by: z.enum(['browser', 'code', 'device']),
   why: z.enum(['asked', 'unreachable']).nullable(),
 })
 export type SignInState = z.infer<typeof SignInState>
+
+/** What the CLI gave for a sign-in by `device`. Whoever has the code can sign the CLI in with an account of their own. */
+export const DeviceCode = z.object({
+  code: z.string(),
+  /** Where the user enters it, a page of the maker of the agent that the engine knows. */
+  page: z.string(),
+  /** How many milliseconds it still counts. No time of the clock, which may go otherwise where the app runs. */
+  left: z.number(),
+})
+export type DeviceCode = z.infer<typeof DeviceCode>
 
 export const Account = z.object({
   id: Id,
@@ -4575,10 +4586,13 @@ export const methods = {
   'account.stopLogin': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * How the sign-in of an account that waits gets its answer. `null` when none waits, or when only the browser can give
-   * it, as for Codex, and for Antigravity where it does not run on Windows.
+   * it, as for Antigravity where it does not run on Windows, and for a Codex from before it had codes.
    */
   'account.signInState': { params: z.object({ id: Id }), result: SignInState.nullable() },
-  /** The browser of the user does not come back: the sign-in that waits goes on with another page, which shows a code. */
+  /**
+   * The browser of the user does not come back: the sign-in that waits goes on with another page, which shows a code, or
+   * with one that the CLI gives (`account.deviceCode`) and that is there when this has answered.
+   */
   'account.signInByCode': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * The code that the page shows, for the CLI that waits for it, and for nothing else: Vecdo stores and logs it nowhere.
@@ -4586,6 +4600,15 @@ export const methods = {
    * a code that the CLI did not take, while the sign-in goes on waiting for another one.
    */
   'account.signInCode': { params: z.object({ id: Id, code: z.string().min(1).max(4096) }), result: z.object({}) },
+  /**
+   * The code that the user enters on a page of the agent's maker, while the sign-in waits for that by `device`. `null`
+   * before it is there, and once it has run out. Vecdo stores and logs it nowhere.
+   */
+  'account.deviceCode': { params: z.object({ id: Id }), result: DeviceCode.nullable() },
+  /** Opens that page in the browser. */
+  'account.openDevicePage': { params: z.object({ id: Id }), result: z.object({}) },
+  /** Back from the code of a `device` to the browser that comes back by itself. */
+  'account.signInByBrowser': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * The account is the login the CLI has now, after the terminal signed in with another one in the CLI's own folder:
    * "Use it here". Its chats go on with that login.

@@ -7,8 +7,10 @@ import {
   type AccountInfo,
   AGENT_NAMES,
   type AgentEvent,
+  type DeviceCode,
   efforts,
   type LimitWindow,
+  type SignInState,
   type Tokens,
   type ToolKind,
 } from '@vecdo/protocol'
@@ -25,7 +27,7 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
+import { cleanEnv, detectCli, envOf, findCli, noneWaits, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
@@ -37,6 +39,7 @@ import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
+import { CodexSignIn } from './codex-sign-in.ts'
 import { kindOf, kindOfStatus } from './failures.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
@@ -60,8 +63,12 @@ const WINDOWS_PLACES = ((): string[] => {
 
 interface Options {
   guard: Guard
+  /** Opens the page on which the user enters a code. The page that comes back Codex opens itself. */
+  open?: (url: string) => Promise<void>
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
+  /** How long a sign-in waits for the browser, for tests: five minutes by default. */
+  loginTimeoutMs?: number
 }
 
 const STOP_GRACE_MS = 5_000
@@ -87,6 +94,10 @@ export class CodexAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** The sign-ins that run now, by account, for the user who goes on with a code. */
+  readonly #signingIn = new Map<string, CodexSignIn>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again gives a new one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -169,9 +180,48 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
+  /** Codex opens the browser and waits on this computer for it to come back, or for the user to enter a code. */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    const end = await runLogin([...this.#cli(), 'login'], env(account), signal)
-    if (!signal?.aborted) finishedLogin(AGENT_NAMES.codex, end)
+    signal?.throwIfAborted()
+    const { open = async () => {}, loginTimeoutMs } = this.#options
+    const signIn = new CodexSignIn({
+      ...{ command: this.#cli(), env: env(account), open, loginTimeoutMs },
+      asked: this.#codeAsked.has(account.id),
+    })
+    this.#signingIn.set(account.id, signIn)
+    try {
+      await signIn.run(signal)
+    } finally {
+      if (signIn.wantsCode) this.#codeAsked.add(account.id)
+      else this.#codeAsked.delete(account.id)
+      if (this.#signingIn.get(account.id) === signIn) this.#signingIn.delete(account.id)
+    }
+  }
+
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  deviceCode(account: Account): DeviceCode | null {
+    return this.#signingIn.get(account.id)?.deviceCode ?? null
+  }
+
+  async signInByCode(account: Account): Promise<void> {
+    await this.#waiting(account).useCode()
+  }
+
+  signInByBrowser(account: Account): void {
+    this.#waiting(account).useBrowser()
+  }
+
+  async openDevicePage(account: Account): Promise<void> {
+    await this.#waiting(account).openPage()
+  }
+
+  #waiting(account: Account): CodexSignIn {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw noneWaits(AGENT_NAMES.codex)
+    return running
   }
 
   async signOut(account: Account): Promise<void> {

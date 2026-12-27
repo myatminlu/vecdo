@@ -380,6 +380,9 @@ class Connection implements Viewer, Speaker {
       'account.signInState': ({ id }) => runner.signInState(id),
       'account.signInByCode': ({ id }) => runner.signInByCode(id),
       'account.signInCode': ({ id, code }) => runner.signInCode(id, code),
+      'account.deviceCode': ({ id }) => runner.deviceCode(id),
+      'account.openDevicePage': ({ id }) => runner.openDevicePage(id),
+      'account.signInByBrowser': ({ id }) => runner.signInByBrowser(id),
       'account.follow': ({ id }) => runner.follow(id),
       'account.separate': async (params) => {
         const separate = await separateAccount(params, this)

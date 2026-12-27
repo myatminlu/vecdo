@@ -47,7 +47,7 @@ const adapters = {
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
     ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir), open: openInBrowser },
   }),
-  codex: new CodexAdapter({ guard }),
+  codex: new CodexAdapter({ guard, open: openInBrowser }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity'), open: openInBrowser }),
   echo: echoAdapter(),
