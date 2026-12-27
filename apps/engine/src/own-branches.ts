@@ -3,6 +3,7 @@ import { basename, dirname, join } from 'node:path'
 import type { Turn } from '@vecdo/protocol'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { readItself } from './own-files.ts'
+import { samePath } from './platform.ts'
 import { SHARED } from './policy.ts'
 import { execFile, execFileSync } from './processes.ts'
 import type { Store } from './store.ts'
@@ -114,7 +115,8 @@ export async function branchOf(folder: string): Promise<string | null> {
 async function stoodOnlyHere(folder: string, branch: string): Promise<boolean> {
   const [own = '', common = ''] = (await git(folder, FOLDERS))?.trim().split('\n') ?? []
   if (!own || !common || !stoodOn(own, branch)) return false
-  const beside = own === common ? null : dirname(own) === join(common, 'worktrees') ? basename(own) : undefined
+  const isWorktree = samePath(dirname(own), join(common, 'worktrees'))
+  const beside = samePath(own, common) ? null : isWorktree ? basename(own) : undefined
   if (beside === undefined) return false
   let names: string[] = []
   try {

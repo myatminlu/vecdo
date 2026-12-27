@@ -187,6 +187,7 @@ import {
 import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { botRules, closedFor } from './vecdo-bot-rules.ts'
+import { isOwners, type Wrote } from './whose-words.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -486,6 +487,17 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.paused',
 ])
 
+/** What was written in a chat until its event `last`. `goesOn`: what an agent writes next belongs to the text before. */
+interface WroteIn {
+  last: number
+  goesOn: boolean
+  all: Wrote[]
+}
+/** A little longer than words of the user count (their-words.ts), and of so many older turns the answers, in as many chats. */
+const WROTE_MS = 8 * 24 * 60 * 60_000
+const WROTE_TURNS = 500
+const WROTE_CHATS = 8
+
 /** Events after which a turn no longer only waits for the commands of its agent (`Rests`), besides those that end it. */
 const ENDS_REST = new Set<TurnEvent['type']>([
   ...(['jobs', 'message.added', 'text.delta', 'tool.started', 'retry', 'account.switched'] as const),
@@ -578,6 +590,8 @@ export class Store {
   readonly #lined = new Map<string, Lined>()
   /** Whose agent stopped these turns, `null` for the user, which does not change any more, see `stoppedByAgent`. */
   readonly #stops = new Map<string, StoppedByAgent | null>()
+  /** What was written in the chats that somebody asked about last, see `wroteBefore`. */
+  readonly #wrote = new Map<string, WroteIn>()
   /** When old checks of limits were last removed. */
   #prunedChecks = 0
   /**
@@ -4084,20 +4098,20 @@ export class Store {
   ownerWords(
     chatId: string,
     most: number,
-  ): { id: string; turnId: string; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
+  ): { id: string; seq: number; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
     const rows = this.#db
-      .select({ event: events.event, at: events.at, turnId: events.turnId })
+      .select({ event: events.event, at: events.at, seq: events.seq, turnId: events.turnId })
       .from(events)
       .where(and(eq(events.chatId, chatId), this.#byUser()))
       .orderBy(desc(events.seq))
       .limit(most)
       .all()
     return rows
-      .flatMap(({ event, at, turnId }) => {
+      .flatMap(({ event, at, seq, turnId }) => {
         if ((event.type !== 'turn.started' || event.woke) && event.type !== 'message.added') return []
         const id = event.type === 'message.added' ? event.id : turnId
         const { text, chips, byVoice } = event
-        return event.byCorrection ? [] : [{ id, turnId, at, text, chips, byVoice: byVoice === true }]
+        return event.byCorrection ? [] : [{ id, seq, at, text, chips, byVoice: byVoice === true }]
       })
       .toReversed()
   }
@@ -5266,6 +5280,85 @@ export class Store {
       .all()
       .flatMap(({ result }) => (result ? [result] : []))
       .toReversed()
+  }
+
+  /**
+   * What agents and the user wrote in a chat before one of its messages, the oldest first, so that the words of an agent
+   * in it are told apart (whose-words.ts): all that was written in the last days, also in a turn that still runs, and of
+   * older ones their answers. Of the user only what an app of theirs signed.
+   */
+  wroteBefore(chatId: string, seq: number): Wrote[] {
+    const known = this.#wrote.get(chatId) ?? this.#wroteLongAgo(chatId)
+    // The newest ones stay, as many chats may be asked about.
+    this.#wrote.delete(chatId)
+    this.#wrote.set(chatId, known)
+    for (const old of this.#wrote.keys()) {
+      if (this.#wrote.size <= WROTE_CHATS) break
+      this.#wrote.delete(old)
+    }
+    const kinds = ['text.delta', 'turn.started', 'message.added']
+    const rows = this.#db
+      .select({ seq: events.seq, turnId: events.turnId, event: events.event })
+      .from(events)
+      .where(
+        and(
+          eq(events.chatId, chatId),
+          gt(events.seq, known.last),
+          or(...kinds.map((kind) => sql`${events.event} like ${`{"type":"${kind}"%`}`)),
+        ),
+      )
+      .orderBy(asc(events.seq))
+      .all()
+    for (const row of rows) this.#addWrote(known, row)
+    return known.all.filter((one) => one.seq < seq)
+  }
+
+  #addWrote(known: WroteIn, { seq, turnId, event }: Pick<ChatEvent, 'seq' | 'turnId' | 'event'>): void {
+    known.last = seq
+    const last = known.all.at(-1)
+    if (event.type === 'text.delta') {
+      // One text until the next message, in one that is new, as what was read of the one before counts no more.
+      if (known.goesOn && last) known.all[known.all.length - 1] = { ...last, text: last.text + event.text }
+      else known.all.push({ seq, by: 'agent', text: event.text })
+      known.goesOn = true
+      return
+    }
+    if (event.type !== 'turn.started' && event.type !== 'message.added') return
+    known.goesOn = false
+    if ((event.byTask || event.byBot) && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
+    const id = event.type === 'message.added' ? event.id : turnId
+    if (isOwners(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
+      known.all.push({ seq, by: 'user', text: event.text })
+  }
+
+  /** The answers of the turns of a chat that ended long ago, and from which event on all is read. */
+  #wroteLongAgo(chatId: string): WroteIn {
+    const since = Date.now() - WROTE_MS
+    const old = and(eq(turns.chatId, chatId), lt(turns.endedAt, since))
+    const newer = this.#db
+      .select({ id: turns.id })
+      .from(turns)
+      .where(and(eq(turns.chatId, chatId), or(isNull(turns.endedAt), gte(turns.endedAt, since))))
+    const first = this.#db
+      .select({ seq: min(events.seq) })
+      .from(events)
+      .where(inArray(events.turnId, newer))
+      .get()
+    const end = this.#db
+      .select({ seq: max(events.seq) })
+      .from(events)
+      .where(eq(events.chatId, chatId))
+      .get()
+    const answers = this.#db
+      .select({ result: turns.result })
+      .from(turns)
+      .where(and(old, isNotNull(turns.result)))
+      .orderBy(desc(turns.createdAt))
+      .limit(WROTE_TURNS)
+      .all()
+      .toReversed()
+      .flatMap(({ result }) => (result ? [{ seq: 0, by: 'agent' as const, text: result }] : []))
+    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: false, all: answers }
   }
 
   eventAt(chatId: string, seq: number): ChatEvent | undefined {

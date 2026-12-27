@@ -1,7 +1,9 @@
 import type { ChatEvent, TextChip, Turn, TurnEvent } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { whoseWords } from './whose-words.ts'
+import { isOwners, type OwnersEvent, type Wrote, whoseWords } from './whose-words.ts'
+
+export { isOwners } from './whose-words.ts'
 
 // What the user wrote themselves in a turn of Vecdo Bot. Only that brings a card up (`ask_to_lead` and `ask_to_borrow`),
 // so that no task, no page and no wake-up shows one by itself. And only that lets a tool of the bot do at once what is
@@ -19,16 +21,6 @@ import { whoseWords } from './whose-words.ts'
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
 //   from a terminal, whose key every program outside a guard can read, does nothing that only an app may do (levels.ts).
-
-type Written = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
-
-/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
-export function isOwners(event: TurnEvent): event is Written {
-  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
-  if (event.type !== 'turn.started') return false
-  const { byVecdo, byDecider, byTask, byBot, byCorrection, resumed, automationId, followUp, woke } = event
-  return !(byVecdo || byDecider || byTask || byBot || byCorrection || resumed || automationId || followUp || woke)
-}
 
 /**
  * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
@@ -118,12 +110,12 @@ export interface Target {
 export type Asked = { how: 'now'; words: string; at: number } | { how: 'card'; why: string }
 
 export class OwnerGate {
-  readonly #store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'saidBefore'>
+  readonly #store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'wroteBefore'>
   readonly #carries: (turnId: string) => string | null
   readonly #fromTerminal: (messageId: string) => boolean
 
   constructor(parts: {
-    store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'saidBefore'>
+    store: Pick<Store, 'eventsOf' | 'listWorkspaces' | 'listProjects' | 'listChats' | 'wroteBefore'>
     /** The marked task whose words the bot has before it in a turn (`Authority.carries`). */
     carries: (turnId: string) => string | null
     /** Whether a message came from a terminal while an app of the user is known (`VecdoBot.say`). */
@@ -139,8 +131,7 @@ export class OwnerGate {
    * after they wrote. Asked again right before it is done, when something was waited for in between.
    */
   asked(turn: Pick<Turn, 'id' | 'chatId'>, { after = null, onlyApp = false, to, against, ...wanted }: Wanted): Asked {
-    const before = this.#store.saidBefore(turn, AGENTS)
-    const all = this.#store.eventsOf(turn.id).flatMap(({ at, event }) => messageOf(turn, at, event, before))
+    const all = this.#store.eventsOf(turn.id).flatMap((one) => this.#messageOf(turn, one))
     if (all.length === 0) throw new BotRefused(NOTHING_WRITTEN)
     const own = all.filter(({ at }) => after === null || at > after)
     if (own.length === 0) throw new BotRefused(THE_OPPOSITE)
@@ -156,6 +147,11 @@ export class OwnerGate {
     if (onlyApp && this.#fromTerminal(message.id))
       return { how: 'card', why: 'You wrote it in a terminal, and only your app does this.' }
     return { how: 'now', words: message.text.trim(), at: message.at }
+  }
+
+  /** A message of the user, with what agents wrote in the chat before it told apart. */
+  #messageOf(turn: Pick<Turn, 'id' | 'chatId'>, { at, seq, event }: ChatEvent): Message[] {
+    return isOwners(event) ? [messageOf(turn, at, event, this.#store.wroteBefore(turn.chatId, seq))] : []
   }
 
   /** What tasks and projects are called, the longest first: a name like "Resume all" asks for nothing. */
@@ -195,17 +191,8 @@ const NAMES = 0xf0001
 const PICKED = 0x100000
 const SIGNS = /[\u{f0000}-\u{ffffd}\u{100000}-\u{10fffd}]/gu
 
-/** How many answers of the bot before a message are looked at for words that are in it (whose-words.ts). */
-const AGENTS = 5
-
-/** `before`: what the bot wrote before it, which asks for nothing where it stands in the message. */
-function messageOf(
-  turn: Pick<Turn, 'id'>,
-  at: ChatEvent['at'],
-  event: TurnEvent,
-  before: readonly string[],
-): Message[] {
-  if (!isOwners(event)) return []
+/** `before`: what was written before it. Words of the bot ask for nothing where they stand in the message. */
+function messageOf(turn: Pick<Turn, 'id'>, at: ChatEvent['at'], event: OwnersEvent, before: readonly Wrote[]): Message {
   const { attachments = [], chips = [] } = event
   const id = event.type === 'message.added' ? event.id : turn.id
   const picked = chips.flatMap(({ ref }) => (ref ? [ref.id] : []))
@@ -224,7 +211,7 @@ function messageOf(
       .replace(/^[ \t]*>.*$/gm, THING)
       .replace(/"[^"\n]*"|“[^”\n]*”|«[^»\n]*»|「[^」\n]*」/g, THING),
   )
-  return [{ id, at, text: event.text, own, picked, files: attachments.length > 0 }]
+  return { id, at, text: event.text, own, picked, files: attachments.length > 0 }
 }
 
 /** In a longer message nobody can tell for sure what is an order, a story or something that was pasted. */

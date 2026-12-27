@@ -99,6 +99,7 @@ function setup({
     findTurn: () => undefined,
     quoteOf: () => null,
     saidBefore: ({ chatId }: { chatId: string }) => said[chatId] ?? [],
+    wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
     startOf: () => null,
     passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
     hides: (_chat: string, text: string) => text,

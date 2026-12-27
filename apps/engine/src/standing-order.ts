@@ -48,8 +48,6 @@ const GOES_OUT: ReadonlySet<Critical> = new Set(['deploy', 'publish'])
 /** So much of what they wrote since then is read with each step. */
 const MOST_MESSAGES = 60
 const MOST_LETTERS = 12_000
-/** How many answers of the bot before a message are looked at for words that are in it. */
-const AGENTS = 5
 /** A commit without a check yet may only be too new for one, and one with some for those that begin after them. */
 const BEGINS_MS = 3 * 60_000
 const NEW_MS = 60_000
@@ -215,11 +213,11 @@ export class StandingOrder {
 
   /** What the user wrote themselves in a turn, signed, with the words of agents in it told apart. */
   #written(turn: Turn) {
-    const before = this.#store.saidBefore(turn, AGENTS)
-    return this.#store.eventsOf(turn.id).flatMap(({ at, event }) => {
+    return this.#store.eventsOf(turn.id).flatMap(({ at, seq, event }) => {
       if (!isOwners(event) || event.byVoice) return []
       const id = event.type === 'message.added' ? event.id : turn.id
       if (!this.#store.isGranted(wordsSubject(id, event.text))) return []
+      const before = this.#store.wroteBefore(turn.chatId, seq)
       return [{ id, at, text: event.text, ...whoseWords(typedBy(event), before, ownWords) }]
     })
   }

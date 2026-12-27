@@ -5,7 +5,6 @@ import {
   type Params,
   type Result,
   type Turn,
-  type TurnEvent,
   wordsSubject,
 } from '@vecdo/protocol'
 import type { Authority } from './authority.ts'
@@ -19,7 +18,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { type Whose, whoseWords } from './whose-words.ts'
+import { type OwnersEvent, type Whose, type Wrote, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -68,8 +67,6 @@ export class NotInTheirPlace extends BotRefused {
     this.may = may
   }
 }
-
-type OwnersEvent = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 
 type ParamsOf<D extends Does> = D extends Method ? Params<D> : Record<string, unknown>
 
@@ -249,10 +246,11 @@ export class InTheirPlace {
   ): Promise<May> {
     // Only an app does it, so what came from a terminal does not count (levels.ts).
     const onlyApp = does in APP || needOf(does as Method, params as never) !== 'work'
-    const before = this.#store.saidBefore(turn, AGENTS)
     const all = this.#store
       .eventsOf(turn.id)
-      .flatMap(({ at, event }) => (isOwners(event) ? [wordsOf(turn.id, at, event, before)] : []))
+      .flatMap(({ at, seq, event }) =>
+        isOwners(event) ? [wordsOf(turn.id, at, event, this.#store.wroteBefore(turn.chatId, seq))] : [],
+      )
       .filter(({ id, text }) => !onlyApp || this.#isSigned(id, text))
     // What they paused or stopped after they wrote it stays so.
     const opposite = this.#oppositeAt(does, params)
@@ -323,10 +321,10 @@ export class InTheirPlace {
     return this.#store
       .ownerWords(chatId, 12)
       .filter(({ id, at, text }) => at > no && this.#now() - at < STANDS_MS && this.#isSigned(id, text))
-      .map((one) => {
-        const before = this.#store.saidBefore({ id: one.turnId, chatId }, AGENTS)
-        return { ...one, ...whoseWords(typedBy(one), before, ownWords) }
-      })
+      .map((one) => ({
+        ...one,
+        ...whoseWords(typedBy(one), this.#store.wroteBefore(chatId, one.seq), ownWords),
+      }))
   }
 
   /** When they did the opposite themselves last, like Stop or Pause, where only what they write after it ends that. */
@@ -513,7 +511,7 @@ interface Written extends Whose {
 }
 
 /** `before`: what the bot wrote before it, whose words in it are told apart. */
-const wordsOf = (turnId: string, at: number, event: OwnersEvent, before: readonly string[]): Written => ({
+const wordsOf = (turnId: string, at: number, event: OwnersEvent, before: readonly Wrote[]): Written => ({
   ...{ id: event.type === 'message.added' ? event.id : turnId, at },
   // With the id of what they only picked from a list or added in the place of its name.
   ...{ text: event.text, ...whoseWords(typedBy(event), before, ownWords), byVoice: event.byVoice === true },
@@ -542,9 +540,6 @@ const targetOf = (
 
 /** How many answers before their words the check reads, and how many letters of each: its end, where an agent asks. */
 const ANSWERS = { most: 3, letters: 1_500 }
-
-/** How many answers of the bot before a message are looked at for words that are in it. */
-const AGENTS = 5
 
 /** How many names of other tasks the check gets, and how many steps that were done for the same words. */
 const OTHERS = 40

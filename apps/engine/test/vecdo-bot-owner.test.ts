@@ -42,7 +42,7 @@ function asks(
       listWorkspaces: () => names.map((name) => ({ name })) as never,
       listProjects: () => [],
       listChats: () => [],
-      saidBefore: () => said,
+      wroteBefore: () => said.map((text) => ({ seq: 0, by: 'agent' as const, text })),
     },
     carries: () => carries,
     fromTerminal: (id) => terminal.includes(id),

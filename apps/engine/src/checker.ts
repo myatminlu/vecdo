@@ -71,9 +71,6 @@ interface Written {
 /** What the check says of something that the user may have asked for, and which message of theirs asks for it. */
 export type AskedCheck = BotCheck & { from: string | null }
 
-/** How many answers of an agent before a message of the user are looked at for words that are in it. */
-const AGENTS = 5
-
 interface Job {
   family: Family
   run: AgentRun | null
@@ -292,7 +289,7 @@ export class Checker {
   #words(chatIds: string[], order: { at: number; since: number } | null): { written: string; heard: string } | null {
     const said = [...new Set(chatIds)].flatMap((id, n) =>
       this.#store.ownerWords(id, WORDS + (n === 0 ? (order?.since ?? 0) : 0)).map((word) => {
-        const { shown } = whoseWords(typedBy(word), this.#store.saidBefore({ id: word.turnId, chatId: id }, AGENTS))
+        const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
         return { ...word, text: this.#store.quoted(id, shown) }
       }),
     )

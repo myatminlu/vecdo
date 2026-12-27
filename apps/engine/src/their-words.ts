@@ -50,8 +50,6 @@ const BY_WORDS: ReadonlySet<Critical> = new Set(['deploy', 'publish', 'main', 'u
 const STANDS_MS = 7 * 24 * 60 * 60_000
 /** How many messages of each chat the check reads. */
 const WORDS = 12
-/** How many answers of an agent before a message are looked at for words that are in it. */
-const AGENTS = 5
 /** How many of the steps that went on by their words the check reads. It is told of how many there were. */
 const SHOWN_STEPS = 20
 /** How long a no stands for the same step while they write nothing. */
@@ -95,6 +93,8 @@ interface Said extends Whose {
   chips?: TextChip[] | undefined
   byVoice: boolean
   chatId: string
+  /** Where it stands in its chat, of a message. */
+  seq?: number
 }
 
 /** From when on the words of the user count for a step. */
@@ -292,11 +292,10 @@ export class TheirWords {
   }
 
   /** The words of agents in a message, which never change, told apart (whose-words.ts). */
-  #whose(chatId: string, one: { id: string; turnId: string; text: string; chips?: TextChip[] | undefined }): Whose {
+  #whose(chatId: string, one: { id: string; seq: number; text: string; chips?: TextChip[] | undefined }): Whose {
     const known = this.#apart.get(one.id)
     if (known) return known
-    const before = this.#store.saidBefore({ id: one.turnId, chatId }, AGENTS)
-    const whose = whoseWords(typedBy(one), before, ownWords)
+    const whose = whoseWords(typedBy(one), this.#store.wroteBefore(chatId, one.seq), ownWords)
     if (this.#apart.size > 500) this.#apart.clear()
     this.#apart.set(one.id, whose)
     return whose
@@ -331,13 +330,15 @@ export class TheirWords {
   }
 
   /** What an agent had said when they wrote their newest words, which may only be "yes". */
-  #answered({ id, chatId }: Said): string | null {
-    // A message into a turn that ran has its own id, and the turn before it is what they had read.
+  #answered({ id, chatId, seq }: Said): string | null {
+    // A message into a turn that ran has its own id, and what its agent had said until then is what they had read.
     const turnId = this.#store.findTurn(id) ? id : null
     const quote = turnId && this.#store.quoteOf(turnId)
     const last = this.#store.getChat(chatId).lastTurn
-    const turn = turnId ? { id: turnId, chatId } : last && { id: last.id, chatId }
-    const said = quote ? quote.text : turn ? this.#store.saidBefore(turn, 1).at(-1) : null
+    const before = seq === undefined ? [] : this.#store.wroteBefore(chatId, seq)
+    const said = quote
+      ? quote.text
+      : (before.findLast(({ by }) => by === 'agent')?.text ?? (last && this.#store.saidBefore(last, 1).at(-1)))
     return said ? withoutSecrets(said).trim().slice(-ANSWER) : null
   }
 

@@ -1,9 +1,13 @@
 import { expect, test } from 'vitest'
 import { ownWords } from '../src/in-their-place.ts'
-import { whoseWords } from '../src/whose-words.ts'
+import { type Wrote, whoseWords as whose } from '../src/whose-words.ts'
 
 // What an agent wrote stands in many messages of the user: before an answer that a card or Reply puts together, and where
 // they copy it. It asks for nothing by itself.
+
+const byAgents = (texts: readonly string[]): Wrote[] => texts.map((text, seq) => ({ seq, by: 'agent', text }))
+const whoseWords = (text: string, said: readonly string[], other?: (words: string) => string) =>
+  whose(text, byAgents(said), other)
 
 const answer = (decide: (string | object)[], before = 'All is done.') => `${before}
 \`\`\`vecdo-status

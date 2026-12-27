@@ -307,8 +307,13 @@ const INSIDE: Record<Dialect, string[]> = {
     'for f in *.ts; do [ -f $f ] || continue; echo $f; done; rm -rf dist',
     'while read l; do [ -z "$l" ] && break; echo $l; done < a.txt; rm -rf dist',
     'pushd web > /dev/null 2>&1; npm test; popd > /dev/null 2>&1; rm -rf dist',
-    `tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp" && git init -q`,
-    'tmp=$(mktemp -d); cd "$tmp"; git init -q; rm -rf "$tmp"',
+    // Where the /tmp of Git Bash is on Windows Vecdo cannot tell, so there it asks.
+    ...(process.platform === 'win32'
+      ? []
+      : [
+          `tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; cd "$tmp" && git init -q`,
+          'tmp=$(mktemp -d); cd "$tmp"; git init -q; rm -rf "$tmp"',
+        ]),
     'find . -name x -execdir rm -rf y \\;',
     'find packages -name dist -execdir rm -rf dist \\;',
     'sudo env -C web rm -rf dist',

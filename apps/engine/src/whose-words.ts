@@ -1,4 +1,4 @@
-import { findStatus } from '@vecdo/protocol'
+import { findStatus, type TurnEvent } from '@vecdo/protocol'
 
 // What a message of the user has of an agent's words. Their app signs all that they send, but not all of it is theirs: an
 // answer in a card, or with Reply, has the point of the agent before it, like "Merge #12? — not yet", and what they copy
@@ -17,11 +17,32 @@ export interface Whose {
   about: string[]
 }
 
+export type OwnersEvent = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
+
+/** Whether these are words that the user wrote now, not Vecdo, a task, an automation or a follow-up. */
+export function isOwners(event: TurnEvent): event is OwnersEvent {
+  if (event.type === 'message.added') return !event.byTask && !event.byBot && !event.byCorrection
+  if (event.type !== 'turn.started') return false
+  const { byVecdo, byDecider, byTask, byBot, byCorrection, resumed, automationId, followUp, woke } = event
+  return !(byVecdo || byDecider || byTask || byBot || byCorrection || resumed || automationId || followUp || woke)
+}
+
+/** What somebody wrote in a chat between two of its messages, and where that began. */
+export interface Wrote {
+  seq: number
+  by: 'user' | 'agent'
+  text: string
+}
+
 /** Between a point of an agent and the answer to it, as the app writes both in one line. */
 const BETWEEN = ' — '
 /** So many letters in a row are not the same by chance, and of the point before an answer fewer are enough. */
 const COPIED = 40
 const POINT = 12
+/** Every copy has a part of so many letters that begins at a multiple of them, so only these are looked for in all. */
+const PART = COPIED / 2
+/** So many lines are looked for in all that agents wrote, as a paste may have thousands. */
+const MOST_LINES = 200
 /** How much of what an agent wrote is shown again. */
 const SHOWN = 600
 /** Signs that nobody writes, which hold the places: not those of vecdo-bot-owner.ts, which stand in the same text. */
@@ -41,6 +62,19 @@ function lettersOf(text: string): { plain: string; at: number[] } {
 }
 const plainly = (text: string) => lettersOf(text.replace(SIGNS, ' ')).plain
 
+/** The letters of a text and the points of its answers, once for each: a chat may have written much. */
+const READ = new WeakMap<Wrote, { plain: string; points: string[] }>()
+function readOf(one: Wrote): { plain: string; points: string[] } {
+  const known = READ.get(one)
+  if (known) return known
+  // An agent that went on after an answer wrote more than one of them.
+  const answers = one.by === 'agent' ? one.text.split(/(?=```vecdo-status)/) : []
+  const points = answers.flatMap((answer) => (findStatus(answer)?.status ?? []).flatMap(({ items }) => items))
+  const read = { plain: plainly(one.text), points }
+  READ.set(one, read)
+  return read
+}
+
 /** What an agent wrote, in one line and without the signs that would end the place where it stands. */
 export const quoted = (text: string): string =>
   text
@@ -50,17 +84,22 @@ export const quoted = (text: string): string =>
     .slice(0, SHOWN)
 
 /**
- * Tells the words of agents in a message of the user apart. `said`: what they wrote in that chat before it. `other`: does
- * something with the rest, like cutting out what the user quoted.
+ * Tells the words of agents in a message of the user apart. `before`: what was written in that chat before it, the oldest
+ * first. What the user wrote there first stays theirs, also when an agent said it after them. `other`: does something
+ * with the rest, like cutting out what the user quoted.
  */
 export function whoseWords(
   text: string,
-  said: readonly string[],
+  before: readonly Wrote[],
   other: (words: string) => string = (words) => words,
 ): Whose {
-  const points = said.flatMap((one) => (findStatus(one)?.status ?? []).flatMap(({ items }) => items))
-  const written = [...said, ...points].map(plainly)
+  const agents = before.filter(({ by }) => by === 'agent').map(readOf)
+  const points = [...new Set(agents.flatMap((one) => one.points))]
   const exactly = new Set(points.map(plainly))
+  let looks = 0
+  const isWritten = (point: string) =>
+    exactly.has(point) ||
+    (point.length >= POINT && looks++ < MOST_LINES && agents.some(({ plain }) => plain.includes(point)))
   const about: string[] = []
   const copies: string[] = []
   const place = () => String.fromCodePoint(FIRST + about.length + copies.length)
@@ -82,13 +121,12 @@ export function whoseWords(
     .map((line) => {
       for (let at = line.lastIndexOf(BETWEEN); at > 0; at = line.lastIndexOf(BETWEEN, at - 1)) {
         const point = plainly(line.slice(0, at))
-        const isTheirs = exactly.has(point) || (point.length >= POINT && written.some((one) => one.includes(point)))
-        if (point && isTheirs) return `${answered(line.slice(0, at))}${line.slice(at + BETWEEN.length)}`
+        if (point && isWritten(point)) return `${answered(line.slice(0, at))}${line.slice(at + BETWEEN.length)}`
       }
       return line
     })
     .join('\n')
-  const runs = runsIn(rest, written)
+  const runs = runsIn(rest, before)
   const isAll = runs.length === 1 && plainly(rest.slice(0, runs[0]?.from) + rest.slice(runs[0]?.to)) === ''
   for (const { from, to } of runs.toReversed()) {
     const copy = rest.slice(from, to)
@@ -107,27 +145,43 @@ export function whoseWords(
   return { shown: filled('shown'), own: filled('own'), typed: filled('typed'), about }
 }
 
-/** Where a text has long runs of letters that stand in one of these too. */
-function runsIn(text: string, written: readonly string[]): { from: number; to: number }[] {
+/** Where a text has long runs of letters that an agent wrote before, and the user not before that. */
+function runsIn(text: string, before: readonly Wrote[]): { from: number; to: number }[] {
   const { plain, at } = lettersOf(text)
-  if (plain.length < COPIED || written.length === 0) return []
+  if (plain.length < COPIED || before.length === 0) return []
   const windows = new Map<string, number[]>()
-  for (let n = 0; n + COPIED <= plain.length; n++) {
+  const parts = new Set<string>()
+  for (let n = 0; n + PART <= plain.length; n++) {
+    parts.add(plain.slice(n, n + PART))
+    if (n + COPIED > plain.length) continue
     const window = plain.slice(n, n + COPIED)
-    windows.set(window, [...(windows.get(window) ?? []), n])
+    const starts = windows.get(window)
+    if (starts) starts.push(n)
+    else windows.set(window, [n])
   }
-  const found = new Set<number>()
-  for (const one of written)
-    for (let n = 0; n + COPIED <= one.length; n++)
-      for (const start of windows.get(one.slice(n, n + COPIED)) ?? []) found.add(start)
-  const runs: { from: number; to: number }[] = []
-  let last: { from: number; to: number } | null = null
-  for (const start of [...found].toSorted((a, b) => a - b)) {
-    if (last && start <= last.to) last.to = start + COPIED
-    else {
-      last = { from: start, to: start + COPIED }
-      runs.push(last)
+  // Of each letter whose it is.
+  const letters: (Wrote['by'] | null)[] = Array.from({ length: plain.length }, () => null)
+  for (const one of before) {
+    const wrote = readOf(one).plain
+    for (let part = 0; part + PART <= wrote.length; part += PART) {
+      if (!parts.has(wrote.slice(part, part + PART))) continue
+      for (let n = Math.max(0, part - PART); n <= part; n++) {
+        const window = wrote.slice(n, n + COPIED)
+        const starts = windows.get(window)
+        if (!starts) continue
+        // Whoever wrote it first. A letter beside words of the user is the same by chance.
+        windows.delete(window)
+        for (const start of starts) for (let at = start; at < start + COPIED; at++) letters[at] ??= one.by
+      }
     }
+  }
+  const runs: { from: number; to: number }[] = []
+  for (let from = 0; from < letters.length; from++) {
+    if (letters[from] !== 'agent') continue
+    let to = from
+    while (letters[to] === 'agent') to++
+    if (to - from >= POINT) runs.push({ from, to })
+    from = to
   }
   return runs.map(({ from, to }) => ({
     from: at[from] ?? 0,

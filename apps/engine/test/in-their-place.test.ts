@@ -66,6 +66,7 @@ function setup({
     stoppedByUser: () => stoppedAt,
     listDecisions: () => [],
     saidBefore: () => answers,
+    wroteBefore: () => answers.map((text) => ({ seq: 0, by: 'agent', text })),
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
     getBot: () => ({ chatId: BOT_CHAT, stopped }),
     getSettings: () => settings,

@@ -77,6 +77,7 @@ function setup({
     stoppedByUser: (id: string) => no[id] ?? 0,
     listDecisions: () => [],
     saidBefore: () => [],
+    wroteBefore: () => [],
     eventsOf: () =>
       written.map((text, n) => ({ at: NOW - 60_000 + n, event: { type: 'message.added', id: `w${n}`, text } })),
     getPulls: () => ({ list: [], others: [] }),
