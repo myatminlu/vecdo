@@ -18,7 +18,13 @@ jobs:
         # Intel, because GitHub often has no free Mac with an Apple chip. `pnpm check:all` covers those. Windows is not
         # a required check of the ruleset, but it stays green like the others, because the Decider merges only when every
         # check is: a test that cannot run there yet is marked with notOnWindowsYet (apps/engine/test/helpers.ts).
-        os: [macos-15-intel, ubuntu-latest, windows-latest]
+        os: [macos-15-intel, ubuntu-latest]
+        # Windows runs its tests in two parts, on a machine each, and all else in both. Vitest gives every test file to
+        # exactly one of them. More than half of the Windows runners are slow, and on those the tests of a big pull request
+        # were stopped after 90 minutes three times on 2026-12-27, with more than half of the files not begun.
+        include:
+          - { os: windows-latest, part: 1/2 }
+          - { os: windows-latest, part: 2/2 }
     runs-on: ${{ matrix.os }}
     # A check stops only when something hangs, not because a runner is slow that day. On 2026-12-24 Windows took 43 to 57
     # minutes, and one of its slower runners was stopped after 60 in the middle of tests that all passed until then.
@@ -40,4 +46,8 @@ jobs:
       - if: runner.os == 'Windows'
         working-directory: apps/engine/native/windows
         run: cargo build --release --locked
-      - run: pnpm check
+      - if: ${{ !matrix.part }}
+        run: pnpm check
+      # The same: pnpm hands the option on to the last command of `check`, which is the tests.
+      - if: matrix.part
+        run: pnpm check --shard=${{ matrix.part }}
