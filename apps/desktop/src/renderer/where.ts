@@ -7,3 +7,7 @@ export const onMac = (bridge?.platform ?? 'darwin') === 'darwin'
 
 /** "this Mac" on a Mac, and "this computer" elsewhere, like on Windows. */
 export const thisComputer = (mac = onMac) => (mac ? 'this Mac' : 'this computer')
+
+/** Where this computer keeps passwords and keys, as people know it there: "the keychain", but on Windows. */
+export const theKeychain = (platform = bridge?.platform) =>
+  platform === 'win32' ? 'the Credential Manager of Windows' : 'the keychain'

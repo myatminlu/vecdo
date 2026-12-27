@@ -1,31 +1,30 @@
 import { statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { isAbsolute, join, resolve, sep } from 'node:path'
-import { realPath } from './platform.ts'
+import { isAbsolute, join, resolve } from 'node:path'
+import { isWindows, realPath } from './platform.ts'
 
 // Where the files and folders are that a chat names, for its links, as the owner asked on 2026-12-09. A link only shows
 // a file or folder in Finder, and Vecdo opens nothing outside the task. Still, the engine names only places that the
 // user gave Vecdo or that are theirs on this computer, and never touches a path of another computer, which a click on a
 // link must not reach.
 
+/** `/c/Code` of Git Bash as Windows has it. */
+const ofGitBash = (path: string) =>
+  path.replace(/^\/([a-z])(?=\/|$)/i, (_, drive: string) => `${drive.toUpperCase()}:/`)
+
 /**
  * The whole path of a path as written in a chat: relative to `from`, the task's own folder, or whole, or in the home
  * folder with `~`. `null` for one of another computer, like `//server/share` or `\\server\share`, which would make the
- * system go to that server and sign in there, and for one that is no path at all.
+ * system go to that server and sign in there, and for one that is no path at all. On Windows also as Git Bash writes it,
+ * in which agents run commands there, like `/c/Code`.
  */
 export function wholePath(written: string, from: string, home = homedir()): string | null {
-  const path = written.trim()
+  const path = isWindows ? ofGitBash(written.trim()) : written.trim()
   if (!path || path.includes('\0') || /^[\\/]{2}/.test(path)) return null
   if (path === '~') return home
-  if (path.startsWith('~/')) return join(home, path.slice(2))
+  if (path.startsWith('~/') || (isWindows && path.startsWith('~\\'))) return join(home, path.slice(2))
   if (path.startsWith('~')) return null // the home folder of another user
   return isAbsolute(path) ? resolve(path) : resolve(from, path)
-}
-
-/** Whether `path` is `folder` or lies in it. */
-export function isInside(folder: string, path: string): boolean {
-  const parent = folder.endsWith(sep) ? folder : `${folder}${sep}`
-  return path === folder || path.startsWith(parent)
 }
 
 /** The folders of this computer whose files links may always show: the home folder and the temporary folders. */

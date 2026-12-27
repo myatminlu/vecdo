@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { Client, type Transport } from '@modelcontextprotocol/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { aboutSignIns, figmaAppSays } from '../src/instructions.ts'
-import { asks, type FigmaApp, isFigmaApp, McpServers, onlyReading } from '../src/mcp-servers.ts'
+import { asks, connectWithin, type FigmaApp, isFigmaApp, McpServers, onlyReading } from '../src/mcp-servers.ts'
 import { Store } from '../src/store.ts'
 import { memorySecrets, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { lateNotes } from './notes-server.ts'
@@ -61,6 +62,35 @@ test('agents get the tools at once, while a list older than a minute is read aga
   const { ms, names } = await timed(mcp)
   expect(names).toEqual(NOTE_TOOLS)
   expect(ms).toBeLessThan(1_000)
+})
+
+test('a server that npx downloads first is waited for as long as Vecdo says, also longer than a minute', async () => {
+  vi.useFakeTimers()
+  onTestFinished(() => void vi.useRealTimers())
+  /** A server whose first answer takes `ms`, or never comes. */
+  const connecting = (ms: number | null) => {
+    const transport: Transport = {
+      start: async () => {},
+      close: async () => transport.onclose?.(),
+      send: async (message) => {
+        if (ms === null || !('method' in message) || !('id' in message)) return
+        const serverInfo = { name: 'slow', version: '1.0.0' }
+        const result = { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo }
+        setTimeout(() => transport.onmessage?.({ jsonrpc: '2.0', id: message.id, result }), ms)
+      },
+    }
+    return connectWithin(new Client({ name: 'Vecdo', version: '0.0.0' }), transport, 120_000).then(
+      () => 'connected',
+      (error: Error) => error.message,
+    )
+  }
+  // As on a busy Windows of GitHub, where the first answer took longer than a minute (2026-12-27).
+  const slow = connecting(90_000)
+  const never = connecting(null)
+  await vi.advanceTimersByTimeAsync(90_000)
+  expect(await slow).toBe('connected')
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(await never).toBe('No answer within 120 seconds')
 })
 
 notOnWindowsYet('a server that failed is tried again in the background, without agents waiting for it', async () => {
