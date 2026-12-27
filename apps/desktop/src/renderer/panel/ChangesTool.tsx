@@ -1,6 +1,7 @@
 import type { Behind, FileChange } from '@vecdo/protocol'
 import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { lastName } from '../../shared/paths.ts'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconFile from '../assets/icon-file.svg'
@@ -13,7 +14,7 @@ import { REVEAL_LABEL, useOnDisk } from '../task/places.tsx'
 import type { CheckStep } from '../task/transcript.ts'
 import styles from './ChangesTool.module.css'
 import { nameAndFolder, totals } from './diff.ts'
-import { isSameFile, lastName, type TaskFile, type TaskFolder } from './files.ts'
+import { isSameFile, type TaskFile, type TaskFolder } from './files.ts'
 import { behindCard, behindLabel, moreLine } from './update.ts'
 
 /** Changed lines: added in green, removed in red. */

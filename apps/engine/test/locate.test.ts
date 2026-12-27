@@ -5,7 +5,8 @@ import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { isInside, wholePath } from '../src/locate.ts'
+import { wholePath } from '../src/locate.ts'
+import { isInside } from '../src/platform.ts'
 import {
   addAccount,
   collect,
@@ -159,5 +160,29 @@ notOnWindowsYet(
     expect(isInside('/Users/me', '/Users/me')).toBe(true)
     expect(isInside('/Users/me', '/Users/me/Desktop')).toBe(true)
     expect(isInside('/Users/me', '/Users/meg/Desktop')).toBe(false)
+  },
+)
+
+test.runIf(process.platform === 'win32')(
+  'on Windows a path is found as PowerShell, Git Bash and people write it',
+  async () => {
+    const { client, project } = await setup()
+    const task = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name: 'Brand' })
+    const kit = { kind: 'file', task: { repository: null, path: 'docs/brand/kit.zip' } }
+    const whole = join(task.path, 'docs/brand/kit.zip')
+    const inBash = whole.replaceAll('\\', '/').replace(/^([A-Z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    const small = whole.toLowerCase()
+    const written = ['docs\\brand\\kit.zip', whole, whole.replaceAll('\\', '/'), inBash]
+    for (const found of await client.request('workspace.locate', { id: task.id, paths: written })) {
+      expect(found).toEqual({ ...kit, disk: whole })
+    }
+    // Windows does not tell capitals from small letters.
+    expect(await client.request('workspace.locate', { id: task.id, paths: [small] })).toEqual([{ ...kit, disk: small }])
+    const [home, folder] = ['C:\\Users\\Min', 'C:\\Code\\shop']
+    expect(wholePath('~\\Desktop\\report.pdf', folder, home)).toBe('C:\\Users\\Min\\Desktop\\report.pdf')
+    expect(wholePath('/c/Code/api', folder, home)).toBe('C:\\Code\\api')
+    for (const other of ['\\\\server\\share', '//server/share', '\\\\?\\C:\\x', '~root\\x']) {
+      expect(wholePath(other, folder, home)).toBeNull()
+    }
   },
 )

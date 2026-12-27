@@ -1188,12 +1188,15 @@ test('a repository is cloned as another repository of a project, like its backen
   const { client, repository, project } = await setup()
   const place = temporaryFolder()
   const path = join(place, 'backend')
-  const clone = () =>
-    client.request('project.clone', { id: randomUUID(), url: `file://${repository}`, path, repositoryOf: project.id })
+  const clone = (to = path) =>
+    client.request('project.clone', {
+      ...{ id: randomUUID(), url: `file://${repository}`, path: to, repositoryOf: project.id },
+    })
   const owner = await clone()
   expect(owner).toMatchObject({ id: project.id, repositories: [path] })
   expect(git(path, 'log', '--oneline').split('\n')).toHaveLength(1)
   expect((await clone()).repositories).toEqual([path]) // again: nothing more
+  if (process.platform === 'win32') expect((await clone(path.toUpperCase())).repositories).toEqual([path])
   expect((await client.request('project.list', {})).map(({ id }) => id)).toEqual([project.id])
 })
 

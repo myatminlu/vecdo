@@ -30,6 +30,7 @@ import {
   WorkClock,
   writerOf,
 } from '@vecdo/protocol'
+import { isOfWindows, writtenAs } from '../../shared/paths.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
@@ -1019,18 +1020,33 @@ export function workedFor(ms: number): string {
 
 /**
  * A command without the folder of the task, which agents put in front of almost every command: "cd <folder>; npm test"
- * is "npm test", and "<folder>/apps/web" is "apps/web".
+ * is "npm test", and "<folder>/apps/web" is "apps/web". What a command does with the folder itself always names it, as
+ * ".", also with a slash at its end or in quotes in quotes, because the user reads here what they allow.
  */
 export function withoutFolder(command: string, folder: string | null): string {
   if (!folder) return command
-  const quoted = `(?:"${escaped(folder)}"|'${escaped(folder)}'|${escaped(folder)})`
-  return command
-    .replace(new RegExp(`^cd ${quoted}\\s*(?:;|&&)\\s*`), '')
-    .replace(new RegExp(`${quoted}/`, 'g'), '')
-    .replace(new RegExp(`(^|[\\s"'=])${quoted}(?=[\\s"';]|$)`, 'g'), '$1.')
+  const { path, slash, flags } = writtenAs(folder)
+  const goes = isOfWindows(folder) ? '(?:cd(?: /d)?|Set-Location)' : 'cd'
+  const itself = `(^|[\\s=]|(?<!\\\\)["'])${inQuotes(path, `${slash}*`)}(?=[\\s"';]|$)`
+  return fromFolder(
+    command.replace(new RegExp(`^${goes} ${inQuotes(path, `${slash}*`)}\\s*(?:;|&&)\\s*`, flags), ''),
+    folder,
+  )
+    .replace(new RegExp(itself, `g${flags}`), '$1.')
+    .replace(new RegExp(`(\\\\["'])${path}${slash}*?(?=\\\\["'])`, `g${flags}`), '$1.')
 }
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+/**
+ * A command with the paths in a folder as they are named from there: "<folder>/apps/web" is "apps/web". Only where a
+ * name follows, so that the folder itself is never left out.
+ */
+export function fromFolder(command: string, folder: string): string {
+  const { path, slash, flags } = writtenAs(folder)
+  return command.replace(new RegExp(`${inQuotes(path)}${slash}+(?=[^\\s"'\`\\\\/;&|<>),}\\]^~#-])`, `g${flags}`), '')
+}
+
+/** A pattern of a path, also in quotes, with what may stand at its end. A quote after `\` is one of a text in quotes. */
+const inQuotes = (path: string, end = '') => `(?:(?<!\\\\)"${path}${end}"|(?<!\\\\)'${path}${end}'|${path}${end})`
 
 /** A merge that its task asked for, and whose turn ended before it did. */
 const cutOff = (merge: DeciderMerge): DeciderMerge => ({

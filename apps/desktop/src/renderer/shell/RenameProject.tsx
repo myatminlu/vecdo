@@ -1,5 +1,6 @@
 import type { Project } from '@vecdo/protocol'
 import { useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { bridge } from '../engine.ts'
 import { Confirm } from '../parts/Confirm.tsx'
 import { shortPath } from '../settings/plan.ts'
@@ -19,7 +20,7 @@ export function RenameProject({
   onClose: () => void
 }) {
   const [name, setName] = useState(project.name)
-  const folder = project.path.split('/').filter(Boolean).at(-1) ?? project.path
+  const folder = lastName(project.path)
   // Without a name it is called like its folder again.
   const save = async () => {
     const next = name.trim() || folder

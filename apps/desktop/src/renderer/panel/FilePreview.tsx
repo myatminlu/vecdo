@@ -1,10 +1,10 @@
 import { useContext, useEffect, useState } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { type ViewedFile, Viewer } from '../parts/Viewer.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { OpenPreview } from '../task/file-preview.ts'
 import { diskPathOf, REVEAL_LABEL, TaskPlaces, useOnDisk, useWhereOf } from '../task/places.tsx'
 import { useOrigins } from '../task/ShownFiles.tsx'
-import { lastName } from './files.ts'
 import type { FileTab } from './pages.ts'
 
 export function FilePreview({
