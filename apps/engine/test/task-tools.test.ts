@@ -29,10 +29,14 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  timeLeft,
 } from './helpers.ts'
 
 // From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
 // starts, tells and stops them after the user has said yes.
+
+/** As long as the test may still take, see `timeLeft`. */
+const patiently = timeLeft()
 
 /**
  * An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". `guard`: the data guard
@@ -672,25 +676,28 @@ test.each(['Stop', 'Pause all'])('%s ends what has not begun yet of several task
   const tasks = Array.from({ length: 12 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
   const said = here.say(tool('new_tasks', { tasks })).catch(() => '')
   await answerIn(here.chat.id, PERMISSION.once)
-  await vi.waitFor(async () => expect((await made()).length).toBeGreaterThan(0), { timeout: 20_000, interval: 5 })
+  await vi.waitFor(async () => expect((await made()).length).toBeGreaterThan(0), { timeout: patiently(), interval: 5 })
   const [chat] = await client.request('chat.list', { workspaceId: here.workspace.id })
   await (press === 'Stop'
     ? client.request('turn.stop', { id: chat?.lastTurn?.id ?? '' })
     : client.request('pause.start', { id: randomUUID(), chatIds: null }))
   if (press === 'Stop') await said
-  // What was made and not begun is gone again, and nothing more comes.
-  const quiet = async () => {
-    const before = (await made()).length
-    await new Promise((resolve) => setTimeout(resolve, 1_000))
-    expect((await made()).length).toBe(before)
-  }
-  await vi.waitFor(quiet, { timeout: 20_000 })
-  const left = await made()
+  // What was made and not begun is gone again: its folder takes as long to go as git needs for that on this computer.
+  const begun = () =>
+    vi.waitFor(
+      async () => {
+        const left = await made()
+        const chats = await Promise.all(left.map(({ id }) => client.request('chat.list', { workspaceId: id })))
+        expect(chats.map((own) => own.map(({ lastTurn }) => lastTurn !== null))).toEqual(left.map(() => [true]))
+        return left.map(({ id }) => id).toSorted()
+      },
+      { timeout: patiently(), interval: 50 },
+    )
+  const left = await begun()
   expect(left.length).toBeLessThan(tasks.length)
-  for (const { id } of left)
-    expect((await client.request('chat.list', { workspaceId: id })).map(({ lastTurn }) => lastTurn !== null)).toEqual([
-      true,
-    ])
+  // And nothing more begins.
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  expect(await begun()).toEqual(left)
 })
 
 test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
