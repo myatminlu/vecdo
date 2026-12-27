@@ -113,7 +113,7 @@ test('a "yes" from the phone lets no step of a task out, and the same words in t
   plan.checks = [says('no', 'They said that it is enough.')]
   expect(await deploys()).toContain(LEFT_OUT)
   expect(checks().at(-1)?.text).toContain('[on their phone] Enough, do not deploy again.')
-}, 60_000)
+})
 
 test('from the phone the bot changes nothing that somebody has to want, and from the app it does each of it', async () => {
   const world = await open()
@@ -201,7 +201,7 @@ test('from the phone the bot changes nothing that somebody has to want, and from
   }
   expect(signs.length).toBeGreaterThan(0)
   expect(checks().some(({ instructions }) => instructions === ORDER_INSTRUCTIONS)).toBe(true)
-}, 90_000)
+})
 
 test('the bot passes nothing on as their answer that they wrote on the phone, when only they decide it', async () => {
   const world = await open()
@@ -281,7 +281,7 @@ test('however often somebody writes on the phone, the check still reads the "not
   await write(world, 'It is Monday, deploy it.', 'I tell its task.')
   plan.checks = [agreed('It is Monday, deploy it.')]
   expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(RAN)
-}, 60_000)
+})
 
 test('a no from the phone while a merge is checked is heard before it, and nothing from there lifts a no', async () => {
   const world = await withPhone(await shop(DOOR))
