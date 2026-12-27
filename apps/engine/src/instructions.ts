@@ -1655,6 +1655,14 @@ export const mergedItself = ({
 }): string =>
   `Vecdo has merged pull request #${number} into ${base} itself${commit ? `, as commit ${commit}` : ''}, with exactly ${head}: its checks, a review of all of it and everything on GitHub were green. So your command did not run, and does not have to. Do not merge it again, and push nothing more to its branch for this: what comes next needs a new pull request. The user sees what was merged, and how they take it back.`
 
+/** What it is told besides where the merge goes live, by the order of the user to finish everything. */
+export const goesLiveNow = (base: string): string =>
+  `It goes live now, as the user ordered it. Look until that is over, with commands that only read, like gh run watch, and at whether it works there. Where it does not, take it back or mend it at once with a new pull request into ${base}, and say so. Nothing else goes live there before that.`
+
+/** What the agent is told where the main branch is broken, so that nothing else goes live there. */
+export const mendFirst = (why: string, base: string): string =>
+  `${why} Nothing else goes live there until that is over. When it came with your own work, mend it, or take it back, with a new pull request into ${base}: that one may go in. When it did not, leave it, end your answer and say so.`
+
 /** "a", "a and b", "a, b and c". */
 export function andList(parts: string[]): string {
   if (parts.length <= 1) return parts[0] ?? ''

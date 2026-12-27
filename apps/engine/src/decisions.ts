@@ -82,6 +82,7 @@ import type { Teaches } from './schema.ts'
 import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
+import type { StandingOrder } from './standing-order.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
@@ -206,6 +207,7 @@ export class Decisions {
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
   #words: Pick<TheirWords, 'ask' | 'may'> | null = null
+  #order: Pick<StandingOrder, 'look' | 'forTask' | 'since' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
   #hide: Hiding = (_turn, text) => text
@@ -255,6 +257,11 @@ export class Decisions {
   useWords(words: Pick<TheirWords, 'ask' | 'may'>, merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>): void {
     this.#words = words
     this.#theirMerges = merges
+  }
+
+  /** Finds whether their order to finish everything covers what goes out. */
+  useOrder(order: Pick<StandingOrder, 'look' | 'forTask' | 'since' | 'cancel'>): void {
+    this.#order = order
   }
 
   /** Whether what goes into the main branch by their words changes what agents may do is looked at by this. */
@@ -488,6 +495,7 @@ export class Decisions {
     this.#decider?.cancel(turnId)
     this.#merges?.cancel(turnId)
     this.#theirMerges?.cancel(turnId)
+    this.#order?.cancel(turnId)
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
       clearTimeout(waiting.timer)
@@ -772,12 +780,27 @@ export class Decisions {
       const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null }
       const merge = merges ? await this.#theirMerges?.look(turn, detail, how) : null
       if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
+      // What goes out from the main branch their order to finish everything may cover, without a word of what it is.
+      const out = merge
+        ? null
+        : await this.#order?.look(turn, { line: detail, kinds: step.kinds, folder: at }, dialectOf(command, shell))
+      if (out && 'told' in out) return { allowed: false, message: out.told, instead: 'way' }
+      const covers = out && 'order' in out ? out : null
       if (merge && 'why' in merge) asked = merge
       else {
-        const facts = [...(step.facts ?? []), ...(merge?.facts ?? []), ...(rights ? [rights] : [])]
-        asked = await this.#words.ask(turn, { ...step, facts, named: merge?.named ?? null })
+        const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
+        const order = covers && { ...covers.order, since: this.#order?.since(covers.order) ?? 0 }
+        asked = await this.#words.ask(turn, {
+          ...{ ...step, order, facts: [...(step.facts ?? []), ...more], named: merge?.named ?? null },
+        })
         const changed = asked && 'words' in asked ? await merge?.still() : null
         if (changed) asked = { why: changed }
+        // They may have stopped it, or taken it back, while it was looked at.
+        const still = covers && this.#order?.forTask(turn.chatId)
+        if (covers && (!still || 'why' in still))
+          asked = { why: still?.why ?? 'Your word to finish everything does not count any more.' }
+        if (out && 'why' in out && !(asked && 'words' in asked))
+          asked = { why: [out.why, asked?.why ?? ''].join(' ').trim() }
       }
     }
     if (asked && 'words' in asked) {

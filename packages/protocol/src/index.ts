@@ -971,6 +971,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
    * `day`: what happened since the last one, once a day while everything is handed over, and at its end (`BotAway`). It
    * asks for nothing and names nothing but in its `text`.
    *
+   * `soon` without `everything`: what the user ordered the bot to finish, as the engine understood it.
+   *
    * `left`: full permission holds now where steps still stood on the list of the user, so all of them were left out and
    * none ran. Said once, however many they were.
    */
@@ -4310,6 +4312,11 @@ export const VecdoBot = z.object({
     .object({ at: z.int(), until: z.int().nullable(), kept: z.array(Id) })
     .nullable()
     .optional(),
+  /**
+   * Since when the order of the user stands to finish all that it leads, also what goes live, while everything is handed
+   * over. `null`: there is none. Older engines do not say it.
+   */
+  order: z.int().nullable().optional(),
   /**
    * Whether a task that it leads may merge its own pull request into the main branch while everything is handed over,
    * once every check is green, so that the card for that says so. Only an engine that can do it says `true`.

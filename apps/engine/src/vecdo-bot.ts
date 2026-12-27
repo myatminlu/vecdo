@@ -51,6 +51,7 @@ import { ownerRepliedTo } from './instructions.ts'
 import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
+import { orderNow } from './order.ts'
 import type { Pauses } from './pauses.ts'
 import { loginName, type Named, namedIn, namedShort, namedText } from './references.ts'
 import type { Runner } from './runner.ts'
@@ -395,6 +396,7 @@ export class VecdoBot implements BotWakes {
       answering: this.#gate?.isAnswering() ?? false,
       halted,
       everything: this.#store.handedEverything(now),
+      order: orderNow(this.#store, now)?.at ?? null,
       // While that lasts, by own-merges.ts.
       merges: true,
       worksOn: 'problem' in worker ? null : { accountId: worker.account.id, model: worker.model },
@@ -1764,6 +1766,11 @@ export class VecdoBot implements BotWakes {
     this.#log('leftOut', text)
   }
 
+  /** Says in its chat what the user ordered it, as the engine understood it (standing-order.ts). */
+  says(text: string): void {
+    this.#say({ type: 'handed', did: 'soon', text, projectIds: [], workspaceIds: [] })
+  }
+
   /** Says something in its chat as Vecdo, beside its last turn. Whether there is a place for it: none before its first. */
   #say(event: TurnEvent): boolean {
     const { chatId } = this.#store.getBot()
@@ -1865,7 +1872,7 @@ export class VecdoBot implements BotWakes {
       news: [isHeld(holding) && heldNote(holding), happened].filter(Boolean).join('\n'),
       authority: [
         authorityText(board, `${account.label} (${FAMILY_NAMES[account.family]})`),
-        answeringText(bot),
+        answeringText(bot, bot.order ? clock(bot.order) : null),
         handedText(this.#handed()),
         this.#cards?.told(),
         waitsText(this.#waits.list()),
@@ -1977,7 +1984,11 @@ export class VecdoBot implements BotWakes {
         const parts = [
           // Who writes to whom the engine says itself, in what happened.
           ...(kind === 'task.asks' || kind === 'task.round' ? [] : [detail]),
-          ...(open ? [`It asks the owner, at the end of its answer:\n${asksText(open)}`] : []),
+          ...(open
+            ? [
+                `It asks the owner, at the end of its answer:\n${asksText(open, orderNow(this.#store, this.#now()) !== null)}`,
+              ]
+            : []),
           ...(command ? [`The command: ${inLine(command, 400)}`] : []),
           ...(said ? [end(said, 900)] : []),
         ].filter((text): text is string => Boolean(text))

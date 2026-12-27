@@ -33,6 +33,7 @@ import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
 import type { Skills } from './skills.ts'
+import type { StandingOrder } from './standing-order.ts'
 import type { Found, Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -123,6 +124,7 @@ export class BotTools {
   readonly #switches: Pick<BotSwitches, 'switch' | 'back'>
   readonly #app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
   readonly #place: Pick<InTheirPlace, 'do'>
+  readonly #order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
   readonly #now: () => number
   readonly #making = new Set<Making>()
 
@@ -142,6 +144,8 @@ export class BotTools {
     app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
     /** What decides whether it may do something in the place of the owner. */
     place: Pick<InTheirPlace, 'do'>
+    /** Their order to finish everything. */
+    order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -157,6 +161,7 @@ export class BotTools {
     this.#switches = parts.switches
     this.#app = parts.app
     this.#place = parts.place
+    this.#order = parts.order
     this.#now = parts.now ?? Date.now
   }
 
@@ -235,6 +240,8 @@ export class BotTools {
         return args.everything === true
           ? this.#askForEverything(caller.turn, text('until'))
           : this.#askToLead(caller.turn, args, text('until'))
+      case 'finish_everything':
+        return args.stop === true ? this.#order.end() : this.#order.give(caller.turn)
       case 'ask_to_borrow':
         return this.#askToBorrow(caller.turn, text('login'))
       case CARD_TOOL:
@@ -915,7 +922,9 @@ export class BotTools {
     const open = this.#store.withoutAsking(chat.id) ? openAsks(this.#store, chat) : null
     if (!open) return null
     const { asks } = open
-    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(open)))}\n`
+    const order = this.#order.forTask(chat.id)
+    const ordered = order !== null && !('why' in order)
+    const which = `\n${untrusted(this.#store.quoted(chat.id, asksText(open, ordered)))}\n`
     if (answers === null)
       throw new BotRefused(
         `"${workspace.name}" asks the owner this at the end of its answer:${which}Say in answers the numbers of what your message answers, [] for none of it. The rest stays the owner's, on their list. What is about money, passwords, sign-ins, production or a release is theirs${this.#store.fullPermissionIn(chat.id) ? ', unless they answer exactly that in their message of this turn' : ' always'}.`,
@@ -926,7 +935,7 @@ export class BotTools {
       throw new BotRefused(
         `Only the owner can do number ${hands.join(' and ')} themselves, so leave it out of answers.`,
       )
-    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask))
+    const theirs = answers.filter((n) => asks[n - 1] && isTheirs(asks[n - 1] as Ask, ordered))
     if (theirs.length > 0 && !this.#store.fullPermissionIn(chat.id)) throw onlyTheirs(theirs)
     if (answers.length > 0 && !this.#gate.isAnswering(chat.id))
       throw new BotRefused('You answer nothing for the owner now, so answers has to be [].')

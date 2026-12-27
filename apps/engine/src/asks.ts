@@ -143,6 +143,18 @@ const THEIRS = [
   ...['sign-?ins?', 'sign in', '(?:api|private|access|ssh|signing|licen[cs]e)[ -]?keys?', '(?<!design )tokens?'],
   ...[
     'your [^?]{0,30}accounts?',
+    'live (?:databases?|data|systems?|users?|customers?)',
+    'app ?store',
+    'play ?store',
+    'testflight',
+    'force[ -]?push\\w*',
+    near(DELETES, DATA),
+    near(DATA, DELETES),
+  ],
+]
+/** Those of what goes live, which their order to finish everything covers (standing-order.ts). */
+const GOES_LIVE = [
+  ...[
     'production',
     'prod',
     'go(?:es|ing)? live',
@@ -152,22 +164,24 @@ const THEIRS = [
     'publish\\w*',
     'launch\\w*',
   ],
-  'live (?:sites?|servers?|apps?|databases?|data|systems?|users?|customers?)',
-  ...['app ?store', 'play ?store', 'testflight', 'force[ -]?push\\w*'],
-  ...[near('(?:merg|push)\\w*', MAIN), `into ${MAIN}`, `${MAIN} branch`, near(DELETES, DATA), near(DATA, DELETES)],
+  ...['live (?:sites?|servers?|apps?)', near('(?:merg|push)\\w*', MAIN), `into ${MAIN}`, `${MAIN} branch`],
 ]
-const IS_THEIRS = new RegExp(`(?<![a-z0-9])(?:${THEIRS.join('|')})(?![a-z0-9])`, 'i')
+const whole = (words: string[]) => new RegExp(`(?<![a-z0-9])(?:${words.join('|')})(?![a-z0-9])`, 'i')
+const IS_THEIRS = whole(THEIRS)
+const IS_LIVE = whole(GOES_LIVE)
 /**
  * The same in Burmese, which has no spaces between its words and the verb at the end, also around English words, and an
  * amount with its sign. As `NFKC` writes them.
  */
-const IS_THEIRS_TOO = [
-  /ငွေ|ပိုက်ဆံ|ကျပ်|ဒေါ်လာ|ဝယ်|ပေးချေ|ကုန်ကျ|ကျသင့်|စျေး|ဈေး|ကြေး(?!မုံ|နီ)|အခပေး|ဝန်ဆောင်ခ|ဘတ်ဂျက်|ငှား|(?<!ဒေတာ)ဘဏ်|ခရက်ဒစ်/iu,
-  /စကားဝှက်|လျှို့ဝှက်|ပ(?:တ်|ါ့?)စ်?ဝ|သော့(?!ချက်)|အကောင့်|လော့(?:ဂ်?\s?အင်|ဂင်|\s?အင်)|account\s?(?:ထဲ|ကို)?\s?ဝင်/iu,
+const IS_LIVE_TOO = [
   /ဖြန့်ချိ|ဖြန့်ဝေ|လွှင့်တင်|ထုတ်(?:ဝေ|လွှင့်)|(?<!ခွဲ|ဖယ်|ဆွဲ|ဖော်|ရွေး)ထုတ်(?:လိုက်|ရ|မ|ဖို့|လို့|တော့|သင့်|နိုင်)/iu,
   /(?<![a-z])(?:version|ဗားရှင်း|release|app|အက်ပ်|build|update|\p{Nd}\.\p{Nd})[^?]{0,40}ထုတ်|ပရိုဒက်ရှင်|live\s?(?:လုပ်|ဖြစ်|သွား|ဖွင့်)/iu,
   /(?<![a-z])(?:server|ဆာဗာ|online|အွန်လိုင်း|live|store|web\s?site|ဝဘ်ဆိုက်|cloud|အင်တာနက်)[^?]{0,40}တင်(?!း|ပြ)/iu,
   /(?<![a-z0-9])(?:main|master|ပင်မ)\s?(?:branch|ဘရန့်)?\s?(?:ထဲ|ပေါ်|ကို|သို့|ဆီ|နဲ့)[^?]{0,60}(?:merge|push|ထည့်|သွင်း|ပေါင်း|တင်(?!း|ပြ))/iu,
+]
+const IS_THEIRS_TOO = [
+  /ငွေ|ပိုက်ဆံ|ကျပ်|ဒေါ်လာ|ဝယ်|ပေးချေ|ကုန်ကျ|ကျသင့်|စျေး|ဈေး|ကြေး(?!မုံ|နီ)|အခပေး|ဝန်ဆောင်ခ|ဘတ်ဂျက်|ငှား|(?<!ဒေတာ)ဘဏ်|ခရက်ဒစ်/iu,
+  /စကားဝှက်|လျှို့ဝှက်|ပ(?:တ်|ါ့?)စ်?ဝ|သော့(?!ချက်)|အကောင့်|လော့(?:ဂ်?\s?အင်|ဂင်|\s?အင်)|account\s?(?:ထဲ|ကို)?\s?ဝင်/iu,
   /(?<![a-z])(?:data|database|table|backup|volume|history|ဒေတာ|အချက်အလက်|မှတ်တမ်း|အရန်)[^?]{0,60}(?:ဖျက်|ဖယ်ရှား|လွှင့်ပစ်|ရှင်း(?!ပြ|လင်း))/iu,
   /ဖျက်[^?]{0,60}(?:data|database|table|backup|volume|history|ဒေတာ|အချက်အလက်|မှတ်တမ်း|အရန်)/iu,
   /\p{Sc}\s?\p{Nd}|\p{Nd}\s?\p{Sc}/iu,
@@ -180,22 +194,24 @@ const JOINERS = /\u200b|\u200c|\u200d|\ufe0f/g
  * Whether a question is about what is always the user's, like money, a password, production or a release, so that no
  * message of an agent counts as the answer. Its words count only in this one direction: they give a question to the user,
  * rather once too often. A question without them is no permission either: what its task does then is asked by itself.
+ * `ordered`: they ordered that everything is finished, so what is only about going live is not theirs to answer again.
  */
-export function isTheirs({ text, options }: Pick<Ask, 'text' | 'options'>): boolean {
+export function isTheirs({ text, options }: Pick<Ask, 'text' | 'options'>, ordered = false): boolean {
   const words = [text, ...options].join('\n').replace(UNSEEN, '').replace(JOINERS, '').normalize('NFKC')
-  return IS_THEIRS.test(words) || IS_THEIRS_TOO.some((one) => one.test(words))
+  if (IS_THEIRS.test(words) || IS_THEIRS_TOO.some((one) => one.test(words))) return true
+  return !ordered && (IS_LIVE.test(words) || IS_LIVE_TOO.some((one) => one.test(words)))
 }
 
 /** What the bot reads beside a question that is not its own to answer. */
-const notItsOwn = (ask: Ask): string =>
-  needsHands(ask) ? ' (only the owner can do this)' : isTheirs(ask) ? ' (only the owner answers this)' : ''
+const notItsOwn = (ask: Ask, ordered: boolean): string =>
+  needsHands(ask) ? ' (only the owner can do this)' : isTheirs(ask, ordered) ? ' (only the owner answers this)' : ''
 
 /** Questions with their numbers and choices, as the bot reads them: words of a task. */
-export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>): string {
+export function asksText({ asks, dropped }: Pick<OpenAsks, 'asks' | 'dropped'>, ordered = false): string {
   const lines = asks.map((ask, n) => {
     const choices = ask.options.length > 0 ? ` — ${ask.options.map((option) => inLine(option, 120)).join(' · ')}` : ''
     const best = ask.recommended ? ` (it recommends: ${inLine(ask.recommended, 120)})` : ''
-    const whose = dropped.has(n + 1) ? ' (the owner dropped this)' : notItsOwn(ask)
+    const whose = dropped.has(n + 1) ? ' (the owner dropped this)' : notItsOwn(ask, ordered)
     return `${n + 1}. ${inLine(ask.text, ASK_LETTERS)}${choices}${best}${whose}`
   })
   return lines.join('\n')

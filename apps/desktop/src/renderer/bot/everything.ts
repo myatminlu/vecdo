@@ -198,7 +198,7 @@ export function takenWords(
  * paused, its tasks ask as always. Without a login nobody is asked, but it is not the bot that answers.
  */
 export function bannerWords(
-  { stopped, halted, problem }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem'>,
+  { stopped, halted, problem, order }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem' | 'order'>,
   handed: Handed,
   { paused, taken, now }: { paused: boolean; taken: string | null; now: number },
 ): { strong: string; rest: string } {
@@ -213,6 +213,14 @@ export function bannerWords(
     const instead = 'You are not asked: Vecdo answers what its tasks ask, or leaves it undone'
     return said('Vecdo Bot leads everything, but cannot work now', instead, left)
   }
+  // They told it to finish everything: then it does what is left out otherwise, which has to stand where they see it.
+  if (order)
+    return said(
+      'Vecdo Bot finishes everything and does not ask you',
+      'It merges, deploys and releases too',
+      left,
+      taken,
+    )
   return said('Vecdo Bot leads everything and does not ask you', left, taken)
 }
 

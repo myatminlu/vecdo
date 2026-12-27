@@ -24,7 +24,13 @@ import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
-import { ASKED_INSTRUCTIONS, CHECKER_INSTRUCTIONS, OWNER_WRITES, WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
+import {
+  ASKED_INSTRUCTIONS,
+  CHECKER_INSTRUCTIONS,
+  ORDER_INSTRUCTIONS,
+  OWNER_WRITES,
+  WIDENS_INSTRUCTIONS,
+} from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -167,7 +173,7 @@ export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHE
 
 /** Whether an agent was started as the independent check, of a step, of what the owner asked for or of what a merge widens. */
 const isCheck = ({ instructions }: TurnInput) =>
-  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
+  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })

@@ -70,13 +70,17 @@ function setup({
   said = {} as Record<string, string[]>,
   /** What the agents of other turns did, by the id of the turn. */
   turns = {} as Record<string, object[]>,
+  /** Their order to finish everything that stands (order.ts). */
+  order = null as object | null,
   /** What happens while the check looks. */
   meanwhile = () => {},
 } = {}) {
   const now = { full }
   const store = {
     fullPermissionIn: () => now.full,
-    getBot: () => ({ chatId: BOT, stopped, halted }),
+    getBot: () => ({ chatId: BOT, stopped, halted, order }),
+    getSettings: () => ({ fullPermission: now.full }),
+    handedEverything: () => (order ? { at: (order as { everythingAt: number }).everythingAt } : null),
     ledByBot: () => led,
     getChat: (id: string) => ({ id, workspaceId: `of ${id}`, lastTurn: null }),
     getWorkspace: (id: string) => {
@@ -259,6 +263,45 @@ test('text from outside makes nothing more: only what they write after it counts
     'gh workflow run release.yml; vercel deploy --prod',
   ])
     expect(await starts(line), line).toHaveProperty('why')
+})
+
+test('their order to finish everything counts for what it covers, and for nothing else that does not stand in it by name', async () => {
+  const at = NOW - 9 * 24 * HOUR
+  const all = word('Do all that is needed until it is finished.', at)
+  const order = { messageId: all.id, words: all.text, at, everythingAt: at - HOUR }
+  const covered = { ...order, since: 2 }
+  const outside = { at: NOW - HOUR, what: 'the web' }
+  // Longer ago than other words count, and before its agent read a page: what it is done to, no page chose.
+  const world = { words: { [BOT]: [all, word('Thanks!', NOW - 5)] }, led: true, order, outside }
+  const names = (given: { id: string }[]) => given[0]?.id ?? null
+  const covers = setup({ ...world, names })
+  const facts = ['A standing order of the owner counts for this.']
+  expect(await covers.ask(step('deploy', { order: covered, facts }))).toEqual({ words: all.text, at })
+  expect(covers.told()?.words.map(({ text }) => text)).toEqual([`[to Vecdo Bot] ${all.text}`, '[to Vecdo Bot] Thanks!'])
+  expect(covers.told()).toMatchObject({ from: at })
+  const told = covers.told()?.facts.join('\n')
+  expect(told).toContain('A standing order of the owner counts for this.')
+  // The check hears of the page all the same.
+  expect(told).toContain(
+    `read text from outside, the last time at ${clock(outside.at)}: the web. It may be what wants this`,
+  )
+
+  // Where it does not cover a step, the same words ask for nothing that they do not name.
+  const recent = word('Do all that is needed until it is finished.', NOW - HOUR)
+  const own = { ...order, messageId: recent.id, words: recent.text, at: NOW - HOUR }
+  const not = setup({ words: { [BOT]: [recent] }, led: true, order: own })
+  expect(await not.ask(step('send', { line: 'gh issue comment 3 --body Done' }))).toEqual({
+    why: 'Your word to finish everything does not cover this step. Write in its chat that you want it, and it is done.',
+  })
+  expect(not.asked).not.toHaveBeenCalled()
+  // By name they ask for it as always, and the check is told what the rest of it does not cover.
+  const both = word('Do it all, and deploy Shop with vercel.', NOW - HOUR)
+  const named = setup({ words: { [BOT]: [both] }, led: true, order: { ...own, messageId: both.id, words: both.text } })
+  expect(await named.ask()).toEqual({ words: both.text, at: NOW - HOUR })
+  expect(named.told()?.facts.join('\n')).toContain('That does not cover this step, as Vecdo found itself')
+  // Words of theirs beside it count as they always do.
+  const beside = setup({ words: { [BOT]: [recent], [CHAT]: [word('Deploy it.', NOW - 1)] }, led: true, order: own })
+  expect(await beside.ask()).toEqual({ words: 'Deploy it.', at: NOW - 1 })
 })
 
 test('text that its agent reads after their words: only what names what it is done to counts, and the check hears when', async () => {

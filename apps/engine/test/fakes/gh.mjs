@@ -71,6 +71,9 @@ function around() {
   return { head: seen, defaultBranchRef: { target: { history: { nodes: [seen] } } } }
 }
 
+/** Whether only this is taken from the answer. */
+const asks = (jq) => args[args.indexOf('--jq') + 1] === jq
+
 /** What the API says of the repository to who may merge without asking. `undefined` for what it is not asked here. */
 function said(path) {
   if (path.startsWith('orgs/')) return plan.sharedHooks
@@ -83,12 +86,19 @@ function said(path) {
   const [, branch] = /^activity\?ref=refs%2Fheads%2F([^&]+)&activity_type=branch_creation/.exec(what) ?? []
   if (branch) return plan.made?.[decodeURIComponent(branch)] ?? []
   const [, number] = /^pulls\/(\d+)$/.exec(what) ?? []
-  if (number) return { created_at: pullOf(number)?.createdAt }
+  if (number) return asks('.created_at') ? pullOf(number)?.createdAt : { created_at: pullOf(number)?.createdAt }
+  const [, ref] = /^commits\/([^/?]+)$/.exec(what) ?? []
+  if (ref && asks('.commit.committer.date')) return plan.mainAt ?? '2026-12-24T08:00:00Z'
+  if (ref) return { sha: git('rev-parse', decodeURIComponent(ref)) }
+  const [, tag] = /^git\/matching-refs\/tags\/(.+)$/.exec(what) ?? []
+  if (tag) return (plan.tags ?? []).filter((one) => one.startsWith(tag)).map((one) => `refs/tags/${one}`)
   if (what.startsWith('hooks?')) return plan.hooks === null ? undefined : (plan.hooks ?? 0)
   if (what.startsWith('keys?')) return plan.keys ?? 0
   if (what.startsWith('deployments?')) return plan.deployments ?? []
   if (from) {
     const commit = git('merge-base', from, to)
+    const tip = git('rev-parse', to)
+    if (asks('.status')) return commit !== git('rev-parse', from) ? 'diverged' : commit === tip ? 'identical' : 'ahead'
     return { commit, tree: git('rev-parse', `${commit}^{tree}`) }
   }
   if (tree) {

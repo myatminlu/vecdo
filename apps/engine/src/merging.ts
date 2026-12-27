@@ -315,9 +315,15 @@ export class Merging {
 
   /**
    * Has GitHub merge exactly the commit that was verified, never as an admin, never deleting the branch. Gives `null`
-   * once it is merged, else why it is not. Nobody was asked right before, so it is in the log of what was done.
+   * once it is merged, else why it is not. Nobody was asked right before, so it is in the log of what was done, with the
+   * `words` of the user where it goes live by an order of theirs (standing-order.ts).
    */
-  async putIn(turn: Turn, { repo, pr, base, head, methods }: Found, card: MergeCard): Promise<string | null> {
+  async putIn(
+    turn: Turn,
+    { repo, pr, base, head, methods }: Found,
+    card: MergeCard,
+    words?: string | undefined,
+  ): Promise<string | null> {
     const { step } = card
     // A merge commit keeps every commit of the work as it is.
     const [method] = methods
@@ -327,7 +333,8 @@ export class Merging {
     }
     const detail = `gh pr merge ${pr.number} --repo ${repo} --${method} --match-head-commit ${head}`
     // The card says it in the chat already.
-    this.#store.pass(turn, { category: 'push', title: MERGE_PULL, detail, by: 'green' }, null)
+    const by = words === undefined ? 'green' : 'words'
+    this.#store.pass(turn, { category: 'push', title: MERGE_PULL, detail, by, words }, null)
     step({ kind: 'merge', state: 'running', text: `merges into ${base}` })
     let refused: string | null = null
     try {

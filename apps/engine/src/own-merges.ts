@@ -15,9 +15,11 @@ import {
   ciDidNotRun,
   ciFailed,
   ciStillRuns,
+  goesLiveNow,
   isMergedAlready,
   LEADS_AGAIN,
   MERGE_ALONE,
+  mendFirst,
   mergedItself,
   namesOldCommit,
   notMergedYet,
@@ -36,9 +38,12 @@ import {
   WAIT_MS,
 } from './merging.ts'
 import { plainWords } from './open-here.ts'
+import type { Order } from './order.ts'
 import { MERGE_PULL, MERGES } from './policy.ts'
 import type { Dialect } from './shell.ts'
+import type { StandingOrder } from './standing-order.ts'
 import type { Store } from './store.ts'
+import { takesData } from './takes-data.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { weakensChecks } from './weakens-checks.ts'
@@ -54,7 +59,9 @@ import { weakensChecks } from './weakens-checks.ts'
 // - Vecdo's checks, a review of all that it brings in, and every check on GitHub passed on that commit, also each workflow
 //   that has to run for it, and nothing conflicts. What did not run, still runs, was skipped where it may count, or
 //   what nobody can tell is not green.
-// - As far as GitHub shows, nothing goes live with it (goes-live.ts).
+// - As far as GitHub shows, nothing goes live with it (goes-live.ts), unless their order to finish everything stands
+//   (standing-order.ts): then it may, one after the other in each repository, each once the main branch is well after the
+//   last one, and never with a change of a database that takes data away.
 // - The independent check, which sees what the user wrote themselves, finds nothing in it against this (checker.ts), and
 //   where they answered to this merge before, that was not a no in the end.
 //
@@ -293,6 +300,8 @@ export function standingOf(
 
 /** What a merge is held to while the main branch is at `tip`. */
 interface Rules {
+  /** What goes live with it, where the order of the user to finish everything lets it, else `null`. */
+  live: string | null
   tip: string
   /** Why it may not be merged whatever its checks say, else `null`. */
   why: string | null
@@ -309,6 +318,8 @@ const LAST_MS = 20_000
 const STOPPED: Not = { why: 'The turn was stopped before Vecdo had merged it.' }
 /** From now on they are asked as always. */
 const TAKEN_BACK: Not = { why: 'You lead the task again.', work: LEADS_AGAIN }
+/** Their order to finish everything ended while it was checked. */
+const NO_ORDER: Not = { why: 'It goes live, and your word to finish everything does not count for it any more.' }
 const UNWANTED: Not = { why: 'You said no to this merge before, and wrote nothing in its chat since.' }
 
 const unchecked = (error: unknown): Not => ({ why: `Vecdo could not check it: ${messageOf(error)}` })
@@ -329,6 +340,7 @@ export class OwnMerges {
   readonly #merging: Pick<Merging, 'find' | 'putIn'>
   readonly #green: Green
   readonly #checker: Pick<Checker, 'check'>
+  readonly #order: Pick<StandingOrder, 'forTask' | 'mainNow' | 'factsOf' | 'since'> | null
   readonly #whyNot: (turn: Turn) => string | null
   readonly #note: (text: string, chatId: string) => void
   readonly #pollMs: number
@@ -349,6 +361,8 @@ export class OwnMerges {
    * until they write something (`read`), which may change it.
    */
   readonly #theirs = new Map<string, { head: string; why: string; read: number }>()
+  /** The repositories in which something goes live now by the order of the user: one after the other in each. */
+  readonly #goesLive = new Set<string>()
   /** The merges that GitHub was told of and that are not written down yet. */
   readonly #going = new Set<Promise<unknown>>()
 
@@ -358,6 +372,8 @@ export class OwnMerges {
     merging: Pick<Merging, 'find' | 'putIn'>
     green: Green
     checker: Pick<Checker, 'check'>
+    /** Their order to finish everything, by which a merge may also go live. */
+    order?: Pick<StandingOrder, 'forTask' | 'mainNow' | 'factsOf' | 'since'> | undefined
     /** Why nothing is done for the user in a turn now, like after a trip wire of Vecdo Bot, else `null`. */
     whyNot: (turn: Turn) => string | null
     /** Writes what was merged into the log of Vecdo Bot, where the user sees all that was done for them. */
@@ -372,6 +388,7 @@ export class OwnMerges {
     this.#merging = parts.merging
     this.#green = parts.green
     this.#checker = parts.checker
+    this.#order = parts.order ?? null
     this.#whyNot = parts.whyNot
     this.#note = parts.note
     this.#pollMs = parts.pollMs ?? POLL_MS
@@ -577,9 +594,13 @@ export class OwnMerges {
     const card = new MergeCard(found, (merge) => this.#store.append(turn, { type: 'merge', runId, merge }), {
       unasked: true,
     })
-    const verified = this.#verify(turn, found, { tree: first.tree, rules, known, card, signal })
+    const live = { holds: false, says: rules.live }
+    const verified = this.#verify(turn, found, { tree: first.tree, rules, known, card, signal, live })
     const bars = await verified.catch(unchecked)
+    // The next one that goes live looks at the main branch as this merge left it.
+    const isOver = () => live.holds && this.#goesLive.delete(found.repo)
     if (bars) {
+      isOver()
       for (const step of card.merge.steps)
         if (step.state === 'running') card.step({ ...step, state: 'failed', text: 'did not end' })
       const answer = not(bars)
@@ -588,13 +609,22 @@ export class OwnMerges {
       return answer
     }
     // From here on GitHub merges, whatever is stopped: it is written down first, also when the engine ends.
-    const going = this.#merging.putIn(turn, found, card).then(async (refused): Promise<Answer> => {
-      if (refused === null) return { told: await this.#record(turn, found, card) }
+    const order = live.says === null ? null : this.#orderFor(turn)
+    if (live.says !== null && !order) {
+      isOver()
+      card.end('left', NO_ORDER.why)
+      return not(NO_ORDER)
+    }
+    const going = this.#merging.putIn(turn, found, card, order?.words).then(async (refused): Promise<Answer> => {
+      if (refused === null) return { told: await this.#record(turn, found, card, live.says) }
       card.end('left', refused)
       return not({ why: refused })
     })
     this.#going.add(going)
-    return await going.finally(() => this.#going.delete(going))
+    return await going.finally(() => {
+      this.#going.delete(going)
+      isOver()
+    })
   }
 
   /** What GitHub says of the pull request now. It may fail to answer for a while, or not know a new commit yet. */
@@ -607,6 +637,12 @@ export class OwnMerges {
         await pause(this.#pollMs, signal)
       }
     }
+  }
+
+  /** The order of the user to finish everything, where it covers the task of a turn, else `null`. */
+  #orderFor({ chatId }: Turn): Order | null {
+    const order = this.#order?.forTask(chatId) ?? null
+    return order && 'why' in order ? null : order
   }
 
   /** What bars a merge into the main branch at `tip`, and which workflows it is held to. `known`: files of commits. */
@@ -632,7 +668,7 @@ export class OwnMerges {
       }))
     if (changed !== null) {
       const why = `Pull request #${pr.number} changes ${changed}, which decides how it is checked or goes live.`
-      return { tip, why, from, needed: [] }
+      return { live: null, tip, why, from, needed: [] }
     }
     const files = { tip: atTip, head: atHead, parted }
     const { why, workflows } = await goesLive(this.#github, { repo, base, tip, head, files })
@@ -640,7 +676,55 @@ export class OwnMerges {
       const event = runsForEachPull(workflow, { base, head: pr.headRefName })
       return event ? [{ path: workflow.path, name: workflow.name, event }] : []
     })
-    return { tip, why, from, needed }
+    if (why === null) return { live: null, tip, why, from, needed }
+    const order = this.#order?.forTask(turn.chatId) ?? null
+    if (!order || 'why' in order) return { live: null, tip, why: order ? `${why} ${order.why}` : why, from, needed }
+    const taken = await takesData({
+      ...{ parted, head: atHead },
+      textAt: (path, side) => this.#github.textAt(repo, path, side === 'head' ? head : commit),
+    })
+    if (taken === null) return { live: why, tip, why: null, from, needed }
+    const takes = `${why} And ${taken} changes a database so that data may be gone or written over, which no revert brings back, so your word to finish everything does not cover it. Write in its chat that you want exactly this.`
+    return { live: null, tip, why: takes, from, needed }
+  }
+
+  /**
+   * Waits until the main branch is well after what went live last, and nothing else goes live there by the order of the
+   * user. Gives why not, else `null`: then no other one goes live there until this one is over.
+   */
+  async #afterTheLast(
+    { repo, pr, base }: Found,
+    { card, signal, live }: { card: MergeCard; signal: AbortSignal; live: { holds: boolean } },
+  ): Promise<Not | null> {
+    if (!this.#order) return NO_ORDER
+    const wait = async (text: string) => {
+      card.step({ kind: 'merge', state: 'running', text })
+      await pause(this.#pollMs, signal)
+    }
+    const began = Date.now()
+    const isLate = () => Date.now() - began >= this.#waitMs
+    while (!live.holds) {
+      if (signal.aborted) return STOPPED
+      if (!this.#goesLive.has(repo)) {
+        this.#goesLive.add(repo)
+        live.holds = true
+      } else if (isLate()) return { why: 'Another change of this repository still went live after an hour.' }
+      else await wait('waits for another one that goes live')
+    }
+    for (;;) {
+      const main = await this.#order.mainNow(repo, base)
+      if (signal.aborted) return STOPPED
+      if (main.is === 'well') return null
+      if (main.is === 'waits') {
+        if (isLate()) return { why: `${main.why} It did after an hour too.` }
+        await wait(`waits for ${base}, where the last one goes live`)
+        continue
+      }
+      // What was opened after that may be what mends it, or takes it back.
+      const opened = Date.parse(String(await this.#github.look(repo, `pulls/${pr.number}`, '.created_at')))
+      if (opened > main.since) return null
+      return { why: `${main.why} Nothing else goes live there until that is mended.`, work: mendFirst(main.why, base) }
+    }
   }
 
   /**
@@ -650,9 +734,16 @@ export class OwnMerges {
   async #verify(
     turn: Turn,
     found: Found,
-    parts: { tree: string; rules: Rules; known: Map<string, Promise<Files>>; card: MergeCard; signal: AbortSignal },
+    parts: {
+      tree: string
+      rules: Rules
+      known: Map<string, Promise<Files>>
+      card: MergeCard
+      signal: AbortSignal
+      live: { holds: boolean; says: string | null }
+    },
   ): Promise<Not | null> {
-    const { tree, known, card, signal } = parts
+    const { tree, known, card, signal, live } = parts
     let { rules } = parts
     const green = await this.#green(turn, { base: found.base, from: rules.from, signal, step: card.step })
     if (signal.aborted) return STOPPED
@@ -663,12 +754,14 @@ export class OwnMerges {
     // Whether nothing goes live was asked before all of this, and somebody may have put the repository on a host since.
     let isFresh = false
     for (let agreedTo = -1; ; ) {
+      const last = live.holds ? await this.#afterTheLast(found, { card, signal, live }) : null
+      if (last) return last
       const green = await this.#untilGreen(turn, found, { needed: rules.needed, card, signal })
       if ('why' in green) return green
       if (agreedTo !== this.#lastRead(turn)) {
         card.step({ kind: 'merge', state: 'running', text: 'an independent check looks at it' })
         const read = this.#lastRead(turn)
-        const check = await this.#check(turn, found, signal)
+        const check = await this.#check(turn, found, rules.live, signal)
         if (signal.aborted) return STOPPED
         if (check.says !== 'yes') {
           card.step({ kind: 'merge', state: 'failed', text: 'the independent check did not agree' })
@@ -679,8 +772,15 @@ export class OwnMerges {
       } else if (!isFresh || green.waited || green.now.main.tip !== rules.tip) {
         rules = await this.#rulesAt(turn, green.now.main.tip, found, known)
         if (rules.why !== null) return { why: rules.why }
+        // What the check agreed to was another merge, where only by now something goes live with it.
+        if ((live.says === null) !== (rules.live === null)) agreedTo = -1
+        live.says = rules.live
         isFresh = true
-      } else return this.#over(turn, signal, found)
+      } else if (rules.live !== null && !live.holds) {
+        const last = await this.#afterTheLast(found, { card, signal, live })
+        if (last) return last
+        isFresh = false
+      } else return this.#over(turn, signal, found) ?? (rules.live === null || this.#orderFor(turn) ? null : NO_ORDER)
     }
   }
 
@@ -725,7 +825,7 @@ export class OwnMerges {
   }
 
   /** Whether what the user wrote themselves has nothing against it, by an agent that sees nothing of the task. */
-  async #check(turn: Turn, found: Found, signal: AbortSignal): Promise<BotCheck> {
+  async #check(turn: Turn, found: Found, live: string | null, signal: AbortSignal): Promise<BotCheck> {
     const { chatId } = this.#store.getBot()
     const ofBot = chatId && this.#store.findChat(chatId)?.lastTurn
     const everything = this.#store.handedEverything()
@@ -735,12 +835,19 @@ export class OwnMerges {
       ...{ chatId: turn.chatId, category: 'push' as const, title: MERGE_PULL, also: [], backup: null },
       detail: lineOf(found),
     }
-    const why = `You handed everything over on ${clock(everything.at)}, ${until}, and with it that Vecdo merges a task’s own pull request into the main branch once everything is green and nothing goes live with it. Vecdo itself has checked both for this commit, and runs the command itself.`
-    return this.#checker.check(ofBot, command, signal, { by: 'user', isKind: true, everywhere: true, why })
+    const order = this.#orderFor(turn)
+    const what = 'and with it that Vecdo merges a task’s own pull request into the main branch once everything is green'
+    const why =
+      live === null || !order
+        ? `You handed everything over on ${clock(everything.at)}, ${until}, ${what} and nothing goes live with it. Vecdo itself has checked both for this commit, and runs the command itself.`
+        : `You handed everything over on ${clock(everything.at)}, ${until}, ${what}. Vecdo itself has checked that for this commit, and runs the command itself. This one goes live with it: ${live} ${this.#order?.factsOf(order).join(' ')}`
+    // More than it reads is no order any more (`forTask`).
+    const since = order && { at: order.at, since: this.#order?.since(order) ?? 0 }
+    return this.#checker.check(ofBot, command, signal, { by: 'user', isKind: true, everywhere: true, why }, null, since)
   }
 
   /** Writes down what was merged, with what was checked and how it is taken back. Gives what its agent is told. */
-  async #record(turn: Turn, found: Found, card: MergeCard): Promise<string> {
+  async #record(turn: Turn, found: Found, card: MergeCard, live: string | null): Promise<string> {
     const { repo, pr, base, head } = found
     const after = await this.#github.pullNow(repo, pr.number).catch(() => null)
     const commit = after?.mergeCommit ?? null
@@ -749,7 +856,7 @@ export class OwnMerges {
     const said = (kind: string) => steps.find((step) => step.kind === kind)?.text ?? ''
     const name = inLine(this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId).name, 80)
     this.#note(
-      `Merged #${pr.number} of "${name}" into ${base}${commit ? `, as ${commit.slice(0, 10)}` : ''}. Green on exactly ${head.slice(0, 10)}: Vecdo's checks (${said('checks')}), a review of all of it, and GitHub (${said('github')}). The independent check agreed, and as far as GitHub shows nothing went live. ${wayBack(method, commit)}`,
+      `Merged #${pr.number} of "${name}" into ${base}${commit ? `, as ${commit.slice(0, 10)}` : ''}. Green on exactly ${head.slice(0, 10)}: Vecdo's checks (${said('checks')}), a review of all of it, and GitHub (${said('github')}). The independent check agreed, and ${live === null ? 'as far as GitHub shows nothing went live.' : `it goes live by your word to finish everything: ${live}`} ${wayBack(method, commit)}`,
       turn.chatId,
     )
     // It waits for the user no more, also where another line asked for it before, or they let its task do it meanwhile.
@@ -760,6 +867,7 @@ export class OwnMerges {
       // Vecdo merges outside every guard, so also one that was asked to run there.
       if (asked && isAbout(asked, found)) this.#store.settleRun(chatId, detail, aside?.folder ?? null, true, 'well')
     }
-    return mergedItself({ number: pr.number, base, head, commit })
+    const told = mergedItself({ number: pr.number, base, head, commit })
+    return live === null ? told : `${told} ${goesLiveNow(base)}`
   }
 }

@@ -16,6 +16,8 @@ import {
   askedText,
   CHECKER_INSTRUCTIONS,
   checkText,
+  ORDER_INSTRUCTIONS,
+  orderText,
   type RuleTold,
   untrusted,
   WIDENS_INSTRUCTIONS,
@@ -36,6 +38,9 @@ const CHECK_MS = 2 * 60_000
 /** How much of what the user wrote it reads, of the chat of the bot and of the task: the newest. */
 const WORDS = 12
 const LETTERS = 8_000
+/** All that they wrote since an order of theirs to finish everything has to fit into this (standing-order.ts). */
+const LETTERS_SINCE = 24_000
+const TOO_MUCH = 'You wrote more since then than a check reads, so say once more what you want.'
 /** Who gives a task its work, for the check, and how many tokens of each message it reads. */
 const GAVE: Partial<Record<ReturnType<typeof writerOf>, string>> = {
   user: 'The owner',
@@ -116,8 +121,9 @@ export class Checker {
   /**
    * Whether a command is what the user asked for, does what its kind says and sends nothing out. `turn`: the turn of
    * Vecdo Bot, for which what it uses counts. `rule`: what the user's own answers made of it, by which it goes on
-   * without a question. `script`: all that it runs, where Vecdo cannot read that first. Never fails: what goes wrong is
-   * unsure.
+   * without a question. `script`: all that it runs, where Vecdo cannot read that first. `order`: when their
+   * order to finish everything was, and how many messages they wrote to the bot since then, all of which it reads. Never
+   * fails: what goes wrong is unsure.
    */
   async check(
     turn: Turn,
@@ -125,12 +131,15 @@ export class Checker {
     stop: AbortSignal,
     rule: RuleTold | null = null,
     script: Script | null = null,
+    order: { at: number; since: number } | null = null,
   ): Promise<BotCheck> {
     const worker = this.#worker(stop)
     if ('says' in worker) return worker
     // Of a task that another chat split off, the user may have said there what they want.
-    const main = script && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
-    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId])
+    const main =
+      (script || order) && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
+    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId], order)
+    if (!words) return unsure(TOO_MUCH)
     if (!words.written) return unsure('You wrote nothing that it could be compared with.')
     return this.#ask(turn, worker, CHECKER_INSTRUCTIONS, this.#text(decision, words, rule, script), stop)
   }
@@ -140,25 +149,63 @@ export class Checker {
    * sees these words, what they answered with them, and what would be done as the engine says it, and nothing of what the
    * agent read or why it wants it. A yes has to name the words that ask for it, which the engine finds in what they wrote.
    * `own` of a message: only what they may have asked for, where the words of an agent are in it (whose-words.ts).
+   * `from`: all that they wrote since then has to fit, as with an order of theirs that is no more specific.
    * `own`: the login of the task that wants it, for when Vecdo Bot has none. Never fails: what goes wrong is unsure.
    */
   async asked(
     turn: Turn,
-    told: Omit<AskedTold, 'words' | 'heard'> & { words: (Written & { id: string; own?: string })[]; heard: Written[] },
+    told: Omit<AskedTold, 'words' | 'heard'> & {
+      words: (Written & { id: string; own?: string })[]
+      heard: Written[]
+      from?: number | null
+    },
     own: { accountId: string; model: string } | null = null,
   ): Promise<AskedCheck> {
     const { signal } = new AbortController()
     const worker = this.#worker(signal, own)
     if ('says' in worker) return { ...worker, from: null }
-    const text = (words: Written[]) => wordsIn(words.map((one) => this.#store.quoted(turn.chatId, one)))
-    const words = text(told.words)
+    const text = (words: Written[]) =>
+      wordsIn(
+        words.map((one) => this.#store.quoted(turn.chatId, one)),
+        told.from ?? null,
+      )
+    const [words, heard] = [text(told.words), text(told.heard)]
+    if (words === null || heard === null) return { ...unsure(TOO_MUCH), from: null }
     if (!words) return { ...unsure('You wrote nothing that it could be compared with.'), from: null }
-    const given = askedText({ ...told, words, heard: text(told.heard) })
+    const given = askedText({ ...told, words, heard })
+    return this.#names(turn, worker, ASKED_INSTRUCTIONS, given, told.words)
+  }
+
+  /**
+   * Whether what the user wrote to the bot in this turn is an order to finish everything, without a name of anything
+   * (standing-order.ts). It sees only that and what they had read before it. As `asked`, a yes has to name their words.
+   */
+  async orders(
+    turn: Turn,
+    told: { words: (Written & { id: string; own: string })[]; answered: string | null },
+  ): Promise<AskedCheck> {
+    const worker = this.#worker(new AbortController().signal)
+    if ('says' in worker) return { ...worker, from: null }
+    const quoted = told.words.map((one) => this.#store.quoted(turn.chatId, one))
+    const words = wordsIn(quoted, Math.min(...told.words.map((one) => one.at)))
+    if (!words) return { ...unsure(TOO_MUCH), from: null }
+    return this.#names(turn, worker, ORDER_INSTRUCTIONS, orderText({ words, answered: told.answered }), told.words)
+  }
+
+  /** Asks it, and which of the `words` it names for a yes, which has to stand in what the user wrote themselves. */
+  async #names(
+    turn: Turn,
+    worker: Works,
+    instructions: string,
+    given: string,
+    words: readonly (Written & { id: string; own?: string })[],
+  ): Promise<AskedCheck> {
     let said = ''
-    const check = await this.#ask(turn, worker, ASKED_INSTRUCTIONS, given, signal, (answer) => (said = answer))
+    const { signal } = new AbortController()
+    const check = await this.#ask(turn, worker, instructions, given, signal, (answer) => (said = answer))
     if (check.says !== 'yes') return { ...check, from: null }
     const asks = plainly(wordsOf(said))
-    const from = told.words.findLast((one) => asks !== '' && plainly(one.own ?? one.text).includes(asks))
+    const from = words.findLast((one) => asks !== '' && plainly(one.own ?? one.text).includes(asks))
     if (!from) return { ...unsure('It did not say which words of yours ask for it.'), from: null }
     return { ...check, from: from.id }
   }
@@ -239,23 +286,18 @@ export class Checker {
 
   /**
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
-   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for.
+   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. With an
+   * `order` of theirs all since then, of the first chat so many messages more: `null` when that is more than it reads.
    */
-  #words(chatIds: string[]): { written: string; heard: string } {
-    const said = [...new Set(chatIds)].flatMap((id) =>
-      this.#store.ownerWords(id, WORDS).map((word) => {
+  #words(chatIds: string[], order: { at: number; since: number } | null): { written: string; heard: string } | null {
+    const said = [...new Set(chatIds)].flatMap((id, n) =>
+      this.#store.ownerWords(id, WORDS + (n === 0 ? (order?.since ?? 0) : 0)).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.saidBefore({ id: word.turnId, chatId: id }, AGENTS))
         return { ...word, text: this.#store.quoted(id, shown) }
       }),
     )
-    const parts: { byVoice: boolean; part: string }[] = []
-    let letters = 0
-    for (const { at, text, byVoice } of said.toSorted((a, b) => b.at - a.at)) {
-      const part = `(${clock(at)}) ${withoutSecrets(text).trim()}`
-      letters += part.length
-      if (letters > LETTERS && parts.length > 0) break
-      parts.push({ byVoice, part: part.slice(0, LETTERS) })
-    }
+    const parts = fitting(said, order?.at ?? null)
+    if (!parts) return null
     const those = (voice: boolean) => parts.flatMap(({ byVoice, part }) => (byVoice === voice ? [part] : []))
     return {
       written: those(false).toReversed().join('\n\n'),
@@ -338,18 +380,34 @@ export class Checker {
   }
 }
 
-/** What they wrote, the oldest first, as much of the newest as fits. */
-function wordsIn(words: readonly Written[]): string {
-  const parts: string[] = []
-  let letters = 0
-  for (const { at, text } of words.toSorted((a, b) => b.at - a.at)) {
-    const part = `(${clock(at)}) ${withoutSecrets(text).trim()}`
-    letters += part.length
-    if (letters > LETTERS && parts.length > 0) break
-    parts.push(part.slice(0, LETTERS))
+/**
+ * The newest messages that fit, the newest first, each as a check reads it. `from`: all since then has to be there and
+ * whole, else it gives `null`, so that no "but not that one" is ever left out without a sign.
+ */
+export function fitting<T extends Written>(words: readonly T[], from: number | null): (T & { part: string })[] | null {
+  const parts: (T & { part: string })[] = []
+  const letters = { since: 0, before: 0 }
+  for (const one of words.toSorted((a, b) => b.at - a.at)) {
+    const part = `(${clock(one.at)}) ${withoutSecrets(one.text).trim()}`
+    if (from !== null && one.at >= from) {
+      letters.since += part.length
+      if (letters.since > LETTERS_SINCE) return null
+      parts.push({ ...one, part })
+      continue
+    }
+    letters.before += part.length
+    if (letters.before > LETTERS && parts.length > 0) break
+    parts.push({ ...one, part: part.slice(0, LETTERS) })
   }
-  return parts.toReversed().join('\n\n')
+  return parts
 }
+
+/** What they wrote, the oldest first, as much as fits (`fitting`). */
+const wordsIn = (words: readonly Written[], from: number | null = null): string | null =>
+  fitting(words, from)
+    ?.map(({ part }) => part)
+    .toReversed()
+    .join('\n\n') ?? null
 
 /** Letters and digits alone, so that a quote is found also with other spaces, quotation marks or capitals. */
 const plainly = (text: string) => text.toLowerCase().replaceAll(/[^\p{L}\p{M}\p{N}]+/gu, '')

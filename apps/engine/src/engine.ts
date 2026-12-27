@@ -91,6 +91,7 @@ import { SetAside } from './set-aside.ts'
 import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
+import { StandingOrder } from './standing-order.ts'
 import { type LineTimes, roomIn } from './start-line.ts'
 import { StorageOfData } from './storage.ts'
 import { Store } from './store.ts'
@@ -656,12 +657,17 @@ export async function startEngine(
   hub.useGate(authority)
   taskTools.useGate(authority)
   runner.useAuthority(authority)
+  // Their one word to finish everything, by which also what goes live goes on.
+  const order = new StandingOrder({
+    ...{ store, github, workspaces, checker, bot: vecdoBot, now: options.vecdoBot?.now },
+  })
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
       ...{ bot: vecdoBot, gate: authority, store, workspaces, runner, tasks: taskTools },
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
+      order,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -717,11 +723,12 @@ export async function startEngine(
   decider.useMerging(merging)
   // And what a task asks to merge while the user handed over everything and is not asked.
   const ownMerges = new OwnMerges({
-    ...{ store, github, merging, green, checker, ...options.merging },
+    ...{ store, github, merging, green, checker, order, ...options.merging },
     whyNot: (turn) => authority.whyNotIn(turn),
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
+  decisions.useOrder(order)
   // And what they asked for in their own words is done there, without a press.
   decisions.useWords(
     new TheirWords({ store, checker, now: options.vecdoBot?.now }),

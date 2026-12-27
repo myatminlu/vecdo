@@ -791,6 +791,19 @@ test('what the user took back meanwhile stands in the banner, because it asks th
   expect(rest).toBe('until you take it back · 1 task that you took back asks you as before')
 })
 
+test('the banner says that it merges, deploys and releases too while the user told it to finish everything', () => {
+  const now = { paused: false, taken: null, now: EVENING }
+  const bot = { stopped: null, halted: null, problem: null }
+  const words = (more: object) => bannerWords({ ...bot, ...more }, handed(null), now)
+  expect(words({ order: EVENING })).toEqual({
+    strong: 'Vecdo Bot finishes everything and does not ask you',
+    rest: 'It merges, deploys and releases too · until you take it back',
+  })
+  // Not without it, with an engine from before it, or while the bot is stopped.
+  for (const more of [{}, { order: null }, { order: EVENING, stopped: { at: EVENING } }])
+    expect(words(more as object).strong).not.toContain('finishes')
+})
+
 test('the board begins it and takes it back too, with until when', async () => {
   const board = (bot: VecdoBot) =>
     createElement(app.Board, {

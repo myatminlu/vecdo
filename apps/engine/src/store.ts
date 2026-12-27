@@ -138,6 +138,7 @@ import type { AfterState } from './bot-after.ts'
 import type { Wait } from './bot-waits.ts'
 import { isLeftToAgent } from './instructions.ts'
 import { withoutSecrets } from './masking.ts'
+import type { Order } from './order.ts'
 import { notTheirs } from './reports.ts'
 import {
   accounts,
@@ -294,6 +295,8 @@ export interface BotState {
    * they took back since. It counts only with the signature of their app for exactly that time (`handedEverything`).
    */
   everything: { at: number; until: number | null; kept: string[] } | null
+  /** Their order to finish everything (standing-order.ts), which ends for good with whatever ends it. */
+  order: Order | null
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -339,6 +342,7 @@ const NO_BOT: BotState = {
     halted: null,
     lent: {},
     everything: null,
+    order: null,
   },
 }
 
@@ -744,7 +748,9 @@ export class Store {
   }
 
   changeBot(changes: Partial<BotState>): BotState {
-    const value = { ...this.getBot(), ...changes }
+    // Once they stopped it, or its trip wire did, their order to finish everything is over, also after that.
+    const ends = changes.stopped || changes.halted ? { order: null } : {}
+    const value = { ...this.getBot(), ...changes, ...ends }
     this.#db
       .insert(settings)
       .values({ key: BOT, value })
@@ -1095,7 +1101,7 @@ export class Store {
     const { everything: before } = this.getBot()
     const { time, turnedOff } = this.getAway()
     this.#db.transaction(() => {
-      this.changeBot({ everything })
+      this.changeBot({ everything, ...(everything?.at === before?.at ? {} : { order: null }) })
       if (everything && everything.at !== before?.at) {
         // What went wrong in a time before it, and what they never looked at, is still told.
         const since = time?.since ?? everything.at
@@ -1455,6 +1461,7 @@ export class Store {
     if (takesTime) for (const { what } of settingSubjects('answerAfter', null)) this.removeGranted(what)
     // What turned full permission on before grants nothing once it was turned off without a signature (levels.ts).
     if (changes.fullPermission === false) {
+      if (this.getBot().order) this.changeBot({ order: null })
       const [off] = settingSubjects('fullPermission', false)
       if (off && !this.isGranted(off)) this.removeGranted(off.what)
     }
