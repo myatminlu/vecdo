@@ -3,7 +3,7 @@ import type { Socket } from 'node:net'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { RequestError } from '@vecdo/protocol'
+import { RequestError, type SignInState } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
 import { withoutSecrets } from './masking.ts'
 import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
@@ -106,7 +106,16 @@ export class AgentProcess {
   }
 
   send(message: unknown): void {
-    this.#child.stdin.write(`${JSON.stringify(message)}\n`)
+    this.write(JSON.stringify(message))
+  }
+
+  write(line: string): void {
+    this.#child.stdin.write(`${line}\n`)
+  }
+
+  /** What it says as it comes, also what is no whole line yet, like a question that waits for its answer. */
+  hear(heard: (said: string, from: 'stdout' | 'stderr') => void): void {
+    for (const from of ['stdout', 'stderr'] as const) this.#child[from].on('data', (data) => heard(String(data), from))
   }
 
   /** How the CLI ended: its exit code, `null` while it runs or when it was stopped. */
@@ -145,24 +154,34 @@ export interface LoginEnd {
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it. A browser that refuses the account says so to the user alone: the CLI goes on waiting
- * then, for `waitMs` at most.
+ * then, for `waitMs` at most. `byCode`: the way with a code, for a CLI that has one.
  */
 export async function runLogin(
   command: string[],
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
   waitMs = LOGIN_TIMEOUT_MS,
+  byCode?: LoginCode,
 ): Promise<LoginEnd> {
   signal?.throwIfAborted()
   // The browser that it may open is the user's, and would keep a lower priority for as long as it runs.
   const login = new AgentProcess(command, { cwd: homedir(), env, givesWay: false })
-  const stop = () => login.kill(KILL_LOGIN_AFTER_MS)
+  const stop = () => {
+    byCode?.end()
+    login.kill(KILL_LOGIN_AFTER_MS)
+  }
   let waited: number | null = null
-  const timer = setTimeout(() => {
-    waited = waitMs
-    stop()
-  }, waitMs)
+  let timer: NodeJS.Timeout | undefined
+  const wait = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      waited = waitMs
+      stop()
+    }, waitMs)
+  }
+  wait()
   signal?.addEventListener('abort', stop, { once: true })
+  byCode?.begin(login, { stop, wait })
   // The address of the page, in case the browser did not open, and why it failed.
   const said: string[] = []
   try {
@@ -171,17 +190,148 @@ export async function runLogin(
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', stop)
+    byCode?.end()
   }
-  return { code: login.exitCode, said: [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n'), waited }
+  if (byCode?.failure) throw byCode.failure
+  const words = [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n')
+  return { code: login.exitCode, said: byCode ? byCode.hide(words) : words, waited }
+}
+
+/** So long a CLI that said something about a code may take to end, before that means that it waits for another one. */
+const REFUSED_AFTER_MS = 1_500
+/** How much of what a CLI says is looked at for the page with a code. */
+const SAID_KEPT = 16_000
+
+interface CodeWay {
+  /** The agent, as the user knows it. */
+  name: string
+  /** The page that shows a code, in what the CLI has said, once it asks for one. `null` until then, or for ever. */
+  pageIn: (said: string) => string | null
+  open: (page: string) => Promise<void>
+  /** The user asked for a code before and is not signed in yet: the page with a code opens at once. */
+  asked: boolean
+}
+
+/**
+ * The other way through a sign-in that waits for the browser, for one that cannot come back to this computer: the CLI
+ * also names a page that shows a code, and reads that code from its input. It is the same run of the CLI, which takes
+ * what comes first and nothing after it, so the browser may still come back. The code is only for that one program, which
+ * alone has the secret that belongs to it: it is in the memory of the engine until the program ends, and nowhere else.
+ */
+export class LoginCode {
+  /** How the sign-in gets its answer. `null` while only the browser can give it, and when it does not wait any more. */
+  state: SignInState | null = null
+  /** Whether the user went on with a code. */
+  used = false
+  /** Why its page could not be opened at once, which ended the sign-in. */
+  failure: Error | null = null
+  readonly #way: CodeWay
+  #run: { login: AgentProcess; stop: () => void; wait: () => void } | null = null
+  #page: string | null = null
+  #said = ''
+  /** The codes that the CLI got, and their halves, which nothing that it says may show. */
+  readonly #given: string[] = []
+  /** Told what the CLI says about the code that it has, `null` when it ended. */
+  #answer: ((refusal: string | null) => void) | null = null
+  #refusal = ''
+  #settles: NodeJS.Timeout | undefined
+
+  constructor(way: CodeWay) {
+    this.#way = way
+  }
+
+  /** For `runLogin`: `stop` ends the program, and `wait` begins the time anew that it may wait for the user. */
+  begin(login: AgentProcess, { stop, wait }: { stop: () => void; wait: () => void }): void {
+    this.#run = { login, stop, wait }
+    login.hear((said, from) => {
+      if (this.#answer && from === 'stderr') this.#refused(said)
+      if (this.#page || !this.#run) return
+      this.#said = (this.#said + said).slice(-SAID_KEPT)
+      this.#page = this.#way.pageIn(this.#said)
+      if (!this.#page) return
+      this.state = { by: 'browser', why: null }
+      if (this.#way.asked)
+        this.use().catch((error: Error) => {
+          this.failure = error
+          stop()
+        })
+    })
+  }
+
+  /** Nothing is taken any more: the program ended, or was told to. */
+  end(): void {
+    this.#run = null
+    this.state = null
+    clearTimeout(this.#settles)
+    this.#answer?.(null)
+  }
+
+  /** The user goes on with a code: its page opens. Nothing when it was opened already. */
+  async use(): Promise<void> {
+    if (!this.#run || !this.#page) throw noneWaits(this.#way.name)
+    if (this.state?.by === 'code') return
+    this.state = { by: 'code', why: 'asked' }
+    try {
+      await this.#way.open(this.#page)
+    } catch (error) {
+      if (this.#run) this.state = { by: 'browser', why: null }
+      throw error
+    }
+    this.used = true
+    this.#run?.wait()
+  }
+
+  /**
+   * Gives the CLI the code, one line as `signInCode` made it. It ends when the CLI does, whose sign-in then says whether
+   * the code was right, and fails when the CLI goes on waiting for another one, with what it said.
+   */
+  async give(code: string): Promise<void> {
+    if (!this.#run || this.state?.by !== 'code') throw noneWaits(this.#way.name)
+    if (this.#answer) throw new RequestError('busy', 'The code before this one is still checked.')
+    this.#given.push(...[code, ...code.split('#')].flatMap((part) => [part, encodeURIComponent(part)]))
+    this.#refusal = ''
+    const answer = Promise.withResolvers<string | null>()
+    this.#answer = answer.resolve
+    this.#run.login.write(code)
+    const refusal = await answer.promise.finally(() => (this.#answer = null))
+    if (refusal !== null) throw new RequestError('invalid', refusal || 'That code was not taken. Copy it again.')
+  }
+
+  #refused(said: string): void {
+    this.#refusal += said
+    clearTimeout(this.#settles)
+    this.#settles = setTimeout(() => this.#answer?.(lastWords(this.hide(this.#refusal))), REFUSED_AFTER_MS)
+  }
+
+  hide(said: string): string {
+    const parts = this.#given.filter((part) => part.length >= 4).sort((a, b) => b.length - a.length)
+    return parts.reduce((text, part) => text.replaceAll(part, '…'), said)
+  }
+}
+
+export const noneWaits = (name: string): RequestError =>
+  new RequestError('not_found', `No sign-in of ${name} waits for a code any more. Begin it again.`)
+
+/**
+ * The code as a page shows it, from what the user pasted: one line without spaces, so that nothing of it is more than
+ * that one answer to the CLI. An address is none, like that of a page that did not load, which belongs to a sign-in that
+ * has ended.
+ */
+export function signInCode(pasted: string): string {
+  const code = pasted.replace(/\s+/g, '')
+  if (/^(https?:|localhost|127\.)/i.test(code))
+    throw new RequestError('invalid', 'That is an address. Paste the code that the page shows after you signed in.')
+  if (!/^[\x21-\x7e]{4,2048}$/.test(code)) throw new RequestError('invalid', 'That is not the code of the page.')
+  return code
 }
 
 /**
  * Fails in plain words when the sign-in command of `name` did not come to its end by itself. Whether the login is signed
- * in is asked afterwards: a CLI can also end well without it.
+ * in is asked afterwards: a CLI can also end well without it. `byCode`: whether the user went on with a code.
  */
-export function finishedLogin(name: string, { code, said, waited }: LoginEnd): void {
-  if (waited !== null) throw new RequestError('unauthorized', waitedInVain(name, waited))
-  if (code !== 0) throw new RequestError('unauthorized', didNotFinish(name, said))
+export function finishedLogin(name: string, { code, said, waited }: LoginEnd, byCode = false): void {
+  if (waited !== null) throw new RequestError('unauthorized', waitedInVain(name, waited, byCode))
+  if (code !== 0) throw new RequestError('unauthorized', didNotFinish(name, said, true, byCode))
 }
 
 /** What the browser said is not known: only that nothing came back from it. */
@@ -196,7 +346,7 @@ export const waitedInVain = (name: string, ms: number, byCode = false): string =
  * the user pasted a code, which counts only once.
  */
 export function didNotFinish(name: string, said: string, opened = true, byCode = false): string {
-  const words = lastWords(said)
+  const words = lastWords(said).replace(/\.$/, '')
   const next = !opened
     ? ''
     : byCode

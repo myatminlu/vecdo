@@ -48,7 +48,7 @@ import {
 } from './backups.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { needGit } from './install.ts'
-import { isInside, kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
+import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
   createOwn,
   isOwnFolder,
@@ -59,7 +59,7 @@ import {
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
-import { isWindows, realPath, sshCommand } from './platform.ts'
+import { isInside, isWindows, realPath, sameIn, samePath, sshCommand } from './platform.ts'
 import { execFile, spawn } from './processes.ts'
 import type { Store } from './store.ts'
 import { vecdoChanges } from './turn-git.ts'
@@ -393,7 +393,7 @@ export class Workspaces {
    */
   async cloneProject({ id, url, path, repositoryOf }: Params<'project.clone'>): Promise<Project> {
     const owner = repositoryOf ? this.#store.getProject(repositoryOf) : null
-    if (owner?.repositories.includes(resolve(path))) return owner // the same request again
+    if (owner && sameIn(owner.repositories, path)) return owner // the same request again
     const known = this.#store.listProjects().find((project) => project.id === id)
     if (known) return known
     if (!CLONE_URL.test(url)) throw new RequestError('invalid', `This is not the address of a repository: ${url}`)
@@ -422,13 +422,14 @@ export class Workspaces {
   setRepositories(projectId: string, paths: string[]): Project {
     const project = this.#store.getProject(projectId)
     const own = resolve(project.path)
-    const chosen = [...new Set(paths.map((path) => resolve(path)))]
+    const chosen: string[] = []
     for (const [given, path] of paths.map((given) => [given, resolve(given)] as const)) {
       if (!isAbsolute(given)) throw new RequestError('invalid', `Give the whole path of ${given}`)
       if (!statSync(path, { throwIfNoEntry: false })?.isDirectory())
         throw new RequestError('not_found', `There is no folder ${given}`)
-      if (path === own || path.startsWith(`${own}${sep}`))
-        throw new RequestError('invalid', `${given} is part of ${project.name} already`)
+      if (isInside(own, path)) throw new RequestError('invalid', `${given} is part of ${project.name} already`)
+      // As the project has it, because its tasks know their repositories by that path.
+      if (!sameIn(chosen, path)) chosen.push(sameIn(project.repositories, path) ?? path)
     }
     return this.#store.setRepositories(projectId, chosen)
   }
@@ -867,7 +868,6 @@ export class Workspaces {
   #addFolder(id: string, folder: string): Project {
     const known = this.#store.listProjects().find((project) => project.path === folder)
     if (known) return known
-    const isInside = (parent: string, child: string) => `${child}${sep}`.startsWith(`${parent}${sep}`)
     if (folder === real(homedir()) || dirname(folder) === folder)
       throw new RequestError('invalid', `Choose the folder of the work, not ${folder} as a whole`)
     // Its history would hold Vecdo's own data, which changes all the time.
@@ -926,15 +926,15 @@ export class Workspaces {
   async addRepository(id: string, path: string): Promise<Workspace> {
     const workspace = this.#store.getWorkspace(id)
     const repository = this.#another(this.#store.getProject(workspace.projectId), path)
-    if (workspace.repositories.some((other) => other.repository === repository)) return workspace
+    if (workspace.repositories.some((other) => samePath(other.repository, repository))) return workspace
     await changeable(repository)
     return this.#addRepository(id, repository)
   }
 
   /** One of the other repositories of a project, as the project has it. */
   #another(project: Project, path: string): string {
-    const repository = resolve(path)
-    if (!project.repositories.includes(repository)) {
+    const repository = sameIn(project.repositories, path)
+    if (!repository) {
       throw new RequestError(
         'invalid',
         `${path} is not one of the other repositories of ${project.name}. Add it on the page of the project first.`,
@@ -946,7 +946,7 @@ export class Workspaces {
   #addRepository(id: string, repository: string): Promise<Workspace> {
     return this.#alone(this.#queueOf(repository), async () => {
       const workspace = this.#store.getWorkspace(id)
-      if (workspace.repositories.some((other) => other.repository === repository)) return workspace
+      if (workspace.repositories.some((other) => samePath(other.repository, repository))) return workspace
       // The same branch name as the task's own, when it is free there.
       const own = workspace.branch.startsWith('vecdo/') ? workspace.branch.slice('vecdo/'.length) : null
       const short = own ?? slug(workspace.name, 'task')
@@ -988,7 +988,7 @@ export class Workspaces {
       const name = basename(project.path)
       return { repository: null, name, path, workspace, branch, base, queue: project.id }
     }
-    const other = workspace.repositories.find((known) => known.repository === resolve(repository))
+    const other = workspace.repositories.find((known) => samePath(known.repository, resolve(repository)))
     if (!other) throw new RequestError('not_found', `The task "${workspace.name}" does not change ${repository}`)
     return this.#partOf(workspace, other)
   }

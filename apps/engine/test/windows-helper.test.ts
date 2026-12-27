@@ -1230,6 +1230,9 @@ test.runIf(guarded)('in the guard of Windows git works in the folder of a task t
   expect(inGuard(task, 'add', '-A')).toEqual({ status: 0, said: '' })
   expect(inGuard(task, 'commit', '--quiet', '-m', 'two')).toEqual({ status: 0, said: '' })
   expect(inGuard(task, 'log', '--format=%s')).toEqual({ status: 0, said: 'two\none' })
+  // It reads there too that it does no upkeep, which it is told in the same variable.
+  expect(inGuard(task, 'config', '--get', 'maintenance.auto')).toEqual({ status: 0, said: 'false' })
+  expect(inGuard(task, 'config', '--get', 'gc.auto')).toEqual({ status: 0, said: '0' })
   // A repository that the agent makes in it.
   expect(inGuard(task, 'init', '--quiet', 'nested')).toEqual({ status: 0, said: '' })
   expect(inGuard(join(task, 'nested'), 'status', '--short')).toEqual({ status: 0, said: '' })

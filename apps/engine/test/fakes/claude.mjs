@@ -39,7 +39,10 @@ if (args[0] === 'mcp' && args[1] === 'login') {
 
 if (args[0] === 'auth' && args[1] === 'login') {
   console.log('Opening browser to sign in…')
-  signIn(home, () => home.includes('changed-their-mind') || writeFileSync(join(home, 'signed-in'), ''))
+  // FAKE_OLD_CLI: one that takes no code yet.
+  signIn(home, () => home.includes('changed-their-mind') || writeFileSync(join(home, 'signed-in'), ''), {
+    takesCode: !process.env.FAKE_OLD_CLI,
+  })
   await new Promise(() => {})
 }
 if (args[0] === 'auth' && args[1] === 'logout') signOut(home)

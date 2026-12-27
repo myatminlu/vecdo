@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import iconChat from '../assets/icon-chat.svg'
@@ -37,10 +38,11 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
-import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
+import { fileKey, foldersOf, isSameFile, type TaskFile } from '../panel/files.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, type FileTab, openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
+import { isOfShell } from '../panel/terminal-keys.ts'
 import {
   keepPanelWidth,
   keptPanelWidth,
@@ -468,7 +470,7 @@ export function TaskView({
         folded: cardFolded,
         inWords: hasWords(document.activeElement),
       })
-      if (!key) return
+      if (!key || isOfShell(event, mac)) return
       event.preventDefault()
       if (key === 'stop') return stopIt()
       /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */

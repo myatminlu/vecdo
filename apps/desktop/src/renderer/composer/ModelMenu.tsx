@@ -21,6 +21,7 @@ import modelCodex from '../assets/model-codex.svg'
 import { Icon, logoColour, PauseMark, Tile } from '../parts/parts.tsx'
 import { MARGIN, usePlacement, useSidePlacement } from '../parts/placement.ts'
 import { useSortable } from '../parts/sortable.ts'
+import { onMac } from '../where.ts'
 import {
   accountGroups,
   type Choice,
@@ -212,7 +213,7 @@ export function ModelMenu({
   const modelRow = (model: ModelChoice, index: number, handle: boolean) => {
     const selected = model === current
     const effort = selected ? choice?.effort : effortFor(model.model, remembered(model.key))
-    const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model)) : null
+    const shortcut = main.includes(model) ? shortcutOf(main.indexOf(model), onMac) : null
     const dragged = handle && sortable.isDragged(model.key)
     return (
       <button

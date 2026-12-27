@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { keepData, windowsGuard } from '../src/guard.ts'
@@ -85,13 +85,23 @@ test('git in the guard of Windows takes the folders of the task for the user’s
     writeFileSync(join(forged, '.git'), `gitdir: ${place}\n`)
     expect(told([forged])).toEqual([])
   }
+  // Nor another folder that its agent may write, like that of its caches or of its account, which it made look like one.
+  const caches = join(data, 'caches', 'task')
+  for (const folder of [caches, account]) {
+    rmSync(folder, { recursive: true, force: true })
+    mkdirSync(join(folder, 'admin'), { recursive: true })
+    writeFileSync(join(folder, '.git'), `gitdir: ${join(folder, 'admin')}\n`)
+    writeFileSync(join(folder, 'admin', 'gitdir'), `${join(folder, '.git')}\n`)
+  }
+  expect(told([task, caches, account])).toEqual(named(task))
   // Nor what a link in the place of a task's folder leads to.
   const link = join(data, 'workspaces', 'link')
   linkFolder(theirs, link)
   expect(told([link])).toEqual([])
 })
 
-test('what the user gave git by its variable stays beside the folders of the task', () => {
+// All of it goes by one variable, so what one of them writes must not take away what another one has in it.
+test('git in the guard of Windows reads the folders of the task, that it does no upkeep, and what the user gave it', () => {
   const base = temporaryFolder()
   keepData(join(base, 'data'))
   const task = join(base, 'data', 'workspaces', 'task')
@@ -102,12 +112,33 @@ test('what the user gave git by its variable stays beside the folders of the tas
   onTestFinished(() => {
     vi.unstubAllEnvs()
   })
-  const [, , , file = ''] = windowsGuard('vecdo-windows.exe', join(base, 'policies'))(['codex'], [task])
-  const { environment = {} } = JSON.parse(readFileSync(file, 'utf8')) as { environment?: Record<string, string> }
-  const read = (name: string) =>
-    execFileSync('git', ['config', '--get', name], {
-      ...{ cwd: base, encoding: 'utf8', env: { ...process.env, ...environment } },
-    }).trim()
-  expect(environment.GIT_CONFIG_PARAMETERS).toContain('safe.directory=')
-  expect([read('user.name'), read('core.longpaths')]).toEqual(['A Friend', 'true'])
+  const folder = realPath(task).split(sep).join('/')
+  // As it runs without the network of the engine, and with it, which has variables of its own and the caches of the task.
+  const policies = join(base, 'policies')
+  const through = windowsGuard('vecdo-windows.exe', policies, base, { proxy: '127.0.0.1:1', bin: null })
+  const caching = through.caching?.(task)
+  expect(caching).toBeDefined()
+  for (const guard of [windowsGuard('vecdo-windows.exe', policies), through, caching ?? through]) {
+    /** What git itself answers when it is told as in the guard with these folders to write: only what the variable says. */
+    const read = (writable: string[]) => {
+      const [, , , file = ''] = guard(['codex'], writable)
+      const { environment = {} } = JSON.parse(readFileSync(file, 'utf8')) as { environment?: Record<string, string> }
+      const answer = (...args: string[]) => {
+        const { stdout } = spawnSync('git', ['config', '--show-scope', ...args], {
+          ...{ cwd: base, encoding: 'utf8', env: { ...process.env, ...environment } },
+        })
+        const lines = stdout.split('\n').filter((line) => line.startsWith('command\t'))
+        return lines.map((line) => line.slice('command\t'.length))
+      }
+      return {
+        user: [...answer('--get', 'user.name'), ...answer('--get', 'core.longpaths')],
+        upkeep: [...answer('--get', 'maintenance.auto'), ...answer('--get', 'gc.auto')],
+        safe: answer('--get-all', 'safe.directory'),
+      }
+    }
+    const always = { user: ['A Friend', 'true'], upkeep: ['false', '0'] }
+    expect(read([task])).toEqual({ ...always, safe: [folder, `${folder}/*`] })
+    // Without a folder of a task the rest stays as it is.
+    expect(read([base])).toEqual({ ...always, safe: [] })
+  }
 })

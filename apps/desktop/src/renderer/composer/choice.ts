@@ -124,8 +124,11 @@ export function menuOf(
 export const shownModels = (accounts: Account[], settings: Pick<Settings, 'modelOrder' | 'menuModels'>) =>
   menuOf(modelChoices(accounts, settings.modelOrder), settings.menuModels, undefined).main
 
-/** The shortcut of a place in the menu. The first nine have one, and it never chooses a model by itself. */
-export const shortcutOf = (index: number) => (index < 9 ? `⌃⌘${index + 1}` : null)
+/**
+ * The shortcut of a place in the menu. The first nine have one on a Mac, and it never chooses a model by itself. Elsewhere
+ * its keys are not free: Ctrl and Win with a number are the system's own.
+ */
+export const shortcutOf = (index: number, mac: boolean) => (mac && index < 9 ? `⌃⌘${index + 1}` : null)
 
 /** The order of the menu after the model at `from` is moved to `to`. */
 export function moved(choices: ModelChoice[], from: number, to: number): string[] {

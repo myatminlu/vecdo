@@ -3960,14 +3960,15 @@ export const methods = {
   'account.stopLogin': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * How the sign-in of an account that waits gets its answer. `null` when none waits, or when only the browser can give
-   * it, as for every agent but Antigravity on Windows.
+   * it, as for Codex, and for Antigravity where it does not run on Windows.
    */
   'account.signInState': { params: z.object({ id: Id }), result: SignInState.nullable() },
-  /** The browser of the user does not come back: the sign-in that waits goes on with a new page, which shows a code. */
+  /** The browser of the user does not come back: the sign-in that waits goes on with another page, which shows a code. */
   'account.signInByCode': { params: z.object({ id: Id }), result: z.object({}) },
   /**
    * The code that the page shows, for the CLI that waits for it, and for nothing else: Vecdo stores and logs it nowhere.
-   * Whether it was right says the answer of the `account.login` that waits.
+   * Whether it was right says the answer of the `account.login` that waits. An error of this one says what is wrong with
+   * a code that the CLI did not take, while the sign-in goes on waiting for another one.
    */
   'account.signInCode': { params: z.object({ id: Id, code: z.string().min(1).max(4096) }), result: z.object({}) },
   /**
