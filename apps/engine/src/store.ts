@@ -187,7 +187,7 @@ import {
 import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { botRules, closedFor } from './vecdo-bot-rules.ts'
-import { isOwners, type Wrote } from './whose-words.ts'
+import { isOwners, ownWords, typedBy, type Wrote } from './whose-words.ts'
 
 const MIGRATIONS = fileURLToPath(new URL('../drizzle', import.meta.url))
 
@@ -298,6 +298,10 @@ export interface BotState {
   everything: { at: number; until: number | null; kept: string[] } | null
   /** Their order to finish everything (standing-order.ts), which ends for good with whatever ends it. */
   order: Order | null
+  /** The messages that gave such an order, the newest last: once it is over, they ask only for what they name. */
+  ordered: string[]
+  /** When they took back what they had written to it, with Stop on it or "Take everything back". */
+  noAt: number | null
 }
 
 /** What says that something is handed to Vecdo Bot, and until when. */
@@ -343,7 +347,7 @@ const NO_BOT: BotState = {
     halted: null,
     lent: {},
     everything: null,
-    order: null,
+    ...{ order: null, ordered: [], noAt: null },
   },
 }
 
@@ -487,12 +491,20 @@ const CHANGES_CHAT = new Set<TurnEvent['type']>([
   'turn.paused',
 ])
 
+/** All that an agent wrote in a question. */
+const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'detail' | 'about' | 'options'>): string =>
+  [title, detail, about, ...options.flatMap(({ label, description }) => [label, description])]
+    .filter(Boolean)
+    .join('\n')
+
 /** What was written in a chat until its event `last`. `goesOn`: what an agent writes next belongs to the text before. */
 interface WroteIn {
   last: number
   goesOn: boolean
   all: Wrote[]
 }
+/** So many orders to finish everything are remembered, more than are given while their words count. */
+const ORDERS_KEPT = 50
 /** A little longer than words of the user count (their-words.ts), and of so many older turns the answers, in as many chats. */
 const WROTE_MS = 8 * 24 * 60 * 60_000
 const WROTE_TURNS = 500
@@ -764,7 +776,13 @@ export class Store {
   changeBot(changes: Partial<BotState>): BotState {
     // Once they stopped it, or its trip wire did, their order to finish everything is over, also after that.
     const ends = changes.stopped || changes.halted ? { order: null } : {}
-    const value = { ...this.getBot(), ...changes, ...ends }
+    const before = this.getBot()
+    const { order } = changes
+    const ordered = order
+      ? { ordered: [...before.ordered.filter((id) => id !== order.messageId), order.messageId].slice(-ORDERS_KEPT) }
+      : {}
+    const no = changes.stopped?.by === 'user' ? { noAt: changes.stopped.at } : {}
+    const value = { ...before, ...changes, ...ends, ...ordered, ...no }
     this.#db
       .insert(settings)
       .values({ key: BOT, value })
@@ -1115,7 +1133,13 @@ export class Store {
     const { everything: before } = this.getBot()
     const { time, turnedOff } = this.getAway()
     this.#db.transaction(() => {
-      this.changeBot({ everything, ...(everything?.at === before?.at ? {} : { order: null }) })
+      // Not when only its time is over.
+      const isTaken = !everything && before && (before.until === null || now < before.until)
+      this.changeBot({
+        everything,
+        ...(everything?.at === before?.at ? {} : { order: null }),
+        ...(isTaken ? { noAt: now } : {}),
+      })
       if (everything && everything.at !== before?.at) {
         // What went wrong in a time before it, and what they never looked at, is still told.
         const since = time?.since ?? everything.at
@@ -2868,7 +2892,9 @@ export class Store {
       .select({ at })
       .from(events)
       .where(and(eq(events.chatId, chatId), ...byUser))
-    return last.orderBy(desc(events.seq)).limit(1).get()?.at ?? 0
+    const { chatId: bot, noAt } = this.getBot()
+    // Its button stops all that it leads, also while no turn of its own runs.
+    return Math.max(last.orderBy(desc(events.seq)).limit(1).get()?.at ?? 0, (chatId === bot && noAt) || 0)
   }
 
   /** Of which marked task a turn of Vecdo Bot had words before it: the first of the surest. */
@@ -4092,19 +4118,22 @@ export class Store {
 
   /**
    * What the user wrote themselves in a chat last, the oldest first: never what Vecdo, the Decider, Vecdo Bot, another
-   * task, an automation or a follow-up wrote in their place. `id`: of the message. `byVoice`: they said it, and Talk
-   * wrote it down.
+   * task, an automation or a follow-up wrote in their place. `since`: all from then on, and so many of those before it.
+   * `id`: of the message. `byVoice`: they said it, and Talk wrote it down.
    */
   ownerWords(
     chatId: string,
     most: number,
+    since: number | null = null,
   ): { id: string; seq: number; at: number; text: string; chips?: TextChip[] | undefined; byVoice: boolean }[] {
+    const those = and(eq(events.chatId, chatId), since === null ? undefined : gte(events.at, since), this.#byUser())
+    const newer = since === null ? 0 : (this.#db.select({ all: count() }).from(events).where(those).get()?.all ?? 0)
     const rows = this.#db
       .select({ event: events.event, at: events.at, seq: events.seq, turnId: events.turnId })
       .from(events)
       .where(and(eq(events.chatId, chatId), this.#byUser()))
       .orderBy(desc(events.seq))
-      .limit(most)
+      .limit(most + newer)
       .all()
     return rows
       .flatMap(({ event, at, seq, turnId }) => {
@@ -5285,7 +5314,7 @@ export class Store {
   /**
    * What agents and the user wrote in a chat before one of its messages, the oldest first, so that the words of an agent
    * in it are told apart (whose-words.ts): all that was written in the last days, also in a turn that still runs, and of
-   * older ones their answers. Of the user only what an app of theirs signed.
+   * older ones their answers, and what agents asked. Of the user only what they typed and an app of theirs signed.
    */
   wroteBefore(chatId: string, seq: number): Wrote[] {
     const known = this.#wrote.get(chatId) ?? this.#wroteLongAgo(chatId)
@@ -5296,7 +5325,7 @@ export class Store {
       if (this.#wrote.size <= WROTE_CHATS) break
       this.#wrote.delete(old)
     }
-    const kinds = ['text.delta', 'turn.started', 'message.added']
+    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked']
     const rows = this.#db
       .select({ seq: events.seq, turnId: events.turnId, event: events.event })
       .from(events)
@@ -5323,12 +5352,18 @@ export class Store {
       known.goesOn = true
       return
     }
+    if (event.type === 'decision.asked') {
+      known.goesOn = false
+      const asked = this.#db.select().from(decisions).where(eq(decisions.id, event.decisionId)).get()
+      known.all.push({ seq, by: 'agent', text: asked ? askedIn(asked) : event.title })
+      return
+    }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return
     known.goesOn = false
     if ((event.byTask || event.byBot) && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
     const id = event.type === 'message.added' ? event.id : turnId
     if (isOwners(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
-      known.all.push({ seq, by: 'user', text: event.text })
+      known.all.push({ seq, by: 'user', text: ownWords(typedBy(event)) })
   }
 
   /** The answers of the turns of a chat that ended long ago, and from which event on all is read. */
@@ -5358,7 +5393,15 @@ export class Store {
       .all()
       .toReversed()
       .flatMap(({ result }) => (result ? [{ seq: 0, by: 'agent' as const, text: result }] : []))
-    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: false, all: answers }
+    const asked = this.#db
+      .select()
+      .from(decisions)
+      .where(and(eq(decisions.chatId, chatId), lt(decisions.createdAt, since)))
+      .orderBy(desc(decisions.createdAt))
+      .limit(WROTE_TURNS)
+      .all()
+      .map((one) => ({ seq: 0, by: 'agent' as const, text: askedIn(one) }))
+    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: false, all: [...asked, ...answers] }
   }
 
   eventAt(chatId: string, seq: number): ChatEvent | undefined {

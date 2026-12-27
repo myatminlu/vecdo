@@ -51,6 +51,8 @@ import {
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
+// A Mac of GitHub was ten times slower than usual on 2026-12-27, and tests of many turns came to a minute there.
+vi.setConfig({ testTimeout: 180_000 })
 const left = timeLeft()
 /** As long as the test may still take: a Mac of GitHub needed more than 20 s for a turn that asks sixteen times. */
 export const PATIENTLY = {

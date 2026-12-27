@@ -1,6 +1,5 @@
 import { expect, test } from 'vitest'
-import { ownWords } from '../src/in-their-place.ts'
-import { type Wrote, whoseWords as whose } from '../src/whose-words.ts'
+import { ownWords, type Wrote, whoseWords as whose } from '../src/whose-words.ts'
 
 // What an agent wrote stands in many messages of the user: before an answer that a card or Reply puts together, and where
 // they copy it. It asks for nothing by itself.

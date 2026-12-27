@@ -1,4 +1,4 @@
-import { findStatus, type TurnEvent } from '@vecdo/protocol'
+import { findStatus, type TextChip, type TurnEvent } from '@vecdo/protocol'
 
 // What a message of the user has of an agent's words. Their app signs all that they send, but not all of it is theirs: an
 // answer in a card, or with Reply, has the point of the agent before it, like "Merge #12? — not yet", and what they copy
@@ -27,7 +27,50 @@ export function isOwners(event: TurnEvent): event is OwnersEvent {
   return !(byVecdo || byDecider || byTask || byBot || byCorrection || resumed || automationId || followUp || woke)
 }
 
-/** What somebody wrote in a chat between two of its messages, and where that began. */
+/**
+ * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
+ * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` gives what
+ * stands in the place of each.
+ */
+export const typed = (
+  { text, chips = [] }: { text: string; chips?: TextChip[] | undefined },
+  gap: (chip: TextChip) => string,
+): string =>
+  chips
+    .toSorted((one, other) => other.at - one.at)
+    .reduce((rest, chip) => `${rest.slice(0, chip.at)}${gap(chip)}${rest.slice(chip.at + chip.length)}`, text)
+
+/** The same for who has to tell what they asked for: each gap says what stands there, with the id of what was picked. */
+export const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
+  typed(message, ({ ref, folder, attachment }) => {
+    if (ref) return `[the ${ref.kind} ${ref.id}]`
+    return folder
+      ? '[a folder that they added]'
+      : attachment
+        ? '[a file that they added]'
+        : '[a secret that they named]'
+  })
+
+/** A quote of so many letters is a text of somebody else, and a shorter one may be a name. */
+const QUOTED = 80
+/**
+ * What they wrote without what they only passed on, like code, a quoted mail or a long text in quotes: the check is told
+ * that these ask for nothing, and it is better not to show it an order that is none.
+ */
+export function ownWords(text: string): string {
+  const cut = '[a text that they passed on]'
+  return text
+    .replace(/```[\s\S]*?(?:```|$)/g, cut)
+    .replace(/^[ \t]*>.*(?:\n[ \t]*>.*)*/gm, cut)
+    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|「[^」]*」/g, (quote) =>
+      quote.length > QUOTED || /\n/.test(quote) ? cut : quote,
+    )
+}
+
+/**
+ * What somebody wrote in a chat between two of its messages, and where that began. Of the user only what they typed: a
+ * name that they picked and a text that they passed on others wrote.
+ */
 export interface Wrote {
   seq: number
   by: 'user' | 'agent'
@@ -85,8 +128,9 @@ export const quoted = (text: string): string =>
 
 /**
  * Tells the words of agents in a message of the user apart. `before`: what was written in that chat before it, the oldest
- * first. What the user wrote there first stays theirs, also when an agent said it after them. `other`: does something
- * with the rest, like cutting out what the user quoted.
+ * first. A whole message of the user stays theirs when they write it once more, also when an agent said it after them,
+ * but not a part of it: an agent may have left out the "not". `other`: does something with the rest, like cutting out what
+ * the user quoted.
  */
 export function whoseWords(
   text: string,
@@ -145,7 +189,10 @@ export function whoseWords(
   return { shown: filled('shown'), own: filled('own'), typed: filled('typed'), about }
 }
 
-/** Where a text has long runs of letters that an agent wrote before, and the user not before that. */
+/** So many letters of a word beside a copy may be the same by chance, like the end of "please" and of "here". */
+const CHANCE = 3
+
+/** Where a text has long runs of letters that an agent wrote before. */
 function runsIn(text: string, before: readonly Wrote[]): { from: number; to: number }[] {
   const { plain, at } = lettersOf(text)
   if (plain.length < COPIED || before.length === 0) return []
@@ -159,9 +206,10 @@ function runsIn(text: string, before: readonly Wrote[]): { from: number; to: num
     if (starts) starts.push(n)
     else windows.set(window, [n])
   }
-  // Of each letter whose it is.
-  const letters: (Wrote['by'] | null)[] = Array.from({ length: plain.length }, () => null)
-  for (const one of before) {
+  // Of each letter which text of an agent had it first.
+  const first: (number | null)[] = Array.from({ length: plain.length }, () => null)
+  for (const [place, one] of before.entries()) {
+    if (one.by !== 'agent') continue
     const wrote = readOf(one).plain
     for (let part = 0; part + PART <= wrote.length; part += PART) {
       if (!parts.has(wrote.slice(part, part + PART))) continue
@@ -169,18 +217,27 @@ function runsIn(text: string, before: readonly Wrote[]): { from: number; to: num
         const window = wrote.slice(n, n + COPIED)
         const starts = windows.get(window)
         if (!starts) continue
-        // Whoever wrote it first. A letter beside words of the user is the same by chance.
         windows.delete(window)
-        for (const start of starts) for (let at = start; at < start + COPIED; at++) letters[at] ??= one.by
+        for (const start of starts) for (let n = start; n < start + COPIED; n++) first[n] ??= place
       }
     }
   }
   const runs: { from: number; to: number }[] = []
-  for (let from = 0; from < letters.length; from++) {
-    if (letters[from] !== 'agent') continue
+  const isInWord = (n: number) =>
+    n > 0 && n < plain.length && /^[\p{L}\p{M}\p{N}]*$/u.test(text.slice(at[n - 1], at[n]))
+  for (let from = 0; from < first.length; from++) {
     let to = from
-    while (letters[to] === 'agent') to++
-    if (to - from >= POINT) runs.push({ from, to })
+    let place = before.length
+    for (; typeof first[to] === 'number'; to++) place = Math.min(place, first[to] ?? place)
+    if (to === from) continue
+    // Exactly a whole message of theirs from before that is what they wrote themselves. Anything less, or one letter
+    // more, may be what an agent made of it.
+    let [start, end] = [from, to]
+    while (start - from < CHANCE && isInWord(start)) start++
+    while (to - end < CHANCE && isInWord(end)) end--
+    const theirs = before.slice(0, place).filter(({ by }) => by === 'user')
+    const isWhole = (piece: string) => theirs.some((one) => readOf(one).plain === piece)
+    if (![plain.slice(from, to), plain.slice(start, end)].some(isWhole)) runs.push({ from, to })
     from = to
   }
   return runs.map(({ from, to }) => ({

@@ -18,7 +18,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { type OwnersEvent, type Whose, type Wrote, whoseWords } from './whose-words.ts'
+import { type OwnersEvent, ownWords, type Whose, type Wrote, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -544,22 +544,6 @@ const ANSWERS = { most: 3, letters: 1_500 }
 /** How many names of other tasks the check gets, and how many steps that were done for the same words. */
 const OTHERS = 40
 const DONE = 8
-
-/** A quote of so many letters is a text of somebody else, and a shorter one may be a name. */
-const QUOTED = 80
-/**
- * What they wrote without what they only passed on, like code, a quoted mail or a long text in quotes: the check is told
- * that these ask for nothing, and it is better not to show it an order that is none.
- */
-export function ownWords(text: string): string {
-  const cut = '[a text that they passed on]'
-  return text
-    .replace(/```[\s\S]*?(?:```|$)/g, cut)
-    .replace(/^[ \t]*>.*(?:\n[ \t]*>.*)*/gm, cut)
-    .replace(/"[^"]*"|“[^”]*”|«[^»]*»|「[^」]*」/g, (quote) =>
-      quote.length > QUOTED || /\n/.test(quote) ? cut : quote,
-    )
-}
 
 /** The times in a request as the clock of the user shows them, for the check: it cannot compare a number with "tomorrow". */
 function timesIn(params: unknown): string[] {

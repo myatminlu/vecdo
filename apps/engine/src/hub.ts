@@ -414,7 +414,7 @@ export class Hub {
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
       const shown = this.#decisions.hideIn(caller.turn, args)
-      const { detail, cut } = toolDetail(shown)
+      const { detail, cut } = toolDetail(shown, args)
       const { name: tool, annotations } = found.tool
       const deletes = annotations?.destructiveHint
       const permission = await this.#decisions.allowTool(caller.turn, `Use ${tool} of ${found.server}`, detail, trust, {
@@ -595,11 +595,20 @@ export class Hub {
   }
 }
 
-/** The arguments of a tool, for its question. `cut`: they are long, so it does not show all of them. */
-export function toolDetail(args: Record<string, unknown>): { detail: string; cut: boolean } {
-  const detail = JSON.stringify(args, null, 2)
-  const cut = detail.length > DETAIL_LENGTH
-  return { detail: cut ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail, cut }
+/**
+ * The arguments of a tool, for its question. `shown`: the same without its passwords and keys, which are hidden before
+ * anything is cut, or half of a key would stay. `cut`: they are long, so it does not show all of them. That goes by what
+ * the tool gets and not by what is left of it, because what looks like a long key may hide anything, and it is cut about
+ * where it would be with that, so that nothing looks whole that is not.
+ */
+export function toolDetail(
+  shown: Record<string, unknown>,
+  args: Record<string, unknown>,
+): { detail: string; cut: boolean } {
+  const detail = JSON.stringify(shown, null, 2)
+  const hidden = Math.max(0, JSON.stringify(args, null, 2).length - detail.length)
+  if (detail.length + hidden <= DETAIL_LENGTH) return { detail, cut: false }
+  return { detail: `${detail.slice(0, Math.max(DETAIL_LENGTH - hidden, DETAIL_LENGTH / 4))}…`, cut: true }
 }
 
 const text = (words: string): CallToolResult => ({ content: [{ type: 'text', text: words }] })

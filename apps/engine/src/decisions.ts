@@ -207,7 +207,7 @@ export class Decisions {
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
   #words: Pick<TheirWords, 'ask' | 'may'> | null = null
-  #order: Pick<StandingOrder, 'look' | 'forTask' | 'since' | 'cancel'> | null = null
+  #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
   #hide: Hiding = (_turn, text) => text
@@ -260,7 +260,7 @@ export class Decisions {
   }
 
   /** Finds whether their order to finish everything covers what goes out. */
-  useOrder(order: Pick<StandingOrder, 'look' | 'forTask' | 'since' | 'cancel'>): void {
+  useOrder(order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'>): void {
     this.#order = order
   }
 
@@ -789,11 +789,15 @@ export class Decisions {
       if (merge && 'why' in merge) asked = merge
       else {
         const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
-        const order = covers && { ...covers.order, since: this.#order?.since(covers.order) ?? 0 }
         asked = await this.#words.ask(turn, {
-          ...{ ...step, order, facts: [...(step.facts ?? []), ...more], named: merge?.named ?? null },
+          ...{
+            ...step,
+            order: covers?.order ?? null,
+            facts: [...(step.facts ?? []), ...more],
+            named: merge?.named ?? null,
+          },
         })
-        const changed = asked && 'words' in asked ? await merge?.still() : null
+        const changed = asked && 'words' in asked ? ((await merge?.still()) ?? (await covers?.goes())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
         const still = covers && this.#order?.forTask(turn.chatId)

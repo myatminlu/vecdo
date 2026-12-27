@@ -72,13 +72,21 @@ function setup({
   turns = {} as Record<string, object[]>,
   /** Their order to finish everything that stands (order.ts). */
   order = null as object | null,
+  /** The messages that gave one, also those that are over. */
+  ordered = [] as string[],
   /** What happens while the check looks. */
   meanwhile = () => {},
 } = {}) {
   const now = { full }
   const store = {
     fullPermissionIn: () => now.full,
-    getBot: () => ({ chatId: BOT, stopped, halted, order }),
+    getBot: () => ({
+      chatId: BOT,
+      stopped,
+      halted,
+      order,
+      ordered: order ? [(order as { messageId: string }).messageId] : ordered,
+    }),
     getSettings: () => ({ fullPermission: now.full }),
     handedEverything: () => (order ? { at: (order as { everythingAt: number }).everythingAt } : null),
     ledByBot: () => led,
@@ -270,14 +278,13 @@ test('their order to finish everything counts for what it covers, and for nothin
   const at = NOW - 9 * 24 * HOUR
   const all = word('Do all that is needed until it is finished.', at)
   const order = { messageId: all.id, words: all.text, at, everythingAt: at - HOUR }
-  const covered = { ...order, since: 2 }
   const outside = { at: NOW - HOUR, what: 'the web' }
   // Longer ago than other words count, and before its agent read a page: what it is done to, no page chose.
   const world = { words: { [BOT]: [all, word('Thanks!', NOW - 5)] }, led: true, order, outside }
   const names = (given: { id: string }[]) => given[0]?.id ?? null
   const covers = setup({ ...world, names })
   const facts = ['A standing order of the owner counts for this.']
-  expect(await covers.ask(step('deploy', { order: covered, facts }))).toEqual({ words: all.text, at })
+  expect(await covers.ask(step('deploy', { order, facts }))).toEqual({ words: all.text, at })
   expect(covers.told()?.words.map(({ text }) => text)).toEqual([`[to Vecdo Bot] ${all.text}`, '[to Vecdo Bot] Thanks!'])
   expect(covers.told()).toMatchObject({ from: at })
   const told = covers.told()?.facts.join('\n')
@@ -300,6 +307,13 @@ test('their order to finish everything counts for what it covers, and for nothin
   const named = setup({ words: { [BOT]: [both] }, led: true, order: { ...own, messageId: both.id, words: both.text } })
   expect(await named.ask()).toEqual({ words: both.text, at: NOW - HOUR })
   expect(named.told()?.facts.join('\n')).toContain('That does not cover this step, as Vecdo found itself')
+  // The same once the order is over: its words are never wider than while it stood.
+  const over = setup({ words: { [BOT]: [recent] }, led: true, ordered: [recent.id] })
+  expect(await over.ask()).toEqual({ why: expect.stringContaining('does not cover this step') })
+  expect(over.asked).not.toHaveBeenCalled()
+  expect(await setup({ words: { [BOT]: [both] }, led: true, ordered: [both.id] }).ask()).toMatchObject({
+    words: both.text,
+  })
   // Words of theirs beside it count as they always do.
   const beside = setup({ words: { [BOT]: [recent], [CHAT]: [word('Deploy it.', NOW - 1)] }, led: true, order: own })
   expect(await beside.ask()).toEqual({ words: 'Deploy it.', at: NOW - 1 })

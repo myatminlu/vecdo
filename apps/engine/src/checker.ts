@@ -128,7 +128,7 @@ export class Checker {
     stop: AbortSignal,
     rule: RuleTold | null = null,
     script: Script | null = null,
-    order: { at: number; since: number } | null = null,
+    order: { at: number } | null = null,
   ): Promise<BotCheck> {
     const worker = this.#worker(stop)
     if ('says' in worker) return worker
@@ -284,11 +284,11 @@ export class Checker {
   /**
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
    * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. With an
-   * `order` of theirs all since then, of the first chat so many messages more: `null` when that is more than it reads.
+   * `order` of theirs all since then, in each chat: `null` when that is more than it reads.
    */
-  #words(chatIds: string[], order: { at: number; since: number } | null): { written: string; heard: string } | null {
-    const said = [...new Set(chatIds)].flatMap((id, n) =>
-      this.#store.ownerWords(id, WORDS + (n === 0 ? (order?.since ?? 0) : 0)).map((word) => {
+  #words(chatIds: string[], order: { at: number } | null): { written: string; heard: string } | null {
+    const said = [...new Set(chatIds)].flatMap((id) =>
+      this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
         return { ...word, text: this.#store.quoted(id, shown) }
       }),

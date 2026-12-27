@@ -154,7 +154,7 @@ test('words that name no pull request never merge one of somebody else', async (
   const asks = async (text: string, named: { number: number; repo: string | null } | null) => {
     const store = {
       fullPermissionIn: () => true,
-      getBot: () => ({ chatId: null, stopped: null, halted: null }),
+      getBot: () => ({ chatId: null, stopped: null, halted: null, ordered: [] }),
       ledByBot: () => false,
       getChat: (id: string) => ({ id, workspaceId: 'w', lastTurn: null }),
       getWorkspace: () => ({ id: 'w', name: 'Shop', branch: 'vecdo/shop', projectId: 'p', leadChatId: null }),

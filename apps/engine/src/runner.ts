@@ -1096,7 +1096,7 @@ export class Runner {
       useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> => {
         if (readOnly) return { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
         const shown = this.#decisions.hideIn(turn, args)
-        const { detail, cut } = toolDetail(shown)
+        const { detail, cut } = toolDetail(shown, args)
         const whole = `${server}: ${tool}\n${JSON.stringify(shown, null, 2)}`
         const reaching = { fate: toolFate(tool, { args }), whole, cut }
         return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, reaching)

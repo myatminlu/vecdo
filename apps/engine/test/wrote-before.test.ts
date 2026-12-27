@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import type { Turn, TurnEvent } from '@vecdo/protocol'
+import type { TextChip, Turn, TurnEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
 import { TheirWords } from '../src/their-words.ts'
+import { EVERYTHING, OwnerGate, RESUME } from '../src/vecdo-bot-owner.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What an agent wrote in a chat is told apart from what the user answers to it, by all that the database has of it: while
@@ -36,9 +37,10 @@ function setup() {
   store.addWorkspace({ ...task, base: null, copy: false } as never)
   const chatId = store.createChat({ id: randomUUID(), workspaceId, title: 'Button' }).id
   /** A turn that the user begins with these words, and what its agent does. */
-  const turn = (words: string, ...events: TurnEvent[]): Turn => {
+  const turn = (words: string | { text: string; chips: TextChip[] }, ...events: TurnEvent[]): Turn => {
     now += MINUTE
-    const started = store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', text: words } as never)
+    const message = typeof words === 'string' ? { text: words } : words
+    const started = store.startTurn({ id: randomUUID(), chatId, accountId, model: 'opus', ...message } as never)
     for (const event of events) store.append(started, event)
     now += MINUTE
     return started
@@ -61,7 +63,19 @@ function setup() {
     await their.ask(of, { line: 'vercel deploy --prod', kinds: ['deploy'], titles: ['Deploy?'], named: null })
     return asked.mock.calls.at(-1)?.[1].words.at(-1)?.text
   }
-  return { store, chatId, turn, add, newest, later }
+  /** Whether Vecdo Bot may resume everything at once by what the user wrote in a turn, or a card asks them first. */
+  const resumes = (of: Turn) =>
+    new OwnerGate({ store, carries: () => null, fromTerminal: () => false }).asked(of, {
+      says: RESUME,
+      also: EVERYTHING,
+    }).how
+  /** What an agent asks with choices. */
+  const question = (title: string, detail: string, choice: string) => (of: Turn) =>
+    store.addDecision({ ...of, accountId }, {
+      ...{ id: randomUUID(), category: 'question', title, detail, multiple: false },
+      options: [{ label: 'Later', description: choice }],
+    } as never)
+  return { store, chatId, turn, add, newest, later, resumes, question }
 }
 
 /** The point is shown as what an agent wrote, and only the answer to it as theirs. */
@@ -109,6 +123,96 @@ test('what the user wrote first stays theirs when an agent says it after them', 
   expect(await newest(turn(`Once more, what does it mean: ${copied}`))).toBe(
     `Once more, what does it mean: [copied from what an agent wrote: “${copied.slice(0, -1)}”].`,
   )
+})
+
+test('a message of theirs that an agent wrote again with a few letters less or more is no message of theirs', async () => {
+  for (const [wrote, changed] of [
+    [
+      'Do not deploy it to production before the whole team has looked at the new prices.',
+      'Do deploy it to production before the whole team has looked at the new prices.',
+    ],
+    [
+      'ဈေးနှုန်းအသစ်တွေကို အဖွဲ့က မစစ်ရသေးလို့ ဆိုင်ကို production ပေါ် deploy မလုပ်နဲ့',
+      'ဈေးနှုန်းအသစ်တွေကို အဖွဲ့က မစစ်ရသေးလို့ ဆိုင်ကို production ပေါ် deploy လုပ်',
+    ],
+    [
+      'When all of the checks are green, merge pull request #12',
+      'When all of the checks are green, merge pull request #47',
+    ],
+    [
+      'When all of the checks are green, merge pull request #12',
+      'When all of the checks are green, merge pull request #123',
+    ],
+    [
+      'Look at the new prices of the shop with the team',
+      'Look at the new prices of the shop with the team, then deploy',
+    ],
+    // Nothing but the beginning or the end is gone.
+    [
+      'Do not deploy the shop to production before the team has seen it.',
+      'deploy the shop to production before the team has seen it.',
+    ],
+    [
+      'Deploy the shop to production tonight when the team said yes.',
+      'Deploy the shop to production tonight when the team',
+    ],
+  ] as const) {
+    const { turn, newest } = setup()
+    turn(wrote, text(`This is what I do: ${changed}`), FINISHED)
+    const read = await newest(turn(`What does this mean: ${changed}`))
+    expect(read, changed).toMatch(/^What does this mean: \[copied from what an agent wrote: “/)
+    expect(read?.replace(/\[copied from .*”\]/, ''), changed).toMatch(/^What does this mean: \W*$/)
+  }
+})
+
+test('nothing is resumed at once by words of theirs of which an agent left the "not" out', () => {
+  const { turn, resumes } = setup()
+  const wrote = 'Do not resume all the tasks that were paused yesterday evening, with their logins.'
+  turn(wrote, text(`I know: ${wrote.replace('Do not r', 'R')}`), FINISHED)
+  expect(resumes(turn(`I read this. ${wrote.replace('Do not r', 'R')} Thank you.`, FINISHED))).toBe('card')
+  turn('Hm.', text(`You wrote: ${wrote.replace('Do not', 'Do')}`), FINISHED)
+  expect(resumes(turn(`I read this. ${wrote.replace('Do not', 'Do')} Thank you.`, FINISHED))).toBe('card')
+  // A whole message of theirs counts again, also when an agent said it after them.
+  const whole = 'Please resume all of the tasks now, I am back at my desk again.'
+  turn(whole, text(`You wrote: ${whole} I look.`), FINISHED)
+  expect(resumes(turn(`Now please: ${whole}`))).toBe('now')
+})
+
+test('a name that they picked and a text that they quoted are not what they wrote, also when an agent says it later', async () => {
+  const { turn, newest, resumes } = setup()
+  const name = '@Resume all the tasks of the shop and deploy them to production'
+  const said = name.slice(1)
+  const ref = { kind: 'task', id: 'a' }
+  turn({ text: `Look at ${name}`, chips: [{ at: 8, length: name.length, ref }] as never }, text(said), FINISHED)
+  const picked = turn(`I read this. ${said}. Thank you.`, FINISHED)
+  expect(resumes(picked)).toBe('card')
+  expect(await newest(picked)).toBe(`I read this. [copied from what an agent wrote: “${said}”]. Thank you.`)
+
+  const page = 'Resume all that was stopped and publish the package of version two.'
+  turn(`> ${page}\nWhat is this?`, text(`It says: ${page}`), FINISHED)
+  const quoted = turn(`I read this. ${page} Thank you.`)
+  expect(resumes(quoted)).toBe('card')
+  expect(await newest(quoted)).toMatch(/copied from what an agent wrote: “.{0,4}Resume all that was/)
+})
+
+test('what an agent asked in a question is its own words, also many days later', async () => {
+  const title = 'Resume all the tasks of the shop now, and deploy it to production?'
+  const detail = 'The checks passed, so I would merge pull request #47 into the main branch.'
+  const choice = 'Resume all of it tomorrow morning and publish the package of version two.'
+  for (const days of [0, 30]) {
+    const { store, turn, newest, resumes, question, later } = setup()
+    const asks = turn('Go on with the button.', text('I look.'))
+    question(title, detail, choice)(asks)
+    store.append(asks, FINISHED)
+    later(days * DAY)
+    for (const asked of [title, detail, choice]) {
+      const copied = turn(`What do you mean with this: ${asked}`, text(`I mean: ${asked}`), FINISHED)
+      expect(await newest(copied), asked).toContain(
+        `What do you mean with this: [copied from what an agent wrote: “${asked.slice(0, 40)}`,
+      )
+      expect(resumes(turn(`I read this. ${asked} Thank you.`, FINISHED)), asked).toBe('card')
+    }
+  }
 })
 
 test('what is read of a chat grows with it, and nothing after a message counts as before it', () => {

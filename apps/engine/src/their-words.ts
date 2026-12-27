@@ -2,16 +2,14 @@ import type { Passed, TextChip, Turn } from '@vecdo/protocol'
 import { answerSubject, wordsSubject, writerOf } from '@vecdo/protocol'
 import type { Checker } from './checker.ts'
 import type { Critical } from './full-permission.ts'
-import { ownWords } from './in-their-place.ts'
 import { withoutSecrets } from './masking.ts'
-import { type Order, orderNow } from './order.ts'
+import type { Order } from './order.ts'
 import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { typedBy } from './vecdo-bot-owner.ts'
-import { quoted, type Whose, whoseWords } from './whose-words.ts'
+import { ownWords, quoted, typedBy, type Whose, whoseWords } from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -76,8 +74,8 @@ export interface TheirStep {
   facts?: readonly string[]
   /** Of a merge that is not of the task's own pull request: only words that name that one count (their-merges.ts). */
   named?: { number: number; repo: string | null } | null
-  /** Their order to finish everything covers it, as standing-order.ts found, with `since` messages to the bot after it. */
-  order?: (Order & { since: number }) | null
+  /** Their order to finish everything covers it, as standing-order.ts found. */
+  order?: Order | null
 }
 
 /** The words that ask for it. */
@@ -105,8 +103,10 @@ interface Counts {
   outside: { first: number; last: number; what: string; names: (one: Said) => boolean } | null
   /** What only words ask for that name it, and which do. `null`: other words may ask for it too. */
   only: { what: string; names: (one: Said) => boolean } | null
-  /** Their order to finish everything, by its message, and whether it covers this step. `null`: there is none. */
-  order: { id: string; covers: boolean; names: (one: Said) => boolean } | null
+  /** Whether words name what the step is done to. */
+  names: (one: Said) => boolean
+  /** The messages that ordered to finish everything, now or before, and the one of them that covers this step. */
+  orders: { all: readonly string[]; covers: string | null }
 }
 
 export class TheirWords {
@@ -234,14 +234,15 @@ export class TheirWords {
   #from(chatId: string, step: TheirStep): Counts {
     // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it.
     const outside = isOnMain(step) || step.order ? null : this.#store.outsideOf(chatId)
-    const order = step.order ?? orderNow(this.#store, this.#now())
     const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     const { projectId } = workspace
     const target = { projectId, project: this.#store.getProject(projectId).name, tasks: [chatId, workspace.id] }
     const { named } = step
     const names = (one: Said) => namesIt({ text: namedIn(one), chips: one.chips }, { ...target, line: step.line })
     return {
-      order: order && { id: order.messageId, covers: Boolean(step.order), names },
+      names,
+      // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
+      orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
       only: named
         ? {
@@ -278,12 +279,11 @@ export class TheirWords {
    * the step, all that they wrote to the bot since then, however long ago that was.
    */
   #said(chatId: string, { order }: Pick<TheirStep, 'order'> = {}): Said[] {
-    const bot = this.#store.getBot().chatId
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     return this.#hears(chatId)
       .flatMap((id): Said[] => [
         ...this.#store
-          .ownerWords(id, WORDS + (order && id === bot ? order.since : 0))
+          .ownerWords(id, WORDS, order?.at)
           .filter((one) => isNow(one) && (one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text))))
           .map((one) => ({ ...one, ...this.#whose(id, one), chatId: id })),
         ...this.#answersIn(id).filter(isNow),
@@ -370,9 +370,9 @@ export class TheirWords {
       ...this.#work(turn),
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(step.facts ?? []),
-      ...(counts.order && !counts.order.covers
+      ...(!step.order && written.some(({ id }) => counts.orders.all.includes(id))
         ? [
-            'The owner ordered Vecdo Bot to finish all that it leads, without naming anything. That does not cover this step, as Vecdo found itself: only words that name exactly this step, and what it is done to, ask for it.',
+            'With one of these messages the owner ordered Vecdo Bot to finish all that it leads, without naming anything. That does not cover this step, as Vecdo found itself, or it is over: only words that name exactly this step, and what it is done to, ask for it.',
           ]
         : []),
       ...(step.order ? this.#mayBeOutside(chatId) : []),
@@ -523,15 +523,14 @@ function isKeptOf(kept: string, text: string): boolean {
 }
 
 /** Why words of theirs cannot ask for a step, for them. `null`: they may. */
-function whyItCounts(one: Said, { no, outside, only, order }: Counts): string | null {
-  const isOrder = order?.id === one.id
+function whyItCounts(one: Said, { no, outside, only, names, orders }: Counts): string | null {
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
-  if (isOrder && order.covers) return null
+  if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))
     return 'You pressed Stop or said no after you wrote that, so only what you write after it counts. Write in its chat that you want it, and it is done.'
   if (only && !only.names(one))
     return `It is not of this task, so only words that name it count: write in its chat that you want ${only.what} merged, and it is done.`
-  if (isOrder && !order.names(one))
+  if (orders.all.includes(one.id) && !names(one))
     return 'Your word to finish everything does not cover this step. Write in its chat that you want it, and it is done.'
   if (!outside || one.at > outside.last || (one.at > outside.first && outside.names(one))) return null
   const { what } = outside

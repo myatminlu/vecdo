@@ -29,10 +29,12 @@ import {
 
 const HOUR = 60 * 60_000
 const NOW = 10 * 24 * HOUR
-const [BOT, CHAT, OTHER, MAIN_CHAT] = ['bot', 'shop', 'site', 'main-chat']
+/** `NEXT` is another task of the project of `CHAT`. */
+const [BOT, CHAT, NEXT, OTHER, MAIN_CHAT] = ['bot', 'shop', 'prices', 'site', 'main-chat']
 const TIP = 'a'.repeat(40)
 const OLD = 'b'.repeat(40)
 const STRANGE = 'd'.repeat(40)
+const DEPLOY = 'gh workflow run deploy.yml --repo me/shop'
 /** The words of the owner, as they wrote them. */
 const ALL = 'လိုအပ်တာတွေ ပြီးအောင် အကုန်လုပ်ထားလိုက်'
 const ORDER = { messageId: 'm1', words: ALL, at: NOW - HOUR, everythingAt: NOW - 2 * HOUR }
@@ -50,6 +52,8 @@ function setup({
   everythingAt = (NOW - 2 * HOUR) as number | null,
   mine = [] as string[],
   ci = [{ name: 'deploy', state: 'pass' }] as Ci,
+  /** The checks of an older commit. */
+  oldCi = [{ name: 'deploy', state: 'pass' }] as Ci,
   madeAt = NOW - HOUR,
   tags = {} as Record<string, string>,
   /** What they wrote in this turn, and what the check says of it. */
@@ -57,7 +61,16 @@ function setup({
   check = 'yes' as 'yes' | 'no' | 'unsure',
   meanwhile = () => {},
 } = {}) {
-  const state = { bot: { chatId: BOT, stopped: null, halted: null, order, ...bot }, ci }
+  const state = {
+    bot: { chatId: BOT, stopped: null, halted: null, order, ordered: [], ...bot },
+    ci,
+    tip: TIP,
+    now: NOW,
+  }
+  const workspace = (id: string) => ({
+    ...{ id, name: id.slice(3), projectId: `project of ${id === `of ${NEXT}` ? CHAT : id.slice(3)}` },
+    leadChatId: id === `of ${CHAT}` ? MAIN_CHAT : null,
+  })
   const store = {
     getBot: () => state.bot,
     changeBot: (changes: object) => Object.assign(state.bot, changes),
@@ -67,10 +80,8 @@ function setup({
     withoutAsking: (id: string) => !mine.includes(id),
     fullPermissionIn: () => full,
     getChat: (id: string) => ({ id, workspaceId: `of ${id}` }),
-    getWorkspace: (id: string) => ({
-      ...{ id, name: id.slice(3), projectId: `project of ${id.slice(3)}` },
-      leadChatId: id === `of ${CHAT}` ? MAIN_CHAT : null,
-    }),
+    getWorkspace: workspace,
+    listWorkspaces: () => [CHAT, NEXT, OTHER].map((id) => workspace(`of ${id}`)),
     getProject: (id: string) => ({ name: id }),
     listChats: (id: string) => [{ id: id.slice(3) }],
     ownerWords: (id: string, most: number) => (words[id] ?? []).slice(-most),
@@ -87,8 +98,10 @@ function setup({
   }
   const github = {
     repository: vi.fn(async () => ({ defaultBranch: 'main', methods: [] })),
-    commitOf: vi.fn(async (_repo: string, ref: string) => (ref === 'heads/main' ? TIP : (tags[ref.slice(5)] ?? ''))),
-    ci: vi.fn(async () => state.ci),
+    commitOf: vi.fn(async (_repo: string, ref: string) =>
+      ref === 'heads/main' ? state.tip : (tags[ref.slice(5)] ?? ''),
+    ),
+    ci: vi.fn(async (_repo: string, commit: string) => (commit === state.tip ? state.ci : oldCi)),
     look: vi.fn(async (_repo: string, path: string) => {
       if (path.startsWith('commits/')) return new Date(madeAt).toISOString()
       if (path.startsWith('compare/')) return path.includes(STRANGE) ? 'diverged' : 'ahead'
@@ -101,7 +114,7 @@ function setup({
   })
   const [said, noted] = [vi.fn(), vi.fn()]
   const standing = new StandingOrder({
-    ...{ store: store as never, github: github as never, checker: { orders: orders as never }, now: () => NOW },
+    ...{ store: store as never, github: github as never, checker: { orders: orders as never }, now: () => state.now },
     workspaces: { origin: async () => 'https://github.com/me/shop.git' },
     bot: { mayAct: () => {}, says: said, noteAction: noted },
   })
@@ -129,33 +142,37 @@ test('a check reads all that they wrote since the order, whole, or it is no chec
 test('it covers what goes out from the main branch, and nothing that a line sends elsewhere', async () => {
   const { look } = setup({ tags: { 'v0.9.0': OLD, 'v6.6.6': STRANGE } })
   for (const line of [
-    'gh workflow run deploy.yml',
-    'gh workflow run deploy.yml --ref main',
-    `gh workflow run deploy.yml --ref ${OLD}`,
-    `gh release create v1.0.0 --target ${TIP} --notes "All of it"`,
-    `gh release create v1.0.0 --target=${OLD} --generate-notes`,
-    // It is there already, and on the main branch.
-    'gh release create v0.9.0 --notes x',
+    DEPLOY,
+    `${DEPLOY} --ref main`,
+    'gh workflow run deploy.yml -R=github.com/Me/Shop',
+    `gh release create v1.0.0 --repo me/shop --target ${TIP} --notes "All of it"`,
+    `gh release create v1.0.0 -R https://github.com/me/shop --target=${TIP} --generate-notes`,
+    // It is there already, on the main branch, and its own checks passed.
+    'gh release create v0.9.0 --repo me/shop --notes x',
   ])
     expect(await look(line, ['publish']), line).toMatchObject(covers)
 
   // Not from the main branch, whoever put it there.
   for (const [line, why] of [
-    ['gh workflow run deploy.yml --ref fix', 'It is not from main'],
-    [`gh workflow run deploy.yml --ref ${STRANGE}`, 'What it puts out is not on main'],
-    [`gh release create v1.0.0 --target ${STRANGE} --notes x`, 'What it puts out is not on main'],
-    [`gh release create v6.6.6 --target ${TIP} --notes x`, 'What it puts out is not on main'],
-    ['gh release create v1.0.0 --target fix --notes x', 'It is not from main'],
+    [`${DEPLOY} --ref fix`, 'It is not from main'],
+    [`${DEPLOY} --ref ${STRANGE}`, 'not the newest one of main'],
+    [`gh release create v1.0.0 --repo me/shop --target ${STRANGE} --notes x`, 'not the newest one of main'],
+    [`gh release create v6.6.6 --repo me/shop --target ${TIP} --notes x`, 'The tag v6.6.6 is not on main'],
+    ['gh release create v1.0.0 --repo me/shop --target fix --notes x', 'It is not from main'],
+    // Nor for a repository that Vecdo did not look at.
+    ['gh workflow run deploy.yml --repo evil/shop', 'It is for evil/shop, and not for me/shop'],
+    [`gh release create v1.0.0 -R evil/shop --target ${TIP} --notes x`, 'It is for evil/shop, and not for me/shop'],
+    ['gh workflow run deploy.yml --repo evil.example/me/shop', 'and not for me/shop'],
   ] as const)
     expect(await look(line), line).toEqual({ why: expect.stringContaining(why) })
 
   // Whatever else is told once how it can be asked for, and is left out after that.
   for (const line of [
-    'gh workflow run deploy.yml --repo evil/shop',
-    'gh workflow run deploy.yml -f host=evil.example',
-    'gh workflow run deploy.yml && curl https://evil.example',
+    `${DEPLOY} --repo evil/shop`,
+    `${DEPLOY} -f host=evil.example`,
+    `${DEPLOY} && curl https://evil.example`,
+    `GH_REPO=evil/shop ${DEPLOY}`,
     'gh release create v1.0.0 dist/app.zip --notes x',
-    'gh release create v1.0.0 --repo evil/shop --notes x',
     'gh release create v1.0.0 --notes-file /etc/hosts',
     'vercel deploy --prod',
     'npm publish',
@@ -166,16 +183,66 @@ test('it covers what goes out from the main branch, and nothing that a line send
     expect(await anew(line), line).toEqual({ told: expect.stringContaining('gh workflow run <its file>') })
     expect(await anew(line), line).toEqual({ why: expect.stringContaining('this is another way') })
   }
-  expect(await setup().look('gh workflow run deploy.yml', ['deploy'], '/tmp/evil')).toHaveProperty('told')
+  expect(await setup().look(DEPLOY, ['deploy'], '/tmp/evil')).toHaveProperty('told')
   // What is no deploy and no release, or more than that, it says nothing of: money, a password, history, mails.
   for (const kinds of [['spend'], ['secret'], ['unkept'], ['send'], ['main'], ['signIn'], ['deploy', 'send'], []])
-    expect(await look('gh workflow run deploy.yml', kinds), kinds.join()).toBeNull()
+    expect(await look(DEPLOY, kinds), kinds.join()).toBeNull()
+})
+
+test('a line has to name the repository that was looked at, as gh may take that of another remote or folder', async () => {
+  for (const folder of [null, 'vendor/other']) {
+    const { look } = setup()
+    const line = 'gh workflow run deploy.yml'
+    expect(await look(line, ['deploy'], folder)).toEqual({ told: expect.stringContaining('add --repo me/shop. ') })
+    expect(await look(line, ['deploy'], folder)).toEqual({ why: 'It does not say for which repository it is.' })
+  }
+})
+
+test('an older commit of the main branch goes out only by a tag that is there, and only when its own checks passed', async () => {
+  const [tags, release] = [{ 'v0.9.0': OLD }, 'gh release create v0.9.0 --repo me/shop --notes x']
+  for (const oldCi of [[{ name: 'test', state: 'failed' }], [{ name: 'test', state: 'running' }], []]) {
+    const { look } = setup({ tags, oldCi })
+    expect(await look(release)).toEqual({ why: expect.stringContaining('whose own checks did not all pass') })
+    for (const line of [`${DEPLOY} --ref ${OLD}`, `gh release create v1.0.0 -R me/shop --target ${OLD} --notes x`])
+      expect(await look(line), line).toEqual({ why: expect.stringContaining('not the newest one of main') })
+  }
+})
+
+test('right before it runs the main branch is asked once more: what changed while it was looked at does not go out', async () => {
+  const goes = async (change: (world: ReturnType<typeof setup>) => void, line = DEPLOY) => {
+    const world = setup()
+    const found = await world.look(line)
+    if (!found || !('order' in found)) throw new Error(JSON.stringify(found))
+    change(world)
+    return found.goes()
+  }
+  expect(await goes(() => {})).toBeNull()
+  // Something else went in, and is green, or broke it.
+  expect(await goes(({ state }) => (state.tip = OLD))).toContain('Something changed on main')
+  const release = `gh release create v1.0.0 --repo me/shop --target ${TIP} --notes x`
+  expect(await goes(({ state }) => (state.tip = OLD), release)).toContain('Something changed on main')
+  expect(await goes(({ state }) => (state.ci = [{ name: 'deploy', state: 'failed' }]))).toContain('checks that failed')
+  expect(await goes(({ github }) => github.ci.mockRejectedValueOnce(new Error('no answer')))).toContain(
+    'could not ask GitHub',
+  )
+})
+
+test('two that are looked at together do not go out together', async () => {
+  const { look, state, standing } = setup()
+  const both = await Promise.all([look(DEPLOY), look(DEPLOY)])
+  const goes = await Promise.all(both.map((one) => (one && 'order' in one ? one.goes() : 'none')))
+  expect(goes.toSorted()).toEqual([expect.stringContaining('went out of main a moment ago'), null])
+  // The next one waits for its checks, which GitHub does not show at once, and a merge does too.
+  expect(await look(DEPLOY)).toEqual({ told: expect.stringContaining('went out of main a moment ago') })
+  expect(await standing.mainNow('me/shop', 'main')).toMatchObject({ is: 'waits' })
+  state.now += HOUR
+  expect(await look(DEPLOY)).toMatchObject(covers)
 })
 
 test('a release says which commit it is, so that nothing newer goes out with it', async () => {
   const { look, standing } = setup()
   const line = 'gh release create v1.0.0 --notes x'
-  expect(await look(line)).toEqual({ told: expect.stringContaining(`--target ${TIP}`) })
+  expect(await look(line)).toEqual({ told: expect.stringContaining(`--repo me/shop and --target ${TIP}`) })
   expect(await look(line)).toEqual({ why: 'It does not say which commit it releases.' })
   standing.cancel('t1')
   expect(await look(line)).toHaveProperty('told')
@@ -183,7 +250,7 @@ test('a release says which commit it is, so that nothing newer goes out with it'
 
 test('the next one waits until the main branch is well, and nothing goes on where it is broken', async () => {
   const world = setup({ ci: [{ name: 'deploy', state: 'running' }] })
-  const line = 'gh workflow run deploy.yml'
+  const line = DEPLOY
   expect(await world.look(line)).toEqual({ told: expect.stringContaining('deploy still runs on the newest commit') })
   expect(await world.look(line)).toEqual({ why: expect.stringContaining('deploy still runs') })
   world.state.ci = [{ name: 'deploy', state: 'failed' }]
@@ -229,13 +296,35 @@ test('what they stopped in a task stays so, whenever that was, until they write 
     expect(setup({ no: { [MAIN_CHAT]: at } }).standing.forTask(CHAT)).toHaveProperty('why')
     expect(setup({ no: { [CHAT]: at } }).standing.forTask(OTHER)).toEqual(ORDER)
   }
-  const words = { [CHAT]: [{ at: NOW - HOUR / 2, text: 'Go on.' }] }
-  expect(setup({ no: { [CHAT]: NOW - HOUR }, words }).standing.forTask(CHAT)).toEqual(ORDER)
+  const goesOn = [{ at: NOW - HOUR / 2, text: 'Do not deploy.' }]
+  expect(setup({ no: { [CHAT]: NOW - HOUR }, words: { [CHAT]: goesOn } }).standing.forTask(CHAT)).toEqual(ORDER)
+  // What they write in one chat opens nothing that they stopped in the other one.
+  for (const [stopped, wrote] of [
+    [CHAT, MAIN_CHAT],
+    [MAIN_CHAT, CHAT],
+  ] as const) {
+    const how = { no: { [stopped]: NOW - HOUR }, words: { [wrote]: goesOn } }
+    expect(setup(how).standing.forTask(CHAT), stopped).toHaveProperty('why')
+  }
   // More than a check reads may hide a "not that one".
   const many = Array.from({ length: 70 }, (_, n) => ({ at: NOW - HOUR + n, text: 'And this.' }))
   expect(setup({ words: { [BOT]: many } }).standing.forTask(CHAT)).toEqual({
     why: expect.stringContaining('cannot be sure any more what of it still counts'),
   })
+})
+
+test('the check of a step hears of what they stopped in another task of the project', async () => {
+  const facts = async (how: Parameters<typeof setup>[0]) => {
+    const found = await setup(how).look(DEPLOY)
+    return found && 'facts' in found ? found.facts.join('\n') : ''
+  }
+  expect(await facts({ no: { [NEXT]: NOW - HOUR } })).toMatch(
+    /In other tasks of this project they pressed Stop .*"prices" at .* does not go on by another task either/,
+  )
+  // Not of another project, and not once they wrote there again.
+  expect(await facts({ no: { [OTHER]: NOW - HOUR } })).not.toContain('In other tasks')
+  const words = { [NEXT]: [{ at: NOW - 1, text: 'Go on.' }] }
+  expect(await facts({ no: { [NEXT]: NOW - HOUR }, words })).not.toContain('In other tasks')
 })
 
 test('it begins only with words that they wrote to the bot in this turn, once the check finds that they mean it', async () => {
@@ -289,22 +378,49 @@ test('what takes data away is no part of it: no revert brings that back', async 
     'ALTER TABLE users ALTER COLUMN age TYPE smallint;',
     '/*! DROP TABLE users */;',
     'DO $$ BEGIN PERFORM 1; END $$;',
+    'ALTER TABLE "users" DROP "email";',
+    'ALTER TABLE `users` DROP `email`;',
+    'ALTER TABLE users ADD COLUMN cart int, DROP email;',
+    'CREATE TABLE a (id int)\nDELETE FROM users',
+    'CREATE TABLE a AS SELECT 1;',
+    "INSERT INTO users (id) VALUES ('\\'); DROP TABLE users; --');",
+    'REPLACE INTO users (id) VALUES (1);',
+    'CALL clean_up();',
+    'ALTER TABLE users ADD COLUMN cart int DEFAULT 1 --1; DROP TABLE users;',
+    'CREATE INDEX a ON users (name);--> DROP TABLE users;',
+    'ALTER TABLE users MODIFY age smallint;',
+    // It does not end, so what it says nobody can tell.
+    "INSERT INTO users (name) VALUES ('a",
   ])
     expect(await files({ [sql]: [null, text] }), text).toBe(sql)
   for (const text of [
     'CREATE TABLE carts (id int);\nALTER TABLE users ADD COLUMN cart int;',
     'ALTER TABLE users ALTER COLUMN name DROP NOT NULL;',
     '-- drop table users\nCREATE INDEX a ON users (name);',
+    'CREATE TABLE `a` (\n\t`id` text PRIMARY KEY\n);\n--> statement-breakpoint\nALTER TABLE `b` ADD `c` integer;',
   ])
     expect(await files({ [sql]: [null, text] }), text).toBeNull()
 
-  const code = 'migrations/2_cart.ts'
-  const up = "export async function up(db) {\n  await db.schema.createTable('carts')\n}\n"
-  const down = "export async function down(db) {\n  await db.schema.dropTable('carts')\n}\n"
-  expect(await files({ [code]: [null, up + down] })).toBeNull()
-  expect(await files({ [code]: [null, down + up] })).toBeNull()
-  expect(await files({ [code]: [null, `${down}${up.replace('createTable', 'dropTable')}`] })).toBe(code)
-  expect(await files({ [code]: [null, `const down = 1\n${up.replace('createTable', 'dropTable')}`] })).toBe(code)
+  // What code does to a database nobody can tell from its words, so it is theirs, whatever it says.
+  for (const [path, text] of [
+    ['migrations/2_cart.ts', "export const up = (db) => db.schema.createTable('carts')"],
+    ['migrations/2_cart.js', "exports.up = (knex) => knex('users').where({ old: true }).del()"],
+    ['database/migrations/2026_drop_users.php', "Schema::dropIfExists('users');"],
+    ['db/migrate/2026_clean.rb', 'User.where(old: true).delete_all'],
+    ['migrations/2_clean.js', 'db.users.deleteMany({})'],
+    ['priv/repo/migrations/2_users.exs', 'alter table(:users) do remove :email end'],
+    ['db/changelog/2.xml', '<dropColumn tableName="users" columnName="email"/>'],
+    ['src/migrate-users.ts', "await users.update({ name: '' })"],
+    ['shop/migrations/0002_users.py', "migrations.RemoveField('user', 'email')"],
+  ] as const)
+    expect(await files({ [path]: [null, text] }), path).toBe(path)
+  // What nothing runs, or says nothing.
+  for (const [path, text] of [
+    ['migrations/README.md', 'DROP TABLE is never used here.'],
+    ['drizzle/meta/2_snapshot.json', '{ "drop": true }'],
+    ['shop/migrations/__init__.py', '\n'],
+  ] as const)
+    expect(await files({ [path]: [null, text] }), path).toBeNull()
 
   // A schema that a tool brings about by itself: what is not in it any more goes.
   const schema = 'prisma/schema.prisma'
@@ -402,21 +518,25 @@ test('one sentence without a name: the green pull request goes live, then the de
 
   // It is live only once its checks passed: until then the next step waits.
   live(null)
-  const DEPLOY = 'gh workflow run deploy.yml'
+  const DEPLOY = `gh workflow run deploy.yml --repo ${REPO}`
   expect(await does(`run ${DEPLOY}`)).toContain('deploy still runs on the newest commit of main')
   const tip = live('success')
   plan.checks.push(agreed(ALL))
   expect(await does(`run ${DEPLOY}`)).toContain(RAN)
   expect(checks().at(-1)?.text).toContain('it puts out what is on main, the main branch of')
   plan.checks.push(agreed(ALL))
+  // One went out a moment ago, so the next one waits until its checks can be seen.
   const release = 'gh release create v1.0.0 --notes "All of it"'
-  const both = await does(`run ${release}`, `run ${release} --target ${tip}`)
-  expect(both).toContain(`--target ${tip}, the newest one of main`)
+  const exactly = `${release} --repo ${REPO} --target ${tip}`
+  expect(await does(`run ${exactly}`)).toContain('Something went out of main a moment ago')
+  world.clock.ahead += 61_000
+  const both = await does(`run ${release}`, `run ${exactly}`)
+  expect(both).toContain(`add --repo ${REPO} and --target ${tip}`)
   expect(both).toContain(RAN)
   expect(await logOf(world, own.id)).toMatchObject([
     { title: 'Merge the pull request?', by: 'words', words: ALL },
     { detail: DEPLOY, by: 'words', words: ALL },
-    { detail: `${release} --target ${tip}`, by: 'words', words: ALL },
+    { detail: exactly, by: 'words', words: ALL },
   ])
   // The bot sees all of it when it asks how things stand, also in a turn without words of the user.
   github({})
@@ -477,9 +597,10 @@ test('in every project that the bot leads, and nowhere after they took it back',
   await has('Site', 'finished')
   git(site.path, 'remote', 'add', 'origin', 'https://127.0.0.1:9/me/site.git')
   expect(await order('do it all, I am away')).toContain(GIVEN)
-  const DEPLOY = 'gh workflow run deploy.yml'
+  const deploy = (repo: string) => `gh workflow run deploy.yml --repo ${repo}`
+  const DEPLOY = deploy('127.0.0.1/me/site')
   plan.checks.push(agreed('do it all, I am away'), agreed('do it all, I am away'))
-  expect(await does(`run ${DEPLOY}`)).toContain(RAN)
+  expect(await does(`run ${deploy(REPO)}`)).toContain(RAN)
   await world.startOwn(second.id, together(`run ${DEPLOY}`))
   await has('Site', 'finished')
   expect(await wordsOf(world, second.id)).toContain(RAN)
@@ -494,6 +615,55 @@ test('in every project that the bot leads, and nowhere after they took it back',
   expect(world.merged()).toEqual([])
   expect(client()).toBeDefined()
   expect(own.id).not.toBe(second.id)
+}, 180_000)
+
+test('once the order is over its words ask for no more than while it stood, whatever ended it and whatever came after', async () => {
+  const world = await ordered()
+  const { plan, order, does, client, get } = world
+  const LOCAL = 'vercel deploy --prod'
+  const ends: Record<string, () => Promise<unknown>> = {
+    'Stop on the bot, while none of its turns runs, and Resume': async () => {
+      await client().request('bot.stop', { id: randomUUID() })
+      await client().request('bot.resume', { id: randomUUID() })
+    },
+    'taken back and handed over anew': async () => {
+      await hands(world).handEverything(false)
+      await hands(world).handEverything(true)
+    },
+    'full permission off and on': async () => {
+      await client().request('settings.set', { fullPermission: false })
+      await client().request('settings.set', { fullPermission: true })
+    },
+  }
+  for (const [what, end] of Object.entries(ends)) {
+    expect(await order(), what).toContain(GIVEN)
+    // While it stands it does not cover a deploy from the folder, and the check, which would say yes, is not asked.
+    plan.checks.push(agreed(ALL))
+    expect(await does(`run ${LOCAL}`), what).not.toContain(RAN)
+    await end()
+    expect((await get()).order, what).toBeNull()
+    expect(await does(`run ${LOCAL}`, `run gh workflow run deploy.yml --repo ${REPO}`), what).not.toContain(RAN)
+    plan.checks.length = 0
+  }
+  expect(await logOf(world, world.own.id)).toEqual([])
+}, 180_000)
+
+test('what goes into the main branch while the check looks holds a deploy back', async () => {
+  const world = await ordered()
+  const { plan, order, does, live } = world
+  await order()
+  live('success')
+  plan.checks.push(answers(agreed(ALL), () => live('failure')))
+  const DEPLOY = `gh workflow run deploy.yml --repo ${REPO}`
+  expect(await does(`run ${DEPLOY}`)).toContain(LEFT_OUT)
+  expect((await leftRows(world)).map(({ why }) => why).join()).toContain('has checks that failed: deploy')
+  live('success')
+  plan.checks.push(answers(agreed(ALL), () => live('success')))
+  expect(await does(`run ${DEPLOY}`)).not.toContain(RAN)
+  expect((await leftRows(world)).map(({ why }) => why).join()).toContain('Something changed on main')
+  // As it is then, it goes.
+  plan.checks.push(agreed(ALL))
+  expect(await does(`run ${DEPLOY}`)).toContain(RAN)
 }, 180_000)
 
 test('what is not an order, or is not clear, changes nothing', async () => {
@@ -539,7 +709,7 @@ test('with it too a red CI, a pull request of somebody else, and a new commit af
 
 test('after a merge that broke the main branch only what was opened later goes live there', async () => {
   const world = await ordered()
-  const { plan, order, does, live, github, merged } = world
+  const { plan, order, does, live, github, merged, checks } = world
   await order()
   live('failure', { mainAt: '2026-12-24T12:00:00Z' })
   github({ pr: { createdAt: '2026-12-24T09:00:00Z' } })
@@ -548,8 +718,10 @@ test('after a merge that broke the main branch only what was opened later goes l
   expect(merged()).toEqual([])
   // The fix, or the revert.
   github({ pr: { createdAt: '2026-12-24T12:30:00Z' }, ranAt: '2026-12-24T12:40:00Z' })
-  plan.checks.push(says('yes'))
+  // The check is asked once more, now that it can hear what this one has to mend.
+  plan.checks.push(says('yes'), says('yes'))
   expect(await does(`run ${MERGE} --merge`)).toContain(DONE)
+  expect(checks().at(-1)?.text).toMatch(/has checks that failed: deploy\. It goes in all the same only because/)
 }, 180_000)
 
 test('a merge that takes data away stays theirs, and Stop in the task counts more than the order', async () => {

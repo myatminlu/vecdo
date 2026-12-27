@@ -10,7 +10,8 @@ import type { AgentAdapter, CliServer } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { type Guard, macGuard } from '../src/guard.ts'
-import { opensPageHere } from '../src/hub.ts'
+import { opensPageHere, toolDetail } from '../src/hub.ts'
+import { maskedIn } from '../src/masking.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
 import { browser, startNotes } from './notes-server.ts'
 
@@ -79,6 +80,25 @@ async function setup({
   }
   return { engine, client, secrets, folder, openBrowser, guard, task }
 }
+
+test('whether a question shows all that a tool gets goes by what it gets, not by what is left once a key is hidden', () => {
+  const ofTool = (args: Record<string, unknown>) => toolDetail(maskedIn(args), args)
+  const key = (letters: number) =>
+    ['-----BEGIN', 'PRIVATE KEY-----', 'x9'.repeat(letters / 2), '-----END', 'PRIVATE KEY-----'].join(' ')
+  expect(ofTool({ text: 'short' })).toEqual({ detail: '{\n  "text": "short"\n}', cut: false })
+  // A key that is hidden in a short one is told, and nothing else is missing.
+  const short = ofTool({ key: key(400), text: 'the end' })
+  expect(short).toMatchObject({ cut: false, detail: expect.stringMatching(/\[hidden key\].*the end/s) })
+  // What looks like a long key may hide anything, so it is not all of it, also where the rest is short.
+  for (const letters of [8_000, 18_000]) {
+    const long = ofTool({ key: key(letters), text: `${'word '.repeat(500)}the end` })
+    expect(long, String(letters)).toMatchObject({ cut: true, detail: expect.stringMatching(/\[hidden key\].*…$/s) })
+    expect(long.detail).not.toMatch(/x9|the end/)
+  }
+  // It is hidden before anything is cut, so half of a key never stays.
+  const half = ofTool({ text: 'word '.repeat(1_580), key: key(2_000) })
+  expect(half).toMatchObject({ cut: true, detail: expect.not.stringContaining('x9') })
+})
 
 test('agents find what was asked and decided in other tasks of the project', async () => {
   const { client, task } = await setup()

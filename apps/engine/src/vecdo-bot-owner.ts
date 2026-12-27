@@ -1,9 +1,9 @@
-import type { ChatEvent, TextChip, Turn, TurnEvent } from '@vecdo/protocol'
+import type { ChatEvent, Turn, TurnEvent } from '@vecdo/protocol'
 import type { Store } from './store.ts'
 import { BotRefused } from './vecdo-bot.ts'
-import { isOwners, type OwnersEvent, type Wrote, whoseWords } from './whose-words.ts'
+import { isOwners, type OwnersEvent, typed, type Wrote, whoseWords } from './whose-words.ts'
 
-export { isOwners } from './whose-words.ts'
+export { isOwners, typedBy } from './whose-words.ts'
 
 // What the user wrote themselves in a turn of Vecdo Bot. Only that brings a card up (`ask_to_lead` and `ask_to_borrow`),
 // so that no task, no page and no wake-up shows one by itself. And only that lets a tool of the bot do at once what is
@@ -21,30 +21,6 @@ export { isOwners } from './whose-words.ts'
 //   their Stop always wins.
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
 //   from a terminal, whose key every program outside a guard can read, does nothing that only an app may do (levels.ts).
-
-/**
- * What the user typed in a message, without what they only picked from a list or added: the name of a task was written by
- * an agent, and that of a file by whoever made it, so what these names say is not what the user said. `gap` gives what
- * stands in the place of each.
- */
-export const typed = (
-  { text, chips = [] }: { text: string; chips?: TextChip[] | undefined },
-  gap: (chip: TextChip) => string,
-): string =>
-  chips
-    .toSorted((one, other) => other.at - one.at)
-    .reduce((rest, chip) => `${rest.slice(0, chip.at)}${gap(chip)}${rest.slice(chip.at + chip.length)}`, text)
-
-/** The same for who has to tell what they asked for: each gap says what stands there, with the id of what was picked. */
-export const typedBy = (message: { text: string; chips?: TextChip[] | undefined }): string =>
-  typed(message, ({ ref, folder, attachment }) => {
-    if (ref) return `[the ${ref.kind} ${ref.id}]`
-    return folder
-      ? '[a folder that they added]'
-      : attachment
-        ? '[a file that they added]'
-        : '[a secret that they named]'
-  })
 
 /** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
