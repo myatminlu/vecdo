@@ -13,6 +13,8 @@ export interface Note {
   reply: boolean
   /** Notifications of one task are shown together. */
   group: string
+  /** Shown also while the window is in front, once nobody has used the computer for a while. */
+  whenIdle?: boolean
 }
 
 export type NoteResponse =

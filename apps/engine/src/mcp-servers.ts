@@ -9,10 +9,16 @@ import {
   type OAuthClientMetadata,
   type OAuthClientProvider,
   type OAuthDiscoveryState,
+  ProtocolError,
+  ProtocolErrorCode,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
   type StoredOAuthClientInformation,
   type StoredOAuthTokens,
   StreamableHTTPClientTransport,
   type Tool,
+  type Transport,
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -30,12 +36,17 @@ import {
 import type { AgentAdapter, CliServer, DirectServer } from './adapter.ts'
 import { onlyReads } from './adapters/servers.ts'
 import { cleanEnv } from './agent-process.ts'
+import { giveWay, givingWay } from './give-way.ts'
 import type { Guard } from './guard.ts'
 import { cliMaintenance, ensureCliReady } from './install.ts'
+import { isWindows, startable } from './platform.ts'
 import type { Secrets } from './secrets.ts'
 import type { Store, StoredMcpServer } from './store.ts'
+import { cachesIn } from './task-caches.ts'
 
 const CONNECT_TIMEOUT_MS = 30_000
+/** The same on Windows for a server that npx and the like download first, which took 18 to 30 seconds on one of GitHub. */
+const DOWNLOAD_TIMEOUT_MS = 120_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
 /** How long agents wait for servers that are still connecting, before they get the tools of the others. */
 const LIST_WAIT_MS = 5_000
@@ -193,6 +204,36 @@ interface Options {
   openBrowser(url: string): Promise<void>
   /** Whether the Figma desktop app is on this computer, whose own server is suggested then. */
   figmaApp?(): boolean
+}
+
+/** A server on this computer, which gives way like the agents that use it, with what it starts, like a browser. */
+class ServerTransport extends StdioClientTransport {
+  override async start(): Promise<void> {
+    await super.start()
+    giveWay(this.pid)
+  }
+}
+
+/** A tool of a server that surely did not work: it was never called, or its server said so. */
+export class ToolFailed extends Error {}
+
+const failed = (error: unknown): never => {
+  throw new ToolFailed(error instanceof Error ? error.message : String(error), { cause: error })
+}
+
+/** The codes with which the SDK also says itself that an answer does not fit the schema of its tool. */
+const OF_ANSWERS: number[] = [ProtocolErrorCode.InvalidParams, ProtocolErrorCode.InvalidRequest]
+
+/**
+ * Whether an error of a tool says that it surely failed: its server answered with an error, or did not take the call.
+ * Not when no answer came, in time or before the connection closed, nor where the answer may only not fit the schema of
+ * the tool (`hasSchema`): it may have done all of its work then.
+ */
+function saysFailed(error: unknown, hasSchema: boolean): boolean {
+  if (error instanceof ProtocolError) return !(hasSchema && OF_ANSWERS.includes(error.code))
+  if (error instanceof SdkHttpError) return error.status >= 400 && error.status < 500 && error.status !== 408
+  if (error instanceof SdkError) return error.code === SdkErrorCode.NotConnected
+  return error instanceof UnauthorizedError
 }
 
 /** The MCP servers the user has added, and the connections of the engine to them. */
@@ -724,17 +765,23 @@ export class McpServers {
     return this.#options.adapters[family].mcpLogin ? [] : this.direct()
   }
 
+  /** Uses a tool of a server. With `ToolFailed` it surely did not work; any other error leaves open what it did. */
   async call(name: string, tool: string, args: Record<string, unknown>): Promise<CallToolResult> {
     const server = this.#options.store.listMcpServers().find((s) => s.name === name)
-    if (!server) throw new Error(`There is no server ${name} any more`)
+    if (!server) throw new ToolFailed(`There is no server ${name} any more`)
     let { client } = this.#liveOf(server.id)
     if (!client) {
-      await this.#connect(server)
+      await this.#connect(server).catch(failed)
       client = this.#liveOf(server.id).client
     }
-    if (!client) throw new Error(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
+    if (!client) throw new ToolFailed(`${name} is not connected: ${this.#liveOf(server.id).error ?? 'unknown'}`)
     const options = { timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true, onprogress: () => {} }
-    return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
+    try {
+      return (await client.callTool({ name: tool, arguments: args }, options)) as CallToolResult
+    } catch (error) {
+      const hasSchema = this.#liveOf(server.id).tools.some((one) => one.name === tool && one.outputSchema)
+      return saysFailed(error, hasSchema) ? failed(error) : Promise.reject(error)
+    }
   }
 
   async close(): Promise<void> {
@@ -824,7 +871,8 @@ export class McpServers {
           live.status = 'waiting' // connects again when it is needed
           if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
-        await withTimeout(client.connect(await this.#transport(server, live)), CONNECT_TIMEOUT_MS, () => client.close())
+        const ms = isWindows && downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
+        await connectWithin(client, await this.#transport(server, live), ms)
         // Removed in the meantime. Its program must not keep running.
         if (this.#live.get(server.id) !== live) return void (await client.close())
         live.client = client
@@ -870,20 +918,24 @@ export class McpServers {
       const folder = this.folderOf(server.id)
       mkdirSync(folder, { recursive: true, mode: 0o700 })
       const own = server.env.length > 0 ? await this.#options.secrets.readText(secretOf(server.id, 'env')) : null
+      // npx keeps its packages there too on Windows, or it would download them at every start (task-caches.ts).
+      const caches = isWindows ? cachesIn(join(folder, 'caches')) : {}
       const env = Object.fromEntries(
-        Object.entries(cleanEnv({ ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
+        Object.entries(cleanEnv({ ...caches, ...browserEnv(server.command), ...(own ? JSON.parse(own) : {}) })).filter(
           (entry): entry is [string, string] => entry[1] !== undefined,
         ),
       )
       const settings = server.command.some(isChromeDevtools) ? chromeSettings(env) : null
-      const [command = '', ...args] = this.#options.guard(
-        withoutBrowserWindow(
-          withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
-          settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
-        ),
-        [folder, ...server.folders],
+      const program = withoutBrowserWindow(
+        withOwnBrowserProfile(withoutBrowserSandbox(server.command), chromeChosenIn(settings)),
+        settings !== null && (settings === 'unreadable' || chromeChosenIn(settings) || 'headless' in settings),
       )
-      const transport = new StdioClientTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
+      const guarded = this.#options.guard(isWindows ? startable(program, env.PATH) : program, [
+        folder,
+        ...server.folders,
+      ])
+      const [command = '', ...args] = givingWay(guarded)
+      const transport = new ServerTransport({ command, args, env, cwd: folder, stderr: 'pipe' })
       live.stderr = ''
       transport.stderr?.on('data', (data) => {
         live.stderr = (live.stderr + data).slice(-ERROR_LENGTH)
@@ -1042,6 +1094,12 @@ async function listAll(client: Client): Promise<Tool[]> {
   return tools
 }
 
+const DOWNLOADERS = /^(npx|npm|pnpx|pnpm|yarn|bunx|bun|uvx|uv|pipx)(\.(cmd|exe))?$/i
+
+/** Whether a program is started by one that downloads it first, like `npx -y …`, also as `cmd /c npx -y …`. */
+export const downloadsFirst = (command: readonly string[] | null): boolean =>
+  command?.slice(0, 3).some((word) => DOWNLOADERS.test(word.split(/[\\/]/).at(-1) ?? '')) ?? false
+
 /** A server that did not answer in time. */
 export class NoAnswer extends Error {}
 
@@ -1060,6 +1118,10 @@ export function browserHint(
   if (platform !== 'darwin' || !waits) return null
   return `If it waits for you in the browser, like to sign in: a server that is a program runs in the data guard, where nothing opens a page in your browser. When the server has an address, add it by that instead, and Vecdo signs in itself: vecdo mcp add <name> --url <address>, then vecdo mcp login <name>`
 }
+
+/** Waits `ms` for the first answer of a server, which the client itself would give up on after 60 seconds. */
+export const connectWithin = (client: Client, transport: Transport, ms: number): Promise<void> =>
+  withTimeout(client.connect(transport, { timeout: ms }), ms, () => client.close())
 
 async function withTimeout<T>(work: Promise<T>, ms: number, cancel: () => unknown): Promise<T> {
   let timer: NodeJS.Timeout | undefined

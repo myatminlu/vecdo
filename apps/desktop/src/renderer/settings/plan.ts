@@ -11,30 +11,16 @@ import {
   type McpServer,
   type Model,
   type Settings,
+  type SettingsPlace,
   type Skill,
 } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
+import { theKeychain } from '../where.ts'
 
 // What the Settings pages show, without React, so that tests can check them.
 
 /** The pages of Settings that are there. The others of the sidebar come later. */
-export type SettingsPage =
-  | 'general'
-  | 'appearance'
-  | 'notifications'
-  | 'voice'
-  | 'storage'
-  | 'usage'
-  | 'shortcuts'
-  | 'agents'
-  | 'instructions'
-  | 'about'
-  | 'bot'
-  | 'models'
-  | 'decider'
-  | 'skills'
-  | 'when'
-  | 'devices'
-  | `project:${string}`
+export type SettingsPage = SettingsPlace | `project:${string}`
 
 /** A tab of the Agents page: the logins of one agent, or every API key. */
 export type AgentTab = Family | 'keys'
@@ -60,17 +46,21 @@ export function headingNote(accounts: Account[], tab: AgentTab): string {
   return `${accounts.filter((account) => account.info?.signedIn).length} signed in`
 }
 
-/** A folder in the home folder of the user with "~", like "~/vecdo/accounts/claude-work". */
-export function shortPath(path: string, home: string | null): string {
-  if (!home) return path
-  const end = home.replace(/\/+$/, '')
-  return path === end || path.startsWith(`${end}/`) ? `~${path.slice(end.length)}` : path
-}
+export { shortPath }
 
 /** The status of a login. A check that has not come yet says nothing wrong. */
 export function statusOf(account: Account): { text: string; connected: boolean } {
   if (account.info === null) return { text: 'Not checked yet', connected: false }
   return account.info.signedIn ? { text: 'Connected', connected: true } : { text: 'Not signed in', connected: false }
+}
+
+/**
+ * Whether the user set an account as the one that new tasks start on. `null`: it cannot be, like a key, which costs money,
+ * or a login that is not signed in, or the engine is older and knows no such setting.
+ */
+export function startsHere(settings: Settings | null, { id, kind, info }: Account): boolean | null {
+  if (kind !== 'login' || !settings || settings.startsOn === undefined) return null
+  return settings.startsOn === id || (info?.signedIn ? false : null)
 }
 
 /** The second line of an account: the email of a login, or which API and the end of a key. */
@@ -117,7 +107,7 @@ export function detailsOf(
   if (account.kind === 'key') {
     return [
       { label: 'Runs with', value: agent },
-      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : 'The keychain of this computer' },
+      { label: 'Kept in', value: macOS ? 'The Keychain on this Mac' : theKeychain().replace(/^t/, 'T') },
       { label: 'Monthly limit', value: `${dollars(account.budget ?? 0)}, then the task stops and asks you` },
       working,
     ]
@@ -284,13 +274,14 @@ export const signInProblem = (login: McpLogin, cli: string): string | null =>
 export const missingLogins = (logins: McpLogin[]) =>
   logins.filter(({ state }) => state === 'signedOut' || state === 'unknown')
 
-/** Like "5 tools, 2 ask first". */
-export function toolsNote(server: McpServer): string {
+/** Like "5 tools, 2 ask first", or with full permission, when none asks, "5 tools, 2 may change something". */
+export function toolsNote(server: McpServer, fullPermission = false): string {
   const count = server.tools.length
   const asking = server.tools.filter((tool) => tool.asks).length
   const tools = count === 1 ? '1 tool' : `${count} tools`
   if (asking === 0) return tools
-  return asking === count && count > 1 ? `${tools}, all ask first` : `${tools}, ${asking} ask first`
+  const what = fullPermission ? 'may change something' : 'ask first'
+  return `${tools}, ${asking === count && count > 1 ? 'all' : asking} ${what}`
 }
 
 /**
@@ -300,7 +291,7 @@ export function toolsNote(server: McpServer): string {
 export function foundDetail(server: FoundMcpServer, home: string | null): string {
   const from = `In ${server.from.join(' and ')}${server.project ? `, for ${shortPath(server.project, home)}` : ''}`
   const what = server.command
-    ? server.command.map((word) => (word.startsWith('/') ? shortPath(word, home) : word)).join(' ')
+    ? server.command.map((word) => shortPath(word, home)).join(' ')
     : (() => {
         const url = new URL(server.url ?? 'http://unknown')
         return `${url.host}${server.headers.length > 0 ? `, with ${server.headers.join(', ')}` : ''}`

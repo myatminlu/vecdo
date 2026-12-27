@@ -1,7 +1,7 @@
 import { PhoneLink, type PhoneNow, phoneAnswer, phoneChoice } from '@vecdo/client'
 import { DecisionCategory } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import { BOT_TOOLS } from '../../engine/src/vecdo-bot-words.ts'
+import { BOT_TOOLS, CARD_TOOL } from '../../engine/src/vecdo-bot-words.ts'
 import { temporaryFolder } from '../../engine/test/helpers.ts'
 import { startWorld } from '../scripts/world.ts'
 import { makeKey, signerOf } from '../src/key.ts'
@@ -13,7 +13,8 @@ import { headWords, kindWords, stepWords } from '../src/words.ts'
 const PATIENTLY = { timeout: 30_000, interval: 20 }
 
 test('every tool of the bot and every kind of question has words of its own on the phone', () => {
-  const words = BOT_TOOLS.map(({ name }) => stepWords({ id: name, tool: name, how: 'well' }))
+  const tools = [...BOT_TOOLS.map(({ name }) => name), CARD_TOOL]
+  const words = tools.map((tool) => stepWords({ id: tool, tool, how: 'well' }))
   expect(words).not.toContain('Did something')
   expect(DecisionCategory.options.map(kindWords)).not.toContain('Asks you')
 })

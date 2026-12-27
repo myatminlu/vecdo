@@ -1,5 +1,5 @@
 import type { ChatEvent, Decision, LeftToYou, TurnEvent } from '@vecdo/protocol'
-import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn } from '@vecdo/protocol'
+import { goesOnAt, leftText, OLD_LEFT, PERMISSION, problemsIn, stoppedBy, waitsWords } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { draftsOf, sizeOf, uploadsOf } from '../src/renderer/composer/attachments.ts'
 import { ownCommand } from '../src/renderer/composer/commands.ts'
@@ -23,11 +23,14 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  hasFailed,
   jobsOf,
   lastChecks,
   list,
+  notRunNote,
   sentAt,
   skillLine,
+  stepLine,
   stepsOf,
   thoughtsNow,
   timesOf,
@@ -91,6 +94,29 @@ test('a chat shows the message, what the agent said and did, the notes of Vecdo 
   ])
   expect(activityLine(tools, nameOf)).toBe('Read 2 files and ran 1 command (1 failed)')
   expect(activityLine(checks, nameOf)).toBe('Test passes, then Codex Work reviewed the changes')
+})
+
+test('a command that nobody was asked about did not fail: the chat says that it was set aside', () => {
+  const ran = (id: string, more: { ok: boolean; instead?: 'aside' | 'way' }): TurnEvent[] => [
+    { type: 'tool.started', id, kind: 'command', title: id },
+    { type: 'tool.finished', id, ...more },
+  ]
+  const line = (...list: TurnEvent[]) => {
+    const [block] = transcript(events(...list))
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    const { tools } = block
+    return { says: activityLine(block, nameOf), failed: tools.some(hasFailed), steps: tools.map(stepLine), tools }
+  }
+  const aside = line(...ran('a', { ok: true }), ...ran('b', { ok: false, instead: 'aside' }))
+  expect(aside).toMatchObject({ says: 'Ran 1 command, 1 set aside', failed: false, steps: ['Ran a', 'Set aside b'] })
+  expect(aside.tools.map(notRunNote)).toEqual([null, 'Not run: it is set aside for you'])
+  // What did not run is never counted as what ran.
+  expect(line(...ran('b', { ok: false, instead: 'aside' })).says).toBe('1 command set aside')
+  const mixed = [ran('a', { ok: false }), ran('b', { ok: false, instead: 'way' }), ran('c', { ok: true })]
+  expect(line(...mixed.flat())).toMatchObject({
+    ...{ says: 'Ran 2 commands (1 failed), 1 not run', failed: true },
+    steps: ['Ran a', 'Not run b', 'Ran c'],
+  })
 })
 
 test('checks that wait for their turn say so, and never look as if they ran', () => {
@@ -228,6 +254,16 @@ test('the end of a turn says how it ended, with what became of the review, and h
   expect(end([start, ...review(false), { type: 'turn.finished' }])).toMatchObject({ review: 'found' })
   expect(end([start, ...review(true), { type: 'turn.finished' }])).not.toHaveProperty('review')
   expect(end([start, { type: 'turn.stopped', by: 'user' }])).toMatchObject({ note: { kind: 'stopped', ms: 1_000 } })
+  // What an agent stopped the user did not stop.
+  const stopped = (by: { byTask?: boolean; byBot?: boolean }) => {
+    const block = end([start, { type: 'turn.stopped', by: 'user', ...by }])
+    return block?.type === 'note' && block.note.kind === 'stopped' && stoppedBy(block.note)
+  }
+  expect([stopped({}), stopped({ byTask: true }), stopped({ byTask: true, byBot: true })]).toEqual([
+    'Stopped by you',
+    'Stopped by the agent of another task',
+    'Stopped by Vecdo Bot',
+  ])
   const blocks = transcript(events(start, ...review(false)))
   const activity = blocks.find((block) => block.type === 'activity')
   expect(activity && activityLine(activity as Extract<Block, { type: 'activity' }>, () => 'Saya')).toBe(
@@ -726,12 +762,14 @@ test('a task that waits for a limit says until when, and the turn Vecdo starts t
       { type: 'turn.started', accountId: work, model: 'm1', text: 'Build it' },
       { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' },
       { type: 'turn.waits', accountId: work, until: null },
+      { type: 'turn.waits', accountId: work, until: null, waitsFor: 'agents' },
       { type: 'turn.started', accountId: work, model: 'm1', text: 'Go on', byVecdo: true },
     ),
   )
   expect(
     blocks.flatMap((block) => (block.type === 'note' && block.note.kind === 'notice' ? [block.note.text] : [])),
-  ).toEqual([goesOnAt(null)])
+  ).toEqual([goesOnAt(null), waitsWords({ until: null, waitsFor: 'agents' })])
+  expect(waitsWords({ until: null, waitsFor: 'agents' })).toMatch(/^Its limit has reset, but as many agents/)
   expect(blocks.filter((block) => block.type === 'user').map((block) => block.byVecdo ?? false)).toEqual([false, true])
 })
 
@@ -819,6 +857,47 @@ test('a merge of the Decider is one card where it began, which shows how it is n
   expect(cards[0]).toMatchObject({ key: '4', runId, merge: { state: 'merged', method: 'merge' } })
   // Where it began: right after the end of the turn, before the checks it ran.
   expect(blocks.map(({ type }) => type)).toEqual(['user', 'text', 'worked', 'merge', 'activity'])
+})
+
+test('a merge that a task asked for goes on no more once its turn has ended, also when the engine ended first', () => {
+  const merge = {
+    ...{ number: 12, title: 'Login API', url: 'https://github.com/me/shop/pull/12', head: 'login-api', base: 'main' },
+    ...{ sha: 'a1b2c3d', state: 'checking' as const, why: null, method: null, at: null, unasked: true as const },
+    steps: [
+      { kind: 'checks' as const, state: 'ok' as const, text: 'test passes' },
+      { kind: 'github' as const, state: 'running' as const, text: '1 of 2 checks done' },
+    ],
+  }
+  const cardsOf = (...more: TurnEvent[]) =>
+    transcript(
+      events(
+        { type: 'turn.started', accountId: work, model: 'opus', text: 'Build the login API' },
+        { type: 'merge', runId: 'first', merge: { ...merge, state: 'fixing', why: 'test fails.' } },
+        { type: 'merge', runId: 'second', merge },
+        ...more,
+      ),
+    ).flatMap((block) => (block.type === 'merge' ? [block.merge] : []))
+  expect(cardsOf().map(({ state }) => state)).toEqual(['fixing', 'checking'])
+  const [first, second] = cardsOf({ type: 'turn.stopped', by: 'engine' })
+  expect(first).toMatchObject({ state: 'fixing', why: 'test fails.' })
+  expect(second).toMatchObject({ state: 'left', why: 'Its turn ended before Vecdo had merged it.' })
+  expect(second?.steps.map(({ state, text }) => [state, text])).toEqual([
+    ['ok', 'test passes'],
+    ['failed', 'did not end'],
+  ])
+  // Once GitHub was told to, nobody knows here what became of it.
+  const told = [...merge.steps.slice(0, 1), { kind: 'merge' as const, state: 'running' as const }]
+  const mergeOf = (text: string): TurnEvent => ({
+    ...{ type: 'merge', runId: 'second' },
+    merge: { ...merge, steps: told.map((step) => ({ text, ...step })) },
+  })
+  const whyOf = (text: string) => cardsOf(mergeOf(text), { type: 'turn.stopped', by: 'engine' }).at(-1)?.why
+  expect(whyOf('merges into main')).toBe('Vecdo ended while GitHub merged it. Look there whether it is merged.')
+  expect(whyOf('an independent check looks at it')).toBe('Its turn ended before Vecdo had merged it.')
+  // What the engine says of it after that counts, like that it was merged in the same moment.
+  const merged = { ...merge, state: 'merged' as const }
+  const said = cardsOf({ type: 'turn.stopped', by: 'user' }, { type: 'merge', runId: 'second', merge: merged })
+  expect(said.at(-1)?.state).toBe('merged')
 })
 
 test('what is left to the user shows open with all of it, and quiet once they wrote after it or answered', () => {

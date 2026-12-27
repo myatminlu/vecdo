@@ -17,9 +17,11 @@
   min-width: 0;
 }
 
+/* In two lines where the sidebar is narrow: cut off, "Vecdo 0.1.10 was not installed" loses the words that matter. */
 .title {
-  composes: uiMedium main cut from "../type.module.css";
+  composes: uiMedium main from "../type.module.css";
   max-width: 100%;
+  text-wrap: balance;
 }
 
 .detail {

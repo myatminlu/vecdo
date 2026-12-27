@@ -229,10 +229,9 @@ test.runIf(onMac)('in the minimum guard nothing is made or changed that starts a
   const [file = '', ...args] = minimumGuard(['/bin/sh', '-c', each, 'sh'], [at.workspace], [settings])
   const tried: [path: string, made: boolean][] = [
     // The places of the data guard, at the next login, in every new terminal and with git, ssh and npm.
-    ...['Library/LaunchAgents', '.zshenv', '.zshrc', '.gitconfig', '.ssh', '.npmrc'].map((path): [string, boolean] => [
-      path,
-      false,
-    ]),
+    ...['Library/LaunchAgents', '.zshenv', '.zshrc', '.gitconfig', '.config/gh', '.ssh', '.npmrc'].map(
+      (path): [string, boolean] => [path, false],
+    ),
     // The programs of Vecdo itself, what its app keeps, the settings of a CLI, and the plugins of the engine's own
     // docker.
     ['Applications/Vecdo.app/Contents/main.js', false],

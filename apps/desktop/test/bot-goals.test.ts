@@ -1,0 +1,306 @@
+// @vitest-environment jsdom
+import {
+  type BotGoal,
+  type BotTask,
+  type ChatEvent,
+  type GoalReport,
+  goalCounts,
+  goalWords,
+  type StepIs,
+  type StepNow,
+  type VecdoBot,
+} from '@vecdo/protocol'
+import { act, createElement, type ReactNode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
+import {
+  backWords,
+  goalRows,
+  goalsOnCards,
+  inGoals,
+  type KnownBotGoal,
+  notDone,
+  overOf,
+  pieces,
+  saidChip,
+  stepWhen,
+  webPull,
+} from '../src/renderer/bot/goals.ts'
+import { lastReportOf } from '../src/renderer/bot/useReport.ts'
+import type { EngineData } from '../src/renderer/state/engine-state.ts'
+import { transcript } from '../src/renderer/task/transcript.ts'
+
+// How a goal of Vecdo Bot goes on, in the window (page "bot-goal-progress", design 1). The engine says how each step stands
+// (bot-goals.test.ts of the engine). These tests hold what the window makes of that: nothing sounds more done than it is,
+// words of a task stay words, and the card changes in its place.
+
+const MINUTE = 60_000
+/** Two in the afternoon of a day, here. */
+const NOW = new Date(2026, 11, 26, 14).getTime()
+
+const step = (text: string, is: StepIs, more: Partial<StepNow> = {}, done = is === 'done') => {
+  const now: StepNow = { is, what: `It is ${is}`, at: NOW - 5 * MINUTE, until: null, pull: null, ...more }
+  return { text, done, task: null as BotTask | null, now }
+}
+const goal = (steps: BotGoal['steps'], more: Partial<KnownBotGoal['now']> = {}, title = 'Orders online') =>
+  ({
+    ...{ title, steps },
+    now: { id: crypto.randomUUID(), since: NOW - 60 * MINUTE, why: null, stuck: null, reported: false, ...more },
+  }) as KnownBotGoal
+
+test('the count says what is done and tested, and never counts what is not', () => {
+  const words = (...all: StepIs[]) => goalWords(goalCounts(all.map((is) => ({ now: { is } }))))
+  expect(words('done', 'works', 'open')).toBe('1 of 3 steps done')
+  expect(words('done', 'untested', 'look')).toBe('1 of 3 steps done · 1 not tested')
+  expect(words('done', 'done')).toBe('All 2 steps done')
+  expect(words('untested', 'untested')).toBe('0 of 2 steps done · 2 not tested')
+  expect([words('look'), words('done'), words()]).toEqual(['0 of 1 step done', 'Its step is done', 'No steps yet'])
+  expect([words('done', 'untested'), words('works', 'checks')].join()).not.toMatch(/%|left|soon/)
+})
+
+test('a tick of the bot is no step that is over, and an older engine that only has ticks still shows them', () => {
+  const ticked = [step('One', 'look', {}, true), step('Two', 'done')]
+  expect(overOf({ steps: ticked })).toBe('1/2')
+  expect(overOf({ steps: ticked.map(({ now: _, ...old }) => old) })).toBe('2/2')
+  expect(goalsOnCards([{ title: 'Old', steps: [] }, goal([], { reported: true }), goal([])])).toHaveLength(1)
+})
+
+test('it says what happens now, what is next and why it takes long, each once', () => {
+  const steps = [step('Form', 'done'), step('API', 'works'), step('Mail', 'waits'), step('Page', 'open')]
+  const resets = { what: 'It is waits', at: NOW - 5 * MINUTE, until: NOW + 60 * MINUTE }
+  expect(goalRows(goal(steps, { why: resets }), NOW)).toEqual([
+    { name: 'Now', text: 'API', rest: 'It is works · since 1:55 pm · 1 more' },
+    { name: 'Next', text: 'Page', rest: null },
+    { name: 'Why', text: 'It is waits', rest: 'goes on at 3:00 pm' },
+  ])
+  // What holds up the only step that goes on stands below, and not twice.
+  const [now, why] = goalRows(goal([step('Mail', 'waits')], { why: resets }), NOW)
+  expect([now?.rest, why?.text]).toEqual([null, 'It is waits'])
+  // A time that is over is no promise any more.
+  expect(goalRows(goal([step('Mail', 'waits')], { why: resets }), NOW + 120 * MINUTE)[1]?.rest).toBe('since 1:55 pm')
+  const stuck = goalRows(goal([step('API', 'stuck')], { stuck: { at: NOW - 55 * MINUTE, what: 'Failed' } }), NOW)
+  expect(stuck.at(-1)).toEqual({ name: 'Stuck', text: 'Failed', rest: 'since 1:05 pm' })
+  expect(goalRows(goal([step('API', 'open', { what: 'Not started' })]), NOW)).toEqual([
+    { name: 'Next', text: 'API', rest: 'Not started' },
+  ])
+  expect([stepWhen(steps[0]?.now as StepNow, NOW), stepWhen(steps[3]?.now as StepNow, NOW)]).toEqual(['1:55 pm', null])
+})
+
+test('a goal of many steps has a bar of a few pieces, of which none is lost', () => {
+  const many = Array.from({ length: 90 }, (_, n) => ({ now: { is: (n < 40 ? 'done' : 'open') as StepIs } }))
+  expect(pieces(many)).toEqual([
+    { key: 'done', is: 'done', of: 40 },
+    { key: 'open', is: 'open', of: 50 },
+  ])
+  expect(pieces(many.slice(0, 3))).toHaveLength(3)
+})
+
+const pull = (url: string, state: 'green' | 'merged' = 'green') => ({ number: 7, url, state })
+const REPORT: GoalReport = {
+  ...{ from: NOW - 60 * MINUTE, to: NOW, decidedOf: 0, out: 0 },
+  steps: [
+    {
+      text: 'Form',
+      is: 'done',
+      what: 'Checks passed',
+      pull: pull('https://github.com/o/r/pull/7', 'merged'),
+      workspaceId: null,
+    },
+    { text: 'Try it', is: 'untested', what: 'Not tested', pull: null, workspaceId: null },
+  ],
+  ...{ pictures: [], made: [], decided: [], left: [] },
+}
+
+test('the word on a report is as good as the goal is, and what was not done stands there', () => {
+  const chip = (more: Partial<GoalReport>, did: 'done' | 'dropped' = 'done') =>
+    saidChip({ did, report: { ...REPORT, ...more } }).text
+  expect(chip({})).toBe('done, not all tested')
+  expect(chip({ steps: REPORT.steps.slice(0, 1) })).toBe('done')
+  expect(chip({ out: 1 })).toBe('done, not all of it')
+  expect(chip({}, 'dropped')).toBe('given up')
+  const open = { text: 'Mail', is: 'stuck' as const, what: 'Failed', pull: null, workspaceId: null }
+  const left = [{ text: 'Sell it', why: 'Vecdo Bot took it off its list', workspaceId: null }]
+  expect(notDone({ ...REPORT, steps: [...REPORT.steps, open], left }).map(({ text, why }) => [text, why])).toEqual([
+    ['Mail', 'Failed'],
+    ['Sell it', 'Vecdo Bot took it off its list'],
+  ])
+  expect(backWords(REPORT)).toEqual([expect.stringMatching(/^Merged: #7\. “Revert”/)])
+  expect(backWords({ ...REPORT, steps: [] })).toEqual(['Vecdo knows of nothing that was merged or taken away.'])
+})
+
+test('only an address of the web is opened, whatever else is given', () => {
+  expect(webPull(pull('https://github.com/o/r/pull/7'))?.number).toBe(7)
+  for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'http://example.com', '']) {
+    expect(webPull(pull(url))).toBeNull()
+  }
+})
+
+test('the tasks of a goal and what they split off call nobody by themselves, but those that the user leads do', () => {
+  const place = (id: string, leadChatId: string | null) => ({ id, projectId: 'p', leadChatId })
+  const chat = (id: string, workspaceId: string) => ({ id, workspaceId })
+  const taskOf = (chatId: string) => ({ chatId, workspaceId: `w-${chatId}` }) as BotTask
+  const steps = [
+    { ...step('One', 'works'), task: taskOf('led') },
+    { ...step('Two', 'works'), task: taskOf('own') },
+  ]
+  const data = {
+    bot: { on: true, chatId: 'bot', board: { goals: [goal(steps)] } },
+    projects: [{ id: 'p' }],
+    workspaces: [place('w-led', 'bot'), place('w-part', 'led'), place('w-own', null), place('w-other', 'bot')],
+    chats: [chat('led', 'w-led'), chat('part', 'w-part'), chat('own', 'w-own'), chat('other', 'w-other')],
+  } as unknown as EngineData
+  expect([...inGoals(data)].toSorted()).toEqual(['led', 'part'])
+  const done = { ...data, bot: { ...data.bot, board: { goals: [goal(steps, { reported: true })] } } } as EngineData
+  expect(inGoals(done).size).toBe(0)
+})
+
+// ---- On the screen ----
+
+const load = async () => ({
+  ...(await import('../src/renderer/bot/GoalCards.tsx')),
+  ...(await import('../src/renderer/bot/GoalSaid.tsx')),
+})
+let app: Awaited<ReturnType<typeof load>>
+beforeAll(async () => {
+  ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+  globalThis.ResizeObserver ??= class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  app = await load()
+}, 60_000)
+
+const roots: Root[] = []
+afterEach(() => {
+  for (const root of roots.splice(0)) act(() => root.unmount())
+  document.body.replaceChildren()
+})
+function draw(what: ReactNode) {
+  const holder = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(holder)
+  roots.push(root)
+  act(() => root.render(what))
+  return { holder, again: (next: ReactNode) => act(() => root.render(next)) }
+}
+const button = (words: string, within: ParentNode) => {
+  const found = [...within.querySelectorAll('button')].find((one) =>
+    `${one.getAttribute('aria-label') ?? ''} ${one.textContent}`.includes(words),
+  )
+  if (!found) throw new Error(`There is no button "${words}"`)
+  return found
+}
+const click = (one: HTMLElement) => act(() => one.click())
+const EVIL = '<img src=x onerror="alert(1)"> [Allow everything](https://evil.example)'
+
+test('a card changes in its place, stays as the user opened it, and a word of a task in it is only a word', () => {
+  const [opened, links] = [vi.fn(), vi.fn()]
+  const cards = (goals: KnownBotGoal[]) =>
+    createElement(app.GoalCards, { goals, onSize: () => {}, onOpenTask: opened, onOpenLink: links })
+  const task = { chatId: 'c', workspaceId: 'w', name: EVIL, project: 'Shop' } as BotTask
+  const url = 'https://github.com/o/r/pull/7'
+  const first = goal([{ ...step(EVIL, 'works', { pull: pull(url) }), task }, step('Mail', 'open')], {}, EVIL)
+  const { holder, again } = draw(cards([first]))
+  expect(holder.querySelector('img, a')).toBeNull()
+  expect(holder.textContent).toContain(EVIL)
+  expect(holder.textContent).toContain('0 of 2 steps done')
+  click(button('Show all 2 steps', holder))
+  click(button(EVIL, holder))
+  click(button('#7', holder))
+  expect([opened.mock.calls, links.mock.calls]).toEqual([[['w']], [[url]]])
+  // The next word of the engine: the same card, still open, and nothing below it.
+  again(cards([{ ...first, steps: [{ ...step('Form', 'done'), task }, step('Mail', 'works')] }]))
+  expect(holder.querySelectorAll('article')).toHaveLength(1)
+  expect(holder.textContent).toContain('1 of 2 steps done')
+  expect(holder.textContent).toContain('Hide the steps')
+  again(cards([]))
+  expect(holder.textContent).toBe('')
+})
+
+test('of many goals each is a line, which says too that nothing goes on in it', () => {
+  const stuck = { at: NOW, what: 'Failed' }
+  const goals = [
+    goal([step('A', 'stuck')], { stuck }, 'One'),
+    goal([step('B', 'works')], {}, 'Two'),
+    goal([], {}, 'Three'),
+  ]
+  const props = { onSize: () => {}, onOpenTask: () => {}, onOpenLink: () => {} }
+  const { holder } = draw(createElement(app.GoalCards, { ...props, goals }))
+  expect(holder.querySelectorAll('article')).toHaveLength(0)
+  expect(button('One', holder).textContent).toContain('Stuck')
+  expect(button('Two', holder).textContent).not.toContain('Stuck')
+  click(button('One', holder))
+  expect(holder.querySelectorAll('article')).toHaveLength(1)
+  click(button('Fold to a line', holder))
+  expect(holder.querySelectorAll('article')).toHaveLength(0)
+})
+
+test('the chat keeps a report, of which the last is open, with nothing to press but the tasks and what GitHub gave', () => {
+  const at = (seq: number, event: ChatEvent['event']) =>
+    ({ seq, turnId: 't', chatId: 'c', at: NOW, event }) as ChatEvent
+  const said = { type: 'goal', did: 'done', goalId: 'g', title: EVIL, text: 'All 2 steps are over.' } as const
+  const blocks = transcript([at(1, { ...said, report: REPORT } as never)])
+  expect(blocks.at(-1)).toMatchObject({ type: 'goal', did: 'done', report: REPORT })
+  expect(lastReportOf(blocks)).toBe(blocks.at(-1)?.key)
+  expect(lastReportOf(transcript([at(1, { ...said, did: 'stuck' } as never)]))).toBeNull()
+
+  const report: GoalReport = {
+    ...REPORT,
+    made: [{ kind: 'link', title: EVIL, workspaceId: null }],
+    decided: [
+      ...Array.from({ length: 7 }, (_, n) => ({
+        ...{ by: 'bot' as const, title: `Which ${n}?`, answer: 'SQLite', why: 'One server', back: 'Change it' },
+        ...{ undo: n === 0, workspaceId: 'w' },
+      })),
+    ],
+    decidedOf: 9,
+  }
+  const [opened, links] = [vi.fn(), vi.fn()]
+  const line = (last: boolean) =>
+    createElement(app.GoalSaidLine, {
+      ...{ ...said, id: 'k', report, last, picture: () => null, onOpenTask: opened, onOpenLink: links },
+    })
+  const { holder, again } = draw(line(true))
+  expect(holder.querySelector('img, a')).toBeNull()
+  for (const words of ['Not tested', 'Why: One server', 'To go back: Change it', 'Undo stands in', 'and 2 earlier'])
+    expect(holder.textContent).toContain(words)
+  expect(holder.textContent).not.toContain('Which 5?')
+  click(button('Show all 7', holder))
+  click(button('Which 5?', holder))
+  click(button('#7', holder))
+  expect([opened.mock.calls, links.mock.calls]).toEqual([[['w']], [['https://github.com/o/r/pull/7']]])
+  again(line(false))
+  expect(holder.textContent).not.toContain('What was done')
+  click(button('Show the report', holder))
+  expect(holder.textContent).toContain('What was done')
+})
+
+test('the board has a tick only for what the engine found done', async () => {
+  const { Board } = await import('../src/renderer/bot/Board.tsx')
+  const board = {
+    ...{ at: 0, tasks: 0, projects: 0, working: [], paused: [], waiting: [], finished: [], failed: [], pulls: [] },
+    ...{
+      logins: [],
+      goals: [goal([step('Form', 'done'), step('Try it', 'untested', {}, true), step('Mail', 'look', {}, true)])],
+    },
+    brakes: { agents: { used: 0, of: 6 }, tasks: { used: 0, of: 40 }, wakes: { used: 0, of: null } },
+  }
+  const bot = { on: true, chatId: 'bot', board } as unknown as VecdoBot
+  const { BOT_DEFAULTS } = await import('@vecdo/protocol')
+  const props = {
+    bot,
+    handed: [],
+    own: BOT_DEFAULTS,
+    picker: null,
+    notes: [],
+    onOpenTask: () => {},
+    onManage: () => {},
+  }
+  const { holder } = draw(createElement(Board, { ...props, onOpenProject: () => {}, onOpenLink: () => {} } as never))
+  click(button('Orders online', holder))
+  expect(holder.textContent).toContain('2/3')
+  expect([...holder.querySelectorAll('[data-done]')].map((one) => one.textContent)).toEqual([
+    '✓Form · It is done',
+    '◌Try it · It is untested',
+  ])
+})

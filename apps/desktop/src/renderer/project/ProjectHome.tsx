@@ -1,6 +1,7 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Project } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { type Account, FULL_PERMISSION, hasFullPermission, type Project } from '@vecdo/protocol'
+import { useContext, useRef, useState } from 'react'
+import { shortPath } from '../../shared/paths.ts'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import iconMore from '../assets/icon-more.svg'
 import { BotMark } from '../bot/BotMark.tsx'
@@ -8,6 +9,7 @@ import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button, Dot, Icon, projectIcon, Tile } from '../parts/parts.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import { isUnreadChat, type Task } from '../shell/plan.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import { ConnectGit } from './ConnectGit.tsx'
@@ -15,8 +17,7 @@ import styles from './ProjectHome.module.css'
 import { stateOf, tasksByDay } from './plan.ts'
 
 /** Like ~/Code/shop for a folder in the home folder. */
-const shortPath = (path: string) =>
-  bridge?.home && path.startsWith(`${bridge.home}/`) ? `~${path.slice(bridge.home.length)}` : path
+const homeShort = (path: string) => shortPath(path, bridge?.home ?? null)
 
 /**
  * The page of a project, opened from its name in the sidebar or in the title bar: its tasks by the day they last did
@@ -41,8 +42,8 @@ export function ProjectHome({
   tasks: Task[]
   /** Also the removed ones, which old tasks name. */
   accounts: Account[]
-  /** The user handed the whole project to Vecdo Bot, which is on. */
-  led: boolean
+  /** Until when Vecdo Bot leads the whole project, `null` until the user takes it back. `undefined`: it does not. */
+  led: number | null | undefined
   /** What can be done with a task, like Restore and Delete. */
   taskActions: (task: Task) => MenuRow[]
   /** What can be done with the project, like Hide from the sidebar. */
@@ -51,6 +52,7 @@ export function ProjectHome({
   onNew: () => void
   onSettings: () => void
 }) {
+  const permission = useContext(PermissionHere)
   const active = tasks.filter(({ workspace }) => workspace.archivedAt === null)
   const archived = tasks
     .filter(({ workspace }) => workspace.archivedAt !== null)
@@ -71,7 +73,7 @@ export function ProjectHome({
         <div className={styles.top}>
           <Icon src={projectIcon(project)} size={20} />
           <h1 className={styles.title}>{project.name}</h1>
-          {led && <BotMark led="project" until={project.handedUntil} />}
+          {led !== undefined && <BotMark led="project" until={led} />}
           <span className={styles.space} />
           <button
             type="button"
@@ -91,14 +93,13 @@ export function ProjectHome({
         <p className={styles.path} title={[project.path, ...project.repositories].join('\n')}>
           {project.computer
             ? 'Chats about anything and about this computer, without a folder'
-            : [project.path, ...project.repositories].map(shortPath).join(' · ')}
+            : [project.path, ...project.repositories].map(homeShort).join(' · ')}
+          {hasFullPermission(permission?.settings ?? null, project) && ` · ${FULL_PERMISSION}`}
           {project.access === 'full' && ' · Full access'}
           {project.hiddenAt !== null && ' · Hidden from the sidebar'}
         </p>
-        {led && (
-          <p className={styles.path}>
-            Vecdo Bot leads it until {project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}
-          </p>
+        {led !== undefined && (
+          <p className={styles.path}>Vecdo Bot leads it until {led ? untilWord(led) : 'you take it back'}</p>
         )}
         <ConnectGit
           client={client}

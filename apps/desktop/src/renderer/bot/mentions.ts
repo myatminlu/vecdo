@@ -9,6 +9,7 @@ import {
   type Skill,
   type VecdoBot,
 } from '@vecdo/protocol'
+import { shortPath } from '../../shared/paths.ts'
 import { type Chip, partsOf } from '../composer/chips.ts'
 import { commandRows, fitting, MOST_ROWS, type Suggestion, type Typed } from '../composer/mentions.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
@@ -61,16 +62,13 @@ const openTasks = ({ workspaces, chats, bot }: Rows): Task[] =>
     .filter(({ workspace }) => workspace.archivedAt === null && workspace.id !== bot?.workspaceId)
     .toSorted((a, b) => b.chat.updatedAt - a.chat.updatedAt)
 
-const homeShort = (path: string, home: string | null = null) =>
-  home && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path
-
 /** The rows of "@", by group. */
 export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'>, words: string): Suggestion[] {
   const { bot } = data
   if (!bot) return []
   const projects = projectsOf(data).map(
     (project): Suggestion => ({
-      ...{ kind: 'project', group: 'Projects', name: project.name, detail: homeShort(project.path, data.home) },
+      ...{ kind: 'project', group: 'Projects', name: project.name, detail: shortPath(project.path, data.home ?? null) },
       ref: { kind: 'project', id: project.id },
     }),
   )
@@ -91,7 +89,10 @@ export function atBotRows(data: Rows, rules: Pick<BotSettings, 'logins' | 'keep'
   const tasks = openTasks(data).map(
     ({ workspace, chat }): Suggestion => ({
       ...{ kind: 'task', group: 'Tasks', name: workspace.name },
-      detail: [data.projects.find(({ id }) => id === workspace.projectId)?.name, STATUS[chat.status]]
+      detail: [
+        data.projects.find(({ id }) => id === workspace.projectId)?.name,
+        chat.lined ? 'goes on soon' : STATUS[chat.status],
+      ]
         .filter(Boolean)
         .join(' · '),
       ref: { kind: 'task', id: chat.id },

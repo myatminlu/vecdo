@@ -14,6 +14,8 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { kindOf } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
+import { NoGuard } from '../src/guard.ts'
+import { notStarted } from '../src/not-started.ts'
 import { probeOf } from '../src/online.ts'
 import {
   addAccount,
@@ -32,13 +34,16 @@ import {
 const PATIENTLY = { timeout: 15_000, interval: 30 }
 const moment = (ms = 200) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** `plays`: what the agent does in its first runs, one list for each, instead of echoing. */
+/**
+ * `plays`: what the agent does in its first runs, one list for each, instead of echoing, or how its program ends, or why
+ * it does not start.
+ */
 async function setup({
   retryWait,
   plays = [],
 }: {
   retryWait?: (attempt: number) => number
-  plays?: AgentEvent[][]
+  plays?: (AgentEvent[] | Error)[]
 } = {}) {
   const net = { online: true }
   const plan: { limits: LimitWindow[] } = { limits: [] }
@@ -53,6 +58,7 @@ async function setup({
       const run = play ? null : echo.run(input)
       // Like a CLI, which says that it has taken the conversation up before anything else.
       const events = async function* (): AsyncGenerator<AgentEvent> {
+        if (play instanceof Error) throw play
         yield { type: 'session.started', nativeSessionId: input.session?.id ?? randomUUID() }
         if (run) yield* run.events
         else yield* play ?? []
@@ -116,6 +122,16 @@ const triesIn = (events: ChatEvent[]) =>
   )
 const count = (events: ChatEvent[], type: ChatEvent['event']['type']) =>
   events.filter(({ event }) => event.type === type).length
+
+test('on a computer without a data guard the task says so once, and is not tried again', async () => {
+  // As the guard of a Windows before 11 24H2: a first task on one was tried again and again (the journey of 2026-12-26).
+  const why = 'This Windows has no data guard'
+  const { inputs, say } = await setup({ plays: [new NoGuard(why)] })
+  const events = await say('HI')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'other', message: why })
+  expect(triesIn(events)).toEqual([])
+  expect(inputs).toHaveLength(1)
+})
 
 test('an error that passes is tried again in the same turn, and the chat says which try it is and why', async () => {
   const { inputs, say } = await setup()
@@ -236,6 +252,44 @@ test('an error of no known kind is tried twice, not ten times', async () => {
     reason: 'other',
     message: expect.stringContaining('Tried again 2 times'),
   })
+})
+
+test('an agent that Windows does not start in the guard is tried twice, not ten times, and the chat says what is in the way', async () => {
+  const why =
+    'Could not start the program in the guard: msedge.exe (process 4711) keeps a file to itself that the guard has to protect. Try again when that program is done with it or closed. The file: C:\\x (0x80070020)'
+  const { inputs, say } = await setup({ plays: Array.from({ length: 5 }, () => new Error(why)) })
+  const events = await say('Go')
+  expect(triesIn(events).map(({ attempt, of }) => [attempt, of])).toEqual([
+    [1, RETRIES_UNKNOWN],
+    [2, RETRIES_UNKNOWN],
+  ])
+  expect(inputs).toHaveLength(3)
+  expect(events.at(-1)?.event).toMatchObject({ reason: 'other', message: expect.stringContaining(why) })
+  // Which program, and what to do, stands in the part that the line of a try shows.
+  const [first] = events.filter(({ event }) => event.type === 'retry')
+  const line = first?.event.type === 'retry' ? retryLine(first.event, first.at) : ''
+  expect(line).toContain('msedge.exe (process 4711) keeps a file to itself')
+  expect(line).toContain('Try again when that program is done with it or closed.')
+})
+
+test('a CLI that Windows blocks ends the turn at once with what to do, and is not tried again', async () => {
+  const file = 'C:\\bin\\claude.exe'
+  const blocked = notStarted(`Could not start ${file}: Windows error 1260`, file) as Error
+  const { inputs, say } = await setup({ plays: [blocked] })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.failed', reason: 'other', message: blocked.message })
+  expect(triesIn(events)).toEqual([])
+  expect(inputs).toHaveLength(1)
+})
+
+test('a CLI that is just being updated is tried again until it starts', async () => {
+  const file = 'C:\\bin\\claude.exe'
+  const held = notStarted(`Could not start ${file}: Windows error 32`, file) as Error
+  const { inputs, say } = await setup({ plays: [held, held, held] })
+  const events = await say('Go')
+  expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
+  expect(triesIn(events).map(({ of }) => of)).toEqual([RETRIES, RETRIES, RETRIES])
+  expect(inputs).toHaveLength(4)
 })
 
 test('while the internet is not there no try is used: it waits for the network and tries then', async () => {

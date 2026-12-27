@@ -7,7 +7,6 @@ import {
   foldersOf,
   isSameFile,
   type Listing,
-  lastName,
   treeRows,
   unread,
 } from '../src/renderer/panel/files.ts'
@@ -28,6 +27,7 @@ import {
   toggleTool,
 } from '../src/renderer/panel/tools.ts'
 import { filesVersion } from '../src/renderer/task/transcript.ts'
+import { lastName } from '../src/shared/paths.ts'
 
 const panel = (tools: PanelState['tools'], shown: PanelState['shown'], open = true): PanelState => ({
   open,

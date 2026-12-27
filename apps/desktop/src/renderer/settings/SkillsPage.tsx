@@ -1,10 +1,13 @@
 import type { Account, FoundMcpServer, McpServer, Skill } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { isSamePath } from '../../shared/paths.ts'
 import iconChevronDown from '../assets/icon-chevron-down-14.svg'
 import iconNext from '../assets/icon-next.svg'
 import { bridge } from '../engine.ts'
 import { Button, CheckBox, Dot, Icon, Toggle } from '../parts/parts.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { theKeychain } from '../where.ts'
 import { DirectLogins } from './DirectLogins.tsx'
 import page from './page.module.css'
 import { foundDetail, hasSignIn, headerOf, serverStatus, shortPath, splitCommand, toolName, toolsNote } from './plan.ts'
@@ -226,6 +229,8 @@ function ServerRow({
   const [busy, setBusy] = useState<string | null>(null)
   const [sure, setSure] = useState(false)
   const status = serverStatus(server)
+  // With full permission none of them asks: what a tool may do says more then.
+  const full = useContext(PermissionHere)?.settings?.fullPermission === true
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: closing it forgets a half-done remove
   useEffect(() => setSure(false), [open])
@@ -273,7 +278,7 @@ function ServerRow({
           )}
           <span className={styles.statusText}>{status.text}</span>
         </span>
-        <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server) : ''}</span>
+        <span className={styles.tools}>{server.status === 'connected' ? toolsNote(server, full) : ''}</span>
         <Icon src={open ? iconChevronDown : iconNext} size={14} />
       </button>
       {open && (
@@ -288,7 +293,9 @@ function ServerRow({
             <span className={styles.settingText}>
               <span className={styles.settingName}>Believe what it says about its tools</span>
               <span className={styles.settingDetail}>
-                Tools it marks as only reading run without asking. When off, every tool asks first.
+                {full
+                  ? 'Where full permission is off, tools it marks as only reading run without asking. When this is off, every tool asks first there.'
+                  : 'Tools it marks as only reading run without asking. When off, every tool asks first.'}
               </span>
             </span>
             <Toggle
@@ -325,7 +332,7 @@ function ServerRow({
                   disabled={busy !== null}
                   onClick={async () => {
                     const folder = await bridge?.pickFolder()
-                    if (folder && !server.folders.includes(folder))
+                    if (folder && !server.folders.some((path) => isSamePath(path, folder)))
                       void act('folders', () =>
                         client.request('mcp.folders', { id: server.id, folders: [...server.folders, folder] }),
                       )
@@ -364,7 +371,7 @@ function ServerRow({
               <span className={styles.toolDetail} title={tool.description}>
                 {tool.description}
               </span>
-              {tool.asks && <span className={styles.asks}>Asks first</span>}
+              {tool.asks && <span className={styles.asks}>{full ? 'May change something' : 'Asks first'}</span>}
             </div>
           ))}
           {server.status !== 'direct' && (
@@ -487,7 +494,7 @@ function AddServer({ state, onDone }: { state: EngineState; onDone: () => void }
             <input
               className={styles.inputCode}
               type="password"
-              placeholder="Authorization: Bearer … (kept in the keychain)"
+              placeholder={`Authorization: Bearer … (kept in ${theKeychain()})`}
               value={header}
               onChange={(event) => setHeader(event.target.value)}
             />

@@ -16,13 +16,18 @@ const KINDS: { kind: NoteKind; name: string; detail: string }[] = [
   {
     kind: 'decided',
     name: 'Vecdo answers for me',
-    detail: 'When a question waited longer than you allowed in When to ask.',
+    detail: 'When a question waited longer than you allowed in When to ask, or when something is set aside for you.',
   },
   { kind: 'budget', name: 'A key nears its monthly budget', detail: 'At 80%, and when it is used up. With a sound.' },
   {
     kind: 'switched',
     name: 'A task goes on with another account',
     detail: 'At a limit, when that is turned on in General.',
+  },
+  {
+    kind: 'bot',
+    name: 'Vecdo Bot sums up the day, or stops itself',
+    detail: 'Once a day while everything is handed to it, instead of each thing by itself. A stop comes with a sound.',
   },
 ]
 
@@ -34,7 +39,12 @@ const HOW: { key: Exclude<keyof NotePrefs, 'kinds'>; name: string; detail: strin
       'Questions, and permissions to push, merge, deploy or publish. Deleting, passwords and money only in Vecdo.',
   },
   { key: 'sound', name: 'Sound', detail: 'For what needs you, and for money.' },
-  { key: 'badge', name: 'Number on the Dock icon', detail: 'How many decisions wait for you.' },
+  {
+    key: 'badge',
+    ...(onMac
+      ? { name: 'Number on the Dock icon', detail: 'How many decisions wait for you.' }
+      : { name: 'Mark on the icon of the app', detail: 'While decisions wait for you.' }),
+  },
 ]
 
 /** Notifications: what Vecdo tells while it is in the background. The choices stay on this computer. */

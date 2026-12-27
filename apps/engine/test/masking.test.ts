@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hideSecrets, withoutSecrets } from '../src/masking.ts'
+import { hideSecrets, maskedIn, safeJson, withoutSecrets } from '../src/masking.ts'
 
 test('keys with a known format are hidden wherever they are', () => {
   const keys = [
@@ -172,6 +172,10 @@ test('a login in a link, in an .env file and after an email address is hidden', 
   expect(withoutSecrets('use root@10.0.0.5, Hunter2Hunter2 to get in')).toBe(
     'use root@10.0.0.5, [hidden password] to get in',
   )
+  // Of a repository only the address stays, not a login that is called git.
+  for (const login of ['git@example.com, Hunter2Hunter2', 'git@example.com Hunter2Hunter2', 'git@example.com:Hunter2x'])
+    expect(withoutSecrets(login)).toMatch(/^git@example\.com[,: ]+\[hidden password\]$/)
+  expect(withoutSecrets('me@example.com:team2/shop.git')).toBe('me@example.com:[hidden password]')
   // A comma or a semicolon is a sign of a password like any other: in an .env file, after export, after ENV of a
   // Dockerfile, in the list and the map of Compose, in quotes, and in the Env of docker inspect. Also after the set of
   // cmd.exe, and with spaces around the = as in an INI file.
@@ -378,6 +382,10 @@ test('words of a sentence and code stay as they are', () => {
     'The secret is out.',
     'Ask the client for the api key first.',
     'Use git@github.com:myatminlu/vecdo.git',
+    // The port and the path of a repository, with a letter and a digit.
+    'git clone ssh://git@example.com:2222/team/shop.git',
+    'git@ssh.dev.azure.com:v3/team/My%20Project/shop',
+    'origin git@example.com:shop2.git (fetch)',
     'The commit 3c87aed4b1d2e5f60718293a4b5c6d7e8f901234 fixed it.',
     'a task-specific-name-that-is-very-long-indeed',
     'git checkout -b feature && git push -u origin main',
@@ -486,4 +494,31 @@ test('names in small letters take no time either, however many stand in a row', 
     withoutSecrets(text)
     expect(performance.now() - started, text.slice(0, 24)).toBeLessThan(500)
   }
+})
+
+test('in a value each text is looked at by itself, before it becomes JSON and before it is cut', () => {
+  const quoted = 'Set password="Hunter2 two" there'
+  const key = `ghp_${'a1B2'.repeat(9)}`
+  const value = {
+    note: quoted,
+    args: [{ password: 'sunshine' }, `use ${key}`],
+    header: 'Authorization: Bearer abcdef1234',
+  }
+  // What the JSON of it hides nothing of.
+  expect(withoutSecrets(JSON.stringify({ note: quoted }))).toContain('Hunter2')
+  const all = safeJson(value)
+  for (const secret of ['Hunter2', 'two', 'sunshine', key, 'abcdef1234']) expect(all).not.toContain(secret)
+  expect(JSON.parse(all)).toEqual({
+    ...{ note: 'Set password=[hidden password] there', args: [{ password: '[hidden password]' }, 'use [hidden key]'] },
+    header: 'Authorization: Bearer [hidden key]',
+  })
+  // Half of a key looks like none, so what is cut is cut after that.
+  const short = safeJson(value.args[1], (text) => String(text).slice(0, 12))
+  expect(short).toBe('"use [hidden "')
+  expect(maskedIn({ count: 3, on: true, none: null, name: 'Shop' })).toEqual({
+    count: 3,
+    on: true,
+    none: null,
+    name: 'Shop',
+  })
 })

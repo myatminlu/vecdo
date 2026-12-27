@@ -27,6 +27,15 @@ export interface LeadingProject {
 }
 
 /**
+ * Whether Vecdo Bot leads a whole project: the user handed it over by itself, or with everything and did not take it back
+ * since. Never This computer.
+ */
+export function leadsProject({ id, computer, handedAt }: LeadingProject, everything: LeadingBy['everything']): boolean {
+  if (computer) return false
+  return !!handedAt || (!!everything && !everything.kept.includes(id))
+}
+
+/**
  * The ids of the tasks that Vecdo Bot leads. The nearest word of the user counts, on the way from a task up through its
  * main chats: one that they handed over or that the bot started is the bot's, and else one that they keep is theirs,
  * each with what it split off. Where they said nothing on that way, it is the bot's when they handed over a project on it.
@@ -36,8 +45,7 @@ export interface LeadingProject {
 export function ledTasks(tasks: readonly Leading[], { botId, projects, placeOf, everything }: LeadingBy): Set<string> {
   const known = new Map(tasks.map((task) => [task.id, task]))
   const kept = everything ? new Set(everything.kept) : null
-  const isHanded = ({ id, computer, handedAt }: LeadingProject) => !computer && (handedAt || (kept && !kept.has(id)))
-  const handed = new Set(projects.filter(isHanded).map(({ id }) => id))
+  const handed = new Set(projects.filter((project) => leadsProject(project, everything)).map(({ id }) => id))
   const isLed = (task: Leading): boolean => {
     let withProject = false
     for (const at of upwards(task, known, placeOf)) {

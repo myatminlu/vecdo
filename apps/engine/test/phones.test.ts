@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import {
@@ -82,9 +83,13 @@ function writeDatabase(dataDir: string, change: (db: Database.Database) => void)
   }
 }
 
-test('an engine that nobody told to open a door for phones has none', async () => {
+test('an engine that nobody told to open a door for phones has none, and nobody tells that of a release', async () => {
   const { engine } = await start(undefined, null)
   expect(engine.phoneUrl).toBeNull()
+  // The owner decides when it opens there, and that decision is a change of its own.
+  const main = readFileSync(join(import.meta.dirname, '..', 'src', 'main.ts'), 'utf8')
+  expect(main).toContain('await startEngine(')
+  expect(main).not.toMatch(/phone/i)
 })
 
 test('whoever has proved no phone hears nothing, whatever they ask, and has one try', async () => {

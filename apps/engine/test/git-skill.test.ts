@@ -134,10 +134,14 @@ test('what the skill says of "kept first" is what the engine does and tells agen
   expect(skill).toContain(`for ${BACKUP_DAYS} days`)
   expect(skill).toContain(`gone after ${BACKUP_DAYS} days`)
   // The engine lets what it kept go on without a question only as the skill says: git history and never files or a
-  // database, not on Windows yet, and not when the user turned on being asked about it. When one of these changes, the skill is read again.
+  // database, not on Windows yet, and not when the user turned on being asked about it. When one of these changes, the
+  // skill is read again. With full permission (`fate`) nobody is asked, which its agents are told beside the skill.
   const decisions = source('decisions.ts')
   expect(decisions).toContain("const ofGit = goes && goes.kind !== 'files' && goes.kind !== 'database'")
-  expect(decisions).toContain('ofGit && PASSES_HERE && !this.#store.getSettings().askBefore.backedUp')
+  expect(decisions).toContain(
+    "const goesOn = fate ? fate.does === 'kept' : ofGit && !this.#store.getSettings().askBefore.backedUp",
+  )
+  expect(decisions).toContain('if (backups && goes && goesOn && PASSES_HERE) {')
   expect(decisions).toContain("const PASSES_HERE = process.platform !== 'win32'")
   expect(ASK_BEFORE.backedUp).toBe(false)
   // And the cases that the rows name are those that the engine itself promises to agents, in its own words.

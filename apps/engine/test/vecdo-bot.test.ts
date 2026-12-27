@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
-import { BOT_TOOLS, BOT_WRITES } from '../src/vecdo-bot-words.ts'
+import { BOT_TOOLS, BOT_WRITES, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { isEnd, temporaryRepository, textOf } from './helpers.ts'
 import { pretendEyes } from './pretend-computer.ts'
 import { HOUR, MINUTE, PATIENTLY, settled, setup, tool, works } from './vecdo-bot-setup.ts'
@@ -16,7 +16,7 @@ test('the bot is off until the user turns it on, and only that makes its chat, o
   const { client, get, turnOn, chats, idOf } = await setup({ on: false })
   expect(await get()).toMatchObject({ on: false, chatId: null, stopped: null, problem: null })
   expect((await client().request('settings.get', {})).vecdoBot).toEqual({
-    ...{ on: false, logins: [], agents: 6, keep: 20, tasksADay: 40, wakesADay: null },
+    ...{ on: false, logins: [], agents: null, keep: 20, tasksADay: null, wakesADay: null },
   })
   expect(await chats()).toEqual([])
   // Its settings can be set before, but they never turn it on, whatever a request holds.
@@ -92,9 +92,7 @@ test('it has its own tools and no other, also when it names one', async () => {
   const names = (await tell('Which tools?', 'tools')).split(' ').sort()
   // The one that answers for the user is not even shown until they let it answer.
   expect(names).toEqual(
-    BOT_TOOLS.map(({ name }) => name)
-      .filter((name) => name !== 'answer_task')
-      .sort(),
+    [...BOT_TOOLS.map(({ name }) => name), CARD_TOOL].filter((name) => name !== 'answer_task').sort(),
   )
   const others = [
     ...[
@@ -276,7 +274,7 @@ test('a task that stands still wakes it once', async () => {
 })
 
 test('a task whose checks wait for their turn does not stand still', async () => {
-  let busy = true
+  let busy = false
   const { client, tell, project, has, woken, wakesOf, plan, eventsOf, clock, idOf } = await setup({
     delays: { stuckMs: 6 * MINUTE, heartbeatMs: 24 * HOUR, sleptMs: 24 * HOUR },
     checkQueue: { crowded: () => busy, lookMs: 20 },
@@ -284,6 +282,7 @@ test('a task whose checks wait for their turn does not stand still', async () =>
   await client().request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'exit 0' }] })
   plan.tasks.set('Write', async function* ({ cwd }) {
     writeFileSync(join(cwd, 'new.txt'), 'new')
+    busy = true // only now, or its agent would wait for room
     yield { type: 'text.delta', text: 'Written.' }
     yield { type: 'turn.finished' }
   })
@@ -485,7 +484,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain(
     'You do not lead "Mine"',
   )
-  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('You do not lead "Mine"')
+  expect(await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' }))).toContain('"Mine" does not work now')
   expect((await get()).board.finished).toMatchObject([{ name: 'Mine', led: false }])
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: true })
   await woken(1)
@@ -502,9 +501,7 @@ test('it writes to and stops only tasks that it leads, and the user hands them o
   // Back: it hears and does nothing more there.
   await client().request('bot.hand', { workspaceId: mine.workspaceId, to: false })
   const heard = wakesOf().length
-  await tell('Stop', tool('stop_task', { task: 'Mine', why: 'x' })).then((said) =>
-    expect(said).toContain('do not lead'),
-  )
+  expect(await tell('Write', tool('message_task', { task: 'Mine', message: 'Go on' }))).toContain('You do not lead')
   await settled()
   expect(wakesOf().length).toBe(heard)
   expect((await log()).map(({ kind }) => kind)).toEqual(expect.arrayContaining(['on', 'handed', 'again', 'taken']))
@@ -633,6 +630,48 @@ test('a message while it works reaches the same turn, marked as from the owner',
   expect(inputs.at(-1)?.text).toContain('# OWNER: writes to you now\nTwo')
   // What it goes on with belongs to the same turn, so its own session may go on.
   expect(textOf(chat.events)).toContain('Thinking.')
+})
+
+test('what these tests tell it while it works for a wake-up is done once, in a turn of its own', async () => {
+  const { tell, plan, project, client, chat, start, led } = await setup()
+  const one = await led('One')
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  let began = () => {}
+  const begins = new Promise<void>((resolve) => (began = resolve))
+  plan.bot.push(async function* () {
+    began()
+    await released
+    yield { type: 'turn.finished' }
+  })
+  await start(one.id, 'Hello')
+  await begins
+  const told = tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  // It joined the turn of the wake-up, whose agent gets it at the end.
+  await vi.waitFor(() => expect(chat.events.some(({ event }) => event.type === 'message.added')).toBe(true), PATIENTLY)
+  release()
+  expect(await told).toMatch(/^Started "Part"/)
+  const names = (await client().request('workspace.list', {})).map(({ name }) => name)
+  expect(names).toEqual(['Vecdo Bot', 'One', 'Part'])
+})
+
+test('what the bot of these tests repeats of a message is no message, so a wake-up takes nothing of the next one', async () => {
+  const { tell, plan, project, client, chat, idOf, start, has, wakesOf, woken } = await setup()
+  // So long that a message joins the turn of the first wake-up, whose agent then repeats it in its answer.
+  plan.bot.push('Looking. '.repeat(400))
+  await tell('Go', tool('new_task', { project: project.name, name: 'Part', task: 'Part' }))
+  const { id } = await has('Part', 'finished')
+  await vi.waitFor(() => expect(wakesOf()).toHaveLength(1), PATIENTLY)
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And the footer' },
+  })
+  await woken(1)
+  expect(textOf(chat.events)).toContain('Heard: # OWNER: writes to you now')
+  // The user is about to write, and something else happens just before.
+  plan.owner = ['For them.']
+  await start(id, 'Once more')
+  await woken(2)
+  expect(plan.owner).toEqual(['For them.'])
 })
 
 test('its chat says whether the user asked for its last turn, so that the end of a wake-up is no news', async () => {

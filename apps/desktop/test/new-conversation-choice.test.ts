@@ -111,10 +111,12 @@ function renderNewConversation(accounts: Account[]) {
       confirmations: [],
       fromTerminal: [],
       byBot: [],
+      setAside: [],
       pause: { all: null, pausing: [], kept: 0 },
       backups: [],
       localChanges: {},
       bot: null,
+      cards: null,
     },
   }
   const holder = document.createElement('div')
@@ -187,6 +189,14 @@ test('zero selectable accounts shows Open Accounts button', () => {
   const codex = account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], false)
   const { holder } = renderNewConversation([codex])
   expect(holder.textContent).toContain('Open Accounts')
+})
+
+test('without a login that works the screen says so before anything is sent, with the way to one', () => {
+  const out = renderNewConversation([account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], false)])
+  expect(out.holder.textContent).toContain('No agent is signed in yet. Sign in to one, and your task can start.')
+  expect([...out.holder.querySelectorAll('button')].some((button) => button.textContent === 'Sign in')).toBe(true)
+  const signed = renderNewConversation([account(crypto.randomUUID(), 'Codex Work', 'codex', [gpt], true)])
+  expect(signed.holder.textContent).not.toContain('No agent is signed in yet')
 })
 
 test('ModelMenu keeps signed-out and loginChanged accounts with cached models disabled and non-selectable', async () => {
@@ -294,10 +304,11 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
     ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [], backups: [] },
-    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [] },
+    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [], setAside: [] },
     pause: { all: null, pausing: [], kept: 0 },
     localChanges: {},
     bot: null,
+    cards: null,
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({
@@ -317,6 +328,9 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...baseState,
     client: {
       ...baseState.client,
+      write(params: Record<string, unknown>) {
+        return this.request('turn.start', params)
+      },
       request: (method: string, params: unknown) => {
         requests.push({ method, params })
         if (method === 'skill.list') return Promise.resolve([])

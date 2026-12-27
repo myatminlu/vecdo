@@ -72,7 +72,7 @@ async function setup({
     question: null as unknown,
     review,
     /** What the worker says at the end of each of its turns, by number. */
-    say: (turn: number) => (turn === 0 ? MERGE_ASK : 'Done.'),
+    say: (turn: number): string => (turn === 0 ? MERGE_ASK : 'Done.'),
     /** A question the worker asks in its first turn, instead of asking at the end. */
     ask: null as Parameters<TurnInput['ask']>[0] | null,
     /** The answers of the reviews, one after the other; then `review`. */
@@ -211,7 +211,7 @@ const stepOf = (merge: DeciderMerge | null | undefined, kind: DeciderMerge['step
   merge?.steps.find((step) => step.kind === kind)
 
 test('when everything is green, the engine merges exactly the verified commit with a merge commit, and the agent hears it', async () => {
-  const { say, thought, events, merges, calls, started, told, sha, runs } = await setup()
+  const { client, say, thought, events, merges, calls, started, told, sha, runs } = await setup()
   await say('Build the login API')
   const run = await thought()
   expect(run).toMatchObject({ status: 'decided', topic: null })
@@ -230,6 +230,11 @@ test('when everything is green, the engine merges exactly the verified commit wi
       .flat()
       .filter((arg) => /--admin|--auto|--delete-branch|--force/.test(arg)),
   ).toEqual([])
+  // Nobody was asked right before, so the log of what was done has it, as the command that it is.
+  const detail = `gh pr merge 12 --repo 127.0.0.1/me/shop --merge --match-head-commit ${sha}`
+  expect((await client.request('passed.list', {})).passed).toMatchObject([
+    { category: 'push', title: 'Merge the pull request?', detail, by: 'green' },
+  ])
   // The card shows how it went, the first and the last state.
   expect(cards(events)[0]?.state).toBe('checking')
   expect(cards(events).at(-1)?.state).toBe('merged')
@@ -474,6 +479,47 @@ test('when GitHub could not run its CI, the CI on this computer stands in, on ex
   expect(
     second.events.some(({ event }) => event.type === 'check.finished' && event.name === 'ci (CI here)' && !event.ok),
   ).toBe(true)
+})
+
+test('it stands in for the next pull request of the task too, from a branch that Vecdo saw it make, and for no other', async () => {
+  const notRun = {
+    checkRuns: [
+      { id: 7, name: 'check', status: 'completed', conclusion: 'action_required', app: { slug: 'github-actions' } },
+    ],
+  }
+  for (const by of ['me', 'someone']) {
+    const ran = join(temporaryFolder(), 'ran')
+    const ci = [{ name: 'ci', command: `touch '${ran}'`, container: false }]
+    const { answers, say, thought, merges, changePlan } = await setup({ plan: notRun, ci })
+    answers.say = (turn) => (turn === 0 ? MERGE_ASK.replaceAll('#12', '#13') : 'Done.')
+    answers.next = { items: [mergeItem({ ask: 'Merge PR #13 into main' })] }
+    let head = ''
+    answers.work = (cwd, turn) => {
+      if (turn > 0) return
+      git(cwd, 'switch', '--quiet', '-c', 'next')
+      writeFileSync(join(cwd, 'logout.ts'), 'export const logout = () => true\n')
+      git(cwd, 'add', '-A')
+      git(cwd, 'commit', '--quiet', '-m', 'Logout')
+      head = git(cwd, 'rev-parse', 'HEAD')
+      const now = new Date(Date.now() + 1_000).toISOString()
+      changePlan({
+        pr: { number: 13, headRefName: 'next', headRefOid: head, createdAt: now },
+        repository: cwd,
+        made: { next: [{ timestamp: now, activity_type: 'branch_creation', actor: { login: by } }] },
+      })
+    }
+    await say('Build the logout too')
+    const run = await thought()
+    expect(existsSync(ran)).toBe(by === 'me')
+    if (by === 'me') {
+      expect(run.merge).toMatchObject({ state: 'merged', number: 13, head: 'next', sha: head })
+      expect(stepOf(run.merge, 'local')).toMatchObject({ state: 'ok', text: `ci passes on ${head.slice(0, 7)}` })
+      expect(merges()).toHaveLength(1)
+    } else {
+      expect(run.items?.[0]?.leftToUser).toContain('Vecdo cannot tell from GitHub that the task made the branch next')
+      expect(merges()).toEqual([])
+    }
+  }
 })
 
 test('files that change while the checks of a merge wait for their turn are never taken for what was checked', async () => {

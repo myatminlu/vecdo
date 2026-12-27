@@ -84,6 +84,15 @@
   text-align: right;
 }
 
+/* Room for "No limit". */
+.orNone {
+  width: 58px;
+}
+
+.orNone::placeholder {
+  color: var(--text-quiet);
+}
+
 .unit {
   composes: ui quiet from "../type.module.css";
 }

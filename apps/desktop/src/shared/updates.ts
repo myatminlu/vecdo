@@ -115,7 +115,8 @@ export type UpdateState =
   | { kind: 'downloading'; progress?: DownloadProgress }
   /** Downloaded and checked: it installs when the app restarts. */
   | { kind: 'ready'; version: string }
-  | { kind: 'failed'; message: string }
+  /** `brokeOff`: how many downloads of it broke off one after the other, when it was not the looking that failed. */
+  | { kind: 'failed'; message: string; brokeOff?: number }
 
 /** What the window knows about the updates of Vecdo. */
 export interface UpdateStatus {
@@ -128,6 +129,8 @@ export interface UpdateStatus {
   state: UpdateState
   /** The version before, on the first start after an update, until the user closes the note. */
   updatedFrom: string | null
+  /** The version that a restart should have installed, when this one still runs, until the user closes the note. */
+  notInstalled: string | null
   /** How many tasks a restart waits for, after "When they are done". `null`: it waits for none. */
   waitingFor: number | null
 }
@@ -140,6 +143,10 @@ export type RestartWhen = 'ask' | 'now' | 'idle'
 
 /** The version in the name of a release, like "Vecdo 0.2.0", which Squirrel.Mac gives when the update is ready. */
 export const versionInName = (name: string) => name.match(/\d+\.\d+\.\d+/)?.[0] ?? null
+
+/** The version that a restart should have installed (`installing`), when a start finds that `version` still runs. */
+export const notInstalledOf = (installing: unknown, version: string): string | null =>
+  typeof installing === 'string' && isReleaseVersion(installing) && isNewer(installing, version) ? installing : null
 
 /** What version a release feed offers, from Squirrel.Mac JSON or electron-updater `latest.yml`. */
 export function versionInFeed(body: string, platform: 'darwin' | 'win32'): string | null {

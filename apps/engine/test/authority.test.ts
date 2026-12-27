@@ -21,6 +21,9 @@ import { temporaryRepository } from './helpers.ts'
 
 const HERE: Where = { computer: false, minimum: true, outside: null }
 const classOf = (parts: Part[], where: Partial<Where> = {}) => judge(parts, { ...HERE, ...where }).class
+/** What a line runs that Vecdo cannot read first, as the bot is shown it: all of it, or with a reason why it is not. */
+const WHOLE = { files: [{ name: 'build.sh', text: 'echo hi\n' }], others: [], mark: '', hidden: null }
+const HIDDEN = { ...WHOLE, hidden: 'Vecdo cannot read all that it runs.' }
 
 test('every kind of question has a class, and a new one fails here until somebody decides it', () => {
   // Each kind as it is asked without anything more, then with what the engine can know of it.
@@ -45,7 +48,15 @@ test('every kind of question has a class, and a new one fails here until somebod
     ],
     deploy: ['C', [[{ own: true, kept: true }, 'C']]],
     publish: ['C', [[{ own: true, kept: true }, 'C']]],
-    data: ['C', [[{ kept: true }, 'B']]],
+    data: [
+      'C',
+      [
+        [{ kept: true }, 'B'],
+        [{ script: WHOLE }, 'A'],
+        [{ script: HIDDEN }, 'C'],
+        [{ script: HIDDEN, kept: true }, 'C'],
+      ],
+    ],
     history: ['C', [[{ kept: true }, 'B']]],
     secret: ['N', [[{ own: true, kept: true, tool: WITHIN }, 'N']]],
     spend: ['N', [[{ own: true, kept: true, tool: WITHIN }, 'N']]],
@@ -97,6 +108,16 @@ test('where it is asked makes it stricter, never looser', () => {
   expect(classOf([{ category: 'guard' }], { minimum: false })).toBe('C')
   expect(classOf([{ category: 'guard' }], { outside: 'the web' })).toBe('C')
   expect(classOf([{ category: 'push', own: true }], { outside: 'the web', minimum: false })).toBe('A')
+  // Nor does the bot let such a task run what Vecdo cannot read first, until the owner decides otherwise.
+  const script: Part = { category: 'data', script: WHOLE }
+  expect(classOf([script], { minimum: false })).toBe('A')
+  expect(classOf([script], { outside: 'the web' })).toBe('C')
+  expect(judge([script], { ...HERE, outside: 'a pull request' }).why).toContain(
+    'read text from outside (a pull request)',
+  )
+  expect(judge([{ ...script, script: HIDDEN }], HERE).why).toBe(HIDDEN.hidden)
+  expect(classOf([script], { computer: true })).toBe('C')
+  expect(classOf([script, { category: 'push' }])).toBe('C')
   // In a chat of This computer everything but a question is the user's.
   for (const category of DecisionCategory.options) {
     const best = { category, own: true, kept: true, tool: WITHIN }
@@ -232,6 +253,21 @@ test('it is known when a step reads text of others', () => {
     ['command', 'curl http://localhost.evil.com/x'],
     ['command', 'curl http://localhost@evil.com/x'],
     ['other', 'linear: get_issue'],
+    // What others wrote comes in these ways too, as the review of full permission found.
+    ['command', 'git clone https://github.com/a/b.git'],
+    ['command', 'git clone git@github.com:a/b.git x'],
+    ['command', 'git -C sub fetch origin pull/7/head'],
+    ['command', 'git fetch upstream && git merge upstream/main'],
+    ['command', 'git submodule add https://example.com/a.git'],
+    ['command', 'gh pr checkout 7'],
+    ['command', 'gh repo view a/b'],
+    ['command', 'gh repo clone a/b'],
+    ['command', 'gh run view 12 --log-failed'],
+    ['command', 'gh -R a/b issue view 3'],
+    ['command', 'gh issue --repo a/b view 3'],
+    ['command', 'npm view left-pad readme'],
+    ['command', `node -e 'fetch("https://example.com/x").then((r) => r.text())'`],
+    ['command', `python3 -c 'import requests; print(requests.get("https://example.com").text)'`],
   ]
   for (const [kind, title] of reads) expect([title, readsOutside(kind, title, HUB)]).not.toEqual([title, null])
   const own: [Parameters<typeof readsOutside>[0], string][] = [
@@ -241,10 +277,27 @@ test('it is known when a step reads text of others', () => {
     ['command', 'git commit -m "curling"'],
     ['command', 'gh pr view 12 --json state,mergeable'],
     ['command', 'gh pr create --title "x"'],
+    ['command', 'git fetch origin && git merge origin/main'],
+    ['command', 'git fetch -q --depth 1 origin main 2>/dev/null'],
+    ['command', 'git pull --ff-only'],
+    ['command', 'git clone ../shop copy'],
+    ['command', 'git commit -m "clone the list"'],
+    ['command', 'gh run view 12'],
+    ['command', 'gh run list'],
+    ['command', 'npm run view'],
+    ['command', `node -e 'fetch("http://localhost:3000")'`],
     ['other', `${HUB}: list_tasks`],
     ['read', 'src/web.ts'],
   ]
   for (const [kind, title] of own) expect([title, readsOutside(kind, title, HUB)]).toEqual([title, null])
+})
+
+test('a long line does not hold up the engine while it looks for text from outside', () => {
+  const began = performance.now()
+  for (const line of ['git -C ', 'git --a ', 'git -c a=b --x=y ', 'gh -R ', 'gh --repo a ', '-C git ', 'gh run view '])
+    readsOutside('command', line + line.replace(/^(?:git|gh) /, '').repeat(1_000), HUB)
+  expect(performance.now() - began).toBeLessThan(2_000)
+  expect(readsOutside('command', 'git -C /shop --no-pager -c a=b fetch upstream', HUB)).toBe('another repository')
 })
 
 test('only one clear answer of the check counts', () => {

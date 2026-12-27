@@ -1,5 +1,6 @@
 import type { Backup, BotAction, Decision } from '@vecdo/protocol'
 import { useContext, useEffect, useState } from 'react'
+import { spanWords } from '../bot/away.ts'
 import { TakeBack } from '../bot/LearnedLine.tsx'
 import { LearnedRules } from '../bot/learned.ts'
 import { actionName, daySummary, logDetail } from '../bot/plan.ts'
@@ -9,7 +10,7 @@ import { UndoBackup } from '../settings/UndoBackup.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { timeOfDay } from '../task/transcript.ts'
 import styles from './DecisionsPage.module.css'
-import { dayLabel } from './plan.ts'
+import { dayLabel, LOG_PARTS, type LogPart } from './plan.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -24,12 +25,17 @@ export function BotLog({
   state,
   data,
   decisions,
+  part = null,
+  onAll,
   onOpen,
 }: {
   state: EngineState
   data: EngineData
   /** All decisions, for what the bot said of those that it answered or left to the user. */
   decisions: Decision[]
+  /** Only this of it, as the card "While you were away" shows it, until the user wants all (`onAll`). */
+  part?: LogPart | null
+  onAll?: () => void
   onOpen: (workspaceId: string) => void
 }) {
   const { client } = state
@@ -42,7 +48,8 @@ export function BotLog({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the bot as it is now is what makes it read again
   useEffect(() => {
     let gone = false
-    client.request('bot.log', { limit: MOST }).then(
+    const some = part && { kinds: LOG_PARTS[part.what].kinds, from: part.from, to: part.to ?? undefined }
+    client.request('bot.log', { limit: MOST, ...some }).then(
       (log) => {
         if (gone) return
         setActions(log)
@@ -53,10 +60,10 @@ export function BotLog({
     return () => {
       gone = true
     }
-  }, [client, data.bot])
+  }, [client, data.bot, part])
 
   if (problem) return <p className={styles.problem}>{problem}</p>
-  if (actions?.length === 0)
+  if (actions?.length === 0 && !part)
     return <p className={styles.empty}>Vecdo Bot has not done anything yet. What it does by itself comes here.</p>
   const days = new Map<string, BotAction[]>()
   for (const action of actions ?? []) {
@@ -65,6 +72,16 @@ export function BotLog({
   }
   return (
     <>
+      {part && (
+        <div className={styles.part} role="status">
+          <span className={styles.partName}>{LOG_PARTS[part.what].name}</span>
+          <span className={styles.partTime}>{spanWords(part.from, part.to, Date.now())}</span>
+          <Button look="ghost" onClick={onAll}>
+            Show all
+          </Button>
+        </div>
+      )}
+      {part && actions?.length === 0 && <p className={styles.empty}>Nothing of that time is in the log.</p>}
       {[...days].map(([day, list]) => (
         <section key={day} className={styles.group} aria-label={day}>
           <div className={styles.heading}>

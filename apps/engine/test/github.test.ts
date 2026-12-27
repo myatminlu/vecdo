@@ -53,6 +53,15 @@ test('the repositories of the GitHub account come from the GitHub CLI, the last 
   expect(JSON.parse(calls[0] ?? '[]').slice(0, 2)).toEqual(['api', '--paginate'])
 })
 
+test('a pull request that is not there is told as none, by its branch and by its number, and trouble as trouble', async () => {
+  const says = (words: string) => new GitHub(fakeGh(words, true)).pullRequestOf('me/shop', 12)
+  expect(await says('no pull requests found for branch "next"\n')).toBeNull()
+  const none = 'GraphQL: Could not resolve to a PullRequest with the number of 12. (repository.pullRequest)\n'
+  expect(await says(none)).toBeNull()
+  const gone = "GraphQL: Could not resolve to a Repository with the name 'me/shop'. (repository)\n"
+  await expect(says(gone)).rejects.toThrow('GitHub did not answer')
+})
+
 test('without the GitHub CLI or its sign-in the user is told what to do', async () => {
   await expect(new GitHub(['vecdo-no-such-gh']).repos()).rejects.toMatchObject({ code: 'not_found' })
   const notSignedIn = fakeGh('You are not logged into any GitHub hosts. To log in, run: gh auth login\n', true)

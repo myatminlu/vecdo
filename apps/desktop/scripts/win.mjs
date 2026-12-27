@@ -279,6 +279,13 @@ try {
   })
   console.log(`Made ${built}`)
 
+  // How many files the installer has to find at the end, to say that Vecdo is installed.
+  const include = join(resources, 'install.nsh')
+  writeFileSync(
+    include,
+    `!define VECDO_FILES ${filesIn(built).length}\n!include "${join(desktop, 'scripts', 'win-install.nsh')}"\n`,
+  )
+
   // electron-builder makes only the installer of what packager made. It is not a package of the repository, because
   // nothing else needs its size: pnpm gets this version of it for this step, without links.
   const config = {
@@ -292,15 +299,16 @@ try {
     directories: { output: dist },
     win: { icon },
     nsis: {
-      // For this user, in %LOCALAPPDATA%\Programs\Vecdo, without an administrator and without questions.
+      // For this user, in %LOCALAPPDATA%\Programs\Vecdo, without an administrator and without questions. What the user
+      // sees, up to the page at the end that says that it is done, is in win-install.nsh.
       oneClick: true,
       perMachine: false,
       artifactName: `Vecdo-Setup-${version}.exe`,
       shortcutName: appName,
       // The data of Vecdo stays in ~\vecdo when it is uninstalled.
       deleteAppDataOnUninstall: false,
-      // At the end of an uninstall that the user started, a message that it is done and where the data stays.
-      include: join(desktop, 'scripts', 'win-uninstall.nsh'),
+      // Also, at the end of an uninstall that the user started, a message that it is done and where the data stays.
+      include,
     },
     // So that latest.yml and the blockmap are written, which electron-updater reads in the release.
     publish: { provider: 'github', owner: 'myatminlu', repo: 'vecdo' },

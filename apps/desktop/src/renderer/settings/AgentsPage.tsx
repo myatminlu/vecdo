@@ -12,6 +12,8 @@ import { AddAccount, type Kind } from '../accounts/AddAccount.tsx'
 import { CliProgramAction, CliUpdateNote } from '../accounts/CliProgramAction.tsx'
 import { type CliAction, updateNote, useCliPrograms } from '../accounts/cli-programs.ts'
 import { isShared, lineOf, weekOf } from '../accounts/plan.ts'
+import { SigningIn } from '../accounts/SigningIn.tsx'
+import { cancelSignIn, type SignInMethod, signInTo, useSignIns } from '../accounts/sign-ins.ts'
 import headingAntigravity from '../assets/heading-antigravity.svg'
 import headingClaude from '../assets/heading-claude.svg'
 import headingCodex from '../assets/heading-codex.svg'
@@ -38,6 +40,7 @@ import {
   modelsOf,
   secondLine,
   shortPath,
+  startsHere,
   statusOf,
   tabName,
   withoutDefault,
@@ -137,6 +140,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 data={data}
                 account={account}
                 open={opened === account.id}
+                starts={startsHere(settings, account)}
                 onToggle={() => setOpened(opened === account.id ? null : account.id)}
                 onProblem={setProblem}
               />
@@ -166,7 +170,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsList>
               <SettingsRow
                 name="Ask before a task uses a key"
-                detail="Keys cost money, so a task never moves to one by itself."
+                detail="Keys cost money, so a task never moves to one by itself. With full permission, one that you gave a key spends up to its monthly limit without asking again."
                 control={<FixedValue>Always on</FixedValue>}
               />
             </SettingsList>
@@ -190,6 +194,7 @@ function AccountRow({
   data,
   account,
   open,
+  starts,
   onToggle,
   onProblem,
 }: {
@@ -197,6 +202,8 @@ function AccountRow({
   data: EngineData
   account: Account
   open: boolean
+  /** Whether the user set it as the login that new tasks start on. `null`: they cannot. */
+  starts: boolean | null
   onToggle: () => void
   onProblem: (problem: string | null) => void
 }) {
@@ -216,6 +223,17 @@ function AccountRow({
     setNewKey(null)
   }, [open])
 
+  // Its sign-in, wherever in this window it began. The browser may never come back, so the user can always cancel it.
+  const signIn = useSignIns(client).find(({ id }) => id === account.id)
+  const begin = async (method: SignInMethod) => {
+    onProblem(null)
+    try {
+      await signInTo(client, account.id, method)
+    } catch (error) {
+      onProblem(messageOf(error))
+    }
+  }
+
   const act = async (name: string, work: () => Promise<unknown>) => {
     setBusy(name)
     onProblem(null)
@@ -234,10 +252,15 @@ function AccountRow({
         <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
-            {account.label}
+            <span className={styles.accountLabel}>{account.label}</span>
             {isShared(account) && (
-              <span className={styles.terminalBadge} title="It uses the login of your terminal, which can change it">
+              <span className={styles.badge} title="It uses the login of your terminal, which can change it">
                 Terminal login
+              </span>
+            )}
+            {starts && (
+              <span className={styles.badge} title="While it has nothing left, Vecdo starts them on another one">
+                New tasks start here
               </span>
             )}
           </span>
@@ -290,6 +313,17 @@ function AccountRow({
               />
             </div>
           )}
+          {signIn && (
+            <div className={styles.signingIn}>
+              <SigningIn
+                client={client}
+                signIn={signIn}
+                family={account.family}
+                onAgain={() => void begin(signIn.method)}
+                onCancel={() => cancelSignIn(client, account.id)}
+              />
+            </div>
+          )}
           <div className={styles.buttons}>
             <Button
               look="secondary"
@@ -318,25 +352,38 @@ function AccountRow({
                 </Button>
               )
             ) : (
+              !signIn && (
+                <Button look="secondary" disabled={busy !== null} onClick={() => void begin('account.login')}>
+                  Sign in again
+                </Button>
+              )
+            )}
+            {starts !== null && (
               <Button
                 look="secondary"
                 disabled={busy !== null}
-                onClick={() => void act('login', () => client.request('account.login', { id: account.id }))}
+                title={
+                  starts
+                    ? 'New tasks start on the login of your last message again'
+                    : 'New tasks start on it, also after a message on another one'
+                }
+                onClick={() =>
+                  void act('starts', () => client.request('settings.set', { startsOn: starts ? null : account.id }))
+                }
               >
-                {busy === 'login' ? 'Waiting for the browser…' : 'Sign in again'}
+                {starts ? 'Stop starting new tasks here' : 'Start new tasks here'}
               </Button>
             )}
-            {isShared(account) && (
+            {isShared(account) && !signIn && (
               <Button
                 look="secondary"
                 disabled={busy !== null}
                 title="Gives it a folder of its own, so that a sign-in in your terminal never changes it. You sign in once more."
-                onClick={() => void act('keep', () => client.request('account.separate', { id: account.id }))}
+                onClick={() => void begin('account.separate')}
               >
-                {busy === 'keep' ? 'Waiting for the browser…' : 'Keep it as it is'}
+                Keep it as it is
               </Button>
             )}
-            <span className={styles.space} />
             <button
               type="button"
               className={styles.remove}

@@ -3,6 +3,7 @@ import {
   BOT_DEFAULTS,
   type BotSettings,
   botEfforts,
+  type Chat,
   EFFORT_NAMES,
   type Effort,
   type Family,
@@ -42,6 +43,15 @@ export const botRules = (store: Store, now = Date.now()): BotSettings & LoginRul
 const keptOf = ({ id }: Account, { keep, lent }: LoginRules, now: number): number =>
   (lent?.get(id) ?? 0) > now ? 0 : keep
 
+/** Why Vecdo starts nothing new on a login by itself now, whoever wants it, after its name. `null`: it may. */
+export function brokenLogin(account: Account, now = Date.now()): string | null {
+  if (account.removedAt !== null) return 'was removed'
+  if (!account.info?.signedIn) return 'is not signed in'
+  if (loginChanged(account)) return 'is signed in as someone else now'
+  if (isPaused(account, now)) return 'is paused'
+  return null
+}
+
 /**
  * Why nothing new of Vecdo Bot starts on an account now, in a line for the user and the bot. `null`: it may. `keep`:
  * the percent that stay for the user; 0 when the user writes to the bot themselves, because that is what they keep it
@@ -52,9 +62,8 @@ export function closedFor(account: Account, model: string | null, rules: LoginRu
   if (account.removedAt !== null) return 'was removed'
   if (account.kind === 'key') return 'is an API key, which Vecdo Bot never uses'
   if (!logins.includes(account.id)) return 'is not ticked in Settings › Vecdo Bot'
-  if (!account.info?.signedIn) return 'is not signed in'
-  if (loginChanged(account)) return 'is signed in as someone else now'
-  if (isPaused(account, now)) return 'is paused'
+  const broken = brokenLogin(account, now)
+  if (broken) return broken
   const { left } = leftNow(account, model, now)
   if (left === null) return keep > 0 ? 'has not said yet how much is left' : null
   if (left <= 0) return 'has nothing left now'
@@ -206,39 +215,68 @@ export function keptFrom(store: Store, chatId: string, account: Account, model: 
     : `${account.label} has ${Math.floor(left)}% left, and ${keep}% are kept for you in Settings › Vecdo Bot.`
 }
 
-/** The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. */
+/**
+ * The chats of Vecdo Bot's tasks whose agent has a turn now, also while it waits for the user. One that a shutdown cut off
+ * keeps its place while it waits for its turn to go on, so that nothing new takes it meanwhile.
+ */
 export function workingForBot(store: Store): string[] {
   const led = store.ledChats()
   if (led.size === 0) return []
-  return store.listChats().flatMap(({ id, lastTurn }) => (led.has(id) && lastTurn?.status === 'running' ? [id] : []))
+  const works = ({ status, lined }: Chat) =>
+    status === 'running' || status === 'waiting' || (status === 'interrupted' && lined !== undefined)
+  return store.listChats().flatMap((chat) => (led.has(chat.id) && works(chat) ? [chat.id] : []))
 }
+
+/** How many more agents work when a message starts a chat: none where it keeps its place already. */
+export const agentsMore = (store: Store, chatId: string): number => (workingForBot(store).includes(chatId) ? 0 : 1)
 
 /**
  * Whether as many agents of Vecdo Bot work now as the user allows, so that a task that it leads goes on by itself
- * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead.
+ * only later, like one whose limit has reset or whose follow-up is due. Never for a chat that it does not lead, and never
+ * where the user chose no number: then only the computer says when there is room (start-line.ts).
  */
-export const isFull = (store: Store, chatId: string): boolean =>
-  store.ledByBot(chatId) && workingForBot(store).length >= botSettings(store.getSettings()).agents
+export function isFull(store: Store, chatId: string): boolean {
+  const { agents } = botSettings(store.getSettings())
+  return agents !== null && store.ledByBot(chatId) && workingForBot(store).length >= agents
+}
 
 /**
  * How the agent and the checks of a chat run in its project. With Full access without a guard, as the user chose, but a
  * task that Vecdo Bot leads (`led`) in the minimum guard, and where this computer cannot make that one in the data
- * guard, like without Full access: nothing that the bot began runs without a guard.
+ * guard, like without Full access: nothing that the bot began runs without a guard, so neither does a task that the user
+ * leads while it works on what the bot wrote there for them.
  */
 export function accessOf(store: Store, projectId: string, chatId: string): { unguarded: boolean; led: boolean } {
-  const led = store.ledByBot(chatId)
-  return { unguarded: store.getProject(projectId).access === 'full' && (!led || hasMinimumGuard()), led }
+  const isFullAccess = store.getProject(projectId).access === 'full'
+  const led = store.ledByBot(chatId) || (isFullAccess && begunByBot(store, chatId))
+  return { unguarded: isFullAccess && (!led || hasMinimumGuard()), led }
 }
 
-/** The same as the agent of a chat is told (instructions.ts): `full` only where it does not run in the data guard. */
+/** Whether the bot wrote what a chat works on, also when Vecdo went on with it since, like after a restart. */
+function begunByBot(store: Store, chatId: string): boolean {
+  const workspaceId = store.findChat(chatId)?.workspaceId
+  const turns = workspaceId ? store.listTurns(workspaceId).filter((turn) => turn.chatId === chatId) : []
+  for (const { id } of turns.toReversed()) {
+    if (store.startOf(id)?.byBot) return true
+    if (store.userWroteIn(id) !== null) return false
+  }
+  return false
+}
+
+/**
+ * The same as the agent of a chat is told (instructions.ts): the access is `full` only where it does not run in the data
+ * guard. `free`: it works with full permission, which one that only reads (`readOnly`) has no use for.
+ */
 export function toldAccess(
   store: Store,
   projectId: string,
   chatId: string | null,
-): { access: ProjectAccess; led: boolean; unasked: boolean } {
-  if (chatId === null) return { access: store.getProject(projectId).access, led: false, unasked: false }
+  readOnly = false,
+): { access: ProjectAccess; led: boolean; unasked: boolean; free: boolean } {
+  if (chatId === null) return { access: store.getProject(projectId).access, led: false, unasked: false, free: false }
   const { unguarded, led } = accessOf(store, projectId, chatId)
-  return { access: unguarded ? 'full' : 'guarded', led, unasked: store.withoutAsking(chatId) }
+  const free = !readOnly && store.fullPermissionIn(chatId)
+  return { access: unguarded ? 'full' : 'guarded', led, unasked: store.withoutAsking(chatId), free }
 }
 
 /** The guard that Full access leaves the checks of a chat, `null` where they run in the data guard, see `accessOf`. */

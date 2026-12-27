@@ -13,7 +13,7 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import { WebSocket } from 'ws'
 import { HUB_NAME, toolTitle } from '../src/hub.ts'
-import { PATIENTLY, type Script, setup } from './vecdo-bot-setup.ts'
+import { PATIENTLY, type Script, setup, type World } from './vecdo-bot-setup.ts'
 
 // A phone of the user and what calls at its door (`phones.ts`), word by word as it goes over the wire, so that a test
 // can also send what no client of Vecdo would.
@@ -97,9 +97,15 @@ export async function call(url: string | null, { origin }: { origin?: string } =
 }
 export type PhoneCall = Awaited<ReturnType<typeof call>>
 
+/** What opens the door of an engine for the phones of a test. */
+export const DOOR = { phones: { viewMs: 20 } }
+
 /** Vecdo Bot with a phone of its owner, see `vecdo-bot-setup.ts`. */
-export async function botWithPhone(options: Parameters<typeof setup>[0] = {}) {
-  const world = await setup({ phones: { viewMs: 20 }, ...options })
+export const botWithPhone = async (options: Parameters<typeof setup>[0] = {}) =>
+  withPhone(await setup({ ...DOOR, ...options }))
+
+/** The same with a world of another test, whose engine has the `DOOR`. */
+export async function withPhone<W extends World>(world: W) {
   const phone = makePhone('Pixel')
   await addPhone(world.client(), phone)
   /** The phone calls, and looks from the event on that it has already. */

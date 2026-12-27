@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type BotSettings, MESSAGE_FILES, type Reference, type TextChip } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { BOT_TOOLS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import { OWNER_WRITES } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
 import { PATIENTLY, setup, tool, type World } from './vecdo-bot-setup.ts'
 
@@ -40,24 +40,31 @@ function message(...parts: (string | [string, Reference])[]): { text: string; ch
   return { text, chips }
 }
 
-/** The user sends this to the bot, which does `does` with it. What the bot read, and what it said. */
+/**
+ * The user sends this to the bot, which does `does` with it. What the bot read, and what it said. When Vecdo had just
+ * woken it, the message joins that turn, which has its own things to do: then they send it once more, as in `tell`.
+ */
 async function send(
   world: World,
   params: { text: string; chips?: TextChip[]; attachments?: object[]; folders?: string[] },
   does = 'Nothing to do.',
 ) {
   const { client, chat, plan, botInputs, idOf } = world
-  await vi.waitFor(
-    async () =>
-      expect((await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.status).not.toBe('running'),
-    PATIENTLY,
-  )
-  plan.owner = [does]
-  const id = randomUUID()
-  await client().request('turn.start', {
-    ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet' },
-    ...(params as { text: string }),
-  })
+  const started = async (): Promise<string> => {
+    await vi.waitFor(
+      async () =>
+        expect((await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.status).not.toBe('running'),
+      PATIENTLY,
+    )
+    plan.owner = [does]
+    const id = randomUUID()
+    const turn = await client().request('turn.start', {
+      ...{ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet' },
+      ...(params as { text: string }),
+    })
+    return turn.id === id ? id : started()
+  }
+  const id = await started()
   const own = () => chat.events.filter(({ turnId }) => turnId === id)
   await vi.waitFor(() => expect(own().some(({ event }) => event.type === 'turn.finished')).toBe(true), PATIENTLY)
   const input = botInputs().findLast(({ text }) => text.endsWith(params.text))
@@ -386,7 +393,7 @@ test('it works itself on the login, the Opus and the effort that the user chose,
   await expect(choose({ accountId: key, model: 'opus', effort: null })).rejects.toThrow()
 })
 
-test('what the user changes while the bot works leaves that turn alone and counts from the next, and no tool changes it', async () => {
+test('what the user changes while the bot works leaves that turn alone and counts from the next', async () => {
   const world = await setup()
   const { client, idOf, chat, botInputs, get } = world
   const lastTurn = async () => (await client().request('chat.list', {})).find(({ id }) => id === chat.id)?.lastTurn
@@ -404,8 +411,11 @@ test('what the user changes while the bot works leaves that turn alone and count
   await send(world, { text: 'Next' })
   expect(botInputs().at(-1)).toMatchObject({ model: 'opus', effort: 'high' })
   expect((await lastTurn())?.accountId).toBe(idOf('YEC'))
-  // It is a setting of the user: the bot has no tool for it.
-  expect(JSON.stringify(BOT_TOOLS)).not.toMatch(/worksOn|settings\.set/)
+  // It is a setting of the user: by itself the bot changes nothing in it.
+  const worksOn = { accountId: idOf('Saya'), model: 'opus', effort: 'low' }
+  const changes = tool('do_in_vecdo', { request: 'settings.set', params: { vecdoBot: { worksOn } } })
+  await send(world, { text: 'What is there?' }, changes)
+  expect((await get()).next).toEqual({ accountId: idOf('YEC'), model: 'opus', effort: 'high' })
 })
 
 test('two projects of one name are told apart by their ids', async () => {

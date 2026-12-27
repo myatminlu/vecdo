@@ -1,12 +1,17 @@
 import type { Allowed, LocalCi, Project, ProjectChecks } from '@vecdo/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
+import { isSamePath, lastName } from '../../shared/paths.ts'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconRepository from '../assets/icon-repository.svg'
+import { BUT, Everything, mergesNow, neverList } from '../bot/everything.ts'
+import { ledUntil } from '../bot/hand-overs.ts'
 import { untilWord } from '../bot/plan.ts'
 import { bridge } from '../engine.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Button, Toggle } from '../parts/parts.tsx'
 import { RenameField } from '../parts/RenameField.tsx'
+import { OwnWordRow } from '../permission/OwnWordRow.tsx'
+import { fullAccessIs, knowsFullPermission } from '../permission/plan.ts'
 import { ConnectGit } from '../project/ConnectGit.tsx'
 import { BranchMenu } from '../shell/BranchMenu.tsx'
 import { type EngineState, useEngineData } from '../state/engine-state.ts'
@@ -56,7 +61,7 @@ export function ProjectPage({
   }
   const candidates: MenuRow[] = [
     ...projects
-      .filter((other) => other.id !== project.id && !project.repositories.includes(other.path))
+      .filter((other) => other.id !== project.id && !project.repositories.some((path) => isSamePath(path, other.path)))
       .map((other) => ({
         key: other.id,
         icon: iconRepository,
@@ -88,8 +93,13 @@ export function ProjectPage({
   const withBot = computer
     ? []
     : projectActions(project, names.size).filter(({ key }) => key === 'bot' || key === 'bot-until')
+  /** Everything at once, with which the project can have come under the bot too. */
+  const everything = useContext(Everything)
+  const ledTo = ledUntil(project, everything?.handed ?? null)
+  /** For a project that was handed over alone only where the Decider may merge: else the user is asked there. */
+  const merges = mergesNow(everything)
   /** The repository the tasks work in, the folder of the project. */
-  const main = project.path.split('/').filter(Boolean).at(-1) ?? project.path
+  const main = lastName(project.path)
   const rename = (name: string | null) => {
     setRenaming(false)
     if (!name || name === project.name) return
@@ -187,7 +197,7 @@ export function ProjectPage({
               {project.repositories.map((path) => (
                 <SettingsRow
                   key={path}
-                  name={projects.find((other) => other.path === path)?.name ?? path.split('/').at(-1) ?? path}
+                  name={projects.find((other) => isSamePath(other.path, path))?.name ?? lastName(path)}
                   detail={`${shortPath(path, home)}. A task can change it too, when you choose it for the task.`}
                   control={
                     <Button
@@ -288,18 +298,13 @@ export function ProjectPage({
 
         <SettingsHeading title="In Vecdo" />
         <SettingsList label="In Vecdo">
+          {data.settings && knowsFullPermission(data.settings) && (
+            <OwnWordRow key={`permission:${project.id}`} settings={data.settings} project={project} />
+          )}
           <SettingsRow
             name="Full access"
             wrap
-            detail={
-              computer
-                ? project.access === 'full'
-                  ? 'Its agents work without the data guard, as in your own terminal: they change what you ask for without asking first. Deleting something, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.'
-                  : 'Off: agents read everything, and ask you before they change something outside their own folder. On: as in your own terminal, but deleting is still asked.'
-                : project.access === 'full'
-                  ? 'Its agents and checks work without the data guard and without the usual questions, as in your own terminal. Deleting data, rewriting git history that Vecdo could not keep first, spending money and showing passwords, keys or tokens are still asked.'
-                  : 'Off: agents work in the data guard, and ask you when it blocks something. On: as in your own terminal, without the guard and the usual questions.'
-            }
+            detail={fullAccessIs(data.settings, project)}
             control={
               <Toggle
                 on={project.access === 'full'}
@@ -317,15 +322,15 @@ export function ProjectPage({
               name="Vecdo Bot"
               wrap
               detail={
-                project.handedAt
-                  ? `It leads the tasks of the project, and those that begin later, until ${project.handedUntil ? untilWord(project.handedUntil) : 'you take it back'}. Money, passwords, sign-ins, production, releases and the main branch stay yours.`
+                ledTo !== undefined
+                  ? `It leads the tasks of the project, and those that begin later, until ${ledTo ? untilWord(ledTo) : 'you take it back'}. ${neverList(merges)} stay yours, ${BUT}.`
                   : 'The tasks here are your own. Handed over, it leads all of them, and those that begin later, until a time or until you take it back.'
               }
               control={
                 <span className={own.buttons}>
                   {withBot.toReversed().map(({ key, title, onPick }) => (
                     <Button key={key} look="ghost" title={title} onClick={onPick}>
-                      {key === 'bot-until' ? 'Change how long…' : project.handedAt ? 'Take back' : 'Hand over…'}
+                      {key === 'bot-until' ? 'Change how long…' : ledTo !== undefined ? 'Take back' : 'Hand over…'}
                     </Button>
                   ))}
                 </span>

@@ -8,6 +8,7 @@ import { ClaudeAdapter, claudeCheckDir, claudeTmpDir } from './adapters/claude.t
 import { CodexAdapter } from './adapters/codex.ts'
 import { echoAdapter } from './adapters/echo.ts'
 import { computerIsCrowded } from './check-queue.ts'
+import { closesInTime, ENDS_WITHIN_MS } from './closing.ts'
 import { computerEyes } from './computer-look.ts'
 import { dataDir } from './data-dir.ts'
 import { openInBrowser, startEngine } from './engine.ts'
@@ -15,6 +16,7 @@ import { hostGuard, windowsGuard, windowsHasGuard, windowsSshAgentInGuard } from
 import { localEyes } from './local-look.ts'
 import { Network } from './network.ts'
 import { startWithoutDebugger, withoutDebugger } from './no-debugger.ts'
+import { gitRelease } from './own-git.ts'
 import { hostService } from './service.ts'
 import { guardBin, windowsHelper } from './windows-helper.ts'
 
@@ -43,9 +45,9 @@ const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir) },
+    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir), open: openInBrowser },
   }),
-  codex: new CodexAdapter({ guard }),
+  codex: new CodexAdapter({ guard, open: openInBrowser }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
   antigravity: new AntigravityAdapter({ guard, rootDir: join(dataDir, 'antigravity'), open: openInBrowser }),
   echo: echoAdapter(),
@@ -79,6 +81,7 @@ const engine = await startEngine(dataDir, adapters, {
   local: localEyes,
   computer: computerEyes(),
   maintainClis: true,
+  ownGit: { git: gitRelease() },
   service,
   // engine.quit ends it like SIGTERM, which Windows does not have.
   quit: () => void stop(),
@@ -93,11 +96,13 @@ const engine = await startEngine(dataDir, adapters, {
 console.log(`${APP.name} engine is listening on ${engine.url}, data in ${dataDir}`)
 
 let closing = false
-/** Stops every task, closes the engine and ends it. */
+/** Stops every task, closes the engine and ends it, also when something in it never ends. */
 async function stop(): Promise<void> {
   if (closing) return
   closing = true
-  await engine.close()
+  if (!(await closesInTime(engine.close()))) {
+    console.error(`The engine still waited for ${engine.closingAt()} after ${ENDS_WITHIN_MS / 1_000} s, so it ended.`)
+  }
   process.exit(0)
 }
 for (const signal of ['SIGINT', 'SIGTERM'] as const) process.on(signal, () => void stop())

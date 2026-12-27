@@ -2,9 +2,17 @@ import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
-import { type Decision, DecisionCategory, DONT_SPEND, PERMISSION, type PhoneCard } from '@vecdo/protocol'
+import {
+  type BotBoard,
+  type Decision,
+  DecisionCategory,
+  DONT_SPEND,
+  PERMISSION,
+  type PhoneCard,
+  TurnEvent,
+} from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { phoneCards } from '../src/phone-view.ts'
+import { phoneCards, phoneEvent, phoneTasks } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
 import { temporaryRepository } from './helpers.ts'
 import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
@@ -346,6 +354,28 @@ test('a login, a key, money or a folder in a question of the engine is told on t
   // Many turns one after the other: a busy computer needs more than the 60 s of a test.
 }, 180_000)
 
+test('which page of a site an agent wants to open is told on the computer, because its address may name the user', async () => {
+  const { comes, client, task, asked, answer } = await botWithPhone()
+  await client().request('browser.host', {})
+  const line = await comes()
+  const url = 'https://accounts.example.com/sign-in?login_hint=saya@example.com'
+  await task('Shop', tool('browser_open', { url }))
+  const [question] = await asked()
+  expect(question?.detail).toContain('login_hint=saya@example.com')
+  await sees(line, {
+    cards: [
+      {
+        ...{ kind: 'tool', title: 'Use accounts.example.com in the browser', detail: null, about: null },
+        consequence: 'Its agent may then use this site until its answer ends, with your sign-ins there.',
+        rest: 'Your computer says which page and for what.',
+      },
+    ],
+  })
+  expect(line.frames.join('\n')).not.toMatch(/login_hint|saya@/)
+  await answer(PERMISSION.no)
+  await sees(line, { cards: [] })
+})
+
 test('a question about which nobody said what a phone is told says only what it is about, unless an agent wrote it', () => {
   const secret = 'Saya has 12% left in /home/saya'
   const cardOf = (category: Decision['category'], more: Partial<Decision> = {}) => {
@@ -371,4 +401,79 @@ test('a question about which nobody said what a phone is told says only what it 
   expect(cardOf('data', { backup: failed }).backup).toBe('Vecdo keeps nothing of it first. Your computer says why.')
   const kept = { kept: true, text: 'Folder dist: 3 files, 2 KB. Undo puts it back, for 7 days.' }
   expect(cardOf('data', { backup: kept }).backup).toBe(kept.text)
+})
+
+/** What a phone hears of an event of the chat of the bot. */
+const heard = (event: object) => phoneEvent({ chatId: 'bot', turnId: 'turn', seq: 1, at: 1, event } as never)?.event
+
+test('of every kind of event only a few bring words to a phone, and none of the others can name a login or a price', () => {
+  const SECRET = 'Saya has $12 left of 5 hours in /home/saya'
+  const kinds = TurnEvent.options.map(({ shape }) => shape.type.value)
+  const brings = kinds.filter((type) => {
+    if (type === 'turn.started' || type === 'message.added') return false
+    // Whatever a kind has now or gets later says this, but for what is no words: ids, and why an answer broke off.
+    const event = new Proxy(
+      { type },
+      { get: (_, key) => ({ type, id: 'one', ok: true, reason: 'limit' })[String(key)] ?? SECRET },
+    )
+    return JSON.stringify(heard(event) ?? null).includes(SECRET)
+  })
+  // The answer of the bot itself, and what Vecdo says in words that name neither, see the next test.
+  expect(brings.toSorted()).toEqual(['goal', 'handed', 'tasks.renamed', 'text.delta'])
+})
+
+test('what is new in the chat of the bot is told on a phone without a login, a price, a setting or a place', () => {
+  const day = 'What happened in the last 9 h: 3 tasks finished, $4.10 spent with “Firm key”.'
+  expect(heard({ type: 'handed', did: 'day', text: day })).toEqual({ type: 'elsewhere', what: 'day' })
+  const left = 'Full permission is on now, so 3 steps that waited for you were left out.'
+  expect(heard({ type: 'handed', did: 'left', text: left })).toEqual({ type: 'elsewhere', what: 'left' })
+  const over = 'The time is over for which you handed everything to Vecdo Bot.'
+  expect(heard({ type: 'handed', did: 'ended', text: over })).toEqual({ type: 'note', line: over })
+  // Why nothing goes on names what is wrong with a login.
+  const goal = { type: 'goal', goalId: 'one', title: 'The shop' }
+  const stuck = heard({
+    ...goal,
+    did: 'stuck',
+    text: 'Nothing has gone on here for 2 h. YEC is at its limit until 5 PM.',
+  })
+  expect(stuck).toEqual({
+    ...{ type: 'note', line: 'The shop: Nothing goes on there by itself any more. Your computer says why.' },
+  })
+  const done = heard({ ...goal, did: 'done', text: 'All 4 steps are over.' })
+  expect(done).toEqual({ type: 'note', line: 'The shop: All 4 steps are over.' })
+  const switched = {
+    id: 'one',
+    text: 'Switched 2 tasks to YEC (Claude) · Opus.',
+    warning: '5% is left there',
+    moved: [],
+  }
+  expect(heard({ type: 'tasks.switched', ...switched })).toEqual({ type: 'elsewhere', what: 'switched' })
+  const asked = { id: 'one', ask: { do: 'settings', settings: { theme: 'dark' } }, text: 'In your app: theme dark.' }
+  expect(heard({ type: 'app.asked', ...asked })).toEqual({ type: 'elsewhere', what: 'app' })
+  expect(heard({ type: 'card.asked', id: 'one', kind: 'default-model', title: 'Start with YEC' })).toEqual({
+    ...{ type: 'elsewhere', what: 'card' },
+  })
+  // What went on without a question is a command of a task.
+  expect(heard({ type: 'passed', ids: ['one'], text: 'rm -rf dist' })).toBeUndefined()
+})
+
+test('a phone sees the tasks that go on at their turn, and which of them ask the bot and not the owner', () => {
+  const task = (name: string, more: object = {}) => ({
+    ...{ chatId: name, workspaceId: name, name, project: 'Shop', status: 'running', led: true, at: 1 },
+    ...{ login: 'Saya', why: 'YEC is at its limit', ...more },
+  })
+  const board = {
+    ...{ waiting: [task('Asks', { status: 'waiting', asksBot: true }), task('Waits', { status: 'waiting' })] },
+    ...{ working: [task('Works')], lined: [task('Lined', { status: 'interrupted', lined: { behind: 2 } })] },
+    ...{ paused: [], failed: [], finished: [] },
+  }
+  const { tasks, more } = phoneTasks(board as unknown as BotBoard)
+  expect(tasks.map(({ name, status }) => [name, status])).toEqual([
+    ['Asks', 'asks'],
+    ['Waits', 'waiting'],
+    ['Works', 'running'],
+    ['Lined', 'lined'],
+  ])
+  expect(more).toBe(0)
+  for (const one of tasks) expect(Object.keys(one).toSorted()).toEqual(['at', 'id', 'led', 'name', 'project', 'status'])
 })

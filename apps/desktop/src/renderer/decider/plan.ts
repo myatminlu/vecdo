@@ -8,6 +8,7 @@ import {
   type DeciderSettings,
   type Decision,
   FAMILY_NAMES,
+  isNotNow,
   type MergeStep,
 } from '@vecdo/protocol'
 import type { Block } from '../task/transcript.ts'
@@ -104,6 +105,7 @@ export function outcomeOf(run: DeciderRun): string {
   if (run.agreed === true) return 'The same as you'
   if (run.agreed === false) return run.userAnswer ? `You: “${short(run.userAnswer)}”` : 'Not the same'
   if (run.status === 'decided') return run.kind === 'next' ? 'Went on' : 'Answered'
+  if (isNotNow(run)) return 'Nothing to do now'
   return run.mode === 'learn' ? 'Learns' : 'Left to you'
 }
 
@@ -118,7 +120,7 @@ export function weekOf(runs: DeciderRun[], now = Date.now()) {
   const compared = week.filter(({ agreed }) => agreed !== null)
   return {
     answered: week.filter(({ status }) => status === 'decided').length,
-    leftToYou: week.filter(({ status, mode }) => status === 'advised' && mode === 'on').length,
+    leftToYou: week.filter((run) => run.status === 'advised' && run.mode === 'on' && !isNotNow(run)).length,
     compared: compared.length,
     same: compared.filter(({ agreed }) => agreed).length,
   }
@@ -160,12 +162,22 @@ export const MERGE_DETAIL =
   'It may merge the pull request of a task into the main branch of the repository. Vecdo merges it only when its own checks, the review and the checks on GitHub have passed on exactly what is merged, and nothing conflicts. Never a pull request of someone else.'
 export const MERGE_WARNING = 'Leave it off where a merge into main goes live by itself, like a deploy on every push.'
 
-/** The headline of the card of a merge, by how it is now. */
-export function mergeHeadline({ state }: DeciderMerge): string {
-  if (state === 'merged') return 'Merged by the Decider'
+/** The headline of the card of a merge, by how it is now: of the Decider, or of a task while the user is not asked. */
+export function mergeHeadline({ state, unasked }: DeciderMerge): string {
   if (state === 'fixing') return 'Not merged yet: the agent fixes something first'
-  if (state === 'left') return 'The Decider would merge this, but leaves it to you'
-  return 'The Decider merges this when everything is green'
+  if (state === 'merged') return unasked ? 'Merged by Vecdo, while you were not asked' : 'Merged by the Decider'
+  if (state === 'left') return unasked ? 'Not merged by Vecdo' : 'The Decider would merge this, but leaves it to you'
+  return `${unasked ? 'Vecdo' : 'The Decider'} merges this when everything is green`
+}
+
+/** Why it is not merged, or how one that nobody was asked about is taken back. */
+export function mergeOutcome({ state, unasked, why, base, commit }: DeciderMerge): string | null {
+  if (state === 'merged') {
+    const where = commit ? `It is commit ${commit.slice(0, 10)} of ${base}. ` : ''
+    return unasked ? `${where}To take it back, press Revert on the pull request on GitHub.` : null
+  }
+  if (!why || (unasked && state === 'left')) return why
+  return `${state === 'left' ? 'It leaves this to you' : 'Not yet'}: ${why}`
 }
 
 /** The names of the steps of a merge, in the order of the card. */

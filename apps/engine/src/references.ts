@@ -11,6 +11,7 @@ import {
   type Workspace,
 } from '@vecdo/protocol'
 import { textChips } from './attachments.ts'
+import { GOES_ON_ITSELF } from './managing.ts'
 import type { Skills } from './skills.ts'
 import type { Store } from './store.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -120,7 +121,8 @@ function lineOf(named: Named, short: boolean): string {
     const { chat, workspace, project, led } = named
     const is = `${words} is the task ${shortId(chat.id)} "${inLine(workspace.name, 70)}" in "${inLine(project, 80)}"`
     if (short) return `${is}.`
-    const state = workspace.archivedAt !== null ? 'it is archived' : STATUS[chat.status]
+    const state =
+      workspace.archivedAt !== null ? 'it is archived' : chat.lined ? `it ${GOES_ON_ITSELF}` : STATUS[chat.status]
     return `${is}: ${state}. ${led ? 'You lead it.' : "It is the owner's own: you only see it."}`
   }
   const { skill, project, off } = named

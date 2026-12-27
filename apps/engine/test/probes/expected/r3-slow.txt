@@ -1,5 +1,5 @@
 [slow] sh t(n) down Select-String /* $(< " $a$ echo -F /s -c -> N ms []
-[slow] powershell t(n) down Select-String /* $(< " $a$ echo -F /s -c -> N ms []
+[slow] powershell t(n) down Select-String /* $(< " $a$ echo -F /s -c -> N ms ["Run this? Vecdo could not read it first."]
 [slow] cmd t(n) down Select-String /* $(< " $a$ echo -F /s -c -> N ms []
 [slow] sh Select-String /* -> N ms ["Read files with passwords or keys?"]
 [slow] powershell Select-String /* -> N ms ["Read files with passwords or keys?"]

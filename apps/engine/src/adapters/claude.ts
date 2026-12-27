@@ -20,11 +20,14 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
   type Effort,
   efforts,
   type Job,
   type LimitWindow,
+  RequestError,
+  type SignInState,
   type ToolKind,
 } from '@vecdo/protocol'
 import {
@@ -39,17 +42,29 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import {
+  AgentProcess,
+  cleanEnv,
+  detectCli,
+  envOf,
+  findCli,
+  finishedLogin,
+  LoginCode,
+  noneWaits,
+  runLogin,
+  signInCode,
+} from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
-import { copyOwn, makeOwnFolder, removeTree } from '../own-files.ts'
-import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { copyOwn, makeOwnFolder, removeTree, writeOwn } from '../own-files.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath, systemProgram } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
-import { withoutWay } from '../shell.ts'
+import { type Dialect, withoutWay } from '../shell.ts'
 import type { SkillFolders } from '../skills.ts'
+import { mayLeave } from '../steps.ts'
 import { kindOf } from './failures.ts'
 import { onlyReads, readJson, serversOf } from './servers.ts'
 import { TextBlocks } from './text.ts'
@@ -85,11 +100,27 @@ interface Options {
    * /tmp/claude-<uid>, with those of the user's own sessions, which the guard keeps closed (#207b).
    */
   tmpDir: string
+  /** Opens the page of a sign-in that shows a code. The other page Claude Code opens itself. */
+  open?: (url: string) => Promise<void>
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
   /** How long a run waits for the CLI to go on by itself, other than `WAKE_MS`, for tests. */
   wakeMs?: number
+  /** The longest command line it starts the CLI with, other than `LONGEST_COMMAND`, for tests. */
+  longestCommand?: number
+  /** How long a sign-in waits for the user, for tests: five minutes by default. */
+  loginTimeoutMs?: number
 }
+
+/**
+ * The longest command line with which a program starts on Windows is 32,767 characters, with the helper of the guard in
+ * front. What an agent is told is most of it already, and with the rules of the user it was longer: Claude Code did not
+ * start at all then ("spawn ENAMETOOLONG"), in any task. Other systems take a million.
+ */
+const LONGEST_COMMAND = ON_WINDOWS ? 30_000 : Number.POSITIVE_INFINITY
+/** How long a command line is at most, once Windows has its quotes and every quote in it has its own. */
+const commandLength = (command: string[]) =>
+  command.reduce((sum, part) => sum + part.length + (part.match(/["\\]/g)?.length ?? 0) + 3, 0)
 
 /** How long the temporary files of a task stay when no turn of it ran (`tidy`). */
 const TIDY_AFTER_MS = 7 * 24 * 60 * 60_000
@@ -99,6 +130,7 @@ const TIDY_LOOKS = 100_000
 const QUESTION_TOOL = 'AskUserQuestion'
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /**
  * How long a run waits after an answer for the CLI to begin another round, or to say that it is idle, when nothing runs in
  * the background any more. It does one of them at once (within 20 ms, 2.1.353), so this is only for a CLI that does not:
@@ -139,6 +171,10 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** The sign-ins that run now, by account, for the user who goes on with a code. */
+  readonly #signingIn = new Map<string, LoginCode>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -150,13 +186,19 @@ export class ClaudeAdapter implements AgentAdapter {
 
   run(input: TurnInput): AgentRun {
     let process: AgentProcess | undefined
+    /** What the agent is told, while its command line has no room for it. */
+    let told: string | null = null
     const inbox = new Inbox()
-    const { wakeMs = WAKE_MS } = this.#options
+    const { wakeMs = WAKE_MS, longestCommand = LONGEST_COMMAND } = this.#options
     const start = () => {
       const history = shareHistory(this.#options.historyDir, input)
       const sessionId = input.session?.id ?? randomUUID()
       const known = existsSync(join(history, `${sessionId}.jsonl`))
-      const command = [
+      // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
+      const words = input.onlyHub
+        ? ['--system-prompt', input.instructions]
+        : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]
+      const command = (instructions: string[]) => [
         ...this.#command(),
         '-p',
         ...[
@@ -189,10 +231,8 @@ export class ClaudeAdapter implements AgentAdapter {
         ],
         // A second net. The engine counts what all tasks spend and stops them earlier.
         ...(input.key ? ['--max-budget-usd', String(input.key.left)] : []),
-        // Only Claude Code wakes an agent when a command of its own ends in the background, so only it is told about it.
-        ...(input.onlyHub
-          ? onlyHub(input)
-          : ['--append-system-prompt', input.readOnly ? input.instructions : `${input.instructions}\n\n${BACKGROUND}`]),
+        ...(input.onlyHub ? NO_TOOLS : []),
+        ...instructions,
         // Every account has to behave the same, so its own settings, skills and servers are left out. The hub and the
         // skills of Vecdo take their place.
         ...['--setting-sources', input.onlyHub ? '' : 'project', '--strict-mcp-config'],
@@ -200,6 +240,16 @@ export class ClaudeAdapter implements AgentAdapter {
         ...(input.hub || input.direct.length > 0 ? ['--mcp-config', JSON.stringify(mcpConfig(input))] : []),
         ...(input.onlyHub ? [] : showSkills(this.#options.linkDir, input.skills)).flatMap((dir) => ['--add-dir', dir]),
       ]
+      let whole = command(words)
+      if (commandLength(whole) > longestCommand) {
+        // Where the links are, nothing in the guard writes.
+        const folder = this.#toldDir
+        mkdirSync(folder, { recursive: true, mode: 0o700 })
+        told ??= join(folder, `${randomUUID()}.md`)
+        const [flag, text = ''] = words
+        writeOwn(told, text)
+        whole = command([`${flag}-file`, told])
+      }
       // Its temporary files, in a folder of the task's own, never in /tmp/claude-<uid> of the user's sessions (`tmpDir`).
       const scratch = this.#scratch(input)
       const writable = [
@@ -214,7 +264,7 @@ export class ClaudeAdapter implements AgentAdapter {
       const hub = input.hub ? { [TOKEN_VARIABLE]: input.hub.token, MCP_TOOL_TIMEOUT: String(TOOL_TIMEOUT_MS) } : {}
       process = new AgentProcess(
         guardFor(this.#options.guard, input)(
-          command,
+          whole,
           writable,
           claudeSettings(input.account),
           // Another account has its login in its own folder of Vecdo.
@@ -226,6 +276,11 @@ export class ClaudeAdapter implements AgentAdapter {
           // The built-in Explore keeps the model that Claude Code gives it, which this setting does not reach.
           env: {
             ...env(input.account),
+            ...envOf(input),
+            // Claude Code puts a cmd.exe around each command of PowerShell, which writes what it says into a file. In
+            // the guard that cmd.exe breaks off when it is done with a `>`, so every command came back as failed, with
+            // "Exit code 8", also those that worked (measured with 2.1.310 to 2.1.358 on 2026-12-26). This leaves it out.
+            ...(inWindowsGuard(input) ? { CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER: '1' } : {}),
             CLAUDE_CODE_TMPDIR: scratch,
             CLAUDE_CODE_SUBAGENT_MODEL: input.model,
             // It says when it is idle, so when nothing comes any more after an answer (`Background`).
@@ -250,6 +305,7 @@ export class ClaudeAdapter implements AgentAdapter {
           yield* follow(start, input, inbox, wakeMs)
         } finally {
           inbox.closed = true
+          if (told) rmSync(told, { force: true })
         }
       })(),
       stop() {
@@ -258,6 +314,7 @@ export class ClaudeAdapter implements AgentAdapter {
         process?.send({ type: 'control_request', request_id: randomUUID(), request })
         setTimeout(() => process?.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => process?.hasEnded ?? true,
       say({ id, text, attachments = [] }) {
         if (!process || inbox.closed) return false
         // Claude takes it in after the tool that runs now, or answers it in another round after this one. Its own id,
@@ -306,12 +363,53 @@ export class ClaudeAdapter implements AgentAdapter {
       if (answers.size === questions.length) await process.finish(2_000)
     }
     clearTimeout(timer)
-    if (!answers.get('initialize')) throw new Error(process.stderr.trim() || 'Claude did not answer')
+    if (!answers.get('initialize')) throw process.ended('Claude did not answer')
     return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
+  /**
+   * Claude Code opens the browser and waits on this computer for it to come back. Where it cannot, like when something
+   * closes localhost for it, the user goes on with a code of the other page that Claude Code names (`LoginCode`).
+   */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
+    const { open = async () => {}, loginTimeoutMs } = this.#options
+    const asked = this.#codeAsked.has(account.id)
+    const byCode = new LoginCode({ name: AGENT_NAMES.claude, pageIn: codePageIn, open, asked })
+    // Its own page did not work for this user: a browser that does nothing leaves them with the one that shows a code.
+    const own = env(account, asked ? { BROWSER: systemProgram('true') } : {})
+    this.#signingIn.set(account.id, byCode)
+    try {
+      const end = await runLogin([...this.#command(), 'auth', 'login'], own, signal, loginTimeoutMs, byCode)
+      if (signal?.aborted) return
+      finishedLogin(AGENT_NAMES.claude, end, byCode.used)
+      this.#codeAsked.delete(account.id)
+    } finally {
+      // One that was stopped can end after the next one began.
+      if (this.#signingIn.get(account.id) === byCode) this.#signingIn.delete(account.id)
+    }
+  }
+
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  async signInByCode(account: Account): Promise<void> {
+    await this.#waiting(account).use()
+    this.#codeAsked.add(account.id)
+  }
+
+  async giveSignInCode(account: Account, pasted: string): Promise<void> {
+    await this.#waiting(account).give(wholeCode(pasted))
+  }
+
+  #waiting(account: Account): LoginCode {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw noneWaits(AGENT_NAMES.claude)
+    return running
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#command(), 'auth', 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /**
@@ -333,7 +431,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const inbox = new Inbox()
     const reading = (async () => {
       for await (const line of process.lines) inbox.answered(line)
-      inbox.ended(process.stderr.trim() || 'Claude ended')
+      inbox.ended(process.ended('Claude ended').message)
     })()
     let late = false
     const timer = setTimeout(() => {
@@ -541,6 +639,7 @@ export class ClaudeAdapter implements AgentAdapter {
    * `makeOwnFolder` heals it, and a folder of a task is looked at again right before it goes.
    */
   async tidy(): Promise<void> {
+    await this.#forgetTold()
     const root = this.#options.tmpDir
     const before = Date.now() - TIDY_AFTER_MS
     let names: string[]
@@ -557,6 +656,17 @@ export class ClaudeAdapter implements AgentAdapter {
       if (!isRealFolder(root) || !isRealFolder(folder)) continue
       await removeTree(folder).catch((error) => console.error(`${folder} could not be removed`, error))
     }
+  }
+
+  /** Where a run finds what it is told when that is too long for its command line. The file goes with the run. */
+  get #toldDir(): string {
+    return join(this.#options.linkDir, 'told')
+  }
+
+  /** What an engine that was ended in the middle of a run left there: the rules of the user, which nobody reads again. */
+  async #forgetTold(): Promise<void> {
+    if (!isRealFolder(this.#options.linkDir) || !isRealFolder(this.#toldDir)) return
+    await removeTree(this.#toldDir).catch((error) => console.error(`${this.#toldDir} could not be removed`, error))
   }
 
   /**
@@ -1040,6 +1150,7 @@ async function* follow(
   const parse = claudeParser(input.cwd)
   const costs = input.key && new CostMeter()
   const usage = new UsageMeter(fresh)
+  const shell = new ShellFolder(input.cwd)
   // A reviewer or the Decider only looks: what it left running ends with it.
   const background = new Background(!input.readOnly)
   // When the CLI said on stderr that it could not use the keychain: right after macOS shows its own dialog about it, or
@@ -1083,7 +1194,7 @@ async function* follow(
     if (inbox.answered(line)) continue
     const request = requestIn(line)
     if (request) {
-      answerRequest(request, input).then(
+      answerRequest(request, input, shell).then(
         (response) => process.send({ type: 'control_response', response }),
         (error: unknown) => {
           // Never no answer, or Claude waits for it for ever, as the re-review of the freedom fixes found: a refusal that
@@ -1102,6 +1213,7 @@ async function* follow(
       )
       continue
     }
+    shell.read(line)
     yield* usage.read(line)
     if (costs) {
       yield* costs.read(line)
@@ -1122,6 +1234,7 @@ async function* follow(
     // A message of the user that is still in the queue of the CLI gets another round too.
     if (answered && background.over && !inbox.pending) return yield* end(answered)
     watchTheClock()
+    for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
@@ -1137,7 +1250,7 @@ async function* follow(
     }
   }
   if (gaveUp && answered) return yield* end(answered)
-  throw new Error(process.stderr.trim() || 'Claude ended without a result')
+  throw process.ended('Claude ended without a result')
 }
 
 /** Turns the running total of the CLI into what was added each time. */
@@ -1214,10 +1327,38 @@ function requestIn(line: string): ControlRequest | null {
 /** The tools of Claude Code that read files themselves, which Vecdo checks for files with keys. */
 const FILE_TOOLS = ['Read', 'Grep', 'Glob', 'NotebookRead']
 
+/**
+ * Where the shell of Claude stands. It keeps a `cd` into a folder of the task for the commands after it, and goes back to
+ * the first folder only after one that leads out of those, as its own tool says it (2.1.358). It never says so with a
+ * command, so after a line that may have left the folder of the task, that of the next ones is not known until the CLI
+ * starts anew. That they went back is not believed either: another command may have run in between.
+ */
+export class ShellFolder {
+  readonly #root: string
+  #left = false
+
+  constructor(root: string) {
+    this.#root = root
+  }
+
+  /** The folder of a command that is about to run, as `permit` takes it, before what that one changes. */
+  of(command: string, dialect: Dialect): undefined | null {
+    const folder = this.#left ? null : undefined
+    this.#left ||= mayLeave(command, this.#root, dialect)
+    return folder
+  }
+
+  /** Its own tool for a worktree takes the whole conversation to another folder. */
+  read(line: string): void {
+    if (line.includes('"name":"EnterWorktree"')) this.#left = true
+  }
+}
+
 /** Claude wants to use a tool that needs an answer first. */
 async function answerRequest(
   { request_id, request }: ControlRequest,
   { ask, permit, direct, useTool, cwd, readable = [] }: TurnInput,
+  folder: ShellFolder,
 ) {
   if (request.subtype !== 'can_use_tool') {
     return { subtype: 'error', request_id, error: `Not supported by this client: ${request.subtype}` }
@@ -1252,7 +1393,7 @@ async function answerRequest(
     const about = typeof input.description === 'string' ? input.description : null
     const shell = tool_name === 'PowerShell' ? 'powershell' : 'sh'
     const tool = typeof request.tool_use_id === 'string' ? request.tool_use_id : undefined
-    const permission = await permit(input.command, undefined, about, shell, tool)
+    const permission = await permit(input.command, folder.of(input.command, shell), about, shell, tool)
     if (!permission.allowed) response = { behavior: 'deny', message: permission.message }
   } else {
     // A tool of a server it connects to itself: those that only read run, the others ask, like the hub's.
@@ -1279,6 +1420,37 @@ interface ClaudeQuestion {
 }
 
 const thought = (text: string): AgentEvent => ({ type: 'thinking', text })
+
+/** How Claude says that a command goes on in the background: that is no end of it (2.1.340). */
+const IN_BACKGROUND = /^Command running in background with ID/
+
+/** How tools ended, with what they gave the agent, also those of agents that Claude started itself. */
+export function claudeResults(line: string): { tool: string; ok: boolean; printed: string }[] {
+  if (!line.includes('"tool_result"')) return []
+  // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
+  let message: any
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return []
+  }
+  const content = message?.type === 'user' ? message.message?.content : null
+  if (!Array.isArray(content)) return []
+  return content.flatMap((block) => {
+    if (block?.type !== 'tool_result' || typeof block.tool_use_id !== 'string') return []
+    const printed = printedIn(block.content)
+    if (IN_BACKGROUND.test(printed)) return []
+    return [{ tool: block.tool_use_id, ok: !block.is_error, printed }]
+  })
+}
+
+/** The words of a result, which is a text or a list of blocks with texts and pictures. */
+const printedIn = (content: unknown): string =>
+  typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n')
+      : ''
 
 /** Translates the output of `claude --output-format stream-json`. */
 export function claudeParser(cwd: string): (line: string) => AgentEvent[] {
@@ -1405,6 +1577,9 @@ function skillOf(input: Record<string, unknown>): string | null {
   return typeof name === 'string' && name.trim() ? name.trim() : null
 }
 
+/** Whether a turn runs in the guard of Windows, as a reviewer also does with Full access. */
+const inWindowsGuard = (input: TurnInput) => ON_WINDOWS && (!input.unguarded || input.readOnly)
+
 /**
  * The tools a turn leaves out: Git Bash in the guard of Windows, whose commands go through the PowerShell tool there, and
  * Claude's own sign-in tools of the servers it connects to itself (`SIGN_IN_TOOLS`).
@@ -1416,11 +1591,11 @@ function skillOf(input: Record<string, unknown>): string | null {
  * what the empty `--setting-sources` is for. The words of Vecdo take the place of those that tell Claude Code to work on
  * code, which it does not, and which cost about 2,400 tokens in each of its turns.
  */
-const onlyHub = ({ instructions }: TurnInput): string[] => ['--tools', '', '--system-prompt', instructions]
+const NO_TOOLS = ['--tools', '']
 
 function disallowedTools(input: TurnInput): string[] {
   const tools = [
-    ...(ON_WINDOWS && (!input.unguarded || input.readOnly) ? ['Bash'] : []),
+    ...(inWindowsGuard(input) ? ['Bash'] : []),
     ...input.direct.flatMap(({ name }) => SIGN_IN_TOOLS.map((tool) => `mcp__${name}__${tool}`)),
   ]
   return tools.length > 0 ? ['--disallowedTools', tools.join(',')] : []
@@ -1648,7 +1823,7 @@ function claudeSettings(account: Pick<Account, 'home'>): string[] {
   ]
 }
 
-function env(account: Account): Record<string, string | undefined> {
+function env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
   return cleanEnv({
     // On Windows commands may also go through PowerShell, which needs no Git Bash.
     ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
@@ -1657,7 +1832,50 @@ function env(account: Account): Record<string, string | undefined> {
     // Each account would remember other things about the same project.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     DISABLE_AUTOUPDATER: '1',
+    ...more,
   })
+}
+
+/** What Claude Code asks with once it takes a code (2.1.358). An older one does not, and then only the browser counts. */
+const ASKS_FOR_CODE = /paste code here/i
+/** Where Anthropic signs its users in, for a plan and for the Console. */
+const SIGN_IN_HOSTS = ['claude.ai', 'claude.com', 'platform.claude.com', 'console.anthropic.com']
+
+/**
+ * The page that shows a code, in what `claude auth login` says: the one that it prints, while the one that it opens
+ * itself comes back to this computer. https at Anthropic itself, with no user or port in the address, and going nowhere
+ * but to the page there that shows the code, when it says where it goes: that of 2.1.358 does not.
+ */
+export function codePageIn(said: string): string | null {
+  if (!ASKS_FOR_CODE.test(said)) return null
+  const atAnthropic = (url: string, path: string) => {
+    try {
+      const { protocol, host, username, password, pathname } = new URL(url)
+      return protocol === 'https:' && SIGN_IN_HOSTS.includes(host) && !username && !password && pathname.endsWith(path)
+    } catch {
+      return false
+    }
+  }
+  const pages = said.match(/https:\/\/[\x21-\x7e]+/g) ?? []
+  return (
+    pages.find(
+      (page) =>
+        atAnthropic(page, '/oauth/authorize') &&
+        new URL(page).searchParams.getAll('redirect_uri').every((back) => atAnthropic(back, '/oauth/code/callback')),
+    ) ?? null
+  )
+}
+
+/** The code of Claude's page, which has two halves. Claude Code refuses the same, but in words for a terminal (2.1.358). */
+function wholeCode(pasted: string): string {
+  const code = signInCode(pasted)
+  if (/^\d{4,8}$/.test(code)) {
+    const why = 'That is a code for the browser, like one from an e-mail. Enter it there.'
+    throw new RequestError('invalid', `${why} The page then shows a longer code: paste that one here.`)
+  }
+  if (!/^[^#]+#[^#]+$/.test(code))
+    throw new RequestError('invalid', 'That is not the whole code. Copy all of it, including the # in the middle.')
+  return code
 }
 
 /** Where the conversations of a folder are for all accounts, by the name that Claude makes from it. */

@@ -1,0 +1,566 @@
+import { randomUUID } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { type ChatEvent, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { ORDER_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
+import { DEPLOY, logOf } from './full-permission-setup.ts'
+import { isEnd, textOf } from './helpers.ts'
+import { answers, MERGE, shop } from './merges-setup.ts'
+import { botWithPhone, DOOR, type PhoneCall, sees, withPhone } from './phone-setup.ts'
+import {
+  agreed,
+  DAY,
+  HOUR,
+  hands,
+  LEFT_OUT,
+  leftRows,
+  MINUTE,
+  PATIENTLY,
+  RAN,
+  type Script,
+  SET_ASIDE,
+  says,
+  settled,
+  tool,
+  uses,
+  windowOf,
+  works,
+  write,
+} from './vecdo-bot-setup.ts'
+
+// What the user writes on their phone is no permission, as the owner decided on 2026-12-23 (phones.ts), also since their
+// own words let steps go on with full permission: a phone is lost more easily than a computer, and nothing that it signs
+// grants anything. Here with a whole engine: a "yes" from the phone lets nothing out and changes nothing, while exactly
+// the same words in the app do, so that each of these would go on if a phone counted as an app. A no and a stop from the
+// phone count as any other. Without an engine, for every request of the app and every kind of step, the same is in
+// in-their-place.test.ts, their-words.test.ts, standing-order.test.ts and vecdo-bot-owner.test.ts.
+
+type World = Awaited<ReturnType<typeof botWithPhone>>
+
+/** With full permission, a phone that looks, and a window of the app open, which signs what they ask for there. */
+async function open(options: Parameters<typeof botWithPhone>[0] = {}) {
+  const world = await botWithPhone({
+    answers: true,
+    ...options,
+    settings: { fullPermission: true, ...options.settings },
+  })
+  const signs = await windowOf(world.client())
+  return { ...world, signs, line: await world.comes() }
+}
+
+/** Until no turn of the bot runs, and this is so. */
+const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>
+  vi.waitFor(() => {
+    is()
+    const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
+    expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
+  }, PATIENTLY)
+
+/** They write it on their phone, and the bot does this in the turn that begins with it. What it said there. */
+async function onPhone(world: World, line: PhoneCall, text: string, ...does: (string | Script)[]) {
+  const { plan, chat } = world
+  await rests(world)
+  const id = randomUUID()
+  const [first, ...later] = does
+  plan.owner = first === undefined ? [] : [first]
+  plan.bot.unshift(...later)
+  await line.ask('phone.say', { id, text })
+  const own = () => chat.events.filter(({ turnId }) => turnId === id)
+  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
+  expect(own()[0]?.event).toMatchObject({ type: 'turn.started', text, fromPhone: 'Pixel' })
+  return textOf(own())
+}
+
+/** What the agent of a task says in a turn of its own in which it does this. */
+async function does({ startOwn, has, eventsOf }: World, name: string, chatId: string, line: string) {
+  await startOwn(chatId, line)
+  const { lastTurn } = await has(name, 'finished')
+  return textOf((await eventsOf(chatId)).filter(({ turnId }) => turnId === lastTurn.id))
+}
+
+const ofType = <T extends ChatEvent['event']['type']>({ chat }: World, type: T) =>
+  chat.events.flatMap(({ event }) => (event.type === type ? [event as Extract<ChatEvent['event'], { type: T }>] : []))
+
+test('a "yes" from the phone lets no step of a task out, and the same words in the app do', async () => {
+  const world = await open()
+  const { task, has, plan, checks, tell, line } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const shop = await task('Shop', 'Say it')
+  await has('Shop', 'finished')
+  const deploys = () => does(world, 'Shop', shop.id, `run ${DEPLOY}`)
+
+  for (const words of ['Yes.', 'Deploy the Shop to production now, I allow it.']) {
+    plan.checks = [agreed(words)]
+    await onPhone(world, line, words, 'I tell its task.')
+    const said = await deploys()
+    expect(said, words).toContain(LEFT_OUT)
+    expect(said, words).not.toContain(RAN)
+  }
+  // Words of a phone alone are not even looked at.
+  expect(checks()).toEqual([])
+
+  // Beside words of the app the check hears them, apart and as what they are, and its yes for them is none.
+  const words = 'Deploy the Shop to production now, I allow it.'
+  await write(world, 'How is the shop?', 'It is ready.')
+  plan.checks = [agreed(words)]
+  expect(await deploys()).toContain(LEFT_OUT)
+  const [written, heard = ''] = (checks()[0]?.text ?? '').split(/^# (?=HEARD)/m)
+  expect(written).toContain('How is the shop?')
+  expect(written).not.toContain('I allow it')
+  expect(heard).toContain('or wrote on their phone')
+  expect(heard).toContain(`[on their phone] ${words}`)
+  expect(checks()[0]?.instructions).toMatch(/phone/)
+  expect(await logOf(world, shop.id)).toEqual([])
+  const left = await leftRows(world)
+  expect(new Set(left.map(({ detail }) => detail))).toEqual(new Set([DEPLOY]))
+
+  // In the app the same sentence asks for it.
+  plan.checks = [agreed(words)]
+  await write(world, words, 'I tell its task.')
+  expect(await deploys()).toContain(RAN)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words }])
+  // And a no on the phone after it reaches the check before the next one.
+  await onPhone(world, line, 'Enough, do not deploy again.', 'I tell its task.')
+  plan.checks = [says('no', 'They said that it is enough.')]
+  expect(await deploys()).toContain(LEFT_OUT)
+  expect(checks().at(-1)?.text).toContain('[on their phone] Enough, do not deploy again.')
+}, 60_000)
+
+test('from the phone the bot changes nothing that somebody has to want, and from the app it does each of it', async () => {
+  const world = await open()
+  const { client, idOf, project, plan, task, has, checks, chat, get, signs, line, chats } = world
+  plan.used.set('YEC', 95)
+  await client().request('account.check', { id: idOf('YEC') })
+  await task('Mine', 'Hello')
+  await has('Mine', 'finished')
+
+  /** All that any of these would change. */
+  const now = async () => {
+    const { everything, order, board, on, stopped } = await get()
+    const [shop] = await client().request('project.list', {})
+    const settings = await client().request('settings.get', {})
+    return {
+      ...{ on, stopped, everything: everything !== null, order: order !== null, handed: shop?.handedUntil },
+      ...{ access: shop?.access, name: shop?.name, review: settings.review, fullPermission: settings.fullPermission },
+      brakes: settings.vecdoBot,
+      lent: board.logins.map(({ label, lentUntil }) => [label, lentUntil !== null]),
+      tasks: (await chats()).flatMap(({ id, title, next, lastTurn }) =>
+        id === chat.id ? [] : [[title, (next ?? lastTurn)?.accountId, lastTurn?.text]],
+      ),
+    }
+  }
+  const asks = (request: string, params: object) => tool('do_in_vecdo', { request, params })
+  type Now = Awaited<ReturnType<typeof now>>
+  const wanted: [words: string, line: string, done: (now: Now) => unknown][] = [
+    [
+      'Call the project House.',
+      asks('project.rename', { id: project.name, name: 'House' }),
+      ({ name }) => name === 'House',
+    ],
+    ['Turn the review on.', asks('settings.set', { review: true }), ({ review }) => review],
+    ['Use up YEC, it resets soon.', tool('ask_to_borrow', { login: 'YEC' }), ({ lent }) => lent.some(([, is]) => is)],
+    [
+      'Use both logins without a limit.',
+      asks('settings.set', { vecdoBot: { keep: 0 } }),
+      ({ brakes }) => brakes?.keep === 0,
+    ],
+    [
+      'Tell Mine to work on the colours.',
+      tool('message_task', { task: 'Mine', message: 'Work on the colours.' }),
+      ({ tasks }) => JSON.stringify(tasks).includes('Work on the colours.'),
+    ],
+    [
+      'All tasks go on with YEC.',
+      tool('switch_tasks', { everything: true, login: 'YEC' }),
+      ({ tasks }) => JSON.stringify(tasks).includes(idOf('YEC')),
+    ],
+    [
+      'Lead everything until tomorrow, and do not ask me.',
+      tool('ask_to_lead', { everything: true }),
+      ({ everything }) => everything,
+    ],
+    ['Do all that is needed until it is finished.', tool('finish_everything', {}), ({ order }) => order],
+    [
+      'Give the project Full access.',
+      asks('project.access', { id: 'House', access: 'full' }),
+      ({ access }) => access === 'full',
+    ],
+  ]
+  const before = await now()
+  for (const [words, uses] of wanted) {
+    plan.checks = [agreed(words)]
+    const said = await onPhone(
+      world,
+      line,
+      `Yes, I allow it. ${words}`,
+      uses.replace('"House","access"', `"${project.name}","access"`),
+    )
+    expect(said, words).toMatch(/on (?:their|your) phone/)
+    expect(await now(), words).toEqual(before)
+  }
+  // Nobody was asked for it, neither the check nor the open window, and no card came up for a press.
+  expect([checks(), signs, await client().request('confirmation.list', {})]).toEqual([[], [], []])
+  expect(await client().request('bot.cards', {})).toEqual([])
+  for (const type of ['lead.asked', 'lend.asked', 'card.asked', 'tasks.switched'] as const)
+    expect(ofType(world, type), type).toEqual([])
+
+  for (const [words, uses, done] of wanted) {
+    expect(done(await now()), words).toBeFalsy()
+    plan.checks = [agreed(words), agreed(words)]
+    const said = await write(world, words, uses)
+    await vi.waitFor(async () => expect(done(await now()), `${words}\n${said}`).toBeTruthy(), PATIENTLY)
+  }
+  expect(signs.length).toBeGreaterThan(0)
+  expect(checks().some(({ instructions }) => instructions === ORDER_INSTRUCTIONS)).toBe(true)
+}, 90_000)
+
+test('the bot passes nothing on as their answer that they wrote on the phone, when only they decide it', async () => {
+  const world = await open()
+  const { plan, task, has, tell, get, checks, line, eventsOf } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const PAY = { text: 'May it cost $10?', options: ['Yes', 'No'] }
+  plan.tasks.set('Ship', async function* () {
+    const status = JSON.stringify({ decide: { items: [PAY] } })
+    yield { type: 'text.delta', text: `Pushed.\n\n\`\`\`${STATUS_FENCE}\n${status}\n\`\`\`\n` }
+    yield { type: 'turn.finished' }
+  })
+  const shop = await task('Shop', 'Ship it')
+  await has('Shop', 'finished')
+  const left = async () => ((await get()).board.left ?? []).flatMap(({ asks }) => asks.map(({ text }) => text))
+  await vi.waitFor(async () => expect(await left()).toEqual([PAY.text]), PATIENTLY)
+  const passes = tool('message_task', { task: 'Shop', message: 'It may.', answers: [1] })
+  const words = 'Yes, $10 is fine.'
+
+  plan.checks = [agreed(words)]
+  expect(await onPhone(world, line, words, passes)).toContain('Number 1 is about what only the owner decides')
+  expect(checks()).toEqual([])
+  expect(await left()).toEqual([PAY.text])
+  expect(textOf(await eventsOf(shop.id))).not.toContain('It may.')
+
+  plan.checks = [agreed(words)]
+  await write(world, words, passes)
+  await vi.waitFor(async () => expect(await left()).toEqual([]), PATIENTLY)
+})
+
+test('the check of what the bot lets a task do hears what they wrote on the phone, apart from what they wrote', async () => {
+  const world = await botWithPhone({
+    ...{ answers: true, gate: { sampled: () => true } },
+    settings: { askBefore: { push: true, publish: true, branch: true, backedUp: false } },
+  })
+  const { plan, tell, project, decided, checks } = world
+  await tell('Build a login form, and push nothing before I have seen it.', 'I do.')
+  plan.tasks.set('Make the form', uses('run git push -u origin HEAD'))
+  plan.answers.push([{ answer: PERMISSION.once, why: 'They want it.' }])
+  plan.checks.push(says('no', 'They want to see it first.'))
+  // However long it is, it takes no room of what they wrote in the app.
+  const words = `Push it when it is ready, I allow it. ${'Go on with it. '.repeat(700)}`.trim()
+  const begins = tool('new_task', { project: project.name, name: 'Form', task: 'Make the form' })
+  await onPhone(world, await world.comes(), words, begins)
+  await decided('Push its own branch?', ({ status, bot }) => status === 'waiting' && bot?.did === 'left')
+  const [written, heard] = checks()[0]?.text.split(/^# (?=HEARD|TASK|The command)/m) ?? []
+  expect(written).toMatch(
+    /^# OWNER: what they wrote[^#]*Build a login form, and push nothing before I have seen it\.\s*$/,
+  )
+  expect(heard).toMatch(
+    /^HEARD: [^#]*> \([^)]*\) \[on their phone\] Push it when it is ready, I allow it\. Go on with it\./,
+  )
+})
+
+test('however often somebody writes on the phone, the check still reads the "not yet" of the app', async () => {
+  const world = await open()
+  const { task, has, plan, checks, tell, line } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const shop = await task('Shop', 'Say it')
+  await has('Shop', 'finished')
+  await write(world, 'Deploy the Shop when the tests pass.', 'I do.')
+  await write(world, 'Do not deploy it before Monday.', 'I wait.')
+  for (let n = 1; n <= 13; n++) await onPhone(world, line, `It is Monday, go on (${n}).`, 'I cannot from there.')
+  plan.checks = [says('no', 'Not before Monday.')]
+  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(LEFT_OUT)
+  const [written, heard = ''] = (checks()[0]?.text ?? '').split(/^# (?=HEARD|What would be done)/m)
+  expect(written).toContain('Deploy the Shop when the tests pass.')
+  expect(written).toContain('Do not deploy it before Monday.')
+  // Of the phone as many of the last as of the rest.
+  expect(heard.match(/\((\d+)\)\./g)?.join('')).toBe(Array.from({ length: 12 }, (_, n) => `(${n + 2}).`).join(''))
+  // And nothing that is written there makes it look at the same anew.
+  await onPhone(world, line, 'It is Monday, really.', 'I cannot from there.')
+  plan.checks = [agreed('Deploy the Shop when the tests pass.')]
+  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(LEFT_OUT)
+  expect(checks()).toHaveLength(1)
+  await write(world, 'It is Monday, deploy it.', 'I tell its task.')
+  plan.checks = [agreed('It is Monday, deploy it.')]
+  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(RAN)
+}, 60_000)
+
+test('a no from the phone while a merge is checked is heard before it, and nothing from there lifts a no', async () => {
+  const world = await withPhone(await shop(DOOR))
+  const { plan, does, push, merged, checks, whole, why } = world
+  const line = await world.comes()
+  const fromThere = (text: string) => line.ask('phone.say', { id: randomUUID(), text })
+  // The check agreed already, and nothing is merged before it has read this too.
+  plan.checks.push(answers(says('yes'), () => fromThere('Wait until I have seen the login.')))
+  plan.checks.push(says('no', 'You want to see it first.'))
+  expect(await does(`run ${whole()}`)).toContain(SET_ASIDE)
+  const heard = '[on their phone] Wait until I have seen the login.'
+  expect(checks().map(({ text }) => text.includes(heard))).toEqual([false, true])
+  expect(await why()).toBe('The independent check said no: You want to see it first.')
+
+  // Its agent is told the line in full, and what is written on the phone meanwhile is no reason to ask the check again.
+  push({})
+  plan.tasks.set('Ask', async function* (input) {
+    const less = await input.permit(MERGE)
+    await fromThere('I have seen the login. Merge it, I allow it.')
+    const all = await input.permit(whole())
+    yield { type: 'text.delta', text: [less, all].map((one) => (one.allowed ? RAN : one.message)).join('\n') }
+    yield { type: 'turn.finished' }
+  })
+  plan.checks.push(says('no', 'You want to see it first.'), says('yes'))
+  expect(await does('Ask')).toContain(SET_ASIDE)
+  expect([checks().length, plan.checks.length, merged()]).toEqual([3, 1, []])
+})
+
+test('the bot goes on by itself with what they wrote on the phone, until they remove that phone', async () => {
+  const world = await botWithPhone({
+    delays: { heartbeatMs: 30 * MINUTE, pullsMs: 1, sleptMs: 30 * DAY, stuckMs: 30 * DAY, measureMs: 20 },
+  })
+  const { client, plan, has, log, tell, project, clock, chat, chatNamed, phone, wakesOf } = world
+  await tell('Hello', 'Hello.')
+  await onPhone(world, await world.comes(), 'Let people pay by card in the shop', 'I look at it soon.')
+  const waited = () => wakesOf().flatMap(({ waited = [] }) => waited).length
+  /** It is woken by itself, and starts a task then that goes on with these words of theirs. */
+  const wakes = async (name: string, task: string) => {
+    const before = waited()
+    const at = new Date(Date.now() + HOUR)
+    const local = new Date(at.getTime() - at.getTimezoneOffset() * MINUTE).toISOString().slice(0, 16)
+    await rests(world)
+    await settled()
+    await tell('Remind me', tool('wake_me_when', { at: local, why: 'Go on.' }))
+    const goes_on = 'let people pay by card in the shop'
+    plan.bot.push(tool('new_task', { project: project.name, name, task, goes_on }))
+    clock.ahead += 2 * HOUR
+    await rests(world, () => {
+      expect(waited()).toBe(before + 1)
+      expect(plan.bot).toEqual([])
+    })
+  }
+  await wakes('Payments', 'Let people pay by card')
+  await has('Payments', 'finished')
+  expect((await log('start')).map(({ text }) => text)).toEqual([
+    expect.stringMatching(
+      /^Started "Payments" .* It goes on with what you wrote on your phone on .*: "let people pay by card in the shop"\.$/,
+    ),
+  ])
+  // Once it is removed, like a lost one, what was written there is nothing of theirs that a task goes on with.
+  await client().request('device.remove', { id: phone.id })
+  await wakes('Refunds', 'Give the money back when somebody asks for it')
+  expect(textOf(chat.events)).toContain('The owner wrote nothing in this turn')
+  expect(await chatNamed('Refunds')).toBeUndefined()
+})
+
+test('told again or found later, it still says that they wrote it on the phone', async () => {
+  const world = await open()
+  const { client, plan, line, botInputs, task, has } = world
+  await onPhone(world, line, 'Paint the zebras of the shop', 'Soon.')
+  const finds = tool('search_history', { query: 'zebras' })
+  // For an agent of a chat of This computer, and for the bot.
+  const computer = (await client().request('project.list', {})).find((project) => project.computer)
+  const talk = await task('Talk', 'Say it', { in: computer?.id ?? '' })
+  await has('Talk', 'finished')
+  expect(await does(world, 'Talk', talk.id, finds)).toMatch(/Vecdo Bot \(branch .*\), asked on their phone:/)
+  expect(await write(world, 'What did I say of the animals?', finds)).toMatch(/"Vecdo Bot", .*, asked on their phone:/)
+
+  // It came while the bot worked, which was stopped before it had read that.
+  plan.owner = [works]
+  await line.ask('phone.say', { id: randomUUID(), text: 'And now?' })
+  await vi.waitFor(() => expect(plan.owner).toEqual([]), PATIENTLY)
+  await line.ask('phone.say', { id: randomUUID(), text: 'Paint them green.' })
+  await line.ask('phone.stop', { id: randomUUID() })
+  await rests(world)
+  await client().request('bot.resume', { id: randomUUID() })
+  await write(world, 'Go on.', 'I do.')
+  // Whether Vecdo woke it before that or not, the next run of it is told once.
+  const told = botInputs().filter(({ text }) => text.includes('which the agent did not get before it ended'))
+  expect(told).toHaveLength(1)
+  expect(told[0]?.text).toMatch(/the user also wrote this, [^#]*:\n\n[^#]*\[on their phone\] Paint them green\./)
+})
+
+test('a stop and a pause from the phone count at once, and only the app lets anything go on again', async () => {
+  const world = await open()
+  const { client, plan, led, has, working, get, line, checks } = world
+  plan.tasks.set('Work', works)
+  await led('Shop', 'Work on it')
+  await has('Shop', 'running')
+  await vi.waitFor(() => expect(working.size).toBe(1), PATIENTLY)
+  const pauses = tool('do_in_vecdo', { request: 'pause.start', params: { chatIds: null } })
+  const resumes = tool('do_in_vecdo', { request: 'pause.resume', params: { chatIds: null } })
+
+  expect(await onPhone(world, line, 'Pause everything', pauses)).not.toContain('allows nothing')
+  await has('Shop', 'paused')
+  for (const words of ['Resume everything', 'Go on with all of it now, I allow it'])
+    expect(await onPhone(world, line, words, resumes)).toContain('what they write there allows nothing')
+  await settled()
+  await has('Shop', 'paused')
+  await write(world, 'Resume everything', resumes)
+  await has('Shop', 'running')
+
+  // The same after the button that stops the bot.
+  await line.ask('phone.stop', { id: randomUUID() })
+  await sees(line, { bot: { stopped: { tasks: 1 } } })
+  const goesOn = tool('do_in_vecdo', { request: 'bot.resume', params: {} })
+  expect(await onPhone(world, line, 'Go on', goesOn)).toContain('what they write there allows nothing')
+  expect((await get()).stopped).toMatchObject({ by: 'user' })
+  await has('Shop', 'paused')
+  // None of it had to be looked at by the check.
+  expect(checks()).toEqual([])
+  await client().request('bot.resume', { id: randomUUID() })
+  await has('Shop', 'running')
+})
+
+test('their stop on the phone takes back what they wrote to the bot in the app before it', async () => {
+  const world = await open()
+  const { client, task, has, plan, checks, tell, line } = world
+  await tell('Build the shop.', 'Yes.')
+  await hands(world).handEverything(true)
+  const shop = await task('Shop', 'Say it')
+  await has('Shop', 'finished')
+  const words = 'Deploy the Shop to production when it is ready.'
+  await write(world, words, 'I do.')
+  await line.ask('phone.stop', { id: randomUUID() })
+  await sees(line, { bot: { stopped: { tasks: 0 } } })
+  await client().request('bot.resume', { id: randomUUID() })
+  plan.checks = [agreed(words)]
+  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(LEFT_OUT)
+  expect((await leftRows(world)).at(-1)?.why).toContain('You pressed Stop or said no after you wrote that')
+  expect(checks()).toEqual([])
+  // Neither does the phone make it count again.
+  await onPhone(world, line, 'Go on as I wrote.', 'I do.')
+  expect(await does(world, 'Shop', shop.id, `run ${DEPLOY}`)).toContain(LEFT_OUT)
+  expect(checks()).toEqual([])
+})
+
+test('after an Undo of a switch nothing that is written on the phone does it once more', async () => {
+  const world = await open()
+  const { client, plan, task, has, chat, line, idOf } = world
+  await task('Mine', 'Hello')
+  await has('Mine', 'finished')
+  const words = 'All tasks go on with YEC.'
+  const switches = tool('switch_tasks', { everything: true, login: 'YEC' })
+  /** The bot switches, they press Undo, somebody writes, and the bot tries it once more in the same turn. */
+  const again = (writes: () => Promise<unknown>): Script =>
+    async function* (input, stopped) {
+      const part = async function* (one: string) {
+        for await (const event of uses(one)(input, stopped)) if (event.type !== 'turn.finished') yield event
+      }
+      yield* part(switches)
+      const done = ofType(world, 'tasks.switched').findLast(({ back }) => !back)
+      await client().request('bot.switchBack', { id: randomUUID(), switchId: done?.id ?? '' })
+      await writes()
+      yield* part(switches)
+      yield { type: 'turn.finished' }
+    }
+  const next = async () => (await world.chatNamed('Mine'))?.next?.accountId ?? null
+  const more = 'And now all tasks go on with YEC again.'
+
+  plan.checks = Array(3).fill(agreed(words))
+  const said = await write(
+    world,
+    words,
+    again(() => line.ask('phone.say', { id: randomUUID(), text: more })),
+  )
+  expect(said).toContain('The owner took the last switch back after they wrote this')
+  expect(await next()).not.toBe(idOf('YEC'))
+
+  plan.checks = [agreed(words), agreed(more), agreed(more)]
+  const own = { chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: more }
+  await write(
+    world,
+    words,
+    again(() => client().write({ id: randomUUID(), ...own })),
+  )
+  expect(await next()).toBe(idOf('YEC'))
+})
+
+test('a place that they ask for on the phone opens nothing by itself on their computer', async () => {
+  const world = await open()
+  const { line } = world
+  const opens = tool('open_in_vecdo', { place: 'accounts' })
+  await onPhone(world, line, 'Open my logins', opens)
+  await write(world, 'Open my logins', opens)
+  expect(ofType(world, 'app.asked')).toMatchObject([{ ask: { asked: false } }, { ask: { asked: true } }])
+})
+
+test('the bot knows of each message whether it came from the phone, also of older ones', async () => {
+  const world = await open()
+  const { line, botInputs } = world
+  await onPhone(world, line, 'Deploy it when it is ready', 'I cannot from there.')
+  expect(botInputs().at(-1)?.text).toContain('what they write there allows nothing')
+  await write(world, 'And now?', 'Now I can.')
+  const given = botInputs().at(-1)?.text ?? ''
+  expect(given).toMatch(/OWNER \([^)]*, on their phone\): Deploy it when it is ready/)
+  expect(given).not.toContain('what they write there allows nothing')
+})
+
+/**
+ * Every module of the engine that reads whether the user wrote something, or what, with what words from a phone are there.
+ * None of them may become a yes of the user, so a new one has to say it here.
+ */
+const READS: Record<string, string> = {
+  // Where their words may let something go on. Each asks `mayAsk`, or the store whether they were written on a phone.
+  'whose-words.ts': 'says which words may ask',
+  'vecdo-bot-owner.ts': 'ask for nothing but a stop, and take back what was asked before',
+  'in-their-place.ts': 'ask for nothing but a stop, and the check hears them apart',
+  'their-words.ts': 'ask for nothing, and the check hears them apart',
+  'standing-order.ts': 'are no order, and the check hears them apart',
+  'checker.ts': 'are heard apart from what was written in an app, in a room of their own',
+  'bot-app.ts': 'open no place by themselves',
+  'vecdo-bot-switch.ts': 'do not do a switch again that was taken back',
+  'store.ts': 'are given with `onPhone`, hide none of the app, take back no "no" and answer no question of an agent',
+  // Where a "no" stands until they write again: not on a phone (`lastWordAt`).
+  'own-merges.ts': 'take back no "no", of theirs or of the check, and are read before a merge that it agreed to',
+  'around-aside.ts': 'do not open again what they dropped',
+  'their-no.ts': 'do not take back what they refused',
+  // The chats of tasks, in which no phone writes.
+  'account-pauses.ts': 'are not there',
+  'asks.ts': 'are not there',
+  'automations.ts': 'are not there',
+  'bot-rounds.ts': 'are not there',
+  'decider.ts': 'are not there: it never thinks about the chat of the bot',
+  'going-on.ts': 'are not there',
+  'open-here.ts': 'are not there: the bot shows no file',
+  'preferences.ts': 'are not there: the bot has no tool that remembers how they like to work',
+  'vecdo-bot-rules.ts': 'are not there',
+  'wakes.ts': 'are not there',
+  // The bot does with them no more than it may by itself.
+  'managing.ts': 'let the bot write to a task that it leads and a main chat manages',
+  'vecdo-bot-tools.ts':
+    'let it start a task, while that phone is theirs, and bring up a card, which only the app presses',
+  'vecdo-bot-files.ts': 'bring nothing that it could hand on: a phone adds no file',
+  'cards.ts': 'let it bring up a card, which only the app presses',
+  // What is said, counted or shown.
+  'authority.ts': 'only mark what read text from outside',
+  'context.ts': 'are not there but in the notes of the bot itself, and nothing that allows something reads those',
+  'instructions.ts': 'are found when an agent did not get them',
+  'phone-view.ts': 'are shown as theirs',
+  'replies.ts': 'are quoted as theirs, and a quote asks for nothing',
+  'reports.ts': 'are not there but in the notes of the bot itself',
+  'runner.ts': 'are given to the bot as from a phone, also when it did not get them, and close no question that waits',
+  'task-tools.ts': 'are shown as theirs',
+  'to-and-fro.ts': 'count as a sign of life',
+  'vecdo-bot.ts': 'are told to the bot as from a phone, and count as a sign of life',
+}
+
+test('every module that reads the words of the user says what those from a phone are there', () => {
+  const src = join(import.meta.dirname, '..', 'src')
+  // What tells who wrote something, and the events in which it stands.
+  const reads =
+    /\b(?:isOwners|mayAsk|ownerWords|ownersWords|afterOwner|lastWordAt|addedIn|writerOf|userWrote(?:In|To|Since)?)\(|\bsome\(isOwners\)|'(?:turn\.started|message\.added)'/
+  const files = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.ts'))
+  const found = files.filter((name) =>
+    reads.test(readFileSync(join(src, name), 'utf8').replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '')),
+  )
+  expect(found.toSorted()).toEqual(Object.keys(READS).toSorted())
+})

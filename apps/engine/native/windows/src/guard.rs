@@ -6,15 +6,22 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use mxc_sdk::v1::{
     self, ContainerRequest, Containment, FilesystemPolicy, NetworkAction, NetworkEgressPolicy, NetworkIngressPolicy,
     NetworkPolicy, SpawnExtendedOptions, SpawnStdio, UiPolicy, WaitResult, configs::ProcessContainerConfig,
 };
 use serde::Deserialize;
-use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW, GetLogicalDrives,
+};
 use windows_sys::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+use crate::holders::Inside;
 
 // The SDK of MXC sends usage events to Microsoft unless MXC_TELEMETRY_COMPONENT_PATH is empty while it is built, as
 // .cargo/config.toml of this folder makes it. Cargo reads that file only when it is started in this folder, so a build
@@ -25,7 +32,7 @@ const _: () = assert!(
 );
 
 /// What the engine allows a program, written to a file for `run --guard`.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Policy {
     /// Folders and files that may be changed, created and deleted.
     pub writable: Vec<String>,
@@ -139,15 +146,94 @@ fn has_store_shell(folder: &Path) -> bool {
     matches!(crate::reparse::tag(&folder.join("pwsh.exe")), Ok(Some(tag)) if tag == crate::reparse::APPEXECLINK)
 }
 
+/// What Windows says instead of making a container when another program has a place that the policy names open and shares
+/// it with nobody, or may delete it (ERROR_SHARING_VIOLATION), as Chrome, Edge and Vecdo itself have their cookies while
+/// they run. What is open in a folder that the policy names is never in the way, so the engine names the folders of the
+/// cookies (`WINDOWS_SECRET_READS`) and nothing in a folder that is closed already.
+const HELD: &str = "0x80070020";
+/// How often the container is asked for again then, and after how long: a virus scanner or a program that writes its file
+/// anew has it for a moment only. In all less than the two seconds that a stop takes (stop.rs).
+const MORE_TRIES: u32 = 4;
+const PAUSE: Duration = Duration::from_millis(250);
+
 /// Runs `command` in the guard with the pipes of the engine, and gives its exit code.
 pub fn run(command: String, policy: &Policy) -> Result<u32, String> {
-    let mut options = SpawnExtendedOptions::default();
-    options.stdio = SpawnStdio::Inherit;
-    let mut child = v1::spawn_with_extended_options(request(command, policy), options).map_err(|error| error.to_string())?;
+    let mut policy = policy.clone();
+    let (mut tries, mut wider) = (0, false);
+    let mut child = loop {
+        let mut options = SpawnExtendedOptions::default();
+        options.stdio = SpawnStdio::Inherit;
+        // Nothing has started when this fails, and it is never asked for again with less closed.
+        match v1::spawn_with_extended_options(request(command.clone(), &policy), options) {
+            Ok(child) => break child,
+            Err(error) if error.native_code.as_deref() != Some(HELD) => return Err(error.to_string()),
+            Err(_) if tries < MORE_TRIES => {
+                tries += 1;
+                std::thread::sleep(PAUSE);
+            }
+            Err(error) => match by_folder(&policy, &command) {
+                Some(more) if !wider => (policy, wider) = (more, true),
+                _ => return Err(held(&policy).unwrap_or_else(|| error.to_string())),
+            },
+        }
+    };
     match child.wait_detailed().map_err(|error| error.to_string())? {
         WaitResult::Exited(code) => Ok(code as u32),
         _ => Ok(124),
     }
+}
+
+/// Whether another program has a file or a folder open in a way that Windows makes no container beside: it shares it with
+/// nobody, or may delete it, as Windows itself lets nobody delete what it opens for the policy. Opened the same way and
+/// closed again, never read.
+fn is_held(path: &str) -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32))
+}
+
+/// The policy with more closed: the folder of each file that may not be read and that a program keeps to itself, in the
+/// place of that file, as Windows takes a folder whatever is open in it. So a browser that keeps one more of its files
+/// that way stops no agent. `None` when no such file is there, or when `command` needs the folder of one: because the
+/// policy opens something in it, or it is the home folder or above it, or a program that it starts is in it, or it works there.
+fn by_folder(policy: &Policy, command: &str) -> Option<Policy> {
+    let (kept, free): (Vec<String>, Vec<String>) = policy.unreadable.iter().cloned().partition(|path| is_held(path));
+    if kept.is_empty() {
+        return None;
+    }
+    let line = command.to_lowercase().replace('/', "\\");
+    let needed: Vec<PathBuf> = [PathBuf::from(std::env::var_os("USERPROFILE")?), std::env::current_dir().ok()?]
+        .into_iter()
+        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).filter(|path| path.is_absolute()))
+        .chain(policy.writable.iter().chain(&policy.closed).chain(&policy.path).map(PathBuf::from))
+        .collect();
+    let mut unreadable = free;
+    for file in kept {
+        let folder = Path::new(&file).parent()?;
+        let inside = Inside::new(folder);
+        let name = folder.to_string_lossy().into_owned();
+        if needed.iter().any(|path| inside.has(path)) || line.contains(&name.to_lowercase()) {
+            return None;
+        }
+        unreadable.push(name);
+    }
+    Some(Policy { unreadable, ..policy.clone() })
+}
+
+/// Which program keeps which file of the policy to itself, and what the user does then, in one line that says the most
+/// first, as a chat shows only its beginning. It may be a virus scanner, so it never says to end that program. `None`
+/// when no such file is there any more.
+fn held(policy: &Policy) -> Option<String> {
+    let file = policy.unreadable.iter().chain(&policy.closed).chain(&policy.writable).find(|path| is_held(path))?;
+    let programs = crate::holders::of_files(&[PathBuf::from(file)]);
+    let who = if programs.is_empty() { "another program".to_owned() } else { programs.join(", ") };
+    let what = if Path::new(file).is_dir() { "folder" } else { "file" };
+    Some(format!(
+        "{who} keeps a {what} to itself that the guard has to protect. Try again when that program is done with it or closed. The {what}: {file} ({HELD})"
+    ))
 }
 
 /// Whether this Windows has the guard: what MXC says about itself, and a program that really starts in it, because a
@@ -188,6 +274,7 @@ pub fn check() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Storage::FileSystem::DELETE;
 
     #[test]
     fn the_path_in_the_guard_leaves_out_the_aliases_of_the_store() {
@@ -201,6 +288,56 @@ mod tests {
         );
         // Without a folder of the user's own, nothing else goes.
         assert_eq!(without_store_aliases(OsStr::new("C:\\a;C:\\b"), None), OsString::from("C:\\a;C:\\b"));
+    }
+
+    #[test]
+    fn a_file_that_a_program_keeps_to_itself_is_named_with_the_program() {
+        let folder = std::env::temp_dir().join(format!("vecdo-held-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (free, kept) = (folder.join("free"), folder.join("kept"));
+        std::fs::write(&free, "x").unwrap();
+        // As Chrome opens its cookies on Windows.
+        let open = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&kept).unwrap();
+        let policy = Policy {
+            writable: vec![folder.to_string_lossy().into_owned()],
+            closed: Vec::new(),
+            unreadable: [&free, &kept].map(|path| path.to_string_lossy().into_owned()).to_vec(),
+            environment: BTreeMap::new(),
+            path: Vec::new(),
+        };
+        let said = held(&policy);
+        // Its folder is closed instead only where the program needs nothing in it, as here, where it may write there.
+        let closes = |policy: &Policy, command: &str| by_folder(policy, command).map(|wider| wider.unreadable);
+        let here = folder.to_string_lossy().into_owned();
+        let elsewhere = Policy { writable: Vec::new(), ..policy.clone() };
+        let wider = [
+            closes(&policy, "C:\\agent.exe"),
+            closes(&elsewhere, "C:\\agent.exe"),
+            closes(&elsewhere, &format!("{}\\agent.exe", here.to_uppercase())),
+        ];
+        drop(open);
+        let later = held(&policy);
+        // As Photoshop has its temporary files: shared with all, but it may delete them, which Windows does not share.
+        let deletes = std::fs::OpenOptions::new().access_mode(DELETE).share_mode(7).open(&free).unwrap();
+        let may_delete = is_held(&free.to_string_lossy());
+        drop(deletes);
+        let deletes = std::fs::OpenOptions::new()
+            .access_mode(DELETE)
+            .share_mode(7)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&folder)
+            .unwrap();
+        let in_the_way = held(&policy);
+        drop(deletes);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(wider, [None, Some(vec![free.to_string_lossy().into_owned(), here]), None]);
+        let said = said.expect("the file that is kept");
+        assert!(said.contains(&format!("(process {}) keeps a file to itself", std::process::id())), "{said}");
+        assert!(said.ends_with(&format!("The file: {} ({HELD})", kept.display())), "{said}");
+        assert_eq!(later, None);
+        assert!(may_delete);
+        let in_the_way = in_the_way.expect("the folder that a program may delete");
+        assert!(in_the_way.contains("keeps a folder to itself"), "{in_the_way}");
     }
 
     #[test]

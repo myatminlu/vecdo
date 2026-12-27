@@ -9,9 +9,8 @@ import {
   MENU_MODELS,
   type Model,
   modelKey,
-  newTaskModel,
+  newTaskStart,
   type Settings,
-  startWith,
 } from '@vecdo/protocol'
 
 // What the account and model menu offers, without React, so that tests can check it.
@@ -23,20 +22,9 @@ export interface Choice {
   effort: Effort | null
 }
 
-/** What a new task starts with, by the rule of `startWith` and `newTaskModel` in the protocol. */
-export function startChoice(accounts: Account[], settings: Settings | null): Choice | null {
-  if (!settings) return null
-  const start = startWith(
-    accounts.filter((a) => a.info?.models.length),
-    settings,
-  )
-  if (!start) return null
-  const { account, model, effort } = start
-  const listed = account.info?.models.find((m) => m.id === model)
-  if (listed) return { account, model: listed.id, effort: effort && listed.efforts.includes(effort) ? effort : null }
-  const pick = newTaskModel(account, settings.defaults)
-  return pick && { account, ...pick }
-}
+/** What a new task starts with, by the rule of `newTaskStart` in the protocol. */
+export const startChoice = (accounts: Account[], settings: Settings | null): Choice | null =>
+  settings && newTaskStart(accounts, settings)
 
 /** A choice as a screen keeps it: by the id of the account, so that a change of the account does not leave it old. */
 export interface Picked {
@@ -124,8 +112,11 @@ export function menuOf(
 export const shownModels = (accounts: Account[], settings: Pick<Settings, 'modelOrder' | 'menuModels'>) =>
   menuOf(modelChoices(accounts, settings.modelOrder), settings.menuModels, undefined).main
 
-/** The shortcut of a place in the menu. The first nine have one, and it never chooses a model by itself. */
-export const shortcutOf = (index: number) => (index < 9 ? `⌃⌘${index + 1}` : null)
+/**
+ * The shortcut of a place in the menu. The first nine have one on a Mac, and it never chooses a model by itself. Elsewhere
+ * its keys are not free: Ctrl and Win with a number are the system's own.
+ */
+export const shortcutOf = (index: number, mac: boolean) => (mac && index < 9 ? `⌃⌘${index + 1}` : null)
 
 /** The order of the menu after the model at `from` is moved to `to`. */
 export function moved(choices: ModelChoice[], from: number, to: number): string[] {

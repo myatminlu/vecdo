@@ -16,8 +16,8 @@ import { withoutSecrets } from './masking.ts'
 import type { OnPhone, PhoneWords } from './schema.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { isOwners } from './vecdo-bot-tools.ts'
-import { BOT_TOOLS } from './vecdo-bot-words.ts'
+import { BOT_TOOLS, CARD_TOOL } from './vecdo-bot-words.ts'
+import { isOwners } from './whose-words.ts'
 
 // What of the engine a phone is told (`phone.ts` of the protocol), made here and nowhere else, each field by its name:
 // nothing goes along because it happens to be in the same object. So a phone never hears of a login, what is left of it,
@@ -106,19 +106,22 @@ export function phoneCards(store: Store): { cards: PhoneCard[]; more: number } {
 }
 
 /** The tasks of the board of Vecdo Bot, what waits for the user first, and how many more there are. */
-export function phoneTasks({ waiting, working, paused, failed, finished }: BotBoard): {
+export function phoneTasks({ waiting, working, lined = [], paused, failed, finished }: BotBoard): {
   tasks: PhoneTask[]
   more: number
 } {
-  const all = [...waiting, ...working, ...paused, ...failed, ...finished]
-  const tasks = all.slice(0, TASKS).map(({ chatId, name, project, status, led, at }) => ({
+  const all = [...waiting, ...working, ...lined, ...paused, ...failed, ...finished]
+  const tasks = all.slice(0, TASKS).map(({ chatId, name, project, status, led, at, lined, asksBot }) => ({
     ...{ id: chatId, name: inLine(name, NAME), project: inLine(project, NAME) },
-    ...{ status, led, at },
+    // One that goes on by itself was cut off before, and one that asks the bot waits for nobody else.
+    ...{ status: lined ? 'lined' : asksBot ? 'asks' : status, led, at },
   }))
   return { tasks, more: all.length - tasks.length }
 }
 
-const TOOLS = new Map(BOT_TOOLS.map(({ name }) => [toolTitle(HUB_NAME, name), name]))
+const TOOLS = new Map(
+  [...BOT_TOOLS.map(({ name }) => name), CARD_TOOL].map((name) => [toolTitle(HUB_NAME, name), name]),
+)
 
 type Said = Extract<TurnEvent, { type: 'turn.started' | 'message.added' }>
 const said = (id: string, { text, attachments = [], folders = [], fromPhone }: Said): PhoneNews => ({
@@ -130,6 +133,7 @@ const said = (id: string, { text, attachments = [], folders = [], fromPhone }: S
   phone: fromPhone ?? null,
 })
 const ended = (how: string, why: string | null = null): PhoneNews => ({ type: 'ended', how, why })
+const note = (line: string): PhoneNews => ({ type: 'note', line: words(line) })
 const elsewhere = (what: string): PhoneNews => ({ type: 'elsewhere', what })
 
 type Tell<E> = (event: E, turnId: string) => PhoneNews | null
@@ -140,10 +144,11 @@ type Tell<E> = (event: E, turnId: string) => PhoneNews | null
  */
 const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | null } = {
   // The words of a turn that Vecdo began are what the engine wrote for the bot, with logins and what is left of them.
-  'turn.started': (event, turnId) =>
-    isOwners(event)
-      ? said(turnId, event)
-      : { type: 'woke', line: event.woke ? wokeLine(event.woke) : 'Vecdo went on with this chat' },
+  'turn.started': (event, turnId) => {
+    const { woke } = event
+    if (isOwners(event)) return said(turnId, event)
+    return { type: 'woke', line: woke ? wokeLine(woke) : 'Vecdo went on with this chat' }
+  },
   'message.added': (event) => (isOwners(event) ? said(event.id, event) : null),
   'message.read': ({ id }) => ({ type: 'read', id }),
   'text.delta': ({ text }) => ({ type: 'text', text }),
@@ -157,8 +162,17 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   // Cards of the chat with a button that only the app presses, because it signs what it grants.
   'lead.asked': () => elsewhere('lead'),
   'lend.asked': () => elsewhere('lend'),
-  // What is theirs again nobody leads any more, which they want to know also away from their computer.
-  handed: ({ text }) => ({ type: 'note', line: words(text) }),
+  'card.asked': () => elsewhere('card'),
+  // With which login tasks go on, and what the app opened or set.
+  'tasks.switched': () => elsewhere('switched'),
+  'app.asked': () => elsewhere('app'),
+  'tasks.renamed': ({ text }) => note(text),
+  // What is theirs again nobody leads any more, and what the bot finishes by a word of theirs, they want to know also away
+  // from their computer. The summary of a day says what was spent and names keys, and `left` is about a setting.
+  handed: ({ did, text }) => (did === 'day' || did === 'left' ? elsewhere(did) : note(text)),
+  // Why nothing goes on in a goal may be a login. The rest is numbers, and words of the bot.
+  goal: ({ did, title, text }) =>
+    note(`${title}: ${did === 'stuck' ? 'Nothing goes on there by itself any more. Your computer says why.' : text}`),
   learned: ({ did }) => (did === 'offered' ? elsewhere('learned') : null),
   notice: ({ left, needsYou }) => (left || needsYou ? elsewhere('notice') : null),
   'session.started': null,
@@ -181,6 +195,7 @@ const NEWS: { [T in TurnEvent['type']]: Tell<Extract<TurnEvent, { type: T }>> | 
   // Of the tasks, which run commands and belong to a project: the bot does neither.
   'task.moved': null,
   'unread.ran': null,
+  passed: null,
   'decision.asked': null,
   'decision.answered': null,
   'review.started': null,

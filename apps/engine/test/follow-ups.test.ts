@@ -48,7 +48,12 @@ async function setup() {
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 50 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 50,
+          startLine: { gapMs: 0 },
+        },
         automations: { tickMs: 40, now: () => clock.now },
       },
     )

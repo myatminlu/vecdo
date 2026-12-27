@@ -54,9 +54,11 @@ const accounts = [work, personal, codex, key]
 test('the menu has every model once, in the order the user gave them, and the first nine have shortcuts', () => {
   const choices = modelChoices(accounts, ['codex:gpt', 'claude:sonnet'])
   expect(choices.map(({ key }) => key)).toEqual(['codex:gpt', 'claude:sonnet', 'claude:opus'])
-  expect(shortcutOf(0)).toBe('⌃⌘1')
-  expect(shortcutOf(8)).toBe('⌃⌘9')
-  expect(shortcutOf(9)).toBeNull()
+  expect(shortcutOf(0, true)).toBe('⌃⌘1')
+  expect(shortcutOf(8, true)).toBe('⌃⌘9')
+  expect(shortcutOf(9, true)).toBeNull()
+  // Ctrl and Win with a number belong to Windows.
+  expect(shortcutOf(0, false)).toBeNull()
   expect(moved(choices, 2, 0)).toEqual(['claude:opus', 'codex:gpt', 'claude:sonnet'])
   expect(moved(choices, 0, 5)).toEqual(['claude:sonnet', 'claude:opus', 'codex:gpt'])
   const [gptChoice, sonnetChoice] = choices

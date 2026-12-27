@@ -1,0 +1,127 @@
+/* An account that waits for the browser: what to do, and the way out, in the same row. */
+.signingIn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.text {
+  composes: meta soft from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+}
+
+.strong {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.since {
+  font-variant-numeric: tabular-nums;
+}
+
+.buttons {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Below it, for an agent that takes a code of its sign-in page too. */
+.code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+* + .code {
+  margin-top: 10px;
+}
+
+.codeForm {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.codeInput {
+  composes: code main from "../type.module.css";
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-small);
+  outline: none;
+  background: var(--bg-window);
+}
+
+.codeInput:focus {
+  border-color: var(--line-focus);
+}
+
+.codeProblem {
+  composes: meta from "../type.module.css";
+  flex-basis: 100%;
+  color: var(--status-danger);
+}
+
+/* The other way round: a code of the agent, which the user enters on the page of its maker. */
+.enter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: var(--radius-small);
+  background: var(--bg-window);
+}
+
+* + .enter {
+  margin-top: 10px;
+}
+
+.enterLine {
+  composes: meta soft from "../type.module.css";
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+}
+
+.enterCode {
+  font: 600 20px / 28px var(--font-code);
+  letter-spacing: 2px;
+  color: var(--text-main);
+  user-select: all;
+}
+
+.enterPage {
+  composes: code soft from "../type.module.css";
+  user-select: text;
+}
+
+.enterNote {
+  composes: meta quiet from "../type.module.css";
+}
+
+.enterButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+@container (max-width: 460px) {
+  .signingIn {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .signingIn .buttons {
+    justify-content: flex-end;
+  }
+}

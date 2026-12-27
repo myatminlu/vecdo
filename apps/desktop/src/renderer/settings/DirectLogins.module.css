@@ -125,13 +125,17 @@
   margin: 0;
 }
 
+/* Many of them scroll in a low window, so that the buttons under them stay in reach. */
 .steps {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .step {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 12px;

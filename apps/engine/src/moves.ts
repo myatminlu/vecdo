@@ -17,7 +17,8 @@ import type { Workspaces } from './workspaces.ts'
 // by itself when all of them are in one other project and its own folder has no work, or by hand, any task without work.
 //
 // By itself only once for a chat, and never again after any move there: an Undo is a word of the user. Never into a
-// project with Full access from one without: that gives its agent the whole computer, so only the user does it. Nor where
+// project with Full access from one without: that gives its agent the whole computer, so only the user does it. Nor into
+// one where it would have full permission from one where it asks first: that takes away what the user is asked. Nor where
 // that changes whether Vecdo Bot leads it, because it leads whole projects: an agent chooses where its tasks begin, and
 // with that it would choose who answers what it asks.
 
@@ -137,8 +138,13 @@ export class Moves {
   #changesOf({ id }: Workspace, from: Project, to: Project): Why[] {
     const led = this.#store.handedOver().has(id)
     const leads = led === this.#store.leadsProject(from) ? this.#store.leadsProject(to) : led
+    // By the chat, because one that asked something when full permission came on by itself still asks (`asks`).
+    const free = this.#store
+      .listChats(id)
+      .some((chat) => !this.#store.fullPermissionIn(chat.id) && this.#store.fullPermissionIn(chat.id, to))
     return [
       ...(to.access === 'full' && from.access !== 'full' ? (['full'] as const) : []),
+      ...(free ? (['permission'] as const) : []),
       ...(leads !== led ? [leads ? ('led' as const) : ('unled' as const)] : []),
     ]
   }

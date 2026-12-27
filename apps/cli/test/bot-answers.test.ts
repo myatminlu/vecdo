@@ -1,7 +1,9 @@
-import { type ChatEvent, PERMISSION, type TurnEvent } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
-import { answeredWords, botLooks, botWords, learnedWords, Transcript as Printer } from '../src/print.ts'
+import { stripVTControlCharacters } from 'node:util'
+import { type ChatEvent, type DeciderMerge, PERMISSION, type TurnEvent } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { answeredWords, botLooks, botWords, cardRows, learnedWords, Transcript as Printer } from '../src/print.ts'
 import { Transcript as Screen } from '../src/ui/transcript.ts'
+import { FakeTerminal } from './screen.ts'
 
 // What Vecdo Bot does with the questions of its tasks, in the terminal: it is named, and never taken for the user.
 
@@ -21,6 +23,62 @@ test('a question that Vecdo Bot looks at or prepared says so, and only what it k
     'What changes: Version 1.4 goes live.',
     'Why you: It puts something live.',
   ])
+})
+
+test('a long text on a card stays set in where the screen breaks it', () => {
+  const screen = new Screen(() => 'Saya')
+  const text = `Change it?\nSays (written by Vecdo Bot):\n  | ${'More of it. '.repeat(20)}\n  | \n  | End.\nThat is all.`
+  const words = { title: 'Change it?', rows: [], notes: [], back: 'Ask.', button: 'Change it' }
+  const event: TurnEvent = { type: 'card.asked', cardId: 'c1', kind: 'automation', words, text }
+  screen.show({ event, at: 0 })
+  const rows = screen.render(60).map((row) => stripVTControlCharacters(row).trimEnd())
+  const [first, last] = [
+    rows.findIndex((row) => row.includes('Says')),
+    rows.findIndex((row) => row.includes('That is')),
+  ]
+  expect(last - first).toBeGreaterThan(5)
+  for (const row of rows.slice(first + 1, last)) expect(row).toMatch(/^ {4}\|/)
+  expect(
+    rows
+      .slice(first + 1, last)
+      .join(' ')
+      .match(/More/g),
+  ).toHaveLength(20)
+  for (const row of rows) expect(row.length).toBeLessThanOrEqual(60)
+  // The same where it is only printed, and as it is when that goes into a file.
+  const { columns } = process.stdout
+  onTestFinished(() => void Object.assign(process.stdout, { columns }))
+  const printed = (width: number | undefined) => {
+    Object.assign(process.stdout, { columns: width })
+    const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+    new Printer([], 'Checkout').show({ event, at: 0, seq: 1, turnId: 't1', chatId: 'c1' } as ChatEvent)
+    const said = stripVTControlCharacters(print.mock.calls.flat().join('\n')).trimEnd().split('\n')
+    print.mockRestore()
+    return said
+  }
+  expect(printed(60).slice(2, -1).length).toBeGreaterThan(5)
+  for (const row of printed(60).slice(2, -1)) expect(row).toMatch(/^ {2}\| .{0,56}$|^ {2}\|$/)
+  expect(printed(undefined).join('\n')).toBe(text)
+})
+
+test('a long text with tabs on a card stays set in as a terminal shows it', async () => {
+  const text = `Says (written by Vecdo Bot):\n  | ${'a\tword\t'.repeat(14)}\nThat is all.`
+  const words = { title: 'Change it?', rows: [], notes: [], back: 'Ask.', button: 'Change it' }
+  const screen = new Screen(() => 'Saya')
+  screen.show({ event: { type: 'card.asked', cardId: 'c1', kind: 'automation', words, text }, at: 0 })
+  for (const [rows, before] of [
+    [cardRows(text, 60), '  | '],
+    [screen.render(60), '    | '],
+  ] as const) {
+    const terminal = new FakeTerminal(60, 30)
+    terminal.write(rows.join('\r\n'))
+    const shown = (await terminal.text()).split('\n').filter((row) => row.trim())
+    const own = shown.slice(1, -1)
+    expect([shown[0]?.trim(), shown.at(-1)?.trim()]).toEqual(['Says (written by Vecdo Bot):', 'That is all.'])
+    expect(own.length).toBeGreaterThan(1)
+    for (const row of own) expect(row.slice(0, before.length)).toBe(before)
+    expect(own.join(' ').match(/word/g)).toHaveLength(14)
+  }
 })
 
 test('an answer of Vecdo Bot is named as its own, on the screen and in what is printed', () => {
@@ -60,6 +118,39 @@ test('while the user is not asked, what nobody answered is never told as an answ
   }
 })
 
+test('what the user let a task do from their list is a line of Vecdo, without the words for its agent', () => {
+  const words = 'This is from Vecdo, the app: the user wrote nothing.'
+  const login = { accountId: 'a1', model: 'opus', effort: null }
+  const letDo = { decisionId: 'd1', what: 'vercel deploy --prod', asks: false }
+  const events: [TurnEvent, string][] = [
+    [
+      { type: 'turn.started', ...login, text: words, byVecdo: true, letDo },
+      'You let this task do this, once: vercel deploy --prod',
+    ],
+    [
+      { type: 'message.added', id: 'm1', text: words, byVecdo: true, byTask: true, letDo: { ...letDo, asks: true } },
+      'You let this task ask you about this now: vercel deploy --prod',
+    ],
+    [
+      { type: 'decision.answered', decisionId: 'd2', answer: PERMISSION.once, instead: 'let' },
+      'It goes on, as you let it do this from your list.',
+    ],
+  ]
+  for (const [event, line] of events) {
+    const screen = new Screen(() => 'Saya')
+    screen.show({ event, at: 0 })
+    const print = vi.spyOn(console, 'log').mockImplementation(() => {})
+    new Printer([], 'Checkout').show({ event, at: 0, seq: 1, turnId: 't1', chatId: 'c1' } as ChatEvent)
+    const printed = print.mock.calls.flat().join('\n')
+    print.mockRestore()
+    for (const shown of [screen.render(120).join('\n'), printed]) {
+      expect(shown).toContain(line)
+      expect(shown).not.toContain(words)
+      expect(shown).not.toContain('while you were away')
+    }
+  }
+})
+
 test('what Vecdo Bot learned stands in its chat, and a rule is handed over only in the app', () => {
   const event = { type: 'learned' as const, did: 'widened' as const, text: 'It may now push by itself.', rules: [] }
   expect(learnedWords(event)).toBe('It may now push by itself.')
@@ -69,4 +160,26 @@ test('what Vecdo Bot learned stands in its chat, and a rule is handed over only 
   const screen = new Screen(() => 'Saya')
   screen.show({ event, at: 0 })
   expect(screen.render(80).join('\n')).toContain('It may now push by itself.')
+})
+
+test('a merge that a task asked for while the user is not asked never names the Decider', () => {
+  const merge = {
+    ...{ number: 12, title: 'Shop', url: 'https://github.com/me/shop/pull/12', head: 'vecdo/shop', base: 'main' },
+    ...{ sha: 'a1b2c3d4e5f6', state: 'checking' as const, why: null, method: null, at: null, unasked: true as const },
+    steps: [{ kind: 'checks' as const, state: 'ok' as const, text: 'test passes' }],
+  }
+  const shownOf = (...changes: Partial<DeciderMerge>[]) => {
+    const screen = new Screen(() => 'Saya')
+    for (const change of changes)
+      screen.show({ event: { type: 'merge', runId: 'r1', merge: { ...merge, ...change } }, at: 0 })
+    return screen.render(120).join('\n')
+  }
+  const merged = shownOf({}, { state: 'merged' }, { state: 'merged', commit: 'c0ffee1234567890' })
+  expect(merged).toContain('Vecdo merges #12 Shop into main when everything is green')
+  expect(merged).toContain('Merged by Vecdo')
+  expect(merged).toContain('It is commit c0ffee1234. Press Revert on GitHub to take it back.')
+  const left = shownOf({}, { state: 'left', why: 'It conflicts with main.' })
+  expect(left).toContain('Not merged:')
+  expect(left).toContain('It conflicts with main.')
+  expect(`${merged}${left}`).not.toContain('Decider')
 })

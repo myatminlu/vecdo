@@ -205,6 +205,16 @@
   min-width: 0;
 }
 
+/* It waits for the browser: what to do there, a new page, and Cancel. */
+.signingIn {
+  margin: 0 12px 12px;
+  padding: 10px 12px 10px 14px;
+  border: 1px solid var(--line-card);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-control) 45%, transparent);
+  animation: vecdo-fade var(--motion-fast) ease-out;
+}
+
 /* Its CLI is signed in as someone else now: what the account is, and the two ways on. */
 .changed {
   display: flex;

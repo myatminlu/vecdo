@@ -3,8 +3,10 @@ import { join } from 'node:path'
 import type { EngineClient } from '@vecdo/client'
 import {
   type AgentEvent,
+  type BotAside,
   type BotSettings,
   type ChatEvent,
+  type Confirmation,
   type Decision,
   PERMISSION,
   type Project,
@@ -14,14 +16,22 @@ import {
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import type { AnyCardKind } from '../src/cards/kind.ts'
 import type { ComputerEyes } from '../src/computer-look.ts'
 import type { FindServer } from '../src/database-servers.ts'
 import { startEngine } from '../src/engine.ts'
+import { comesNow } from '../src/instructions.ts'
 import { NotKept } from '../src/kept-files.ts'
 import type { LocalEyes } from '../src/local-look.ts'
 import type { PhoneDelays } from '../src/phones.ts'
 import type { BotDelays } from '../src/vecdo-bot.ts'
-import { CHECKER_INSTRUCTIONS, OWNER_WRITES } from '../src/vecdo-bot-words.ts'
+import {
+  ASKED_INSTRUCTIONS,
+  CHECKER_INSTRUCTIONS,
+  ORDER_INSTRUCTIONS,
+  OWNER_WRITES,
+  WIDENS_INSTRUCTIONS,
+} from '../src/vecdo-bot-words.ts'
 import type { WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
@@ -42,6 +52,8 @@ import {
 export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
+// A Mac of GitHub was ten times slower than usual on 2026-12-27, and tests of many turns came to a minute there.
+vi.setConfig({ testTimeout: 180_000 })
 const left = timeLeft()
 /** As long as the test may still take: a Mac of GitHub needed more than 20 s for a turn that asks sixteen times. */
 export const PATIENTLY = {
@@ -92,6 +104,19 @@ export function decisionIn(text: string, words = ''): string {
   return /\(decision ([0-9a-f]{8}),/.exec(part ?? '')?.[1] ?? 'none'
 }
 
+/**
+ * A message that joined a turn which ran already comes at its end with these words, see `writtenMeanwhile`. What it asks
+ * for is not done there: `tell` says it again in a turn of its own, and done in both it would be done twice.
+ */
+const JOINED = /^While you worked, the user wrote /
+
+/**
+ * The owner writes now: these words are a line of their own. An answer of the bot that repeats them, like that of the echo
+ * agent when a message joined its turn, stands in every later message among the last words, but never at the start of a
+ * line. Taken for the owner there, a wake-up does what they are about to ask for, and their own turn does it again.
+ */
+const WRITES_NOW = new RegExp(`^${OWNER_WRITES.trimEnd()}$`, 'm')
+
 /** Whether the bot was told of a question that it can still do something about. */
 const IS_ASKED =
   / asks (?:a question that you|for what (?:you may|only the owner)|something that only)[^\n]*\(decision /
@@ -126,12 +151,32 @@ export const uses = (...lines: string[]): Script =>
     yield { type: 'turn.finished' }
   }
 
+/**
+ * An agent that wants a command to run outside the guard and did not try it in it. Where Vecdo tells it to do that first,
+ * nothing is asked, and it asks for the same again, which is asked as it is (tried.ts).
+ */
+export const outsideGuard = (command: string, why = 'The guard blocks it.'): Script =>
+  async function* (input, stopped) {
+    const asks = tool('run_outside_guard', { command, why })
+    let told = ''
+    for await (const event of does(asks)(input, stopped)) {
+      if (event.type === 'text.delta') told += event.text
+      if (event.type !== 'turn.finished') yield event
+    }
+    if (told.includes('Nobody was asked')) yield* does(asks)(input, stopped)
+    else yield { type: 'turn.finished' }
+  }
+
 const TOGETHER = 'One after the other:'
 /**
  * What a task is told, so that its agent does all these lines in one turn. Every turn starts about twenty programs, most
  * of them git: with a turn for each line, a busy computer does not get through many of them in the time of a test.
  */
 export const together = (...lines: string[]) => [...(lines.length > 1 ? [TOGETHER] : []), ...lines].join('\n')
+
+/** Whether an agent was started as the independent check, of a step, of what the owner asked for or of what a merge widens. */
+const isCheck = ({ instructions }: TurnInput) =>
+  [CHECKER_INSTRUCTIONS, ASKED_INSTRUCTIONS, ORDER_INSTRUCTIONS, WIDENS_INSTRUCTIONS].includes(instructions ?? '')
 
 /** What the independent check says. */
 export const says = (what: 'yes' | 'no' | 'unsure', why = 'Because.') => JSON.stringify({ says: what, why })
@@ -147,6 +192,10 @@ export async function setup({
   guard = ((command: string[]) => command) as (command: string[]) => string[],
   githubCommand = undefined as string[] | undefined,
   goOnRetryMs = 60_000,
+  /** Whether the internet is there. A test may let the engine look for it as long as it wants. */
+  online = async () => true,
+  /** How long tasks that go on by themselves wait for each other. Not at all, unless a test wants it. */
+  startLine = { gapMs: 0 } as { gapMs: number; lookMs?: number },
   /** The folder of the project, a temporary one unless a test wants another. */
   repository = undefined as string | undefined,
   /** What the engine is told of its gate: no sample and a minimum guard, unless a test wants something else. */
@@ -161,10 +210,18 @@ export async function setup({
   phones = undefined as (Partial<PhoneDelays> & { origins?: string[] }) | undefined,
   /** How the engine sees how this computer is and what uses it. Without them it does not look. */
   computer = undefined as ComputerEyes | undefined,
+  /** The kinds of cards that the bot can prepare. Those of Vecdo, unless a test pretends some. */
+  cards = undefined as readonly AnyCardKind[] | undefined,
   /** When the checks of its tasks wait for their turn. Never, unless a test wants it. */
   checkQueue = undefined as { crowded: () => boolean; lookMs: number } | undefined,
   /** What the CLIs of its logins can do besides, like sign in to a server themselves. */
   cli = {} as Partial<AgentAdapter>,
+  /** For how long what agents start waits at most until the computer has room for it. */
+  roomMs = undefined as number | undefined,
+  /** How long a merge waits for GitHub, and how often it asks. */
+  merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
+  /** The folder with the skills of the user for every project, where a test adds one. */
+  userSkills = undefined as string | undefined,
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -183,6 +240,8 @@ export async function setup({
     bot: [] as (string | Script)[],
     /** What it does with the next message of the owner, see `tell`. A wake-up that comes just before takes none of it. */
     owner: [] as (string | Script)[],
+    /** The same for a message that they write in their app, in whichever turn the bot reads it, see `write`. */
+    signed: [] as (string | Script)[],
     /** What the agent of a task does with its next turn, by the beginning of its words. */
     tasks: new Map<string, Script>(),
     /** What the bot answers the next times that it is told of a question that is not the user's already. */
@@ -215,15 +274,22 @@ export async function setup({
     run(input) {
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
-      const own = input.text.includes(OWNER_WRITES) ? plan.owner.shift() : undefined
-      const checks = input.instructions === CHECKER_INSTRUCTIONS
-      const asked = checks
+      const own = JOINED.test(input.text)
+        ? (plan.signed.shift() ?? 'Nothing to do.')
+        : WRITES_NOW.test(input.text)
+          ? (plan.signed.shift() ?? plan.owner.shift())
+          : undefined
+      const asked = isCheck(input)
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
         : input.onlyHub
           ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
           : scriptOf(input)
       if (asked === null) return echo.run(input)
-      if (typeof asked === 'string') return said(asked)
+      if (typeof asked === 'string') {
+        const run = said(asked)
+        // What the bot does with a message of `write` it does once this has ended, in the same turn (`JOINED`).
+        return { ...run, say: (message) => plan.signed.length === 0 && (run.say?.(message) ?? false) }
+      }
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
       return { events: asked(input, stopped), stop }
@@ -235,7 +301,7 @@ export async function setup({
    */
   const working = new Set<string>()
   const scriptOf = ({ text, cwd }: TurnInput): Script | null => {
-    const asked = text.replace(/^(\([\s\S]*?\)\n\n)+/, '')
+    const asked = comesNow(text).replace(/^(\([\s\S]*?\)\n\n)+/, '')
     if (asked.startsWith(TOGETHER)) return uses(...asked.split('\n').slice(1))
     const found = [...plan.tasks].find(([begins]) => asked.startsWith(begins))?.[1]
     if (found === works) working.add(cwd)
@@ -252,7 +318,8 @@ export async function setup({
           secrets: memorySecrets(),
           keeping: { servers },
           goOnRetryMs,
-          online: async () => true,
+          startLine,
+          online,
           retryWait: () => 1,
         },
         ...{ accountPauseMs: 20, pauseGraceMs: 60_000, automations: { tickMs: 20 } },
@@ -261,12 +328,16 @@ export async function setup({
           ...{ tickMs: 20, soonMs: 40, laterMs: 60, boardMs: 20, sampled: () => false, minimum: () => true },
           ...delays,
           ...gate,
+          ...(cards ? { cards } : {}),
         },
         ...(githubCommand ? { githubCommand } : {}),
         ...(local ? { local } : {}),
         ...(phones ? { phones } : {}),
         ...(computer ? { computer, computerGapMs: 1 } : {}),
         ...(checkQueue ? { checkQueue } : {}),
+        ...(roomMs === undefined ? {} : { roomMs }),
+        ...(merging ? { merging } : {}),
+        ...(userSkills ? { userSkills } : {}),
       },
     )
   let engine = await open()
@@ -355,7 +426,6 @@ export async function setup({
     }
   }
   /** What the bot was given in each of its turns. */
-  const isCheck = ({ instructions }: TurnInput) => instructions === CHECKER_INSTRUCTIONS
   const botInputs = () => inputs.filter((input) => input.onlyHub && !isCheck(input))
   /** What the independent check was given, each time. */
   const checks = () => inputs.filter(isCheck)
@@ -452,6 +522,75 @@ const saying = (what: string | Script): Script =>
 
 export type World = Awaited<ReturnType<typeof setup>>
 
+/** The window of an app, which says yes to what was asked for in a message that was written in it (TerminalAsks.tsx). */
+export async function windowOf(client: EngineClient) {
+  const cards: Confirmation[] = []
+  await client.watchEngine((change) => {
+    if (change.kind !== 'confirmations') return
+    for (const one of change.confirmations) {
+      if (cards.some(({ id }) => id === one.id)) continue
+      cards.push(one)
+      if (!one.asked || !client.wrote(one.asked.messageId)) continue
+      void client
+        .signFor(one.method, one.params)
+        .then((proof) => client.request('confirmation.answer', { id: one.id, yes: true, ...(proof ? { proof } : {}) }))
+    }
+  })
+  return cards
+}
+
+/** What the independent check says of what the user asked for in these words of theirs, which it copies. */
+export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+/**
+ * The user writes it in their app, which signs it, and the bot does this. What it said in the turn in which it read the
+ * message. That is one of its own, or one in which Vecdo had just woken the bot, which takes the message in and does this
+ * there: so they never write it twice, and nothing depends on which of the two was first.
+ */
+export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
+  const { client, plan, chat, idOf } = world
+  await vi.waitFor(() => {
+    const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
+    expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
+  }, PATIENTLY)
+  const id = randomUUID()
+  const [first, ...later] = does
+  plan.signed = first === undefined ? [] : [first]
+  plan.bot.unshift(...later)
+  await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  const isOurs = ({ turnId, event }: ChatEvent) => turnId === id || (event.type === 'message.added' && event.id === id)
+  const own = () => {
+    const turnId = chat.events.find(isOurs)?.turnId
+    return chat.events.filter((event) => event.turnId === turnId)
+  }
+  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
+  return textOf(own())
+}
+
+/**
+ * The bot says this, the user writes that into the turn, which still runs, and then the bot does the rest. `replyTo`: the
+ * place of the message that they reply to.
+ */
+export const writtenInto = (
+  { client, chat, idOf }: World,
+  said: string,
+  text: string,
+  then: Script,
+  replyTo?: number,
+): Script =>
+  async function* (input, stopped) {
+    const from = chat.events.length
+    yield { type: 'text.delta', text: said }
+    const has = (is: (event: ChatEvent) => boolean) =>
+      vi.waitFor(() => expect(chat.events.slice(from).some(is)).toBe(true), PATIENTLY)
+    await has(({ event }) => event.type === 'text.delta' && event.text.includes(said))
+    const id = randomUUID()
+    const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text }
+    await client().write({ ...message, ...(replyTo === undefined ? {} : { replyTo: { seq: replyTo } }) })
+    await has(({ event }) => event.type === 'message.added' && event.id === id)
+    yield* then(input, stopped)
+  }
+
 /** How a question waits: for the owner, because the bot left it to them, or first for the bot. */
 export const waits = ({ status }: Decision) => status === 'waiting'
 export const isLeft = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'left'
@@ -510,12 +649,75 @@ export const another = ({ client }: World) =>
 /** What a task is told that fails at once. */
 export const BROKE = 'fail invalid'
 
-/** What its chat says of what was handed over. */
-export const saidOf = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'handed' ? [event] : []))
+/** What its chat says of what was handed over, but for the summaries of the days. */
+export const saidOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did !== 'day' ? [event] : []))
+/** The summaries of the days in its chat. */
+export const summedOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'handed' && event.did === 'day' ? [event.text] : []))
 
 /** Something that a script waits for, until the test lets it go on. */
 export function gate() {
   let open = () => {}
   const opened = new Promise<void>((resolve) => (open = resolve))
   return { open: () => open(), opened }
+}
+
+// ---- What is set aside for the user, and what they decide of it (let-do.ts) ----
+
+/** How the words begin that a task gets when the user lets it do something from their list. */
+export const LET = 'This is from Vecdo, the app'
+/** What the agents of a test say of a command that may run, and what they are told of one that was set aside. */
+export const RAN = 'I would run it now'
+export const SET_ASIDE = 'put this on the list of what they decide themselves'
+/** The same with full permission, where there is no list. */
+export const LEFT_OUT = 'This has not been done, and it is left out'
+
+export const times = (text: string, part: string) => text.split(part).length - 1
+/** All that the agent of a task said, with what it was told of each step. */
+export const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf(id))
+export const linesOf = async (world: World) => (await listOf(world)).map(({ detail }) => detail)
+
+/** What was left out of all tasks with full permission, the oldest first: it stands on no list, and nothing waits. */
+export const leftOutOf = async ({ client }: Pick<World, 'client'>): Promise<Decision[]> =>
+  (await client().request('decision.list', {}))
+    .filter(({ aside }) => aside?.state === 'left')
+    .toSorted((a, b) => a.createdAt - b.createdAt)
+/** The same as rows: of which chat, what it was, and why it stayed the user's. */
+export const leftRows = async (world: Pick<World, 'client'>) =>
+  (await leftOutOf(world)).map(({ chatId, category, title, detail, aside, bot }) => ({
+    ...{ chatId, category, title, detail, times: aside?.times },
+    why: aside?.why ?? bot?.left ?? null,
+  }))
+
+/** What the user answers to something on their list, in their app. */
+export const decide = (
+  { client }: World,
+  { decisionId }: Pick<BotAside, 'decisionId'>,
+  answer: string = PERMISSION.once,
+) => client().request('decision.answer', { id: decisionId, answer })
+
+/** What stands on the list with this command, once it does. */
+export const rowOf = (world: World, line: string): Promise<BotAside> =>
+  vi.waitFor(async () => {
+    const row = (await listOf(world)).find(({ detail }) => detail === line)
+    if (!row) throw new Error(`${line} is not on the list`)
+    return row
+  }, PATIENTLY)
+
+/** Waits until so many turns of a task have ended, and gives all that its agent said. */
+export const afterTurns = async (world: World, id: string, turns: number) => {
+  await vi.waitFor(async () => expect((await world.eventsOf(id)).filter(isEnd)).toHaveLength(turns), PATIENTLY)
+  return wordsOf(world, id)
+}
+
+/** How something that was set aside stands now. */
+export const stateOf = async ({ client }: World, { decisionId }: BotAside): Promise<Decision['aside']> =>
+  (await client().request('decision.list', {})).find(({ id }) => id === decisionId)?.aside
+
+/** A task whose agent wanted this line, which stands on the list now. */
+export const aside = async (world: World, name: string, line: string) => {
+  const made = await world.task(name, `run ${line}`)
+  await world.has(name, 'finished')
+  return { ...made, row: await rowOf(world, line.split(' — ')[0] ?? '') }
 }

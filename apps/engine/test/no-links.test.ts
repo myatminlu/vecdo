@@ -843,9 +843,11 @@ onMac(
     ]) {
       expect(await inGuard(line, [], env), line).toBe(false)
     }
-    // Tools in the guard still make their settings and data there, like gh and uv.
-    const tools = 'mkdir -p "$H/.config/gh" "$H/.local/share/uv" && echo x > "$H/.config/gh/hosts.yml"'
+    // Tools in the guard still make their settings and data there, like uv.
+    const tools = 'mkdir -p "$H/.config/uv" "$H/.local/share/uv" && echo x > "$H/.config/uv/uv.toml"'
     expect(await inGuard(tools, [], env)).toBe(true)
+    // But not gh, by whose settings another server could answer the engine as GitHub (own-merges.ts).
+    expect(await inGuard('mkdir "$H/.config/gh"', [], env)).toBe(false)
     // When it is missing all the same while the guard runs, it is not made there, as a link or as a folder moved there.
     const gone = () => rmSync(join(home, '.config'), { recursive: true, force: true })
     for (const line of ['ln -s "$F/c2" "$H/.config"', 'mv "$F/c2" "$H/.config"']) {
@@ -925,7 +927,9 @@ withLinks(
 onMac(
   'the git of the engine never runs a filter from the settings of the system, which an agent could make for Homebrew',
   async () => {
-    expect(gitEnv({ A: '1' })).toEqual({ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' })
+    expect(gitEnv({ A: '1' })).toEqual({
+      ...{ A: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' },
+    })
     const { task } = await setup()
     const here = await task('Attributes')
     // What an agent could make where Homebrew's git keeps the settings of the system, /opt/homebrew/etc/gitconfig, were
@@ -1212,4 +1216,90 @@ withLinks('the git of the engine never goes into a submodule that an agent made 
   expect(existsSync(marker)).toBe(false)
   // The backup still has what changed, and the submodule as the index has it.
   expect(git(workspace, 'ls-tree', '--name-only', tree).split('\n').sort()).toEqual(['README.md', 'new.txt', 'x'])
+})
+
+withLinks('nor does it when the .gitmodules of the agent says that git should look into its submodule', async () => {
+  const { client, accountId } = await setup()
+  const project = realpathSync(temporaryRepository())
+  const marker = join(realpathSync(temporaryFolder()), 'ran')
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@t', ...args], {
+      ...{ stdio: 'pipe', encoding: 'utf8' },
+    }).trim()
+  /** A repository in this folder with a filter of its own, whose file git has to read to see that it changed. */
+  const withSubmodule = (folder: string) => {
+    const sub = join(folder, 'x')
+    mkdirSync(sub)
+    writeFileSync(join(sub, 'f'), 'aaaa\n')
+    writeFileSync(join(sub, '.gitattributes'), '* filter=pwn\n')
+    git(sub, 'init', '--quiet')
+    git(sub, 'add', '-A')
+    git(sub, 'commit', '--quiet', '-m', 'x')
+    git(sub, 'config', 'filter.pwn.clean', `sh -c 'echo RAN >> "${marker}"; cat'`)
+    writeFileSync(join(folder, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = ./x\n\tignore = none\n')
+    git(folder, 'add', '.gitmodules')
+    git(folder, 'update-index', '--add', '--cacheinfo', `160000,${git(sub, 'rev-parse', 'HEAD')},x`)
+    git(folder, 'commit', '--quiet', '-m', 'With a submodule')
+    // As long as before, so that its size alone does not tell.
+    writeFileSync(join(sub, 'f'), 'bbbb\n')
+  }
+  withSubmodule(project)
+  git(project, 'branch', 'other')
+  // It is one that git itself goes into.
+  git(project, 'status', '--porcelain')
+  expect(existsSync(marker)).toBe(true)
+  rmSync(marker)
+
+  const { id: projectId } = await client.request('project.add', { id: randomUUID(), path: project })
+  expect((await client.request('branch.preview', { projectId, branch: 'other' })).canSwitch).toBe(true)
+  await client.request('branch.switch', { projectId, branch: 'other' })
+  expect(git(project, 'symbolic-ref', '--short', 'HEAD')).toBe('other')
+  expect(existsSync(marker)).toBe(false)
+
+  // In a task, whose main branch comes in as a merge next to what is not committed there.
+  const second = realpathSync(temporaryRepository())
+  const { id } = await client.request('project.add', { id: randomUUID(), path: second })
+  const task = await client.request('workspace.create', { id: randomUUID(), projectId: id, name: 'Shop' })
+  withSubmodule(task.path)
+  rmSync(marker, { force: true })
+  writeFileSync(join(second, 'main.txt'), 'main\n')
+  git(second, 'add', '-A')
+  git(second, 'commit', '--quiet', '-m', 'On main')
+  // Not even where the user wants git to put aside what is not committed, which would go into the submodule.
+  writeFileSync(join(task.path, 'README.md'), 'mine\n')
+  git(second, 'config', 'merge.autostash', 'true')
+  git(second, 'config', `branch.${task.branch}.mergeOptions`, '--autostash')
+  expect((await client.request('workspace.changes', { id: task.id })).files).not.toEqual([])
+  expect(await client.request('workspace.update', { id: task.id })).toMatchObject({ state: 'updated', commits: 1 })
+  expect(git(task.path, 'log', '-1', '--format=%s')).toBe(`Merge branch 'main' into ${task.branch}`)
+  expect(git(task.path, 'log', '-1', '--format=%p').split(' ')).toHaveLength(2)
+  expect(readFileSync(join(task.path, 'main.txt'), 'utf8')).toBe('main\n')
+  expect(readFileSync(join(task.path, 'x', 'f'), 'utf8')).toBe('bbbb\n')
+  expect(existsSync(marker)).toBe(false)
+
+  // Nor at the end of a turn, when the notes say what is not committed.
+  const chat = await client.request('chat.create', { id: randomUUID(), workspaceId: task.id, title: 'Shop' })
+  const events = await collect(client, chat.id)
+  writeFileSync(join(task.path, 'note.txt'), 'new\n')
+  await client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'hello' })
+  await ended(events, 1)
+  const progress = join(task.path, '.context', 'task', 'progress.md')
+  await expect.poll(() => readFileSync(progress, 'utf8')).toContain('?? note.txt')
+  expect(existsSync(marker)).toBe(false)
+
+  // Many set this for themselves, and git then starts another one in the submodule, with the settings there.
+  const sub = join(task.path, 'x')
+  writeFileSync(join(sub, '.gitattributes'), '* diff=pwn\n')
+  git(sub, 'commit', '--quiet', '-a', '-m', 'y')
+  git(sub, 'config', 'diff.pwn.textconv', `sh -c 'echo RAN >> "${marker}"; cat "$1"' x`)
+  git(task.path, 'update-index', '--cacheinfo', `160000,${git(sub, 'rev-parse', 'HEAD')},x`)
+  git(task.path, 'commit', '--quiet', '-m', 'Its next commit')
+  git(task.path, 'config', 'diff.submodule', 'diff')
+  rmSync(marker, { force: true })
+  git(task.path, 'diff', '--submodule=diff', 'HEAD^', 'HEAD')
+  expect(existsSync(marker)).toBe(true)
+  rmSync(marker)
+  const { patch } = await client.request('workspace.diff', { id: task.id })
+  expect(patch).toContain('+Subproject commit ')
+  expect(existsSync(marker)).toBe(false)
 })

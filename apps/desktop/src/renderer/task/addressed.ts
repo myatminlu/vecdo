@@ -1,4 +1,4 @@
-import type { ChatStatus } from '@vecdo/protocol'
+import type { Chat, ChatStatus } from '@vecdo/protocol'
 import type { Suggestion, Typed } from '../composer/mentions.ts'
 import type { Mentions } from '../composer/useMentions.ts'
 import type { Member } from '../shell/lead.ts'
@@ -14,6 +14,10 @@ const STATUS: Partial<Record<ChatStatus, string>> = {
   paused: 'paused',
 }
 
+/** How a task is now, in a word or two, "" where there is nothing to say. */
+export const stateOf = ({ status, lined }: Pick<Chat, 'status' | 'lined'>): string =>
+  lined ? 'goes on soon' : (STATUS[status] ?? '')
+
 /** Whether a message can go to it: one that is archived has no folder to work in. */
 const isOpen = ({ task }: Member) => task.workspace.archivedAt === null
 
@@ -25,7 +29,7 @@ export function taskRows(members: Member[], { words, start }: Pick<Typed, 'words
     const title = task.chat.title
     const fits = /^\d+$/.test(wanted) ? String(number).startsWith(wanted) : title.toLowerCase().includes(wanted)
     if (!fits) return []
-    const status = STATUS[task.chat.status]
+    const status = stateOf(task.chat)
     const direct = start === 0
     return [
       {

@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, onTestFinished, test } from 'vitest'
@@ -222,7 +223,11 @@ mac('what the startup files of the user name and is not there, nor git includes,
       'source ~/.config/zsh/aliases.zsh',
     ].join('\n'),
   )
-  writeFileSync(join(home, '.gitconfig'), '[includeIf "gitdir:~/work/"]\n\tpath = ~/work/.gitconfig-work\n')
+  const byName = `~${userInfo().username}${'/..'.repeat(20)}${home}/work/by-name`
+  const included = ['~/work/.gitconfig-work', '~/work/shared', byName].map((path) => `\tpath = ${path}\n`).join('')
+  writeFileSync(join(home, '.gitconfig'), `[includeIf "gitdir:~/my work/"]\n${included}`)
+  // What an included one includes itself.
+  writeFileSync(join(home, 'work', 'shared'), '[include]\n\tpath = more\n')
   const named = namedByStartup(home, {})
   for (const path of [
     '.fzf.zsh',
@@ -232,6 +237,8 @@ mac('what the startup files of the user name and is not there, nor git includes,
     'go/bin',
     '.cargo/env',
     'work/.gitconfig-work',
+    'work/by-name',
+    'work/more',
     '.config/zsh',
   ])
     expect(named, path).toContain(join(home, path))
@@ -241,7 +248,8 @@ mac('what the startup files of the user name and is not there, nor git includes,
   expect(sh(`mkdir -p "${home}/.nvm" && echo x > "${home}/.nvm/nvm.sh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/work/tools"`)).toBe(false)
   expect(sh(`echo x > "${home}/.zsh/more.zsh"`)).toBe(false)
-  expect(sh(`echo x > "${home}/work/.gitconfig-work"`)).toBe(false)
+  for (const name of ['.gitconfig-work', 'by-name', 'more'])
+    expect(sh(`echo x > "${home}/work/${name}"`), name).toBe(false)
   expect(sh(`mkdir -p "${home}/.config/zsh"`)).toBe(false)
   expect(sh(`mkdir -p "${home}/.cargo" && echo x > "${home}/.cargo/env"`)).toBe(false)
   // The first run of go and cargo still makes their folders.

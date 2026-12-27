@@ -5,9 +5,12 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import {
   type Account,
   type AccountInfo,
+  AGENT_NAMES,
   type AgentEvent,
+  type DeviceCode,
   efforts,
   type LimitWindow,
+  type SignInState,
   type Tokens,
   type ToolKind,
 } from '@vecdo/protocol'
@@ -24,17 +27,19 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, findCli, runLogin } from '../agent-process.ts'
+import { cleanEnv, detectCli, envOf, findCli, noneWaits, runLogin } from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { builtinSkills } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, readItself } from '../own-files.ts'
 import { isInside, realPath, samePath } from '../platform.ts'
+import { withDetails } from '../problems.ts'
 import { execFile } from '../processes.ts'
 import { type Json, RpcProcess } from '../rpc-process.ts'
 import { withoutShell, withoutWay } from '../shell.ts'
 import { skillsOf } from '../skills.ts'
+import { CodexSignIn } from './codex-sign-in.ts'
 import { kindOf, kindOfStatus } from './failures.ts'
 import { onlyReads, textsOf } from './servers.ts'
 import { skillOfFile, skillRoots } from './skill-use.ts'
@@ -58,12 +63,17 @@ const WINDOWS_PLACES = ((): string[] => {
 
 interface Options {
   guard: Guard
+  /** Opens the page on which the user enters a code. The page that comes back Codex opens itself. */
+  open?: (url: string) => Promise<void>
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
+  /** How long a sign-in waits for the browser, for tests: five minutes by default. */
+  loginTimeoutMs?: number
 }
 
 const STOP_GRACE_MS = 5_000
 const CHECK_TIMEOUT_MS = 20_000
+const SIGN_OUT_MS = 20_000
 /** How often a running Codex is asked whether a server it loaded again is there, and how long between. */
 const RECONNECT_TRIES = 40
 const STATUS_EVERY_MS = 500
@@ -79,9 +89,15 @@ const TOOL_TIMEOUT_SECONDS = 24 * 60 * 60
 
 export class CodexAdapter implements AgentAdapter {
   readonly reaches = 'chatgpt.com'
+  /** The browser comes back to a port that is always the same, 1455: a second `codex login` would end the first. */
+  readonly signsInOneAtATime = true
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** The sign-ins that run now, by account, for the user who goes on with a code. */
+  readonly #signingIn = new Map<string, CodexSignIn>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again gives a new one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -111,7 +127,7 @@ export class CodexAdapter implements AgentAdapter {
         input.account.home ? [] : defaultLogins(),
       )
       const hub: Record<string, string> = input.hub ? { [TOKEN_VARIABLE]: input.hub.token } : {}
-      server = new AppServer(command, input.cwd, input.account, hub)
+      server = new AppServer(command, input.cwd, input.account, { ...envOf(input), ...hub })
       return server
     }
     return {
@@ -123,6 +139,7 @@ export class CodexAdapter implements AgentAdapter {
         thread?.interrupt()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
       say: (message) => thread?.add(message) ?? false,
       async reconnect(name) {
         const running = server
@@ -163,8 +180,52 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
+  /** Codex opens the browser and waits on this computer for it to come back, or for the user to enter a code. */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    await runLogin([...this.#cli(), 'login'], env(account), signal)
+    signal?.throwIfAborted()
+    const { open = async () => {}, loginTimeoutMs } = this.#options
+    const signIn = new CodexSignIn({
+      ...{ command: this.#cli(), env: env(account), open, loginTimeoutMs },
+      asked: this.#codeAsked.has(account.id),
+    })
+    this.#signingIn.set(account.id, signIn)
+    try {
+      await signIn.run(signal)
+    } finally {
+      if (signIn.wantsCode) this.#codeAsked.add(account.id)
+      else this.#codeAsked.delete(account.id)
+      if (this.#signingIn.get(account.id) === signIn) this.#signingIn.delete(account.id)
+    }
+  }
+
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  deviceCode(account: Account): DeviceCode | null {
+    return this.#signingIn.get(account.id)?.deviceCode ?? null
+  }
+
+  async signInByCode(account: Account): Promise<void> {
+    await this.#waiting(account).useCode()
+  }
+
+  signInByBrowser(account: Account): void {
+    this.#waiting(account).useBrowser()
+  }
+
+  async openDevicePage(account: Account): Promise<void> {
+    await this.#waiting(account).openPage()
+  }
+
+  #waiting(account: Account): CodexSignIn {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw noneWaits(AGENT_NAMES.codex)
+    return running
+  }
+
+  async signOut(account: Account): Promise<void> {
+    await runLogin([...this.#cli(), 'logout'], env(account), undefined, SIGN_OUT_MS)
   }
 
   /** The skills of the login. Those that Codex brings itself, in `.system`, every login has. */
@@ -471,11 +532,14 @@ async function* follow(
   let ended = false
   let thread: Thread | undefined
   server.onRequest = (message) => answerRequest(message, input, (text) => thread?.steer(text).catch(() => {}))
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, message) => {
       if (!message.method?.endsWith('/delta')) input.log(line) // the full text follows in one piece
       tokens.read(message)
       if (message.method === 'mcpServer/startupStatus/updated') heardSignIn(message.params ?? {}, input)
+      const result = codexResult(message)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       if (thread?.handle(message) !== 'goes on') push(parse(message))
     })
     .finally(() => {
@@ -531,7 +595,7 @@ async function* follow(
       return
     }
     if (event) yield event
-    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Codex ended without a result')
+    else if (ended) throw problem ?? server.process.ended('Codex ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
 }
@@ -748,7 +812,7 @@ async function answerRequest(
       // Codex runs its commands in PowerShell on Windows.
       const shell = process.platform === 'win32' ? 'powershell' : 'sh'
       const tool = typeof params.itemId === 'string' ? params.itemId : undefined
-      const permission = await permit(params.command ?? '', params.cwd ?? undefined, about, shell, tool)
+      const permission = await permit(params.command ?? '', params.cwd ?? null, about, shell, tool)
       if (permission.allowed) return { decision: 'accept' }
       steer(permission.message) // the answer itself has no place for the reason
       return { decision: 'decline' }
@@ -861,9 +925,8 @@ export function codexParser(cwd: string, skillFolders: string[] = []): (message:
       case 'turn/completed': {
         const { status, error } = params.turn
         if (status === 'completed') return [{ type: 'turn.finished' }]
-        return [
-          { type: 'turn.failed', reason: failureReason(error), message: error?.message ?? `Codex ended: ${status}` },
-        ]
+        const message = error?.message ? withDetails(error.message, error.additionalDetails) : `Codex ended: ${status}`
+        return [{ type: 'turn.failed', reason: failureReason(error), message }]
       }
     }
     return []
@@ -915,6 +978,14 @@ function skillsRead(item: Json, folders: string[], cwd: string): { skills: strin
     (action) => typeof action?.path !== 'string' || !isInside(resolve(cwd), resolve(where, action.path)),
   )
   return { skills, only: skills.length > 0 && outside && actions.every((action) => of(action) !== null) }
+}
+
+/** How a command of Codex ended, with what it printed. One that was refused did not run. */
+export function codexResult({ method, params }: Json): { tool: string; ok: boolean; printed: string } | null {
+  const item = method === 'item/completed' ? params?.item : null
+  if (item?.type !== 'commandExecution' || typeof item.id !== 'string' || item.status === 'declined') return null
+  const ok = item.status !== 'failed' && (item.exitCode ?? 0) === 0
+  return { tool: item.id, ok, printed: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput : '' }
 }
 
 /** Nothing for items that are not tools, like messages and reasoning. */

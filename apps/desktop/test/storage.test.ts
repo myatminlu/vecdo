@@ -1,4 +1,4 @@
-import type { Chat, Storage, Workspace } from '@vecdo/protocol'
+import { type Chat, type Storage, stayedText, type Workspace } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
 import { formatBytes, projectBytes, storageLines, unusedTasks } from '../src/renderer/settings/storage.ts'
 
@@ -55,4 +55,15 @@ test('a task nobody wrote in for 30 days is unused, unless it works now', () => 
     unusedTasks(storage(), [workspace('old'), workspace('busy')], chats, now).map(({ workspaceId }) => workspaceId),
   ).toEqual(['old'])
   expect(unusedTasks(storage(), [workspace('old')], [chat('old', now - DAY)], now)).toEqual([])
+})
+
+test('what did not go by itself is named with why, and the rest of many is counted', () => {
+  const held = (name: string) => ({ name, why: 'Node uses its folder' })
+  expect(stayedText([])).toBeNull()
+  expect(stayedText([held('Search'), { name: 'Prices', why: 'Its last answer left you 1 point' }])).toBe(
+    '“Search” stays: Node uses its folder. “Prices” stays: Its last answer left you 1 point.',
+  )
+  const all = ['One', 'Two', 'Three', 'Four', 'Five'].map(held)
+  expect(stayedText(all.slice(0, 4))).toContain('“Three” stays: Node uses its folder. 1 more stays too.')
+  expect(stayedText(all)).toContain('2 more stay too.')
 })

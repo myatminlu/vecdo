@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { connect as connectTo } from 'node:net'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import {
   type Account,
@@ -9,6 +11,7 @@ import {
   type AgentEvent,
   type LimitWindow,
   RequestError,
+  type SignInState,
   type ToolKind,
 } from '@vecdo/protocol'
 import {
@@ -21,10 +24,22 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { cleanEnv, detectCli, findCli } from '../agent-process.ts'
+import {
+  cleanEnv,
+  detectCli,
+  didNotFinish,
+  envOf,
+  findCli,
+  lastWords,
+  minutes,
+  originOf,
+  signInCode,
+  waitedInVain,
+  withoutAddresses,
+} from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
-import { withoutSecrets } from '../masking.ts'
+import { notStarted } from '../not-started.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
 import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
@@ -58,6 +73,20 @@ interface Options {
   loginTimeoutMs?: number
   /** How long agy may take to give the page of a sign-in on Windows, for tests: `LOGIN_TIMEOUT_MS` by default. */
   pageTimeoutMs?: number
+  /** How long agy may take to be reached from outside the guard, for tests: `REACHED_WITHIN_MS` by default. */
+  reachedWithinMs?: number
+}
+
+/** A sign-in through `agy login` that runs, with what the user and the app do to it meanwhile. */
+interface SigningIn {
+  /** The page that was opened, which another press of the user shows again. */
+  page: string | null
+  state: SignInState
+  /** Goes on with a code that the user pastes, instead of the browser that comes back. */
+  useCode: ((why: SignInState['why']) => void) | null
+  /** Gives agy the code, while it waits for one. */
+  give: ((code: string) => void) | null
+  done: Promise<void>
 }
 
 /**
@@ -86,6 +115,11 @@ const SIGN_IN_PATHS = ['/o/oauth2/auth', '/o/oauth2/v2/auth']
  * signs in as another one, which Vecdo still opens, as an update of agy may change it.
  */
 const KNOWN_CLIENT = 'bf00c418024ba6bf606ccdc37120976e41bc429dd1d46ecf16a729aa532626ea'
+/** Where Google goes after a sign-in with `--no-browser`: a page of Antigravity that shows the code, to be copied. */
+const CODE_PAGE = 'https://antigravity.google/oauth-callback'
+/** On this computer a connection takes no time: whoever does not answer within this never does. */
+const REACHED_WITHIN_MS = 3_000
+const KNOCK_AGAIN_MS = 250
 /** How much of the end of each of agy's logs the diagnostics look at. */
 const LOG_TAIL = 1024 * 1024
 const CHECK_TIMEOUT_MS = 20_000
@@ -148,7 +182,9 @@ export class AntigravityAdapter implements AgentAdapter {
   /** How the last sign-in through Vecdo ended, in agy's own words, for the diagnostics. */
   #lastSignIn: string | null = null
   /** The sign-ins through Vecdo that run now, one per account: Google's page once agy gave it, and how it ends. */
-  readonly #signingIn = new Map<string, { page: string | null; done: Promise<void> }>()
+  readonly #signingIn = new Map<string, SigningIn>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -270,11 +306,10 @@ export class AntigravityAdapter implements AgentAdapter {
       // The one login of Antigravity for the whole computer, which every agent of it may read, where agy keeps no login of
       // the account's own (on Windows): there the login of the user's own agy is no login of the agent.
       const logins = appData ? [] : this.loginFiles()
-      server = connect(
-        guardFor(this.#options.guard, input)(command, writable, [], logins),
-        input.cwd,
-        fileStore(appData),
-      )
+      server = connect(guardFor(this.#options.guard, input)(command, writable, [], logins), input.cwd, {
+        ...envOf(input),
+        ...fileStore(appData),
+      })
       return server
     }
     const seal = () => this.#seal(input.account)
@@ -293,6 +328,7 @@ export class AntigravityAdapter implements AgentAdapter {
         cancel?.()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
     }
   }
 
@@ -402,20 +438,32 @@ export class AntigravityAdapter implements AgentAdapter {
   /**
    * The sign-in of agy. On Windows `agy login` in the data guard, with only the account's own folder open: it waits on
    * this computer for the browser to come back from Google, and writes its login file there. Vecdo opens its page, which
-   * agy cannot do in the guard, and only a page of Google that comes back to this computer. The code and the login never
-   * reach Vecdo. One at a time for the account: another sign-in shows the same page again.
+   * agy cannot do in the guard, and only a page of Google that comes back to this computer. Where the browser cannot come
+   * back, the user pastes the code of that page (`giveSignInCode`). The login itself never reaches Vecdo. One at a time
+   * for the account: another sign-in shows the same page again.
    */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
     if (this.#appData(account)) return this.#fileLogin(account, signal)
     const server = connect([...this.#cli(), 'acp'], homedir())
+    const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
+    let late = false
     const stop = () => server.process.kill()
-    const timer = setTimeout(stop, LOGIN_TIMEOUT_MS)
+    const timer = setTimeout(() => {
+      late = true
+      stop()
+    }, waits)
     signal?.addEventListener('abort', stop, { once: true })
     const listening = server.listen(() => {})
     try {
       await initialize(server)
       await server.call('authenticate', { methodId: 'oauth-personal' }) // opens the browser
+    } catch (error) {
+      const said = error instanceof Error ? error.message : String(error)
+      throw new RequestError(
+        'unauthorized',
+        late ? waitedInVain('Antigravity', waits) : didNotFinish('Antigravity', said),
+      )
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', stop)
@@ -424,38 +472,87 @@ export class AntigravityAdapter implements AgentAdapter {
     }
   }
 
+  /** The login that agy keeps in the account's own folder: only its file, and never through a link. */
+  async signOut(account: Account): Promise<void> {
+    const appData = this.#appData(account)
+    if (appData && account.home && isOwnFolder(appData, account.home))
+      rmSync(join(appData, LOGIN_FILE), { force: true })
+  }
+
+  /** The page of the sign-in that waits, once more, as the user may have closed it. */
+  showSignIn(account: Account): void {
+    const page = this.#signingIn.get(account.id)?.page
+    if (page) this.#options.open?.(page).catch(() => {})
+  }
+
+  /** How the sign-in of the account that runs gets its answer, `null` when none runs. */
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  /** The user goes on with a code, because their browser does not come back. Nothing when it asks for one already. */
+  signInByCode(account: Account): void {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw new RequestError('not_found', 'No sign-in of Antigravity waits any more. Begin it again.')
+    this.#codeAsked.add(account.id)
+    if (running.state.by === 'browser') running.useCode?.('asked')
+  }
+
+  /**
+   * The code that Google showed the user goes to the input of agy, which alone can do something with it: it belongs to a
+   * secret that agy made for this one sign-in. Vecdo keeps it nowhere, and sends nothing to an address because of it.
+   */
+  giveSignInCode(account: Account, pasted: string): void {
+    const running = this.#signingIn.get(account.id)
+    if (!running?.give) throw new RequestError('not_found', 'No sign-in of Antigravity waits for a code any more.')
+    running.give(signInCode(pasted))
+  }
+
   #fileLogin(account: Account, signal?: AbortSignal): Promise<void> {
     const running = this.#signingIn.get(account.id)
     if (running) {
-      // The user may have closed the page: the same one again, as agy still waits for it.
-      if (running.page) this.#options.open?.(running.page).catch(() => {})
+      this.showSignIn(account)
       return running.done
     }
-    const signIn: { page: string | null; done: Promise<void> } = { page: null, done: Promise.resolve() }
-    signIn.done = this.#signIn(account, signal, (page) => {
-      signIn.page = page
-    }).finally(() => this.#signingIn.delete(account.id))
+    const signIn: SigningIn = {
+      ...{ page: null, useCode: null, give: null, done: Promise.resolve() },
+      state: this.#codeAsked.has(account.id) ? { by: 'code', why: 'asked' } : { by: 'browser', why: null },
+    }
+    signIn.done = this.#signIn(account, signal, signIn).finally(() => this.#signingIn.delete(account.id))
     this.#signingIn.set(account.id, signIn)
     return signIn.done
   }
 
-  async #signIn(account: Account, signal: AbortSignal | undefined, shown: (page: string) => void): Promise<void> {
+  /**
+   * The browser comes back to agy by itself, or, where it cannot, the user pastes a code: then agy starts anew, as it
+   * chooses its page by that. Both in the guard, which is the same.
+   */
+  async #signIn(account: Account, signal: AbortSignal | undefined, signIn: SigningIn): Promise<void> {
+    while ((await this.#runSignIn(account, signal, signIn)) === 'with a code') signal?.throwIfAborted()
+  }
+
+  async #runSignIn(
+    account: Account,
+    signal: AbortSignal | undefined,
+    signIn: SigningIn,
+  ): Promise<'done' | 'with a code'> {
     const appData = this.#appData(account)
     const home = account.home
     if (!appData || !home) throw new Error('Antigravity has no folder of its own for its login')
     if (!makeOwnFolder(appData, home, { heal: true })) throw new Error(`${appData} could not be made`)
+    const byCode = signIn.state.by === 'code'
     // In a job of the helper on Windows, so that a stop ends agy and all it started, also its listener for the browser.
-    const [file = '', ...args] = jobbed(this.#own(account, ['login']))
+    const [file = '', ...args] = jobbed(this.#own(account, ['login', ...(byCode ? ['--no-browser'] : [])]))
     const child = spawn(file, args, {
       cwd: home,
       env: { ...env(), ...fileStore(appData) },
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [byCode ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       detached: !isWindows,
     })
     let said = ''
     let opened: Promise<void> | null = null
     let refused: Error | null = null
-    let ended: 'timeout' | 'no-page' | 'stopped' | null = null
+    let ended: 'timeout' | 'no-page' | 'stopped' | 'with a code' | null = null
     let client = ''
     const stop = (why: typeof ended) => {
       ended ??= why
@@ -463,6 +560,16 @@ export class AntigravityAdapter implements AgentAdapter {
       // For sure, where a polite end is not enough: on Windows the helper has ended its job by then.
       setTimeout(() => killTree(child, 'SIGKILL'), STOP_GRACE_MS).unref()
     }
+    const useCode = (why: SignInState['why']) => {
+      if (byCode || ended || refused) return
+      signIn.page = null
+      signIn.state = { by: 'code', why }
+      stop('with a code')
+    }
+    signIn.useCode = useCode
+    /** The codes that agy got, which nothing of what it says may hold afterwards. */
+    const codes: string[] = []
+    const over = new AbortController()
     const waits = this.#options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS
     const startWaits = this.#options.pageTimeoutMs ?? LOGIN_TIMEOUT_MS
     // Until agy gives its page, as long as agy may take to start. The wait for the browser starts only when the page is
@@ -481,7 +588,7 @@ export class AntigravityAdapter implements AgentAdapter {
         stop(null)
         return
       }
-      if (!isGoogleSignIn(url)) {
+      if (byCode ? !isGoogleSignInForCode(url) : !isGoogleSignIn(url)) {
         refused = new RequestError(
           'invalid',
           `Antigravity gave a sign-in page that Vecdo does not open: ${originOf(url)}`,
@@ -490,16 +597,27 @@ export class AntigravityAdapter implements AgentAdapter {
         return
       }
       client = clientOf(url)
+      opened = show(url).catch((error: Error) => {
+        refused = error
+        stop(null)
+      })
+    }
+    const show = async (url: string) => {
+      // Before the user signs in, never after it: some Windows let nobody outside into the guard, whatever Vecdo allows,
+      // like those before the update of 22 September 2026, and so may a firewall. The browser would only show its error.
+      if (!byCode && !(await isReached(url, this.#options.reachedWithinMs ?? REACHED_WITHIN_MS, over.signal)))
+        return useCode('unreachable')
+      if (ended || refused) return
       clearTimeout(timer)
       timer = setTimeout(() => stop('timeout'), waits)
-      shown(url)
-      const open = this.#options.open
-      opened = open
-        ? open(url).catch((error: Error) => {
-            refused = error
-            stop(null)
-          })
-        : Promise.resolve()
+      signIn.page = url
+      if (byCode) {
+        signIn.give = (code) => {
+          codes.push(code, encodeURIComponent(code))
+          child.stdin?.write(`${code}\n`)
+        }
+      }
+      await this.#options.open?.(url)
     }
     const hear = (from: keyof typeof lines) => (chunk: Buffer) => {
       const text = chunk.toString()
@@ -517,45 +635,54 @@ export class AntigravityAdapter implements AgentAdapter {
     }
     child.stdout?.on('data', hear('stdout'))
     child.stderr?.on('data', hear('stderr'))
+    // An agy that ended meanwhile takes no code: its end says why.
+    child.stdin?.on('error', () => {})
     const abort = () => stop('stopped')
     signal?.addEventListener('abort', abort, { once: true })
     const code = await new Promise<number | null>((resolve) => {
       child.on('error', () => resolve(null))
       child.on('close', resolve)
     }).finally(() => {
+      signIn.give = null
+      signIn.useCode = null
+      over.abort()
       clearTimeout(timer)
       if (settling) clearTimeout(settling)
       signal?.removeEventListener('abort', abort)
       this.#seal(account)
     })
     await opened
+    // One that finished in the moment in which the user asked for a code is signed in, and needs none.
+    if (ended === 'with a code' && code !== 0) return 'with a code'
     // Without addresses, whose queries may hold what the sign-in sends, like its state, and without secrets.
-    const words = withoutSecrets(withoutAddresses(said).trim().split('\n').at(-1)?.trim() ?? '')
+    const words = lastWords(codes.reduce((text, each) => text.replaceAll(each, '…'), said))
+    const blocked = code === 0 ? null : notStarted(said, this.#cli()[0] ?? '')
     const failure: Error | null =
       refused ??
+      (blocked ? new RequestError('invalid', blocked.message) : null) ??
       (ended === 'timeout'
-        ? new RequestError(
-            'unauthorized',
-            `The sign-in of Antigravity waited ${minutes(waits)} for the browser, so Vecdo ended it. Try again, and finish it in the browser.`,
-          )
+        ? new RequestError('unauthorized', waitedInVain('Antigravity', waits, byCode))
         : ended === 'no-page'
           ? new RequestError(
               'unauthorized',
               `Antigravity gave no sign-in page in ${minutes(startWaits)}, so Vecdo ended it. Try again.`,
             )
           : ended === 'stopped'
-            ? new RequestError('busy', 'The sign-in of Antigravity ended, as Vecdo stopped')
+            ? new RequestError('busy', 'The sign-in of Antigravity was stopped')
             : code !== 0
-              ? new RequestError(
-                  'unauthorized',
-                  `The sign-in of Antigravity did not finish${words ? `: ${words}` : ''}. Try again, and finish it in the browser.`,
-                )
+              ? new RequestError('unauthorized', didNotFinish('Antigravity', words, opened !== null, byCode))
               : null)
     // What agy said, why Vecdo ended it, when it did, and whether its page was of the client that agy was.
     const agySaid = `agy ended with ${code}${words ? `: ${words}` : ''}`
     const known = client && `, its page of ${client === KNOWN_CLIENT ? 'the same' : 'another'} client as agy 1.5.29`
-    this.#lastSignIn = `${(refused || ended) && failure ? `${failure.message} (${agySaid})` : agySaid}${known}`
+    const { why } = signIn.state
+    const way = !byCode
+      ? ''
+      : `, with a code, because ${why === 'unreachable' ? 'nothing outside the guard reached agy' : 'the user asked for one'}`
+    this.#lastSignIn = `${(refused || ended) && failure ? `${failure.message} (${agySaid})` : agySaid}${known}${way}`
     if (failure) throw failure
+    this.#codeAsked.delete(account.id)
+    return 'done'
   }
 
   /**
@@ -623,7 +750,7 @@ const fileStore = (appData: string | null): Record<string, string> => (appData ?
  * pinned, as an update of agy may change it. Anything else, like accounts.google.com.example.net or a user that looks like the
  * host, Vecdo does not open.
  */
-export function isGoogleSignIn(url: string): boolean {
+export function isGoogleSignIn(url: string, comesBack: (back: URL) => boolean = toAgy): boolean {
   let page: URL
   let back: URL
   try {
@@ -644,38 +771,60 @@ export function isGoogleSignIn(url: string): boolean {
     SIGN_IN_PATHS.includes(page.pathname) &&
     codes.length === 1 &&
     codes[0] === 'code' &&
-    back.protocol === 'http:' &&
-    (back.hostname === 'localhost' || back.hostname === '127.0.0.1') &&
-    /^\d+$/.test(back.port) &&
+    comesBack(back) &&
     plain(back)
   )
 }
+
+/** To agy on this computer. */
+const toAgy = (back: URL) =>
+  back.protocol === 'http:' &&
+  (back.hostname === 'localhost' || back.hostname === '127.0.0.1') &&
+  /^\d+$/.test(back.port)
+
+/** The same page for a sign-in with a code: it goes only to the page of Antigravity that shows the code. */
+export const isGoogleSignInForCode = (url: string): boolean => isGoogleSignIn(url, ({ href }) => href === CODE_PAGE)
+
+/**
+ * Whether agy, in the guard, is reached on the port of its page by a program outside it, as the browser will be. It only
+ * connects, and says nothing.
+ */
+async function isReached(url: string, withinMs: number, over: AbortSignal): Promise<boolean> {
+  const back = new URL(new URL(url).searchParams.get('redirect_uri') ?? '')
+  // A browser takes either of the two for localhost.
+  const hosts = back.hostname === 'localhost' ? ['127.0.0.1', '::1'] : [back.hostname]
+  const end = Date.now() + withinMs
+  for (;;) {
+    const left = end - Date.now()
+    if (left <= 0 || over.aborted) return false
+    const knocks = hosts.map((host) => knock(host, Number(back.port), left, over))
+    if (
+      await Promise.any(knocks).then(
+        () => true,
+        () => false,
+      )
+    )
+      return true
+    await sleep(Math.min(KNOCK_AGAIN_MS, Math.max(0, end - Date.now())))
+  }
+}
+
+const knock = (host: string, port: number, withinMs: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const socket = connectTo({ host, port, timeout: withinMs, signal })
+    socket.once('connect', () => {
+      socket.destroy()
+      resolve()
+    })
+    socket.once('timeout', () => socket.destroy(new Error('No answer')))
+    socket.on('error', reject)
+  })
 
 /** The SHA-256 of the client of a page of Google's sign-in, to be compared with `KNOWN_CLIENT`, never shown itself. */
 const clientOf = (url: string): string =>
   createHash('sha256')
     .update(new URL(url).searchParams.get('client_id') ?? '')
     .digest('hex')
-
-/** Like "10 minutes", at least one. */
-function minutes(ms: number): string {
-  const n = Math.max(1, Math.round(ms / 60_000))
-  return `${n} minute${n === 1 ? '' : 's'}`
-}
-
-/** Where an address leads, without its user, path and query, which can hold what a sign-in sends. */
-function originOf(url: string): string {
-  try {
-    const { protocol, host } = new URL(url)
-    return `${protocol}//${host}`
-  } catch {
-    return 'no address of the web'
-  }
-}
-
-/** Every address in a text as only where it leads, so that no query of a sign-in gets into what Vecdo keeps or shows. */
-export const withoutAddresses = (text: string): string =>
-  text.replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, (url) => `${originOf(url)}/…`)
 
 /**
  * The newest lines of agy's own logs in its app data folder about its login: only in a folder of its own below the
@@ -746,11 +895,14 @@ async function* follow(
   let ended = false
   let heard: (() => void) | undefined
   server.onRequest = (message) => answerRequest(message, input, refusals)
+  server.onRefusal = (line) => input.log(line)
   const listening = server
     .listen((line, { method, params }) => {
       if (!line.includes('_chunk"')) input.log(line)
       if (method !== 'session/update') return
       heard?.()
+      const result = antigravityResult(params.update)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       push(...parser.parse(params.update))
     })
     .finally(() => {
@@ -811,12 +963,25 @@ async function* follow(
       return
     }
     if (event) yield event
-    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Antigravity ended without a result')
+    else if (ended) throw problem ?? server.process.ended('Antigravity ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
 }
 
 class UnknownModel extends Error {}
+
+/** How a tool of Antigravity ended, with what it gave the agent, as the Agent Client Protocol has it. */
+export function antigravityResult(update: Json): { tool: string; ok: boolean; printed: string } | null {
+  const { sessionUpdate, toolCallId, status, content, rawOutput } = update ?? {}
+  if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return null
+  if ((status !== 'completed' && status !== 'failed') || typeof toolCallId !== 'string') return null
+  const texts = Array.isArray(content) ? content.map((part) => part?.content?.text) : []
+  const printed = texts.filter((text) => typeof text === 'string').join('\n')
+  return { tool: toolCallId, ok: status === 'completed', printed: printed || outputIn(rawOutput) }
+}
+
+/** The output of a command where the CLI gives it only as it has it itself. */
+const outputIn = (raw: unknown): string => (typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : '')
 
 function failureOf(error: unknown): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] | null {
   if (error instanceof UnknownModel) return 'model_unavailable'
@@ -841,7 +1006,7 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const shell = process.platform === 'win32' ? 'powershell' : 'sh'
     const permission = await permit(
       command,
-      args?.Cwd,
+      args?.Cwd ?? null,
       about,
       shell,
       typeof toolCallId === 'string' ? toolCallId : undefined,

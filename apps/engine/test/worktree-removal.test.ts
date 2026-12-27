@@ -12,8 +12,8 @@ import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryF
 // The owner's case of 2026-12-10: a chat made a detached worktree in /tmp to check a pull request, and removing it was
 // asked as if it changed the history of git, while it lost nothing. Vecdo looks into the worktree before it asks.
 
-/** The size of a folder, which Vecdo measures with du, which Windows does not have. */
-const SIZE = process.platform === 'win32' ? '' : ' \\(\\d+(\\.\\d)? KB\\)'
+/** The size of a folder: in blocks of the disk from du, and in the bytes of its files from the helper of Windows. */
+const SIZE = process.platform === 'win32' ? ' \\(\\d+(\\.\\d)? K?B\\)' : ' \\(\\d+(\\.\\d)? KB\\)'
 
 /** A path in a pattern, whose \ on Windows is no escape, as the review of #252 found. */
 const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

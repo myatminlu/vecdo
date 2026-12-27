@@ -1,0 +1,1 @@
+ALTER TABLE `passed` ADD `words` text;

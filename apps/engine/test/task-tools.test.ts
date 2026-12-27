@@ -29,10 +29,14 @@ import {
   temporaryFolder,
   temporaryRepository,
   textOf,
+  timeLeft,
 } from './helpers.ts'
 
 // From the chat, an agent works with the tasks of Vecdo when the user asks it to: it reads them without asking, and
 // starts, tells and stops them after the user has said yes.
+
+/** As long as the test may still take, see `timeLeft`. */
+const patiently = timeLeft()
 
 /**
  * An engine with the echo agent, which uses a tool of the hub with "tool <name> <arguments>". `guard`: the data guard
@@ -44,7 +48,7 @@ async function setup(guard: Guard = (command: string[]) => command) {
   const engine = await startEngine(
     data,
     { echo, claude: echo, codex: echo, antigravity: echo },
-    { secrets: memorySecrets(), guard },
+    { secrets: memorySecrets(), guard, startLine: { gapMs: 0 } },
   )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
@@ -212,7 +216,7 @@ test('an agent tells another task something, and stops it, after the user says y
   await answerIn(here.chat.id, PERMISSION.once)
   expect(await stopped).toBe('Stopped "Busy".')
   await ended(busy.events)
-  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(busy.events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'user', byTask: true })
   expect(await here.say(tool('stop_task', { task: 'busy' }))).toBe('"Busy" does not work now (stopped).')
 })
 
@@ -286,6 +290,13 @@ test('an agent shows a file it made in the chat, like a screenshot of the app it
     title: null,
     from: join(here.workspace.path, 'shot.png'),
   })
+  if (process.platform === 'win32') {
+    // As an agent writes it that runs its commands in Git Bash.
+    const shot = join(here.workspace.path, 'shot.png')
+    const inBash = shot.replaceAll('\\', '/').replace(/^([a-z]):/i, (_, drive: string) => `/${drive.toLowerCase()}`)
+    expect(await here.say(tool('show_file', { path: inBash }))).toBe('The user sees shot.png in the chat now.')
+    expect(here.events.filter(isType('file.shown')).at(-1)?.event).toMatchObject({ from: shot })
+  }
   // A copy: the chat still has it when the agent's file is gone.
   rmSync(join(folder, 'login.png'))
   const id = shown?.type === 'file.shown' ? shown.file.id : ''
@@ -645,12 +656,48 @@ test('an agent splits a job into several tasks with one question, and they work 
     ({ name }) => name === 'Login tests',
   )
   expect(tests?.leadChatId).toBe(here.chat.id)
-  // Too many at once, or without what to do, is refused before anyone is asked.
-  const many = Array.from({ length: 11 }, (_, n) => ({ task: `Step ${n}` }))
-  expect(await here.say(tool('new_tasks', { tasks: many }))).toContain('At most 10 tasks at once')
+  // As many as the work has parts, in one question that has all of them. One without what to do is refused before that.
+  const many = Array.from({ length: 24 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const split = here.say(tool('new_tasks', { tasks: many }))
+  const all = await answerIn(here.chat.id, PERMISSION.no)
+  expect(all.title).toBe(`Start 24 tasks in ${project.name}`)
+  expect(all.detail).toContain('24. "Part 23", Echo Work')
+  await split
   expect(await here.say(tool('new_tasks', { tasks: [{ name: 'Empty' }] }))).toContain(
     'Task 1: Say what the new task should do',
   )
+})
+
+test.each(['Stop', 'Pause all'])('%s ends what has not begun yet of several tasks', async (press) => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Plan')
+  const made = async () =>
+    (await client.request('workspace.list', { projectId: project.id })).filter(({ name }) => name.startsWith('Part'))
+  const tasks = Array.from({ length: 12 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const said = here.say(tool('new_tasks', { tasks })).catch(() => '')
+  await answerIn(here.chat.id, PERMISSION.once)
+  await vi.waitFor(async () => expect((await made()).length).toBeGreaterThan(0), { timeout: patiently(), interval: 5 })
+  const [chat] = await client.request('chat.list', { workspaceId: here.workspace.id })
+  await (press === 'Stop'
+    ? client.request('turn.stop', { id: chat?.lastTurn?.id ?? '' })
+    : client.request('pause.start', { id: randomUUID(), chatIds: null }))
+  if (press === 'Stop') await said
+  // What was made and not begun is gone again: its folder takes as long to go as git needs for that on this computer.
+  const begun = () =>
+    vi.waitFor(
+      async () => {
+        const left = await made()
+        const chats = await Promise.all(left.map(({ id }) => client.request('chat.list', { workspaceId: id })))
+        expect(chats.map((own) => own.map(({ lastTurn }) => lastTurn !== null))).toEqual(left.map(() => [true]))
+        return left.map(({ id }) => id).toSorted()
+      },
+      { timeout: patiently(), interval: 50 },
+    )
+  const left = await begun()
+  expect(left.length).toBeLessThan(tasks.length)
+  // And nothing more begins.
+  await new Promise((resolve) => setTimeout(resolve, 1_000))
+  expect(await begun()).toEqual(left)
 })
 
 test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
@@ -722,6 +769,13 @@ notOnWindowsYet(
     const here = await task('Simulator')
     const run = (command: string, why = 'The simulator is outside the guard') =>
       tool('run_outside_guard', { command, why })
+    /** It was tried in the guard before, which stopped it: only then is it asked. */
+    const blocked = (command: string) => here.say(`run ${command} — fails: Operation not permitted`)
+
+    // Before that nobody is asked, and its agent is told to try it.
+    expect(await here.say(run('pwd; echo booted; exit 3'))).toContain('did not see this command run in the guard')
+    expect(await client.request('decision.list', {})).toEqual([])
+    await blocked('pwd; echo booted; exit 3')
 
     // Once: it runs in the folder of the task, as the user, and the project stays guarded.
     const start = here.say(run('pwd; echo booted; exit 3'))
@@ -732,6 +786,7 @@ notOnWindowsYet(
       title: 'Run outside the data guard',
       detail: 'pwd; echo booted; exit 3',
       about: 'The simulator is outside the guard',
+      tried: { state: 'blocked', said: 'Operation not permitted' },
     })
     expect(asked.options.map(({ label }) => label)).toEqual([PERMISSION.once, FULL_ACCESS, PERMISSION.no])
     expect(asked.also).toEqual([])
@@ -742,12 +797,14 @@ notOnWindowsYet(
 
     // Refused: nothing runs, and the agent hears not to get around it.
     const marker = join(here.workspace.path, 'ran.txt')
+    await blocked(`touch ${marker}`)
     const refusing = here.say(run(`touch ${marker}`))
     await answerIn(here.chat.id, 'Not now, use the guard')
     expect(await refusing).toContain('The user did not let this run outside the data guard. They said: Not now')
     expect(existsSync(marker)).toBe(false)
 
     // Full access: it runs, the project keeps it, and the next one asks nothing.
+    await blocked('echo first')
     const full = here.say(run('echo first'))
     await answerIn(here.chat.id, FULL_ACCESS)
     expect(await full).toContain(`The user gave ${project.name} Full access`)

@@ -217,6 +217,8 @@ test('git aliases: by what they stand for, from -c, git config in the line and t
       `git config alias.x '!${PUSHING}' && git x`,
       "git -c alias.p='push --force' p origin main",
       "git -c alias.q=p -c alias.p='push --force' q origin main",
+      "git config alias.p.command 'push --force' && git p origin main",
+      "git -c alias.p.command='push --force' p origin main",
     ],
     work,
     PUSH,
@@ -226,6 +228,12 @@ test('git aliases: by what they stand for, from -c, git config in the line and t
     `[alias]\n\tp = push --force\n\tco = checkout\n\tx = "!${PUSHING}"\n\tchain = p\n`,
   )
   asks(['git p origin main', 'git x', 'git chain origin main', 'git -C . p origin main'], work, PUSH)
+  // The other way to write one, which newer versions of git know.
+  appendFileSync(
+    join(work, '.git', 'config'),
+    `[alias "far"]\n\tcommand = push --force\n[alias "run"] command = "!${PUSHING}"\n`,
+  )
+  asks(['git far origin main', 'git run'], work, PUSH)
   // A checkout through an alias brings in a script like git checkout does.
   asks(['git co other && ./scripts/test.sh'], work, 'Run a script that Vecdo cannot read first?')
   // An alias whose value Vecdo cannot read.

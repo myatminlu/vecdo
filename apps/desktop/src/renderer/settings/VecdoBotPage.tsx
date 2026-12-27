@@ -1,10 +1,13 @@
-import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, type Settings } from '@vecdo/protocol'
-import { useRef, useState } from 'react'
+import { BOT_DEFAULTS, type BotSettings, FAMILY_NAMES, looksAround, type Settings } from '@vecdo/protocol'
+import { useContext, useRef, useState } from 'react'
 import { botPicker, choiceNotes } from '../bot/choice.ts'
-import { botLogins, haltedWords, loginDetail, MAY_DO, problemHere, typedNumber } from '../bot/plan.ts'
+import { useHanded } from '../bot/Everything.tsx'
+import { Everything } from '../bot/everything.ts'
+import { botLogins, haltedWords, loginDetail, mayDo, problemHere, typedNumber } from '../bot/plan.ts'
 import { WorksOn } from '../bot/WorksOn.tsx'
 import { Button, CheckBox, Tile, Toggle } from '../parts/parts.tsx'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
+import { BotEverything } from './BotEverything.tsx'
 import { BotLearned } from './BotLearned.tsx'
 import { BotNotes } from './BotNotes.tsx'
 import page from './page.module.css'
@@ -17,7 +20,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 /**
  * Settings / Vecdo Bot, as the owner chose on 2026-12-19: whether it is on and answers for the user, what it may do, the
  * logins that it and its tasks may use, its brakes, the one button that stops all of it, and the notes that it keeps for
- * itself. Only the user changes what is here: the engine gives the bot no tool for it.
+ * itself. Only the user changes what is here, or the bot with full permission when their own words of that turn ask for
+ * it (in-their-place.ts in the engine).
  */
 export function VecdoBotPage({
   state,
@@ -50,6 +54,10 @@ export function VecdoBotPage({
   /** The ids of its chat, made here, so that the same click sent again makes no second one. */
   const ids = useRef({ projectId: crypto.randomUUID(), workspaceId: crypto.randomUUID(), chatId: crypto.randomUUID() })
   const { ids: ticks, tick } = useTicks(own.logins, (logins) => change({ logins }))
+  const here = useContext(Everything)
+  /** Everything is handed over, so nothing asks the user now, unless the bot is stopped or all is paused (`asks`). */
+  const unasked = useHanded(here).handed !== null
+  const asks = here?.asks ?? null
 
   if (!bot)
     return (
@@ -80,17 +88,20 @@ export function VecdoBotPage({
   const ticked = logins.filter(({ id }) => ticks.includes(id)).length
   const hindered = problemHere(bot, data.accounts, ticks)
   const { brakes } = bot.board
-  /** Whether it answers, or would once it is on. */
-  const answers = own.answers ?? !bot.on
-  const halted = bot.on && bot.halted ? haltedWords(bot.halted) : null
+  /** Whether it answers, or would once it is on. While everything is handed over it does, whatever this says. */
+  const answers = unasked || (own.answers ?? !bot.on)
+  const full = settings.fullPermission === true
+  const halted = bot.on && bot.halted ? haltedWords(bot.halted, unasked && !asks) : null
 
   return (
     <div className={page.page}>
       <div className={page.content}>
         <h1 className={page.title}>Vecdo Bot</h1>
         <p className={page.intro}>
-          One chat that starts, watches and answers your tasks in every project. Only you change what is on this page:
-          the bot cannot.
+          One chat that starts, watches and answers your tasks in every project.{' '}
+          {full
+            ? 'Only you change what is on this page, here or in your own words to the bot. It never does by itself.'
+            : 'Only you change what is on this page: the bot cannot.'}
         </p>
         <div className={page.gap} />
         <SettingsList label="Vecdo Bot">
@@ -117,14 +128,33 @@ export function VecdoBotPage({
             name="Answers for you"
             wrap
             detail={
-              answers
-                ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
-                : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
+              unasked
+                ? `${asks ?? (bot.halted || bot.problem ? 'It cannot answer now, so Vecdo itself answers what its tasks ask, or leaves it undone' : 'It answers while everything is handed over, and what it may not answer is left undone')}. Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.`
+                : answers
+                  ? 'What can be undone, and what you handed over, in the tasks that it leads. Each answer is marked “by the bot” and counts for nothing else. The rest comes to you, prepared. Turned off, it answers nothing any more, at once.'
+                  : 'Off: every question of its tasks comes to you, and it may only suggest an answer.'
             }
             control={
               <Toggle on={answers} label="Vecdo Bot answers for you" onChange={(on) => void change({ answers: on })} />
             }
           />
+          <SettingsRow
+            name="Looks around by itself"
+            wrap
+            detail={
+              looksAround(own)
+                ? 'It looks for what was left open or unanswered, says when the same work would begin twice, and looks once more after a merge or a release. It goes on only with what you asked for, and tells you its own ideas. Vecdo looks without a model, and wakes it only when there is something new.'
+                : 'Off: it hears only when a task of it finishes, asks, fails or stands still, and of what it waits for.'
+            }
+            control={
+              <Toggle
+                on={looksAround(own)}
+                label="Vecdo Bot looks around by itself"
+                onChange={(on) => void change({ looksAround: on })}
+              />
+            }
+          />
+          <BotEverything />
           <SettingsRow
             name="Works on"
             wrap
@@ -147,16 +177,18 @@ export function VecdoBotPage({
 
         <SettingsHeading
           title="What it may do"
-          note={answers ? 'In the tasks that it leads' : 'Only while it answers'}
+          note={full ? 'With full permission' : answers ? 'In the tasks that it leads' : 'Only while it answers'}
         />
         <SettingsList label="What it may do">
-          {MAY_DO.map(({ name, detail, how }) => (
+          {mayDo({ full, askBefore: settings.askBefore, projects: data.projects }).map(({ name, detail, how }) => (
             <SettingsRow key={name} name={name} wrap detail={detail} control={<FixedValue>{how}</FixedValue>} />
           ))}
         </SettingsList>
         <p className={page.note}>
-          Vecdo tells from the command itself what it is, never from what an agent says of it. What it cannot tell is
-          yours.
+          Vecdo tells from the command itself what it is, never from what an agent says of it.{' '}
+          {full
+            ? 'What a script hides it does not see. A project that you set to ask first still asks.'
+            : 'What it cannot tell is yours.'}
         </p>
 
         {bot.learned && <BotLearned learned={bot.learned} />}
@@ -201,7 +233,11 @@ export function VecdoBotPage({
           <SettingsRow
             name="Agents at once"
             wrap
-            detail={`More wait in its todo list until one ends. Now ${brakes.agents.used}.`}
+            detail={
+              own.agents === null
+                ? `No number: each starts as soon as this computer has room for it. Now ${brakes.agents.used}.`
+                : `More wait in its todo list until one ends. Now ${brakes.agents.used}. Empty the field for no number.`
+            }
             control={
               <NumberField
                 label="Agents at once"
@@ -209,6 +245,7 @@ export function VecdoBotPage({
                 least={1}
                 most={30}
                 onSet={(agents) => change({ agents })}
+                onNone={() => change({ agents: null })}
               />
             }
           />
@@ -230,7 +267,11 @@ export function VecdoBotPage({
           <SettingsRow
             name="Tasks it starts a day"
             wrap
-            detail={`Today ${brakes.tasks.used}.`}
+            detail={
+              own.tasksADay === null
+                ? `No number: as many as the work needs. Today ${brakes.tasks.used}.`
+                : `Today ${brakes.tasks.used}. Empty the field for no number.`
+            }
             control={
               <NumberField
                 label="Tasks it starts a day"
@@ -238,6 +279,7 @@ export function VecdoBotPage({
                 least={1}
                 most={500}
                 onSet={(tasksADay) => change({ tasksADay })}
+                onNone={() => change({ tasksADay: null })}
               />
             }
           />
@@ -278,7 +320,10 @@ export function VecdoBotPage({
   )
 }
 
-/** A number that the user types. It counts once the field is left or with Return; Esc leaves it as it was. */
+/**
+ * A number that the user types. It counts once the field is left or with Return; Esc leaves it as it was. `onNone`: an
+ * empty field is a choice too, no number at all.
+ */
 function NumberField({
   label,
   value,
@@ -286,28 +331,33 @@ function NumberField({
   most,
   unit,
   onSet,
+  onNone,
 }: {
   label: string
-  value: number
+  value: number | null
   least: number
   most: number
   unit?: string
   onSet: (value: number) => void
+  onNone?: () => void
 }) {
   const [typed, setTyped] = useState<string | null>(null)
   const keep = () => {
     const next = typed === null ? null : typedNumber(typed, least, most)
     setTyped(null)
-    if (next !== null && next !== value) onSet(next)
+    if (onNone && typed?.trim() === '') {
+      if (value !== null) onNone()
+    } else if (next !== null && next !== value) onSet(next)
   }
   return (
     <span className={styles.number}>
       <input
-        className={styles.digits}
+        className={`${styles.digits} ${onNone ? styles.orNone : ''}`}
         inputMode="numeric"
         aria-label={label}
-        title={`${least} to ${most}`}
-        value={typed ?? String(value)}
+        title={`${least} to ${most}${onNone ? ', or empty for no number' : ''}`}
+        placeholder={onNone && 'No limit'}
+        value={typed ?? String(value ?? '')}
         onChange={(event) => setTyped(event.target.value)}
         onFocus={(event) => event.target.select()}
         onBlur={keep}

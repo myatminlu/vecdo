@@ -23,6 +23,14 @@
   background: var(--text-quiet);
 }
 
+/* It goes on by itself when it is its turn. */
+.next {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--status-running);
+  border-radius: 50%;
+}
+
 /* The user paused it: it goes on when they resume. */
 .paused {
   width: 7px;

@@ -104,8 +104,10 @@ test('what the user presses while another task comes to the screen by itself rea
   const allow = document.body.appendChild(document.createElement('button'))
   const pressed = vi.fn()
   for (const press of ['pointerdown', 'click', 'keydown']) allow.addEventListener(press, pressed)
-  const press = (type: string) =>
-    allow.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })) && pressed.mock.calls.length > 0
+  // The browser counts the clicks at one place, and none for a click that comes of the keys.
+  const press = (type: string, detail = type === 'click' ? 1 : 0) =>
+    allow.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail })) &&
+    pressed.mock.calls.length > 0
   const key = (name: string) =>
     allow.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
   engine.says({ kind: 'open', workspaceId: 'asks-for-a-permission' })
@@ -122,6 +124,11 @@ test('what the user presses while another task comes to the screen by itself rea
   await vi.advanceTimersByTimeAsync(200)
   press('click')
   expect(pressed).not.toHaveBeenCalled()
+  // The one of the keys is not.
+  key('Enter')
+  press('click', 0)
+  expect(pressed).toHaveBeenCalledTimes(2)
+  pressed.mockClear()
   press('pointerdown')
   press('click')
   key('Enter')
@@ -130,6 +137,70 @@ test('what the user presses while another task comes to the screen by itself rea
   engine.says({ kind: 'open', workspaceId: HERE.workspaceId ?? '' })
   press('click')
   expect(pressed).toHaveBeenCalledTimes(4)
+  // A program that presses for the user may give no time, which is not one of long ago.
+  const timeless = new MouseEvent('click', { bubbles: true, cancelable: true })
+  Object.defineProperty(timeless, 'timeStamp', { value: 0 })
+  allow.dispatchEvent(timeless)
+  expect(pressed).toHaveBeenCalledTimes(5)
+})
+
+test('a task that takes long to come to the screen takes no press either until the user could see it', async () => {
+  const { talk, engine } = await talking()
+  const button = document.body.appendChild(document.createElement('button'))
+  const pressed = vi.fn()
+  button.addEventListener('click', pressed)
+  const press = () => {
+    for (const type of ['pointerdown', 'click'])
+      button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail: type === 'click' ? 1 : 0 }))
+    return pressed.mock.calls.length
+  }
+  engine.says({ kind: 'open', workspaceId: 'long' })
+  await vi.advanceTimersByTimeAsync(600)
+  // The one from before is still there, and this is for it, as is what the user chooses there.
+  expect(press()).toBe(1)
+  talk.at({ ...HERE, start: null })
+  talk.at({ ...HERE, workspaceId: 'long' })
+  expect(press()).toBe(1)
+  await vi.advanceTimersByTimeAsync(450)
+  // What the user chose there meanwhile, like another model, brings nothing else to the screen.
+  talk.at({ ...HERE, workspaceId: 'long', start: null })
+  expect(press()).toBe(1)
+  await vi.advanceTimersByTimeAsync(100)
+  expect(press()).toBe(2)
+  // Where the user goes themselves they press at once, also when Talk had opened something that never came.
+  engine.says({ kind: 'open', workspaceId: 'gone' })
+  await vi.advanceTimersByTimeAsync(600)
+  talk.at(HERE)
+  expect(press()).toBe(3)
+  talk.at({ ...HERE, workspaceId: 'gone' })
+  expect(press()).toBe(4)
+  // So it is on a page without a task, where they may write at once.
+  talk.at({ ...HERE, workspaceId: null })
+  expect(press()).toBe(5)
+  expect(button.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true }))).toBe(true)
+})
+
+test('a press that the user holds while another task comes to the screen is for the one before', async () => {
+  const { talk, engine } = await talking()
+  const stop = document.body.appendChild(document.createElement('button'))
+  const pressed = vi.fn()
+  stop.addEventListener('click', pressed)
+  const tell = (type: string, detail = 0) =>
+    stop.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, detail }))
+  // Longer than what an earlier test may have left of its time. What the user pressed before that says nothing.
+  await vi.advanceTimersByTimeAsync(60_000)
+  tell('pointerdown')
+  tell('click', 1)
+  expect(pressed).toHaveBeenCalledTimes(1)
+  tell('pointerdown')
+  engine.says({ kind: 'open', workspaceId: 'other' })
+  talk.at({ ...HERE, workspaceId: 'other' })
+  await vi.advanceTimersByTimeAsync(2_000)
+  tell('click', 1)
+  expect(pressed).toHaveBeenCalledTimes(1)
+  tell('pointerdown')
+  tell('click', 1)
+  expect(pressed).toHaveBeenCalledTimes(2)
 })
 
 test('what it wants to do shows until something came of it, and that for a while', async () => {

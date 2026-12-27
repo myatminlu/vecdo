@@ -114,7 +114,7 @@ export function fitting(rows: Suggestion[], typed: string): Suggestion[] {
     const own = plain(chip ?? name)
     if (own.startsWith(wanted)) return 0
     if (own.includes(wanted)) return 1
-    const all = plain(`${name} ${detail}`).split(/[\s()/·]+/)
+    const all = plain(`${name} ${detail}`).split(/[\s()/\\·]+/)
     return words.every((word) => all.some((one) => one.startsWith(word))) ? 2 : null
   }
   return rows
@@ -165,5 +165,5 @@ export function atRows(servers: string[], found: FoundPath[], words: string): Su
   const tools = servers.map((name) => ({ kind: 'tool' as const, name, detail: 'Its tools' }))
   const paths = found.map(({ path, kind }) => ({ kind, name: path, detail: '' }))
   // A path is typed: only files and folders then.
-  return [...(wanted.includes('/') ? [] : best(tools, wanted)), ...paths].slice(0, MOST_ROWS)
+  return [...(/[\\/]/.test(wanted) ? [] : best(tools, wanted)), ...paths].slice(0, MOST_ROWS)
 }

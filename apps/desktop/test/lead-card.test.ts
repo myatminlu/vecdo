@@ -102,7 +102,9 @@ test('one card says which projects and tasks, how long, and what stays the user�
   )
   expect(said()).toContain('Web · 1 task, and those that begin later')
   expect(said()).toContain('Shop · Task a')
-  expect(said()).toContain('Money, passwords, sign-ins, production, releases and the main branch.')
+  expect(said()).toContain(
+    'Money, passwords, sign-ins, production, releases and the main branch, but for what you let go without a question before.',
+  )
   expect(said()).toContain('Web has it. While the bot leads them, their agents keep a guard.')
   // They named no time: it has no end, as the owner chose it, and says so.
   expect(chosen()).toBe('Until I take it back')

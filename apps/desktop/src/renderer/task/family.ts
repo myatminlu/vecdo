@@ -1,4 +1,4 @@
-import { type ArtifactKind, type ChatEvent, type Quote, writerOf } from '@vecdo/protocol'
+import { type ArtifactKind, type ChatEvent, letDoLine, type Quote, writerOf } from '@vecdo/protocol'
 import { shownOf } from '../composer/chips.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
@@ -14,10 +14,12 @@ export type FamilyEvent =
   | { kind: 'said'; text: string }
   /** A message to it, from the user or from the agent of the main chat, with the one that it replies to. */
   | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote }
+  /** What Vecdo told it that the user lets it do from their list of what was set aside, see `letDoLine`. */
+  | { kind: 'letDo'; text: string }
   /** A question that waits for the user, with its place among all that wait in the main chat. */
   | { kind: 'asked'; question: string; order: number }
-  /** A question that was answered, here or in the task. */
-  | { kind: 'answered'; decisionId: string; question: string; answer: string; byBot?: boolean }
+  /** A question that was answered, here or in the task, or what became of it instead, see `insteadLine`. */
+  | { kind: 'answered'; decisionId: string; question: string; answer: string; byBot?: boolean; instead?: string }
   /** A page it showed, like a plan or a design, with the project of its task, whose page it is. */
   | { kind: 'artifact'; name: string; artifact: string; artifactKind: ArtifactKind; projectId: string }
   /**
@@ -142,6 +144,7 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
           ...{ ...here, kind: 'answered', decisionId: event.decisionId },
           ...{ question: questions.get(event.decisionId) ?? '', answer: event.answer },
           ...(event.byBot ? { byBot: true } : {}),
+          ...(event.instead ? { instead: event.instead } : {}),
         })
         break
       case 'artifact':
@@ -174,10 +177,13 @@ export function familyLines(member: Member, events: ChatEvent[], order: Readonly
 /** A message to a task, as its main chat shows it. */
 const messageOf = (
   event: Extract<ChatEvent['event'], { type: 'turn.started' | 'message.added' }>,
-): Extract<FamilyEvent, { kind: 'to' }> => ({
-  ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
-  ...(event.quote ? { quote: event.quote } : {}),
-})
+): Extract<FamilyEvent, { kind: 'to' | 'letDo' }> =>
+  event.letDo
+    ? { kind: 'letDo', text: letDoLine(event.letDo) }
+    : {
+        ...{ kind: 'to', text: shownOf(event.text, event.chips ?? []), by: writerOf(event) },
+        ...(event.quote ? { quote: event.quote } : {}),
+      }
 
 /** The tasks a main chat split off at about one time, which one card shows. */
 const ONE_SPLIT_MS = 60_000

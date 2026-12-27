@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, EngineInfo } from '@vecdo/protocol'
@@ -21,9 +21,9 @@ const MAIN = fileURLToPath(new URL('../src/main.ts', import.meta.url))
 const left = timeLeft()
 
 /** Starts the engine the way a user does, as its own process. */
-function launch(dataDir: string) {
+function launch(dataDir: string, more: NodeJS.ProcessEnv = {}) {
   const child = spawn(process.execPath, [MAIN], {
-    env: { ...process.env, VECDO_HOME: dataDir },
+    env: { ...process.env, VECDO_HOME: dataDir, ...more },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   onTestFinished(() => void child.kill('SIGKILL'))
@@ -104,6 +104,23 @@ notOnWindowsYet('a normal stop ends running turns and removes the address file',
   expect(code).toBe(0)
   expect(events.at(-1)?.event).toEqual({ type: 'turn.stopped', by: 'engine' })
   expect(existsSync(join(dataDir, 'engine.json'))).toBe(false)
+})
+
+// A minute as the engine counts it, a second here: `never-ends.mjs` keeps something in it from ending.
+test('an engine in which something never ends still ends when it is told to, and says what it waited for', async () => {
+  const dataDir = temporaryFolder()
+  const never = new URL('fakes/never-ends.mjs', import.meta.url).href
+  const { child, output } = launch(dataDir, { NODE_OPTIONS: `--import=${never}`, FAKE_SHORT_END: '1' })
+  const client = await connect(dataDir, child)
+  writeFileSync(join(dataDir, 'never-ends'), '')
+  expect(await client.request('engine.quit', {})).toEqual({})
+  const [code] = await once(child, 'exit')
+  // Without an error, so that the service of the session does not start it again.
+  expect(code).toBe(0)
+  expect(output()).toContain('The engine still waited for the independent check after 60 s, so it ended.')
+  // The next one gets the database.
+  const next = launch(dataDir)
+  expect(await (await connect(dataDir, next.child)).request('account.list', {})).toEqual([])
 })
 
 test('a client can stop the engine the same way, also on Windows, which has no SIGTERM', async () => {

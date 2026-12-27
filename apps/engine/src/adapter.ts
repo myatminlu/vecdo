@@ -1,4 +1,4 @@
-import type { Account, AccountInfo, AgentEvent, Decision, Effort } from '@vecdo/protocol'
+import type { Account, AccountInfo, AgentEvent, Decision, DeviceCode, Effort, SignInState } from '@vecdo/protocol'
 import { fullAccessGuard, type Guard, throughProxy, withDocker, withReadable } from './guard.ts'
 import type { Dialect } from './shell.ts'
 import type { SkillFolders } from './skills.ts'
@@ -7,9 +7,12 @@ export type Question = Pick<Decision, 'title' | 'detail' | 'options' | 'multiple
 /**
  * Whether a command may run. `told`: what the chat says once it has run well, like data of a database on this computer
  * that it deletes without a question, as the review of #167 asked: never before, so that a command that fails, or that
- * the data guard blocks, claims nothing.
+ * the data guard blocks, claims nothing. `instead`: nobody was asked, so what does not run did not fail either.
  */
-export type Permission = { allowed: true; told?: string[] } | { allowed: false; message: string }
+export type Permission =
+  /** `used`: what stood on the list of the user and is done with this now, whose end is written there (`Aside.ended`). */
+  | { allowed: true; told?: string[]; used?: string[] }
+  | { allowed: false; message: string; instead?: 'aside' | 'left' | 'way' }
 
 /** The notice for a conversation that the CLI no longer has. */
 export const CONVERSATION_LOST =
@@ -106,12 +109,25 @@ export interface TurnInput {
    */
   ask(question: Question, inWords?: boolean): Promise<string>
   /**
-   * To be called before every command the agent runs. Asks the user only when it matters. `about`: what the agent says
+   * To be called before every command the agent runs. Asks the user only when it matters. `folder`: where it runs,
+   * `undefined` for the folder of the task, and `null` when the CLI does not say where, like after a `cd` that its shell
+   * keeps: never the folder of the task then, because what ran there counts (tried.ts). `about`: what the agent says
    * the command does, in its own words, which the user reads first. `shell`: the language of the command, sh unless the
    * agent wrote PowerShell or cmd, as on Windows. `tool`: the id of the tool that will run it, when the CLI gives one
    * with its request, so that what is told goes with exactly that tool.
    */
-  permit(command: string, folder?: string, about?: string | null, shell?: Dialect, tool?: string): Promise<Permission>
+  permit(
+    command: string,
+    folder?: string | null,
+    about?: string | null,
+    shell?: Dialect,
+    tool?: string,
+  ): Promise<Permission>
+  /**
+   * How a command of the agent ended, with what it printed, as the CLI gave it to the agent, by the id that `permit` had:
+   * before the event that says so. Also one of an agent that the CLI started itself, which shows nowhere else.
+   */
+  ended?(tool: string, ok: boolean, printed: string): void
   /** Keeps what the CLI said, word for word, for finding mistakes in an adapter. */
   log(line: string): void
 }
@@ -121,6 +137,11 @@ export interface AgentRun {
   events: AsyncIterable<AgentEvent>
   /** Asks the agent to stop. `events` must end soon after. */
   stop(): void
+  /**
+   * Whether its program has ended or never began, so that nothing of it changes a file any more, also when `events` has
+   * not ended (`Runner.stop`). A run that does not say it may still work.
+   */
+  gone?(): boolean
   /**
    * Gives the agent a message of the user while it works, which it takes in at its next step. `events` reports
    * `message.read` then, and does not end before. `false` when it cannot take one now: the engine gives it after the run.
@@ -301,6 +322,30 @@ export interface AgentAdapter {
    */
   login(account: Account, signal?: AbortSignal): Promise<void>
   /**
+   * The CLI forgets the login of this account, whose folder is one of Vecdo's own: after a sign-in that was stopped, but
+   * that the CLI had finished in that moment. Never for a login that the CLI shares with the user's terminal.
+   */
+  signOut?(account: Account): Promise<void>
+  /** Shows the page of the sign-in that waits once more, where Vecdo opens it itself. */
+  showSignIn?(account: Account): void
+  /** How the sign-in that waits gets its answer, where a code can be another way to it. `null` when none waits. */
+  signInState?(account: Account): SignInState | null
+  /** Goes on with a code instead, for a browser that does not come back. */
+  signInByCode?(account: Account): void | Promise<void>
+  /**
+   * The code that the user pasted, only for the CLI: it is kept nowhere. It fails when the sign-in goes on waiting for
+   * another one, and whether it was right says `login`.
+   */
+  giveSignInCode?(account: Account, pasted: string): void | Promise<void>
+  /** The code that the user enters on a page of the agent's maker, while the sign-in waits for that. */
+  deviceCode?(account: Account): DeviceCode | null
+  /** Opens that page. */
+  openDevicePage?(account: Account): Promise<void>
+  /** Goes on with the browser that comes back by itself, after `signInByCode`. */
+  signInByBrowser?(account: Account): void
+  /** Two sign-ins of the CLI at once get in each other's way, like at the port that the browser comes back to. */
+  signsInOneAtATime?: boolean
+  /**
    * Why a turn of this account that the CLI says is not signed in ends at once, where renewing the login outside the
    * guard cannot help, because the CLI keeps it in the account's own folder, which its turns may write: what the user
    * does about it. `null` where renewing it can help.
@@ -328,18 +373,18 @@ export function guardFor(
   if (input.readOnly) {
     const mac = process.platform === 'darwin'
     const looks = mac ? guard : withDocker(throughProxy(guard, input.network), input.docker)
-    // On macOS with the folder that it looks at, in whose git folder it makes nothing, like the lock of a `git status`,
-    // which it could not take away again. Without a folder to read, and every other argument as it is, also those that
-    // the guard gets later.
+    // With the folder that it looks at: on macOS it makes nothing in its git folder, like the lock of a `git status`,
+    // which it could not take away again, and on Windows git takes it for the user's own (`safeTasks`). Without a folder
+    // to read, and every other argument as it is, also those that the guard gets later.
     return (command, writable, closed = [], logins = [], looked = [], docker = null, _readable = [], ...later) =>
       (looks as (command: string[], ...rest: unknown[]) => string[])(
         mac ? ['/usr/bin/env', ...lookingEnv(), ...asProgram(command), ...command] : command,
-        ...[writable, closed, logins, mac ? [...looked, input.cwd] : looked, docker, [], ...(later as unknown[])],
+        ...[writable, closed, logins, [...looked, input.cwd], docker, [], ...(later as unknown[])],
       )
   }
   const open = input.unguarded
     ? fullAccessGuard(input.led === true)
-    : withDocker(throughProxy(guard, input.network), input.docker)
+    : withDocker(throughProxy(guard, input.network, input.cwd), input.docker)
   return withReadable(open, input.readable)
 }
 

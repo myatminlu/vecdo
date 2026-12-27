@@ -5,6 +5,7 @@ import {
   type AutomationTrigger,
   type Chat,
   GithubEvent,
+  GOES_ON_SOON,
   type McpServer,
   type News,
   nextDue,
@@ -57,6 +58,7 @@ export function runState(run: AutomationRun, chats: Chat[]): { state: RunState; 
   const chat = chats.find(({ id }) => id === run.chatId)
   if (!chat) return { state: 'stopped', words: 'Its task was deleted' }
   if (waitsForUser(chat)) return { state: 'waiting', words: 'Waits for you' }
+  if (chat.lined) return { state: 'stopped', words: GOES_ON_SOON }
   switch (chat.status) {
     case 'new':
     case 'running':
@@ -113,12 +115,12 @@ export const MODES: { mode: AutomationMode; name: string; what: string }[] = [
   {
     mode: 'ask',
     name: 'Ask first',
-    what: 'Prepares, and asks before what changes something: send, create, post. The Decider answers when you turned it on.',
+    what: 'Prepares, and asks before what changes something, also with full permission: send, create, post. The Decider answers when you turned it on.',
   },
   {
     mode: 'code',
     name: 'Change code',
-    what: 'On one branch of its own with one draft PR, updated until you merge it. Asks before the rest.',
+    what: 'On one branch of its own with one draft PR, updated until you merge it. The rest is as in Settings › When to ask.',
   },
 ]
 

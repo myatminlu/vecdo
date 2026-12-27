@@ -1,16 +1,13 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { open, stat, unlink } from 'node:fs/promises'
@@ -19,8 +16,9 @@ import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve,
 import { inflateRawSync } from 'node:zlib'
 import { type FoundSkill, RequestError, type SkillOrigin, type SkillSource } from '@vecdo/protocol'
 import { copyAsAgent, copyFolder, type Most, notPlainFolder, readFileItself, removeItself } from './as-agent.ts'
-import { type Guard, gitProgram } from './guard.ts'
-import { sshCommand } from './platform.ts'
+import { type Guard, gitProgram, hooksOff } from './guard.ts'
+import { renameInto, renameOver } from './own-files.ts'
+import { linkFolder, linkTargetOf, samePath, serverEnv, whatGitSaid } from './platform.ts'
 import { execFile } from './processes.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
@@ -81,6 +79,7 @@ interface LockEntry {
 
 export class SkillInstaller {
   readonly #guard: Guard | null
+  readonly #haveGit: () => Promise<void>
   readonly #user: string | null
   readonly #lock: string | null
   readonly #staging: string
@@ -98,14 +97,18 @@ export class SkillInstaller {
     staging,
     store,
     guard = null,
+    haveGit = async () => {},
   }: {
     user: string | null
     staging: string
     store: Store
+    /** Waits until this computer has a git, which Vecdo may have to get first, and fails with why there is none. */
+    haveGit?: () => Promise<void>
     /** The data guard of this computer, in which a folder that an agent named is copied. */
     guard?: Guard | null
   }) {
     this.#guard = guard
+    this.#haveGit = haveGit
     this.#user = user
     this.#lock = user ? join(dirname(user), '.skill-lock.json') : null
     this.#staging = staging
@@ -163,6 +166,25 @@ export class SkillInstaller {
 
   #notStaged(id: string): string | null {
     return this.#notOwn(join(this.#staging, basename(id), 'skill'), this.#staging, OF_AN_AGENT)
+  }
+
+  /**
+   * One number for all that the copy that `stage` made has in it, the names of its files and what they say: the same
+   * folder gives the same one again, and one that changed another.
+   */
+  digestOf(id: string): string {
+    this.checkStaged(id)
+    const copy = join(this.#staging, basename(id), 'skill')
+    const files = readdirSync(copy, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => relative(copy, join(entry.parentPath, entry.name)))
+    const digest = createHash('sha256')
+    for (const file of files.toSorted()) {
+      const said = readFileSync(join(copy, file))
+      // With its length, so that no two folders run into the same text.
+      digest.update(JSON.stringify([file.split(sep), said.length])).update(said)
+    }
+    return digest.digest('hex')
   }
 
   /**
@@ -271,13 +293,13 @@ export class SkillInstaller {
       const recorded = this.#store.skillOrigins()[target]
       // The same again, like a second click, adds nothing twice.
       if (existsSync(target) || isLink(target)) {
-        if (recorded?.from === looked.from || (isLink(target) && readlinkSync(target) === source)) {
+        if (recorded?.from === looked.from || (isLink(target) && samePath(linkTargetOf(target), source))) {
           added.push(target)
           continue
         }
         throw new RequestError('invalid', `There is a skill "${name}" already in ${shortHome(into)}`)
       }
-      if (looked.kind === 'folder' && !copy) symlinkSync(source, target, 'dir')
+      if (looked.kind === 'folder' && !copy) linkFolder(source, target)
       else await this.#put(source, target, most)
       this.#store.noteSkillOrigin(target, { kind: looked.kind, from: looked.from, addedAt: Date.now() })
       if (looked.git && !projectId)
@@ -380,10 +402,10 @@ export class SkillInstaller {
       let moved = false
       try {
         if (replace) {
-          renameSync(target, aside)
+          renameInto(target, aside)
           moved = true
         }
-        renameSync(fresh, target)
+        renameInto(fresh, target)
       } catch (error) {
         console.error(`The skill ${name} could not be moved to ${target}`, error)
         // The skill that was there comes back. Only when something took its place in that moment, it cannot: then it
@@ -391,7 +413,7 @@ export class SkillInstaller {
         let back = true
         if (moved) {
           try {
-            renameSync(aside, target)
+            renameInto(aside, target)
           } catch (again) {
             back = false
             console.error(`The skill ${name} that was there is kept in ${aside}: it could not come back`, again)
@@ -430,7 +452,7 @@ export class SkillInstaller {
       }
     }
     if (isLink(path)) {
-      const target = readlinkSync(path)
+      const target = linkTargetOf(path)
       return {
         kind: 'folder',
         from: shortHome(target),
@@ -468,13 +490,14 @@ export class SkillInstaller {
 
   async #clone(id: string, source: string, ref: string | null = null): Promise<Looked> {
     const git = gitSource(source, ref)
+    await this.#haveGit()
     const root = join(this.#ownStaging(), id)
     rmSync(root, { recursive: true, force: true })
     const args = [
       // A skill is copied as its repository has it, also where git would change its line ends, like on Windows, and
       // without the files of git's template folder, which an agent may have changed (C8, see `UNGUARDED_GIT`).
       ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.autocrlf=false'],
-      ...['-c', 'init.templateDir='],
+      ...['-c', 'init.templateDir=', ...hooksOff(null)],
       ...['clone', '--depth', '1', '--quiet', ...(git.ref ? ['--branch', git.ref] : []), '--', git.url, root],
     ]
     await runGit(args, this.#staging).catch((error: Error) => {
@@ -569,7 +592,7 @@ export class SkillInstaller {
       const fresh = `${path}.vecdo-${randomUUID()}`
       try {
         writeFileSync(fresh, `${JSON.stringify(lock, null, 2)}\n`, { flag: 'wx' })
-        renameSync(fresh, path)
+        renameOver(fresh, path)
       } catch (error) {
         await unlink(fresh).catch(() => {})
         throw error
@@ -807,9 +830,10 @@ function runGit(args: string[], cwd: string): Promise<string> {
       args,
       {
         ...{ cwd, timeout: CLONE_TIMEOUT_MS, maxBuffer: 10_000_000 },
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCommand() },
+        env: { ...process.env, ...serverEnv() },
       },
-      (error, stdout, stderr) => (error ? fail(new Error(String(stderr || error.message))) : done(String(stdout))),
+      (error, stdout, stderr) =>
+        error ? fail(new Error(whatGitSaid(String(stderr)) || error.message)) : done(String(stdout)),
     ),
   )
 }

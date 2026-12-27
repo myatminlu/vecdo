@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { detectCli } from '../src/agent-process.ts'
 import { startEngine } from '../src/engine.ts'
 import { findGit, type Installing, install } from '../src/install.ts'
 import {
@@ -218,7 +219,10 @@ test("(a) the script comes over https only and only from the maker's own servers
 
 test('(b) only an answer of 200, not too large and in time, is run', async () => {
   const large = Buffer.alloc(1024 * 1024 + 1, 0x20)
-  const cases: [Page, RegExp][] = [
+  // Only what never ends gets so little time. A busy Mac needed more than 0.3 seconds for the large ones, and then the
+  // answer was about the time and not about the size.
+  const short = { fetchMs: 300 }
+  const cases: [Page, RegExp, Partial<Installing>?][] = [
     [script('Busy', 503), /answered 503/],
     [script('Not here', 404), /answered 404/],
     [script("console.log('part')", 206), /answered 206/],
@@ -235,19 +239,20 @@ test('(b) only an answer of 200, not too large and in time, is run', async () =>
       /larger than 1 MB/,
     ],
     // Nothing at all, and a script that stops halfway.
-    [silent, /took longer than 0\.3 seconds/],
+    [silent, /took longer than 0\.3 seconds/, short],
     [
       (response) => {
         response.writeHead(200)
         response.write("console.log('half")
       },
       /took longer than 0\.3 seconds/,
+      short,
     ],
     [script(''), /was empty/],
     [script('\n  <!DOCTYPE html><title>Sign in to the network</title>'), /web page, not a script/],
   ]
-  for (const [page, why] of cases) {
-    const { options, ran, scripts } = await installing({ [SCRIPTS.claude.address]: page }, { fetchMs: 300 })
+  for (const [page, why, time] of cases) {
+    const { options, ran, scripts } = await installing({ [SCRIPTS.claude.address]: page }, time)
     const result = await install({ what: 'claude' }, options)
     expect(result).toMatchObject({ ok: false, help: yourself('Claude Code', SCRIPTS.claude.address) })
     expect(result.output).toMatch(why)
@@ -297,6 +302,31 @@ test('a native shell installer uses the maker’s allowed redirect and a .sh fil
   expect(ran[0]?.file).toMatch(/codex-.*\.sh$/)
 })
 
+test('a program that an installer left broken does not stand in the way of the next one', async () => {
+  const { options } = await installing({ [SCRIPTS.claude.address]: script("console.log('Installed')") })
+  // As a restart of Vecdo leaves it when it ends the installer: there, but no whole program.
+  const half = join(options.dataDir, process.platform === 'win32' ? 'claude.exe' : 'claude')
+  writeFileSync(half, Buffer.alloc(100, 'M'), { mode: 0o755 })
+  options.adapters.claude.detect = () => detectCli('claude', half)
+  // The system refuses it at once, or as on Linux starts it as a script, which ends with an error.
+  await expect(options.adapters.claude.detect()).rejects.toThrow(/^(spawn |it ended with )/)
+  expect(await install({ what: 'claude' }, options)).toEqual({ ok: true, output: 'Installed' })
+  // Its own updater does not run either: the user hears what helps.
+  await expect(install({ what: 'claude', update: true }, options)).rejects.toThrow(
+    /does not start Claude Code \((spawn |it ended with ).*\)\. Install it again\.$/,
+  )
+})
+
+test('an agent that works, or is only slow to say its version, is not installed over', async () => {
+  const { options, asked } = await installing({})
+  for (const version of ['1.0.0', null]) {
+    options.adapters.claude.detect = async () => ({ path: join(options.dataDir, 'claude'), version })
+    const already = { ok: true, output: 'Claude Code is already installed.' }
+    expect(await install({ what: 'claude' }, options)).toEqual(already)
+  }
+  expect(asked).toEqual([])
+})
+
 test('updating reuses the native updater, while an external binary is left to its installer', async () => {
   const { options, asked } = await installing({})
   const program = join(options.dataDir, 'claude')
@@ -307,6 +337,80 @@ test('updating reuses the native updater, while an external binary is left to it
   options.adapters.claude.canUpdateCli = () => false
   await expect(install({ what: 'claude', update: true }, options)).rejects.toThrow('package manager')
   expect(asked).toEqual([])
+})
+
+test('an updater is done when it ends, also when a program that it left holds its output', async () => {
+  const { options } = await installing({})
+  const file = join(options.dataDir, 'left')
+  options.adapters.claude.detect = async () => ({ path: join(options.dataDir, 'claude'), version: '1.0.0' })
+  options.adapters.claude.canUpdateCli = () => true
+  const leaves = `
+    const left = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      detached: true,
+    })
+    left.unref()
+    require('node:fs').writeFileSync(process.argv[1], String(left.pid))
+    console.log('Updated')`
+  options.adapters.claude.updateCli = () => [process.execPath, '-e', leaves, file]
+  onTestFinished(() => {
+    if (existsSync(file)) process.kill(Number(readFileSync(file, 'utf8')), 'SIGKILL')
+  })
+  expect(await install({ what: 'claude', update: true }, options)).toEqual({ ok: true, output: 'Updated' })
+}, 30_000)
+
+test('a CLI that does not start any more after its update is not told as one that is missing', async () => {
+  const folder = temporaryFolder()
+  const marker = join(folder, 'updated')
+  const echo = echoAdapter()
+  const codex = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    detect: async () => {
+      if (existsSync(marker)) throw new Error('spawn UNKNOWN')
+      return { path: join(folder, 'codex'), version: '1.0.0' }
+    },
+    canUpdateCli: () => true,
+    updateCli: () => [process.execPath, '-e', `require('node:fs').writeFileSync(process.argv[1], '')`, marker],
+  } satisfies Adapters['codex']
+  const adapters = { echo, claude: echo, antigravity: echo, codex }
+  const engine = await startEngine(join(folder, 'engine'), adapters, { secrets: memorySecrets() })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toEqual({
+    ok: false,
+    output: expect.stringMatching(/^Codex is installed, but this computer does not start it \(spawn UNKNOWN\)/),
+  })
+})
+
+test('an installer that leaves a program that does not run has not installed it', async () => {
+  const folder = temporaryFolder()
+  const program = join(folder, process.platform === 'win32' ? 'codex.exe' : 'codex')
+  const echo = echoAdapter()
+  const codex = {
+    ...echo,
+    installScript: () => SCRIPTS.codex,
+    // As an update that ended in the middle leaves it: there, but no whole program.
+    detect: async () => (existsSync(program) ? detectCli('codex', program) : { path: program, version: '1.0.0' }),
+    canUpdateCli: () => true,
+    updateCli: () => [
+      process.execPath,
+      ...['-e', `require('node:fs').writeFileSync(process.argv[1], 'M'.repeat(100), { mode: 0o755 })`, program],
+    ],
+  } satisfies Adapters['codex']
+  const adapters = { echo, claude: echo, antigravity: echo, codex }
+  const engine = await startEngine(join(folder, 'engine'), adapters, { secrets: memorySecrets() })
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  expect(await client.request('agent.install', { what: 'codex', update: true })).toEqual({
+    ok: false,
+    output: expect.stringMatching(
+      /^Codex is installed, but this computer does not start it \((spawn |it ended with ).*its file is damaged\.$/,
+    ),
+  })
+  // The app offers to install it again, and does not say that it is there.
+  const agents = await client.request('agent.list', { programsOnly: true })
+  expect(agents.find(({ family }) => family === 'codex')).toMatchObject({ path: null, installable: true })
 })
 
 test('the idle updater honors the setting and publishes the models from the updated CLI', async () => {
@@ -440,14 +544,6 @@ test.runIf(process.platform === 'win32')(
     expect(failed).toMatchObject({ ok: false, help: expect.stringContaining(ANTIVIRUS) })
     expect(failed.output).toContain('Checksum verification failed')
     expect(readdirSync(scripts)).toEqual([])
-  },
-)
-
-test.skipIf(process.platform === 'win32')(
-  'git is installed by Vecdo only on Windows, which has none of its own',
-  async () => {
-    const { options } = await installing({})
-    await expect(install({ what: 'git' }, options)).rejects.toThrow(/cannot install git/)
   },
 )
 

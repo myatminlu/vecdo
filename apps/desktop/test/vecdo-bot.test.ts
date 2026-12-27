@@ -35,9 +35,11 @@ import {
   lookOf,
   noteName,
   problemHere,
+  pullHint,
   pullWord,
   sideOf,
   stoppedWords,
+  taskWord,
   typedNumber,
   whileBotLooks,
   withoutBot,
@@ -346,6 +348,18 @@ test('the row counts the questions and agents of its tasks, and tells of what it
     words: 'It works · 1 agent of its tasks works',
   })
 
+  // None works yet, and it is not over either: they go on one after the other.
+  const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
+  const soon = data.chats.map((chat) =>
+    chat.id === started.chat.id ? { ...chat, status: 'interrupted' as const, lined } : chat,
+  )
+  expect(sideOf({ ...data, chats: soon }, false)).toMatchObject({ look: 'quiet', words: '1 task goes on soon' })
+  // What they dropped goes along for the Decision Box. An older engine says nothing of it.
+  expect(sideOf(data, false)?.dropped).toEqual([])
+  const dropped = [{ chatId: mine.chat.id, turnId: 't', asks: [1] }]
+  const bot = data.bot && { ...data.bot, board: { ...data.bot.board, dropped } }
+  expect(sideOf({ ...data, bot }, false)?.dropped).toEqual(dropped)
+
   // This computer is hidden while only the bot has its chat there, and shows as soon as the user has one.
   expect(sideOf(data, false)?.hides).toBe(computer.id)
   const chatOfUser = task(computer, 'Free the disk')
@@ -401,12 +415,26 @@ test('the board has a row for what is paused only while something is, or while t
   expect(names(main)).toEqual(['Working', 'Waiting for you', 'Finished today', 'Failed'])
   const one = { name: 'x' } as BotTask
   expect(names({ ...main, board: { ...board, paused: [one] } })).toContain('Paused')
+  expect(names({ ...main, board: { ...board, lined: [one] } })).toEqual([
+    ...['Working', 'Goes on soon', 'Waiting for you', 'Finished today', 'Failed'],
+  ])
+  const lined = { since: AT, before: 0, waitsFor: 'turn' as const }
+  expect(taskWord({ status: 'interrupted', lined })).toEqual({ text: 'Goes on soon', tone: 'next' })
   const stopped = { at: AT, tasks: 0, kept: 0, events: 0 }
   expect(names({ ...main, stopped: { ...stopped, by: 'user' } })).toContain('Paused')
   expect(names({ ...main, stopped: { ...stopped, by: 'vecdo' } })).not.toContain('Paused')
   expect(
     (['green', 'red', 'running', 'none', 'merged', 'closed'] as const).map((state) => pullWord({ state }).text),
   ).toEqual(['green', 'red', 'checks run', 'no checks', 'merged', 'closed'])
+  // One that cannot go in says that first, and the others which goes next.
+  const line = { place: 1, after: null, shares: [{ number: 9, files: 2 }] }
+  expect(pullWord({ state: 'green', conflicts: true, line }).text).toBe('conflicts')
+  expect(pullWord({ state: 'green', line }).text).toBe('green · next')
+  expect(pullWord({ state: 'green', line: { ...line, place: 2 } }).text).toBe('green')
+  expect(pullWord({ state: 'green', line: { ...line, place: null, after: 7 } }).text).toBe('green · after #7')
+  expect(pullHint({ title: 'Shop', base: 'main', line })).toBe(
+    'Shop\nThe best one to go into main next. This is advice: Vecdo merges nothing because of it.\nChanges some of the same files as #9 (2).',
+  )
 })
 
 test('a login says what is left, and that what is left is kept for the user, in words to the user', () => {
@@ -465,13 +493,13 @@ test('a chat that is not read from its beginning begins with a whole turn', () =
 })
 
 test('its log has a name for every kind, also for one of a newer engine, and its settings take whole numbers', () => {
-  expect(['start', 'allow', 'left', 'something-new'].map(actionName)).toEqual([
-    ...['Started', 'Allowed once', 'Left to you', 'Did'],
+  expect(['start', 'allow', 'script', 'left', 'something-new'].map(actionName)).toEqual([
+    ...['Started', 'Allowed once', 'Allowed once', 'Left to you', 'Did'],
   ])
   const kinds = ['wake', 'wake', 'start', 'suggest', 'tell'].map((kind) => ({ kind }))
   expect(daySummary(kinds)).toBe('2 wake-ups · 1 task started · 1 answer suggested')
-  const answers = ['answer', 'allow', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
-  expect(daySummary(answers)).toBe('3 answers · 2 left to you · 1 wake-up')
+  const answers = ['answer', 'allow', 'script', 'deny', 'prepared', 'left', 'wake'].map((kind) => ({ kind }))
+  expect(daySummary(answers)).toBe('4 answers · 2 left to you · 1 wake-up')
   expect([noteName('memory'), noteName('todo'), noteName('plans/shop.md')]).toEqual([
     'Memory',
     'Todo list',

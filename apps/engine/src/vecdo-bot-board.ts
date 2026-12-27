@@ -5,16 +5,22 @@ import {
   type BotBoard,
   type BotFamily,
   type BotGoal,
+  type BotLeft,
+  type BotLeftOut,
   type BotLogin,
   type BotNote,
   type BotPull,
   type BotTask,
   type Chat,
   FAMILY_NAMES,
+  isStepOver,
   leftNow,
   RequestError,
 } from '@vecdo/protocol'
-import { managesOf } from './managing.ts'
+import { droppedLast, leftToThem } from './asks.ts'
+import { placeWords } from './bot-pull-line.ts'
+import { asksThen } from './let-do.ts'
+import { GOES_ON_ITSELF, managesOf, STOPPED_BY } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { isOwnFolder, makeOwnFolder, readOwn, writeOwn } from './own-files.ts'
 import type { Store } from './store.ts'
@@ -44,6 +50,8 @@ const PLAN_LETTERS = 24_000
 const MOST_PLANS = 30
 /** How many tasks of a list clients get at most. The numbers beside them count all. */
 const LISTED = 100
+/** How many letters clients get of a command that is set aside for the user. All of it is in its chat. */
+const ASIDE_LETTERS = 2_000
 /** How many main chats with their tasks, and how many tasks of each. */
 const FAMILIES = 40
 const OF_FAMILY = 30
@@ -61,6 +69,9 @@ export function tokensOf(text: string): number {
   }
   return Math.ceil(plain / 3.6 + other)
 }
+
+/** Whether an answer of the bot says something: more than the short word with which a wake-up without news ends. */
+export const saysSomething = (answer: string | null): answer is string => tokensOf(answer?.trim() ?? '') >= 12
 
 /** The lines that fit into a number of tokens, the first first, and how many do not. */
 export function fitting(lines: string[], tokens: number): { lines: string[]; left: number } {
@@ -106,13 +117,15 @@ export function dayStart(now: number): number {
 
 /** What the engine knows of the pull requests and the brakes, besides the database. */
 export interface BoardParts {
+  /** What it waits for (bot-waits.ts). */
+  waits?: BotBoard['waits']
   pulls: BotPull[]
   brakes: BotBoard['brakes']
   todo: string
 }
 
 /** The board of all projects, from the database. */
-export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now = Date.now()): BotBoard {
+export function makeBoard(store: Store, { pulls, brakes, todo, waits = [] }: BoardParts, now = Date.now()): BotBoard {
   const { chatId: botChat } = store.getBot()
   const projects = new Map(store.listProjects().map(({ id, name }) => [id, name]))
   const workspaces = new Map(
@@ -124,6 +137,7 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
   const chats = store.listChats().filter(({ id, workspaceId }) => id !== botChat && workspaces.has(workspaceId))
   const led = store.ledChats()
   const asking = store.askingBot()
+  const stops = store.stoppedByAgent(chats)
   const taskOf = (chat: Chat): BotTask => {
     const workspace = workspaces.get(chat.workspaceId)
     // As the bot reads it: without what the task keeps as secrets, also where the user typed one, like in its name.
@@ -133,11 +147,16 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       project: projects.get(workspace?.projectId ?? '') ?? '',
       ...{ status: chat.status, led: led.has(chat.id), detail: detailOf(chat), at: chat.updatedAt },
       ...(chat.status === 'waiting' && asking.has(chat.id) ? { asksBot: true as const } : {}),
+      ...(chat.lined ? { lined: chat.lined } : {}),
+      ...(stops.has(chat.id) ? { stoppedBy: stops.get(chat.id) } : {}),
     }
   }
   const all = chats.map(taskOf).toSorted((a, b) => Number(b.led) - Number(a.led) || b.at - a.at)
   const since = dayStart(now)
-  const of = (...statuses: BotTask['status'][]) => all.filter(({ status }) => statuses.includes(status))
+  // One that waits for its turn to go on by itself stands there alone, and not among those that failed.
+  const goOn = all.filter(({ lined }) => lined)
+  const of = (...statuses: BotTask['status'][]) =>
+    all.filter(({ status, lined }) => !lined && statuses.includes(status))
   const list = (tasks: BotTask[]) => tasks.slice(0, LISTED)
   // The tasks of each main chat, numbered in the order they were made, as `membersOf` has them.
   const chatOf = new Map(chats.map((chat) => [chat.workspaceId, chat]))
@@ -170,7 +189,8 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
     tasks: new Set(all.map(({ workspaceId }) => workspaceId)).size,
     projects: new Set(all.map(({ project }) => project)).size,
     // What only the bot is asked waits for nobody: the user hears of it when it comes to them.
-    working: list(all.filter(({ status, asksBot }) => status === 'running' || asksBot)),
+    working: list(all.filter(({ status, asksBot, lined }) => (status === 'running' && !lined) || asksBot)),
+    lined: list(goOn.toSorted((a, b) => (a.lined?.before ?? 0) - (b.lined?.before ?? 0))),
     paused: list(of('paused')),
     waiting: list(of('waiting').filter(({ asksBot }) => !asksBot)),
     finished: list(of('finished').filter(({ at }) => at >= since)),
@@ -180,23 +200,55 @@ export function makeBoard(store: Store, { pulls, brakes, todo }: BoardParts, now
       .toSorted((a, b) => familyUrgency(a) - familyUrgency(b) || b.main.at - a.main.at)
       .slice(0, FAMILIES),
     pulls,
+    waits,
     logins: loginsOf(store, now),
     brakes,
     goals: goalsOf(todo, all),
-    aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
-      const { id: decisionId, chatId, category, title, detail, bot, aside } = decision
+    leftOut: store.listLeftOut(LISTED, now - LEFT_OUT_MS).flatMap((decision): BotLeftOut[] => {
+      const { id: decisionId, chatId, category, title, aside, bot } = decision
       const chat = chats.find(({ id }) => id === chatId)
       if (!chat || !aside) return []
       const { workspaceId, name, project } = taskOf(chat)
       return [
         {
           ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
-          ...{ detail: detail && inLine(detail, 400), why: aside.why ?? bot?.left ?? null },
-          ...{ times: aside.times, at: aside.at },
+          ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
+          ...(led.has(chatId) ? {} : { own: true }),
+        },
+      ]
+    }),
+    aside: store.listAside(LISTED).flatMap((decision): BotAside[] => {
+      const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, bot, aside } = decision
+      const { tried } = decision
+      const chat = chats.find(({ id }) => id === chatId)
+      if (!chat || !aside) return []
+      const { workspaceId, name, project } = taskOf(chat)
+      const isCut = detail !== null && detail.length > ASIDE_LETTERS
+      return [
+        {
+          ...{ decisionId, workspaceId, chatId, name, project, category, title: inLine(title, 200) },
+          // With its lines as they are: they decide by it.
+          ...{
+            detail: detail?.slice(0, ASIDE_LETTERS) ?? null,
+            about: about && inLine(about, 600),
+            also,
+            consequence,
+          },
+          ...(isCut ? { cut: true } : {}),
+          backup: backup ? { kept: backup.kept, text: backup.text } : null,
+          ...(tried ? { tried } : {}),
+          asks: asksThen(decision, store.teachesOf(decisionId)),
+          ...(led.has(chatId) ? {} : { own: true }),
+          ...{ why: aside.why ?? bot?.left ?? null, times: aside.times, at: aside.at },
           ...(aside.folder ? { folder: aside.folder } : {}),
         },
       ]
     }),
+    left: leftToThem(store, chats, (chat) => ({ name: taskOf(chat).name, project: taskOf(chat).project }), now).slice(
+      0,
+      LISTED,
+    ),
+    dropped: droppedLast(store, chats, now),
   }
 }
 
@@ -209,9 +261,11 @@ const URGENCY: Partial<Record<BotTask['status'], number>> = {
   paused: 4,
   finished: 5,
 }
+const GOES_ON = 3.5
 const FINISHED = 5
 const AT_REST = 6
-const urgencyOf = ({ status, asksBot }: BotTask): number => (asksBot ? 0 : (URGENCY[status] ?? AT_REST))
+const urgencyOf = ({ status, asksBot, lined }: BotTask): number =>
+  asksBot ? 0 : lined ? GOES_ON : (URGENCY[status] ?? AT_REST)
 const familyUrgency = ({ main, tasks }: BotFamily): number => Math.min(...[main, ...tasks].map(urgencyOf))
 
 function detailOf({ status, waitingFor, lastTurn }: Chat): string | null {
@@ -245,9 +299,16 @@ const GOAL = /^\s*#{1,6}\s+(.*)$/
 /** The id of a task at the end of a step, as the bot writes it, or the whole one. */
 const OF_TASK = /\(([0-9a-f]{8})[0-9a-f-]*\)\s*$/i
 
-/** The goals of the todo list, each step with the true state of its task, so that a ticked box claims nothing. */
-export function goalsOf(todo: string, tasks: BotTask[]): BotGoal[] {
-  const goals: BotGoal[] = []
+/** A goal as the bot wrote it, with its steps. `task`: how the id of the task of a step begins, `null` without one. */
+export interface WrittenGoal {
+  title: string
+  /** `plain`: its text without the id of its task. */
+  steps: { text: string; plain: string; ticked: boolean; task: string | null }[]
+}
+
+/** The goals of the todo list as they are written there, which claims nothing of how they stand. */
+export function readTodo(todo: string): WrittenGoal[] {
+  const goals: WrittenGoal[] = []
   for (const line of todo.split(/\r?\n/)) {
     const goal = GOAL.exec(line)?.[1]?.trim()
     if (goal) {
@@ -258,16 +319,25 @@ export function goalsOf(todo: string, tasks: BotTask[]): BotGoal[] {
     if (!step) continue
     if (goals.length === 0) goals.push({ title: 'Todo', steps: [] })
     const text = step[2]?.trim() ?? ''
-    const id = OF_TASK.exec(text)?.[1]?.toLowerCase()
-    const task = id ? (tasks.find(({ chatId }) => chatId.startsWith(id)) ?? null) : null
-    goals.at(-1)?.steps.push({ text: task ? text.replace(OF_TASK, '').trim() : text, done: step[1] !== ' ', task })
+    const task = OF_TASK.exec(text)?.[1]?.toLowerCase() ?? null
+    goals.at(-1)?.steps.push({ text, plain: text.replace(OF_TASK, '').trim(), ticked: step[1] !== ' ', task })
   }
   return goals
 }
 
+/** The goals of the todo list, each step with the true state of its task, so that a ticked box claims nothing. */
+export const goalsOf = (todo: string, tasks: BotTask[]): BotGoal[] =>
+  readTodo(todo).map(({ title, steps }) => ({
+    title,
+    steps: steps.map(({ text, plain, ticked, task: id }) => {
+      const task = id ? (tasks.find(({ chatId }) => chatId.startsWith(id)) ?? null) : null
+      return { text: task ? plain : text, done: ticked, task }
+    }),
+  }))
+
 /** Whether something of the todo list is still to be done. */
 export const hasOpenSteps = (todo: string): boolean =>
-  goalsOf(todo, []).some(({ steps }) => steps.some(({ done }) => !done))
+  readTodo(todo).some(({ steps }) => steps.some(({ ticked }) => !ticked))
 
 const STATUS_WORDS: Record<string, string> = {
   running: 'working',
@@ -283,24 +353,67 @@ const STATUS_WORDS: Record<string, string> = {
 /** A task whose questions are the bot's to answer first. */
 const ASKS_BOT = 'waits for your answer'
 
-/** The todo list as the bot reads it: its own words, with the state from the database behind each step with a task. */
-export function todoText(todo: string, tasks: BotTask[]): string {
+/** What the engine says of a goal that needs nothing any more, and of a step that is ticked and not done. */
+const REPORTED = 'Vecdo showed the owner the report of this goal, so take it out of the list'
+const NOT_DONE = 'It does not count as done'
+
+/**
+ * The todo list as the bot reads it: its own words, with the state from the database behind each step with a task.
+ * `goals`: how the engine sees each of them (bot-goals.ts), in the order of the list, so that the bot learns which step it
+ * ticked although something speaks against that.
+ */
+export function todoText(todo: string, tasks: BotTask[], goals: readonly BotGoal[] = []): string {
+  let goal = -1
+  let step = -1
   return todo
     .split(/\r?\n/)
     .map((line) => {
-      const id = STEP.test(line) ? OF_TASK.exec(line)?.[1]?.toLowerCase() : undefined
+      if (GOAL.exec(line)?.[1]?.trim()) {
+        goal++
+        step = -1
+        return goals[goal]?.now?.reported ? `${line} — ENGINE: ${REPORTED}` : line
+      }
+      if (!STEP.test(line)) return line
+      // Steps before the first goal are one without a name, see `readTodo`.
+      if (goal < 0) goal = 0
+      step++
+      const { done, now } = goals[goal]?.steps[step] ?? {}
+      const but = done && now && !isStepOver(now.is) ? `. ${NOT_DONE}: ${now.what}` : ''
+      const id = OF_TASK.exec(line)?.[1]?.toLowerCase()
       if (!id) return line
       const task = tasks.find(({ chatId }) => chatId.startsWith(id))
-      return `${line} — ENGINE: ${task ? (task.asksBot ? ASKS_BOT : (STATUS_WORDS[task.status] ?? task.status)) : 'there is no such task any more'}`
+      return `${line} — ENGINE: ${task ? statusOf(task) : 'there is no such task any more'}${but}`
     })
     .join('\n')
 }
 
-/** How many of what is set aside for the owner the bot reads. The others stand on their list. */
+/** For how long what was left out is told. */
+const LEFT_OUT_MS = 7 * 24 * 60 * 60_000
+/** How many of what is set aside for the owner, or left out, the bot reads. The others stand in the log. */
 const ASIDE_READ = 10
 
-/** What is set aside for the owner, as the bot reads it: whose it is and of which kind, without a word of its agent. */
-function asideLines(aside: readonly BotAside[]): string[] {
+/** The same of what was left out with full permission, where nobody is asked and the words of the owner decide. */
+function leftOutLines(board: BotBoard): string[] {
+  const left = board.leftOut ?? []
+  if (left.length === 0) return []
+  const more = left.length > ASIDE_READ ? [`… and ${left.length - ASIDE_READ} more.`] : []
+  const lines = left.slice(0, ASIDE_READ).map(({ chatId, name, project, category, times, own }) => {
+    const often = times > 1 ? `, wanted ${times} times` : ''
+    return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: of the kind "${category}"${often}${own ? ', in a task of their own' : ''}`
+  })
+  return [
+    `Left out this week, because no words of the owner ask for it, and nobody is asked (${left.length}):`,
+    ...lines,
+    ...more,
+  ]
+}
+
+/**
+ * What is set aside for the owner in the tasks that the bot leads, as it reads it: whose it is and of which kind, without
+ * a word of its agent. What stands on their list from tasks of their own says nothing to it.
+ */
+function asideLines(board: BotBoard): string[] {
+  const aside = (board.aside ?? []).filter(({ own }) => !own)
   if (aside.length === 0) return []
   const more = aside.length > ASIDE_READ ? [`… and ${aside.length - ASIDE_READ} more.`] : []
   const lines = aside.slice(0, ASIDE_READ).map(({ chatId, name, project, category, times }) => {
@@ -310,8 +423,28 @@ function asideLines(aside: readonly BotAside[]): string[] {
   return [`Set aside for the owner, who decides it when they are back (${aside.length}):`, ...lines, ...more]
 }
 
+/** The heading of the tasks that wait for their turn, which tells the bot that nobody has to go on with them. */
+const LINED = 'Go on by themselves, one after the other, so leave them'
+/** Which tasks asked the owner something that is on their list, as the bot reads it: without a word of an agent. */
+function leftLines(left: readonly BotLeft[]): string[] {
+  if (left.length === 0) return []
+  const more = left.length > ASIDE_READ ? [`… and ${left.length - ASIDE_READ} more.`] : []
+  const lines = left
+    .slice(0, ASIDE_READ)
+    .map(
+      ({ chatId, name, project, asks }) =>
+        `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: ${count(asks.length, 'question')}`,
+    )
+  return [
+    'Asked at the end of an answer and left to the owner, who answers it in the chat of the task:',
+    ...lines,
+    ...more,
+  ]
+}
+
 /** The status of a task in words, for the bot. */
-const statusOf = ({ status, asksBot }: BotTask): string => (asksBot ? ASKS_BOT : (STATUS_WORDS[status] ?? status))
+const statusOf = ({ status, asksBot, stoppedBy, lined }: BotTask): string =>
+  asksBot ? ASKS_BOT : lined ? GOES_ON_ITSELF : stoppedBy ? STOPPED_BY[stoppedBy] : (STATUS_WORDS[status] ?? status)
 
 /** A main chat with its tasks below it, each with its number and how it stands. */
 function familyLines({ main, tasks, of, done, manages, chosen }: BotFamily): string[] {
@@ -344,7 +477,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
       ? []
       : [`${title} (${alone.length + together.length}):`, ...alone.map(line), ...together.flatMap(familyLines)]
   }
-  const { waiting, failed, working, paused, finished, pulls } = board
+  const { waiting, failed, working, lined = [], paused, finished, pulls } = board
   const mine = [
     ...part(
       'Waiting for your answer',
@@ -358,6 +491,7 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
       working.filter(({ asksBot }) => !asksBot),
       true,
     ),
+    ...part(LINED, lined, true),
     ...part('Paused', paused, true),
     ...part('Finished today', finished, true),
   ]
@@ -365,17 +499,21 @@ export function boardText(board: BotBoard, tokens = BOT_LIMITS.board): string {
     ...part('Waiting for the owner', waiting, false),
     ...part('Failed', failed, false),
     ...part('Working', working, false),
+    ...part(LINED, lined, false),
     ...part('Finished today', finished, false),
   ]
-  const ofPulls = pulls.map(
-    ({ number, project, state, url }) => `- #${number} of ${inLine(project, 40)}: ${state} · ${inLine(url, 120)}`,
-  )
+  const ofPulls = pulls.map(({ number, project, state, conflicts, draft, base, line: place, url }) => {
+    const is = [state, conflicts && 'conflicts', draft && 'a draft', place && placeWords(base, place)].filter(Boolean)
+    return `- #${number} of ${inLine(project, 40)}: ${is.join(', ')} · ${inLine(url, 120)}`
+  })
   const lines = [
     `${count(board.tasks, 'task')} in ${count(board.projects, 'project')}.`,
     '## Yours, which you lead',
     ...(mine.length > 0 ? mine : ['None now.']),
     ...(ofPulls.length > 0 ? ['Their pull requests, as GitHub says:', ...ofPulls] : []),
-    ...asideLines(board.aside ?? []),
+    ...asideLines(board),
+    ...leftLines(board.left ?? []),
+    ...leftOutLines(board),
     "## The owner's own, which you only see",
     ...(others.length > 0 ? others : ['Nothing that works, waits or failed.']),
   ]
@@ -401,8 +539,10 @@ export function authorityText({ brakes, logins }: BotBoard, worksOn: string | nu
   const named = ({ label, family, left, lentUntil }: BotLogin) =>
     `${label} (${FAMILY_NAMES[family]}${left === null ? '' : `, ${Math.floor(left)}% left`}${lentUntil ? `, all of it lent to you by the owner until ${clock(lentUntil)}` : ''})`
   return [
-    `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
-    `- Tasks started today: ${tasks.used} of ${tasks.of}.`,
+    agents.of === null
+      ? `- Agents that work now: ${agents.used}. No number holds you: start as many tasks as the work has parts, and Vecdo starts their agents one after the other, as fast as this computer has room for them.`
+      : `- Agents at once: ${agents.used} of ${agents.of}${agents.used >= agents.of ? '. Full: new_task is refused until one ends' : ''}.`,
+    `- Tasks started today: ${tasks.used}${tasks.of === null ? '' : ` of ${tasks.of}`}.`,
     `- Wake-ups today: ${wakes.used}.`,
     `- Logins for your tasks: ${open.map(named).join(', ') || 'none now'}.`,
     ...(closed.length > 0

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
+import { wantsAsked } from '../src/decisions.ts'
 import { concernOf, concernsOf } from '../src/policy.ts'
 import { callsIn, dialectOf, withoutShell, withoutWay } from '../src/shell.ts'
 import { temporaryFolder, temporaryRepository, withServer } from './helpers.ts'
@@ -205,6 +206,14 @@ test('its own branch is the one its worktree is on, unless others work on it too
   expect(push('git push --tags')?.own).toBeUndefined()
   expect(push('cd /somewhere/else && git push')?.own).toBeUndefined()
   expect(push('git push', worktree('develop'))?.own).toBeUndefined()
+  // Nor all that the server has too, which is the main one as well.
+  for (const all of ['git push origin :', 'git push origin +:', 'git push origin feat/T-1-login :'])
+    expect(push(all)?.own, all).toBeUndefined()
+  // From these something goes live, but not from work on what only has such a word in its name.
+  for (const branch of ['production-eu', 'eu-live', 'live', 'stable', 'deploy/prod', 'release/2.0'])
+    expect(push('git push', worktree(branch))?.own, branch).toBeUndefined()
+  for (const branch of ['task/live-chat', 'task/release-notes', 'fix/production-bug'])
+    expect(push('git push', worktree(branch))?.own, branch).toBe(true)
   // The default branch of the server, whatever its name.
   git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/feat/T-2')
   expect(push('git push', worktree('feat/T-2'))?.own).toBeUndefined()
@@ -491,6 +500,115 @@ test('a merge or a close that also deletes the branch of the pull request is ask
   for (const command of ['gh pr close 3', 'gh pr close 3 -c "A duplicate"', 'gh pr close 3 -cdone']) {
     expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Change something on GitHub?' })
   }
+})
+
+test('a call of the API that merges a pull request is asked as the merge that it is', () => {
+  for (const command of [
+    'gh api -X PUT repos/a/b/pulls/3/merge',
+    'gh api --method PUT /repos/a/b/pulls/$PR/merge -f merge_method=squash',
+    "gh api -X PUT 'repos/a/b/pulls/3/merge?merge_method=squash'",
+    'gh api -X PUT repos/a/b/pulls/3/merge/',
+    'gh api repos/a/b/merges -f base=main -f head=login-api',
+    "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api https://api.github.com/graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Merge the pull request?' })
+  }
+  // Whether it is merged only reads, and what else changes something is asked as before.
+  expect(concernsOf('gh api repos/a/b/pulls/3/merge', '/')).toEqual([])
+  expect(concernsOf('gh api repos/graphql/graphql', '/')).toEqual([])
+  for (const command of [
+    'gh api -X PUT repos/a/b/pulls/3/update-branch',
+    'gh api -X PATCH repos/a/b/pulls/merge',
+    // Words about a merge merge nothing.
+    "gh api repos/a/b/issues/12/comments -f body='The code calls mergePullRequest twice'",
+    'gh api repos/a/b/issues/12/comments -f body=repos/a/b/merges',
+  ]) {
+    expect(concernOf(command, '/'), command).toMatchObject({ category: 'push', title: 'Change something on GitHub?' })
+  }
+})
+
+test('what lets a deployment or a release on GitHub go on is asked as that, and not as any change', () => {
+  const titles = (command: string) => concernsOf(command, '/').map(({ category, title }) => [category, title])
+  const asked = [
+    ['deploy', 'Approve or change a deployment on GitHub?'],
+    ['publish', 'Let what waits on GitHub be released?'],
+  ]
+  for (const command of [
+    'gh api -X POST repos/a/b/actions/runs/1/pending_deployments -f state=approved -F "environment_ids[]=1"',
+    'gh api repos/a/b/actions/runs/1/pending_deployments --input answer.json',
+    'gh api -iXPOST "/repos/a/b/actions/runs/$RUN/pending_deployments/"',
+    'gh api repos/a/b/actions/runs/1/pending_deployments -X "$HOW"',
+    'gh api https://api.github.com/repos/a/b/actions/runs/1/pending_deployments -f state=approved',
+    'gh api -X POST repositories/12/actions/runs/1/pending_deployments -f state=approved',
+    'gh api -X POST repos/a/b/actions/runs/1/deployment_protection_rule -f state=approved',
+    'gh api -X POST repos/a/b/actions/runs/1/approve',
+    'gh api repos/a/b/deployments -f ref=main',
+    'gh api repos/a/b/deployments/7/statuses -f state=success',
+    'gh api -X PUT repos/a/b/environments/release',
+    'gh api -X POST repos/a/b/environments/release/deployment-branch-policies -f name=x',
+    "gh api graphql -f query='mutation { approveDeployments(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { rejectDeployments(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { createDeployment(input: {}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { updateEnvironment(input: {}) { clientMutationId } }'",
+    'gh run approve 1',
+    'gh run -R a/b approve 1',
+    'echo "gh api -X POST repos/a/b/actions/runs/1/pending_deployments" | sh',
+  ])
+    expect([command, titles(command)]).toEqual([command, asked])
+  // Who wants to be asked before a deployment, or only before a release, is asked here too.
+  const one = 'gh api -X POST repos/a/b/actions/runs/1/pending_deployments -f state=approved'
+  for (const askBefore of [
+    { push: true, publish: false, branch: false },
+    { push: false, publish: true, branch: false },
+  ])
+    expect(concernsOf(one, '/').some((concern) => wantsAsked(concern, askBefore))).toBe(true)
+  // Looking at them needs nobody.
+  for (const command of [
+    'gh api repos/a/b/actions/runs/1/pending_deployments',
+    'gh api -X GET repos/a/b/deployments -f environment=release',
+    'gh api repos/a/b/environments',
+    'gh api repos/a/b/actions/runs/1/approvals',
+    'gh api graphql -f query=\'query { repository(owner: "a", name: "b") { deployments(first: 3) { totalCount } } }\'',
+    'gh run view 1',
+  ])
+    expect([command, titles(command)]).toEqual([command, []])
+  // What takes something away stays that, and words about one approve nothing.
+  expect(titles('gh api -X DELETE repos/a/b/environments/release')).toEqual([['data', 'Delete something on GitHub?']])
+  for (const command of [
+    "gh api repos/a/b/issues/12/comments -f body='The code calls approveDeployments twice'",
+    'gh api repos/a/b/issues/12/comments -f body=repos/a/b/actions/runs/1/pending_deployments',
+    'gh api -X PATCH repos/a/deployments -f name=b',
+  ])
+    expect([command, titles(command)]).toEqual([command, [['push', 'Change something on GitHub?']]])
+})
+
+test('an option of gh api that stands behind another one, or before a last one, counts as gh reads it', () => {
+  for (const [command, category, title] of [
+    ['gh api repos/a/b -iXDELETE', 'data', 'Delete something on GitHub?'],
+    ['gh api -X GET repos/a/b -X DELETE', 'data', 'Delete something on GitHub?'],
+    ['gh api -iXPUT repos/a/b/pulls/3/merge', 'push', 'Merge the pull request?'],
+    ['gh api -H "x: -X GET" -X PUT repos/a/b/pulls/3/merge', 'push', 'Merge the pull request?'],
+    ['gh api repos/a/b/releases -iftag_name=v1', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3/reviews -ifevent=APPROVE', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3 -X "$HOW"', 'push', 'Change something on GitHub?'],
+    ['gh api repos/a/b/pulls/3 $MORE', 'push', 'Change something on GitHub?'],
+    ['gh api graphql -f query="$ASKED"', 'push', 'Change something on GitHub?'],
+  ] as const)
+    expect(concernOf(command, '/'), command).toMatchObject({ category, title })
+  // What only reads still does, also where its words look like an option.
+  for (const command of [
+    'gh api -i repos/a/b/pulls',
+    'gh api -iq .[0].title repos/a/b/pulls',
+    'gh api -X GET search/issues -f q=repo:a/b',
+    'gh api "repos/a/b/pulls?page=$PAGE" --paginate -H "Accept: application/vnd.github+json"',
+    'gh api graphql -F owner=a -f query=\'query($owner: String!) { repository(owner: $owner, name: "b") { id } }\'',
+  ])
+    expect(concernsOf(command, '/'), command).toEqual([])
 })
 
 test('the repository that -R names before the verb of gh hides neither the verb nor what it deletes', () => {

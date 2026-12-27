@@ -8,7 +8,14 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { askedAbout, GIT_SHELL_IN_WINDOWS_GUARD, instructions, STYLE_EVERYWHERE } from '../src/instructions.ts'
+import {
+  askedAbout,
+  cutOff,
+  GIT_SHELL_IN_WINDOWS_GUARD,
+  instructions,
+  LINKS_IN_WINDOWS_GUARD,
+  STYLE_EVERYWHERE,
+} from '../src/instructions.ts'
 import { TOOLS } from '../src/task-tools.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -482,7 +489,10 @@ test('agents hear about the other repositories of the product, which they may re
   const backend = temporaryRepository()
   const web = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
   const set = (paths: string[]) => client.request('project.repositories', { projectId: project.id, paths })
-  expect((await set([backend, web.path, backend])).repositories).toEqual([backend, web.path])
+  // Windows tells no capitals from small letters: the same folder comes in once, and stays as the project has it.
+  const again = (path: string) => (process.platform === 'win32' ? path.toUpperCase() : path)
+  expect((await set([backend, web.path, again(backend)])).repositories).toEqual([backend, web.path])
+  expect((await set([again(backend), web.path])).repositories).toEqual([backend, web.path])
   expect((await client.request('project.list', {})).find(({ id }) => id === project.id)?.repositories).toEqual([
     backend,
     web.path,
@@ -498,6 +508,7 @@ test('agents hear about the other repositories of the product, which they may re
   await expect(set(['backend'])).rejects.toMatchObject({ code: 'invalid', message: 'Give the whole path of backend' })
   await expect(set([join(backend, 'missing')])).rejects.toMatchObject({ code: 'not_found' })
   await expect(set([project.path])).rejects.toMatchObject({ code: 'invalid' })
+  await expect(set([again(project.path)])).rejects.toMatchObject({ code: 'invalid' })
   mkdirSync(join(project.path, 'inside'))
   await expect(set([join(project.path, 'inside')])).rejects.toMatchObject({ code: 'invalid' })
   expect((await set([])).repositories).toEqual([])
@@ -594,6 +605,14 @@ test('in the guard of Windows an agent is told what to do when git cannot start 
   const onWindows = process.platform === 'win32'
   expect(instructions(null, none).includes(GIT_SHELL_IN_WINDOWS_GUARD)).toBe(onWindows)
   expect(instructions(null, none, [], null, [], 'full')).not.toContain(GIT_SHELL_IN_WINDOWS_GUARD)
+})
+
+// Windows lets nothing in a container link folders, so every install of pnpm and of the workspaces of npm fails there.
+test('in the guard of Windows an agent is told how to install what links folders', () => {
+  const none = { all: '', project: '', style: '' }
+  expect(LINKS_IN_WINDOWS_GUARD).toContain('Run exactly that command with run_outside_guard')
+  expect(instructions(null, none).includes(LINKS_IN_WINDOWS_GUARD)).toBe(process.platform === 'win32')
+  expect(instructions(null, none, [], null, [], 'full')).not.toContain(LINKS_IN_WINDOWS_GUARD)
 })
 
 test('in a repository without a server and without main or master, the agent is not told of a server', async () => {
@@ -769,4 +788,13 @@ test('the work goes on when the notes cannot be written', async () => {
   expect(events.at(-1)).toEqual({ type: 'turn.finished' })
   expect(noticesIn(events)[0]).toContain('could not be written')
   expect(input.instructions).not.toContain('brief.md')
+})
+
+test('an agent whose turn was stopped hears who stopped it, and never that the user did what another agent did', () => {
+  const turn = { status: 'stopped' } as Parameters<typeof cutOff>[1]
+  const command: TurnEvent = { type: 'tool.started', id: 'a', kind: 'command', title: 'npm run migrate' }
+  const said = (more: object = {}) => cutOff('Your', turn, [command, { type: 'turn.stopped', by: 'user', ...more }])
+  expect(said()).toContain('Your last turn was cut off by the user.')
+  expect(said({ byTask: true })).toContain('Your last turn was cut off by the agent of another task.')
+  expect(said({ byTask: true, byBot: true })).toContain('Your last turn was cut off by Vecdo Bot.')
 })

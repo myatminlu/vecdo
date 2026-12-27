@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { lastName } from '../../shared/paths.ts'
 import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import iconChat from '../assets/icon-chat.svg'
@@ -37,10 +38,11 @@ import type { Rate } from '../decider/Rating.tsx'
 import { bridge } from '../engine.ts'
 import { modelName, usageLeft } from '../new-conversation/plan.ts'
 import { DiffView } from '../panel/DiffView.tsx'
-import { fileKey, foldersOf, isSameFile, lastName, type TaskFile } from '../panel/files.ts'
+import { fileKey, foldersOf, isSameFile, type TaskFile } from '../panel/files.ts'
 import { PanelEdge } from '../panel/PanelEdge.tsx'
 import { attachmentTab, type FileTab, openPage, type PageTab, showPage, type TaskPages } from '../panel/pages.ts'
 import { ToolPanel } from '../panel/ToolPanel.tsx'
+import { isOfShell } from '../panel/terminal-keys.ts'
 import {
   keepPanelWidth,
   keptPanelWidth,
@@ -57,6 +59,7 @@ import { Slide } from '../parts/Slide.tsx'
 import { useSteady } from '../parts/steady.ts'
 import { ViewTab } from '../parts/ViewTab.tsx'
 import { isPreviewableFile } from '../parts/viewer.ts'
+import { PermissionChip } from '../permission/FullPermission.tsx'
 import { stateOf } from '../project/plan.ts'
 import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.ts'
 import { type Task, tasksOf } from '../shell/plan.ts'
@@ -109,10 +112,13 @@ function TaskFiles({
   )
 }
 
-/** The account, model and effort of the next message of a task: those of its last turn, else what a new task starts with. */
+/** The account, model and effort of the next message of a task: those chosen for it, or of its last turn, else what a new task starts with. */
 export function nextTurnOf(task: Task, data: EngineData): Choice | null {
-  const last = task.chat.lastTurn
-  const running = task.chat.status === 'running' || last?.status === 'running'
+  const running = task.chat.status === 'running' || task.chat.lastTurn?.status === 'running'
+  const nextUp = task.chat.next
+  // What the user chose since, like with their words to Vecdo Bot, unless that login is gone.
+  const chosen = !running && nextUp && data.accounts.some(({ id }) => id === nextUp.accountId) ? nextUp : null
+  const last = chosen ?? task.chat.lastTurn
   const account =
     last &&
     (data.accounts.find((a) => a.id === last.accountId) ??
@@ -155,6 +161,7 @@ export function TaskView({
   onOpenSkill,
   onResume,
   onOpenBot,
+  botAnswers = '',
   tasksOfBot = false,
   handOver,
 }: {
@@ -186,6 +193,8 @@ export function TaskView({
   onResume?: (chatId: string) => void
   /** Vecdo Bot leads this task: opens its chat. */
   onOpenBot?: (() => void) | undefined
+  /** What it does with the questions of this task (`questionWords`). */
+  botAnswers?: string
   /** It manages the tasks of this main chat too, not the chat. */
   tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
@@ -360,10 +369,12 @@ export function TaskView({
     ...(chips.length > 0 ? { chips } : {}),
   })
 
+  /** `typed`: the user wrote it in the box, and it was not put together for them (`EngineClient.write`). */
   const say = async (
     message: Outgoing,
     account: Account | null = next?.account ?? null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     if (!next || !account) {
       throw new Error(
@@ -373,22 +384,23 @@ export function TaskView({
       )
     }
     turnId.current ??= crypto.randomUUID()
-    await client.request('turn.start', {
+    const params = {
       ...{ id: turnId.current, chatId: chat.id, accountId: account.id },
       ...{ model: next.model, effort: next.effort, text: message.words, about, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, chat.id) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     turnId.current = null
     setAbout(null)
   }
 
   /** A message to a task of this main chat, with the account and model it works with. */
   const sendTo = async (member: Member, message: Outgoing, replies: Quote | null) => {
-    const last = member.task.chat.lastTurn
+    const last = member.task.chat.next ?? member.task.chat.lastTurn
     const account = data.accounts.find(({ id }) => id === last?.accountId) ?? next?.account
     const model = last?.model ?? next?.model
     if (!account || !model) throw new Error('Choose an available account and model first.')
-    await client.request('turn.start', {
+    await client.write({
       ...{ id: crypto.randomUUID(), chatId: member.task.chat.id, accountId: account.id, model },
       ...{ effort: last?.effort ?? null, text: message.words, ...withChips(message) },
       ...(replies ? { replyTo: replyToOf(replies, member.task.chat.id) } : {}),
@@ -428,7 +440,7 @@ export function TaskView({
         // While the agent works, the message goes to it, with the account that works.
         if (!running && !other && left !== null && left <= 0) return setBounces(bounces + 1)
         if (other && next) setPicked(pickedOf({ ...next, account: other }))
-        await say(message, other, reply)
+        await say(message, other, reply, true)
         if (!running) setPicked(null)
       }
       setText('')
@@ -465,7 +477,7 @@ export function TaskView({
         folded: cardFolded,
         inWords: hasWords(document.activeElement),
       })
-      if (!key) return
+      if (!key || isOfShell(event, mac)) return
       event.preventDefault()
       if (key === 'stop') return stopIt()
       /** The chat is under the panel while that lies over the whole window: it comes back first, then this happens. */
@@ -610,7 +622,7 @@ export function TaskView({
    * Sends the answers given in a card of what the Decider left to the user, as one message of theirs, with the account
    * and model of the composer. The card gives the id, the same when it sends again, so that it goes once.
    */
-  const answerLeft = useSteady(async (words: string, id: string) => {
+  const answerLeft = useSteady(async (words: string, id: string, isTheirs: boolean) => {
     if (!next) throw new Error('Sign in to an account first.')
     // At 0% they do not go, like a message of the composer, so that no turn starts only to stop at the limit. The card
     // keeps them for Try again, with the account chosen in the composer then. Not the Limits menu of the composer: what
@@ -618,10 +630,11 @@ export function TaskView({
     // they go to it, and no turn starts.
     if (chat.lastTurn?.status !== 'running' && left !== null && left <= 0)
       throw new Error(`Nothing is left on ${next.account.label} now. Choose another account below, then Try again.`)
-    await client.request('turn.start', {
+    const params = {
       ...{ id, chatId: chat.id, accountId: next.account.id },
       ...{ model: next.model, effort: next.effort, text: words },
-    })
+    }
+    await (isTheirs ? client.write(params) : client.request('turn.start', params))
     following.current = true
   })
 
@@ -739,8 +752,11 @@ export function TaskView({
   }
 
   const goOn =
-    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does.
-    chat.status === 'interrupted' || (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
+    // Cut off, or stopped by an error that may pass, after Vecdo tried again as often as it does. Also where it goes on
+    // by itself in a while, for whoever wants that now.
+    chat.lined ||
+    chat.status === 'interrupted' ||
+    (chat.lastTurn?.failure && retriesOf(chat.lastTurn.failure.reason) > 0)
       ? () => {
           setProblem(null)
           say(wordsOnly(CONTINUE)).catch((error: unknown) => setProblem(messageOf(error)))
@@ -823,9 +839,7 @@ export function TaskView({
                   <BotMark />
                   <span className={styles.partText}>
                     Led by <b className={styles.partLead}>Vecdo Bot</b>, which watches it and may write to it.{' '}
-                    {data.bot?.answering
-                      ? 'It answers what can be undone and what you handed over. The rest comes to you.'
-                      : 'You answer its questions, here or there.'}
+                    {botAnswers}
                   </span>
                   <button type="button" className={styles.partOpen} onClick={onOpenBot}>
                     Open Vecdo Bot
@@ -878,6 +892,7 @@ export function TaskView({
                   folder={task.workspace.path}
                   computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
                   onContinue={goOn}
+                  lined={chat.lined ?? null}
                   onRun={runInTerminal}
                   onReply={replyTo}
                   places={places}
@@ -1029,6 +1044,7 @@ export function TaskView({
                       running={running}
                       onSend={() => void send()}
                       onStop={stop}
+                      permission={<PermissionChip project={project ?? null} chatId={chat.id} />}
                       mentions={mentions}
                       to={
                         members.length > 0 && !decision

@@ -1,17 +1,32 @@
-import type { BotGoal, BotSettings, BotTask, Manages, VecdoBot } from '@vecdo/protocol'
+import {
+  type BotAside,
+  type BotGoal,
+  type BotLeft,
+  type BotSettings,
+  type BotTask,
+  isStepOver,
+  type Manages,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { type ReactNode, useContext, useState } from 'react'
 import type { Picker } from '../composer/Composer.tsx'
 import { Button } from '../parts/parts.tsx'
+import { asideName, byWeight, SetAside } from './aside.ts'
 import styles from './Board.module.css'
 import { BotMark } from './BotMark.tsx'
+import { EverythingOnBoard } from './Everything.tsx'
+import { count, Everything } from './everything.ts'
 import { Families } from './Families.tsx'
+import { overOf } from './goals.ts'
 import { type HandedRow, HandOvers } from './hand-overs.ts'
 import { useSaying } from './LearnedLine.tsx'
-import { boardRows, loginWord, numbersOf, pullWord, type Tone, untilWord } from './plan.ts'
+import { boardRows, loginWord, numbersOf, pullHint, pullWord, type Tone, untilWord, waitingLeft } from './plan.ts'
 import { WorksOn } from './WorksOn.tsx'
 
 /** How many tasks of a line show at most. The number at the right counts all of them. */
 const SHOWN = 12
+/** Of what is set aside only a few, which matter most: nobody has to do anything about it. */
+const ASIDE_SHOWN = 3
 
 /**
  * The board beside the chat of Vecdo Bot, over all projects: what tasks do, the pull requests of its tasks, the logins
@@ -48,6 +63,7 @@ export function Board({
 }) {
   const { board } = bot
   const { families = [] } = board
+  const everything = useContext(Everything)
   const numbers = numbersOf(board)
   const { keep } = own
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set())
@@ -60,7 +76,7 @@ export function Board({
   const { agents, wakes, tasks } = board.brakes
   return (
     <aside className={styles.board} aria-label="Board of Vecdo Bot">
-      <Part title={`BOARD · ${board.tasks} tasks in ${board.projects} projects`} note="now">
+      <Part title={`BOARD · ${count(board.tasks, 'task')} in ${count(board.projects, 'project')}`} note="now">
         {boardRows(bot).map(({ key, name, tasks }) => (
           <div key={key}>
             <button
@@ -79,6 +95,8 @@ export function Board({
         ))}
       </Part>
 
+      <Asides aside={board.aside ?? []} left={useContext(SetAside)?.left ?? []} onOpen={onOpenTask} />
+
       {families.length > 0 && (
         <Part title={`MAIN CHATS · ${families.length}`}>
           <Families families={families} onOpen={onOpenTask} onManage={onManage} />
@@ -87,8 +105,9 @@ export function Board({
 
       {computer}
 
-      {bot.on && handed.length > 0 && (
+      {bot.on && (everything || handed.length > 0) && (
         <Part title="HANDED OVER">
+          <EverythingOnBoard />
           {handed.slice(0, SHOWN).map((row) => (
             <Handed
               key={row.id}
@@ -120,7 +139,7 @@ export function Board({
                 key={`${pull.url}`}
                 type="button"
                 className={styles.line}
-                title={pull.title}
+                title={pullHint(pull)}
                 onClick={() => onOpenLink(pull.url)}
               >
                 <span className={styles.name}>
@@ -132,6 +151,20 @@ export function Board({
               </button>
             )
           })}
+        </Part>
+      )}
+
+      {(board.waits ?? []).length > 0 && (
+        <Part title="WAITS FOR">
+          {(board.waits ?? []).slice(0, SHOWN).map((wait) => (
+            <div key={wait.id} className={styles.line} title={wait.why}>
+              <span className={styles.name}>{wait.what ?? wait.why}</span>
+              {wait.at !== null && <span className={styles.word}>{untilWord(wait.at)}</span>}
+            </div>
+          ))}
+          {(board.waits ?? []).length > SHOWN && (
+            <span className={styles.more}>and {(board.waits ?? []).length - SHOWN} more</span>
+          )}
         </Part>
       )}
 
@@ -162,15 +195,10 @@ export function Board({
         })}
       </Part>
 
-      <Part title="BRAKES TODAY">
-        <Brake name="Agents at once" {...agents} />
+      <Part title="TODAY">
+        <Brake name={agents.of === null ? 'Agents now' : 'Agents at once'} {...agents} />
         <Brake name="Tasks started" {...tasks} />
-        <div className={styles.line} title="Only a count: nothing limits it">
-          <span className={styles.name}>Wake-ups</span>
-          <span className={styles.of}>
-            <b className={styles.word}>{wakes.used}</b>
-          </span>
-        </div>
+        <Brake name="Wake-ups" {...wakes} />
       </Part>
 
       <Part
@@ -206,6 +234,52 @@ function Part({ title, note, children }: { title: string; note?: string; childre
 }
 
 const Dot = ({ tone }: { tone: Tone }) => <span className={styles.dot} data-tone={tone} aria-hidden />
+
+/**
+ * What is set aside for the user, who is not asked now: each opens its task, where its whole command stands and they
+ * decide it. Nothing is decided on the board, where only its name fits.
+ */
+function Asides({
+  aside,
+  left,
+  onOpen,
+}: {
+  aside: readonly BotAside[]
+  left: readonly BotLeft[]
+  onOpen: (workspaceId: string) => void
+}) {
+  const all = [
+    ...byWeight(aside).map((one) => {
+      const { name, which } = asideName(one)
+      return { ...one, key: one.decisionId, says: [name, which].filter(Boolean).join(' · ') }
+    }),
+    ...left.map((one) => ({ ...one, key: one.chatId, says: one.asks[0]?.text ?? '' })),
+  ]
+  if (all.length === 0) return null
+  // With full permission nothing of it waits for them.
+  const onlyTold = aside.length + waitingLeft(left).length === 0
+  return (
+    <Part title={`${onlyTold ? 'OPEN QUESTIONS' : 'SET ASIDE'} · ${all.length}`}>
+      {all.slice(0, ASIDE_SHOWN).map(({ key, workspaceId, says, project, name }) => (
+        <button
+          key={key}
+          type="button"
+          className={styles.handedWhat}
+          title={
+            onlyTold
+              ? 'Open its task. Write there or here what you want.'
+              : 'Open its task, where you decide it. It stands at the end of this chat too.'
+          }
+          onClick={() => onOpen(workspaceId)}
+        >
+          <span className={styles.handedName}>{says}</span>
+          <span className={styles.handedUntil}>{[project, name].filter(Boolean).join(' · ')}</span>
+        </button>
+      ))}
+      {all.length > ASIDE_SHOWN && <span className={styles.more}>and {all.length - ASIDE_SHOWN} more</span>}
+    </Part>
+  )
+}
 
 /** The tasks of a line, each with its project, and the mark of the bot when it leads the task. */
 function Tasks({
@@ -269,16 +343,18 @@ function Handed({ row: { kind, id, name, until }, onOpen }: { row: HandedRow; on
   )
 }
 
-function Brake({ name, used, of }: { name: string; used: number; of: number }) {
-  const reached = used >= of
+/** `of` `null`: no number holds it, so it is only a count. */
+function Brake({ name, used, of }: { name: string; used: number; of: number | null }) {
+  const reached = of !== null && used >= of
+  const title = of === null ? 'Only a count: nothing limits it' : reached ? 'This brake holds it now' : undefined
   return (
-    <div className={styles.line} title={reached ? 'This brake holds it now' : undefined}>
+    <div className={styles.line} title={title}>
       <span className={styles.name}>{name}</span>
       <span className={styles.of}>
         <b className={styles.word} data-tone={reached ? 'waiting' : undefined}>
           {used}
         </b>
-        {` / ${of}`}
+        {of !== null && ` / ${of}`}
       </span>
     </div>
   )
@@ -294,7 +370,10 @@ function keyed<T extends { text: string }>(steps: readonly T[]): (T & { key: str
   })
 }
 
-/** A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. */
+/**
+ * A goal that the bot wrote down, with how many of its steps are done, and the steps when it is opened. A step has its tick
+ * from the engine: what nobody tested has another mark, and what is only said to be done has none.
+ */
 function Goal({
   goal: { title, steps },
   open,
@@ -306,22 +385,26 @@ function Goal({
   onToggle: () => void
   onOpen: (workspaceId: string) => void
 }) {
-  const done = steps.filter((step) => step.done).length
   return (
     <div>
       <button type="button" className={styles.line} aria-expanded={open} title={title} onClick={onToggle}>
         <span className={styles.name}>{title}</span>
-        <span className={styles.of}>{steps.length > 0 ? `${done}/${steps.length}` : ''}</span>
+        <span className={styles.of}>{overOf({ steps })}</span>
       </button>
       {open && steps.length > 0 && (
         <div className={styles.tasks}>
-          {keyed(steps).map(({ key, text, done: ticked, task }) => {
+          {keyed(steps).map(({ key, text, done, task, now }) => {
+            const ticked = now ? isStepOver(now.is) : done
+            const how = now ? now.what : null
             const parts = (
               <>
                 <span className={styles.tick} aria-hidden>
-                  {ticked ? '✓' : '·'}
+                  {now?.is === 'untested' ? '◌' : ticked ? '✓' : '·'}
                 </span>
-                <span>{text}</span>
+                <span>
+                  {text}
+                  {how && <span className={styles.how}>{` · ${how}`}</span>}
+                </span>
               </>
             )
             return task ? (

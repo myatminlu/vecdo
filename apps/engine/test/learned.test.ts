@@ -186,6 +186,22 @@ test('a database that a line takes besides is never learned with it, and one alo
   expect(learns([data], [{ category: 'data', kept: false }], file)).toEqual(['C', null])
 })
 
+test('what Vecdo cannot read first is never learned: the same line may run something else the next time', () => {
+  const line = 'sh build.sh'
+  const asked = [{ category: 'data' as const, title: 'Run a script that Vecdo cannot read first?', rule: line }]
+  const whole = { files: [{ name: 'build.sh', text: 'echo hi\n' }], others: [], mark: '', hidden: null }
+  for (const [script, is] of [
+    [whole, 'A'],
+    [{ ...whole, hidden: 'With all that it runs, it is longer than Vecdo Bot reads.' }, 'C'],
+  ] as const) {
+    const parts: Part[] = [{ category: 'data', script }]
+    const judged = judge(parts, { computer: false, minimum: true, outside: null })
+    expect(judged.class).toBe(is)
+    const lesson = { asked, parts, line, folder: null }
+    expect(teachesOf(lesson, judged, { branch: BRANCH, computer: false }).learns).toBeNull()
+  }
+})
+
 test('a refusal of a line ends all that it is about', () => {
   const folder = taskIn()
   const line = 'vercel deploy && git push -u origin HEAD'

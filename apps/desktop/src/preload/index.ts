@@ -2,6 +2,7 @@ import { contextBridge, type IpcRendererEvent, ipcRenderer, webUtils } from 'ele
 import type { Bridge } from '../shared/bridge.ts'
 import type { BrowserState, PressedKey } from '../shared/browser.ts'
 import type { NoteResponse } from '../shared/notes.ts'
+import { homeOf } from '../shared/paths.ts'
 import type { UpdateStatus } from '../shared/updates.ts'
 
 // The only things the window gets from the app. It has no Node.js and no Electron of its own.
@@ -42,6 +43,7 @@ const bridge: Bridge = {
     return () => ipcRenderer.off('vecdo:front', heard)
   },
   lidAwake: (on) => ipcRenderer.invoke('vecdo:lid-awake', on),
+  startAtLogin: (on) => ipcRenderer.invoke('vecdo:start-at-login', on),
   theme: (choice) => ipcRenderer.send('vecdo:theme', choice),
   keepKeyboard: (on) => ipcRenderer.send('vecdo:keep-keyboard', on),
   idea: {
@@ -114,7 +116,7 @@ const bridge: Bridge = {
     closeNote: () => ipcRenderer.send('vecdo:update-close-note'),
   },
   platform: process.platform,
-  home: process.env.HOME ?? null,
+  home: homeOf(process.platform, process.env),
 }
 
 contextBridge.exposeInMainWorld('vecdo', bridge)

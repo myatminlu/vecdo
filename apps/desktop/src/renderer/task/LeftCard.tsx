@@ -27,6 +27,7 @@ import {
   messageIdOf,
   nextOpen,
   quietWords,
+  type SendsAnswers,
   SKIPPED,
   skippedCount,
   withActions,
@@ -124,7 +125,7 @@ export const LeftCard = memo(function LeftCard({
   /** Its question is no longer asked, since its turn ended without an answer. */
   dropped?: boolean
   /** Sends the answers of the card to the agent, as one message with this id. */
-  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  onAnswers?: SendsAnswers | undefined
   /** Answers the question that waits for it. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name. */
@@ -226,7 +227,7 @@ function Things({
   carry: Carried[]
   replyId: string | null
   dropped: boolean
-  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  onAnswers?: SendsAnswers | undefined
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   onSignIn?: ((server: string) => Promise<void>) | undefined
   page: PageBeside | null
@@ -284,7 +285,9 @@ function Things({
     keep(id, { answers: all, message, words, failed: false })
     setBusy(true)
     try {
-      await onAnswers(words, message)
+      // The points of the agent, as they read them in its answer, the engine tells from their own words. What the Decider
+      // wrote it does not, so the app says nothing for that.
+      await onAnswers(words, message, source === 'agent')
       keep(id, { sent: true })
       setProblem(null)
     } catch (error) {

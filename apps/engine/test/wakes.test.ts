@@ -1,24 +1,24 @@
 import { randomUUID } from 'node:crypto'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type ChatEvent, type Decision, PERMISSION, type Woke, wokeLine } from '@vecdo/protocol'
+import { type ChatEvent, CONTINUE, type Decision, PERMISSION, type Turn, type Woke, wokeLine } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  BEGUN_ASKED,
   DECIDER_INSTRUCTIONS,
   DECIDER_NEXT_INSTRUCTIONS,
   REVIEW_INSTRUCTIONS,
   WAKE_TELLS,
-  WOKE_ASKED,
   wakeText,
 } from '../src/instructions.ts'
 import { isOfUser } from '../src/preferences.ts'
 import { brief, conversation } from '../src/reports.ts'
 import { Store } from '../src/store.ts'
-import type { WakeDelays } from '../src/wakes.ts'
+import { askedIn, type WakeDelays } from '../src/wakes.ts'
 import {
   addAccount,
   collect,
@@ -148,7 +148,12 @@ async function setup({
       data,
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
-        ...{ guard: (command: string[]) => command, secrets: memorySecrets(), goOnRetryMs: 60_000 },
+        ...{
+          guard: (command: string[]) => command,
+          secrets: memorySecrets(),
+          goOnRetryMs: 60_000,
+          startLine: { gapMs: 0 },
+        },
         wakes: { soonMs: 60, finishedMs: 250, againMs: 30, laterMs: 80, held: () => plan.held, ...delays, ...more },
       },
     )
@@ -559,7 +564,7 @@ test('whoever judges the turn of a wake-up, like a reviewer and the Decider, nev
   for (const { text } of [...judged(REVIEW_INSTRUCTIONS), ...judged(DECIDER_NEXT_INSTRUCTIONS)]) {
     // What the user asked for is what they wrote before, and that Vecdo began this turn.
     expect(text).toContain('Split the work')
-    expect(text).toContain(WOKE_ASKED)
+    expect(text).toContain(BEGUN_ASKED.woke)
     expect(text).not.toContain('PLANTED')
     expect(text).not.toContain('Vecdo woke you')
   }
@@ -570,6 +575,17 @@ test('whoever judges the turn of a wake-up, like a reviewer and the Decider, nev
   expect(listed).not.toContain('Asked: Vecdo woke you')
   const found = await say(other, tool('search_history', { query: 'nothing in it is the user' }))
   expect(found).not.toContain('Vecdo woke you')
+})
+
+test('a turn that only goes on with what was cut off is judged by what was asked before it, never by those words', () => {
+  const said = ['Build it', 'And paint it', CONTINUE, CONTINUE]
+  const turns = said.map((text, n) => ({ id: `${n}`, chatId: 'a', text, createdAt: n }) as Turn)
+  const store = {
+    ...{ begunByVecdo: () => null, listTurns: () => turns },
+    getChat: () => ({ workspaceId: 'w' }) as ReturnType<Store['getChat']>,
+  }
+  const asked = turns.map((turn) => askedIn(store, turn).turn?.text)
+  expect(asked).toEqual(['Build it', 'And paint it', 'And paint it', 'And paint it'])
 })
 
 test('a lead that is told of a task which read text from outside is marked like it, and by no other task', async () => {
@@ -660,7 +676,9 @@ test('what waits for the Decider keeps the time for which finished tasks are gat
   await start(breaks as Chat, 'It breaks')
   await vi.waitFor(() => expect(plan.inputs.some(({ text }) => text.endsWith('breaks'))).toBe(true), PATIENTLY)
   await say(asks as Chat, 'Done. Shall I go on with the rest?')
-  const finishedAt = Date.now()
+  // By the clock of the engine, like what it is compared with: the test hears of the end only a while after it.
+  const finishedAt = (asks as Chat).events.findLast(({ event }) => event.type === 'turn.finished')?.at ?? 0
+  expect(finishedAt).toBeGreaterThan(0)
   const thinks = () => plan.inputs.some(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
   await vi.waitFor(() => expect(thinks()).toBe(true), PATIENTLY)
   fail()

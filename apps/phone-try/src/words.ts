@@ -25,6 +25,20 @@ const STEPS: Record<string, [does: string, did: string]> = {
   write_plan: ['Writes a plan', 'Wrote a plan'],
   read_plan: ['Reads a plan', 'Read a plan'],
   look_at_computer: ['Looks at your computer', 'Looked at your computer'],
+  list_automations: ['Looks at your automations', 'Looked at your automations'],
+  list_open: ['Looks at what is left open', 'Looked at what is left open'],
+  put_away: ['Takes something off its list', 'Took something off its list'],
+  wake_me_when: ['Puts something off', 'Put something off'],
+  finish_everything: [
+    'Looks whether you ordered to finish everything',
+    'Looked whether you ordered to finish everything',
+  ],
+  switch_tasks: ['Switches tasks to another login or model', 'Switched tasks to another login or model'],
+  what_vecdo_can: ['Looks at what Vecdo can do', 'Looked at what Vecdo can do'],
+  look_in_vecdo: ['Looks something up in Vecdo', 'Looked something up in Vecdo'],
+  do_in_vecdo: ['Does something in Vecdo', 'Did something in Vecdo'],
+  open_in_vecdo: ['Opens a place in the app on your computer', 'Opened a place in the app on your computer'],
+  prepare_card: ['Prepares a change', 'Prepared a change'],
 }
 /** A phone that does not know a tool still says that something is done. */
 export function stepWords({ tool, how }: PhoneStep): string {
@@ -34,7 +48,8 @@ export function stepWords({ tool, how }: PhoneStep): string {
 
 const STATUS: Record<string, string> = {
   ...{ running: 'Working', waiting: 'Waits for you', paused: 'Paused', finished: 'Finished', failed: 'Failed' },
-  ...{ stopped: 'Stopped', interrupted: 'Cut off' },
+  ...{ stopped: 'Stopped', interrupted: 'Cut off', lined: 'Goes on by itself at its turn' },
+  asks: 'Asks Vecdo Bot',
 }
 export const statusWords = (status: string): string => STATUS[status] ?? status
 
@@ -55,12 +70,18 @@ export const TAKEN = {
 
 /** What stands in the chat of the computer that a phone only points to. */
 const ELSEWHERE: Record<string, string> = {
-  lead: 'Vecdo Bot asks to lead tasks or projects of yours.',
-  lend: 'Vecdo Bot asks for a login of yours.',
-  learned: 'Vecdo Bot offers to do something by itself from now on.',
+  lead: 'Vecdo Bot asks to lead tasks or projects of yours. You see and answer it on your computer.',
+  lend: 'Vecdo Bot asks for a login of yours. You see and answer it on your computer.',
+  learned: 'Vecdo Bot offers to do something by itself from now on. You see and answer it on your computer.',
+  card: 'Vecdo Bot prepared a change for you. You see and press it on your computer.',
+  switched: 'Tasks go on with another login or model. Your computer says which, and has Undo.',
+  app: 'Vecdo Bot asked the app on your computer for something. You see it there.',
+  day: 'What happened while you were not asked is summed up here. You read it on your computer.',
+  left: 'Steps that waited for you were left out. Your computer says which.',
 }
+/** A phone that does not know what it is still says that something stands there. */
 export const elsewhereWords = (what: string): string =>
-  `${ELSEWHERE[what] ?? 'Something needs you here.'} You see and answer it on your computer.`
+  ELSEWHERE[what] ?? 'Something stands here that you see on your computer.'
 
 /** Why a turn broke off, as far as a phone is told. */
 const WHY: Record<string, string> = {

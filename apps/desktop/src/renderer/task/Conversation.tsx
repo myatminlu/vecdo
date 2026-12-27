@@ -2,10 +2,14 @@ import {
   type Account,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type DeciderRun,
   type Decision,
   EFFORT_NAMES,
   type Job,
+  type Lined,
+  letDoLine,
+  linedWords,
   type News,
   pausedBy,
   problemsIn,
@@ -13,6 +17,7 @@ import {
   type Reference,
   retriesOf,
   type SharedFolder,
+  stoppedBy,
   type TextChip,
   type Worked,
   workedUntil,
@@ -31,6 +36,7 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { shortPath } from '../../shared/paths.ts'
 import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
@@ -42,12 +48,21 @@ import iconMic from '../assets/icon-mic.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import iconSkill from '../assets/icon-skill.svg'
 import iconZap from '../assets/icon-zap-12.svg'
+import { AppAskedLine } from '../bot/AppAskedLine.tsx'
+import { InsteadLine } from '../bot/AsideList.tsx'
+import { asideTitle, insteadWords } from '../bot/aside.ts'
 import { BotAnswered } from '../bot/BotSays.tsx'
+import { EverythingCard, EverythingLine } from '../bot/Everything.tsx'
+import { isAboutAll } from '../bot/everything.ts'
+import { GoalSaidLine } from '../bot/GoalSaid.tsx'
 import { HandedLine } from '../bot/HandedLine.tsx'
 import { LeadCard } from '../bot/LeadCard.tsx'
 import { LearnedLine } from '../bot/LearnedLine.tsx'
 import { LendCard } from '../bot/LendCard.tsx'
+import { PreparedCard } from '../bot/PreparedCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
+import { RenamedLine } from '../bot/RenamedLine.tsx'
+import { SwitchedLine } from '../bot/SwitchedLine.tsx'
 import { folderSummary, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
@@ -83,11 +98,13 @@ import {
   statusIn,
 } from './copying.ts'
 import { DeliveredList } from './Delivered.tsx'
+import { DoneLine } from './DoneLine.tsx'
 import { type HandedOver, markdownOfHandedOver } from './delivered.ts'
 import { FollowUpCard } from './FollowUpCard.tsx'
 import type { FamilyLine } from './family.ts'
 import { useFileViewer } from './file-preview.ts'
 import { LeftCard } from './LeftCard.tsx'
+import type { SendsAnswers } from './left.ts'
 import { type Kept, keptOf, useKept } from './left-answers.ts'
 import { Linked, Markdown, WebLink } from './Markdown.tsx'
 import { MovedLine } from './MovedLine.tsx'
@@ -112,11 +129,14 @@ import {
   currentThought,
   doingLine,
   elapsed,
+  hasFailed,
   isOwnWords,
   JUST_NOW_MS,
+  notRunNote,
   sentAt,
   skillLine,
   stepsOf,
+  stepVerb,
   type ToolStep,
   thoughtsNow,
   thoughtText,
@@ -127,7 +147,7 @@ import {
   workedFor,
 } from './transcript.ts'
 import { UnreadLine } from './UnreadLine.tsx'
-import { WakeLine } from './WakeLine.tsx'
+import { VecdoLine, WakeLine } from './WakeLine.tsx'
 
 /** The same list while a chat has no answer from the terminal, so that nothing is made again for it. */
 const NO_DECISIONS: Decision[] = []
@@ -158,6 +178,7 @@ export function Conversation({
   folder,
   computer = false,
   onContinue,
+  lined = null,
   onRun,
   onReply,
   places = [],
@@ -206,6 +227,8 @@ export function Conversation({
   computer?: boolean
   /** Goes on with a turn that was cut off. `null` when the last turn was not. */
   onContinue: (() => void) | null
+  /** While the task waits for its turn to go on by itself: where it is in that line. */
+  lined?: Lined | null
   /** Runs a command of an answer in the terminal of the task. */
   onRun?: (command: string) => void
   /** Starts an answer to a point that the user decides, from the status at the end of an answer. */
@@ -243,7 +266,7 @@ export function Conversation({
   /** In a main chat: where the files of one of its tasks are, by its workspace, for Show in Finder. */
   locatorOf?: (workspaceId: string) => Locator
   /** Sends the answers given in a card of what was left to the user, as one message with this id. */
-  onAnswers?: ((words: string, id: string) => Promise<void>) | undefined
+  onAnswers?: SendsAnswers | undefined
   /** Answers a question that waits, from the card of what the Decider left to the user. */
   onAnswerQuestion?: ((decisionId: string, answer: string) => Promise<void>) | undefined
   /** Signs the login of the task in to an MCP server, by its name, for a point that asks only that. */
@@ -278,9 +301,11 @@ export function Conversation({
   const lastKey = blocks.findLast(
     (block) => block.type !== 'left' && !(block.type === 'note' && block.note.kind === 'notice'),
   )?.key
-  // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user.
+  // An answer of the Decider or of Vecdo Bot keeps its own look, with why it was given: it is none of the user. So does
+  // what nobody answered.
   const notOfUser = (block: AnswerBlock) =>
     block.byBot === true ||
+    block.instead !== undefined ||
     (decider !== null && decider !== undefined && runOfDecision(decider.runs, block.decisionId)?.status === 'decided')
   const shown = withAnswersTogether(blocks, notOfUser)
   const terminal = useMemo(() => new Map(fromTerminal.map((decision) => [decision.id, decision])), [fromTerminal])
@@ -301,12 +326,25 @@ export function Conversation({
     ),
   )
 
-  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves.
-  const passed = new Set(
+  // The user wrote on without handing over what these cards ask for, so they ask no more by themselves. That everything
+  // was handed over since answers only a card for that: what came with it says so on its own card.
+  const passedBy = (answers: (block: Block) => boolean, all: boolean) =>
     blocks
-      .slice(0, blocks.findLastIndex(isOwnWords) + 1)
-      .flatMap((block) => (block.type === 'lead.asked' ? [block.key] : [])),
-  )
+      .slice(0, blocks.findLastIndex(answers) + 1)
+      .flatMap((block) => (block.type === 'lead.asked' && !!block.everything === all ? [block.key] : []))
+  const passed = new Set([
+    ...passedBy((block) => isOwnWords(block) || isAboutAll(block), true),
+    ...passedBy(isOwnWords, false),
+  ])
+
+  // Everything at once is asked for, and said of it what the user can do then, only where that stands last.
+  const lastOfAll = new Set([
+    blocks.findLast((block) => block.type === 'lead.asked' && block.everything)?.key,
+    blocks.findLast((block) => block.type === 'handed' && block.everything)?.key,
+  ])
+
+  // Of the reports of its goals the last one is open.
+  const lastReport = blocks.findLast((block) => block.type === 'goal' && block.report)?.key
 
   // What opens a page keeps its identity, whatever the chat was given this time.
   const artifactNow = useRef(onArtifact)
@@ -385,6 +423,8 @@ export function Conversation({
                     onOpenTask={onOpenTask}
                   />
                 )
+              // What the user let the task do, as Vecdo told it: they pressed a button and wrote nothing.
+              if (block.letDo) return <VecdoLine key={block.key} words={letDoLine(block.letDo)} at={block.at} />
               const run = block.byDecider && decider ? runOfMessage(decider.runs, decider.chatId, block.text) : null
               return (
                 <div key={block.key} data-message={block.key}>
@@ -460,7 +500,7 @@ export function Conversation({
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
-              const failed = block.tools.some((tool) => tool.ok === false) || block.checks.some((c) => c.ok === false)
+              const failed = block.tools.some(hasFailed) || block.checks.some((check) => check.ok === false)
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
@@ -519,9 +559,19 @@ export function Conversation({
               return <BackupLine key={key} {...kept} />
             }
             case 'lead.asked':
-              return (
+              return block.everything ? (
+                <EverythingCard
+                  key={block.key}
+                  id={block.key}
+                  until={block.until}
+                  text={block.text}
+                  passed={passed.has(block.key)}
+                  last={lastOfAll.has(block.key)}
+                />
+              ) : (
                 <LeadCard
                   key={block.key}
+                  id={block.key}
                   workspaceIds={block.workspaceIds}
                   projectIds={block.projectIds}
                   until={block.until}
@@ -531,6 +581,24 @@ export function Conversation({
               )
             case 'lend.asked':
               return <LendCard key={block.key} accountId={block.accountId} text={block.text} />
+            case 'card.asked':
+              return (
+                <PreparedCard
+                  key={block.key}
+                  id={block.cardId}
+                  kind={block.kind}
+                  words={block.words}
+                  text={block.text}
+                />
+              )
+            case 'app.asked':
+              return <AppAskedLine key={block.key} id={block.id} at={block.at} ask={block.ask} text={block.text} />
+            case 'tasks.renamed':
+              return <RenamedLine key={block.key} renamed={block.renamed} text={block.text} />
+            case 'tasks.switched': {
+              const { key, type: _, ...switched } = block
+              return <SwitchedLine key={key} {...switched} />
+            }
             case 'learned':
               return (
                 <LearnedLine
@@ -543,19 +611,39 @@ export function Conversation({
               )
             case 'unread':
               return <UnreadLine key={block.key} ran={block.ran} folder={folder} />
+            case 'done':
+              return <DoneLine key={block.key} steps={block.steps} folder={folder} chatId={chatId} />
             case 'moved': {
               const { key, type: _, ...moved } = block
               return <MovedLine key={key} {...moved} />
             }
             case 'handed':
-              return (
+              return block.everything ? (
+                <EverythingLine key={block.key} did={block.did} text={block.text} last={lastOfAll.has(block.key)} />
+              ) : (
                 <HandedLine
                   key={block.key}
                   did={block.did}
                   text={block.text}
                   projectIds={block.projectIds}
-                  everything={block.everything}
                   last={block.projectIds.filter((id) => lastOfProject.get(id) === block.key)}
+                />
+              )
+            case 'goal':
+              return (
+                <GoalSaidLine
+                  key={block.key}
+                  id={block.key}
+                  did={block.did}
+                  title={block.title}
+                  text={block.text}
+                  report={block.report}
+                  last={lastReport === block.key}
+                  picture={({ file, title }) => (
+                    <AgentFile file={file} title={title} from={null} read={readAttachment} />
+                  )}
+                  onOpenTask={onOpenTask}
+                  onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
                 />
               )
             case 'followup':
@@ -660,6 +748,17 @@ export function Conversation({
                 />
               )
             case 'answer': {
+              if (block.instead)
+                return (
+                  <InsteadLine
+                    key={block.key}
+                    question={block.question}
+                    answered={block}
+                    at={block.at}
+                    decision={answered.get(block.decisionId) ?? byBot.find(({ id }) => id === block.decisionId) ?? null}
+                    folder={folder}
+                  />
+                )
               if (block.byBot) {
                 const why = byBot.find(({ id }) => id === block.decisionId) ?? null
                 return <BotAnswered key={block.key} question={block.question} answer={block.answer} decision={why} />
@@ -720,7 +819,7 @@ export function Conversation({
                   const same = from.account && to.account && from.account.family === to.account.family
                   return (
                     <Note key={block.key} account={to.account}>
-                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
+                      {`You switched to ${to.name} · ${how} at ${timeOfDay(note.at)}${note.byUser.byBot ? ', as you wrote to Vecdo Bot' : ''}.${same ? '' : ' It goes on from what was asked, said and done so far.'}`}
                     </Note>
                   )
                 }
@@ -780,7 +879,7 @@ export function Conversation({
               if (note.by === 'user') {
                 return (
                   <Ended key={block.key} ms={note.ms} copy={copy}>
-                    Stopped by you
+                    {stoppedBy(note)}
                   </Ended>
                 )
               }
@@ -799,7 +898,10 @@ export function Conversation({
           }
           return null
         })}
-        {turn && <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />}
+        {lined && <Note>{linedWords(lined, turn !== null)}</Note>}
+        {turn && !lined && (
+          <Working blocks={blocks} turn={turn} jobs={jobs} onStop={onStop} folder={folder} nameOf={nameOf} />
+        )}
       </div>
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>
@@ -1155,7 +1257,8 @@ function CopySaid({ said, root }: { said: Said | undefined; root: RefObject<HTML
       if (!card || !decidesApart(card.apart, card.replyId ?? null, keptOf(card.id))) return drawn
       // What the user decides shows in the card under the answer, not in it, and is still what the agent said, like
       // with ⌥: its points come after the answer, where the card is.
-      return [...drawn, ...statusBlocks(statusIn(text).filter(({ kind }) => kind === 'decide'))]
+      const asks = statusIn(text).flatMap((one) => (one.kind === 'decide' ? (askingPart(one, true) ?? []) : []))
+      return [...drawn, ...statusBlocks(asks)]
     })
     const { plain, html } = copiedOfBlocks(blocks, CHIP_PLACES)
     const item = new ClipboardItem({
@@ -1703,17 +1806,15 @@ function Ended({
   )
 }
 
-const VERBS: Record<ToolStep['kind'], string> = {
-  command: 'Ran',
-  read: 'Read',
-  edit: 'Edited',
-  search: 'Searched',
-  web: 'Opened',
-  other: 'Used',
-}
-
 /** Whether a step runs, worked or failed. */
 const markOf = (ok: boolean | null) => (ok === null ? styles.markRunning : ok ? styles.markDone : styles.markFailed)
+
+/** Of a step that did not run, because nobody was asked about it, the mark says why. */
+function StepMark({ tool }: { tool: ToolStep }) {
+  const note = notRunNote(tool)
+  if (note) return <span className={styles.markSkipped} role="img" aria-label={note} title={note} />
+  return <span className={markOf(tool.ok)} />
+}
 
 /**
  * One step of an activity: whether it worked and what it did. A file it read or edited in the task opens beside the
@@ -1763,8 +1864,8 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
             rowMenu.open(tool.id, rows, event.currentTarget)
           }}
         >
-          <span className={markOf(tool.ok)} />
-          <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+          <StepMark tool={tool} />
+          <span className={styles.stepVerb}>{stepVerb(tool)}</span>
           <code className={styles.stepLink}>{text.split('\n')[0]}</code>
         </button>
         {reveal(file.repository, file.path)}
@@ -1776,8 +1877,8 @@ function Step({ tool, folder }: { tool: ToolStep; folder: string | null }) {
   return (
     <div className={styles.stepLine}>
       <button type="button" className={styles.step} aria-expanded={whole} onClick={() => setWhole(!whole)}>
-        <span className={markOf(tool.ok)} />
-        <span className={styles.stepVerb}>{VERBS[tool.kind]}</span>
+        <StepMark tool={tool} />
+        <span className={styles.stepVerb}>{stepVerb(tool)}</span>
         <code className={whole ? styles.stepWhole : styles.stepText} title={whole ? undefined : text}>
           {whole ? text : text.split('\n')[0]}
         </code>
@@ -2009,8 +2110,7 @@ function AgentFile({
 /** A folder of a message, which its agent read where it is, with what is at its top. */
 function FolderCard({ folder }: { folder: SharedFolder }) {
   const [open, setOpen] = useState(false)
-  const home = (bridge?.home ?? '').replace(/\/$/, '')
-  const path = home && folder.path.startsWith(`${home}/`) ? `~${folder.path.slice(home.length)}` : folder.path
+  const path = shortPath(folder.path, bridge?.home ?? null)
   return (
     <section className={styles.folderCard} aria-label={folder.name} data-copy-text={path}>
       <div className={styles.folderHead}>
@@ -2192,8 +2292,18 @@ function MemberLine({
           </button>
         </div>
       )
+    case 'letDo':
+      return (
+        <div className={styles.memberLine}>
+          <TaskNumber member={line.member} tone="quiet" />
+          <p className={styles.memberEnded}>{line.text}</p>
+        </div>
+      )
     case 'answered': {
-      const permission = line.byBot ? null : permissionOf(answered, line.decisionId)
+      const decided = answered.get(line.decisionId) ?? null
+      const instead = insteadWords(line, decided, answered.get(decided?.aside?.of ?? ''))
+      const question = instead && decided && isPermission(decided) ? asideTitle(line.question) : line.question
+      const permission = line.byBot || instead ? null : permissionOf(answered, line.decisionId)
       if (permission)
         return (
           <div className={styles.memberLine}>
@@ -2209,12 +2319,12 @@ function MemberLine({
       return (
         <div className={styles.memberLine}>
           <TaskNumber member={line.member} tone="quiet" />
-          <p className={styles.memberAnswered} data-copy-text={`${line.question} → ${line.answer}`}>
-            <span className={styles.memberQuestion}>{line.question}</span>
+          <p className={styles.memberAnswered} data-copy-text={`${question} → ${instead ?? line.answer}`}>
+            <span className={styles.memberQuestion}>{question}</span>
             <span className={styles.memberArrow}>→</span>
             <span className={styles.memberAnswer}>
-              {line.answer}
-              {line.byBot && ` · ${BY_THE_BOT}`}
+              {instead ?? line.answer}
+              {line.byBot && !instead && ` · ${BY_THE_BOT}`}
             </span>
             <span className={styles.memberTime} data-copy="skip">
               {timeOfDay(line.at)}

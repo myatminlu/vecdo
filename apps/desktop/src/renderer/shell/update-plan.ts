@@ -12,12 +12,27 @@ export interface UpdateCardText {
   /** The detail opens the page of the release. */
   whatsNew: boolean
   button: string | null
+  /** The button looks for the new version again, instead of restarting. */
+  again?: boolean
   close: boolean
 }
 
+/** The page of a release has the installer too, for a user whose Vecdo cannot install it itself. */
+const BY_HAND = 'Download it yourself'
+
+/** How many downloads break off, one after the other, before the sidebar says so: one is often only the network. */
+const TOLD_AFTER = 2
+
+/** The version whose page the card and the row open. */
+export const pageVersion = ({ state, notInstalled, version }: UpdateStatus): string =>
+  state.kind === 'ready' ? state.version : (notInstalled ?? version)
+
 export function updateCard(status: UpdateStatus | null): UpdateCardText | null {
   if (!status) return null
-  const { state, waitingFor, updatedFrom, version } = status
+  const { state, waitingFor, updatedFrom, notInstalled, version } = status
+  const missed = { title: `Vecdo ${notInstalled} was not installed`, detail: BY_HAND, whatsNew: true }
+  if (state.kind === 'ready' && state.version === notInstalled && !waitingFor)
+    return { ...missed, button: 'Try again', close: false }
   if (state.kind === 'ready') {
     return waitingFor
       ? {
@@ -52,6 +67,14 @@ export function updateCard(status: UpdateStatus | null): UpdateCardText | null {
           close: false,
         }
   }
+  if (notInstalled) return { ...missed, button: null, close: true }
+  if (state.kind === 'failed' && (state.brokeOff ?? 0) >= TOLD_AFTER) {
+    return {
+      title: 'Vecdo could not update',
+      detail: 'The download broke off',
+      ...{ whatsNew: false, button: 'Try again', again: true, close: false },
+    }
+  }
   if (updatedFrom)
     return { title: `Vecdo is now ${version}`, detail: "What's new", whatsNew: true, button: null, close: true }
   return null
@@ -75,6 +98,20 @@ export function restartQuestion(
   }
 }
 
+/**
+ * What a restart would cut off besides the tasks, which nobody is asked about else: a sign-in that waits in the browser,
+ * or an agent that is being installed. `null` for nothing.
+ */
+export function cutsOff({ signIns, installs }: { signIns: number; installs: string[] }): string | null {
+  const said = [
+    signIns > 0 &&
+      `${signIns === 1 ? 'A sign-in still waits' : `${signIns} sign-ins still wait`} for your browser. Restarting now ends ${signIns === 1 ? 'it' : 'them'}, and you sign in again when Vecdo is back.`,
+    installs.length > 0 &&
+      `${installs.join(' and ')} ${installs.length === 1 ? 'is' : 'are'} still being installed. Restarting now stops that, and you install again when Vecdo is back.`,
+  ].filter(Boolean)
+  return said.length > 0 ? said.join(' ') : null
+}
+
 /** How long ago something was, like "12 minutes ago". */
 export function agoText(then: number, now: number): string {
   const minutes = Math.floor((now - then) / 60_000)
@@ -91,6 +128,8 @@ export interface UpdateRowText {
   name: string
   detail: string
   whatsNew: boolean
+  /** What the link to the page of the release says, when it is not "What's new". */
+  link?: string
   button: { label: string; disabled: boolean; does: 'check' | 'restart' | 'move' } | null
   /** The detail is long, like a message of an error, and wraps. */
   wrap: boolean
@@ -113,8 +152,11 @@ function downloadText({ version, received, total }: DownloadProgress) {
   }
 }
 
+const stillHere = (version: string) =>
+  `You still use ${version}, and nothing is lost. Something on this computer stopped the installation, like a virus scanner, or a program that uses files of Vecdo.`
+
 export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
-  const { state, version, checkedAt, waitingFor } = status
+  const { state, version, checkedAt, waitingFor, notInstalled } = status
   const plain = { name: `Vecdo ${version}`, whatsNew: false, wrap: false }
   const check = () => ({ label: 'Check now', disabled: false, does: 'check' as const })
   /** The button says itself what goes on, where the user just clicked. */
@@ -138,6 +180,10 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
         button: { label: waitingFor ? 'Move now' : 'Move to Applications', disabled: false, does: 'move' },
       }
     case 'idle':
+      if (notInstalled) {
+        const detail = `Vecdo ${notInstalled} was not installed. ${stillHere(version)}`
+        return { ...plain, detail, whatsNew: true, link: BY_HAND, button: check(), wrap: true }
+      }
       return {
         ...plain,
         detail: checkedAt ? `Up to date. Checked ${agoText(checkedAt, now)}.` : 'Not checked yet.',
@@ -151,8 +197,23 @@ export function updateRow(status: UpdateStatus, now: number): UpdateRowText {
       return { ...plain, detail, button: busy(label), done }
     }
     case 'failed':
-      return { ...plain, detail: `Could not look for a new version: ${state.message}`, button: check(), wrap: true }
+      return {
+        ...plain,
+        detail: state.brokeOff
+          ? `Could not download the new version: ${state.message}`
+          : `Could not look for a new version: ${state.message}`,
+        button: check(),
+        wrap: true,
+      }
     case 'ready':
+      if (state.version === notInstalled && !waitingFor) {
+        return {
+          name: `Vecdo ${state.version} was not installed`,
+          detail: stillHere(version),
+          ...{ whatsNew: true, link: BY_HAND, wrap: true },
+          button: { label: 'Try again', disabled: false, does: 'restart' },
+        }
+      }
       return {
         name: `Vecdo ${state.version} is ready`,
         detail: waitingFor ? `It restarts after ${tasks(waitingFor)}.` : `You use ${version}.`,

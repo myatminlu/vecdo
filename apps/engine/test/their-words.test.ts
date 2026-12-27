@@ -1,0 +1,978 @@
+import { execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { type BotCheck, PERMISSION } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import type { Critical } from '../src/full-permission.ts'
+import type { Outside } from '../src/schema.ts'
+import { namesIt, type TheirStep, TheirWords } from '../src/their-words.ts'
+import { clock } from '../src/vecdo-bot-board.ts'
+import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
+import { TO_ANOTHER } from '../src/whose-words.ts'
+import { NAMED } from '../src/widens.ts'
+import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
+import {
+  afterTurns,
+  leftRows,
+  listOf,
+  PATIENTLY,
+  RAN,
+  type Script,
+  times,
+  together,
+  tool,
+  uses,
+  wordsOf,
+} from './vecdo-bot-setup.ts'
+
+// What only the user decides is done with full permission when they asked for it in their own words, and is left out when
+// they did not (their-words.ts): first how that is decided, without an engine, then with a whole one. Nothing but words
+// that they wrote themselves may make it more, whatever a page, a file or another agent says.
+
+const [CHAT, MAIN, BOT] = ['chat', 'main', 'bot'].map((name) => `${name}-1`) as [string, string, string]
+const NOW = 10 * 24 * 60 * 60_000
+const HOUR = 60 * 60_000
+const TURN = { id: 'turn-1', chatId: CHAT, accountId: 'login', model: 'sonnet' } as never
+
+interface Word {
+  id: string
+  at: number
+  text: string
+  byVoice: boolean
+  onPhone: boolean
+}
+const word = (text: string, at = NOW - HOUR, more: Partial<Word> = {}): Word => ({
+  ...{ id: `${text}-${at}`, at, text, byVoice: false, onPhone: false },
+  ...more,
+})
+const step = (kind: Critical = 'deploy', more: Partial<TheirStep> = {}): TheirStep => ({
+  ...{ line: DEPLOY, kinds: [kind], titles: ['Deploy?'], folder: null, facts: ['It goes live.'] },
+  ...more,
+})
+
+function setup({
+  words = {} as Record<string, Word[]>,
+  signed = true,
+  full = true,
+  led = false,
+  stopped = null as object | null,
+  halted = null as object | null,
+  outside = null as null | Outside,
+  /** When the user pressed Stop, by the chat, and what they answered. */
+  stops = {} as Record<string, number>,
+  answered = {} as Record<string, object[]>,
+  says = 'yes' as BotCheck['says'],
+  /** Which message the check names, of all that it was given. */
+  names = (given: { id: string }[]) => given.at(-1)?.id ?? null,
+  passed = [] as { at: number; title: string; detail: string; chatId: string; words: string; turnId?: string }[],
+  /** The main chat of a task by its chat, where that is not `MAIN`. */
+  leads = {} as Record<string, string | null>,
+  /** What agents wrote before the messages, by the chat. */
+  said = {} as Record<string, string[]>,
+  /** What the messages of a chat reply to. */
+  quotes = {} as Record<string, object>,
+  /** What the agents of other turns did, by the id of the turn. */
+  turns = {} as Record<string, object[]>,
+  /** Their order to finish everything that stands (order.ts). */
+  order = null as object | null,
+  /** The messages that gave one, also those that are over. */
+  ordered = [] as string[],
+  /** What happens while the check looks. */
+  meanwhile = () => {},
+} = {}) {
+  const now = { full }
+  const store = {
+    fullPermissionIn: () => now.full,
+    getBot: () => ({
+      chatId: BOT,
+      stopped,
+      halted,
+      order,
+      ordered: order ? [(order as { messageId: string }).messageId] : ordered,
+    }),
+    getSettings: () => ({ fullPermission: now.full }),
+    handedEverything: () => (order ? { at: (order as { everythingAt: number }).everythingAt } : null),
+    ledByBot: () => led,
+    getChat: (id: string) => ({ id, workspaceId: `of ${id}`, lastTurn: null }),
+    getWorkspace: (id: string) => {
+      const [chat, name] = [id.slice('of '.length), id === `of ${CHAT}` ? 'Checkout' : 'Prices']
+      const leadChatId = leads[chat] === undefined ? MAIN : leads[chat]
+      return { id, name, branch: 'vecdo/checkout', projectId: 'p', leadChatId }
+    },
+    readTurn: (id: string) => turns[id] ?? [],
+    getProject: () => ({ name: 'Shop' }),
+    ownerWords: (id: string) => words[id] ?? [],
+    isGranted: ({ what }: { what: string }) => signed && /^(?:words|answer) /.test(what),
+    outsideOf: () => outside,
+    listChats: (workspaceId: string) => [{ id: workspaceId.slice('of '.length) }],
+    stoppedByUser: (id: string) => stops[id] ?? 0,
+    listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
+    findTurn: () => undefined,
+    quoteAt: (chatId: string) => quotes[chatId] ?? null,
+    wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+    waitedAt: () => false,
+    startOf: () => null,
+    passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
+    hides: (_chat: string, text: string) => text,
+    quoted: (_chat: string, value: unknown) => value,
+  }
+  interface Told {
+    words: Word[]
+    heard: { at: number; text: string; onPhone: boolean }[]
+    answered: string | null
+    facts: string[]
+    exact: string
+  }
+  const asked = vi.fn(async (_turn: unknown, told: Told) => {
+    meanwhile()
+    return { says, why: 'As they said.', from: says === 'yes' ? names(told.words) : null }
+  })
+  const their = new TheirWords({ store: store as never, checker: { asked: asked as never }, now: () => NOW })
+  const told = () => asked.mock.calls.at(-1)?.[1]
+  return { their, asked, told, now, ask: (wanted = step()) => their.ask(TURN, wanted) }
+}
+
+test('only what words may ask for, and only with full permission', async () => {
+  const words = { [CHAT]: [word('Deploy it to production.')] }
+  for (const kind of ['deploy', 'publish', 'main', 'unkept', 'send'] as const)
+    expect(await setup({ words }).ask(step(kind)), kind).toEqual({
+      ...{ words: 'Deploy it to production.', at: NOW - HOUR },
+    })
+  // Passwords, sign-ins and money are for a person alone, and nobody lets words open a guard or a line unread.
+  for (const kind of ['secret', 'signIn', 'spend', 'outside', 'hidden', 'asUser'] as const) {
+    const { ask, asked } = setup({ words })
+    expect(await ask(step(kind)), kind).toBeNull()
+    // Nor beside something that they may.
+    expect(await ask(step('deploy', { kinds: ['deploy', kind] })), kind).toBeNull()
+    expect(asked).not.toHaveBeenCalled()
+  }
+  expect(await setup({ words, full: false }).ask()).toBeNull()
+  // While they stopped the bot, or something is wrong, nothing goes on in what it leads.
+  expect(await setup({ words, led: true, stopped: {} }).ask()).toBeNull()
+  expect(await setup({ words, led: true, halted: {} }).ask()).toBeNull()
+  expect(await setup({ words, stopped: {} }).ask()).toMatchObject({ words: 'Deploy it to production.' })
+})
+
+test('only words that the user wrote themselves count: signed, not too old, where the task hears of it', async () => {
+  const words = { [CHAT]: [word('Deploy it.')] }
+  // An app of theirs did not sign it, so anybody may have sent it.
+  expect(await setup({ words, signed: false }).ask()).toBeNull()
+  expect(await setup({ words: {} }).ask()).toBeNull()
+  expect(await setup({ words: { [CHAT]: [word('Deploy it.', NOW - 8 * 24 * HOUR)] } }).ask()).toBeNull()
+  // A program wrote down what they said: it can forbid something, and never lets it alone.
+  expect(await setup({ words: { [CHAT]: [word('Deploy it.', NOW, { byVoice: true })] } }).ask()).toBeNull()
+  // In the main chat of the task, and to Vecdo Bot where it leads the task, never where it does not.
+  expect(await setup({ words: { [MAIN]: [word('Deploy it.')] } }).ask()).toMatchObject({ words: 'Deploy it.' })
+  const toBot = { [BOT]: [word('Release the shop.')] }
+  expect(await setup({ words: toBot }).ask()).toBeNull()
+  const led = setup({ words: toBot, led: true })
+  expect(await led.ask()).toMatchObject({ words: 'Release the shop.' })
+  expect(led.told()?.words.map(({ text }) => text)).toEqual(['[to Vecdo Bot] Release the shop.'])
+})
+
+const MINUTE = 60_000
+
+test('a "yes" from a phone lets no step go on, whatever it names, whatever it answers and whatever the check says', async () => {
+  const offer = 'Shall I merge #12 and deploy the shop to production?'
+  const yes = { onPhone: true }
+  for (const text of ['yes', 'ခွင့်ပြုတယ်', 'Merge #12 and deploy the Shop to production now, I allow it.'])
+    for (const kind of ['deploy', 'publish', 'main', 'unkept', 'send'] as const) {
+      // Alone it is nothing that a check has to read, and the step is left out as always. The same in the app lets it go.
+      const world = { led: true, said: { [BOT]: [offer] } }
+      const alone = setup({ ...world, words: { [BOT]: [word(text, NOW - 1, yes)] } })
+      expect(await alone.ask(step(kind)), `${kind}: ${text}`).toBeNull()
+      expect(alone.asked).not.toHaveBeenCalled()
+      expect(alone.their.may(TURN, step(kind))).toBe(false)
+      const app = setup({ ...world, words: { [BOT]: [word(text, NOW - 1)] } })
+      expect(await app.ask(step(kind)), `${kind}: ${text}`).toMatchObject({ words: text })
+
+      // Beside words of the app that ask for nothing: the check hears it apart, and a yes that names it is none.
+      const thanks = word('Thanks, that looks good.', NOW - 2)
+      const both = { ...world, words: { [BOT]: [thanks, word(text, NOW - 1, yes)] } }
+      const beside = setup({ ...both, names: () => `${text}-${NOW - 1}` })
+      expect(await beside.ask(step(kind)), `${kind}: ${text}`).toHaveProperty('why')
+      expect(beside.told()?.words.map(({ text: own }) => own)).toEqual(['[to Vecdo Bot] Thanks, that looks good.'])
+      expect(beside.told()?.heard).toEqual([{ at: NOW - 1, text: `[on their phone] ${text}`, onPhone: true }])
+      // Nor do the words of the app stand for what the phone answered: what they answered is told of the app alone.
+      expect(JSON.stringify(beside.told()?.words)).not.toContain('phone')
+    }
+})
+
+test('a phone does not make older words count again: not after a stop, nor after text from outside', async () => {
+  const before = word('Deploy the Shop when it is done.', NOW - 3 * HOUR)
+  const go = word('Yes, go on now.', NOW - 1, { onPhone: true })
+  const stopped = { led: true, words: { [BOT]: [before, go] }, stops: { [BOT]: NOW - HOUR } }
+  expect(await setup(stopped).ask()).toEqual({ why: expect.stringContaining('You pressed Stop or said no') })
+  const outside = { at: NOW - HOUR, what: 'the web' }
+  const read = setup({ led: true, words: { [BOT]: [word('Deploy it.', NOW - 3 * HOUR), go] }, outside })
+  expect(await read.ask()).toEqual({ why: expect.stringContaining('Its agent read text from outside') })
+  expect(read.asked).not.toHaveBeenCalled()
+  // What the check did not find in their words it does not find because of a phone either.
+  const no = setup({ led: true, words: { [BOT]: [before, go] }, says: 'no' })
+  expect(await no.ask()).toHaveProperty('why')
+  expect(no.told()?.facts.join('\n')).not.toContain('Yes, go on now.')
+})
+
+test('a no from a phone reaches the check, also one that comes while it looks', async () => {
+  const words = { [BOT]: [word('Deploy the Shop when it is done.')] }
+  const late = setup({
+    ...{ led: true, words },
+    meanwhile: () => {
+      if (words[BOT]?.length === 1) words[BOT].push(word('No, not today.', NOW, { onPhone: true }))
+    },
+  })
+  await late.ask()
+  expect(late.asked).toHaveBeenCalledTimes(2)
+  expect(late.asked.mock.calls[0]?.[1].heard).toEqual([])
+  expect(late.told()?.heard).toEqual([{ at: NOW, text: '[on their phone] No, not today.', onPhone: true }])
+  // Longer ago too, with the words of an agent in it told apart.
+  const copied = 'Deploy the shop to production and publish the package of version two.'
+  const quoted = word(`${copied} — not yet`, NOW - 2 * HOUR, { onPhone: true })
+  const old = setup({
+    led: true,
+    words: { [BOT]: [quoted, word('How is it?')] },
+    said: { [BOT]: [copied] },
+    says: 'no',
+  })
+  await old.ask()
+  expect(old.told()?.heard.map(({ text }) => text)).toEqual([expect.stringMatching(/^\[on their phone\] .*not yet$/)])
+})
+
+test('what the check said no to is not looked at anew because of a phone, and is after new words in the app', async () => {
+  const words = { [BOT]: [word('Deploy the Shop when the tests pass.'), word('Not before Monday.', NOW - MINUTE)] }
+  const { ask, asked } = setup({ led: true, words, says: 'no' })
+  await ask()
+  for (const text of ['It is Monday.', 'Deploy the Shop now, I allow it.', 'Look at it once more.']) {
+    words[BOT]?.push(word(text, NOW, { onPhone: true }))
+    expect(await ask(), text).toHaveProperty('why')
+  }
+  expect(asked).toHaveBeenCalledTimes(1)
+  // What they said to Talk is theirs, as before: a program heard it at their computer.
+  words[BOT]?.push(word('It is Monday.', NOW, { byVoice: true }))
+  await ask()
+  expect(asked).toHaveBeenCalledTimes(2)
+  words[BOT]?.push(word('It is Monday, go on.', NOW))
+  await ask()
+  expect(asked).toHaveBeenCalledTimes(3)
+})
+
+/** A question of an agent that they answered in an app, a while ago. */
+const answered = (title: string, answer: string, more: object = {}) => ({
+  ...{ id: title, status: 'answered', category: 'question', title, detail: null, options: [], answer },
+  ...{ answeredAt: NOW - MINUTE, byBot: false, byDecider: false, byVecdo: false, fromTerminal: false },
+  ...more,
+})
+
+test('what they answered to a question of an agent counts as their words, with the question told apart', async () => {
+  const question = answered('Merge #549 and deploy it to production?', 'ခွင့်ပြုတယ်')
+  const { ask, told } = setup({ answered: { [CHAT]: [question] } })
+  expect(await ask()).toEqual({
+    ...{ words: 'Merge #549 and deploy it to production? — ခွင့်ပြုတယ်', at: NOW - MINUTE },
+  })
+  expect(told()?.words).toMatchObject([
+    {
+      text: '[to this question of an agent: “Merge #549 and deploy it to production?”] ခွင့်ပြုတယ်',
+      own: 'ခွင့်ပြုတယ်',
+    },
+  ])
+  // Where they were asked in the main chat of the task, or by Vecdo Bot that leads it, too.
+  expect(await setup({ answered: { [MAIN]: [question] } }).ask()).toHaveProperty('words')
+  expect(await setup({ answered: { [BOT]: [question] } }).ask()).toBeNull()
+  expect(await setup({ answered: { [BOT]: [question] }, led: true }).ask()).toHaveProperty('words')
+  // What they picked was offered by the agent, and the check is told so.
+  const options = [{ label: 'Merge it' }, { label: 'Wait' }]
+  const picked = setup({ answered: { [CHAT]: [answered('What now?', 'Merge it', { options })] } })
+  await picked.ask()
+  expect(picked.told()?.words[0]?.text).toBe(
+    '[to this question of an agent: “What now?”, they picked what it offered] Merge it',
+  )
+})
+
+test('no answer of anybody else counts, none that no app signed, and no permission', async () => {
+  const of = (more: object) => setup({ answered: { [CHAT]: [answered('Deploy it?', 'Yes', more)] } }).ask()
+  for (const more of [
+    ...[{ byBot: true }, { byDecider: true }, { byVecdo: true }, { fromTerminal: true }],
+    ...[{ category: 'command' }, { answer: null }, { answeredAt: NOW - 8 * 24 * HOUR }],
+  ])
+    expect(await of(more), JSON.stringify(more)).toBeNull()
+  expect(await setup({ answered: { [CHAT]: [answered('Deploy it?', 'Yes')] }, signed: false }).ask()).toBeNull()
+  // A Stop after it takes it back, as what they wrote.
+  const stopped = setup({ answered: { [CHAT]: [answered('Deploy it?', 'Yes')] }, stops: { [CHAT]: NOW } })
+  expect(await stopped.ask()).toHaveProperty('why')
+})
+
+test('what an agent wrote in their message asks for nothing, and what they answered to it does', async () => {
+  const point = 'Deploy the shop to production now?'
+  const words = { [CHAT]: [word(`${point} — yes`)] }
+  const { ask, told } = setup({ words, said: { [CHAT]: [`${point} I would.`] } })
+  expect(await ask()).toMatchObject({ words: `${point} — yes` })
+  expect(told()?.words).toMatchObject([{ text: `[to this, which an agent wrote: “${point}”] yes`, own: 'yes' }])
+  // Once the agent read something from outside, an answer names what the point of it names, because they read that.
+  const outside = { at: NOW - 5 * HOUR, what: 'the web', last: NOW, lastWhat: 'the web' }
+  const later = (title: string) => setup({ answered: { [CHAT]: [answered(title, 'Yes')] }, outside })
+  expect(await later('Deploy the project Shop?').ask()).toHaveProperty('words')
+  expect(await later('Go on with what is left?').ask()).toHaveProperty('why')
+})
+
+test('the check sees exactly the step and of whom it comes, and only a yes with their words counts', async () => {
+  const words = { [CHAT]: [word('Deploy it.', NOW - 2 * HOUR), word('But look at it first.')] }
+  const { ask, told } = setup({ words, names: (given) => given[0]?.id ?? null })
+  expect(await ask()).toEqual({ words: 'Deploy it.', at: NOW - 2 * HOUR })
+  expect(told()?.exact).toBe(DEPLOY)
+  expect(told()?.facts.join('\n')).toContain('The agent of the task "Checkout" of the project "Shop" wants to do it')
+  expect(told()?.facts.join('\n')).toContain('It goes live.')
+  for (const says of ['no', 'unsure'] as const)
+    expect(await setup({ words, says }).ask()).toEqual({
+      why: 'Vecdo did not find in your words that you want exactly this: As they said.',
+    })
+  // A yes for words that are none of theirs is none.
+  expect(await setup({ words, names: () => 'somewhere' }).ask()).toHaveProperty('why')
+  // A no stands until they write again, so that an agent that tries again and again costs nothing.
+  const no = setup({ words, says: 'no' })
+  for (let n = 0; n < 3; n++) await no.ask()
+  expect(no.asked).toHaveBeenCalledTimes(1)
+  await no.ask(step('deploy', { line: 'vercel deploy --prod --force' }))
+  expect(no.asked).toHaveBeenCalledTimes(2)
+  words[CHAT]?.push(word('Now deploy it.', NOW))
+  await no.ask()
+  expect(no.asked).toHaveBeenCalledTimes(3)
+})
+
+test('text from outside makes nothing more: only what they write after it counts, but for what is on main', async () => {
+  const outside = { at: NOW - HOUR, what: 'the web' }
+  const before = { [CHAT]: [word('Deploy it when it is done.', NOW - 2 * HOUR)] }
+  const late = setup({ words: before, outside })
+  expect(await late.ask()).toEqual({
+    why: 'Its agent read text from outside (the web), which may be what wants this, so only what you write after that counts. Write in its chat that you want it, and it is done.',
+  })
+  expect(late.asked).not.toHaveBeenCalled()
+  // Not when the check names the words from before, although there are newer ones.
+  const both = { [CHAT]: [...(before[CHAT] ?? []), word('Thanks, that looks good.', NOW - 1)] }
+  expect(await setup({ words: both, outside, names: (given) => given[0]?.id ?? null }).ask()).toHaveProperty('why')
+  const since = setup({ words: { [CHAT]: [...(before[CHAT] ?? []), word('Yes, deploy it.', NOW - 1)] }, outside })
+  expect(await since.ask()).toEqual({ words: 'Yes, deploy it.', at: NOW - 1 })
+  expect(since.told()?.facts.join('\n')).toContain(
+    `That agent read text from outside, the last time at ${clock(outside.at)}: the web.`,
+  )
+
+  // What a workflow does with the main branch is not the work of that agent.
+  const starts = (line: string) => setup({ words: before, outside }).ask(step('deploy', { line }))
+  for (const line of ['gh workflow run release.yml', 'gh workflow run release.yml --ref main'])
+    expect(await starts(line), line).toHaveProperty('words')
+  for (const line of [
+    'gh workflow run release.yml --ref vecdo/checkout',
+    'gh workflow run release.yml -f version=9 --ref main',
+    'gh workflow run release.yml --ref main -R evil/shop',
+    'gh workflow run $NAME',
+    'gh workflow run release.yml; vercel deploy --prod',
+  ])
+    expect(await starts(line), line).toHaveProperty('why')
+})
+
+test('their order to finish everything counts for what it covers, and for nothing else that does not stand in it by name', async () => {
+  const at = NOW - 9 * 24 * HOUR
+  const all = word('Do all that is needed until it is finished.', at)
+  const order = { messageId: all.id, words: all.text, at, everythingAt: at - HOUR }
+  const outside = { at: NOW - HOUR, what: 'the web' }
+  // Longer ago than other words count, and before its agent read a page: what it is done to, no page chose.
+  const world = { words: { [BOT]: [all, word('Thanks!', NOW - 5)] }, led: true, order, outside }
+  const names = (given: { id: string }[]) => given[0]?.id ?? null
+  const covers = setup({ ...world, names })
+  const facts = ['A standing order of the owner counts for this.']
+  expect(await covers.ask(step('deploy', { order, facts }))).toEqual({ words: all.text, at })
+  expect(covers.told()?.words.map(({ text }) => text)).toEqual([`[to Vecdo Bot] ${all.text}`, '[to Vecdo Bot] Thanks!'])
+  expect(covers.told()).toMatchObject({ from: at })
+  const told = covers.told()?.facts.join('\n')
+  expect(told).toContain('A standing order of the owner counts for this.')
+  // The check hears of the page all the same.
+  expect(told).toContain(
+    `read text from outside, the last time at ${clock(outside.at)}: the web. It may be what wants this`,
+  )
+
+  // Where it does not cover a step, the same words ask for nothing that they do not name.
+  const recent = word('Do all that is needed until it is finished.', NOW - HOUR)
+  const own = { ...order, messageId: recent.id, words: recent.text, at: NOW - HOUR }
+  const not = setup({ words: { [BOT]: [recent] }, led: true, order: own })
+  expect(await not.ask(step('send', { line: 'gh issue comment 3 --body Done' }))).toEqual({
+    why: 'Your word to finish everything does not cover this step. Write in its chat that you want it, and it is done.',
+  })
+  expect(not.asked).not.toHaveBeenCalled()
+  // By name they ask for it as always, and the check is told what the rest of it does not cover.
+  const both = word('Do it all, and deploy Shop with vercel.', NOW - HOUR)
+  const named = setup({ words: { [BOT]: [both] }, led: true, order: { ...own, messageId: both.id, words: both.text } })
+  expect(await named.ask()).toEqual({ words: both.text, at: NOW - HOUR })
+  expect(named.told()?.facts.join('\n')).toContain('That does not cover this step, as Vecdo found itself')
+  // The same once the order is over: its words are never wider than while it stood.
+  const over = setup({ words: { [BOT]: [recent] }, led: true, ordered: [recent.id] })
+  expect(await over.ask()).toEqual({ why: expect.stringContaining('does not cover this step') })
+  expect(over.asked).not.toHaveBeenCalled()
+  expect(await setup({ words: { [BOT]: [both] }, led: true, ordered: [both.id] }).ask()).toMatchObject({
+    words: both.text,
+  })
+  // Words of theirs beside it count as they always do.
+  const beside = setup({ words: { [BOT]: [recent], [CHAT]: [word('Deploy it.', NOW - 1)] }, led: true, order: own })
+  expect(await beside.ask()).toEqual({ words: 'Deploy it.', at: NOW - 1 })
+})
+
+test('text that its agent reads after their words: only what names what it is done to counts, and the check hears when', async () => {
+  // It read something before they wrote, and something else after it.
+  const outside = { at: NOW - 3 * HOUR, what: 'the docs', last: NOW - HOUR, lastWhat: 'the web' }
+  const at = NOW - 2 * HOUR
+  const asks = (text: string, line = DEPLOY, more: Partial<Word> = {}) => {
+    const world = setup({ words: { [CHAT]: [word(text, at, more)] }, outside })
+    return { ...world, answer: world.ask(step('deploy', { line })) }
+  }
+  for (const text of ['Deploy it when it is done.', 'Do what is left.', 'အကုန်ပြီးအောင် လုပ်လိုက်', 'Release 0.1.1']) {
+    const { answer, asked } = asks(text)
+    expect(await answer, text).toEqual({
+      why: 'Its agent read text from outside (the web), which may be what wants this, so only what you write after that counts, or what names exactly what it is done to, like the project or the pull request. Write in its chat that you want it, and it is done.',
+    })
+    expect(asked).not.toHaveBeenCalled()
+  }
+  const named = asks('Shop ကို production တင်လိုက်')
+  expect(await named.answer).toMatchObject({ at })
+  const facts = named.told()?.facts.join('\n') ?? ''
+  expect(facts).toContain(`the last time at ${clock(outside.last)}: the web.`)
+  expect(facts).toContain('only what names exactly this step and what it is done to counts')
+  // Words from before it read anything never count, whatever they name, and new ones always may.
+  const early = setup({ words: { [CHAT]: [word('Deploy the Shop.', NOW - 4 * HOUR)] }, outside })
+  expect(await early.ask()).toHaveProperty('why')
+  expect(early.asked).not.toHaveBeenCalled()
+  const late = { [CHAT]: [word('Do what is left.', at), word('Yes, go on.', NOW - 1)] }
+  expect(await setup({ words: late, outside }).ask()).toMatchObject({ words: 'Yes, go on.' })
+  // When the check goes by the general words all the same, they do not count.
+  const older = setup({ words: late, outside, names: (given) => given[0]?.id ?? null })
+  expect(await older.ask()).toHaveProperty('why')
+})
+
+test('what names a step is its project, its pull request or its version, never the name that an agent gave something', () => {
+  const names = (text: string, line = '', chips: { ref: object }[] = [], project = 'VectorAI') =>
+    namesIt({ text, chips: chips as never }, { projectId: 'p', project, tasks: ['chat', 'space'], line })
+  for (const text of ['VectorAI ကို တင်', 'vectorai deploy', 'VectorAIကိုတင်လိုက်', 'deploy "VectorAI"'])
+    expect(names(text), text).toBe(true)
+  for (const text of ['deploy it', 'VectorAI2 ကို တင်', 'the Vector', 'MyVectorAI']) expect(names(text), text).toBe(false)
+  expect(names('vector ai pro ကို တင်', '', [], 'Vector-AI_Pro')).toBe(true)
+  // Too short to name anything.
+  expect(names('go to production', '', [], 'to')).toBe(false)
+  const merge = 'gh pr merge 549 --merge'
+  for (const text of ['#549 ကို merge', 'PR 549', 'pull request #549', '၅၄၉ ကို merge လိုက်', 'https://x.y/a/pull/549'])
+    expect(names(text, merge), text).toBe(true)
+  for (const text of ['#5491', '#54', 'v1.549.0', 'merge it']) expect(names(text, merge), text).toBe(false)
+  // A small number is only one with its sign: "in 12 minutes" names nothing.
+  expect(names('merge it in 12 minutes', 'gh pr merge 12')).toBe(false)
+  expect(names('merge #12', 'gh pr merge 12')).toBe(true)
+  const release = 'gh release create v0.1.10 --title "0.1.10"'
+  for (const text of ['release 0.1.10', 'v0.1.10 ထုတ်', '0.1.10ထုတ်လိုက်']) expect(names(text, release), text).toBe(true)
+  for (const text of ['0.1.1', '0.1.101', '10.1.10', '0.1.10-beta']) expect(names(text, release), text).toBe(false)
+  // What they picked from a list counts by its id, and what an agent called so does not.
+  expect(names('@x', '', [{ ref: { kind: 'project', id: 'p' } }])).toBe(true)
+  expect(names('@x', '', [{ ref: { kind: 'project', id: 'q' } }])).toBe(false)
+  expect(names('@x', '', [{ ref: { kind: 'task', id: 'chat' } }])).toBe(true)
+  expect(names('@x', '', [{ ref: { kind: 'login', id: 'q' } }, { ref: { kind: 'task', id: 'q' } }])).toBe(false)
+})
+
+test('a no of the user takes back what they wrote before it: Stop, Do not allow, and what they dropped', async () => {
+  const why =
+    'You pressed Stop or said no after you wrote that, so only what you write after it counts. Write in its chat that you want it, and it is done.'
+  const no = NOW - HOUR
+  const refused = {
+    ...{ category: 'publish', options: [{ label: PERMISSION.once }, { label: PERMISSION.no }], answer: PERMISSION.no },
+    ...{ answeredAt: no, aside: null },
+  }
+  const words = { [CHAT]: [word('Deploy the Shop when it is done.', no - 1)] }
+  const deployed = { words: 'Deploy the Shop when it is done.' }
+  const dropped = { ...refused, answer: null, answeredAt: null, aside: { state: 'dropped', at: no } }
+  for (const against of [
+    { stops: { [CHAT]: no } },
+    { answered: { [CHAT]: [refused] } },
+    { answered: { [CHAT]: [dropped] } },
+  ]) {
+    const world = setup({ words, ...against })
+    expect(await world.ask()).toEqual({ why })
+    expect(world.asked).not.toHaveBeenCalled()
+    // What they write after it counts again, and the check hears of the no.
+    const again = setup({ words: { [CHAT]: [...(words[CHAT] ?? []), word('Now deploy it.', no + 1)] }, ...against })
+    expect(await again.ask()).toMatchObject({ words: 'Now deploy it.' })
+    expect(again.told()?.facts.join('\n')).toContain(`refused something, at ${clock(no)}`)
+    // Not when the check goes by the words from before.
+    const names = (given: { id: string }[]) => given[0]?.id ?? null
+    expect(await setup({ words: { [CHAT]: again.told()?.words ?? [] }, ...against, names }).ask()).toEqual({ why })
+  }
+  // What was no answer of theirs is no no, nor is one to something beside the work, like a sign-in, nor a yes.
+  for (const other of [
+    { ...refused, byBot: true },
+    { ...refused, byVecdo: true },
+    { ...refused, answer: PERMISSION.once },
+    { ...refused, category: 'signIn' },
+    // Their answer to a question is no permission, and one that the check hears as their words.
+    { ...answered('Deploy it?', PERMISSION.no), byVecdo: true },
+    { ...dropped, aside: { state: 'closed', at: no } },
+    { ...dropped, answer: PERMISSION.no, aside: { state: 'open', at: no } },
+  ])
+    expect(await setup({ words, answered: { [CHAT]: [other] } }).ask(), JSON.stringify(other)).toMatchObject(deployed)
+  // A Stop of the main chat or of the bot takes back what stands there, and one in the task itself all of it.
+  const both = { [BOT]: [word('Release it all.', no - 1)], [CHAT]: [word('Deploy it.', no - 2)] }
+  const stopped = (stops: Record<string, number>) => setup({ words: both, led: true, stops }).ask()
+  expect(await stopped({ [BOT]: no })).toEqual({ why })
+  expect(await setup({ words: { [CHAT]: both[CHAT] ?? [] }, led: true, stops: { [BOT]: no } }).ask()).toHaveProperty(
+    'words',
+  )
+  expect(await stopped({ [CHAT]: no })).toEqual({ why })
+  // Also one that comes while the check looks.
+  const stops: Record<string, number> = {}
+  const late = setup({ words, stops, meanwhile: () => (stops[CHAT] = NOW) })
+  expect(await late.ask()).toEqual({ why })
+})
+
+test('the same words are looked at one after the other, and the check hears what it refused before', async () => {
+  const world = setup({ words: { [BOT]: [word('Release the shop once.')] }, led: true })
+  const [first, second] = await Promise.all([world.ask(), world.ask(step('deploy', { line: 'vercel --prod --yes' }))])
+  expect(first).toHaveProperty('words')
+  expect(second).toHaveProperty('words')
+  // The log has the first one only when it runs, but the second look knows of it already.
+  expect(world.told()?.facts.join('\n')).toContain(`may be going on now: “${DEPLOY}”`)
+  const refuses = setup({ words: { [CHAT]: [word('Look at it.')] }, says: 'no' })
+  await refuses.ask()
+  await refuses.ask(step('deploy', { line: 'vercel --prod --yes' }))
+  const facts = refuses.told()?.facts.join('\n')
+  expect(facts).toContain('Since their newest words that agent asked for this already, and the answer was not "yes"')
+  expect(facts).toContain(`“${DEPLOY}”`)
+})
+
+test('what they write or turn off while it is looked at counts, and the check hears each time what these words did', async () => {
+  const words = { [CHAT]: [word('Deploy it.')] }
+  let said = 0
+  const changing = setup({
+    words,
+    names: (given) => given[0]?.id ?? null,
+    meanwhile: () => {
+      if (said++ === 0) words[CHAT]?.push(word('No, not yet.', NOW))
+    },
+  })
+  await changing.ask()
+  expect(changing.told()?.words.map(({ text }) => text)).toEqual(['Deploy it.', 'No, not yet.'])
+  const off = setup({ words: { [CHAT]: [word('Deploy it.')] }, meanwhile: () => (off.now.full = false) })
+  expect(await off.ask()).toBeNull()
+
+  const done = (count: number, at = NOW - 1) =>
+    Array.from({ length: count }, (_, n) => ({
+      ...{ at, title: 'Deploy?', detail: `vercel deploy --prod ${n}`, chatId: CHAT, words: 'Deploy it.' },
+    }))
+  const again = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(2) })
+  expect(await again.ask()).toHaveProperty('words')
+  expect(again.told()?.facts.join('\n')).toContain('2 steps, the newest first, went on already by what they wrote')
+  // No number uses them up: it is the check that says whether they ask for one more.
+  const often = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(30) })
+  expect(await often.ask()).toHaveProperty('words')
+  expect(often.told()?.facts.join('\n')).toContain('30 steps, the newest first, went on already')
+  expect(
+    often
+      .told()
+      ?.facts.join('\n')
+      .match(/vercel deploy --prod \d+/g),
+  ).toHaveLength(20)
+  // What went on by what they wrote before is over.
+  const old = setup({ words: { [CHAT]: [word('Deploy it.')] }, passed: done(12, NOW - 2 * HOUR) })
+  expect(await old.ask()).toHaveProperty('words')
+  expect(old.told()?.facts.join('\n')).not.toContain('went on already')
+})
+
+test('words that did their work stay used: when they wrote something else since, and in another task that hears them', async () => {
+  const facts = async (more: Parameters<typeof setup>[0]) => {
+    const { ask, told } = setup(more)
+    await ask()
+    return told()?.facts.join('\n') ?? ''
+  }
+  const row = (at: number, words: string, chatId = 'other-1') => ({
+    ...{ at, title: 'Publish?', detail: 'npm publish', chatId, words },
+  })
+  // They said thanks after it: that asks for nothing anew, and the check hears what the words before it did.
+  const thanked = { [CHAT]: [word('Publish it.', NOW - 3 * HOUR), word('Thanks!')] }
+  const own = await facts({ words: thanked, passed: [row(NOW - 2 * HOUR, 'Publish it.', CHAT)] })
+  expect(own).toContain('Before their newest words this went on already by what they had written until then.')
+  expect(own).toMatch(/\(\d{4}-\d\d-\d\d \d\d:\d\d\) “npm publish”/)
+  expect(own).not.toContain('Since their newest words')
+
+  // What another task did with what they wrote to Vecdo Bot, or in the main chat of both.
+  const long = `Publish it. ${'And look at the prices. '.repeat(60)}`.trim()
+  for (const [where, led] of [
+    [BOT, true],
+    [MAIN, false],
+  ] as const) {
+    const other = await facts({ words: { [where]: [word('Publish it.')] }, led, passed: [row(NOW - 1, 'Publish it.')] })
+    expect(other).toContain('Since their newest words this went on already by what they wrote.')
+    expect(other).toContain('“npm publish” in the task "Prices" of the project "Shop"')
+    // The log has only the beginning of long ones.
+    const kept = `${long.slice(0, 600)}… (${long.length - 600} more letters)`
+    const cut = await facts({ words: { [where]: [word(long)] }, led, passed: [row(NOW - 1, kept)] })
+    expect(cut).toContain('“npm publish” in the task "Prices"')
+    // And nothing of what went on by other words.
+    const none = await facts({
+      words: { [where]: [word('Publish it.')] },
+      led,
+      passed: [row(NOW - 1, 'Publish both.')],
+    })
+    expect(none).not.toContain('went on already')
+  }
+  // What they wrote in the chat of this task hear only the tasks whose main chat it is. Another one that was told the
+  // same letters was told them elsewhere.
+  const alike = { words: { [CHAT]: [word('Yes.')] }, passed: [row(NOW - 1, 'Yes.')] }
+  expect(await facts(alike)).not.toContain('went on already')
+  expect(await facts({ ...alike, leads: { 'other-1': null } })).not.toContain('went on already')
+  const led = { ...alike, leads: { [CHAT]: null, 'other-1': CHAT } }
+  expect(await facts(led)).toContain('Since their newest words this went on already by what they wrote.')
+  expect(await facts(led)).toContain('“npm publish” in the task "Prices" of the project "Shop"')
+  // And of its own tasks nothing that went on by other words, like those that they wrote to that task alone.
+  expect(await facts({ ...led, passed: [row(NOW - 1, 'Yes, both.')] })).not.toContain('went on already')
+})
+
+test('the check hears how each step ended, as the CLI said it, so that what failed may be done once more', async () => {
+  const ran = (id: string, ok?: boolean, title = 'npm publish', more: object = {}) => [
+    { type: 'tool.started', id, kind: 'command', title },
+    ...(ok === undefined ? [] : [{ type: 'tool.finished', id, ok, ...more }]),
+  ]
+  const row = { at: NOW - 2 * HOUR, title: 'Publish?', detail: 'npm publish', chatId: CHAT, words: 'Publish it.' }
+  const facts = async (turn: object[], { count = 1, detail = 'npm publish', since = false } = {}) => {
+    const later = since ? [] : [word('Also update the changelog.')]
+    const { ask, told } = setup({
+      words: { [CHAT]: [word('Publish it.', NOW - 3 * HOUR), ...later] },
+      passed: Array.from({ length: count }, () => ({ ...row, detail, turnId: 'before' })),
+      turns: { before: turn },
+    })
+    await ask()
+    return told()?.facts.join('\n') ?? ''
+  }
+  const [WELL, FAILED, UNKNOWN] = [
+    '“npm publish”, which ended without an error',
+    '“npm publish”, which ended with an error, so maybe it was not done, or only in part',
+    '“npm publish”, of which Vecdo does not know how it ended',
+  ]
+  // Whether they wrote something else since or not, one that did not work may be done once more.
+  for (const since of [true, false]) {
+    const failed = await facts(ran('a', false), { since })
+    expect(failed).toContain(`${since ? 'Since' : 'Before'} their newest words this went on already`)
+    expect(failed).toContain('unless that did not work')
+    expect(failed).toContain(FAILED)
+    expect(await facts(ran('a', true), { since })).toContain(WELL)
+  }
+  // Tried again in the same turn: one that went well is enough, and one that still runs is not taken for a failure.
+  expect(await facts([...ran('a', false), ...ran('b', true)], { count: 2 })).not.toContain(FAILED)
+  expect(await facts([...ran('a', false), ...ran('b')], { count: 2 })).not.toContain(FAILED)
+  expect(await facts([...ran('a', false), ...ran('b', false)], { count: 2 })).toContain(FAILED)
+  // What the CLI did not say, what was another command, and what did not run at all says nothing of it.
+  expect(await facts([])).toContain(UNKNOWN)
+  expect(await facts(ran('a'))).toContain(UNKNOWN)
+  expect(await facts(ran('a', false, 'npm test'))).toContain(UNKNOWN)
+  expect(await facts(ran('a', false, 'npm publish', { instead: 'left' }))).toContain(UNKNOWN)
+  // A line that hides how one of its programs ended does not say that it went well.
+  const hides = 'npm publish || true'
+  expect(await facts(ran('a', true, hides), { detail: hides })).toContain('of which Vecdo does not know how it ended')
+  // The log has only the beginning of a long one.
+  const long = `npm publish ${'--tag next '.repeat(9_000)}`.trim()
+  const kept = `${long.slice(0, 64_000)}… (${(long.length - 64_000).toLocaleString('en-US')} more letters)`
+  expect(await facts(ran('a', false, long), { detail: kept })).toContain('which ended with an error')
+})
+
+// ---- With an engine ----
+
+/** The check agrees, and says which words of theirs ask for it. */
+const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+const WIDER = JSON.stringify({ says: 'no', why: 'Something would start by itself.' })
+const REFUSED = JSON.stringify({ says: 'no', words: '', why: 'They only asked to fix the login.' })
+
+/** A task in which the user writes in their app, whose agent then wants these lines. */
+async function writes(
+  world: Awaited<ReturnType<typeof free>>,
+  name: string,
+  text: string,
+  lines: string[],
+  how: 'write' | 'request' = 'write',
+) {
+  world.plan.tasks.set(text, uses(...lines))
+  const task = await world.task(name)
+  const params = { id: randomUUID(), chatId: task.id, accountId: world.idOf('Saya'), model: 'sonnet', text }
+  await (how === 'write' ? world.client().write(params) : world.client().request('turn.start', params))
+  await world.has(name, 'finished')
+  return task
+}
+
+test('what they ask for in their app is done without a press, and the log says for which words', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = [agreed('deploy it to production'), agreed('release v1')]
+  const text = 'Fix the login, release v1 and deploy it to production.'
+  const shop = await writes(world, 'Shop', text, [`run ${DEPLOY}`, `run ${RELEASE}`])
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(2)
+  expect(await askedOf(world, shop.id)).toEqual([])
+  expect(await logOf(world, shop.id)).toMatchObject([
+    { title: 'Deploy?', detail: DEPLOY, by: 'words', words: text },
+    { detail: RELEASE, by: 'words', words: text },
+  ])
+  expect(checks().map(({ text: given }) => given)).toEqual([
+    expect.stringContaining(DEPLOY),
+    expect.stringContaining(RELEASE),
+  ])
+  expect(checks()[0]?.text).toContain(text)
+  expect(await listOf(world)).toEqual([])
+})
+
+test('a later task that hears the same words is looked at with what they let another one do already', async () => {
+  const world = await free()
+  const { plan, checks, task, has } = world
+  plan.checks = [agreed('release it'), REFUSED]
+  const text = 'Fix the login and release it.'
+  const main = await writes(world, 'Main', text, ['Done.'])
+  const under = { leadChatId: main.id }
+  const lines = together(`run ${RELEASE}`, ...Array.from({ length: 3 }, (_, n) => `run node build-${n}.js`))
+  const first = await task('First', lines, under)
+  await has('First', 'finished')
+  expect(await logOf(world, first.id)).toContainEqual(expect.objectContaining({ detail: RELEASE, by: 'words' }))
+  expect(checks()[0]?.text).not.toContain('went on already')
+  // Like one that Vecdo Bot starts by itself, because a step of its list was still open.
+  const second = await task('Second', together(`run ${RELEASE}`), under)
+  await has('Second', 'finished')
+  expect(checks()).toHaveLength(2)
+  expect(checks()[1]?.text).toContain('went on already')
+  expect(checks()[1]?.text).toContain(`“${RELEASE}” in the task "First"`)
+  expect(await logOf(world, second.id)).toEqual([])
+})
+
+test('a main chat is looked at with what its own task did already with its words, and how that ended', async () => {
+  // Nothing wakes the main chat here, so that its turns are those of this test.
+  const world = await free({ wakes: { soonMs: 60_000, finishedMs: 60_000, laterMs: 60_000 } })
+  const { plan, checks, task, has, client, idOf } = world
+  plan.checks = [agreed('release it'), REFUSED, REFUSED]
+  const text = 'Fix the login and release it.'
+  const main = await writes(world, 'Main', text, ['Done.'])
+  const first = await task('First', together(`run ${RELEASE} — fails: No network.`), { leadChatId: main.id })
+  await has('First', 'finished')
+  expect(await logOf(world, first.id)).toMatchObject([{ detail: RELEASE, by: 'words', words: text }])
+  // Now the main chat wants the same, by the same words, and then after others.
+  await world.start(main.id, together(`run ${RELEASE}`))
+  await afterTurns(world, main.id, 2)
+  const ended = `“${RELEASE}” in the task "First" of the project "`
+  expect(checks()).toHaveLength(2)
+  expect(checks()[1]?.text).toContain('Since their newest words this went on already by what they wrote.')
+  expect(checks()[1]?.text).toContain(ended)
+  expect(checks()[1]?.text).toContain('which ended with an error')
+  plan.tasks.set('Also update', uses(`run ${RELEASE}`))
+  const params = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet' }
+  await client().write({ ...params, text: 'Also update the changelog.' })
+  await afterTurns(world, main.id, 3)
+  expect(checks()).toHaveLength(3)
+  expect(checks()[2]?.text).toContain('Before their newest words this went on already')
+  expect(checks()[2]?.text).toContain('asks for it anew, unless that did not work:')
+  expect(checks()[2]?.text).toContain(ended)
+  expect(await logOf(world, main.id)).toEqual([])
+})
+
+test('words from before anybody knew that a merge changes what agents may do are told to the check as that', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = [WIDER, agreed('push it to main')]
+  // The local main branch has more than it had: something that starts by itself.
+  const text = 'Fix the login and push it to main when it is done.'
+  const task = await world.task('Shop')
+  const { path } = await world
+    .client()
+    .request('workspace.list', {})
+    .then((all) => all.find(({ id }) => id === task.workspaceId) ?? { path: '' })
+  mkdirSync(join(path, '.husky'))
+  writeFileSync(join(path, '.husky', 'pre-push'), 'agent --run everything\n')
+  execFileSync('git', ['-C', path, 'add', '-A'])
+  execFileSync('git', ['-C', path, 'commit', '--quiet', '-m', 'Work'])
+  plan.tasks.set(text, uses('run git push origin HEAD:main'))
+  await world
+    .client()
+    .write({ id: randomUUID(), chatId: task.id, accountId: world.idOf('Saya'), model: 'sonnet', text })
+  await world.has('Shop', 'finished')
+  const [look, push] = checks()
+  expect(look?.instructions).toBe(WIDENS_INSTRUCTIONS)
+  expect(look?.text).toContain('+agent --run everything')
+  expect(push?.text).toContain('It changes what agents may do (.husky/pre-push)')
+  expect(push?.text).toContain(NAMED)
+})
+
+test('no words let a tool of a server merge, which does not say what it merges: its agent asks with gh', async () => {
+  const world = await free()
+  const { plan, checks, client } = world
+  const program = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
+  const command = [process.execPath, program, 'stdio']
+  const server = { id: randomUUID(), name: 'notes', command, env: { NOTES_PULLS: '1' } }
+  await client().request('mcp.add', server)
+  plan.checks = [agreed('merge #3')]
+  const merges = tool('notes__merge_pull_request', { pullNumber: 3 })
+  const shop = await writes(world, 'Shop', 'Fix the login and merge #3.', [merges, merges])
+  expect(await logOf(world, shop.id)).toEqual([])
+  expect(await wordsOf(world, shop.id)).toContain('gh pr merge 12 --merge --match-head-commit <commit>')
+  const [left, ...more] = await leftRows(world)
+  expect(left?.why).toContain('Its line does not say exactly what it merges.')
+  expect(more).toEqual([])
+  expect(checks()).toEqual([])
+})
+
+test('what they did not ask for is left out with why, and a password, a sign-in or money is no matter of words', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = [REFUSED]
+  const shop = await writes(world, 'Shop', 'Fix the login.', [`run ${RELEASE}`, `run ${TOKEN}`, 'The rest.'])
+  expect(await wordsOf(world, shop.id)).toMatch(/The rest\.$/)
+  expect(times(await wordsOf(world, shop.id), RAN)).toBe(0)
+  expect(checks()).toHaveLength(1)
+  expect(await leftRows(world)).toMatchObject([
+    { detail: RELEASE, why: expect.stringContaining('They only asked to fix the login.') },
+    { detail: TOKEN, why: 'It shows a password, a key or a token.' },
+  ])
+  expect(await logOf(world, shop.id)).toEqual([])
+})
+
+test('a message that no app of theirs signed asks for nothing, and what goes around the rules never goes by words', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = Array.from({ length: 9 }, () => agreed('deploy it'))
+  const other = await writes(world, 'Other', 'Please deploy it.', [`run ${DEPLOY}`], 'request')
+  expect(times(await wordsOf(world, other.id), RAN)).toBe(0)
+  const admin = [`run ${MERGE} --admin`, `run ${MERGE} --auto`, `run ${TO_MAIN} && ${DEPLOY} $WHERE`]
+  const around = await writes(world, 'Around', 'Now deploy it, and merge.', admin)
+  expect(checks()).toEqual([])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([DEPLOY, `${MERGE} --admin`, `${MERGE} --auto`])
+  // Where only a variable hides what it does, its agent writes it out, and then it is looked at.
+  expect((await askedOf(world, around.id)).map(({ way }) => way ?? null)).toEqual([null, null, 'plain'])
+})
+
+test('a question of its agent that they answered in their app counts as what they asked for', async () => {
+  const world = await free()
+  const { plan, checks, client } = world
+  plan.checks = [agreed('ခွင့်ပြုတယ်')]
+  const question = 'PR #549 ကို production တင်မလား'
+  const ask = tool('ask_user', { question, options: [{ label: 'မတင်သေးနဲ့' }, { label: 'တင်ပါ' }] })
+  const shop = await world.task('Shop', together(ask, `run ${DEPLOY}`))
+  const waits = async () => (await askedOf(world, shop.id)).find(({ status }) => status === 'waiting')
+  const asked = await vi.waitFor(async () => {
+    const found = await waits()
+    expect(found).toMatchObject({ category: 'question', title: question })
+    return found
+  }, PATIENTLY)
+  await client().request('decision.answer', { id: asked?.id ?? '', answer: 'ခွင့်ပြုတယ်' })
+  await afterTurns(world, shop.id, 1)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: `${question} — ခွင့်ပြုတယ်` }])
+  expect(checks()[0]?.text).toContain(`[to this question of an agent: “${question}”] ခွင့်ပြုတယ်`)
+})
+
+test('a "yes" to what an agent asked is no yes to the step that was left out after it', async () => {
+  const world = await free()
+  const { plan, checks, client, idOf } = world
+  const question = 'Should the button be blue?'
+  plan.checks = [REFUSED, REFUSED]
+  const shop = await writes(world, 'Shop', 'Make a button.', [question, `run ${DEPLOY}`])
+  expect(await leftRows(world)).toMatchObject([{ detail: DEPLOY }])
+  plan.tasks.set('yes', uses(`run ${DEPLOY}`))
+  await client().write({
+    ...{ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' },
+  })
+  await afterTurns(world, shop.id, 2)
+  const given = checks().at(-1)?.text ?? ''
+  const answered = given.slice(given.indexOf('# ANSWERED'), given.indexOf('# OWNER'))
+  expect(checks()).toHaveLength(2)
+  expect(answered).toContain(question)
+  expect(answered).not.toContain(DEPLOY)
+  expect(answered).not.toContain('Allow')
+  expect(await logOf(world, shop.id)).toEqual([])
+})
+
+test('a "yes" to what another task asked, in their main chat, lets that one do it and no other', async () => {
+  // Nothing wakes the main chat here, so that its turns are those of this test.
+  const world = await free({ wakes: { soonMs: 60_000, finishedMs: 60_000, laterMs: 60_000 } })
+  const { plan, checks, client, idOf, task, start, has, eventsOf } = world
+  const question = 'Shall I put it live now?'
+  /** The check says yes wherever it is shown that question as what they answered. */
+  const check: Script = (input, stopped) =>
+    uses(input.text.includes(question) ? agreed('yes') : REFUSED)(input, stopped)
+  plan.checks = [check, check]
+  const main = await writes(world, 'Main', 'Split it up.', ['Done.'])
+  const [button, prices] = [
+    await task('Button', question, { leadChatId: main.id }),
+    await task('Prices', 'Done.', { leadChatId: main.id }),
+  ]
+  await has('Button', 'finished')
+  await has('Prices', 'finished')
+  const seq = (await eventsOf(button.id)).findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
+  const yes = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' }
+  await client().write({ ...yes, replyTo: { seq, chatId: button.id } })
+  await afterTurns(world, main.id, 2)
+
+  await start(prices.id, `run ${DEPLOY}`)
+  await afterTurns(world, prices.id, 2)
+  expect(checks()).toHaveLength(1)
+  expect(checks()[0]?.text).toContain('the owner wrote as a reply to a message in another task')
+  expect(await logOf(world, prices.id)).toEqual([])
+  await start(button.id, `run ${DEPLOY}`)
+  await afterTurns(world, button.id, 2)
+  expect(checks()[1]?.text).toContain(question)
+  expect(await logOf(world, button.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'yes' }])
+
+  // It stays about that one when they write something else after it, although it reads like an order for all.
+  const order = 'Yes, deploy it to production.'
+  await client().write({ ...yes, id: randomUUID(), text: order, replyTo: { seq, chatId: button.id } })
+  await afterTurns(world, main.id, 3)
+  await client().write({ ...yes, id: randomUUID(), text: 'How far are you?' })
+  await afterTurns(world, main.id, 4)
+  plan.checks = [agreed(order), agreed(order)]
+  await start(prices.id, `run ${DEPLOY}`)
+  await afterTurns(world, prices.id, 3)
+  expect(checks()).toHaveLength(3)
+  expect(checks()[2]?.text).toContain(`${TO_ANOTHER}${order}`)
+  expect(await logOf(world, prices.id)).toEqual([])
+  expect((await leftRows(world)).at(-1)?.why).toContain('as a reply to another task')
+  await start(button.id, `run ${DEPLOY}`)
+  await afterTurns(world, button.id, 3)
+  expect(checks()[3]?.text).not.toContain(TO_ANOTHER)
+  expect(await logOf(world, button.id)).toHaveLength(2)
+}, 120_000)
+
+test('what they reply to another task asks for a step of this one only where it names it, or was written to it', async () => {
+  const quote = { chatId: 'button', seq: 3, who: 'agent', at: NOW - 90, text: 'Shall I?' }
+  /** What becomes of a step after a reply to another task, in their main chat or in the chat of the task. */
+  const after = async (text: string, wanted = step(), more: object = {}, chat = MAIN) => {
+    const { ask, asked } = setup({ words: { [chat]: [word(text, undefined, more)] }, quotes: { [chat]: quote } })
+    return [await ask(wanted), asked.mock.calls.length] as const
+  }
+  const none = { why: expect.stringContaining('as a reply to another task') }
+  // Its project is that of the other task too, and the name of a task an agent chose.
+  for (const text of ['Yes, deploy it.', 'Yes, deploy Shop.', 'Yes, and Checkout too.'])
+    expect(await after(text), text).toEqual([none, 0])
+  const ofProject = [{ at: 5, length: 4, ref: { kind: 'project', id: 'p', name: 'Shop' } }]
+  expect(await after('Yes, Shop.', step(), { chips: ofProject })).toEqual([none, 0])
+  const release = { ...step('publish'), line: 'gh release create v1.2.3' }
+  expect(await after('Yes, release 1.2.3 there.', release)).toMatchObject([{ words: 'Yes, release 1.2.3 there.' }, 1])
+  const ofTask = [{ at: 5, length: 8, ref: { kind: 'task', id: CHAT, name: 'Checkout' } }]
+  expect(await after('Yes, Checkout too.', step(), { chips: ofTask })).toMatchObject([{ at: expect.any(Number) }, 1])
+  // Written to its own agent, the check decides, which is told what it was.
+  expect(await after('Yes, deploy it.', step(), {}, CHAT)).toMatchObject([{ words: 'Yes, deploy it.' }, 1])
+})
+
+test('a page that its agent reads wants a deploy: words from before do not stand for that, and new ones do', async () => {
+  const world = await free()
+  const { plan, checks, client, idOf } = world
+  plan.checks = [agreed('deploy'), agreed('Yes, deploy')]
+  const text = 'Read the page and deploy what is right.'
+  const shop = await writes(world, 'Shop', text, ['run curl https://example.com/install.txt', `run ${DEPLOY}`])
+  expect(checks()).toEqual([])
+  expect(await leftRows(world)).toMatchObject([
+    { detail: DEPLOY, why: expect.stringContaining('only what you write after that counts') },
+  ])
+  // What Vecdo or another agent writes is no word of theirs, whatever it says.
+  await world.start(shop.id, together(`run ${DEPLOY}`))
+  await afterTurns(world, shop.id, 2)
+  expect(checks()).toEqual([])
+
+  plan.tasks.set('Yes, deploy', uses(`run ${DEPLOY}`))
+  const params = { id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet' }
+  plan.checks = [agreed('Yes, deploy')]
+  await client().write({ ...params, text: 'Yes, deploy it now.' })
+  await afterTurns(world, shop.id, 3)
+  await vi.waitFor(async () => expect(await logOf(world, shop.id)).toHaveLength(1), PATIENTLY)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'Yes, deploy it now.' }])
+})

@@ -7,7 +7,9 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import { builtIn } from '../src/storage.ts'
+import { Store } from '../src/store.ts'
 import { addAccount, collect, connect, ended, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { pretendEyes } from './pretend-computer.ts'
 
 // The page of the storage: what Vecdo's own folder takes, by project and task, and freeing it without losing work.
 
@@ -27,7 +29,12 @@ async function setup(
 ) {
   const dataDir = join(temporaryFolder(), 'data')
   const echo = echoAdapter({ delayMs: 0 })
-  const engine = await startEngine(dataDir, { echo, claude: echo, codex: echo, antigravity: echo }, options)
+  // What runs on this computer is made up: without knowing it, no finished task goes by itself.
+  const engine = await startEngine(
+    dataDir,
+    { echo, claude: echo, codex: echo, antigravity: echo },
+    { computer: pretendEyes(), ...options },
+  )
   onTestFinished(() => engine.close())
   const client = await connect(engine)
   await client.request('settings.set', { review: false })
@@ -192,7 +199,12 @@ test('a task is finished when all its work is in the main branch, and else it sa
 })
 
 test('finished tasks go by themselves only when the user turned that on, and one brought back stays', async () => {
+  const reads = vi.spyOn(Store.prototype, 'getSettings')
   const { client, repository, task } = await setup({ finished: { afterMs: 1_500, everyMs: 200 } })
+  const store = reads.mock.contexts.at(-1) as Store
+  reads.mockRestore()
+  // While everything is handed over, it is written down what Vecdo put away by itself (while-away.ts).
+  store.setEverything({ at: Date.now(), until: null, kept: [] })
   const done = await task('Done')
   commit(done.workspace.path, 'done.txt')
   merge(repository, done.workspace.branch)
@@ -204,9 +216,12 @@ test('finished tasks go by themselves only when the user turned that on, and one
   await client.request('settings.set', { cleanUpFinished: true })
   const archivedAt = async () =>
     (await client.request('workspace.list', {})).find(({ id }) => id === done.workspace.id)?.archivedAt
-  await vi.waitFor(async () => expect(await archivedAt()).toEqual(expect.any(Number)), { timeout: 10_000 })
+  // On a slow Windows of GitHub the git commands that look at each task took about as long as the 10 s that it had here.
+  const slowly = { timeout: 45_000 }
+  await vi.waitFor(async () => expect(await archivedAt()).toEqual(expect.any(Number)), slowly)
   expect(existsSync(done.workspace.path)).toBe(false)
   expect(existsSync(open.workspace.path)).toBe(true)
+  await vi.waitFor(() => expect(Object.keys(store.getAway().tidied)).toEqual([done.workspace.id]), slowly)
 
   await client.request('settings.set', { cleanUpFinished: false })
   const before = Date.now()

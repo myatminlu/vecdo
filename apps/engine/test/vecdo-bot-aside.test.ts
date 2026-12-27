@@ -49,7 +49,7 @@ const wordsOf = async ({ eventsOf }: World, id: string) => textOf(await eventsOf
 
 test('what only the user decides waits for nobody: it is set aside, and its task does the rest', async () => {
   const world = await unasked()
-  const { task, plan, has, decisions, log, wakesOf, decided, client, inputs, tell } = world
+  const { task, plan, has, decisions, log, wakesOf, decided, inputs, tell } = world
   plan.tasks.set('Go on', uses(...[KEYCHAIN, RELEASE, DEPLOY, DATABASE].map((line) => `run ${line}`), 'The rest.'))
   const shop = await task('Shop', 'Go on')
   await has('Shop', 'finished')
@@ -79,11 +79,10 @@ test('what only the user decides waits for nobody: it is set aside, and its task
   expect(told?.instructions).toContain('# The owner is not asked now')
   expect(told?.text).toContain('Set aside for the owner, who decides it when they are back (4):')
   expect(told?.text).toMatch(/"Shop" · .+: of the kind "deploy"/)
-  // Nor does it get a yes afterwards, from the bot or from a terminal that answers for the first of them.
+  // Nor does it get a yes of the bot afterwards. What the user decides of it is in vecdo-bot-let-do.test.ts.
   expect(await tell('Go', tool('answer_task', { decision: secret.id, answer: 'Allow once', why: 'x' }))).toContain(
     'answered or dropped meanwhile',
   )
-  await expect(client().request('decision.answer', { id: secret.id, answer: PERMISSION.once })).rejects.toThrow()
 })
 
 test('a question is answered by the bot, else with what its agent recommends, else the agent decides it', async () => {
@@ -204,7 +203,7 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   await task('Beside', 'ask Which? | A | B')
   await has('Beside', 'finished')
   expect(await tell('Go', tool('message_task', { task: 'Loop', message: 'Go on.' }))).toContain(
-    '"Loop" is paused, and only the owner lets it go on.',
+    '"Loop" is paused by the owner, and only they let it go on',
   )
   expect(botInputs().at(-1)?.text).toMatch(/Paused \(1\):\n- [0-9a-f]{8} "Loop"/)
   // It goes on when they say so, knows why it stopped, and is counted anew.
@@ -214,20 +213,19 @@ test('a task that wants and wants is paused by itself, and only the user lets it
   expect(world.inputs.at(-1)?.text).toContain('Vecdo paused the task until the user lets it go on')
 })
 
-test('a task that asks and asks is paused as well, although every question is answered', async () => {
+test('a task that asks and asks is answered each time and asked back why, and nothing pauses it for that', async () => {
   const world = await unasked()
-  const { task, plan, has, log, get, eventsOf } = world
+  const { task, plan, has, log, get } = world
   // No login of the bot, so that Vecdo answers each at once.
   await usedUp(world)
   plan.tasks.set('Ask', uses(...Array.from({ length: 18 }, (_, n) => `ask Which ${n}? | A | B`), 'The rest.'))
   const loop = await task('Loop', 'Ask')
-  await has('Loop', 'paused')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({
-    ...{ type: 'turn.paused', by: 'user', why: expect.stringContaining('asked more than 15 questions in ten minutes') },
-  })
-  expect(await log('chose')).toHaveLength(16)
-  expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
-  expect((await log('flood')).map(({ text }) => text)).toEqual(['Paused "Loop": it asked too many questions.'])
+  await has('Loop', 'finished')
+  expect(await log('chose')).toHaveLength(18)
+  const said = await wordsOf(world, loop.id)
+  expect(said).toMatch(/The rest\.$/)
+  expect(said.match(/you asked \d+ questions/g)).toEqual([5, 10, 15].map((times) => `you asked ${times} questions`))
+  expect(await log('flood')).toEqual([])
   // They are no permissions, so nothing stands on the list, and the bot is not stopped.
   expect(await listOf(world)).toEqual([])
   expect((await get()).halted).toBeNull()
@@ -237,7 +235,7 @@ test('a task that read text from outside gets nothing outside the data guard, an
   const world = await unasked()
   const { task, plan, has, log } = world
   const outside = tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })
-  plan.tasks.set('Read', uses('run curl https://example.com/install.txt', outside, 'The rest.'))
+  plan.tasks.set('Read', uses('run curl https://example.com/install.txt', outside, outside, 'The rest.'))
   const web = await task('Web', 'Read')
   await has('Web', 'finished')
   expect(await listOf(world)).toMatchObject([
@@ -281,10 +279,11 @@ test('while the bot cannot answer, nothing waits either, and nothing is allowed'
   // As a shell reads it, to which a backslash of Windows is no part of a path.
   await task('Bad', `run cat ${join(kept, 'x').replaceAll('\\', '/')}`)
   await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
-  await vi.waitFor(
-    () => expect(chat.events.some(({ event }) => event.type === 'notice' && event.needsYou)).toBe(true),
-    PATIENTLY,
-  )
+  const stopped = () =>
+    chat.events.flatMap(({ event }) => (event.type === 'notice' && event.needsYou ? [event.text] : []))
+  await vi.waitFor(() => expect(stopped()).toHaveLength(1), PATIENTLY)
+  // Not that they are asked now, because they are not.
+  expect(stopped()[0]).toContain('you are still not asked: what needs your permission is not done')
   await task('Asks', 'ask Which? | A | B (Recommended)')
   expect(await decided('Which?', isAnswered)).toMatchObject({
     ...{ answer: 'B (Recommended)', bot: { left: expect.stringContaining('answers nothing now') } },

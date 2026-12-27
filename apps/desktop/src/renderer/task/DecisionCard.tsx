@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -27,8 +28,11 @@ import { bridge } from '../engine.ts'
 import type { MenuRow } from '../parts/Menu.tsx'
 import { Button, CheckBox, Icon } from '../parts/parts.tsx'
 import { Viewer } from '../parts/Viewer.tsx'
+import { PermissionHere } from '../permission/FullPermission.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
+import { keysOf } from '../shell/shortcuts.ts'
+import { onMac, theTrash } from '../where.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
@@ -44,6 +48,7 @@ import {
   SCOPES,
   scopeNote,
   startingScope,
+  unansweredNote,
 } from './decisions.ts'
 import { useFileViewer } from './file-preview.ts'
 import { cardDraft, escapeFolds, focusAfter, forgetCardDraft, keepCardDraft, keptNote } from './fold.ts'
@@ -51,6 +56,7 @@ import { PageRow } from './PageRow.tsx'
 import type { Locator } from './paths.ts'
 import { LazyPicture, type Read, ShownFiles, useOrigins } from './ShownFiles.tsx'
 import { alsoShown, choicePictures, type PageBeside, type Shown, type ShownPage } from './shown.ts'
+import { Tried } from './Tried.tsx'
 import { elapsed } from './transcript.ts'
 
 /** The other decisions that wait, which the card goes through one at a time. */
@@ -152,11 +158,15 @@ export function DecisionCard({
   const consequence = permission
     ? (decision.consequence ?? (keptFirst ? undefined : CONSEQUENCES[decision.category]))
     : undefined
+  const here = useContext(PermissionHere)
+  const unanswered = unansweredNote(decision, {
+    ...{ minutes: here?.settings?.answerAfter, full: here?.isOn(decision.chatId) === true },
+  })
   const note =
     look === 'question'
       ? decision.options.length > 0
-        ? pickedNote(decision, picked, words)
-        : null
+        ? pickedNote(decision, picked, words, unanswered)
+        : unanswered
       : look === 'spend'
         ? 'Nothing more is spent before you answer.'
         : look === 'once'
@@ -239,6 +249,7 @@ export function DecisionCard({
         // One answer for the whole line: the question is about the most severe of what it does.
         <p className={styles.consequence}>Also in this command: {alsoInWords(decision)}</p>
       )}
+      {decision.tried && <Tried tried={decision.tried} />}
       {decider && <DeciderAdvice run={decider} />}
       {suggestion && <BotSuggestion suggestion={suggestion} />}
       <BotSays decision={decision} />
@@ -402,7 +413,11 @@ export function DecisionCard({
                   Clear
                 </Button>
               )}
-              <Button disabled={ready === null || sending} title="Send this answer · ⌘Return" onClick={sendPicked}>
+              <Button
+                disabled={ready === null || sending}
+                title={`Send this answer · ${keysOf('⌘Return', onMac)}`}
+                onClick={sendPicked}
+              >
                 {sending ? 'Sending…' : 'Send'}
               </Button>
             </>
@@ -802,6 +817,7 @@ function TrashCard({
     else next.add(path)
     setKept(next)
   }
+  const { trash, back } = theTrash()
   const move = () => onAnswer(kept.size === 0 ? PERMISSION.once : trashOnly(going.map(({ path }) => path)))
   return (
     <Card
@@ -816,19 +832,19 @@ function TrashCard({
       onOpenTask={onOpenTask}
       kept={keptNote(kept.size, words, 'unticked')}
     >
-      <span className={styles.kind}>Move to the Trash</span>
+      <span className={styles.kind}>Move to the {trash}</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
       <p className={styles.consequence}>
-        They go to the Trash, from where the Finder puts them back. Their space is free only when the Trash is emptied.
+        They go to the {trash}, from where {back} puts them back. Their space is free only when the {trash} is emptied.
       </p>
-      <ul className={styles.trash} aria-label="What goes to the Trash">
+      <ul className={styles.trash} aria-label={`What goes to the ${trash}`}>
         {items.map(({ path, bytes }, index) => (
           <li key={path}>
             <label className={styles.trashItem} htmlFor={`${decision.id}-${index}`}>
               <CheckBox
                 id={`${decision.id}-${index}`}
                 checked={!kept.has(path)}
-                label={`Move ${path} to the Trash`}
+                label={`Move ${path} to the ${trash}`}
                 onChange={(on) => toggle(path, on)}
               />
               <code className={styles.trashPath} title={path}>
@@ -845,8 +861,8 @@ function TrashCard({
         </Button>
         <Button disabled={going.length === 0} onClick={move}>
           {going.length === 0
-            ? 'Move to the Trash'
-            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the Trash`}
+            ? `Move to the ${trash}`
+            : `Move ${going.length === items.length && items.length > 1 ? 'all ' : ''}${known ? formatBytes(total) : going.length} to the ${trash}`}
         </Button>
       </Footer>
       <OwnAnswer hint="Or answer in your own words" words={words} onWords={setWords} onAnswer={onAnswer} />
