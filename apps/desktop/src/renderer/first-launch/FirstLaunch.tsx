@@ -347,7 +347,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
                       <span className={styles.needsName}>{AGENT_NAMES[agent.family]}</span> {codeHelp(signIn.answer)}
                     </p>
                   )}
-                  <SignInCode client={client} signIn={signIn} />
+                  <SignInCode client={client} signIn={signIn} agent={AGENT_NAMES[agent.family]} />
                 </div>
               )
             })}

@@ -33,6 +33,7 @@ import {
   lastWords,
   minutes,
   originOf,
+  signInCode,
   waitedInVain,
   withoutAddresses,
 } from '../agent-process.ts'
@@ -779,19 +780,6 @@ const toAgy = (back: URL) =>
 
 /** The same page for a sign-in with a code: it goes only to the page of Antigravity that shows the code. */
 export const isGoogleSignInForCode = (url: string): boolean => isGoogleSignIn(url, ({ href }) => href === CODE_PAGE)
-
-/**
- * The code as Google's page shows it, from what the user pasted: one line without spaces, so that nothing of it is more
- * than that one answer to agy. An address is none, like that of a page that did not load, which belongs to a sign-in
- * that has ended.
- */
-function signInCode(pasted: string): string {
-  const code = pasted.replace(/\s+/g, '')
-  if (/^(https?:|localhost|127\.)/i.test(code))
-    throw new RequestError('invalid', 'That is an address. Paste the code that the page shows after you signed in.')
-  if (!/^[\x21-\x7e]{4,2048}$/.test(code)) throw new RequestError('invalid', 'That is not the code of the page.')
-  return code
-}
 
 /**
  * Whether agy, in the guard, is reached on the port of its page by a program outside it, as the browser will be. It only

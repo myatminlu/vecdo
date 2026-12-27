@@ -45,7 +45,7 @@ const guard = hostGuard(windows)
 const adapters = {
   claude: new ClaudeAdapter({
     ...{ guard, historyDir: join(dataDir, 'history'), linkDir: join(dataDir, 'links') },
-    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir) },
+    ...{ checkDir: claudeCheckDir(dataDir), tmpDir: claudeTmpDir(dataDir), open: openInBrowser },
   }),
   codex: new CodexAdapter({ guard }),
   // On Windows agy signs in in the guard, from where it cannot open the browser: Vecdo opens Google's page.
