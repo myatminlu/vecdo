@@ -75,7 +75,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
   const calls: { method: string; id?: string; params: Record<string, unknown> }[] = []
   const waiting: { id: string; answer: (info: Account['info']) => void; fail: (message: string) => void }[] = []
   const never = new Set<string>()
-  /** How the sign-in of Antigravity gets its answer. */
+  /** How the sign-ins of Antigravity and Claude Code get their answer. */
   const how: { state: SignInState | null } = { state: null }
   const byId = (id: unknown) => accounts.find((account) => account.id === id)
   const answers: Record<string, (params: Record<string, unknown>) => unknown> = {
@@ -104,7 +104,7 @@ function engine({ missing = [], known = [] }: { missing?: Family[]; known?: Acco
       ),
     // The engine has to end a program for it: the screen never waits for that.
     'account.stopLogin': () => new Promise(() => {}),
-    'account.signInState': ({ id }) => (byId(id)?.family === 'antigravity' ? how.state : null),
+    'account.signInState': ({ id }) => (byId(id)?.family === 'codex' ? null : how.state),
   }
   const client = {
     request: async (method: string, params: Record<string, unknown>) => {
@@ -269,7 +269,26 @@ test('where the browser does not come back to Antigravity, the setup asks for th
   expect(holder.textContent).toContain('copy it and paste it here')
   // Only what helps the one that waits.
   expect(holder.textContent).not.toContain('cannot see what the browser shows')
-  expect(holder.querySelector('input[aria-label="Code of the sign-in page"]')).not.toBeNull()
+  expect(holder.querySelector('input[aria-label="Code of the sign-in page of Antigravity"]')).not.toBeNull()
+})
+
+test('where two agents wait side by side, the setup says of which one it asks', async () => {
+  const { client, asked, how, accounts } = engine()
+  const { holder, row } = await firstLaunch(client)
+  how.state = { by: 'browser', why: null }
+  await row('claude').press('Sign in')
+  await row('antigravity').press('Sign in')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1_100)))
+  const asks = [...holder.querySelectorAll('p')].filter((each) => each.textContent?.startsWith('Does the browser'))
+  expect(asks.map((each) => each.textContent)).toEqual([
+    'Does the browser show an error instead of coming back to Claude Code?',
+    'Does the browser show an error instead of coming back to Antigravity?',
+  ])
+  const button = asks[0]?.parentElement?.querySelector('button')
+  await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+  await act(async () => button?.click())
+  const claude = accounts.find(({ family }) => family === 'claude')
+  expect(asked('account.signInByCode').map(({ params }) => params)).toEqual([{ id: claude?.id }])
 })
 
 test('an install that failed is tried again or left out, and nothing waits for one that runs', async () => {

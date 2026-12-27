@@ -386,7 +386,7 @@ test('antigravity on Windows: the user goes on with a code, which nothing that V
 
 test('antigravity on Windows: the app goes on with a code through the engine, and only the app can', async () => {
   const { folder, client, account, opened, close } = await setup({ platform: 'win32' })
-  const [id, claude] = [await account('antigravity', 'one'), await account('claude', 'two')]
+  const [id, codex] = [await account('antigravity', 'one'), await account('codex', 'two')]
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
   onTestFinished(() => logged.mockRestore())
   vi.stubEnv('FAKE_SIGN_IN', 'wait')
@@ -415,9 +415,9 @@ test('antigravity on Windows: the app goes on with a code through the engine, an
   await client.request('account.signInCode', { id, code: 'a-code' })
   expect((await signingIn).info?.signedIn).toBe(true)
 
-  // The others have only their browser.
-  expect(await client.request('account.signInState', { id: claude })).toBeNull()
-  await expect(client.request('account.signInCode', { id: claude, code: 'a-code' })).rejects.toThrow('takes no code')
+  // Codex has only its browser.
+  expect(await client.request('account.signInState', { id: codex })).toBeNull()
+  await expect(client.request('account.signInCode', { id: codex, code: 'a-code' })).rejects.toThrow('takes no code')
   // Never a terminal, nor a request that waits for a yes, where the code would stand.
   expect(needOf('account.signInCode', { id, code: 'a-code' })).toBe('app')
   // And no code is in the database, a log or any other file of the engine.

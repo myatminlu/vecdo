@@ -1,7 +1,10 @@
-import { expect, test } from 'vitest'
+import type { Account } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import { ClaudeAdapter } from '../src/adapters/claude.ts'
 import { finishedLogin } from '../src/agent-process.ts'
 import { type EngineEnd, NotStarted, notStarted, whyNoEngine } from '../src/not-started.ts'
-import { programIn } from '../src/windows-helper.ts'
+import { programIn, startFailures } from '../src/windows-helper.ts'
+import { temporaryFolder, timeLeft } from './helpers.ts'
 
 const CLAUDE = 'C:\\Users\\Ann\\.local\\bin\\claude.exe'
 const outside = (code: number, program = CLAUDE) => `Could not start ${program}: Windows error ${code}\r\n`
@@ -89,6 +92,72 @@ test('a sign-in whose program Windows blocked says that, and not to finish it in
   const said = notStarted(outside(1260), CLAUDE)?.message ?? ''
   expect(() => finishedLogin('Claude', { code: 1, said, waited: null, notStarted: true })).toThrow(said)
   expect(() => finishedLogin('Claude', { code: 1, said: 'No', waited: null })).toThrow('finish it in the browser')
+})
+
+/**
+ * A sign-in of Claude Code that takes a code, in which the words of the helper about a program that did not start stand
+ * with what it was given: at once with FAKE_BLOCKED, and else once it has the code, of which only a right one signs in.
+ */
+const SIGN_IN = `
+  const blocked = (given, code) => {
+    const words = 'Could not start ' + process.execPath + given + ': Windows error 1260\\n'
+    process.stderr.write(words, () => process.exit(code))
+  }
+  if (process.env.FAKE_BLOCKED) blocked('', 1)
+  else {
+    console.log("If the browser didn't open, visit:\\nhttps://claude.ai/oauth/authorize?x")
+    process.stdout.write('Paste code here if prompted > ')
+    process.stdin.on('data', (code) => blocked(' ' + String(code).trim(), String(code).startsWith('right') ? 0 : 1))
+  }
+`
+const left = timeLeft()
+
+test('a sign-in waits for a code only of a program that started, and one that took a code did start', async () => {
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const folder = temporaryFolder()
+  const pages: string[] = []
+  const adapter = new ClaudeAdapter({
+    ...{ guard: (command) => command, historyDir: folder, linkDir: folder, checkDir: folder, tmpDir: folder },
+    command: [process.execPath, '-e', SIGN_IN, '--'],
+    open: async (url) => void pages.push(url),
+  })
+  const account = { id: 'one', family: 'claude', kind: 'login', home: temporaryFolder() } as Account
+  const nothingWaits = async () => {
+    expect(adapter.signInState(account)).toBeNull()
+    await expect(adapter.signInByCode(account)).rejects.toThrow('No sign-in of Claude Code waits for a code')
+    await expect(adapter.giveSignInCode(account, 'right#half')).rejects.toThrow('No sign-in of Claude Code waits')
+  }
+  const signInWith = async (code: string) => {
+    const done = adapter.login(account).then(
+      () => null,
+      (error: Error) => error,
+    )
+    await vi.waitFor(() => expect(adapter.signInState(account)).not.toBeNull(), { timeout: left() })
+    await adapter.signInByCode(account)
+    await adapter.giveSignInCode(account, code)
+    return done
+  }
+
+  // One that ends without having signed in says so without the code, and what to do with the next one.
+  const wrong = await signInWith('wrong-half#other-half')
+  expect(wrong).toMatchObject({ code: 'unauthorized' })
+  expect(wrong?.message).toMatch(
+    /^The sign-in of Claude Code did not finish: .*paste the new code that the browser shows/,
+  )
+  await nothingWaits()
+
+  // Blocked after the user asked for a code: neither the page with one nor anything that waits for one.
+  vi.stubEnv('FAKE_BLOCKED', '1')
+  const opened = pages.length
+  const blocked = await adapter.login(account).catch((error: Error) => error)
+  expect(blocked).toMatchObject({ code: 'invalid', message: expect.stringContaining('A rule of this computer blocks') })
+  expect(pages).toHaveLength(opened)
+  await nothingWaits()
+
+  vi.stubEnv('FAKE_BLOCKED', '')
+  expect(await signInWith('right-half#other-half')).toBeNull()
+  await nothingWaits()
+  for (const said of [wrong?.message, ...startFailures()]) expect(said).not.toMatch(/(wrong|right|other)-half/)
 })
 
 const end = (over: Partial<EngineEnd>): string =>
