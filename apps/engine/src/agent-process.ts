@@ -170,14 +170,13 @@ export interface LoginEnd {
   said: string
   /** How long it had waited for the browser when Vecdo ended it because of that, `null` when it ended otherwise. */
   waited: number | null
-  /** Windows did not start it: `said` says why, and what the user does about it. */
-  notStarted?: boolean
 }
 
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it. A browser that refuses the account says so to the user alone: the CLI goes on waiting
- * then, for `waitMs` at most. `byCode`: the way with a code, for a CLI that has one.
+ * then, for `waitMs` at most. `byCode`: the way with a code, for a CLI that has one. Where Windows did not start it, this
+ * throws with why, and what the user does about it.
  */
 export async function runLogin(
   command: string[],
@@ -217,9 +216,9 @@ export async function runLogin(
   }
   if (byCode?.failure) throw byCode.failure
   const { exitCode: code } = login
-  // One that ended well, or whose page with a code the user went on with, did start, whatever it says of a program.
-  const notStarted = code === 0 || byCode?.used ? null : login.notStarted
-  if (notStarted) return { code, said: notStarted.message, waited, notStarted: true }
+  // One that ended well, or that said something before, like its page, did start, whatever it says of a program.
+  const blocked = code === 0 || said.length > 0 || signal?.aborted ? null : login.notStarted
+  if (blocked) throw new RequestError('invalid', blocked.message)
   const words = [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n')
   return { code, said: byCode ? byCode.hide(words) : words, waited }
 }
@@ -356,8 +355,7 @@ export function signInCode(pasted: string): string {
  * Fails in plain words when the sign-in command of `name` did not come to its end by itself. Whether the login is signed
  * in is asked afterwards: a CLI can also end well without it. `byCode`: whether the user went on with a code.
  */
-export function finishedLogin(name: string, { code, said, waited, notStarted }: LoginEnd, byCode = false): void {
-  if (notStarted) throw new RequestError('invalid', said)
+export function finishedLogin(name: string, { code, said, waited }: LoginEnd, byCode = false): void {
   if (waited !== null) throw new RequestError('unauthorized', waitedInVain(name, waited, byCode))
   if (code !== 0) throw new RequestError('unauthorized', didNotFinish(name, said, true, byCode))
 }

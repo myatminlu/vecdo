@@ -1,6 +1,7 @@
 import type { Account } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude.ts'
+import { CodexAdapter } from '../src/adapters/codex.ts'
 import { finishedLogin } from '../src/agent-process.ts'
 import { type EngineEnd, NotStarted, notStarted, whyNoEngine } from '../src/not-started.ts'
 import { programIn, startFailures } from '../src/windows-helper.ts'
@@ -88,12 +89,6 @@ test('the program of a command is found in a job of the helper and in its guard'
   expect(programIn([])).toBe('')
 })
 
-test('a sign-in whose program Windows blocked says that, and not to finish it in the browser', () => {
-  const said = notStarted(outside(1260), CLAUDE)?.message ?? ''
-  expect(() => finishedLogin('Claude', { code: 1, said, waited: null, notStarted: true })).toThrow(said)
-  expect(() => finishedLogin('Claude', { code: 1, said: 'No', waited: null })).toThrow('finish it in the browser')
-})
-
 /**
  * A sign-in of Claude Code that takes a code, in which the words of the helper about a program that did not start stand
  * with what it was given: at once with FAKE_BLOCKED, and else once it has the code, of which only a right one signs in.
@@ -110,7 +105,18 @@ const SIGN_IN = `
     process.stdin.on('data', (code) => blocked(' ' + String(code).trim(), String(code).startsWith('right') ? 0 : 1))
   }
 `
+const signsIn = [process.execPath, '-e', SIGN_IN, '--']
 const left = timeLeft()
+
+test('a sign-in whose program Windows blocked says that, and not to finish it in the browser', async () => {
+  vi.stubEnv('FAKE_BLOCKED', '1')
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const said = notStarted(outside(1260, process.execPath), process.execPath)?.message ?? 'nothing'
+  const codex = new CodexAdapter({ guard: (command) => command, command: signsIn })
+  const account = { id: 'one', family: 'codex', kind: 'login', home: temporaryFolder() } as Account
+  await expect(codex.login(account)).rejects.toMatchObject({ code: 'invalid', message: said })
+  expect(() => finishedLogin('Claude', { code: 1, said: 'No', waited: null })).toThrow('finish it in the browser')
+})
 
 test('a sign-in waits for a code only of a program that started, and one that took a code did start', async () => {
   onTestFinished(() => void vi.unstubAllEnvs())
@@ -118,7 +124,7 @@ test('a sign-in waits for a code only of a program that started, and one that to
   const pages: string[] = []
   const adapter = new ClaudeAdapter({
     ...{ guard: (command) => command, historyDir: folder, linkDir: folder, checkDir: folder, tmpDir: folder },
-    command: [process.execPath, '-e', SIGN_IN, '--'],
+    command: signsIn,
     open: async (url) => void pages.push(url),
   })
   const account = { id: 'one', family: 'claude', kind: 'login', home: temporaryFolder() } as Account
