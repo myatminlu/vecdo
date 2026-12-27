@@ -5,7 +5,7 @@ import { type ChatEvent, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { ORDER_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { DEPLOY, logOf } from './full-permission-setup.ts'
-import { isEnd, textOf } from './helpers.ts'
+import { textOf } from './helpers.ts'
 import { answers, MERGE, shop } from './merges-setup.ts'
 import { botWithPhone, DOOR, type PhoneCall, sees, withPhone } from './phone-setup.ts'
 import {
@@ -18,10 +18,12 @@ import {
   MINUTE,
   PATIENTLY,
   RAN,
+  rests,
   type Script,
   SET_ASIDE,
   says,
   settled,
+  takesIn,
   tool,
   uses,
   windowOf,
@@ -49,27 +51,12 @@ async function open(options: Parameters<typeof botWithPhone>[0] = {}) {
   return { ...world, signs, line: await world.comes() }
 }
 
-/** Until no turn of the bot runs, and this is so. */
-const rests = ({ chat }: Pick<World, 'chat'>, is = () => {}) =>
-  vi.waitFor(() => {
-    is()
-    const begun = chat.events.filter(({ event }) => event.type === 'turn.started')
-    expect(chat.events.filter(isEnd)).toHaveLength(begun.length)
-  }, PATIENTLY)
-
-/** They write it on their phone, and the bot does this in the turn that begins with it. What it said there. */
+/** They write it on their phone, and the bot does this in the turn in which it reads that. What it said there. */
 async function onPhone(world: World, line: PhoneCall, text: string, ...does: (string | Script)[]) {
-  const { plan, chat } = world
-  await rests(world)
   const id = randomUUID()
-  const [first, ...later] = does
-  plan.owner = first === undefined ? [] : [first]
-  plan.bot.unshift(...later)
-  await line.ask('phone.say', { id, text })
-  const own = () => chat.events.filter(({ turnId }) => turnId === id)
-  await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
-  expect(own()[0]?.event).toMatchObject({ type: 'turn.started', text, fromPhone: 'Pixel' })
-  return textOf(own())
+  const turn = await takesIn(world, id, () => line.ask('phone.say', { id, text }), ...does)
+  expect(turn.map(({ event }) => event)).toContainEqual(expect.objectContaining({ text, fromPhone: 'Pixel' }))
+  return textOf(turn)
 }
 
 /** What the agent of a task says in a turn of its own in which it does this. */

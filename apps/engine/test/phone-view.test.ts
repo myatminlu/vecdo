@@ -16,7 +16,7 @@ import { phoneCards, phoneEvent, phoneTasks } from '../src/phone-view.ts'
 import type { Store } from '../src/store.ts'
 import { temporaryRepository } from './helpers.ts'
 import { answerOf, botWithPhone, kindsOf, looksAndAnswers, sees } from './phone-setup.ts'
-import { atLimit, HOUR, hands, listOf, PATIENTLY, settled, tool, uses, works } from './vecdo-bot-setup.ts'
+import { atLimit, HOUR, hands, listOf, PATIENTLY, rests, settled, tool, uses, works } from './vecdo-bot-setup.ts'
 
 // What a phone of the user is told of the engine beside the chat (`phone-view.ts`): what waits for them, how the tasks
 // stand and how the bot is, with the button that stops it, and nothing else.
@@ -180,7 +180,7 @@ test('what is set aside while everything is handed over never waits on a phone, 
 // Of the questions that wait for the user here only one of an agent: those of the engine itself have a test of their own.
 test('no login, limit, folder, setting or word of the engine for the bot reaches a phone', async () => {
   const world = await botWithPhone()
-  const { comes, plan, tell, led, task, idOf, data, engine, client, chat, asked, answer } = world
+  const { comes, plan, tell, led, task, idOf, data, engine, client, chat, asked, answer, wakesOf } = world
   const line = await comes()
   const secret = `ghp_${'a1B2c3D4e5'.repeat(4)}`.slice(0, 40)
   await tell(`The token is ${secret}`, looksAndAnswers)
@@ -188,6 +188,9 @@ test('no login, limit, folder, setting or word of the engine for the bot reaches
   plan.tasks.set('Limit', atLimit)
   await led('Limit it', 'Limit it')
   await led('Finish it', 'Finish it')
+  // Both are told before the owner writes, so that no wake-up takes in what they write then.
+  const ofTasks = () => wakesOf().flatMap(({ tasks }) => tasks.map(({ name }) => name))
+  await rests(world, () => expect(ofTasks()).toEqual(expect.arrayContaining(['Limit it', 'Finish it'])))
   await vi.waitFor(() => expect(kindsOf(line.news())).toContain('woke'), PATIENTLY)
   await task('Ask', `run git push https://${secret}@github.com/a/b.git main`)
   await asked()
