@@ -11,12 +11,12 @@ test('a file that could not be put into the folder is told with why, beside what
   const said = stripVTControlCharacters(describeApplied({ written: ['new.md'], removed: [], failed }, '~/Reports'))
   expect(said.split('\n')).toEqual([
     'Put into ~/Reports: new.md',
-    'Could not be put into ~/Reports, so it is as it was there:',
+    'Could not be put into ~/Reports:',
     '  month: the disk is full',
     'What the folder was before is kept in the history of Vecdo.',
   ])
   expect(describeTakenOut({ written: ['new.md'], removed: [], failed }, '~/Reports')).toBe(
-    'Put back into ~/Reports as before: new.md\nCould not be put back into ~/Reports, so it is as it was there:\n  month: the disk is full',
+    'Put back into ~/Reports as before: new.md\nCould not be put back into ~/Reports:\n  month: the disk is full',
   )
 })
 

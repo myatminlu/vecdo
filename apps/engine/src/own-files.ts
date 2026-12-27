@@ -214,20 +214,24 @@ function readOwnBytes(file: string, root?: string, limit = READ_LIMIT): Buffer |
   return readItself(path, { limit, flags: root === undefined ? 0 : NO_LINK_ON_THE_WAY })
 }
 
+/** What `writeOwn` and `linkOwn` call right before the new one takes its place. */
+type Writing = { ready?: (() => void) | undefined }
+
 /**
  * Writes `text` into `file` in one step, so that nothing reads half of it: into a new file next to it, with a name of
  * its own and made only where nothing is (`wx`, which never writes through a link), then moved into the place of
  * `file`, which replaces a link there instead of writing through it. With `root`, only in a folder that is `root` or
  * inside it with no link on the way, also one put there while it writes; else it throws. `sync`: it is on the disk
- * before it takes its place, for what nothing else has, so that a power cut never leaves an empty file.
+ * before it takes its place, for what nothing else has, so that a power cut never leaves an empty file. `ready` is
+ * called when the new file is whole, right before it takes its place: what it throws leaves the old one there.
  */
 export function writeOwn(
   file: string,
   text: string | Buffer,
-  { root, mode = 0o600, sync = false }: { root?: string; mode?: number; sync?: boolean } = {},
+  { root, mode = 0o600, sync = false, ready }: Writing & { root?: string; mode?: number; sync?: boolean } = {},
 ): void {
   const bytes = typeof text === 'string' ? Buffer.from(text) : text
-  writeOwnWith(file, { root, mode }, (fd) => {
+  writeOwnWith(file, { root, mode, ready }, (fd) => {
     writeAll(fd, bytes)
     if (sync) fsyncSync(fd)
     return true
@@ -235,22 +239,29 @@ export function writeOwn(
 }
 
 /**
+ * A name of its own next to `path`, for what takes its place (`new`) or steps aside for it (`old`). Short, and without
+ * the name of `path`, which may have as many letters as the disk takes already: 85 of Burmese are all on Linux.
+ */
+const beside = (path: string, as: 'new' | 'old') => join(dirname(path), `.${randomBytes(6).toString('hex')}.${as}`)
+
+/**
  * `writeOwn` with what `write` writes into the new file, which it has open. When `write` says `false`, the new file is
  * removed and nothing moves into the place of `file`.
  */
 function writeOwnWith(
   file: string,
-  { root, mode = 0o600 }: { root?: string | undefined; mode?: number },
+  { root, mode = 0o600, ready }: Writing & { root?: string | undefined; mode?: number },
   write: (fd: number) => boolean,
 ): boolean {
   const path = root === undefined ? file : ownPath(file, root)
   if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
-  const part = `${path}.${randomBytes(6).toString('hex')}.new`
+  const part = beside(path, 'new')
   try {
     if (!createOwnWith(part, mode, root === undefined ? 0 : NO_LINK_ON_THE_WAY, write)) {
       rmSync(part, { force: true })
       return false
     }
+    ready?.()
     takePlace(part, path)
     return true
   } catch (error) {
@@ -263,12 +274,13 @@ function writeOwnWith(
  * Makes a link at `file` that says `target`, as `writeOwn` writes a file: what is there stays until the new link is
  * made, also where this computer lets nobody make one, like a Windows without its Developer Mode.
  */
-export function linkOwn(file: string, target: string, root: string): void {
+export function linkOwn(file: string, target: string, { root, ready }: Writing & { root: string }): void {
   const path = ownPath(file, root)
   if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
-  const part = `${path}.${randomBytes(6).toString('hex')}.new`
+  const part = beside(path, 'new')
   try {
     symlinkSync(target, part)
+    ready?.()
     takePlace(part, path)
   } catch (error) {
     rmSync(part, { force: true }) // the link itself, never what it leads to
@@ -278,9 +290,7 @@ export function linkOwn(file: string, target: string, root: string): void {
 
 /**
  * Moves the new file or link `from` into the place of `to`, which stays as it is when that fails. Windows moves nothing
- * over a link to a folder or a file that is only to read, so there these step aside first, under a name next to them,
- * and come back when it fails. An engine that ends in the middle leaves the new one or the old one under such a name
- * (`.new`, `.old`), and never neither: nothing removes these later, as they are in a folder that may be the user's.
+ * over a link to a folder or a file that is only to read, so there these step aside first.
  */
 function takePlace(from: string, to: string): void {
   const there = process.platform === 'win32' ? lstatSync(to, { throwIfNoEntry: false }) : undefined
@@ -288,24 +298,35 @@ function takePlace(from: string, to: string): void {
     renameOver(from, to)
     return
   }
-  const aside = `${to}.${randomBytes(6).toString('hex')}.old`
-  renameOver(to, aside)
-  try {
-    renameInto(from, to)
-  } catch (error) {
-    try {
-      renameInto(aside, to)
-    } catch {
-      throw new Error(`${(error as Error).message}. What was there is now at ${aside}`)
-    }
-    throw error
-  }
+  const aside = insteadOf(to, () => renameInto(from, to))
   try {
     if (there.isFile()) chmodSync(aside, 0o600) // Windows removes no file that is only to read
     rmSync(aside, { force: true })
   } catch {
     // Something holds the old one: the new one is in its place all the same.
   }
+}
+
+/**
+ * Does `make`, which puts something into the place of `path`, while what is there waits under a name next to it, which
+ * `make` is told: that comes back when `make` fails. Returns that name, for the caller to remove what is there now. An
+ * engine that ends in the middle leaves the old one there (`.old`), and what `writeOwn` had made of the new one
+ * (`.new`), so never neither: nothing removes these later, as they are in a folder that may be the user's.
+ */
+export function insteadOf(path: string, make: (aside: string) => void): string {
+  const aside = beside(path, 'old')
+  renameOver(path, aside)
+  try {
+    make(aside)
+  } catch (error) {
+    try {
+      renameInto(aside, path)
+    } catch {
+      throw new Error(`What was there could not come back, and is now at ${aside}`, { cause: error })
+    }
+    throw error
+  }
+  return aside
 }
 
 /** Writes all of `bytes` into the open file `fd`. */

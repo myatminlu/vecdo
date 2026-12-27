@@ -100,7 +100,7 @@ export async function addAll(cwd: string, env: Record<string, string>): Promise<
 }
 
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
-function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
+export function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const command = [...unguardedGit(cwd), ...args]
     const options = { env: gitEnv({ ...process.env, ...env }), maxBuffer: LISTS }

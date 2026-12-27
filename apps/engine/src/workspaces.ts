@@ -4,8 +4,8 @@ import {
   lstatSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
-  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -40,6 +40,7 @@ import {
   type Backups,
   currentTree,
   forgetTree,
+  gitWith,
   type Kept,
   type KeptRepository,
   keepPlain,
@@ -50,12 +51,14 @@ import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } fr
 import { needGit } from './install.ts'
 import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
+  insteadOf,
   isOwnFolder,
   linkOwn,
   makeOwnFolder,
   readItself,
   readOwn,
   removeTree,
+  renameOver,
   wayIsClear,
   writeOwn,
 } from './own-files.ts'
@@ -1197,27 +1200,68 @@ export class Workspaces {
     const { workspace, project } = this.#copy(id)
     return this.#alone(project.id, async () => {
       const message = `Before ${workspace.name} was put into the folder`
-      const { history, now, changes } = await this.#plan(project, workspace, message)
-      const take: Written[] = []
-      const conflicts: string[] = []
-      for (const { path, before, sha, mode, folder } of changes) {
-        if (folder === sha) continue // the folder has it like this already
-        if (keep[path] === 'folder') continue
-        if (folder === before || keep[path] === 'task') take.push({ path, sha, mode })
-        else conflicts.push(path)
-      }
+      const { history, now, inFolder, marks, changes } = await this.#plan(project, workspace, message)
+      const wanted = changes.map(({ path, before, sha, mode }) => ({ path, from: before, sha, mode }))
+      const { take, conflicts, over } = await chosen(history, project.path, inFolder, wanted, keep)
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
-      const done = await this.#write(project, history, take)
-      // Not when nothing could be written: what was put in before can still be taken out then.
-      if (done.written.length + done.removed.length > 0) {
-        const after = await this.#snapshot(project, history, `${workspace.name} was put into the folder`)
-        // So that it can be taken out again.
-        for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
-        await git(history, 'update-ref', `${applied(workspace.id)}/before`, now)
-        await git(history, 'update-ref', `${applied(workspace.id)}/after`, after)
-      }
-      return { ...done, conflicts: [] }
+      // What only the disk has of the folder is kept before it is written over, as the user said.
+      const kept = await Promise.all(over.map((path) => unkeptAt(history, project.path, path, true)))
+      const before = await commitWith(
+        history,
+        now,
+        kept.filter((file) => file !== null),
+      )
+      const { done, ...told } = await this.#write(project, history, take, marks)
+      await this.#keepApplied(project, history, workspace, before, done, told.failed !== undefined)
+      return { ...told, conflicts: [] }
     })
+  }
+
+  /**
+   * Keeps how the folder was before an apply and what that did, so that it can be taken out again: only what it wrote and
+   * removed itself. What is new in the folder besides, like a file of the user that a changed .gitignore does not leave
+   * out any more, or that they saved meanwhile, is theirs, and stays when the task is taken out.
+   *
+   * An apply that could not do all of it goes on with the next: that is kept beside it, and both are taken out as one.
+   * When nothing was done, what was put in before can still be taken out.
+   */
+  async #keepApplied(
+    project: Project,
+    history: string,
+    { id, name }: Workspace,
+    before: string,
+    done: Written[],
+    failed: boolean,
+  ): Promise<void> {
+    const last = await this.#lastApply(history, id)
+    const goesOn = last.unfinished && last.times.length > 0
+    const refs = new Map<string, string | null>()
+    if (done.length > 0) {
+      await this.#snapshot(project, history, `${name} was put into the folder`)
+      const [first, second] = appliedAt(id, goesOn ? last.times.length + 1 : 1)
+      if (!goesOn) for (const ref of last.refs) refs.set(ref, null)
+      refs.set(first, before)
+      refs.set(second, await commitWith(history, before, done))
+    }
+    if (failed && done.length > 0) refs.set(unfinished(id), before)
+    else if (!failed && goesOn) refs.set(unfinished(id), null)
+    await setRefs(history, refs)
+  }
+
+  /**
+   * What is kept of the last apply of a task: the folder before and after it, each time that it was tried until all of
+   * it was in the folder, or none when there is nothing to take out.
+   */
+  async #lastApply(history: string, id: string) {
+    const listed = await git(history, 'for-each-ref', '--format=%(refname) %(objectname)', applied(id))
+    const kept = new Map(listed.split('\n').flatMap((line) => (line ? [line.split(' ') as [string, string]] : [])))
+    const times: { before: string; after: string }[] = []
+    for (;;) {
+      const [before, after] = appliedAt(id, times.length + 1).map((ref) => kept.get(ref))
+      if (!before || !after) break
+      times.push({ before, after })
+    }
+    return { times, refs: [...kept.keys()], unfinished: kept.has(unfinished(id)) }
   }
 
   /**
@@ -1228,33 +1272,30 @@ export class Workspaces {
     const { workspace, project } = this.#copy(id)
     return this.#alone(project.id, async () => {
       const history = await this.#history(project)
-      const ref = (which: string) =>
-        git(history, 'rev-parse', '--verify', '--quiet', `${applied(workspace.id)}/${which}`)
-      const [before, after] = await Promise.all([ref('before'), ref('after')]).catch(() => [null, null])
-      if (!before || !after) {
+      const last = await this.#lastApply(history, workspace.id)
+      if (last.times.length === 0) {
         throw new RequestError('invalid', `Nothing of ${workspace.name} is in the folder to be taken out again`)
       }
+      const changes = await changesOf(history, last.times)
+      const marks = marksOf(project.path, changes)
       const now = await this.#snapshot(project, history, `Before ${workspace.name} was taken out of the folder`)
       const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
-      const take: Written[] = []
-      const conflicts: string[] = []
-      for (const change of diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', before, after))) {
-        const folder = inFolder.get(change.path)?.sha ?? null
-        if (folder === change.before) continue // as it was before already
-        if (keep[change.path] === 'folder') continue
-        if (folder === change.sha || keep[change.path] === 'before') {
-          take.push({ path: change.path, sha: change.before, mode: change.beforeMode })
-        } else conflicts.push(change.path)
-      }
+      const wanted = changes.map(({ path, sha, before, beforeMode }) => ({
+        path,
+        from: sha,
+        sha: before,
+        mode: beforeMode,
+      }))
+      const { take, conflicts } = await chosen(history, project.path, inFolder, wanted, keep)
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
-      const done = await this.#write(project, history, take)
+      const { done: _, ...told } = await this.#write(project, history, take, marks)
       if (take.length > 0) await this.#snapshot(project, history, `${workspace.name} was taken out of the folder`)
-      // What could not be put back can still be, once what stood in its way is gone.
-      if (done.failed) return { ...done, conflicts: [] }
-      for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
-      await git(history, 'update-ref', '-d', `${applied(workspace.id)}/after`)
-      await git(history, 'update-ref', '-d', `${applied(workspace.id)}/before`)
-      return { ...done, conflicts: [] }
+      // What could not be put back can still be, once what stood in its way is gone, also after another apply.
+      await setRefs(
+        history,
+        told.failed ? new Map([[unfinished(workspace.id), now]]) : new Map(last.refs.map((ref) => [ref, null])),
+      )
+      return { ...told, conflicts: [] }
     })
   }
 
@@ -1782,16 +1823,21 @@ export class Workspaces {
     return { workspace, project }
   }
 
-  /** For each file a task has changed: its version before the task, in the task, and in the folder now. */
+  /**
+   * For each file a task has changed: its version before the task, in the task, and in the folder now. `marks`: how they
+   * were on the disk before Vecdo looked at what is in them, so that what the user saves from then on is found.
+   */
   async #plan(project: Project, workspace: Workspace, message: string) {
     const history = await this.#history(project)
-    const now = await this.#snapshot(project, history, message)
     // An index of its own: the one of the trees of the task stays, and is used in another queue.
     const task = await currentTree(workspace.path, join(this.#root, `.${workspace.id}.apply.index`))
+    const base = workspace.base ?? (await this.#snapshot(project, history, message))
+    const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', base, task))
+    const marks = marksOf(project.path, changed)
+    const now = await this.#snapshot(project, history, message)
     const inFolder = filesOf(await git(history, 'ls-tree', '-r', '-z', '--full-tree', now))
-    const changed = diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', workspace.base ?? now, task))
     const changes = changed.map((change) => ({ ...change, folder: inFolder.get(change.path)?.sha ?? null }))
-    return { history, now, changes }
+    return { history, now, inFolder, marks, changes }
   }
 
   /**
@@ -1801,10 +1847,23 @@ export class Workspaces {
    *
    * What is there goes only once the new one is whole and takes its place. One that cannot be written, like a link on a
    * Windows that lets nobody make one, or any file on a full disk, stays as it was and is told with why (`failed`), and
-   * the others go on. First what is removed: on a disk that takes `A.md` for `a.md` the new name is the same file, and a
-   * file can come where the folder of removed ones was. Links last, as Windows asks what they lead to when it makes them.
+   * the others go on. Links after the files, as Windows asks what they lead to when it makes them.
+   *
+   * What is removed goes last, and only when all the others are there: a file with a new name is one that is written and
+   * one that is removed, and Vecdo cannot tell what else of a removed one is in a file that could not be written. Where
+   * the old one is in the way of the new one, like a folder where a file comes, it steps aside until that is there.
+   *
+   * Large files take their time, and the user works on: what is not on the disk any more as `marks` says stays, and is
+   * told, so that nothing goes which they saved since Vecdo looked.
+   *
+   * `done` is the same as `written` and `removed`, with what is in each file, by the names that the disk has now.
    */
-  async #write(project: Project, history: string, files: Written[]): Promise<Omit<Applied, 'conflicts'>> {
+  async #write(
+    project: Project,
+    history: string,
+    files: Written[],
+    marks: Map<string, string | undefined>,
+  ): Promise<Omit<Applied, 'conflicts'> & { done: Written[] }> {
     const inside = files.filter(({ path }) => resolve(project.path, path).startsWith(`${project.path}${sep}`))
     const blocked = inside.filter(({ path }) => !wayIsClear(dirname(resolve(project.path, path)), project.path))
     if (blocked.length > 0) {
@@ -1814,38 +1873,90 @@ export class Workspaces {
         `${named.slice(0, 3).join(', ')}${named.length > 3 ? ` and ${named.length - 3} more` : ''} would go through a link in ${project.path} that leads elsewhere, so Vecdo put nothing into the folder. Remove the link, or put these files in yourself.`,
       )
     }
-    const written: string[] = []
+    const written: (Written & { sha: string })[] = []
     const removed: string[] = []
     const failed: NonNullable<Applied['failed']> = []
-    const step = ({ sha, mode }: Written) => (sha === null ? 0 : mode === LINK ? 2 : 1)
-    for (const { path, sha, mode } of inside.toSorted((a, b) => step(a) - step(b))) {
-      const file = resolve(project.path, path)
-      let emptied = false
+    const at = (path: string) => resolve(project.path, path)
+    const going = inside.filter(({ sha }) => sha === null).map(({ path }) => path)
+    const gone = new Set(going.map((path) => `${folded(path)} ${marks.get(path)}`))
+    const isAs = (path: string, mark: string | undefined) => {
+      if (markOf(at(path)) !== mark) throw new RequestError('invalid', 'it was changed meanwhile, so it stays as it is')
+    }
+    const coming = inside.flatMap(({ path, sha, mode }) =>
+      sha === null ? [] : [{ path, sha, isLink: mode === LINK, mode }],
+    )
+    for (const { path, sha, isLink, mode } of coming.toSorted((a, b) => Number(a.isLink) - Number(b.isLink))) {
+      const file = at(path)
       try {
-        if (sha === null) {
-          // The file itself, never what a link in its place leads to, and only in a folder of the folder.
-          if (isOwnFolder(dirname(file), project.path)) rmSync(file, { force: true })
-          removed.push(path)
-          continue
-        }
         const content = await blob(history, sha)
         if (!makeOwnFolder(dirname(file), project.path, { mode: 0o755 })) {
           throw new RequestError('invalid', 'its folder could not be made, or is a link now')
         }
-        // Only a folder that is empty makes room for a file: one with something in it is the user's.
-        if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
-          rmdirSync(file)
-          emptied = true
+        const put = (ready: () => void) => {
+          const how = { root: project.path, ready }
+          if (isLink) linkOwn(file, content.toString(), how)
+          else writeOwn(file, content, { ...how, mode: mode === '100755' ? 0o755 : 0o644 })
         }
-        if (mode === LINK) linkOwn(file, content.toString(), project.path)
-        else writeOwn(file, content, { root: project.path, mode: mode === '100755' ? 0o755 : 0o644 })
-        written.push(path)
+        if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+          // A folder makes room only when all in it is removed as well, looked at again once nobody finds it there.
+          const makesRoom = (folder: string) => {
+            const goes = (name: string) => gone.has(`${folded(`${path}/${name}`)} ${markOf(join(folder, name))}`)
+            if (!everyFile(folder, goes)) throw new RequestError('invalid', OTHER_FILES)
+          }
+          makesRoom(file)
+          const aside = insteadOf(file, (folder) =>
+            put(() => {
+              isAs(path, undefined)
+              makesRoom(folder)
+            }),
+          )
+          written.push({ path, sha, mode })
+          try {
+            rmSync(aside, { recursive: true, force: true })
+          } catch (error) {
+            const why = `the folder ${path} of before has this name now, and could not be removed: ${whyNotWritten(error)}`
+            failed.push({ path: relative(project.path, aside), why })
+          }
+          continue
+        }
+        put(() => isAs(path, marks.get(path)))
+        written.push({ path, sha, mode })
       } catch (error) {
-        if (emptied) makeOwnFolder(file, project.path, { mode: 0o755 })
-        failed.push({ path, why: whyNotWritten(error, mode === LINK && sha !== null) })
+        failed.push({ path, why: whyNotWritten(error) })
       }
     }
-    return { written, removed, ...(failed.length > 0 ? { failed } : {}) }
+    const waits = written.length < coming.length
+    const placed = new Map(going.length > 0 ? written.map((file) => [entryAt(project.path, file.path), file]) : [])
+    const held = new Map<string, unknown>()
+    for (const path of going) {
+      const file = at(path)
+      try {
+        // The file itself, never what a link in its place leads to, and only in a folder of the folder.
+        const entry = isOwnFolder(dirname(file), project.path) ? entryAt(project.path, path) : undefined
+        const now = entry && placed.get(entry)
+        if (now) {
+          // On a disk that takes `A.md` for `a.md`, the new file is there under the old name, and only the letters go.
+          const name = now.path
+          try {
+            inLettersOf(project.path, path, name, held)
+          } catch (error) {
+            now.path = lettersAt(project.path, name)
+            const why = `what is in it is in ${now.path}, which could not get the new letters: ${whyNotWritten(error)}`
+            failed.push({ path: name, why })
+          }
+          if (now.path === path) continue
+        } else if (entry) {
+          if (waits) throw new RequestError('invalid', 'it is to be removed, but stays until the others are written')
+          isAs(path, marks.get(path))
+          rmSync(file, { force: true })
+        }
+        removed.push(path)
+      } catch (error) {
+        failed.push({ path, why: whyNotWritten(error) })
+      }
+    }
+    const done = [...removed.map((path) => ({ path, sha: null, mode: '0' })), ...written]
+    return { written: written.map(({ path }) => path), removed, ...(failed.length > 0 ? { failed } : {}), done }
   }
 
   /**
@@ -2499,13 +2610,18 @@ const LINK = '120000'
 /** A file to write into the folder, `sha: null` to remove it. */
 type Written = { path: string; sha: string | null; mode: string }
 
+/** Why a file is not put into the place of a folder. */
+const OTHER_FILES = 'a folder with other files is in its place'
+
 /** Why a file of a task is not in the folder, or is still there, in words for the user. */
-function whyNotWritten(error: unknown, isLink: boolean): string {
-  const { code = '', syscall, message } = error as NodeJS.ErrnoException
+function whyNotWritten(error: unknown): string {
+  const { code = '', syscall, message, cause } = error as NodeJS.ErrnoException
+  if (cause) return `${whyNotWritten(cause)}. ${message}`
   if (['ENOSPC', 'EDQUOT'].includes(code)) return 'the disk is full'
-  if (['ENOTEMPTY', 'EEXIST', 'EISDIR', 'ERR_FS_EISDIR'].includes(code))
-    return 'a folder with other files is in its place'
-  if (isWindows && isLink && code === 'EPERM') {
+  if (syscall === 'symlink' && ['EISDIR', 'ENOTSUP'].includes(code)) return 'it is a link, and this drive takes none'
+  if (['ENOTEMPTY', 'EEXIST', 'EISDIR', 'ERR_FS_EISDIR'].includes(code)) return OTHER_FILES
+  // Only when the link itself was refused: a program that holds what is there gives the same code when it is moved.
+  if (isWindows && code === 'EPERM' && syscall === 'symlink') {
     return 'it is a link, and Windows lets only an administrator make one, or everybody once its Developer Mode is on'
   }
   if (HELD.includes(code)) return 'this computer does not allow it, or a program holds it'
@@ -2513,8 +2629,90 @@ function whyNotWritten(error: unknown, isLink: boolean): string {
   return syscall ? (message.split(', ')[0] ?? message) : message
 }
 
-/** Where Vecdo's history of a folder keeps the last apply of a task, as the folder before and after it. */
+/**
+ * Whether every file and link in a folder and in the folders in it is one that `is` takes, by its path in it as git
+ * writes it. Never through a link to a folder, as the `recursive` of Node goes.
+ */
+function everyFile(folder: string, is: (path: string) => boolean, inside = ''): boolean {
+  return readdirSync(join(folder, inside), { withFileTypes: true }).every((entry) => {
+    const path = `${inside}${entry.name}`
+    return entry.isDirectory() ? everyFile(folder, is, `${path}/`) : is(path)
+  })
+}
+
+/** What is at `file` on the disk itself. `undefined`: nothing, also when a file is where its folder would be. */
+function lookAt(file: string) {
+  try {
+    return lstatSync(file, { bigint: true, throwIfNoEntry: false })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOTDIR') return undefined
+    throw error
+  }
+}
+
+/** How a file was saved last. Not which one it is: some drives number their files anew. `undefined`: nothing is there. */
+function markOf(file: string): string | undefined {
+  const at = lookAt(file)
+  return at && `${at.isSymbolicLink() ? 'link' : 'file'}:${at.size}:${at.mtimeNs}`
+}
+
+/** The marks of files of a folder, by their paths in it. */
+const marksOf = (root: string, files: { path: string }[]) =>
+  new Map(files.map(({ path }) => [path, markOf(resolve(root, path))]))
+
+/** A path the same for all letters that a disk may take for one another, like `A.md` and `a.md`. */
+const folded = (path: string) => path.normalize('NFC').toLowerCase().toUpperCase()
+
+/**
+ * Which file is at `path`: the same for two names of one file that differ only in their letters. Its number alone does
+ * not tell it: some drives give none, or the same one to all empty files. `undefined`: nothing is there.
+ */
+function entryAt(root: string, path: string): string | undefined {
+  const at = lookAt(resolve(root, path))
+  return at && `${at.dev}:${at.ino} ${folded(path)}`
+}
+
+/** `path` in the letters that the disk has for it. */
+function lettersAt(root: string, path: string): string {
+  let real = ''
+  for (const name of path.split('/')) {
+    const names = readdirSync(join(root, real))
+    real += `${real && '/'}${names.includes(name) ? name : (names.find((each) => folded(each) === folded(name)) ?? name)}`
+  }
+  return real
+}
+
+/**
+ * Gives the file at `from` in `root` the letters of `to`, its other name, and the folders on the way too. `held` has
+ * what could not be moved for the files before it, so that a folder that a program holds is tried only once.
+ */
+function inLettersOf(root: string, from: string, to: string, held: Map<string, unknown>): void {
+  const old = from.split('/')
+  let folder = root
+  for (const [n, name] of to.split('/').entries()) {
+    const before = join(folder, old[n] ?? name)
+    if (held.has(before)) throw held.get(before)
+    try {
+      if (basename(before) !== name && !readdirSync(folder).includes(name)) renameOver(before, join(folder, name))
+    } catch (error) {
+      held.set(before, error)
+      throw error
+    }
+    folder = join(folder, name)
+  }
+}
+
+/** Where Vecdo's history of a folder keeps the last apply of a task. */
 const applied = (workspaceId: string) => `refs/vecdo/applied/${workspaceId}`
+
+/** The folder before and after the last apply, for each `time` that it was tried until all of it was there. */
+const appliedAt = (workspaceId: string, time: number): [before: string, after: string] => {
+  const more = time === 1 ? '' : `-${time}`
+  return [`${applied(workspaceId)}/before${more}`, `${applied(workspaceId)}/after${more}`]
+}
+
+/** There while not all of the last apply is in the folder, or out of it again: the next one goes on with it. */
+const unfinished = (workspaceId: string) => `${applied(workspaceId)}/unfinished`
 
 /** A name for another repository that tasks change, the same each time, for its backups and what git locks. */
 const keyOf = (repository: string) => `repository-${createHash('sha256').update(repository).digest('hex').slice(0, 16)}`
@@ -2930,6 +3128,111 @@ function filesOf(listing: string): Map<string, { mode: string; sha: string }> {
     if (path) files.set(path, { mode, sha })
   }
   return files
+}
+
+/**
+ * What an apply changed in the folder, in each time that it was tried. Where the next time found a file as the one
+ * before had left it, it counts from before both. Where the user had changed it in between, only the later one counts,
+ * so that they get back what they wrote.
+ */
+async function changesOf(history: string, times: { before: string; after: string }[]) {
+  const changes = new Map<string, ReturnType<typeof diffOf>[number]>()
+  for (const { before, after } of times) {
+    for (const change of diffOf(await git(history, 'diff-tree', '-r', '-z', '--no-renames', before, after))) {
+      const earlier = changes.get(change.path)
+      const goesOn = earlier?.sha === change.before
+      changes.set(
+        change.path,
+        earlier && goesOn ? { ...change, before: earlier.before, beforeMode: earlier.beforeMode } : change,
+      )
+    }
+  }
+  // What came back to what it was before is no change.
+  return [...changes.values()].filter(({ before, sha, beforeMode, mode }) => before !== sha || beforeMode !== mode)
+}
+
+/**
+ * What of `wanted` goes into the folder: a file that is there as it was (`from`), or of which the user said so (`keep`),
+ * gets what is in `sha`. `conflicts`: what the user has to choose, because they changed it as well.
+ *
+ * What Vecdo's history of the folder does not have is looked up on the disk, or it would be lost without a word: a file
+ * that .gitignore leaves out, or on a disk that takes `A.md` for `a.md`, one in other letters. git goes on there with the
+ * letters that it knew first, so of two names of one file only the one that the disk has counts as there. `over`: what
+ * only the disk has and is written over or removed.
+ */
+async function chosen(
+  history: string,
+  root: string,
+  inFolder: Map<string, { sha: string }>,
+  wanted: (Written & { from: string | null })[],
+  keep: Record<string, 'folder' | 'task' | 'before'>,
+): Promise<{ take: Written[]; conflicts: string[]; over: string[] }> {
+  const take: Written[] = []
+  const conflicts: string[] = []
+  const over: string[] = []
+  const goes = wanted.filter(({ sha }) => sha === null)
+  const comes = wanted.filter(({ sha }) => sha !== null)
+  // The new name of a file that gets other letters, by what is on the disk under both.
+  const renamed = new Map(goes.length > 0 ? comes.map((file) => [entryAt(root, file.path), file]) : [])
+  const going = new Set<string>()
+  for (const { path, from, sha, mode } of [...goes, ...comes]) {
+    const entry = entryAt(root, path)
+    const other = sha === null && entry ? renamed.get(entry) : undefined
+    let folder = inFolder.get(path)?.sha ?? null
+    let unkept = false
+    if (entry && going.has(entry)) folder = from
+    else if (other && lettersAt(root, path) !== path) folder = null
+    else if (entry && folder === null) {
+      folder = (await unkeptAt(history, root, path))?.sha ?? null
+      unkept = folder !== null
+    }
+    if (folder === sha || keep[path] === 'folder') continue // as it should be already, or as the user wants it
+    // What Vecdo wrote itself under the old name, when that could not get the new letters, is no change of the user.
+    if (folder !== from && folder !== other?.sha && !keep[path]) {
+      conflicts.push(path)
+      continue
+    }
+    take.push({ path, sha, mode })
+    if (sha === null && entry) going.add(entry)
+    if (unkept) over.push(path)
+  }
+  return { take, conflicts: conflicts.sort(), over }
+}
+
+/** The file or link itself that stands at `path` in the folder, as git keeps it. `write`: also into the history. */
+async function unkeptAt(history: string, root: string, path: string, write = false) {
+  const file = resolve(root, path)
+  const kind = isOwnFolder(dirname(file), root) ? lstatSync(file, { throwIfNoEntry: false }) : undefined
+  const args = ['hash-object', ...(write ? ['-w'] : [])]
+  if (kind?.isSymbolicLink()) {
+    const sha = await gitWith(history, [...args, '--stdin'], readlinkSync(file).replaceAll(sep, '/'))
+    return { path, mode: LINK, sha: sha.trim() }
+  }
+  if (!kind?.isFile()) return null
+  const mode = kind.mode & 0o100 ? '100755' : '100644'
+  return { path, mode, sha: await git(history, ...args, '--no-filters', '--', file) }
+}
+
+/** `commit` of the history with `files` in it, and without the ones whose `sha` is `null`. */
+async function commitWith(history: string, commit: string, files: Written[]): Promise<string> {
+  if (files.length === 0) return commit
+  const index = { GIT_INDEX_FILE: join(history, 'with.index') }
+  await gitWith(history, ['read-tree', commit], '', index)
+  // What goes first, so that a file can come where a folder was.
+  const lines = files
+    .toSorted((a, b) => Number(a.sha !== null) - Number(b.sha !== null))
+    .map(({ path, sha, mode }) => `${sha ? `${mode} ${sha}` : `0 ${'0'.repeat(40)}`}\t${path}\0`)
+  await gitWith(history, ['update-index', '-z', '--index-info'], lines.join(''), index)
+  const tree = (await gitWith(history, ['write-tree'], '', index)).trim()
+  return (await gitWith(history, ['commit-tree', tree, '-p', commit], 'The folder with what a task did', US)).trim()
+}
+
+/** Sets refs of Vecdo in its history of a folder, or removes them (`null`): all of them or none. */
+async function setRefs(history: string, refs: Map<string, string | null>): Promise<void> {
+  if (refs.size === 0) return
+  await vecdoChanges(history, ...refs.keys())
+  const lines = [...refs].map(([ref, commit]) => (commit ? `update ${ref} ${commit}\n` : `delete ${ref}\n`))
+  await gitWith(history, ['update-ref', '--stdin'], lines.join(''))
 }
 
 /** The files that differ between two trees, from `git diff-tree -r -z --no-renames`. `null`: it is not there. */

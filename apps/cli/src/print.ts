@@ -396,10 +396,9 @@ export function describeContext({ usedTokens, windowTokens }: { usedTokens: numb
 /** What putting a task into its folder, or taking it out again, did: the files of it that are said to the user. */
 type Done = { written: string[]; removed: string[]; failed?: { path: string; why: string }[] | undefined }
 
-/** The files that stayed as they were in the folder, each with why. */
+/** The files that were not written or removed, each with why and, when it is not as it was, with where it is now. */
 const failedLines = ({ failed = [] }: Done, what: string) =>
-  failed.length > 0 &&
-  [`${what}, so it is as it was there:`, ...failed.map(({ path, why }) => `  ${path}: ${why}`)].join('\n')
+  failed.length > 0 && [`${what}:`, ...failed.map(({ path, why }) => `  ${path}: ${why}`)].join('\n')
 
 /** What putting the changes of a task into its folder did. For the terminal and the screen. */
 export function describeApplied(done: Done, folder: string): string {
