@@ -9,7 +9,20 @@ import { APP, type Does, REQUESTS } from '../src/in-their-place-table.ts'
 import { BotRefused } from '../src/vecdo-bot.ts'
 import { BOT_TOOLS, CARD_TOOL } from '../src/vecdo-bot-words.ts'
 import { temporaryFolder } from './helpers.ts'
-import { agreed, PATIENTLY, type Script, setup, tool, works, write } from './vecdo-bot-setup.ts'
+import {
+  agreed,
+  does,
+  PATIENTLY,
+  type Script,
+  says,
+  setup,
+  tool,
+  uses,
+  windowOf,
+  works,
+  write,
+  writtenInto,
+} from './vecdo-bot-setup.ts'
 
 // All of the app for Vecdo Bot with four tools over the list of the app itself (bot-app.ts): that nothing of the app is
 // missing there, that names, times and ids are what the user means, and what is done with a whole engine. Whether the bot
@@ -390,6 +403,34 @@ test('in a whole engine the user says what they want, and it is read, changed an
   ])
   expect(new Set(asked.map(({ id: one }) => one)).size).toBe(2)
 })
+
+test('a "yes" lets the bot do only what it asked last, in the turn before and in one that runs', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  await windowOf(world.client())
+  const { client, plan, project, checks } = world
+  const offer = 'Shop needs Full access for that. Shall I give it?'
+  const names = 'I would call them Shop and Prices. Is that right?'
+  /** The check says yes wherever it is shown that offer as what they answered. */
+  const check: Script = (input, stopped) =>
+    uses(input.text.includes(offer) ? agreed('yes') : says('no', 'It is about the names.'))(input, stopped)
+  const access = async () => (await client().request('project.list', {})).find(({ id }) => id === project.id)?.access
+  const gives = doing('project.access', { id: project.name, access: 'full' })
+  await write(world, 'What does Shop need?', offer)
+  plan.checks = [check, check, check]
+  // They write something else, the bot asks for the names, and they agree to those while it works.
+  const said = await write(world, 'First give them better names', writtenInto(world, names, 'yes', does(gives)))
+  expect(said).toContain('It is about the names.')
+  expect(checks()[0]?.text).toContain(names)
+  // The same with a turn of its own: the older offer is not the last that they read.
+  await write(world, 'And shorter names', names)
+  expect(await write(world, 'yes', gives)).toContain('It is about the names.')
+  expect(await access()).toBe('guarded')
+  // What it asked last they agree to.
+  await write(world, 'What was it that Shop needs?', offer)
+  expect(await write(world, 'yes', gives)).toContain('because the owner asked for it')
+  expect(await access()).toBe('full')
+  expect(checks()).toHaveLength(3)
+}, 120_000)
 
 test('six tasks of the user get another name after one sentence of theirs, whatever they do, and Undo gives it back', async () => {
   const world = await setup({ settings: { fullPermission: true } })

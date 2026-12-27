@@ -23,7 +23,7 @@ import {
   WIDENS_INSTRUCTIONS,
   widensText,
 } from './vecdo-bot-words.ts'
-import { whoseWords } from './whose-words.ts'
+import { isToAnother, TO_ANOTHER, whoseWords } from './whose-words.ts'
 
 // The independent check, as the owner decided on 2026-12-19 (R8): before what Vecdo Bot lets go on in a few cases, an
 // agent in a clean session looks whether it is what the user asked for. It sees the words of the user, the exact command
@@ -135,7 +135,7 @@ export class Checker {
     // Of a task that another chat split off, the user may have said there what they want.
     const main =
       (script || order) && this.#store.getWorkspace(this.#store.getChat(decision.chatId).workspaceId).leadChatId
-    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId], order)
+    const words = this.#words([turn.chatId, ...(main ? [main] : []), decision.chatId], decision.chatId, order)
     if (!words) return unsure(TOO_MUCH)
     if (!words.written) return unsure('You wrote nothing that it could be compared with.')
     return this.#ask(turn, worker, CHECKER_INSTRUCTIONS, this.#text(decision, words, rule, script), stop)
@@ -283,14 +283,16 @@ export class Checker {
 
   /**
    * What the user wrote themselves in these chats, to the bot and in the task, the oldest first, as much as fits, and
-   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. With an
-   * `order` of theirs all since then, in each chat: `null` when that is more than it reads.
+   * apart from it what they said to Talk: a model wrote that down, so it is no proof of what they asked for. What they
+   * replied to another task than `ofTask` says so. With an `order` of theirs all since then, in each chat: `null` when
+   * that is more than it reads.
    */
-  #words(chatIds: string[], order: { at: number } | null): { written: string; heard: string } | null {
+  #words(chatIds: string[], ofTask: string, order: { at: number } | null): { written: string; heard: string } | null {
     const said = [...new Set(chatIds)].flatMap((id) =>
       this.#store.ownerWords(id, WORDS, order?.at).map((word) => {
         const { shown } = whoseWords(typedBy(word), this.#store.wroteBefore(id, word.seq))
-        return { ...word, text: this.#store.quoted(id, shown) }
+        const to = isToAnother(this.#store, { chatId: id, seq: word.seq }, ofTask) ? TO_ANOTHER : ''
+        return { ...word, text: `${to}${this.#store.quoted(id, shown)}` }
       }),
     )
     const parts = fitting(said, order?.at ?? null)

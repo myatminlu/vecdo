@@ -167,7 +167,6 @@ test('words that name no pull request never merge one of somebody else', async (
       listDecisions: () => [],
       findTurn: () => undefined,
       quoteAt: () => null,
-      saidBefore: () => [],
       wroteBefore: () => [],
       startOf: () => null,
       passedByWords: () => [],

@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto'
 import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { Store } from '../src/store.ts'
+import { TO_ANOTHER } from '../src/whose-words.ts'
 import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import {
@@ -141,7 +143,7 @@ posix('the check is told what the task was given to do, and that only the ownerâ
 })
 
 posix('of what another task split off it sees that, and what the owner wrote there, also in a later turn', async () => {
-  const { tell, led, start, plan, checks, has } = await world()
+  const { tell, led, task, start, plan, checks, has, client, idOf, eventsOf } = await world()
   plan.tasks.set('It is mingalaba everywhere', does(tool('new_task', { name: 'Part', task: 'Rename build.sh.' })))
   for (const begins of ['Rename build.sh.', 'Once more, please.']) plan.tasks.set(begins, does(`run ${LINE}`))
   const allowed = async (n: number) => {
@@ -152,8 +154,15 @@ posix('of what another task split off it sees that, and what the owner wrote the
   }
   // First that the main chat starts it, then what it runs.
   plan.answers.push([yes])
-  await start((await led('Main')).id, 'It is mingalaba everywhere.')
+  const main = await led('Main')
+  await start(main.id, 'It is mingalaba everywhere.')
   await allowed(1)
+  // What they reply to another part of it is about that one, which the check hears.
+  const { id: other } = await task('Other', 'Shall I do the same in the app?', { leadChatId: main.id })
+  await has('Other', 'finished')
+  const seq = (await eventsOf(other)).findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
+  const good = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Yes, do it.' }
+  await client().write({ ...good, replyTo: { seq, chatId: other } })
   await tell('Again.', tool('message_task', { task: 'Part', message: 'Once more, please.' }))
   await allowed(2)
   const [first = '', later = ''] = checks().map(({ text }) => text)
@@ -163,6 +172,7 @@ posix('of what another task split off it sees that, and what the owner wrote the
     expect(text).toContain('\nThe agent of another task wrote:\n> Rename build.sh.\n')
   }
   expect(first).not.toContain('Once more')
+  expect(later).toContain(`${TO_ANOTHER}${good.text}`)
   expect(later).toContain('\nVecdo Bot wrote:\n> Once more, please.\n')
 })
 

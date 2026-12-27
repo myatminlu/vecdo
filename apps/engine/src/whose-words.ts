@@ -113,6 +113,27 @@ export function answersTo(
   return said && !store.waitedAt(chatId, at) ? { ...said, chatId } : null
 }
 
+/** What a check is told where `answersTo` knows nothing. */
+export const NOBODY_KNOWS =
+  'An agent asked something in that chat before the owner wrote their newest words, and they never answered that itself. Whether these words answer it, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.'
+
+/**
+ * Whether a message replies to one in another task than `ofTask`: it is about that one and asks for nothing here by
+ * itself, however many they wrote after it. One in the chat where they wrote it, like their main chat, is of none.
+ */
+export function isToAnother(
+  store: Pick<Store, 'quoteAt'>,
+  { chatId, seq }: { chatId: string; seq: number },
+  ofTask: string,
+): boolean {
+  const quote = store.quoteAt(chatId, seq)
+  return quote !== null && quote.chatId !== chatId && quote.chatId !== ofTask
+}
+
+/** Stands before the words of such a message for who has to tell what they asked for. A no in them still says no. */
+export const TO_ANOTHER =
+  '[a reply to a message in another task, so it asks for nothing here unless it names this step or this task itself] '
+
 /** Between a point of an agent and the answer to it, as the app writes both in one line. */
 const BETWEEN = ' — '
 /** So many letters in a row are not the same by chance, and of the point before an answer fewer are enough. */

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import type { ChatEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
 import { fitting } from '../src/checker.ts'
@@ -23,6 +22,7 @@ import {
   tool,
   wordsOf,
   write,
+  writtenInto,
 } from './vecdo-bot-setup.ts'
 
 // One sentence of the user to Vecdo Bot that names nothing, "do all that is needed until it is finished", and what it
@@ -716,25 +716,14 @@ test('what is not an order, or is not clear, changes nothing', async () => {
 
 test('a "yes" into a turn answers what the bot had just asked there, and not what it asked in the turn before', async () => {
   const world = await ordered()
-  const { plan, chat, client, idOf, checks, get } = world
+  const { plan, chat, checks, get } = world
   const offer = 'Two are left. Shall I finish everything now, with all merges and deploys?'
   const names = 'I would call them Shop and Prices. Is that right?'
   /** The check says yes wherever it is shown that offer as what they answered. */
   const check: Script = (input, stopped) =>
     answers(input.text.includes(offer) ? agreed('yes') : says('no', 'It is about the names.'))(input, stopped)
   /** The bot asks for the names, and they write "yes" while it works, or reply so to what it had said before. */
-  const yes = (seq?: number): Script =>
-    async function* (input, stopped) {
-      yield { type: 'text.delta', text: names }
-      const has = (is: (event: ChatEvent) => boolean) =>
-        vi.waitFor(() => expect(chat.events.some(is)).toBe(true), PATIENTLY)
-      await has(({ seq: at, event }) => at > (seq ?? 0) && event.type === 'text.delta' && event.text.includes(names))
-      const id = randomUUID()
-      const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' }
-      await client().write({ ...message, ...(seq === undefined ? {} : { replyTo: { seq } }) })
-      await has(({ event }) => event.type === 'message.added' && event.id === id)
-      yield* does(tool('finish_everything', {}))(input, stopped)
-    }
+  const yes = (seq?: number) => writtenInto(world, names, 'yes', does(tool('finish_everything', {})), seq)
   await write(world, 'What is left?', answers(offer))
   const seq = chat.events.findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
 

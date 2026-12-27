@@ -4,6 +4,7 @@ import {
   type Method,
   type Params,
   type Result,
+  type TextChip,
   type Turn,
   wordsSubject,
 } from '@vecdo/protocol'
@@ -18,7 +19,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { type OwnersEvent, ownWords, type Whose, type Wrote, whoseWords } from './whose-words.ts'
+import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -39,6 +40,8 @@ import { type OwnersEvent, ownWords, type Whose, type Wrote, whoseWords } from '
 // - It goes on after Stop. Nothing here is done while the bot is stopped, but what ends that, by words after the stop.
 //   Looking at their words and waiting for the signature take a while, so all of it is looked at once more right before it
 //   is done: a Stop, a Pause, full permission that they turned off, or words that came meanwhile count more.
+// - Their "yes" to one thing counts for another that the bot asked before. The check gets only what these words answer,
+//   as for a step of a task (`answersTo` in whose-words.ts), and is told where nobody knows that.
 // - Words are used twice. The check is told what was done for them already, and what may not be done again counts only from
 //   the message of this turn.
 
@@ -249,7 +252,14 @@ export class InTheirPlace {
     const all = this.#store
       .eventsOf(turn.id)
       .flatMap(({ at, seq, event }) =>
-        isOwners(event) ? [wordsOf(turn.id, at, event, this.#store.wroteBefore(turn.chatId, seq))] : [],
+        isOwners(event)
+          ? [
+              this.#apart(turn.chatId, {
+                ...{ id: event.type === 'message.added' ? event.id : turn.id, seq, at },
+                ...{ text: event.text, chips: event.chips, byVoice: event.byVoice === true },
+              }),
+            ]
+          : [],
       )
       .filter(({ id, text }) => !onlyApp || this.#isSigned(id, text))
     // What they paused or stopped after they wrote it stays so.
@@ -266,10 +276,14 @@ export class InTheirPlace {
     const said = [...earlier, ...now]
     const written = said.filter(({ byVoice }) => !byVoice)
     if (written.length === 0) return { how: 'write', why: onlyNow ? NOT_NOW : NOTHING }
+    const answered = this.#answered(
+      turn,
+      now.findLast(({ byVoice }) => !byVoice),
+    )
     const check = await this.#checker.asked(turn, {
       words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
       heard: said.filter(({ byVoice }) => byVoice),
-      answered: now.length > 0 ? this.#answered(turn, now) : null,
+      answered: answered.text,
       what: this.#what(does, params),
       exact: safeJson(params, undefined, canonical),
       facts: [
@@ -277,6 +291,7 @@ export class InTheirPlace {
         ...(row.toAll?.(params as never) ? [] : this.#others(things)),
         ...timesIn(params),
         ...known,
+        ...answered.facts,
         ...this.#doneSince(Math.min(...said.map(({ at }) => at))),
       ],
     })
@@ -321,10 +336,12 @@ export class InTheirPlace {
     return this.#store
       .ownerWords(chatId, 12)
       .filter(({ id, at, text }) => at > no && this.#now() - at < STANDS_MS && this.#isSigned(id, text))
-      .map((one) => ({
-        ...one,
-        ...whoseWords(typedBy(one), this.#store.wroteBefore(chatId, one.seq), ownWords),
-      }))
+      .map((one) => this.#apart(chatId, one))
+  }
+
+  /** What they wrote, with the words of the bot in it told apart, and what they only picked from a list by its id. */
+  #apart(chatId: string, one: Omit<Written, keyof Whose>): Written {
+    return { ...one, ...whoseWords(typedBy(one), this.#store.wroteBefore(chatId, one.seq), ownWords) }
   }
 
   /** When they did the opposite themselves last, like Stop or Pause, where only what they write after it ends that. */
@@ -337,13 +354,18 @@ export class InTheirPlace {
   }
 
   /**
-   * What the user had before them when they wrote: the answer that they replied to, or else the last ones of this chat. The
-   * bot is woken often, so the question that they say yes to may not be in the very last one.
+   * What the newest message of this turn answers, which may only be "yes": what they replied to, or else what the bot had
+   * written last before it, also in this turn. An older answer is not shown, although the bot is woken often: its question
+   * may be another one, and then their "yes" to a name would let something big go on.
    */
-  #answered(turn: Turn, now: readonly Written[]): string | null {
-    const quoted = now.at(-1)?.quote
-    const said = quoted ? [quoted] : this.#store.saidBefore(turn, ANSWERS.most)
-    return said.map((text) => withoutSecrets(text).trim().slice(-ANSWERS.letters)).join('\n\n') || null
+  #answered({ chatId }: Turn, newest: Written | undefined): { text: string | null; facts: string[] } {
+    if (!newest) return { text: null, facts: [] }
+    // Words of their own, or of Vecdo, that they reply to are no offer of an agent.
+    const quote = this.#store.quoteAt(chatId, newest.seq)
+    if (quote && quote.who !== 'agent') return { text: null, facts: [] }
+    const said = answersTo(this.#store, { chatId, seq: newest.seq, at: newest.at })
+    if (!said) return { text: null, facts: [NOBODY_KNOWS] }
+    return { text: said.text ? withoutSecrets(said.text).trim().slice(-ANSWER) : null, facts: [] }
   }
 
   /** Whether an app of theirs signed exactly these words, when they wrote them. */
@@ -501,22 +523,15 @@ export class InTheirPlace {
   }
 }
 
-/** Something that the user wrote. `id`: of the message. `quote`: what an agent wrote, when they replied to that. */
+/** Something that the user wrote. `id`: of the message. `seq`: its place in the chat. */
 interface Written extends Whose {
   id: string
+  seq: number
   at: number
   text: string
+  chips?: TextChip[] | undefined
   byVoice: boolean
-  quote?: string | null
 }
-
-/** `before`: what the bot wrote before it, whose words in it are told apart. */
-const wordsOf = (turnId: string, at: number, event: OwnersEvent, before: readonly Wrote[]): Written => ({
-  ...{ id: event.type === 'message.added' ? event.id : turnId, at },
-  // With the id of what they only picked from a list or added in the place of its name.
-  ...{ text: event.text, ...whoseWords(typedBy(event), before, ownWords), byVoice: event.byVoice === true },
-  quote: event.quote?.who === 'agent' ? event.quote.text : null,
-})
 
 const becauseOf = ({ id, text, at }: Written): Because => ({ by: 'words', messageId: id, words: text.trim(), at })
 
@@ -538,8 +553,8 @@ const targetOf = (
   names: [...new Set([workspace.name, ...chats.map(({ title }) => title)])],
 })
 
-/** How many answers before their words the check reads, and how many letters of each: its end, where an agent asks. */
-const ANSWERS = { most: 3, letters: 1_500 }
+/** How many letters the check reads of what their words answer: its end, where an agent asks. */
+const ANSWER = 1_500
 
 /** How many names of other tasks the check gets, and how many steps that were done for the same words. */
 const OTHERS = 40

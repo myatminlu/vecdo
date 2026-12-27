@@ -549,6 +549,30 @@ export async function write(world: World, text: string, ...does: (string | Scrip
   return textOf(own())
 }
 
+/**
+ * The bot says this, the user writes that into the turn, which still runs, and then the bot does the rest. `replyTo`: the
+ * place of the message that they reply to.
+ */
+export const writtenInto = (
+  { client, chat, idOf }: World,
+  said: string,
+  text: string,
+  then: Script,
+  replyTo?: number,
+): Script =>
+  async function* (input, stopped) {
+    const from = chat.events.length
+    yield { type: 'text.delta', text: said }
+    const has = (is: (event: ChatEvent) => boolean) =>
+      vi.waitFor(() => expect(chat.events.slice(from).some(is)).toBe(true), PATIENTLY)
+    await has(({ event }) => event.type === 'text.delta' && event.text.includes(said))
+    const id = randomUUID()
+    const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text }
+    await client().write({ ...message, ...(replyTo === undefined ? {} : { replyTo: { seq: replyTo } }) })
+    await has(({ event }) => event.type === 'message.added' && event.id === id)
+    yield* then(input, stopped)
+  }
+
 /** How a question waits: for the owner, because the bot left it to them, or first for the bot. */
 export const waits = ({ status }: Decision) => status === 'waiting'
 export const isLeft = ({ status, bot }: Decision) => status === 'waiting' && bot?.did === 'left'

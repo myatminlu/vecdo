@@ -43,6 +43,8 @@ function setup({
   pausedAt = (() => null) as (chatId: string | null) => number | null,
   /** When they pressed Stop in the chat of the bot last. */
   stoppedAt = 0,
+  /** Whether a question of the bot waited while they wrote. */
+  waits = false,
 } = {}) {
   const log: string[] = []
   const settings = { fullPermission: full }
@@ -65,8 +67,9 @@ function setup({
     ownerWords: () => before,
     stoppedByUser: () => stoppedAt,
     listDecisions: () => [],
-    saidBefore: () => answers,
     wroteBefore: () => answers.map((text) => ({ seq: 0, by: 'agent', text })),
+    quoteAt: (_: string, seq: number) => (events[seq] as { quote?: object } | undefined)?.quote ?? null,
+    waitedAt: () => waits,
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
     getBot: () => ({ chatId: BOT_CHAT, stopped }),
     getSettings: () => settings,
@@ -500,7 +503,8 @@ test('the check sees what they answered, and the message that asks for it is the
   const answers = ['First.', 'I would give Shop Full access. Shall I?']
   const { place, turn, checked } = setup({ events: [wrote('ok, do it')], answers })
   await place.do(turn, ASKED_NOW.method, ASKED_NOW.params)
-  expect(checked.mock.calls[0]?.[1].answered).toBe('First.\n\nI would give Shop Full access. Shall I?')
+  // Only what they read last: an older question may be about something else.
+  expect(checked.mock.calls[0]?.[1].answered).toBe('I would give Shop Full access. Shall I?')
   // They replied to one answer: only that one.
   const quote = { chatId: BOT_CHAT, seq: 4, who: 'agent' as const, at: NOW, text: 'Full access for Shop?' }
   const replied = setup({ events: [wrote('yes', { quote })], answers })
@@ -510,6 +514,13 @@ test('the check sees what they answered, and the message that asks for it is the
   const own = setup({ events: [wrote('yes', { quote: { ...quote, who: 'user' } })], answers: [] })
   await own.place.do(own.turn, ASKED_NOW.method, ASKED_NOW.params)
   expect(own.checked.mock.calls[0]?.[1].answered).toBeNull()
+  // While the bot waited for an answer nobody knows what it is about, and the check is told so.
+  const open = setup({ events: [wrote('yes')], answers, waits: true })
+  await open.place.do(open.turn, ASKED_NOW.method, ASKED_NOW.params)
+  expect(open.checked.mock.calls[0]?.[1]).toMatchObject({
+    answered: null,
+    facts: expect.arrayContaining([expect.stringContaining('they never answered that itself')]),
+  })
 
   // The check says yes to an earlier message, which is what the log names.
   const before = [{ id: id(60), at: NOW - 50, text: 'Call Home “House”', byVoice: false }]

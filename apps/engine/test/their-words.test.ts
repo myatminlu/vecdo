@@ -10,6 +10,7 @@ import type { Outside } from '../src/schema.ts'
 import { namesIt, type TheirStep, TheirWords } from '../src/their-words.ts'
 import { clock } from '../src/vecdo-bot-board.ts'
 import { WIDENS_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
+import { TO_ANOTHER } from '../src/whose-words.ts'
 import { NAMED } from '../src/widens.ts'
 import { askedOf, DEPLOY, free, logOf, MERGE, RELEASE, TO_MAIN, TOKEN } from './full-permission-setup.ts'
 import {
@@ -69,6 +70,8 @@ function setup({
   leads = {} as Record<string, string | null>,
   /** What agents wrote before the messages, by the chat. */
   said = {} as Record<string, string[]>,
+  /** What the messages of a chat reply to. */
+  quotes = {} as Record<string, object>,
   /** What the agents of other turns did, by the id of the turn. */
   turns = {} as Record<string, object[]>,
   /** Their order to finish everything that stands (order.ts). */
@@ -106,8 +109,7 @@ function setup({
     stoppedByUser: (id: string) => stops[id] ?? 0,
     listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
     findTurn: () => undefined,
-    quoteAt: () => null,
-    saidBefore: ({ chatId }: { chatId: string }) => said[chatId] ?? [],
+    quoteAt: (chatId: string) => quotes[chatId] ?? null,
     wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
     waitedAt: () => false,
     startOf: () => null,
@@ -811,12 +813,51 @@ test('a "yes" to what another task asked, in their main chat, lets that one do i
   await start(prices.id, `run ${DEPLOY}`)
   await afterTurns(world, prices.id, 2)
   expect(checks()).toHaveLength(1)
-  expect(checks()[0]?.text).toContain('the owner replied to a message in another task')
+  expect(checks()[0]?.text).toContain('the owner wrote as a reply to a message in another task')
   expect(await logOf(world, prices.id)).toEqual([])
   await start(button.id, `run ${DEPLOY}`)
   await afterTurns(world, button.id, 2)
   expect(checks()[1]?.text).toContain(question)
   expect(await logOf(world, button.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'yes' }])
+
+  // It stays about that one when they write something else after it, although it reads like an order for all.
+  const order = 'Yes, deploy it to production.'
+  await client().write({ ...yes, id: randomUUID(), text: order, replyTo: { seq, chatId: button.id } })
+  await afterTurns(world, main.id, 3)
+  await client().write({ ...yes, id: randomUUID(), text: 'How far are you?' })
+  await afterTurns(world, main.id, 4)
+  plan.checks = [agreed(order), agreed(order)]
+  await start(prices.id, `run ${DEPLOY}`)
+  await afterTurns(world, prices.id, 3)
+  expect(checks()).toHaveLength(3)
+  expect(checks()[2]?.text).toContain(`${TO_ANOTHER}${order}`)
+  expect(await logOf(world, prices.id)).toEqual([])
+  expect((await leftRows(world)).at(-1)?.why).toContain('as a reply to another task')
+  await start(button.id, `run ${DEPLOY}`)
+  await afterTurns(world, button.id, 3)
+  expect(checks()[3]?.text).not.toContain(TO_ANOTHER)
+  expect(await logOf(world, button.id)).toHaveLength(2)
+}, 120_000)
+
+test('what they reply to another task asks for a step of this one only where it names it, or was written to it', async () => {
+  const quote = { chatId: 'button', seq: 3, who: 'agent', at: NOW - 90, text: 'Shall I?' }
+  /** What becomes of a step after a reply to another task, in their main chat or in the chat of the task. */
+  const after = async (text: string, wanted = step(), more: object = {}, chat = MAIN) => {
+    const { ask, asked } = setup({ words: { [chat]: [word(text, undefined, more)] }, quotes: { [chat]: quote } })
+    return [await ask(wanted), asked.mock.calls.length] as const
+  }
+  const none = { why: expect.stringContaining('as a reply to another task') }
+  // Its project is that of the other task too, and the name of a task an agent chose.
+  for (const text of ['Yes, deploy it.', 'Yes, deploy Shop.', 'Yes, and Checkout too.'])
+    expect(await after(text), text).toEqual([none, 0])
+  const ofProject = [{ at: 5, length: 4, ref: { kind: 'project', id: 'p', name: 'Shop' } }]
+  expect(await after('Yes, Shop.', step(), { chips: ofProject })).toEqual([none, 0])
+  const release = { ...step('publish'), line: 'gh release create v1.2.3' }
+  expect(await after('Yes, release 1.2.3 there.', release)).toMatchObject([{ words: 'Yes, release 1.2.3 there.' }, 1])
+  const ofTask = [{ at: 5, length: 8, ref: { kind: 'task', id: CHAT, name: 'Checkout' } }]
+  expect(await after('Yes, Checkout too.', step(), { chips: ofTask })).toMatchObject([{ at: expect.any(Number) }, 1])
+  // Written to its own agent, the check decides, which is told what it was.
+  expect(await after('Yes, deploy it.', step(), {}, CHAT)).toMatchObject([{ words: 'Yes, deploy it.' }, 1])
 })
 
 test('a page that its agent reads wants a deploy: words from before do not stand for that, and new ones do', async () => {

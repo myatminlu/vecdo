@@ -9,7 +9,17 @@ import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { answersTo, ownWords, quoted, typedBy, type Whose, whoseWords } from './whose-words.ts'
+import {
+  answersTo,
+  isToAnother,
+  NOBODY_KNOWS,
+  ownWords,
+  quoted,
+  TO_ANOTHER,
+  typedBy,
+  type Whose,
+  whoseWords,
+} from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -35,6 +45,9 @@ import { answersTo, ownWords, quoted, typedBy, type Whose, whoseWords } from './
 //   what went on by them already and how it ended, and has to say that they ask for this one too. That is so for another
 //   task as well that hears the same words, like one that Vecdo Bot starts later by itself, for a main chat whose tasks
 //   heard it, and when they have written something else since.
+// - A "yes, do it" that they gave one task lets another do the same, because both hear their main chat. What replies to a
+//   message in another task is about that one, whatever they wrote after it: elsewhere it counts only where it names
+//   exactly this step or this task, and the check is told so (`isToAnother`).
 // - One sentence for everything lets something go on that they never thought of. Their order to finish everything counts
 //   only for what the engine found itself (standing-order.ts), and for nothing else that does not stand in it by name.
 //
@@ -93,6 +106,8 @@ interface Said extends Whose {
   chatId: string
   /** Where it stands in its chat, of a message. */
   seq?: number
+  /** Whether it replies to a message in another task than the one that hears it. */
+  isToAnother: boolean
 }
 
 /** From when on the words of the user count for a step. */
@@ -105,6 +120,8 @@ interface Counts {
   only: { what: string; names: (one: Said) => boolean } | null
   /** Whether words name what the step is done to. */
   names: (one: Said) => boolean
+  /** The same without its project, which other tasks have too. In the chat of the task itself nothing has to be named. */
+  namesOnly: (one: Said) => boolean
   /** The messages that ordered to finish everything, now or before, and the one of them that covers this step. */
   orders: { all: readonly string[]; covers: string | null }
 }
@@ -200,14 +217,14 @@ export class TheirWords {
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
 
-    const answered = this.#answered(newest, chatId)
+    const answered = this.#answered(newest)
     const check = await this.#checker.asked(
       turn,
       {
-        words: written.map(({ id, at, shown, own, chatId: of }) => ({
+        words: written.map(({ id, at, shown, own, chatId: of, isToAnother: another }) => ({
           id,
           at,
-          text: `${this.#to(of, chatId)}${shown}`,
+          text: `${this.#to(of, chatId)}${another ? TO_ANOTHER : ''}${shown}`,
           own,
         })),
         heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
@@ -242,6 +259,8 @@ export class TheirWords {
     const names = (one: Said) => namesIt({ text: namedIn(one), chips: one.chips }, { ...target, line: step.line })
     return {
       names,
+      namesOnly: ({ chatId: of, own, chips }) =>
+        of === chatId || namesIt({ text: own, chips }, { ...target, projectId: null, project: null, line: step.line }),
       // One that is over is no wider than while it stood: without a name it never asks for a step by itself.
       orders: { all: this.#store.getBot().ordered, covers: step.order?.messageId ?? null },
       no: this.#noIn(chatId),
@@ -286,7 +305,11 @@ export class TheirWords {
         ...this.#store
           .ownerWords(id, WORDS, order?.at)
           .filter((one) => isNow(one) && (one.byVoice || this.#store.isGranted(wordsSubject(one.id, one.text))))
-          .map((one) => ({ ...one, ...this.#whose(id, one), chatId: id })),
+          .map((one) => ({
+            ...one,
+            ...this.#whose(id, one),
+            ...{ chatId: id, isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId) },
+          })),
         ...this.#answersIn(id).filter(isNow),
       ])
       .toSorted((a, b) => a.at - b.at)
@@ -317,9 +340,8 @@ export class TheirWords {
         const picked = options.some(({ label }) => label === answer)
         const own = ownWords(answer)
         const shown = `[to this question of an agent: “${quoted(asked)}”${picked ? ', they picked what it offered' : ''}] ${own}`
-        return [
-          { id, at, text: `${title} — ${answer}`, own, typed: own, shown, about: [asked], byVoice: false, chatId },
-        ]
+        const whose = { own, typed: own, shown, about: [asked] }
+        return [{ id, at, text: `${title} — ${answer}`, ...whose, byVoice: false, chatId, isToAnother: false }]
       })
       .slice(-WORDS)
   }
@@ -332,27 +354,13 @@ export class TheirWords {
 
   /**
    * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
-   * wanted and that nobody was asked about is nothing that they answered. `ofTask`: the chat of the step. What they
-   * replied to in the chat of another task is about that one, also where this one hears it, like in their main chat.
+   * wanted and that nobody was asked about is nothing that they answered.
    */
-  #answered({ chatId, seq, at }: Said, ofTask: string): { text: string | null; facts: string[] } {
-    // Their answer to a question itself has that beside it.
-    if (seq === undefined) return { text: null, facts: [] }
+  #answered({ chatId, seq, at, isToAnother: another }: Said): { text: string | null; facts: string[] } {
+    // Their answer to a question itself has that beside it, and what another task said is nothing for this one.
+    if (seq === undefined || another) return { text: null, facts: [] }
     const said = answersTo(this.#store, { chatId, seq, at })
-    if (said && said.chatId !== ofTask && said.chatId !== chatId)
-      return {
-        text: null,
-        facts: [
-          'With their newest words the owner replied to a message in another task, not in this one: a "yes" alone, or words that do not name this step or this task themselves, are about that other task and ask for nothing here.',
-        ],
-      }
-    if (!said)
-      return {
-        text: null,
-        facts: [
-          'An agent asked something in that chat before the owner wrote their newest words, and they never answered that itself. Whether these words answer it, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.',
-        ],
-      }
+    if (!said) return { text: null, facts: [NOBODY_KNOWS] }
     return { text: said.text ? withoutSecrets(said.text).trim().slice(-ANSWER) : null, facts: [] }
   }
 
@@ -384,6 +392,11 @@ export class TheirWords {
       ...this.#work(turn),
       ...(step.folder ? [`It runs in the folder ${named(step.folder)}.`] : []),
       ...(step.facts ?? []),
+      ...(written.some((one) => one.isToAnother)
+        ? [
+            'Some of these messages the owner wrote as a reply to a message in another task, not in this one: a "yes" there, or words that do not name this step or this task themselves, are about that other task and ask for nothing here, also when they wrote something else since. A no there may be meant for this one too.',
+          ]
+        : []),
       ...(!step.order && written.some(({ id }) => counts.orders.all.includes(id))
         ? [
             'With one of these messages the owner ordered Vecdo Bot to finish all that it leads, without naming anything. That does not cover this step, as Vecdo found itself, or it is over: only words that name exactly this step, and what it is done to, ask for it.',
@@ -537,11 +550,13 @@ function isKeptOf(kept: string, text: string): boolean {
 }
 
 /** Why words of theirs cannot ask for a step, for them. `null`: they may. */
-function whyItCounts(one: Said, { no, outside, only, names, orders }: Counts): string | null {
+function whyItCounts(one: Said, { no, outside, only, names, namesOnly, orders }: Counts): string | null {
   // Whether a no came after it was looked at with the order itself, in every chat of the task.
   if (one.id === orders.covers) return null
   if (one.at <= no(one.chatId))
     return 'You pressed Stop or said no after you wrote that, so only what you write after it counts. Write in its chat that you want it, and it is done.'
+  if (one.isToAnother && !namesOnly(one))
+    return 'You wrote that as a reply to another task, so it counts for that one. Write in its chat that you want it, and it is done.'
   if (only && !only.names(one))
     return `It is not of this task, so only words that name it count: write in its chat that you want ${only.what} merged, and it is done.`
   if (orders.all.includes(one.id) && !names(one))
@@ -555,8 +570,8 @@ function whyItCounts(one: Said, { no, outside, only, names, orders }: Counts): s
 
 /** What a step is done to, as the engine knows it. */
 interface Target {
-  projectId: string
-  project: string
+  projectId: string | null
+  project: string | null
   /** The task, by the id of its chat and of its workspace. */
   tasks: readonly string[]
   line: string
@@ -572,7 +587,7 @@ export function namesIt({ text, chips = [] }: Pick<Said, 'text' | 'chips'>, targ
   if (chips.some(({ ref }) => ref && (ref.kind === 'project' ? ref.id === projectId : tasks.includes(ref.id))))
     return true
   const said = withDigits(text)
-  if (project.trim().length >= 3 && nameOf(project).test(said)) return true
+  if (project && project.trim().length >= 3 && nameOf(project).test(said)) return true
   const [, pull] = /^gh pr merge (?:\S*\/pull\/|#)?(\d{1,7})(?=\s|$)/.exec(line.trim()) ?? []
   if (pull && namesPull(text, Number(pull))) return true
   const versions = line.match(/(?<![\w.])v?\d+\.\d+\.\d+(?:-[\w.]+)?(?![\w.])/g) ?? []
