@@ -36,6 +36,18 @@ import type { DatabaseAt } from './databases-taken.ts'
  * What the watcher of an automation knows, kept between its looks: when it looked last, the keys of what it has seen,
  * the ETags of GitHub, which make a look that finds nothing new free, and what it found that waits for a run.
  */
+/** Text from outside that the agent of a chat has read (`Store.markOutside`). */
+export interface Outside {
+  /** The first time, and what. */
+  at: number
+  what: string
+  /** The same of the last time, where that was another one. */
+  last?: number
+  lastWhat?: string
+  /** When each brought it last: the other chats by their ids, and "" for what it read itself. Older versions kept none. */
+  from?: Record<string, number>
+}
+
 export interface WatchState {
   checkedAt: number
   seen: string[]
@@ -237,11 +249,8 @@ export const chats = sqliteTable(
     titledAt: integer('titled_at'),
     /** The newest event that the user has seen in an app, so that every app shows the same chats as new. */
     readSeq: integer('read_seq').notNull().default(0),
-    /**
-     * When its agent first read text from outside, like a page of the web or an issue, and what: what it asks for since
-     * may be what that text wanted (authority.ts).
-     */
-    outside: text({ mode: 'json' }).$type<{ at: number; what: string }>(),
+    /** Since when what its agent asks for may be what a text from outside wanted, like a page of the web (authority.ts). */
+    outside: text({ mode: 'json' }).$type<Outside>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )

@@ -57,6 +57,33 @@ test('what a marked task said goes with the bot to what it writes to and starts 
   expect(mark('Later')).toBeNull()
 })
 
+test('the last time that a task read something is kept too, and its own words that come back are nothing new', async () => {
+  const { quiet, tell, start, told, store } = await outsideWorld()
+  const [web, other] = await Promise.all([quiet('Web', READS), quiet('Other')])
+  const of = (chat: { id: string }) => store.outsideOf(chat.id)
+  const first = of(web)
+  expect(first).toMatchObject({ what: 'the web' })
+  // It is there only when the reading ends, so that counts as the last time.
+  expect(first?.last ?? 0).toBeGreaterThanOrEqual(first?.at ?? Number.POSITIVE_INFINITY)
+  await tell('Go on.', uses(tool('read_task', { task: 'Web' }), hello('Web'), hello('Other')))
+  await Promise.all([told('Web', 2), told('Other', 2)])
+  expect(of(web)).toEqual(first)
+  const heard = of(other)
+  expect(heard).toMatchObject({ what: through(web.id) })
+  // The same words once more bring nothing new either, but what it has read since does.
+  await tell('And again.', uses(tool('read_task', { task: 'Web' }), hello('Other')))
+  await told('Other', 3)
+  expect(of(other)).toEqual(heard)
+  await start(web.id, READS)
+  await told('Web', 3)
+  expect(of(web)).toMatchObject({ at: first?.at, what: 'the web' })
+  expect(of(web)?.last).toBeGreaterThan(heard?.at ?? Number.POSITIVE_INFINITY)
+  await tell('Once more.', uses(tool('read_task', { task: 'Web' }), hello('Other')))
+  await told('Other', 4)
+  expect(of(other)).toMatchObject({ at: heard?.at, lastWhat: through(web.id) })
+  expect(of(other)?.last).toBeGreaterThan(of(web)?.last ?? Number.POSITIVE_INFINITY)
+})
+
 test('the words of a marked task in what wakes the bot count as well', async () => {
   const { quiet, led, start, mark, plan, told } = await outsideWorld()
   const [web] = await Promise.all([led('Web'), quiet('Other')])

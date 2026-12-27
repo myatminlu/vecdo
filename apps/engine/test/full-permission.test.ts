@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
@@ -396,6 +396,11 @@ test.skipIf(process.platform === 'win32')(
     writeFileSync(join(task, '.git', 'config'), settings)
     expect(onlyTakes(line, [task])).toBe(task)
     expect(onlyTakes(`rm ${theirs}/a.txt`, [task])).toBe(task)
+    // A link with a / after it stands for what it leads to, which nobody keeps.
+    // One of the system, as macOS and Linux have: only to look at, and nothing runs here.
+    const link = ['/etc', '/bin'].find((path) => lstatSync(path).isSymbolicLink()) ?? ''
+    expect(only(`rm -rf ${link}`), link).toBe(true)
+    for (const word of [`${link}/`, `${link}/.`, `${link}//`]) expect(only(`rm -rf ${word}`), word).toBe(false)
     hook(join(task, '.git', 'hooks'))
     expect(only(line)).toBe(false)
   },

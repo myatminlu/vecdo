@@ -413,13 +413,14 @@ export class Hub {
         !found.trusted && !asks(found.tool, { ...found, trusted: true })
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
-      const { detail, cut } = toolDetail(args)
+      const shown = this.#decisions.hideIn(caller.turn, args)
+      const { detail, cut } = toolDetail(shown)
       const { name: tool, annotations } = found.tool
       const deletes = annotations?.destructiveHint
       const permission = await this.#decisions.allowTool(caller.turn, `Use ${tool} of ${found.server}`, detail, trust, {
         reach: toolOf(tool, { trusted: found.trusted, deletes }),
         fate: toolFate(tool, { deletes, args }),
-        whole: `${found.server}: ${tool}\n${JSON.stringify(args, null, 2)}`,
+        whole: `${found.server}: ${tool}\n${JSON.stringify(shown, null, 2)}`,
         cut,
       })
       if (!permission.allowed) return failure(permission.message)

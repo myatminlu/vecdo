@@ -63,6 +63,17 @@ test('each step says when, whose it was, what was done and why nobody was asked,
   )
 })
 
+test('the log and the chat have a step without its passwords and keys, also of a long one', () => {
+  const { store, task, lines } = setup()
+  const { chatId, passes } = task('shop')
+  const secrets = ['Hunter2xyz', 'abcdef1234567890', 'Pa55word9']
+  passes('tool --password=Hunter2xyz; curl -H "Authorization: Bearer abcdef1234567890" -u me:Pa55word9 https://x.test')
+  passes(`${'a'.repeat(7_990)} --password=Hunter2xyz`)
+  const said = store.readEvents(chatId, 0, 1000).map(({ event }) => JSON.stringify(event))
+  for (const text of [...lines(), ...said]) for (const secret of secrets) expect(text).not.toContain(secret.slice(0, 5))
+  expect(lines()[1]).toContain('curl -H "Authorization: Bearer [hidden key]"')
+})
+
 test('it is read page by page, the newest first, and no page ends between two steps of the same moment', () => {
   const { task, later, read, lines } = setup()
   const { passes } = task('shop')

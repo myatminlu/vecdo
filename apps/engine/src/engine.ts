@@ -97,6 +97,7 @@ import { Store } from './store.ts'
 import { TaskSecrets } from './task-secrets.ts'
 import { TaskTools } from './task-tools.ts'
 import { Terminals } from './terminals.ts'
+import { TheirMerges } from './their-merges.ts'
 import { TheirWords } from './their-words.ts'
 import type { Trash } from './trash.ts'
 import { type BotDelays, VecdoBot } from './vecdo-bot.ts'
@@ -626,8 +627,6 @@ export async function startEngine(
     ...{ store, bot: vecdoBot, place: inTheirPlace, runner, now: options.vecdoBot?.now },
     goingOn: { goesOn: (chatId) => goingOn.goesOn(chatId), chosen: (chatIds) => goingOn.chosen(chatIds) },
   })
-  // And what they asked for in their own words is done there, without a press.
-  decisions.useWords(new TheirWords({ store, checker, now: options.vecdoBot?.now }))
   // What the user lets a task do from the list of what was set aside for them.
   const letDo = new LetDo({
     ...{ store, runner, pauses, bot: vecdoBot, now: options.vecdoBot?.now },
@@ -723,6 +722,11 @@ export async function startEngine(
     note: (text, chatId) => vecdoBot.noteAction('merged', text, chatId),
   })
   decisions.useMerges(ownMerges)
+  // And what they asked for in their own words is done there, without a press.
+  decisions.useWords(
+    new TheirWords({ store, checker, now: options.vecdoBot?.now }),
+    new TheirMerges({ store, github, workspaces, merging }),
+  )
   decisions.useWidens(widens)
   // It goes on with the account, model and effort of the turn it answers.
   // Not while the task is held, like after "Pause all": then it goes on when the hold ends.

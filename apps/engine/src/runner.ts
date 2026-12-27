@@ -931,6 +931,9 @@ export class Runner {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
     if (this.#closing) throw new RequestError('busy', 'The engine is shutting down')
+    // After "Pause all", or the stop of Vecdo Bot for what it leads, no agent makes another one begin.
+    if ((by === 'task' || by === 'bot') && (this.#store.held() || this.#store.heldWithBot(params.chatId)))
+      throw new RequestError('invalid', 'The user paused it, so it does not begin')
     // What another task, Vecdo Bot, the Decider or Vecdo itself writes in a chat never has a value that the chat keeps as
     // a secret. The words of the user stay as they are.
     if (typeof by === 'object' || BY_OTHERS.has(by)) {
@@ -1092,8 +1095,9 @@ export class Runner {
       direct: bot ? [] : this.#hub.direct(),
       useTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<Permission> => {
         if (readOnly) return { allowed: false, message: onlyReports(`use ${tool} of ${server}`) }
-        const { detail, cut } = toolDetail(args)
-        const whole = `${server}: ${tool}\n${JSON.stringify(args, null, 2)}`
+        const shown = this.#decisions.hideIn(turn, args)
+        const { detail, cut } = toolDetail(shown)
+        const whole = `${server}: ${tool}\n${JSON.stringify(shown, null, 2)}`
         const reaching = { fate: toolFate(tool, { args }), whole, cut }
         return this.#decisions.allowTool(turn, `Use ${tool} of ${server}`, detail, null, reaching)
       },
@@ -1380,6 +1384,12 @@ export class Runner {
   /** Whether a chat is the one of Vecdo Bot. */
   #isBot(chatId: string): boolean {
     return this.#store.getBot().chatId === chatId
+  }
+
+  /** Whether a turn works, and nobody has stopped it or pauses it, also while its agent still ends its step. */
+  works(turnId: string): boolean {
+    const running = this.#running.get(turnId)
+    return running !== undefined && running.stoppedBy === null && !running.pausing
   }
 
   /** Whether the agent of a turn runs without any guard, as the user chose with Full access for a task of theirs. */

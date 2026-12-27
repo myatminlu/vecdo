@@ -664,6 +664,35 @@ test('an agent splits a job into several tasks with one question, and they work 
   )
 })
 
+test.each(['Stop', 'Pause all'])('%s ends what has not begun yet of several tasks', async (press) => {
+  const { client, project, task, answerIn } = await setup()
+  const here = await task('Plan')
+  const made = async () =>
+    (await client.request('workspace.list', { projectId: project.id })).filter(({ name }) => name.startsWith('Part'))
+  const tasks = Array.from({ length: 12 }, (_, n) => ({ task: `Step ${n}`, name: `Part ${n}` }))
+  const said = here.say(tool('new_tasks', { tasks })).catch(() => '')
+  await answerIn(here.chat.id, PERMISSION.once)
+  await vi.waitFor(async () => expect((await made()).length).toBeGreaterThan(0), { timeout: 20_000, interval: 5 })
+  const [chat] = await client.request('chat.list', { workspaceId: here.workspace.id })
+  await (press === 'Stop'
+    ? client.request('turn.stop', { id: chat?.lastTurn?.id ?? '' })
+    : client.request('pause.start', { id: randomUUID(), chatIds: null }))
+  if (press === 'Stop') await said
+  // What was made and not begun is gone again, and nothing more comes.
+  const quiet = async () => {
+    const before = (await made()).length
+    await new Promise((resolve) => setTimeout(resolve, 1_000))
+    expect((await made()).length).toBe(before)
+  }
+  await vi.waitFor(quiet, { timeout: 20_000 })
+  const left = await made()
+  expect(left.length).toBeLessThan(tasks.length)
+  for (const { id } of left)
+    expect((await client.request('chat.list', { workspaceId: id })).map(({ lastTurn }) => lastTurn !== null)).toEqual([
+      true,
+    ])
+})
+
 test('an agent changes another project too, after the user says yes, and goes on in a turn where it can', async () => {
   const { client, project, task, answerIn } = await setup()
   const frontend = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })

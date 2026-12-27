@@ -10,6 +10,7 @@ import {
   FULL_ACCESS,
   PERMISSION,
   type Turn,
+  type TurnEvent,
   Way,
 } from '@vecdo/protocol'
 import { isUndecided, noOf, ownAnswer, refusedByBot, WaysTold } from './aside.ts'
@@ -307,8 +308,10 @@ export class Authority {
   readonly #ways = new WaysTold()
   /** The questions that it answers now, each once, with what stops that. */
   readonly #busy = new Map<string, AbortController>()
-  /** Chats that are marked already, so that no step of an agent is written twice. */
-  readonly #marked = new Set<string>()
+  /** What agents read from outside right now, by the id of each step: its words are there only when it ends. */
+  readonly #reading = new Map<string, { turnId: string; chatId: string; what: string }>()
+  /** All the marked tasks whose words the bot has before it in a turn. The database keeps only one of them (`carriedBy`). */
+  readonly #carrying = new Map<string, Set<string>>()
   /** The questions that the bot has before it in a turn, each to its end, see `shows`. */
   #shown: { turnId: string; ids: ReadonlySet<string> } | null = null
   /** The engine ends: what waits is asked again when it runs the next time, so nothing is settled any more. */
@@ -955,16 +958,29 @@ export class Authority {
       this.#leaveAll(LEFT, (at, decision) => at <= began && !(isCut && this.#unasked(decision)))
       return
     }
-    if (event.type !== 'tool.started') return
-    const what = readsOutside(event.kind, event.title, HUB)
-    if (what) this.readOutside(chatId, what)
+    if (event.type === 'tool.started') {
+      const what = readsOutside(event.kind, event.title, HUB)
+      if (!what) return
+      this.#reading.set(`${turnId} ${event.id}`, { turnId, chatId, what })
+      this.readOutside(chatId, what)
+    } else if (event.type === 'tool.finished') this.#hasRead(`${turnId} ${event.id}`)
+    else if (ENDS.has(event.type))
+      for (const [key, reading] of this.#reading) if (reading.turnId === turnId) this.#hasRead(key)
   }
 
-  /** The agent of a chat reads text from outside, which may want something of it. */
-  readOutside(chatId: string, what: string): void {
-    if (this.#marked.has(chatId)) return
-    this.#marked.add(chatId)
-    this.#store.markOutside(chatId, what)
+  /** What was read is before the agent only now, so what the user wrote while it was read counts as written before it. */
+  #hasRead(key: string): void {
+    const reading = this.#reading.get(key)
+    if (reading) this.readOutside(reading.chatId, reading.what)
+    this.#reading.delete(key)
+  }
+
+  /**
+   * The agent of a chat reads text from outside, which may want something of it. `from`: the chats whose words brought it,
+   * where it did not read it itself.
+   */
+  readOutside(chatId: string, what: string, from?: readonly string[]): void {
+    this.#store.markOutside(chatId, what, from)
   }
 
   /**
@@ -986,19 +1002,35 @@ export class Authority {
     if (!carried) return
     if (this.#bot.is(to)) {
       const turn = this.#store.findChat(to)?.lastTurn
-      if (turn) this.#store.addCarried(turn.id, carried)
-    } else this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(carried.chatId)}`)
+      if (turn) this.#carry(turn.id, carried)
+      return
+    }
+    // A task hears nothing new when only its own words come back to it.
+    const turn = byBot && !turnId ? this.#store.findChat(from)?.lastTurn : null
+    const all = [...((turn && this.#carrying.get(turn.id)) ?? [carried.chatId])].filter((id) => id !== to)
+    const [first] = all
+    if (first) this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(first)}`, all)
+  }
+
+  #carry(turnId: string, carried: { chatId: string; sure: (typeof CARRIED_SURE)[number] }): void {
+    if (carried.sure !== 'maybe') {
+      // Only of the last turn, which is the one that works.
+      const all = this.#carrying.get(turnId) ?? new Set()
+      this.#carrying.clear()
+      this.#carrying.set(turnId, all.add(carried.chatId))
+    }
+    this.#store.addCarried(turnId, carried)
   }
 
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
-    const from = chatIds.find((chatId) => this.#store.outsideOf(chatId) !== null)
-    if (from) this.#store.addCarried(turnId, { chatId: from, sure: 'always' })
+    for (const chatId of chatIds)
+      if (this.#store.outsideOf(chatId) !== null) this.#carry(turnId, { chatId, sure: 'always' })
   }
 
   /** The bot read a text from outside itself in this turn, like a skill before it is added. */
   brought({ id, chatId }: Pick<Turn, 'id' | 'chatId'>): void {
-    this.#store.addCarried(id, { chatId, sure: 'always' })
+    this.#carry(id, { chatId, sure: 'always' })
   }
 
   /** The marked task whose words the bot surely has before it in the turn that it works on. */
@@ -1056,6 +1088,9 @@ export class Authority {
     for (const stop of this.#busy.values()) stop.abort()
   }
 }
+
+/** With these an agent works no more in a turn. */
+const ENDS: ReadonlySet<TurnEvent['type']> = new Set(['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'])
 
 /** The newest of the surest. */
 const surest = (all: Kept[]): Kept =>

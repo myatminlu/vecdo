@@ -916,18 +916,35 @@ export class TaskTools {
   }
 
   /** Makes a task that the user has allowed, or the brakes of Vecdo Bot in a task of it, and starts its agent. */
+  /** The user may stop or pause all of it while several tasks are made: then none that has not begun begins any more. */
+  #stillWorks(caller: Caller): void {
+    if (this.#runner.works(caller.turn.id) && !this.#store.held()) {
+      if (this.#isLed(caller)) this.#bot.mayAct()
+      return
+    }
+    throw new Refused('This turn was stopped or paused meanwhile, so nothing more is started.')
+  }
+
   async #begin(caller: Caller, plan: Plan, text: string): Promise<string> {
     const { account, model, effort, name, create, modelName, project } = plan
+    this.#stillWorks(caller)
     const free = this.#isLed(caller) ? this.#bot.reserve(1, 1) : null
     let branch: string
     const chatId = randomUUID()
     try {
       const workspace = await this.#workspaces.create(create)
       branch = workspace.branch
-      this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
-      this.#gate?.spreads(caller.turn.chatId, chatId)
-      if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
-      this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
+      try {
+        this.#stillWorks(caller)
+        this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
+        this.#gate?.spreads(caller.turn.chatId, chatId)
+        if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
+        this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
+      } catch (error) {
+        // Nothing has worked in it, so nothing is lost with it.
+        await this.#workspaces.delete(workspace.id).catch(() => {})
+        throw error
+      }
     } finally {
       free?.()
     }

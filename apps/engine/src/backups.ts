@@ -1377,6 +1377,8 @@ export class Backups {
         throw new NotKept('it is not on the disk of the project')
       }
       const type = seen.isSymbolicLink() ? 'link' : seen.isDirectory() ? 'folder' : 'file'
+      if (type === 'link' && /[\\/]$/.test(word))
+        throw new NotKept(`${basename(path)} is a link, and with the / after it what it leads to would go`)
       named.push({ path, type })
     }
     // What is in a folder that goes too is kept with it.

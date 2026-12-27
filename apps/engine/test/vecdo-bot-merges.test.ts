@@ -1045,6 +1045,52 @@ test('with full permission too only the engine merges then, and the log of what 
   expect(lines.filter(({ ok, instead }) => !ok && !instead)).toEqual([])
 })
 
+test('while the user leads it, their words merge exactly what GitHub shows, and nothing that comes after it', async () => {
+  const world = await shop({ settings: { review: true, fullPermission: true } })
+  const { client, own, plan, checks, whole, push, github, merged, idOf, has, eventsOf } = world
+  await hands(world).handEverything(false)
+  const before = checks().length
+  /** They write this themselves in the chat of the task, whose agent then wants these lines. */
+  const writes = async (text: string, ...lines: string[]) => {
+    plan.tasks.set(text, uses(...lines))
+    await client().write({ id: crypto.randomUUID(), chatId: own.id, accountId: idOf('Saya'), model: 'sonnet', text })
+    const { lastTurn } = await has('Shop', 'finished')
+    return textOf((await eventsOf(own.id)).filter(({ turnId }) => turnId === lastTurn.id))
+  }
+  const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
+
+  // Without the commit it would merge whatever is pushed by then.
+  const said = await writes('Merge it now.', `run ${MERGE} --merge`)
+  expect(said).toContain(`exactly this line: ${whole()}`)
+  expect(checks()).toHaveLength(before)
+  plan.checks.push(answers(agreed('Merge it.')))
+  expect(await writes('Merge it.', `run ${whole()}`)).toContain(RAN)
+  const asked = checks().at(-1)?.text ?? ''
+  expect(asked).toContain(`it merges pull request #12 of ${REPO} into main, the main branch`)
+  expect(asked).toContain('It is the pull request of this task itself.')
+  expect(asked).toContain('Its checks on GitHub passed: check.')
+  expect(asked).toContain('As far as GitHub shows, nothing goes live with it.')
+  expect(await logOf(world, own.id)).toMatchObject([{ detail: whole(), by: 'words', words: 'Merge it.' }])
+
+  // Something is pushed while the check looks at the words: what they were looked at for is gone.
+  const old = whole()
+  plan.checks.push(
+    answers(agreed('And this too.'), () => {
+      push({ 'late.ts': 'export {}\n' })
+    }),
+  )
+  expect(await writes('And this too.', `run ${old}`)).toContain(LEFT_OUT)
+  expect((await leftRows(world))[0]?.why).toContain('It changed on GitHub while Vecdo looked at it.')
+  // One of somebody else has to be named.
+  github({ pr: { author: { login: 'bob' }, isCrossRepository: true } })
+  expect(await writes('Do all that is left.', `run ${whole()}`)).toContain(LEFT_OUT)
+  expect((await leftRows(world)).map(({ why }) => why).join()).toContain(
+    'write in its chat that you want pull request #12 merged',
+  )
+  expect(await logOf(world, own.id)).toHaveLength(1)
+  expect(merged()).toEqual([])
+})
+
 /** What GitHub says of a branch that was made there at this time, and by whom. */
 const madeAt = (timestamp: number, login = 'me') => [
   { timestamp: new Date(timestamp).toISOString(), activity_type: 'branch_creation', actor: { login } },

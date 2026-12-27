@@ -41,6 +41,8 @@ function setup({
   carries = null as string | null,
   stopped = null as null | { at: number; by: 'user' },
   pausedAt = (() => null) as (chatId: string | null) => number | null,
+  /** When they pressed Stop in the chat of the bot last. */
+  stoppedAt = 0,
 } = {}) {
   const log: string[] = []
   const settings = { fullPermission: full }
@@ -61,6 +63,8 @@ function setup({
     findTurn: (one: string) => (one === TURN ? { id: TURN, chatId: BOT_CHAT, status: 'running' } : undefined),
     eventsOf: () => events.map((event, seq) => ({ seq, chatId: BOT_CHAT, turnId: TURN, at: NOW + seq, event })),
     ownerWords: () => before,
+    stoppedByUser: () => stoppedAt,
+    listDecisions: () => [],
     saidBefore: () => answers,
     isGranted: ({ what }: { what: string }) => signed && what.startsWith('words '),
     getBot: () => ({ chatId: BOT_CHAT, stopped }),
@@ -524,6 +528,10 @@ test('what they wrote before stands for some days, but not for what gives power'
   await place.do(turn, ASKED.method, ASKED.params)
   expect(ran).toHaveBeenCalledOnce()
   expect((await refused(place.do(turn, ASKED_NOW.method, ASKED_NOW.params))).how).toBe('write')
+  // Their Stop on the bot takes them back.
+  const stopped = setup({ events, before, stoppedAt: NOW })
+  expect((await refused(stopped.place.do(stopped.turn, ASKED.method, ASKED.params))).how).toBe('write')
+  expect(stopped.checked).not.toHaveBeenCalled()
   const old = [{ id: id(60), at: NOW - 8 * 24 * 60 * 60_000, text: 'Call Home “House”', byVoice: false }]
   const late = setup({ events, before: old })
   expect((await refused(late.place.do(late.turn, ASKED.method, ASKED.params))).how).toBe('write')

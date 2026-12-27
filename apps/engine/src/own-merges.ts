@@ -133,14 +133,14 @@ export function mergeIn(line: string, shell: Dialect): Asked | null {
 }
 
 /** The line that merges what was found, and nothing else: in the way that the engine takes too, and exactly this commit. */
-const lineOf = ({ repo, pr, head, methods }: Pick<Found, 'repo' | 'pr' | 'head' | 'methods'>): string =>
+export const lineOf = ({ repo, pr, head, methods }: Pick<Found, 'repo' | 'pr' | 'head' | 'methods'>): string =>
   `gh pr merge ${pr.number} --repo ${repo} --${methods[0] ?? 'merge'} --match-head-commit ${head}`
 
 /**
  * Whether a line merges as it stands: `gh` asks how where the line does not say it, and nobody answers there, and without
  * the commit it would merge whatever was pushed by then. `found`: the pull request that it is about, where that is known.
  */
-function saysAll({ which, commit, way }: Asked, found: Pick<Found, 'head' | 'methods'> | null): boolean {
+export function saysAll({ which, commit, way }: Asked, found: Pick<Found, 'head' | 'methods'> | null): boolean {
   if (which === null || way === null || commit === null || !FULL_COMMIT.test(commit)) return false
   if (!found) return true
   return commit.toLowerCase() === found.head && (found.methods.length === 0 || found.methods.includes(way))

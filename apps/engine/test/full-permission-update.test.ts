@@ -3,7 +3,18 @@ import { expect, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { askedOf, logOf, ofType, SCRIPT } from './full-permission-setup.ts'
 import { connect } from './helpers.ts'
-import { LEFT_OUT, PATIENTLY, RAN, settled, setup, uses, type World, waits, wordsOf } from './vecdo-bot-setup.ts'
+import {
+  LEFT_OUT,
+  PATIENTLY,
+  RAN,
+  type Script,
+  settled,
+  setup,
+  uses,
+  type World,
+  waits,
+  wordsOf,
+} from './vecdo-bot-setup.ts'
 
 // Full permission for who has Vecdo already, as the owner decided on 2026-12-27: after an update an app turns it on by
 // itself, once, and tells the user. What they say themselves counts from then on, whatever update comes, and nothing that
@@ -118,9 +129,9 @@ test('what the user set to ask first still asks', async () => {
 })
 
 /** A task that waited for a yes when Vecdo was updated, and which asks again as its agent goes on. */
-async function waiting() {
+async function waiting(wants: Script = uses(`run ${SCRIPT}`)) {
   const world = await updated()
-  world.plan.tasks.set(CONTINUE, uses(`run ${SCRIPT}`))
+  world.plan.tasks.set(CONTINUE, wants)
   const shop = await world.task('Shop', `run ${SCRIPT}`)
   expect(await world.asked()).toMatchObject([{ detail: SCRIPT }])
   await world.restart()
@@ -165,6 +176,48 @@ test.each(['before its agent goes on', 'after its agent asked again'])(
     expect((await settingsOf(world)).fullPermissionBegan).toMatchObject({ told: true, asks: [] })
   },
 )
+
+test('a no there is no yes to full permission: what they refused stays refused until they write there', async () => {
+  const { world, shop, asksAgain, nothingRan } = await waiting()
+  await begin(world)
+  await asksAgain()
+  const [card] = (await askedOf(world, shop.id)).filter(waits)
+  await world.client().request('decision.answer', { id: card?.id ?? '', answer: PERMISSION.no })
+  await world.has('Shop', 'finished')
+  await nothingRan()
+  expect((await settingsOf(world)).fullPermissionBegan?.asks).toEqual([shop.id])
+  // Also when Vecdo starts once more. Only what they write there lets it go on.
+  await world.restart()
+  expect((await settingsOf(world)).fullPermissionBegan?.asks).toEqual([shop.id])
+  await world.start(shop.id, `run ${SCRIPT}`)
+  await vi.waitFor(async () => expect(await wordsOf(world, shop.id)).toContain(RAN), PATIENTLY)
+  expect((await settingsOf(world)).fullPermissionBegan?.asks).toEqual([])
+})
+
+test('a yes to one of two that wait lets only that one go', async () => {
+  const other = `${SCRIPT} again`
+  const { world, shop } = await waiting(async function* (input) {
+    const said = await Promise.all([SCRIPT, other].map((line) => input.permit(line)))
+    yield { type: 'text.delta', text: said.map(({ allowed }) => String(allowed)).join() }
+    yield { type: 'turn.finished' }
+  })
+  await begin(world)
+  const cards = async () => (await askedOf(world, shop.id)).filter(waits)
+  await vi.waitFor(async () => expect(await cards()).toHaveLength(2), PATIENTLY)
+  const answer = async (detail: string, said: string) => {
+    const card = (await cards()).find((one) => one.detail === detail)
+    await world.client().request('decision.answer', { id: card?.id ?? '', answer: said })
+  }
+  await answer(SCRIPT, PERMISSION.once)
+  await settled()
+  expect(await cards()).toMatchObject([{ detail: other }])
+  expect((await settingsOf(world)).fullPermissionBegan?.asks).toEqual([shop.id])
+  await answer(other, PERMISSION.no)
+  await world.has('Shop', 'finished')
+  expect(await wordsOf(world, shop.id)).toContain('true,false')
+  expect(await passed(world)).toEqual([])
+  expect((await settingsOf(world)).fullPermissionBegan?.asks).toEqual([shop.id])
+})
 
 test('it goes on with full permission once the user writes there', async () => {
   const { world, shop, asksAgain, nothingRan } = await waiting()

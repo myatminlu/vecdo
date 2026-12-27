@@ -64,6 +64,7 @@ import {
 import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
 import type { LocalSetup } from './local-setup.ts'
+import { maskedIn } from './masking.ts'
 import type { Answer as Merged, OwnMerges } from './own-merges.ts'
 import {
   type Concern,
@@ -83,6 +84,8 @@ import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
+import type { TheirMerges } from './their-merges.ts'
+import { hasRefused } from './their-no.ts'
 import type { TheirStep, TheirWords } from './their-words.ts'
 import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
@@ -149,6 +152,9 @@ export function mergesByTool(title: string): boolean {
   return rest === name ? MERGING_TOOL.test(name) : /accept|merge|enqueue/i.test(rest)
 }
 
+/** A button on a site that merges, as `allowPress` says it. */
+const MERGES_BY_BUTTON = /^Press ".*\bmerge\b/i
+
 interface Options {
   /** How long a minute of the settings lasts. Shorter in tests. */
   minuteMs?: number
@@ -199,7 +205,8 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may'> | null = null
+  #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
   #hide: Hiding = (_turn, text) => text
   /** What the command of a waiting question takes away, as the engine read it from the command, for `keepFor`. */
@@ -226,6 +233,14 @@ export class Decisions {
     return eachText(value, (text) => this.#hide(turn, text, place))
   }
 
+  /**
+   * What a tool is given, as its question, the log and whoever checks it have it: each text by itself, because in JSON a
+   * password in quotes looks like none any more, and before anything is cut.
+   */
+  hideIn<T>(turn: Turn, args: T): T {
+    return maskedIn(this.#hidden(turn, args, IN_SHELL))
+  }
+
   /** The local setup of projects hears of the databases that a command reaches, before it runs. */
   useLocalSetup(local: Pick<LocalSetup, 'before'>): void {
     this.#local = local
@@ -237,8 +252,9 @@ export class Decisions {
   }
 
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
-  useWords(words: Pick<TheirWords, 'ask'>): void {
+  useWords(words: Pick<TheirWords, 'ask' | 'may'>, merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>): void {
     this.#words = words
+    this.#theirMerges = merges
   }
 
   /** Whether what goes into the main branch by their words changes what agents may do is looked at by this. */
@@ -471,6 +487,7 @@ export class Decisions {
   cancel(turnId: string): void {
     this.#decider?.cancel(turnId)
     this.#merges?.cancel(turnId)
+    this.#theirMerges?.cancel(turnId)
     for (const [id, waiting] of this.#waiting) {
       if (waiting.turnId !== turnId) continue
       clearTimeout(waiting.timer)
@@ -750,7 +767,18 @@ export class Decisions {
       // No agent gets more than it has by words that were written before anybody knew that this brings it in.
       const looks = step.kinds.includes('main') && !unmerged?.startsWith(CHANGES_RIGHTS)
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
-      asked = await this.#words.ask(turn, rights ? { ...step, facts: [...(step.facts ?? []), rights] } : step)
+      // What it merges GitHub says, and not the line: exactly that is what their words have to ask for.
+      const merges = open.some(({ title }) => MERGES.has(title)) && this.#words.may(turn, step)
+      const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null }
+      const merge = merges ? await this.#theirMerges?.look(turn, detail, how) : null
+      if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
+      if (merge && 'why' in merge) asked = merge
+      else {
+        const facts = [...(step.facts ?? []), ...(merge?.facts ?? []), ...(rights ? [rights] : [])]
+        asked = await this.#words.ask(turn, { ...step, facts, named: merge?.named ?? null })
+        const changed = asked && 'words' in asked ? await merge?.still() : null
+        if (changed) asked = { why: changed }
+      }
     }
     if (asked && 'words' in asked) {
       const made = backups && goes && backup?.kept ? await backups.keep(goes, taking) : null
@@ -1468,8 +1496,12 @@ export class Decisions {
     const step = theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title] } : null
     // And no agent gets more than it has by words that were written before anybody knew that this brings it in.
     const about = whole?.slice(whole.indexOf('\n') + 1) ?? detail ?? ''
+    // Neither a tool nor a button says which commit it merges, so no words let it: gh does, in one line.
+    const isMerge = step && (mergesByTool(title) || (kinds.includes('main') && MERGES_BY_BUTTON.test(title)))
+    const merge = isMerge && this.#words?.may(turn, step) ? this.#theirMerges?.inFull(turn) : null
+    if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
     const rights = step?.kinds.includes('main') ? await this.#widens?.ofTool(turn, about) : null
-    const asked = step && (await this.#words?.ask(turn, rights ? { ...step, facts: [rights] } : step))
+    const asked = merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [rights] } : step)))
     const words = asked && 'words' in asked ? asked.words : undefined
     if (words !== undefined) this.#mustRun(turn)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
@@ -1676,7 +1708,14 @@ export class Decisions {
     waiting?.resolve(answer)
     this.#waiting.delete(id)
     const decision = this.#store.getDecision(id)
-    if (by === 'user' && decision.category !== 'question') this.#store.asksNoMore(decision.chatId)
+    // Only their yes lets the chat go on with full permission, and only once nothing else waits for one there: a no, and
+    // what they have not decided, ask as before.
+    if (by === 'user' && decision.category !== 'question' && allows(decision, answer)) {
+      const { chatId } = decision
+      const others = this.#store.listDecisions({ status: 'waiting', chatId })
+      if (!others.some(({ category }) => category !== 'question') && !hasRefused(this.#store, chatId))
+        this.#store.asksNoMore(chatId)
+    }
     // Asked again and decided now, it is no longer on the list of the user. A no of Vecdo Bot is none of theirs: it stays
     // there, with why the bot said it.
     if (decision.aside?.state === 'allowed') {

@@ -219,7 +219,12 @@ function onlyTakesHere({ call, at }: Placed): string | null {
     }
   }
   if (ONLY_TAKES.has(program))
-    return operands(args).every((word) => plainPath(word, at) && !isTheirs(placeOf(word, at))) ? at.folder : null
+    return operands(args).every(
+      (word) =>
+        plainPath(word, at) && !isTheirs(placeOf(word, at)) && !(GOES_IN.test(word) && isLink(placeOf(word, at))),
+    )
+      ? at.folder
+      : null
   if (program !== 'git') return null
   const { at: there, command } = gitParts(args, at)
   if (!GIT_ONLY_TAKES.has(command) || there.unsure) return null
@@ -12458,8 +12463,15 @@ const DELETING_RULES: Record<string, Rule> = {
 function gone(concern: Concern, words: string[], at: Place): Concern {
   if (at.fed !== undefined || at.unsure || words.length === 0) return concern
   if (!words.every((word) => plainPath(word, at))) return concern
-  return { ...concern, goes: { kind: 'files', paths: words.map((word) => placeOf(word, at)) } }
+  const paths = words.map((word) => `${placeOf(word, at)}${GOES_IN.test(word) ? '/' : ''}`)
+  return { ...concern, goes: { kind: 'files', paths } }
 }
+
+/**
+ * What stands at the end of a path that means what is in it: `rm -rf link/` takes away what the link leads to, and leaves
+ * the link. `Goes` keeps such a / so that this is looked at once more before anything is kept.
+ */
+const GOES_IN = /[\\/]\.?$/
 
 /**
  * What find runs for each file that it finds, after -exec, -execdir, -ok or -okdir up to ; or +, with the folders that

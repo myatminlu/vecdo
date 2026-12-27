@@ -24,7 +24,7 @@ import { isEnvFile } from './env-files.ts'
 import { timeOf } from './follow-ups.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.ts'
-import { withoutSecrets } from './masking.ts'
+import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
 import type { Store } from './store.ts'
@@ -180,7 +180,7 @@ export class BotApp {
     this.#noSecretFile(method as Method, given)
     const read = await this.#refusing(() => this.#place.look(turn, method as Method, given as never))
     const shown = only(this.#readable(method as Method, given, read), fields, find)
-    const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => withoutSecrets(JSON.stringify(cut(one)) ?? ''))
+    const lines = (Array.isArray(shown) ? shown : [shown]).map((one) => safeJson(one, cut))
     if (lines.length === 0) return 'There is nothing.'
     return untrusted(withinLetters(lines, READ_LETTERS, 'Use find, fields or narrower params.'))
   }
@@ -207,7 +207,7 @@ export class BotApp {
         ...(before ? { before } : {}),
       }),
     )
-    const said = withoutSecrets(JSON.stringify(cut(result ?? {})) ?? '')
+    const said = safeJson(result ?? {}, cut)
     const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
     const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
     return `Done.${why}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
@@ -389,7 +389,7 @@ export class BotApp {
       return undefined
     }
     const was = await now()
-    const said = was ? withoutSecrets(JSON.stringify(was)) : ''
+    const said = was ? safeJson(was) : ''
     if (GIVEN_BACK.has(does) && said.length > WHOLE_LETTERS)
       throw new BotRefused(
         `What stands there now is too long for the log (${said.length} letters), so it could not be given back. The owner changes it in the app: open the place for them.`,

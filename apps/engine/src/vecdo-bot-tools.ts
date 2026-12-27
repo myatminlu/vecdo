@@ -395,6 +395,8 @@ export class BotTools {
         // The owner may have pressed Stop while the folder was made, or taken the main chat back: then it would be a task
         // of theirs, which the bot never starts.
         this.#bot.mayAct()
+        if (!this.#runner.works(turn.id))
+          throw new BotRefused('The owner stopped this turn while the task was made, so nothing was started.')
         if (main && !this.#bot.leads(chat.id)) {
           const name = inLine(main.workspace.name, 80)
           throw new BotRefused(`The owner took "${name}" back while the task was made, so nothing was started.`)
@@ -1056,6 +1058,11 @@ export class BotTools {
       await this.#bot.freshen()
       const { account, model, effort } = this.#goesOnWith(last && this.#store.goesOnAs(last))
       this.#bot.mayAct()
+      // The limits took a while to come: the owner may have taken it back or paused it meanwhile.
+      if (!this.#bot.leads(chat.id))
+        throw new BotRefused(`The owner took "${inLine(workspace.name, 80)}" back meanwhile, so nothing was sent.`)
+      if (this.#store.getChat(chat.id).status === 'paused' || this.#store.held(chat.id))
+        throw new BotRefused(pausedNote(`"${workspace.name}"`))
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)

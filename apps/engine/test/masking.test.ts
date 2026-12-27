@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { hideSecrets, withoutSecrets } from '../src/masking.ts'
+import { hideSecrets, maskedIn, safeJson, withoutSecrets } from '../src/masking.ts'
 
 test('keys with a known format are hidden wherever they are', () => {
   const keys = [
@@ -494,4 +494,31 @@ test('names in small letters take no time either, however many stand in a row', 
     withoutSecrets(text)
     expect(performance.now() - started, text.slice(0, 24)).toBeLessThan(500)
   }
+})
+
+test('in a value each text is looked at by itself, before it becomes JSON and before it is cut', () => {
+  const quoted = 'Set password="Hunter2 two" there'
+  const key = `ghp_${'a1B2'.repeat(9)}`
+  const value = {
+    note: quoted,
+    args: [{ password: 'sunshine' }, `use ${key}`],
+    header: 'Authorization: Bearer abcdef1234',
+  }
+  // What the JSON of it hides nothing of.
+  expect(withoutSecrets(JSON.stringify({ note: quoted }))).toContain('Hunter2')
+  const all = safeJson(value)
+  for (const secret of ['Hunter2', 'two', 'sunshine', key, 'abcdef1234']) expect(all).not.toContain(secret)
+  expect(JSON.parse(all)).toEqual({
+    ...{ note: 'Set password=[hidden password] there', args: [{ password: '[hidden password]' }, 'use [hidden key]'] },
+    header: 'Authorization: Bearer [hidden key]',
+  })
+  // Half of a key looks like none, so what is cut is cut after that.
+  const short = safeJson(value.args[1], (text) => String(text).slice(0, 12))
+  expect(short).toBe('"use [hidden "')
+  expect(maskedIn({ count: 3, on: true, none: null, name: 'Shop' })).toEqual({
+    count: 3,
+    on: true,
+    none: null,
+    name: 'Shop',
+  })
 })

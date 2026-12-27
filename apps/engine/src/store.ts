@@ -168,6 +168,7 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
+  type Outside,
   ownBranches,
   passed,
   pauseRequests,
@@ -182,6 +183,7 @@ import {
   wakes,
   workspaces,
 } from './schema.ts'
+import { hasRefused } from './their-no.ts'
 import { countUsage, type UsageAccount, type UsageTurn } from './usage.ts'
 import { botRules, closedFor } from './vecdo-bot-rules.ts'
 
@@ -252,6 +254,11 @@ const WAITS = 'vecdoBotWaits'
 const VOICE_DAY = 'voiceDay'
 /** The setting that says how full permission began after an update (`beginPermission`), which only the engine changes. */
 const BEGAN = 'fullPermissionBegan'
+
+/** In `Outside.from`: what the agent of a chat read itself. */
+const OWN = ''
+/** When each brought a chat text from outside last. What an older version marked counts as read by itself. */
+const heardIn = ({ at, last, from }: Outside): Record<string, number> => from ?? { [OWN]: last ?? at }
 type Began = NonNullable<Settings['fullPermissionBegan']>
 
 /**
@@ -1488,7 +1495,7 @@ export class Store {
 
   /**
    * In this chat full permission counts from now on, also where it began while something waited there for the user: they
-   * answered it or wrote there, or its turn ended without it.
+   * allowed all of it or wrote there, or its turn ended without it.
    */
   asksNoMore(chatId: string): void {
     const began = this.getSettings().fullPermissionBegan
@@ -2797,18 +2804,50 @@ export class Store {
     return { id: from.sessionId, account: this.getAccount(from.accountId), turnId: '' }
   }
 
-  /** When the agent of a chat first read text from outside, and what. `null`: it has not, as far as Vecdo can tell. */
-  outsideOf(chatId: string): { at: number; what: string } | null {
+  /**
+   * When the agent of a chat first read text from outside, and what, and when it did so last. `null`: it has not, as far
+   * as Vecdo can tell.
+   */
+  outsideOf(chatId: string): Outside | null {
     return this.#db.select({ outside: chats.outside }).from(chats).where(eq(chats.id, chatId)).get()?.outside ?? null
   }
 
-  /** Marks a chat whose agent read text from outside. The first time counts, and it is never taken back. */
-  markOutside(chatId: string, what: string): void {
-    this.#db
-      .update(chats)
-      .set({ outside: { at: Date.now(), what: withoutSecrets(this.hides(chatId, what)).slice(0, 200) } })
-      .where(and(eq(chats.id, chatId), isNull(chats.outside)))
-      .run()
+  /**
+   * Marks a chat whose agent read text from outside now. The mark stays from the first time on and is never taken back,
+   * and the last time stands beside it. `from`: the chats whose words brought it. They bring nothing new until they have
+   * read something else since, nor when all that they read came from this chat itself.
+   */
+  markOutside(chatId: string, what: string, from: readonly string[] = [OWN]): void {
+    const before = this.outsideOf(chatId)
+    const at = Date.now()
+    const heard = before && heardIn(before)
+    const isNew = (id: string) => {
+      const source = id === OWN ? null : this.outsideOf(id)
+      if (!source) return true
+      const read = Object.entries(heardIn(source)).flatMap(([of, time]) => (of === chatId ? [] : [time]))
+      return read.length > 0 && Math.max(...read) >= (heard?.[id] ?? 0)
+    }
+    if (before && !from.some(isNew)) return
+    const said = withoutSecrets(this.hides(chatId, what)).slice(0, 200)
+    const now = { ...heard, ...Object.fromEntries(from.map((id) => [id, at])) }
+    const outside = before ? { ...before, last: at, lastWhat: said, from: now } : { at, what: said, from: now }
+    this.#db.update(chats).set({ outside }).where(eq(chats.id, chatId)).run()
+  }
+
+  /** When the user last stopped the agent of a chat themselves. 0: never. */
+  stoppedByUser(chatId: string): number {
+    const { event, at } = events
+    const byUser = [
+      sql`${event} like ${'{"type":"turn.stopped"%'}`,
+      sql`json_extract(${event}, '$.by') = 'user'`,
+      sql`json_extract(${event}, '$.byTask') is null`,
+      sql`json_extract(${event}, '$.byBot') is null`,
+    ]
+    const last = this.#db
+      .select({ at })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), ...byUser))
+    return last.orderBy(desc(events.seq)).limit(1).get()?.at ?? 0
   }
 
   /** Of which marked task a turn of Vecdo Bot had words before it: the first of the surest. */
@@ -3230,8 +3269,9 @@ export class Store {
       if (row) tx.insert(passed).values(row).run()
       return this.#insertEvent(tx, turn, event)
     })
-    // Its agent ended its answer without what waited for the user: what it wants later is new.
-    if (event.type === 'turn.finished') this.asksNoMore(turn.chatId)
+    // Its agent ended its answer without what waited for the user: what it wants later is new. But what they refused
+    // stays refused until they write there.
+    if (event.type === 'turn.finished' && !hasRefused(this, turn.chatId)) this.asksNoMore(turn.chatId)
     const rests = !afterEnd && this.#restsAfter(turn, event, record.seq)
     this.#publish(record)
     for (const id of dropped) this.#publishDecision(id)
@@ -3254,15 +3294,20 @@ export class Store {
     const task = this.#taskOf(turn.chatId)
     if (!task) return
     const { category, by, unread, backupId = null } = what
-    // Without the values that the task keeps as secrets, before it is cut: half of one would no longer be found.
-    const { title, detail, folder, words } = this.quoted(turn.chatId, {
-      ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
-      words: what.words === undefined ? null : shortened(withoutSecrets(what.words), PASSED_WORDS),
-    })
+    // Without the values that the task keeps as secrets and what else looks like one, before it is cut: half of one
+    // would no longer be found.
+    const { title, detail, folder, words } = eachText(
+      this.quoted(turn.chatId, {
+        ...{ title: what.title, detail: what.detail, folder: what.folder ?? null },
+        words: what.words === undefined ? null : withoutSecrets(what.words),
+      }),
+      withoutSecrets,
+    )
     const row = {
       ...{ id: randomUUID(), at: Date.now(), projectId: task.projectId, workspaceId: task.id, chatId: turn.chatId },
       ...{ turnId: turn.id, accountId: this.findTurn(turn.id)?.accountId ?? turn.accountId, category, title, folder },
-      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId, words },
+      ...{ detail: detail && shortened(detail, PASSED_DETAIL), by, unread: unread === true, backupId },
+      words: words && shortened(words, PASSED_WORDS),
     }
     const itself = {
       ...{
@@ -3275,7 +3320,7 @@ export class Store {
       },
       ...(unread ? { unread } : {}),
       ...(backupId ? { backupId } : {}),
-      ...(words ? { words } : {}),
+      ...(row.words ? { words: row.words } : {}),
     }
     if (said) this.append(turn, said === 'passed' ? itself : said, row)
     else this.#db.insert(passed).values(row).run()

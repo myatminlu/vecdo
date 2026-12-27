@@ -12,8 +12,9 @@ import type { Authority } from './authority.ts'
 import type { Checker } from './checker.ts'
 import { APP, type AppThing, type Does, REQUESTS, type Row } from './in-their-place-table.ts'
 import { needOf } from './levels.ts'
-import { withoutSecrets } from './masking.ts'
+import { safeJson, withoutSecrets } from './masking.ts'
 import type { Store } from './store.ts'
+import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -270,7 +271,7 @@ export class InTheirPlace {
       heard: said.filter(({ byVoice }) => byVoice),
       answered: now.length > 0 ? this.#answered(turn, now) : null,
       what: this.#what(does, params),
-      exact: withoutSecrets(canonical(params)),
+      exact: safeJson(params, undefined, canonical),
       facts: [
         ...this.#facts(turn, row, this.#thingsIn(params), was),
         ...(row.toAll?.(params as never) ? [] : this.#others(things)),
@@ -315,9 +316,11 @@ export class InTheirPlace {
 
   /** What they wrote to the bot before this turn, which stands for some days. */
   #standing(chatId: string): Written[] {
+    // Their Stop on the bot takes back what they wrote to it before.
+    const no = lastNo(this.#store, [chatId])
     return this.#store
       .ownerWords(chatId, 12)
-      .filter(({ id, at, text }) => this.#now() - at < STANDS_MS && this.#isSigned(id, text))
+      .filter(({ id, at, text }) => at > no && this.#now() - at < STANDS_MS && this.#isSigned(id, text))
       .map((one) => ({ ...one, own: typedBy(one) }))
   }
 
@@ -581,7 +584,7 @@ function plain(params: unknown, does: Does): string {
   const given = Object.entries(params)
     .filter(([, value]) => !(typeof value === 'string' && ID.test(value)))
     .map(([name, value]) => [name, isTime(value) ? clock(value) : value])
-  return given.length === 0 ? '' : inLine(withoutSecrets(canonical(Object.fromEntries(given))), 300)
+  return given.length === 0 ? '' : inLine(safeJson(Object.fromEntries(given), undefined, canonical), 300)
 }
 
 const CARD = { how: 'card', why: 'Full permission is off there, so the owner presses a card for this.' } as const

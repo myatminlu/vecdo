@@ -604,6 +604,12 @@ notOnWindowsYet('files are kept only where the engine can tell exactly which, in
   const [backup] = await backups()
   await client.request('backup.undo', { id: backup?.id ?? '' })
   expect(readlinkSync(join(repository, 'link'))).toBe(join(elsewhere, 'mine.txt'))
+  // But not with a / after it: then all that it leads to goes, and the link stays.
+  const [folder, inside] = [join(elsewhere, 'photos'), join(repository, 'photos')]
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'one.txt'), 'of the user')
+  symlinkSync(folder, inside)
+  for (const word of [`${inside}/`, `${inside}/.`]) await not(`rm -rf ${word}`, /is a link, and with the \/ after it/)
   // After cd, the path is where the command runs.
   const after = await say(`do cd ${repository} && rm a.log b.log`, PERMISSION.once)
   expect(after.kept).toEqual([expect.objectContaining({ what: '2 files', detail: 'a.log, b.log' })])

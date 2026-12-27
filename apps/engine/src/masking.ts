@@ -503,3 +503,26 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
 
 /** The text with its passwords and keys hidden. */
 export const withoutSecrets = (text: string): string => hideSecrets(text).text
+
+/**
+ * The same with every text in a value, each by itself and with the name that it has there: in the JSON of the whole, a
+ * password in quotes, like `password="…"` in a command, has a \ before them and looks like none any more.
+ */
+export function maskedIn<T>(value: T, name: string | null = null): T {
+  if (typeof value === 'string') {
+    const masked = withoutSecrets(value)
+    if (masked !== value || name === null || value.includes(HIDDEN)) return masked as T
+    const [hidden] = hideSecrets(`${JSON.stringify(name)}: ${JSON.stringify(value)}`).kinds
+    return (hidden ? `${HIDDEN} ${hidden}]` : value) as T
+  }
+  if (Array.isArray(value)) return value.map((each) => maskedIn(each, name)) as T
+  if (value === null || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, maskedIn(each, key)])) as T
+}
+
+/** A value as JSON without its passwords and keys. `cut`: shortens it, after that, or half of a key would stay. */
+export const safeJson = (
+  value: unknown,
+  cut: (value: unknown) => unknown = (whole) => whole,
+  write: (value: unknown) => string | undefined = JSON.stringify,
+): string => withoutSecrets(write(cut(maskedIn(value))) ?? '')
