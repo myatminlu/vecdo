@@ -8,6 +8,7 @@ import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { Background, ClaudeAdapter, Inbox } from '../src/adapters/claude.ts'
 import { CodexAdapter } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { conversation } from '../src/reports.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
@@ -112,6 +113,27 @@ test('what an agent cannot take in while it works goes to it after its run, stil
     'one two three four five six' +
       'While you worked, the user wrote this. Take it into account and go on:\n\nAlso add a test',
   )
+})
+
+test('what the user writes in the moment in which a turn ends is read in it too, and never left there', async () => {
+  const { account, events, send } = await setup()
+  const echo = await account('echo')
+  const message = randomUUID()
+  // The agent is done, and Vecdo still looks what became of the env files, which waits for those of other tasks.
+  const { settleEnv } = Backups.prototype
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+    await send(echo, 'And use tabs', message)
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+  const turn = await send(echo, 'Use pnpm')
+  await ended(events)
+
+  expect(added(events)).toEqual([{ type: 'message.added', id: message, text: 'And use tabs' }])
+  expect(events.every(({ turnId }) => turnId === turn.id)).toBe(true)
+  expect(read(events)).toEqual([message])
+  expect(textOf(events)).toContain('the user wrote this. Take it into account and go on:\n\nAnd use tabs')
+  expect(events.at(-1)?.event.type).toBe('turn.finished')
 })
 
 test('what the agent has not taken in when the turn is stopped goes with the next message', async () => {

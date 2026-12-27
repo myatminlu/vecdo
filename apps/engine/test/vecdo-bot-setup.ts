@@ -235,6 +235,8 @@ export async function setup({
     bot: [] as (string | Script)[],
     /** What it does with the next message of the owner, see `tell`. A wake-up that comes just before takes none of it. */
     owner: [] as (string | Script)[],
+    /** The same for a message that they write in their app, in whichever turn the bot reads it, see `write`. */
+    signed: [] as (string | Script)[],
     /** What the agent of a task does with its next turn, by the beginning of its words. */
     tasks: new Map<string, Script>(),
     /** What the bot answers the next times that it is told of a question that is not the user's already. */
@@ -267,9 +269,9 @@ export async function setup({
       inputs.push(input)
       const said = (text: string) => echo.run({ ...input, text })
       const own = JOINED.test(input.text)
-        ? 'Nothing to do.'
+        ? (plan.signed.shift() ?? 'Nothing to do.')
         : WRITES_NOW.test(input.text)
-          ? plan.owner.shift()
+          ? (plan.signed.shift() ?? plan.owner.shift())
           : undefined
       const asked = isCheck(input)
         ? saying(plan.checks.shift() ?? 'Nobody told me.')
@@ -277,7 +279,11 @@ export async function setup({
           ? (own ?? answering(input.text) ?? plan.bot.shift() ?? 'Nothing to do.')
           : scriptOf(input)
       if (asked === null) return echo.run(input)
-      if (typeof asked === 'string') return said(asked)
+      if (typeof asked === 'string') {
+        const run = said(asked)
+        // What the bot does with a message of `write` it does once this has ended, in the same turn (`JOINED`).
+        return { ...run, say: (message) => plan.signed.length === 0 && (run.say?.(message) ?? false) }
+      }
       let stop = () => {}
       const stopped = new Promise<void>((resolve) => (stop = resolve))
       return { events: asked(input, stopped), stop }
@@ -530,8 +536,9 @@ export async function windowOf(client: EngineClient) {
 export const agreed = (words: string) => JSON.stringify({ says: 'yes', words, why: 'They asked for exactly this.' })
 
 /**
- * The user writes it in their app, which signs it, and the bot does this. In a turn of its own: one that Vecdo has just
- * woken takes a message in and has its own things to do.
+ * The user writes it in their app, which signs it, and the bot does this. What it said in the turn in which it read the
+ * message. That is one of its own, or one in which Vecdo had just woken the bot, which takes the message in and does this
+ * there: so they never write it twice, and nothing depends on which of the two was first.
  */
 export async function write(world: World, text: string, ...does: (string | Script)[]): Promise<string> {
   const { client, plan, chat, idOf } = world
@@ -541,10 +548,14 @@ export async function write(world: World, text: string, ...does: (string | Scrip
   }, PATIENTLY)
   const id = randomUUID()
   const [first, ...later] = does
-  plan.owner = first === undefined ? [] : [first]
+  plan.signed = first === undefined ? [] : [first]
   plan.bot.unshift(...later)
   await client().write({ id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text })
-  const own = () => chat.events.filter(({ turnId }) => turnId === id)
+  const isOurs = ({ turnId, event }: ChatEvent) => turnId === id || (event.type === 'message.added' && event.id === id)
+  const own = () => {
+    const turnId = chat.events.find(isOurs)?.turnId
+    return chat.events.filter((event) => event.turnId === turnId)
+  }
   await vi.waitFor(() => expect(own().some(isEnd)).toBe(true), PATIENTLY)
   return textOf(own())
 }

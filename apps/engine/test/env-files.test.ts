@@ -16,7 +16,7 @@ import type { AgentEvent } from '@vecdo/protocol'
 import { expect, onTestFinished, vi } from 'vitest'
 import type { AgentAdapter } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
-import type { KeepLimits } from '../src/backups.ts'
+import { Backups, type KeepLimits } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { envFilesIn } from '../src/env-files.ts'
 import { Store } from '../src/store.ts'
@@ -46,7 +46,7 @@ async function setup(limits: Partial<KeepLimits> = {}, ignored = '.env*\nnode_mo
   const agent: AgentAdapter = {
     ...echo,
     run: (input) => {
-      const [, how, command = ''] = /^(do|edit) (.*)$/s.exec(input.text) ?? []
+      const [, how, command = ''] = /(?:^|\n\n)(do|edit) (.*)$/s.exec(input.text) ?? []
       if (!how) return echo.run(input)
       return {
         stop() {},
@@ -99,7 +99,7 @@ async function setup(limits: Partial<KeepLimits> = {}, ignored = '.env*\nnode_mo
   }
   const path = realpathSync(workspace.path)
   const backups = () => client.request('backup.list', {})
-  return { engine, client, start, dataDir, project, repository, path, chat, events, say, held, backups }
+  return { engine, client, start, accountId, dataDir, project, repository, path, chat, events, say, held, backups }
 }
 
 notOnWindowsYet('an env file that a command writes over is kept first, unasked, and Undo brings it back', async () => {
@@ -133,6 +133,23 @@ notOnWindowsYet('whatever writes it: a tool of the agent, a script, rm, and one 
   // A name that no reader of commands finds.
   expect((await say('edit n=nv; echo A=1 >> ".e$n"')).kept).toMatchObject([{ what: 'File .env' }])
   expect((await say('edit rm .env')).kept).toMatchObject([{ what: 'File .env' }])
+})
+
+notOnWindowsYet('what a message changes that comes in the moment in which the turn ends is kept too', async () => {
+  const { client, say, path, chat, accountId, backups } = await setup()
+  writeFileSync(join(path, '.env'), FORMER)
+  const { settleEnv } = Backups.prototype
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+    const own = { id: randomUUID(), chatId: chat.id, accountId, model: 'echo' }
+    await client.request('turn.start', { ...own, text: 'edit echo TOKEN=other > .env' })
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+  const said = await say('Look at it')
+  expect(readFileSync(join(path, '.env'), 'utf8')).toBe('TOKEN=other\n')
+  expect(said.kept).toMatchObject([{ what: 'File .env', kind: 'env' }])
+  expect(said.order.at(-1)).toBe('turn.finished')
+  expect(await backups()).toMatchObject([{ kind: 'files', status: 'kept', where: path }])
 })
 
 notOnWindowsYet('what did not change leaves nothing: no line, no backup and no copy', async () => {

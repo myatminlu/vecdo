@@ -2100,7 +2100,11 @@ export class Runner {
     // first: the checks and reviews that the pause stopped run again, and what the agent did before it is not left out.
     const trees = (await this.#sincePause(turn, running, workspaceId)) ?? own
     const ready = await this.#withKept(turn, running, prepared)
-    if (!input.readOnly && !this.#isBot(turn.chatId)) await this.#decisions.keepEnv(turn, this.#envFolders(turn, input))
+    const keepEnv = async () => {
+      if (input.readOnly || this.#isBot(turn.chatId)) return
+      await this.#decisions.keepEnv(turn, this.#envFolders(turn, input))
+    }
+    await keepEnv()
     let end: End = running.stoppedBy ?? (await this.#agents(turn, running, ready))
     // A new project often gets its tests in this turn. Otherwise those of the start count, which the agent cannot weaken.
     const folders = this.#checksIn(workspaceId).map((now) => {
@@ -2110,16 +2114,27 @@ export class Runner {
     let place: Place = { workspaceId, folders, trees }
     const gated = folders.some(({ checks }) => checks.length > 0)
     const finished = () => typeof end !== 'string' && end.type === 'turn.finished'
+    const goesOn = () => finished() && !running.stoppedBy && !running.declined
+    const isUnread = () => running.messages.some(({ read }) => !read)
     for (;;) {
       if (finished() && gated) end = await this.#gate(turn, running, ready, place)
       if (finished()) end = await this.#reviewed(turn, running, ready, place)
       // What the user wrote while the checks or the review ran, or what the agent could not take in while it worked.
-      if (!finished() || running.stoppedBy || running.declined || running.messages.every(({ read }) => read)) break
+      if (!goesOn() || !isUnread()) {
+        // Nothing of an ended turn may still use a tool.
+        if (input.hub && !goesOn()) this.#hub.close(input.hub.token)
+        if (running.left) break
+        // This may wait for the env files of other tasks, and what the user writes meanwhile is still in this turn: it is
+        // looked for once more after that, and from there on nothing waits until the turn has ended.
+        await this.#decisions.settleEnv(turn)
+        if (!goesOn() || !isUnread()) break
+        await keepEnv()
+      }
       // Only what the agent changes from now on is checked and reviewed again.
       const now = await this.#workspaces.trees(workspaceId).catch(() => null)
       if (running.stoppedBy) {
         end = running.stoppedBy // what it did not read goes with the next message
-        break
+        continue
       }
       place = { ...place, trees: now }
       const texts = this.#unread(running)
@@ -2135,8 +2150,6 @@ export class Runner {
     if (running.left) return
     this.#learn(turn, workspaceId)
     if (running.pausing?.timer) clearTimeout(running.pausing.timer)
-    await this.#decisions.settleEnv(turn)
-    if (running.left) return
     this.#end(turn, running, end)
     await this.#context.refresh(workspaceId).catch((error) => {
       console.error(`The notes of ${workspaceId} could not be brought up to date`, error)

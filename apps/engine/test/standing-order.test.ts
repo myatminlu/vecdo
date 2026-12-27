@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
+import { Backups } from '../src/backups.ts'
 import { fitting } from '../src/checker.ts'
 import { goesOut, StandingOrder } from '../src/standing-order.ts'
 import { takesData } from '../src/takes-data.ts'
 import { ORDER_INSTRUCTIONS } from '../src/vecdo-bot-words.ts'
 import { logOf } from './full-permission-setup.ts'
+import { isEnd } from './helpers.ts'
 import { answers, commit, DONE, git, MERGE, REPO, ran, second, shop } from './merges-setup.ts'
 import {
   agreed,
@@ -735,6 +737,38 @@ test('a "yes" into a turn answers what the bot had just asked there, and not wha
   plan.checks.push(check)
   expect(await write(world, 'And shorter names', yes(seq))).toContain(GIVEN)
   expect(checks().at(-1)?.text).not.toContain(names)
+}, 180_000)
+
+test('the sentence counts too when Vecdo wakes the bot in that moment, up to the end of that turn', async () => {
+  const world = await ordered()
+  const { plan, chat, client, get, idOf, wakesOf } = world
+  const begun = () => chat.events.filter(({ event }) => event.type === 'turn.started').length
+  /** No order stands, Vecdo wakes the bot, and at the end of that turn there is one. */
+  const given = async () => {
+    await client().request('bot.stop', { id: randomUUID() })
+    expect((await get()).order).toBeNull()
+    const [turns, wakes] = [begun(), wakesOf().length]
+    plan.checks.push(agreed(ALL))
+    await client().request('bot.resume', { id: randomUUID() })
+    await vi.waitFor(() => expect(begun()).toBe(turns + 1), PATIENTLY)
+    await vi.waitFor(() => expect(chat.events.filter(isEnd)).toHaveLength(begun()), PATIENTLY)
+    expect((await get()).order).toEqual(expect.any(Number))
+    // They wrote into that turn, and none of their own began.
+    expect([begun(), wakesOf().length]).toEqual([turns + 1, wakes + 1])
+  }
+
+  // While its agent works.
+  plan.bot.push(writtenInto(world, 'I look.', ALL, does(tool('finish_everything', {}))))
+  await given()
+  // When its agent is done, and Vecdo only waits for something else before it ends the turn.
+  const { settleEnv } = Backups.prototype
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+    plan.signed = [tool('finish_everything', {})]
+    await client().write({ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: ALL })
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+  await given()
 }, 180_000)
 
 test('with it too a red CI, a pull request of somebody else, and a new commit after the check do not go in', async () => {
