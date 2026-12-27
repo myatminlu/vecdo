@@ -6,7 +6,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { Decisions } from '../src/decisions.ts'
 import { gitEnv, gitProgram, hasMinimumGuard, unguardedGit, withoutHooks } from '../src/guard.ts'
 import { free, logOf, outside } from './full-permission-setup.ts'
-import { knowsNamedHooks, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { knowsHooksWithoutName, knowsNamedHooks, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // That no hook of a repository runs with a git of the engine, nor with one that it lets run outside the data guard. The
 // hooks here are real and leave a mark, and each test shows first or last that they work for git as such.
@@ -41,7 +41,8 @@ function marked() {
     for (const name of found) rmSync(join(marks, name))
     return found
   }
-  return { add, ran, all: knowsNamedHooks ? ['by-name', 'in-folder', 'included', 'without-name'] : ['in-folder'] }
+  const named = knowsNamedHooks ? ['by-name', 'in-folder', 'included'] : ['in-folder']
+  return { add, ran, all: [...named, ...(knowsHooksWithoutName ? ['without-name'] : [])] }
 }
 
 posix('no hook runs with the environment of a line that runs outside the data guard by itself', () => {

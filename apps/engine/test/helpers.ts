@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -68,6 +68,18 @@ export const knowsNamedHooks = (() => {
   const [major, minor] = [Number(said?.[1]), Number(said?.[2])]
   return major > 2 || (major === 2 && minor >= 54)
 })()
+
+/** Whether git also runs one without a name, like [hook], as 2.54 does and later versions do not: git itself says it. */
+export const knowsHooksWithoutName =
+  knowsNamedHooks &&
+  spawnSync(
+    'git',
+    [
+      ...['-C', import.meta.dirname, '-c', 'hook.event=reference-transaction', '-c', 'hook.command=x'],
+      ...['hook', 'list', 'reference-transaction'],
+    ],
+    { stdio: 'ignore' },
+  ).status === 0
 
 /** A repository that knows a server, `origin`: another folder on this disk, to which nothing is pushed. */
 export function withServer(repository = temporaryRepository()): string {

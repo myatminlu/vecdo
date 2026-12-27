@@ -6,7 +6,7 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import { gitSettings, hooksInSettings, pathInSettings, settingsFrom } from '../src/git-settings.ts'
 import { engineGit, UNGUARDED_GIT, unguardedGit, withoutHooks } from '../src/guard.ts'
 import { concernsOf } from '../src/policy.ts'
-import { knowsNamedHooks, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { knowsHooksWithoutName, knowsNamedHooks, temporaryFolder, temporaryRepository } from './helpers.ts'
 
 // The settings files of git as Vecdo reads them, and the hooks that they define, which the engine turns off for every git
 // of its own. Here git only lists what it would run: that nothing of it runs is in hooks-off.test.ts.
@@ -199,14 +199,15 @@ test.runIf(knowsNamedHooks)('git says that it would run none of them then', () =
   const list = ['hook', 'list', 'reference-transaction']
   const listed = (args: string[], env: NodeJS.ProcessEnv = process.env) =>
     execFileSync('git', args, { env, encoding: 'utf8', stdio: 'pipe' }).replace(/\n$/, '').split('\n')
-  // The last one has no name.
-  const [all, off] = [['of the user', 'own', 'x.y=z', 'more', ''], (name: string) => `disabled\t${name}`]
+  // The last one has no name, where git takes such a one at all.
+  const nameless = knowsHooksWithoutName ? [''] : []
+  const [all, off] = [['of the user', 'own', 'x.y=z', 'more', ...nameless], (name: string) => `disabled\t${name}`]
   expect(listed(['-C', repository, ...list])).toEqual(all)
   expect(listed(['-C', repository, ...list], withoutHooks(repository))).toEqual(all.map(off))
   for (const hooks of [NAMELESS, hookOf(''), `${NAMELESS}${hookOf('')}`, included, hookOf('own')]) {
     writeFileSync(settingsOf(repository), hooks)
     const names = listed(['-C', repository, ...list])
-    expect(names, hooks).toHaveLength(2)
+    if (knowsHooksWithoutName || [included, hookOf('own')].includes(hooks)) expect(names, hooks).toHaveLength(2)
     expect(listed([...unguardedGit(repository), ...list]), hooks).toEqual(names.map(off))
   }
 })
