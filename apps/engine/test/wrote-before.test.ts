@@ -46,9 +46,10 @@ function setup() {
     return started
   }
   /** What the user writes while the agent of a turn works. */
-  const add = (to: Turn, words: string) => {
+  const add = (to: Turn, words: string, quoted?: string) => {
     now += MINUTE
-    store.append(to, { type: 'message.added', id: randomUUID(), text: words })
+    const quote = quoted && { chatId, seq: 1, who: 'agent', at: now, text: quoted }
+    store.append(to, { type: 'message.added', id: randomUUID(), text: words, ...(quote ? { quote } : {}) } as never)
     now += MINUTE
   }
   const later = (ms: number) => {
@@ -67,7 +68,7 @@ function setup() {
   const answered = async (of: Turn) => {
     await newest(of)
     const told = asked.mock.calls.at(-1)?.[1] as unknown as { answered: string | null; facts: string[] }
-    return [told.answered, told.facts.some((fact) => fact.startsWith('A question of an agent waited'))]
+    return [told.answered, told.facts.some((fact) => fact.startsWith('An agent asked something in that chat'))]
   }
   /** A step that its agent wants, which waits for an answer, or which nobody is asked about. */
   const step = (of: Turn, waits: boolean) => {
@@ -249,6 +250,18 @@ test('a "yes" answers the text of an agent, and no step that nobody was asked ab
   expect(await answered(turn('yes'))).toEqual(['It is blue. And round? I test it.', false])
 })
 
+test('a "yes" with Reply answers what they replied to, also while the agent works or a question waits', async () => {
+  const blue = 'Should the button be blue?'
+  const { turn, add, answered, question } = setup()
+  turn('Make a button', text(blue), FINISHED)
+  const next = turn('Go on', text('Deploy the shop to production now?'))
+  add(next, 'yes', blue)
+  expect(await answered(next)).toEqual([blue, false])
+  question('Deploy it?', '', 'It goes live.')(next)
+  add(next, 'yes', blue)
+  expect(await answered(next)).toEqual([blue, false])
+})
+
 test('while a question waited nobody knows what a "yes" beside it was about, so it asks for nothing', async () => {
   for (const waits of ['question', 'step'] as const) {
     const { store, turn, add, later, answered, step, question } = setup()
@@ -258,18 +271,56 @@ test('while a question waited nobody knows what a "yes" beside it was about, so 
     later(MINUTE)
     add(runs, 'yes')
     expect(await answered(runs), waits).toEqual([null, true])
-    // Once it has its answer, or its turn is over without one, the next words are about the text again.
+    // Nor once it has another answer: only what an agent writes after that is what they read last.
     const [asks] = store.listDecisions({ status: 'waiting' })
     store.answerDecision(asks?.id ?? '', 'Later', 'vecdo')
     later(MINUTE)
+    add(runs, 'and round')
+    expect(await answered(runs), waits).toEqual([null, true])
     store.append(runs, text('Shall I deploy it?'))
     add(runs, 'yes')
     expect(await answered(runs), waits).toEqual(['Shall I deploy it?', false])
-    step(runs, true)
-    store.append(runs, FINISHED)
-    later(MINUTE)
-    expect((await answered(turn('yes')))[1], waits).toBe(false)
   }
+})
+
+test('a "yes" after a question that somebody else answered, or that a pause took away, asks for nothing by itself', async () => {
+  const live = 'Deploy the shop to production now?'
+  for (const [how, over] of [
+    // Its time was over, or the Decider was first.
+    ['vecdo', (store: Store, id: string) => store.answerDecision(id, 'Blue', 'vecdo')],
+    ['decider', (store: Store, id: string) => store.answerDecision(id, 'Blue', 'decider')],
+    // The user paused the task, and wrote without Resume.
+    [
+      'pause',
+      (store: Store, _: string, runs: Turn) => {
+        store.holdDecisions(runs.id)
+        store.pauseTurn(runs, 'user', false)
+        store.dropHeld(runs.chatId)
+      },
+    ],
+    // Its turn ended before anybody answered.
+    ['end', (store: Store, _: string, runs: Turn) => void store.append(runs, FINISHED)],
+  ] as const) {
+    const { store, turn, later, answered, question } = setup()
+    const runs = turn('Make a button', text(live))
+    question('Should the button be blue?', '', 'It is the colour of the shop.')(runs)
+    later(MINUTE)
+    over(store, store.listDecisions({ status: 'waiting' })[0]?.id ?? '', runs)
+    if (how === 'vecdo' || how === 'decider') store.append(runs, FINISHED)
+    later(MINUTE)
+    const next = turn('yes', text('I made it blue. Put it live?'), FINISHED)
+    expect(await answered(next), how).toEqual([null, true])
+    expect(await answered(turn('yes')), how).toEqual(['I made it blue. Put it live?', false])
+  }
+  // One that they answered themselves is no question any more.
+  const { store, turn, later, answered, question } = setup()
+  const runs = turn('Make a button', text(live))
+  question('Should the button be blue?', '', 'It is the colour of the shop.')(runs)
+  later(MINUTE)
+  store.answerDecision(store.listDecisions({ status: 'waiting' })[0]?.id ?? '', 'Blue')
+  store.append(runs, FINISHED)
+  later(MINUTE)
+  expect(await answered(turn('yes'))).toEqual([live, false])
 })
 
 test('what is read of a chat grows with it, and nothing after a message counts as before it', () => {

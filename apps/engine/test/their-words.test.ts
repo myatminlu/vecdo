@@ -105,7 +105,7 @@ function setup({
     stoppedByUser: (id: string) => stops[id] ?? 0,
     listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
     findTurn: () => undefined,
-    quoteOf: () => null,
+    quoteAt: () => null,
     saidBefore: ({ chatId }: { chatId: string }) => said[chatId] ?? [],
     wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
     waitedAt: () => false,

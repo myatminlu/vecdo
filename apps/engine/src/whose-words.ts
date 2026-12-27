@@ -77,6 +77,24 @@ export interface Wrote {
   text: string
   /** What an agent asked with an answer of its own, or a step that it wanted: no text that a message answers. */
   asked?: true
+  /** What of that waited for an answer: its id, until which event, where that is known, and whether the user gave it. */
+  waits?: { id: string; until: number | null; theirs: boolean }
+}
+
+/**
+ * What an agent had written last when the user wrote in a chat, which their "yes" may be about. `null`: nobody knows,
+ * because an agent asked something meanwhile that they never answered themselves, however that ended: by a pause, after
+ * its time or by somebody in their place. Only what an agent wrote after that is what they had read last.
+ */
+export function saidLast(before: readonly Wrote[]): { text: string | undefined } | null {
+  const at = before.findLastIndex(({ by, asked }) => by === 'agent' && !asked)
+  const from = before[at]?.seq ?? 0
+  // One of which nobody wrote down when it was over counts until they wrote something, and an agent after that.
+  const wrote = before.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
+  const isOpen = before.some(
+    ({ waits }, n) => waits && !waits.theirs && (waits.until === null ? n > wrote : waits.until > from),
+  )
+  return isOpen ? null : { text: before[at]?.text }
 }
 
 /** Between a point of an agent and the answer to it, as the app writes both in one line. */

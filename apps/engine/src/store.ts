@@ -5325,7 +5325,7 @@ export class Store {
       if (this.#wrote.size <= WROTE_CHATS) break
       this.#wrote.delete(old)
     }
-    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked']
+    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked', 'decision.answered']
     const rows = this.#db
       .select({ seq: events.seq, turnId: events.turnId, event: events.event })
       .from(events)
@@ -5352,8 +5352,20 @@ export class Store {
       return
     }
     if (event.type === 'decision.asked') {
-      const asked = this.#db.select().from(decisions).where(eq(decisions.id, event.decisionId)).get()
-      known.all.push({ seq, by: 'agent', text: asked ? askedIn(asked) : event.title, asked: true })
+      const id = event.decisionId
+      const asked = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
+      const waits = event.unasked ? {} : { waits: { id, until: null, theirs: false } }
+      known.all.push({ seq, by: 'agent', text: asked ? askedIn(asked) : event.title, asked: true, ...waits })
+      return
+    }
+    if (event.type === 'decision.answered') {
+      const id = event.decisionId
+      if (!known.all.some(({ waits }) => waits?.id === id)) return
+      const by = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
+      const theirs = by !== undefined && !by.byBot && !by.byDecider && !by.byVecdo
+      known.all = known.all.map((one) => (one.waits?.id === id ? { ...one, waits: { id, until: seq, theirs } } : one))
+      // What an agent writes after it is told apart from what it wrote before it.
+      known.goesOn = null
       return
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return
@@ -5428,6 +5440,12 @@ export class Store {
     const first = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))
     const event = first.orderBy(asc(events.seq)).limit(1).get()?.event
     return (event?.type === 'turn.started' && event.quote) || null
+  }
+
+  /** The same with a message of a chat by its place there, also one into a turn that ran. */
+  quoteAt(chatId: string, seq: number): Quote | null {
+    const event = this.eventAt(chatId, seq)?.event
+    return ((event?.type === 'turn.started' || event?.type === 'message.added') && event.quote) || null
   }
 
   #insertEvent(

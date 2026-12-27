@@ -193,7 +193,7 @@ export class StandingOrder {
         'The owner has not handed you everything. When that is what they mean with it, use ask_to_lead with everything first, and then this once more in this turn.',
       )
     const { chatId } = turn
-    const answered = this.#store.saidBefore(turn, 1).at(-1)
+    const answered = written.at(-1)?.quote ?? this.#store.saidBefore(turn, 1).at(-1)
     const check = await this.#checker.orders(turn, {
       words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
       answered: answered ? withoutSecrets(answered).trim().slice(-1_500) : null,
@@ -238,7 +238,7 @@ export class StandingOrder {
       const id = event.type === 'message.added' ? event.id : turn.id
       if (!this.#store.isGranted(wordsSubject(id, event.text))) return []
       const before = this.#store.wroteBefore(turn.chatId, seq)
-      return [{ id, at, text: event.text, ...whoseWords(typedBy(event), before, ownWords) }]
+      return [{ id, at, text: event.text, quote: event.quote?.text, ...whoseWords(typedBy(event), before, ownWords) }]
     })
   }
 

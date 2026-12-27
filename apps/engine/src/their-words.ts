@@ -9,7 +9,7 @@ import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { ownWords, quoted, typedBy, type Whose, whoseWords } from './whose-words.ts'
+import { ownWords, quoted, saidLast, typedBy, type Whose, whoseWords } from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -200,6 +200,7 @@ export class TheirWords {
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
 
+    const answered = this.#answered(newest)
     const check = await this.#checker.asked(
       turn,
       {
@@ -210,17 +211,10 @@ export class TheirWords {
           own,
         })),
         heard: said.flatMap(({ byVoice, at, own }) => (byVoice ? [{ at, text: own }] : [])),
-        answered: this.#answered(newest),
+        answered: answered.text,
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact: withoutSecrets(this.#store.hides(chatId, step.line)),
-        facts: [
-          ...this.#facts(turn, step, { counts, written, done, newest: newest.at }),
-          ...(this.#mayAnswerAnother(newest)
-            ? [
-                'A question of an agent waited in that chat when the owner wrote their newest words. Whether these answer that, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.',
-              ]
-            : []),
-        ],
+        facts: [...this.#facts(turn, step, { counts, written, done, newest: newest.at }), ...answered.facts],
         from: step.order?.at ?? null,
       },
       this.#own(turn),
@@ -340,28 +334,20 @@ export class TheirWords {
    * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
    * wanted and that nobody was asked about is nothing that they answered.
    */
-  #answered(newest: Said): string | null {
-    const { chatId, seq } = newest
-    if (this.#mayAnswerAnother(newest)) return null
-    const quote = this.#quoteOf(newest)
-    const last = this.#store.getChat(chatId).lastTurn
-    const before = seq === undefined ? [] : this.#store.wroteBefore(chatId, seq)
-    const said = quote
-      ? quote.text
-      : (before.findLast(({ by, asked }) => by === 'agent' && !asked)?.text ??
-        (last && this.#store.saidBefore(last, 1).at(-1)))
-    return said ? withoutSecrets(said).trim().slice(-ANSWER) : null
-  }
-
-  /** What they replied to with a message. One into a turn that ran has its own id, and replies to nothing. */
-  #quoteOf({ id }: Said) {
-    return this.#store.findTurn(id) ? this.#store.quoteOf(id) : null
-  }
-
-  /** Whether a question waited in the chat when they wrote there, which their "yes" may be about: that nobody knows. */
-  #mayAnswerAnother(one: Said): boolean {
+  #answered({ chatId, seq, at }: Said): { text: string | null; facts: string[] } {
     // Their answer to a question itself has that beside it.
-    return one.seq !== undefined && !this.#quoteOf(one) && this.#store.waitedAt(one.chatId, one.at)
+    if (seq === undefined) return { text: null, facts: [] }
+    // What they replied to, also with a message into a turn that ran.
+    const quote = this.#store.quoteAt(chatId, seq)
+    const said = quote ?? saidLast(this.#store.wroteBefore(chatId, seq))
+    if (!said || (!quote && this.#store.waitedAt(chatId, at)))
+      return {
+        text: null,
+        facts: [
+          'An agent asked something in that chat before the owner wrote their newest words, and they never answered that itself. Whether these words answer it, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.',
+        ],
+      }
+    return { text: said.text ? withoutSecrets(said.text).trim().slice(-ANSWER) : null, facts: [] }
   }
 
   #facts(
