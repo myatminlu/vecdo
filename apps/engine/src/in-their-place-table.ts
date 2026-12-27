@@ -120,6 +120,10 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'account.signInState': looks('See whether a sign-in waits for the browser or for a code'),
   'account.signInByCode': person('Go on with a sign-in by a code', 'Settings › Accounts'),
   'account.signInCode': person('Paste the code of a sign-in', 'Settings › Accounts'),
+  // Whoever sees that code can sign the agent in with an account of their own, so the bot never gets it.
+  'account.deviceCode': person('See the code of a sign-in, which is entered on another device', 'Settings › Accounts'),
+  'account.openDevicePage': person('Open the page on which that code is entered', 'Settings › Accounts'),
+  'account.signInByBrowser': person('Go back from a code to a sign-in with the browser', 'Settings › Accounts'),
   'account.follow': person('Follow the login of the CLI', 'Settings › Accounts'),
   'account.separate': person('Give a login a folder of its own, which signs in anew', 'Settings › Accounts'),
 
