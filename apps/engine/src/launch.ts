@@ -1,4 +1,4 @@
-import { mkdirSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { codeOf } from './code.ts'
 import { dataDir } from './data-dir.ts'
 import { terminalSigner } from './device-key.ts'
 import { withoutDebugger } from './no-debugger.ts'
+import { EngineNotStarted, whyNoEngine } from './not-started.ts'
 import { spawn } from './processes.ts'
 
 // How the clients on this computer, the terminal command and the desktop app, find the engine or start it. Several
@@ -24,6 +25,8 @@ const START_TIMEOUT_MS = 60_000
 const STOP_TIMEOUT_MS = 10_000
 /** How long one that has taken the order may take in all: longer than it gives itself, which one before 0.1.7 does not. */
 const KILL_AFTER_MS = ENDS_WITHIN_MS + 15_000
+
+export { EngineNotStarted }
 
 /**
  * The engine runs another version of Vecdo, like the one before an update, and restarting it would stop work: `running`
@@ -103,6 +106,7 @@ export async function openEngine({
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
   const logFile = join(dataDir, 'engine.log')
   const log = openSync(logFile, 'a', 0o600)
+  const before = fstatSync(log).size
   const engine = spawn(node, withoutDebugger(node, fileURLToPath(import.meta.resolve('@vecdo/engine/main'))).slice(1), {
     // Not the folder of whoever starts it, like a terminal in a folder that agents may write: what the engine starts
     // without a folder of its own starts there too (H3, the review of 2026-12-11).
@@ -112,14 +116,15 @@ export async function openEngine({
     windowsHide: true,
   })
   engine.unref()
-  let failed: Error | null = null
+  closeSync(log) // the engine has its own
+  let refused: NodeJS.ErrnoException | null = null
   engine.on('error', (error) => {
-    failed = new Error(`The engine could not be started with ${node}: ${error.message}`)
+    refused = error
   })
   // One that a signal ended, like after a crash or without memory, has no exit code.
   const lives = () => engine.exitCode === null && engine.signalCode === null
   const end = Date.now() + START_TIMEOUT_MS
-  for (; Date.now() < end && lives() && !failed; ) {
+  for (; Date.now() < end && lives() && !refused; ) {
     await sleep(100)
     const client = readInfo()?.pid === engine.pid ? await connect(device) : null
     if (client) return client
@@ -133,7 +138,29 @@ export async function openEngine({
     if (client) return client
     await sleep(100)
   }
-  throw failed ?? new Error(`The engine did not start. See ${logFile}`)
+  const { exitCode: code, signalCode: signal } = engine
+  const said = writtenSince(logFile, before)
+  throw new EngineNotStarted(whyNoEngine({ said, dataDir, node, refused, code, signal }), logFile)
+}
+
+/** How much of what the engine wrote is read for why it did not start: the end, where the error is. */
+const SAID_LENGTH = 64 * 1024
+
+/** What is in the log from `start` on, or the end of it. */
+function writtenSince(file: string, start: number): string {
+  try {
+    const log = openSync(file, 'r')
+    try {
+      const { size } = fstatSync(log)
+      const from = Math.max(start, size - SAID_LENGTH)
+      const said = Buffer.alloc(Math.max(0, size - from))
+      return said.toString('utf8', 0, readSync(log, said, 0, said.length, from))
+    } finally {
+      closeSync(log)
+    }
+  } catch {
+    return '' // then only how it ended says why
+  }
 }
 
 /**

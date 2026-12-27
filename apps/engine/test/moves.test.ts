@@ -155,6 +155,26 @@ test('into a project with Full access only the user moves it', async () => {
   expect((await now(lead.workspace.id)).projectId).toBe(right.id)
 })
 
+test('from a project that asks first into one with full permission only the user moves it, and back it goes by itself', async () => {
+  const { client, wrong, right, task, say, now } = await setup()
+  await client.request('settings.set', { fullPermission: true })
+  await client.request('project.fullPermission', { project: wrong.id, on: false })
+  const comes = await task('Comes', wrong.id)
+  await task('Part one', right.id, comes.chat.id)
+  const leaves = await task('Leaves', right.id)
+  await task('Part two', wrong.id, leaves.chat.id)
+  for (const { chat, events } of [comes, leaves]) {
+    await say(chat.id, 'Hello')
+    await ended(events)
+    await moved(events)
+  }
+  const said = comes.events.flatMap(({ event }) => (event.type === 'task.moved' ? [[event.did, event.why]] : []))
+  expect(said).toEqual([['offered', ['permission']]])
+  expect((await now(comes.workspace.id)).projectId).toBe(wrong.id)
+  // There it may do less.
+  expect(movesIn(leaves.events)).toEqual([['moved', 'engine', wrong.name]])
+})
+
 test('a chat never comes to Vecdo Bot, or leaves it, by moving by itself: only the user moves it then', async () => {
   const { client, wrong, right, task, say, now } = await setup()
   const [projectId, workspaceId, chatId] = [randomUUID(), randomUUID(), randomUUID()]

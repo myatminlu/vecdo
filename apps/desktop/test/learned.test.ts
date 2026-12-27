@@ -127,7 +127,7 @@ test('the settings say of each rule where it counts, how it came and how often i
   expect(learnedNote({ rules: [pushes, offered], asked: { week: 0, before: 4 } })).toBe(
     '1 rule · you were asked 100% less than the week before',
   )
-  expect(['learned', 'offered', 'handedOver', 'kept', 'takenBack', 'week'].map(actionName)).not.toContain('Did')
+  expect(['learned', 'offered', 'card', 'handedOver', 'kept', 'takenBack', 'week'].map(actionName)).not.toContain('Did')
 })
 
 test('its chat says what it may do by itself now, with Undo, and one card asks for what cannot be undone', async () => {

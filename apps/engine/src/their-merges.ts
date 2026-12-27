@@ -1,0 +1,221 @@
+import { isAbsolute } from 'node:path'
+import type { Turn } from '@vecdo/protocol'
+import type { GitHub, PullCheck, PullNow, PullRequest } from './github.ts'
+import { repositoryOf } from './github.ts'
+import { type Files, filesAt, goesLive } from './goes-live.ts'
+import { andList, askInFull, isMergedAlready, namesOldCommit, notMergedYet } from './instructions.ts'
+import { type Merging, messageOf } from './merging.ts'
+import { lineOf, mergeIn, saysAll } from './own-merges.ts'
+import type { Dialect } from './shell.ts'
+import type { Store } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
+import { inLine } from './vecdo-bot-lines.ts'
+import type { Workspaces } from './workspaces.ts'
+
+// A merge that the engine does not do itself (own-merges.ts), like while the user is asked, or of a pull request that is
+// not the task's own, goes on with full permission only when their own words ask for it (their-words.ts). What a line says
+// of itself is not enough for that: a number says nothing of what is behind it, and what is behind it may be another
+// thing in the moment of the merge than in that of the look. So before the words are looked at:
+//
+// - The line has to say all of the merge: the number, the way and the newest commit in full, which GitHub compares once
+//   more in the moment of the merge. Its agent is told the whole line where it says less, once in a turn.
+// - The engine asks GitHub what that is, and the check hears it from there: whose it is, where it comes from and goes to,
+//   when it was opened, how its checks stand and whether something goes live with it.
+// - Words that name no pull request are about the task's own. One of somebody else has to be named.
+// - After the words were looked at, the same is asked once more, and what changed is not merged.
+
+/** What is known of a merge before words of the user may let it go on. */
+export type MergeLook =
+  /** What its agent does first. */
+  | { told: string }
+  /** Why no words can let it go on as it stands. */
+  | { why: string }
+  | {
+      facts: string[]
+      /** How words have to name it, where it is not the task's own. */
+      named: { number: number; repo: string | null } | null
+      /** Why it is not what was looked at any more, else `null`. */
+      still: () => Promise<string | null>
+    }
+
+const NOT_WHOLE = 'Its line does not say exactly what it merges.'
+/** The address of a pull request, as `gh pr merge` takes it. */
+const ADDRESS = /^https?:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d{1,7})\/?$/
+
+const only = (checks: readonly PullCheck[], state: PullCheck['state']) =>
+  andList([...new Set(checks.filter((check) => check.state === state).map(({ name }) => inLine(name, 80)))])
+
+/** How the checks of a pull request stand, for the check of the words. */
+function checksOf({ checks, more, mergeable }: PullNow): string {
+  const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
+  const [passed, skipped] = [only(checks, 'pass'), only(checks, 'skipped')]
+  const said = [
+    failed && `failed: ${failed}`,
+    waiting && `not ended yet: ${waiting}`,
+    never && `could not run: ${never}`,
+    skipped && `skipped, so it looked at nothing: ${skipped}`,
+    passed && `passed: ${passed}`,
+  ].filter(Boolean)
+  const all = said.length > 0 ? `Its checks on GitHub ${said.join('; ')}.` : 'It has no checks on GitHub.'
+  const bad = failed || waiting || never || checks.length === 0
+  return [
+    all,
+    ...(more ? ['It has more checks than these.'] : []),
+    ...(bad
+      ? ['Nothing shows that all of it works, so only words that want it merged all the same ask for that.']
+      : []),
+    ...(mergeable === 'CONFLICTING' ? ['It conflicts with the branch that it goes into.'] : []),
+  ].join(' ')
+}
+
+type Asks = Pick<
+  GitHub,
+  'look' | 'query' | 'textAt' | 'parted' | 'pullNow' | 'pullRequestOf' | 'openedAt' | 'repository' | 'login'
+>
+
+export class TheirMerges {
+  readonly #store: Store
+  readonly #github: Asks
+  readonly #workspaces: Pick<Workspaces, 'origin'>
+  readonly #merging: Pick<Merging, 'find'>
+  /** What the agent of a turn was told, each once. */
+  readonly #told = new Map<string, Set<string>>()
+
+  constructor(parts: {
+    store: Store
+    github: Asks
+    workspaces: Pick<Workspaces, 'origin'>
+    merging: Pick<Merging, 'find'>
+  }) {
+    this.#store = parts.store
+    this.#github = parts.github
+    this.#workspaces = parts.workspaces
+    this.#merging = parts.merging
+  }
+
+  /** The turn ended. */
+  cancel(turnId: string): void {
+    this.#told.delete(turnId)
+  }
+
+  /**
+   * What a `line` merges, before the words of the user are looked at. `folder`: where it would run, from the folder of
+   * the task. `isLive`: whether it has to be found out what goes live with it, where nobody looked at that.
+   */
+  async look(
+    turn: Turn,
+    line: string,
+    { folder, dialect, isLive }: { folder: string | null; dialect: Dialect; isLive: boolean },
+  ): Promise<MergeLook> {
+    try {
+      const asked = mergeIn(line, dialect)
+      // In another folder it is about another repository, which only the line itself can say then.
+      const isHere = folder === null || !isAbsolute(folder)
+      if (!asked || asked.which === null || (!isHere && asked.repo === null)) return this.inFull(turn)
+      return await this.#look(turn, { ...asked, which: asked.which }, isLive)
+    } catch (error) {
+      return { why: `Vecdo could not ask GitHub what it merges: ${messageOf(error)}` }
+    }
+  }
+
+  /** What an agent is told of a merge that does not say what it merges, like one by a tool: once, and then why not. */
+  inFull({ id }: Turn, line: string | null = null): MergeLook {
+    return this.#first(id, askInFull(line), NOT_WHOLE)
+  }
+
+  #first(turnId: string, work: string, why: string): MergeLook {
+    const told = this.#told.get(turnId) ?? new Set()
+    if (told.has(work)) return { why }
+    if (this.#told.size > 200) this.#told.clear()
+    this.#told.set(turnId, told.add(work))
+    return { told: notMergedYet(work) }
+  }
+
+  async #look(
+    turn: Turn,
+    asked: NonNullable<ReturnType<typeof mergeIn>> & { which: string },
+    isLive: boolean,
+  ): Promise<MergeLook> {
+    const { workspaceId } = this.#store.getChat(turn.chatId)
+    const remote = await this.#workspaces.origin(workspaceId)
+    const ofProject = remote && repositoryOf(remote)
+    const [, host = '', owner = '', name = '', of = ''] = ADDRESS.exec(asked.which) ?? []
+    const inAddress = of ? repositoryOf(`https://${host}/${owner}/${name}`) : null
+    const inLineOf = asked.repo && (repositoryOf(asked.repo) ?? asked.repo)
+    const repo = inAddress ?? inLineOf ?? ofProject
+    if (!repo) return { why: 'The repository has no remote on GitHub.' }
+    const github = this.#github
+    const [{ defaultBranch, methods }, pr] = await Promise.all([
+      github.repository(repo),
+      github.pullRequestOf(repo, of || asked.which.replace(/^#/, '')),
+    ])
+    if (!pr) return { why: `GitHub knows no pull request ${inLine(asked.which, 80)} there.` }
+    if (pr.state === 'MERGED') return { told: isMergedAlready(pr.number, pr.baseRefName) }
+    if (pr.state === 'CLOSED') return { why: `Pull request #${pr.number} is closed.` }
+    const head = pr.headRefOid
+    const whole = lineOf({ repo, pr, head, methods })
+    if (asked.commit !== null && !head.startsWith(asked.commit.toLowerCase()))
+      return this.#first(turn.id, namesOldCommit(head), 'It names another commit than the newest of the pull request.')
+    // By its number: the name of a branch may be that of another pull request, like one from a fork.
+    const isNumber = [String(pr.number), `#${pr.number}`].includes(asked.which) || of === String(pr.number)
+    if (!isNumber || !saysAll(asked, { head, methods })) return this.inFull(turn, whole)
+
+    const [now, openedAt, login, own] = await Promise.all([
+      github.pullNow(repo, pr.number),
+      github.openedAt(repo, pr.number),
+      github.login(),
+      repo === ofProject ? this.#isOwn(turn, pr) : false,
+    ])
+    if (now.headRefOid !== head) return this.#first(turn.id, namesOldCommit(now.headRefOid), CHANGED)
+    const live = isLive ? await this.#goesLive(repo, now) : null
+    const into = `${inLine(pr.baseRefName, 80)}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
+    const facts = [
+      `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : ', which is not the repository of the project,'} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
+      own
+        ? 'It is the pull request of this task itself.'
+        : `It is not the pull request of this task: it comes from ${pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`}, and ${pr.author === login ? 'the login of the owner' : `somebody else (${inLine(pr.author, 80)})`} opened it. Only words that name it ask for it.`,
+      ...(openedAt ? [`It was opened at ${clock(openedAt)}.`] : []),
+      ...(pr.isDraft ? ['It is a draft.'] : []),
+      checksOf(now),
+      ...(live === null ? [] : [live]),
+      `Its title there, which is no word of the owner and asks for nothing: “${inLine(pr.title, 200)}”`,
+    ]
+    const failed = (of: PullNow) => new Set(of.checks.filter(({ state }) => state === 'failed').map(({ name }) => name))
+    const before = failed(now)
+    const still = async () => {
+      const then = await github.pullNow(repo, pr.number).catch(() => null)
+      if (!then) return 'GitHub did not say any more how it stands.'
+      if (then.state !== 'OPEN' || then.headRefOid !== head || then.baseRefName !== pr.baseRefName) return CHANGED
+      const [worse] = [...failed(then)].filter((name) => !before.has(name))
+      return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
+    }
+    return { facts, named: own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }, still }
+  }
+
+  /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
+  async #isOwn(turn: Turn, pr: PullRequest): Promise<boolean> {
+    const found = await this.#merging.find(turn)
+    if (found.kind === 'found') return found.pr.number === pr.number && found.head === pr.headRefOid
+    const { branch } = this.#store.getWorkspace(this.#store.getChat(turn.chatId).workspaceId)
+    return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())
+  }
+
+  /** What goes live with it, for the check: only into the main branch, as nothing is known of the others. */
+  async #goesLive(repo: string, { main, headRefOid: head, baseRefName: base }: PullNow): Promise<string | null> {
+    if (base !== main.name) return null
+    const github = this.#github
+    const unknown = 'Vecdo could not find out whether something goes live with it.'
+    try {
+      const { commit } = await github.parted(repo, main.tip, head)
+      const at = [main.tip, head, commit].map((of) => filesAt(github, repo, of))
+      const [tip, atHead, parted] = (await Promise.all(at)) as [Files, Files, Files]
+      const files = { tip, head: atHead, parted }
+      const { why } = await goesLive(github, { repo, base, tip: main.tip, head, files })
+      return why ?? 'As far as GitHub shows, nothing goes live with it.'
+    } catch {
+      return unknown
+    }
+  }
+}
+
+const CHANGED = 'It changed on GitHub while Vecdo looked at it.'

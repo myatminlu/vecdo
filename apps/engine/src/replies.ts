@@ -19,8 +19,8 @@ import type { Store } from './store.ts'
 /** What does not end what an agent says: its next words go on with it, as the chat shows them. */
 const BESIDE = new Set<TurnEvent['type']>([
   ...(['tool.finished', 'cost', 'usage', 'context.updated', 'message.read', 'jobs', 'session.started'] as const),
-  // The chat lists what ran unread at the end of the turn.
-  'unread.ran',
+  // The chat lists what ran unread, and what went on without a question, at the end of the turn.
+  ...(['unread.ran', 'passed'] as const),
 ])
 
 const ENDS = new Set<TurnEvent['type']>(['turn.finished', 'turn.failed', 'turn.stopped', 'turn.paused'])

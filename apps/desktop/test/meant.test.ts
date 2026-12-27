@@ -142,7 +142,15 @@ function nth(n: number, words = 'Do it'): HTMLButtonElement {
   return button
 }
 
-/** The list with these in it, and what the user let happen or opened. */
+/** What is set aside is one line, and each of it another one, which open after a press. */
+async function opens() {
+  for (let n = 0; n < 2; n++)
+    await act(async () => {
+      for (const one of document.querySelectorAll<HTMLButtonElement>('button[aria-expanded="false"]')) one.click()
+    })
+}
+
+/** The list with these in it, all of them open, and what the user let happen or opened. */
 async function list(...rows: BotAside[]) {
   const all = new Map(rows.map((each) => [each.decisionId, decision(each)]))
   const engine = { rows }
@@ -160,12 +168,14 @@ async function list(...rows: BotAside[]) {
     openTask: (id: string) => void asked.push(`opens ${id}`),
   })
   const again = await draw(() => createElement(SetAside, { value: value() }, createElement(AsideList)))
+  await opens()
   return {
     asked,
     comesIn: async (one: BotAside) => {
       all.set(one.decisionId, decision(one))
       engine.rows = [one, ...engine.rows]
       await again()
+      await opens()
     },
     /** Somebody decided it somewhere else, or it says something else now. */
     becomes: async (id: string, now: BotAside | null) => {
@@ -265,6 +275,7 @@ test('the card in the chat of a task, which moves with every line of its agent, 
   const answered = { instead: 'aside', answer: PERMISSION.no }
   const card = { question: 'Deploy 1?', answered, at: 0, decision: decision(one), folder: null }
   await draw(() => createElement(SetAside, { value }, createElement(InsteadLine, card)))
+  await opens()
   seen()
   // The pointer rests on words over the card, and the card comes there.
   const place = { ...middle(nth(0)), y: 60 }
@@ -300,10 +311,15 @@ test('the card in the chat of another task is another one, also where it says th
     const card = { question: 'Deploy 1?', answered, at: 0, decision: decision(now), folder: null }
     return createElement(SetAside, { value }, createElement(InsteadLine, card))
   })
+  await opens()
   seen()
   const place = middle(nth(0))
   now = other
   await again()
+  // It is one line again, and what comes when it opens counts as new: also for the second half of the click that opened it.
+  expect(() => nth(0)).toThrow('There is no "Do it"')
+  await opens()
+  await press(place, { count: 2 })
   await press(place)
   expect(asked).toEqual([])
   seen()

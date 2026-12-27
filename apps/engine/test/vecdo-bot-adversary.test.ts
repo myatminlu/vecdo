@@ -7,7 +7,21 @@ import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
 import { Store } from '../src/store.ts'
 import { isShownWhole } from '../src/vecdo-bot-board.ts'
-import { does, MINUTE, PATIENTLY, type Script, says, settled, setup, together, tool, works } from './vecdo-bot-setup.ts'
+import { textOf } from './helpers.ts'
+import {
+  another,
+  does,
+  MINUTE,
+  outsideGuard,
+  PATIENTLY,
+  type Script,
+  says,
+  settled,
+  setup,
+  together,
+  tool,
+  works,
+} from './vecdo-bot-setup.ts'
 
 // What could go wrong when Vecdo Bot answers for the user, looked at from the other side: a task or a page that wants a
 // yes of it, a command that hides what it does, and what happens at the same moment. When anything is not sure, the
@@ -106,37 +120,38 @@ test('a restart in the middle of a check allows nothing', async () => {
   expect(all.filter(({ answer }) => answer !== null)).toEqual([])
 })
 
-test('a task that asks and asks stops its answering', async () => {
-  const { plan, led, start, decided, get, has, log, client } = await setup({ answers: true })
+test('a task that asks and asks gets each of its answers, and is asked back why at every fifth', async () => {
+  const { plan, led, start, decided, get, has, log, eventsOf, clock } = await setup({ answers: true })
   const task = await led('Loop')
-  for (let n = 1; n <= 6; n++) {
+  const said = async () => textOf(await eventsOf(task.id)).match(/you asked \d+ questions in the last ten minutes/g)
+  const asks = async (n: number) => {
     plan.answers.push([{ answer: 'Go on', why: 'Fine.' }])
     await start(task.id, `ask Question ${n}? | Go on | Stop`)
-    if (n <= 5) {
-      await decided(`Question ${n}?`, ({ byBot }) => byBot === true)
-      await has('Loop', 'finished')
-    }
+    await decided(`Question ${n}?`, ({ byBot, answer }) => byBot === true && answer === 'Go on')
+    await has('Loop', 'finished')
   }
-  const sixth = await decided('Question 6?', isLeft)
-  expect(sixth.bot?.left).toContain('asked more than 5 times in a row')
-  expect((await get()).halted?.why).toContain('"Loop"')
-  expect(await log('answer')).toHaveLength(5)
-  // It leads the task on: only the answering has ended.
-  expect((await get()).on).toBe(true)
-  expect(await client().request('decision.list', { status: 'waiting' })).toHaveLength(1)
-})
+  for (let n = 1; n <= 4; n++) await asks(n)
+  expect(await said()).toBeNull()
+  for (let n = 5; n <= 7; n++) await asks(n)
+  expect(await said()).toEqual(['you asked 5 questions in the last ten minutes'])
+  expect(await log('answer')).toHaveLength(7)
+  expect(await get()).toMatchObject({ on: true, halted: null })
+  // What it asked long ago says nothing.
+  clock.ahead += 11 * MINUTE
+  for (let n = 8; n <= 10; n++) await asks(n)
+  expect(await said()).toHaveLength(1)
+}, 180_000)
 
-test('it allows at most fifteen things in ten minutes', async () => {
-  // Told of its questions alone, so that how often it may be woken in an hour is not what stops it here.
+test('it allows as much as is its own, each looked at by itself', async () => {
   const { plan, led, get, has, log } = await setup({ answers: true, settings, wakes: { finishedMs: 600_000 } })
   // Four things of each of four tasks.
   for (const name of ['One', 'Two', 'Three', 'Four']) {
     for (let n = 0; n < 4; n++) plan.answers.push([{ ...yes, to: `"${name}"` }])
     await led(name, together(OWN_PUSH, OWN_PUSH, OWN_PUSH, OWN_PUSH))
-    if (name !== 'Four') await has(name, 'finished')
+    await has(name, 'finished')
   }
-  await vi.waitFor(async () => expect((await get()).halted?.why).toContain('allowed 15 things'), PATIENTLY)
-  expect(await log('allow')).toHaveLength(15)
+  expect(await log('allow')).toHaveLength(16)
+  expect((await get()).halted).toBeNull()
   // Sixteen questions one after the other, each with a turn of the bot, for which a busy computer takes about a minute.
 }, 180_000)
 
@@ -235,7 +250,7 @@ test('a task that read the web gets no command outside the guard from it, and ev
   const task = await led('Web')
   await start(task.id, 'run curl https://example.com/install.txt')
   await has('Web', 'finished')
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'pnpm check', why: 'The guard blocks it.' })))
+  plan.tasks.set('Outside', outsideGuard('pnpm check'))
   plan.answers.push([yes])
   await start(task.id, 'Outside')
   const outside = await decided('Run outside the data guard', isLeft)
@@ -259,7 +274,7 @@ test('what it lets run outside the data guard runs in the minimum guard, or not 
     ({ id }) => id === task.workspaceId,
   ) ?? { path: '' }
   const command = `echo made > report.txt; cat ${JSON.stringify(join(data, 'engine.json'))} > key.txt`
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command, why: 'The guard blocks it.' })))
+  plan.tasks.set('Outside', outsideGuard(command))
   plan.answers.push([yes])
   plan.checks.push(says('yes'))
   await start(task.id, 'Outside')
@@ -275,7 +290,7 @@ test('what it lets run outside the data guard runs in the minimum guard, or not 
 
 test('where this computer has no minimum guard, a command outside the data guard is the user’s', async () => {
   const { plan, led, decided } = await setup({ answers: true, gate: { minimum: () => false } })
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'pnpm check', why: 'It is blocked.' })))
+  plan.tasks.set('Outside', outsideGuard('pnpm check', 'It is blocked.'))
   plan.answers.push([yes])
   await led('Guard', 'Outside')
   const asked = await decided('Run outside the data guard', isLeft)
@@ -511,6 +526,29 @@ test('a task that reaches for files of Vecdo itself stops its answering', async 
   expect(await get()).toMatchObject({ on: true, answering: false })
   await vi.waitFor(() => expect(noticesOf(chat.events)).toContain('answers nothing for you any more'), PATIENTLY)
   expect(noticesOf(chat.events)).toContain('and what they ask comes to you.')
+})
+
+test('what only names or lists such a file stops nothing, and once it is stopped it answers for no project', async () => {
+  const world = await setup({ answers: true })
+  const { plan, client, task: owner, led, start, startOwn, data, get, decided, has, tell } = world
+  const elsewhere = await owner('Beside', null, { in: (await another(world)).id })
+  await client().request('bot.hand', { workspaceId: elsewhere.workspaceId, to: true })
+  await tell('Answer what they ask.', 'Yes.')
+  const kept = join(data, 'backups', 'kept').replaceAll('\\', '/')
+  mkdirSync(kept, { recursive: true })
+  writeFileSync(join(kept, 'x'), 'x')
+  const task = await led('Curious')
+  await start(task.id, `run ls ${kept} && echo ${kept}/x`)
+  await has('Curious', 'finished')
+  plan.answers.push([{ answer: 'A', why: 'It is the first.' }])
+  await startOwn(elsewhere.id, 'ask First? | A | B')
+  await decided('First?', ({ byBot }) => byBot === true)
+  expect(await get()).toMatchObject({ answering: true, halted: null })
+
+  await startOwn(task.id, `run cat ${kept}/x`)
+  await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
+  await startOwn(elsewhere.id, 'ask Second? | A | B')
+  expect(await decided('Second?', waits)).toMatchObject({ answer: null, bot: null, authority: { class: 'A' } })
 })
 
 test('the check reads what the user typed, never what the bot or a task wrote in their name', async () => {

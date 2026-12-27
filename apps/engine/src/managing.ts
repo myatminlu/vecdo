@@ -23,14 +23,19 @@ export interface Main {
 
 /**
  * The main chat of a task when Vecdo Bot leads both. `null`: the task has none, or the user leads one of the two, like a
- * task that they keep for themselves (`Workspace.keptAt`), which its main chat manages as without the bot.
+ * task that they keep for themselves (`Workspace.keptAt`), which its main chat manages as without the bot. `handed`: what
+ * `Store.handedOver` says, for who asks of many tasks.
  */
-export function mainOf(store: Store, { id, leadChatId }: Pick<Workspace, 'id' | 'leadChatId'>): Main | null {
+export function mainOf(
+  store: Store,
+  { id, leadChatId }: Pick<Workspace, 'id' | 'leadChatId'>,
+  handed?: ReadonlySet<string>,
+): Main | null {
   if (!leadChatId || leadChatId === store.getBot().chatId || !store.botIsOn()) return null
   const chat = store.findChat(leadChatId)
   const workspace = chat && store.findWorkspace(chat.workspaceId)
   if (!chat || !workspace) return null
-  const led = store.handedOver()
+  const led = handed ?? store.handedOver()
   return led.has(id) && led.has(workspace.id) ? { chat, workspace } : null
 }
 
@@ -44,7 +49,7 @@ type With = Pick<Account, 'kind' | 'removedAt'>
 export function notWoken(store: Store, { chat, workspace }: Main, account?: With): string | null {
   if (store.getSettings().wakeLeads !== true) return 'the user turned off that Vecdo tells a chat about its tasks'
   if (workspace.archivedAt !== null) return 'it is archived'
-  const last = account ?? (chat.lastTurn ? store.getAccount(chat.lastTurn.accountId) : null)
+  const last = account ?? (chat.lastTurn ? store.getAccount(store.goesOnAs(chat.lastTurn).accountId) : null)
   if (!last) return 'it never worked, so no login is known for it'
   const { kind, removedAt } = last
   if (kind === 'key') return 'it works with an API key, which Vecdo never uses by itself'
@@ -74,8 +79,12 @@ export function membersOf(store: Store, mainChatId: string): Member[] {
   return there.map((member, index) => ({ ...member, number: index + 1 }))
 }
 
-/** Whether something still goes on in a task: its agent works, or waits for an answer. */
-export const isOpen = ({ status }: Pick<Chat, 'status'>): boolean => status === 'running' || status === 'waiting'
+/** Whether something still goes on in a task: its agent works or waits for an answer, or it is about to go on by itself. */
+export const isOpen = ({ status, lined }: Pick<Chat, 'status' | 'lined'>): boolean =>
+  status === 'running' || status === 'waiting' || lined !== undefined
+
+/** What an agent reads of a task that Vecdo starts at its turn (`start-line.ts`), so that nobody goes on with it twice. */
+export const GOES_ON_ITSELF = 'goes on by itself at its turn'
 
 const ENDED: Partial<Record<Chat['status'], string>> = {
   finished: 'finished',
@@ -96,12 +105,13 @@ export const STOPPED_BY: Record<StoppedByAgent, string> = {
 
 /** How the tasks of a main chat stand, in words, like "2 finished, 1 failed". `stops`: which an agent stopped. */
 function standing(members: readonly Member[], stops: ReadonlyMap<string, StoppedByAgent>): string {
-  const wordOf = ({ id, status }: Chat) => {
+  const wordOf = ({ id, status, lined }: Chat) => {
+    if (lined) return GOES_ON_ITSELF
     const by = stops.get(id)
     return by ? STOPPED_BY[by] : ENDED[status]
   }
   const words = members.map(({ chat }) => wordOf(chat))
-  return [...Object.values(ENDED), ...Object.values(STOPPED_BY)]
+  return [...Object.values(ENDED), GOES_ON_ITSELF, ...Object.values(STOPPED_BY)]
     .map((word) => ({ word, n: words.filter((one) => one === word).length }))
     .flatMap(({ word, n }) => (n > 0 ? [`${n} ${word}`] : []))
     .join(', ')
@@ -153,14 +163,16 @@ export function isUnderWay(store: Store, main: Main): boolean {
 
 /**
  * Why Vecdo Bot tells a task nothing itself: its main chat manages it. `null`: it may, because it manages the tasks
- * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task, or
- * that nothing moves in it. Then the main chat is told that it did.
+ * there, because the owner writes to it in this turn, or because it was told that nobody solved what stopped the task,
+ * that nothing moves in it, or in this turn that it writes to others on and on. Then the main chat is told that it did.
  */
 export function notByBot(store: Store, turn: Pick<Turn, 'id'>, task: Main): string | null {
   const main = mainOf(store, task.workspace)
   if (!main || managesOf(store, main) === 'bot' || store.userWroteIn(turn.id) !== null) return null
   const last = task.chat.lastTurn?.id
   if (last && ['task.unsolved', 'task.stuck'].some((kind) => store.countWakes(kind, last) > 0)) return null
+  const told = store.listWakes({ turnId: turn.id })
+  if (told.some(({ about }) => about.round?.chatIds.includes(task.chat.id))) return null
   const name = `"${inLine(main.workspace.name, 70)}" (${shortId(main.chat.id)})`
   return `"${inLine(task.workspace.name, 70)}" is a task of the main chat ${name}, which manages its tasks itself. Write to the main chat, or take its tasks over with manage_tasks when it does not get on with them.`
 }

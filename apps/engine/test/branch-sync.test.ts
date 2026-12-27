@@ -1,11 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import type { BranchList } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
+import { serverEnv, whatGitSaid } from '../src/platform.ts'
 import { fetchProblem, serverOf } from '../src/workspaces.ts'
 import { addAccount, collect, connect, temporaryFolder, temporaryRepository } from './helpers.ts'
 
@@ -297,4 +300,47 @@ test('what went wrong in a fetch is told apart, without a password of the addres
   expect(fetchProblem(Object.assign(new Error('Command failed'), { killed: true }))).toMatchObject({
     problem: 'offline',
   })
+})
+
+test('git opens a window for a sign-in only when the user asked for it, never for what Vecdo does by itself', async () => {
+  const { client, projectId, repository } = await setup()
+  // A server that wants a sign-in, and a credential helper that writes down whether it may ask for one. The Git
+  // Credential Manager, which comes with Git for Windows, reads that from the same variable.
+  const server = createServer((_, response) => {
+    response.writeHead(401, { 'www-authenticate': 'Basic realm="shop"' }).end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  onTestFinished(() => void server.close())
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/shop.git`
+  const asked = join(temporaryFolder(), 'asked')
+  const settings = join(temporaryFolder(), 'gitconfig')
+  const helper = `!f() { echo "$1 \${GCM_INTERACTIVE:-may ask}" >> '${asked.replaceAll('\\', '/')}'; }; f`
+  execFileSync('git', ['config', '--file', settings, 'credential.helper', helper])
+  vi.stubEnv('GIT_CONFIG_GLOBAL', settings)
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+  vi.stubEnv('GCM_INTERACTIVE', undefined)
+  onTestFinished(() => void vi.unstubAllEnvs())
+  const told = () => {
+    const lines = existsSync(asked) ? readFileSync(asked, 'utf8').split('\n').filter(Boolean) : []
+    rmSync(asked, { force: true })
+    return [...new Set(lines)]
+  }
+
+  git(repository, 'remote', 'set-url', 'origin', url)
+  const opened = await client.request('branch.fetch', { projectId })
+  expect(opened.sync).toMatchObject({ problem: 'login', said: expect.stringContaining('could not read Username') })
+  expect(told()).toEqual(['get never'])
+  // Clone is a button that the user just pressed, and a private repository is what it is often for.
+  const path = join(temporaryFolder(), 'shop')
+  const cloned = client.request('project.clone', { id: randomUUID(), url, path })
+  await expect(cloned).rejects.toThrow(/could not be cloned: .*could not read Username/)
+  expect(told()).toEqual(['get may ask'])
+}, 60_000)
+
+test('what the credential manager says when it may not ask is not what the user reads', () => {
+  expect(serverEnv()).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' })
+  const missing = "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+  const manager = 'fatal: Cannot prompt because user interactivity has been disabled.'
+  expect(whatGitSaid(`${manager}\r\n${missing}\n`)).toBe(missing)
+  expect(whatGitSaid(`${missing}\n${manager}`)).toBe(missing)
 })

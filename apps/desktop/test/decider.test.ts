@@ -84,6 +84,19 @@ test('a row of the Decider says who thought, about what, and what became of it',
   expect(outcomeOf(run())).toBe('Answered')
   expect(outcomeOf(run({ kind: 'next' }))).toBe('Went on')
   expect(outcomeOf(run({ status: 'advised' }))).toBe('Left to you')
+  const later = {
+    ask: 'Clean up',
+    topic: 'other',
+    answer: 'not now',
+    confidence: 90,
+    reason: '',
+    evidence: [],
+  } as const
+  const answered = { ...later, evidence: [], leftToUser: null, user: null, agreed: null, now: false }
+  expect(outcomeOf(run({ kind: 'next', status: 'advised', items: [answered] }))).toBe('Nothing to do now')
+  expect(outcomeOf(run({ kind: 'next', status: 'advised', items: [{ ...answered, leftToUser: 'yours.' }] }))).toBe(
+    'Left to you',
+  )
   expect(outcomeOf(run({ status: 'advised', mode: 'learn' }))).toBe('Learns')
   expect(outcomeOf(run({ agreed: true }))).toBe('The same as you')
   expect(outcomeOf(run({ agreed: false, userAnswer: 'Jest' }))).toBe('You: “Jest”')

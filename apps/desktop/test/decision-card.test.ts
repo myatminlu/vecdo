@@ -101,6 +101,23 @@ function renderCard(decider: DeciderRun) {
   return document.body
 }
 
+test('the card of a command outside the guard says how it ended in the guard', () => {
+  const card = (tried?: Decision['tried']) => {
+    const decision = {
+      ...DECISION,
+      ...{ category: 'guard' as const, title: 'Run outside the data guard', detail: 'git commit', options: [] },
+      ...(tried ? { tried } : {}),
+    }
+    const props = { decision, account: 'Claude A', task: 'Buttons', position: 1, count: 1 }
+    return renderToStaticMarkup(createElement(DecisionCard, { ...props, onMove: () => {}, onAnswer: async () => true }))
+  }
+  const blocked = card({ state: 'blocked', said: 'EPERM <img src=x>' })
+  expect(blocked).toContain('Tried in the guard first, and the guard seems to have stopped it. It printed:')
+  expect(blocked).toContain('EPERM &lt;img src=x&gt;</code>')
+  expect(card({ state: 'untried', said: null })).toContain('Vecdo did not see it tried in the guard.')
+  expect(card()).not.toContain('in the guard')
+})
+
 test('DecisionCard renders DeciderAdvice states, highlights recommended choice, and keeps copied options clean', () => {
   const thinking = renderCard(
     run({ status: 'thinking', answer: null, confidence: null, reason: null, leftToUser: null }),

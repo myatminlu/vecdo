@@ -214,7 +214,7 @@ test('before a project is handed over, the user reads what comes with it, how lo
   expect(said).toContain(
     'Money, passwords, sign-ins, production, releases and the main branch, but for what you let go without a question before.',
   )
-  expect(said).toContain('Docker and simulators are closed to them, and they ask you for what needs those.')
+  expect(said).toContain('Docker and simulators are closed to them, and what needs those is left to you.')
   // It has no end unless the user chooses one, as the owner chose it, and says so.
   expect(said).toContain('It has no end. Every seven days the chat of the bot says that it is still handed over.')
   await choose('24 hours')

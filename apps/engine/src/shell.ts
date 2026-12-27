@@ -1,3 +1,6 @@
+import { LineParts, type Part } from './parts.ts'
+import { readPowerShell } from './powershell.ts'
+
 /** One program call inside a shell command, with the text that a heredoc feeds to it. */
 export interface Call {
   words: string[]
@@ -35,6 +38,12 @@ export interface Call {
    * or >&-; not with 2> alone, like crontab -l 2>/dev/null.
    */
   redirected?: boolean
+  /** In PowerShell, a variable that the line only shows, like $x: nothing of it runs, but what another shell puts there. */
+  shown?: true
+  /** The part of the line in which it stands; missing where all of the line runs in its order. */
+  part?: Part
+  /** The folder in which what runs it starts it, like start /d of cmd, from where the line is. */
+  from?: string
 }
 
 /** $HOME and ${HOME}, see `Call.literal`. */
@@ -52,7 +61,7 @@ export type Dialect = 'sh' | 'powershell' | 'cmd'
  * enough to see what an agent is about to do.
  */
 export function callsIn(text: string, dialect: Dialect = 'sh'): Call[] {
-  if (dialect === 'powershell') return callsInPowerShell(text)
+  if (dialect === 'powershell') return nested(() => readPowerShell(text))
   if (dialect === 'cmd') return callsInCmd(text)
   return callsInSh(text)
 }
@@ -77,15 +86,21 @@ function nested<T>(read: () => T): T {
   }
 }
 
-function callsInSh(text: string): Call[] {
-  return nested(() => readSh(text))
+function callsInSh(text: string, outer?: LineParts): Call[] {
+  return nested(() => readSh(text, outer))
 }
 
 /** The words of sh after which a command begins, so that if, for, case and { are words of its own there too. */
 const BEFORE = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!'])
 
-function readSh(text: string): Call[] {
+function readSh(text: string, outer?: LineParts): Call[] {
   const calls: Call[] = []
+  const parts = new LineParts(outer)
+  /** A name stood before the ( that began last, and the () of a function ended last, whose body comes. */
+  let names = false
+  let isBody = false
+  /** The line has a loop of zsh without do and done, like repeat 3 make or for x (a b) make, whose end is not looked for. */
+  let isShort = false
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   let heredocs: { end: string; tabs: boolean; call: Call }[] = []
@@ -100,7 +115,17 @@ function readSh(text: string): Call[] {
    * The groups that are open, ( … ) and { …; }, with the pipe into them: every call in a group may read what the pipe
    * gives it, like sh in echo '…' | (cd /tmp && sh), as the re-review of ead0d89 found. `null` for one without a pipe.
    */
-  const groups: { kind: '(' | '{' | 'k'; pipe: { producer?: Call } | null; start: number; cases?: boolean }[] = []
+  const groups: {
+    kind: '(' | '{' | 'k'
+    pipe: { producer?: Call } | null
+    start: number
+    cases?: boolean
+    /** After its then or do, where what it runs begins; and one that looks once at what it goes over, like for. */
+    branched?: boolean
+    goesOver?: boolean
+    /** It runs until what it looks at goes well. */
+    until?: boolean
+  }[] = []
   /**
    * Where the pattern of a case begins in the words of the call, after its in or after ;;, until its ). It names what is
    * looked for, like *) or *.ts|*.js), and is no program. `null` anywhere else.
@@ -132,16 +157,51 @@ function readSh(text: string): Call[] {
         const begins = redirect === null && call.words.every((each, at) => files[at] !== true && BEFORE.has(each))
         // Not in the pattern of a case, like if), but for the esac that ends it.
         const first = begins && (pattern === null || word === 'esac')
-        if (first && word === '{') groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
+        // Or in place of the do and done of a loop, as zsh reads for f (*) { …; }.
+        const ofLoop = groups.at(-1)?.kind === 'k' && !groups.at(-1)?.branched
+        if (first && word === '{') {
+          groups.push({ kind: '{', pipe: pipeOf(), start: calls.length })
+          parts.open(isBody ? 'later' : ofLoop ? 'maybe' : 'surely', ofLoop ? { loops: true } : {})
+          isBody = false
+        }
+        // function f { …; }, whose { is not the first word.
+        if (word === '{' && redirect === null && call.words[0] === 'function' && call.words.length === 2) {
+          groups.push({ kind: '{', pipe: null, start: calls.length })
+          parts.open('later')
+        }
         // The calls of coproc { …; } or coproc NAME { …; } read what the line writes to the coproc later, like
         // >&"${COPROC[1]}" or print -p, which Vecdo does not follow: as from a pipe that Vecdo cannot read.
-        if (word === '{' && redirect === null && atCoproc()) groups.push({ kind: '{', pipe: {}, start: calls.length })
-        if (first && word === '}' && groups.at(-1)?.kind === '{') writing = closing = groups.pop()
-        if (first && /^(if|while|until|for|case|select)$/.test(word))
-          groups.push({ kind: 'k', pipe: pipeOf(), start: calls.length, cases: word === 'case' })
+        if (word === '{' && redirect === null && atCoproc()) {
+          groups.push({ kind: '{', pipe: {}, start: calls.length })
+          parts.open('maybe')
+        }
+        if (first && word === '}' && groups.at(-1)?.kind === '{') {
+          writing = closing = groups.pop()
+          parts.close()
+        }
+        if (first && /^(if|while|until|for|case|select)$/.test(word)) {
+          const goesOver = word === 'for' || word === 'select'
+          groups.push({
+            kind: 'k',
+            pipe: pipeOf(),
+            start: calls.length,
+            cases: word === 'case',
+            goesOver,
+            until: word === 'until',
+          })
+          parts.open(isBody ? 'later' : 'surely', /^[wu]/.test(word) ? { loops: true } : {})
+          isBody = false
+        }
+        const around = groups.at(-1)
+        if (first && /^(then|elif|else|do)$/.test(word) && around?.kind === 'k') {
+          const otherwise = word === 'else' || word === 'elif' || (word === 'do' && around.until === true)
+          parts.branch('maybe', around.goesOver ? { loops: true } : otherwise ? { after: '||' } : {})
+          around.branched = true
+        }
         if (first && /^(fi|done|esac)$/.test(word) && groups.at(-1)?.kind === 'k') {
           closing = groups.pop()
           pattern = null
+          parts.close()
         }
         call.words.push(word)
         if (word === 'in' && redirect === null && groups.at(-1)?.cases && call.words.at(-3) === 'case')
@@ -169,6 +229,20 @@ function readSh(text: string): Call[] {
     endWord()
     pattern = null
     redirect = null
+    if (call.words.length > 0) {
+      // A body without { …; }, what coproc runs beside the line, and what counts as well where it failed, after !.
+      const isAside = call.words[0] === 'coproc' && files[0] !== true
+      const program = call.words.findIndex((each) => !RESERVED.has(each))
+      const isNot = call.words.slice(0, Math.max(program, 0)).includes('!')
+      if (call.words[Math.max(program, 0)] === 'repeat') isShort = true
+      const alone = isBody ? 'later' : isAside || isNot || isShort ? 'maybe' : null
+      if (alone) parts.open(alone, isShort ? { loops: true } : {})
+      call.part = parts.here
+      if (alone) parts.close()
+      if (/^(?:break|continue|return)$/.test(call.words[program] ?? '')) parts.mayEnd()
+      parts.begin()
+      isBody = false
+    }
     // What coproc runs reads what the line writes to it later, like echo … >&"${COPROC[1]}", as the re-check of
     // 66e82127 found coproc sh free once >& was read as a file of the call (B4).
     if (call.words[0] === 'coproc' && files[0] !== true) {
@@ -236,24 +310,24 @@ function readSh(text: string): Call[] {
       const end = endOfDoubleQuotes(text, i)
       const inside = text.slice(i + 1, end)
       if (/[$`]/.test(inside.replace(/\\./g, '').replace(HOME_WORD, ''))) expanding = true
-      for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner))
+      for (const inner of substitutionsIn(inside)) calls.push(...callsInSh(inner, parts))
       add(inside.replace(/\\(["\\$`])/g, '$1'), true)
       i = end
     } else if (c === '$' && next === '(') {
       const end = endOfParentheses(text, i + 1)
-      calls.push(...callsInSh(text.slice(i + 2, end)))
+      calls.push(...callsInSh(text.slice(i + 2, end), parts))
       add('$()')
       i = end
     } else if ((c === '<' || c === '>') && next === '(' && word === null) {
       // A file made by a command, like bash <(curl …) or tee >(sh): what goes into >( … ) comes through a pipe of its own.
       const end = endOfParentheses(text, i + 1)
-      const inner = callsInSh(text.slice(i + 2, end))
+      const inner = callsInSh(text.slice(i + 2, end), parts)
       calls.push(...(c === '>' ? inner.map((found, n) => (n === 0 ? { ...found, piped: true } : found)) : inner))
       add('$()')
       i = end
     } else if (c === '`') {
       const end = indexOrEnd(text, '`', i + 1)
-      calls.push(...callsInSh(text.slice(i + 1, end)))
+      calls.push(...callsInSh(text.slice(i + 1, end), parts))
       add('$()')
       i = end
     } else if (c === '#' && word === null) {
@@ -273,6 +347,7 @@ function readSh(text: string): Call[] {
       endWord()
       const looks = pattern === call.words.length
       endCall()
+      parts.endLine()
       if (looks) pattern = 0
       for (const { end, tabs, call: reader } of heredocs) {
         const lines = text.slice(i + 1).split('\n')
@@ -288,8 +363,10 @@ function readSh(text: string): Call[] {
       endWord()
       call.words.length = files.length = pattern ?? 0
       endCall()
+      parts.branch('maybe')
     } else if (c === ';' && /^;(;&?|&)/.test(text.slice(i, i + 3)) && groups.at(-1)?.cases) {
       endCall()
+      parts.next(';')
       i += /^;;&/.test(text.slice(i, i + 3)) ? 2 : 1
       pattern = 0
     } else if (c === '>' || c === '<') {
@@ -316,11 +393,13 @@ function readSh(text: string): Call[] {
       }
     } else if (c === '&' && next === '>') {
       endWord()
-    } else if (c === '|' && next === '|') {
+    } else if ((c === '|' || c === '&') && next === c) {
       endCall()
+      parts.next(c === '|' ? '||' : '&&')
       i++
     } else if (c === '|') {
       endCall(true)
+      parts.next('|')
       if (next === '&') i++ // |& gives the errors through the pipe too
     } else if (c === '(') {
       const pipe =
@@ -329,20 +408,34 @@ function readSh(text: string): Call[] {
           : call.words.length === 0 && word === null
             ? pipeOf()
             : (groups.at(-1)?.pipe ?? null)
+      endWord()
+      // The name before the () of a function, not that of a list, like a=().
+      const { words } = call
+      names = words[0] === 'function' || (words.length === 1 && files[0] !== true && !words[0]?.includes('='))
+      const runs = isBody ? 'later' : 'maybe'
+      const isList = /^(?:for|foreach|select)$/.test(words.at(-2) ?? '')
       endCall()
+      if (isList) isShort = true
       groups.push({ kind: '(', pipe, start: calls.length })
+      parts.open(runs)
+      isBody = false
       inherit()
     } else if (c === ')') {
       endCall()
       const group = groups.at(-1)?.kind === '(' ? groups.pop() : undefined
+      if (group) parts.close()
+      isBody = names && group?.start === calls.length
+      names = false
       // The call after the group gets no pipe of it.
       call = { words: [], stdin: '' }
       inherit()
       // What goes into it after its end, like (sh) < push.sh or (sh) <<EOF, goes to each of its calls, like into { …; }.
       // Not the empty () of a function, like f() { …; }, which is no group, as the re-check of #267 found.
       if (group && group.start < calls.length) writing = closing = group
-    } else if (';&'.includes(c)) {
+    } else if (c === ';' || c === '&') {
       endCall()
+      parts.next(c)
+      isBody = false
     } else if (/\s/.test(c)) {
       endWord()
     } else {
@@ -363,6 +456,7 @@ function readSh(text: string): Call[] {
         if (from.expands) inner.expands = true
       }
     }
+  if (parts.isPlain) for (const each of calls) delete each.part
   return calls
 }
 
@@ -564,42 +658,114 @@ export function dialectOf(command: string, fallback: Dialect = 'sh'): Dialect {
 function unwrapped(command: string): { inner: string; dialect: Dialect } | null {
   // A shell named with a path of Windows, like "C:\Program Files\PowerShell\7\pwsh.exe", is read without escapes.
   const first = /^\s*("[^"]*"|\S+)/.exec(command)?.[0] ?? ''
-  let calls: Call[]
+  let calls: string[][]
   try {
-    calls = callsIn(command, first.includes('\\') ? 'powershell' : 'sh')
+    const words = first.includes('\\') ? wordsOfWindows(command) : null
+    calls = words ? [words] : first.includes('\\') ? [] : callsIn(command).map((call) => call.words)
   } catch (error) {
     if (error instanceof UnreadableLine) return null
     throw error
   }
-  const [call, ...others] = calls
-  if (!call || others.length > 0) return null
-  const [shell = '', ...args] = call.words
+  const [words, ...others] = calls
+  if (!words || others.length > 0) return null
+  const [shell = '', ...args] = words
   const name = programOf(shell)
   if (/\/(ba|z)?sh$/.test(shell) && /^-l?c$/.test(args[0] ?? '') && args[1]) return { inner: args[1], dialect: 'sh' }
   if (name === 'powershell' || name === 'pwsh') {
-    const inner = powerShellScript(args)
-    return inner === null ? null : { inner, dialect: 'powershell' }
+    const { line: inner } = powerShellRuns(args)
+    return inner ? { inner, dialect: 'powershell' } : null
   }
   if (name === 'cmd') {
-    const at = args.findIndex((arg) => /^\/[ck]$/i.test(arg))
-    const inner = at >= 0 ? args.slice(at + 1).join(' ') : ''
+    const inner = cmdLine(args)
     return inner ? { inner: inner.replace(/^"(.*)"$/s, '$1'), dialect: 'cmd' } : null
   }
   return null
 }
 
-/** The script that PowerShell runs from its arguments: after -Command, or encoded after -EncodedCommand. */
-export function powerShellScript(args: string[]): string | null {
+/**
+ * The words of a line that a program wrote for Windows, like "C:\\…\\pwsh.exe" -Command "git status", as they stand
+ * there. `null` where another command follows, or where a shell may put something in.
+ */
+function wordsOfWindows(line: string): string[] | null {
+  const words = line.trim().match(/(?:"(?:""|[^"`])*"|'(?:''|[^'])*'|[^\s"'`;|&<>()])+|\S/g) ?? []
+  if (words.some((word) => /^["'`;|&<>()]$/.test(word))) return null
+  return words.map((word) =>
+    word.replace(/"((?:""|[^"])*)"|'((?:''|[^'])*)'/g, (_, double?: string, single?: string) =>
+      double !== undefined ? double.replaceAll('""', '"') : (single ?? '').replaceAll("''", "'"),
+    ),
+  )
+}
+
+/**
+ * The options of powershell.exe and pwsh that take a value or run something, in the order in which PowerShell looks for
+ * them, each with the shortest start of its name that it takes, or its other name.
+ */
+const POWERSHELL_OPTIONS: readonly (readonly [string, ...string[]])[] = [
+  ['commandwithargs', 'commandwithargs', 'cwa'],
+  ['configurationname', 'config'],
+  ['configurationfile', 'configurationf'],
+  ['command', 'c'],
+  ['windowstyle', 'w'],
+  ['file', 'f'],
+  ['executionpolicy', 'ex', 'ep'],
+  ['inputformat', 'inp', 'if'],
+  ['outputformat', 'o', 'of'],
+  ['encodedarguments', 'encodeda', 'ea'],
+  ['encodedcommand', 'e', 'ec'],
+  ['settingsfile', 'settings'],
+  ['custompipename', 'cus'],
+  ['psconsolefile', 'psc'],
+  ['version', 'v'],
+  ['workingdirectory', 'wo', 'wd'],
+]
+
+/**
+ * What powershell.exe or pwsh runs by its arguments: the script after -Command, encoded after -EncodedCommand, or by
+ * itself, or the file after -File; neither where it runs what comes in. PowerShell takes every start of an option, like
+ * -enc and -Com, after any dash or a /.
+ */
+export function powerShellRuns(args: readonly string[]): { line?: string; file?: string } {
   for (let i = 0; i < args.length; i++) {
-    const arg = (args[i] ?? '').toLowerCase()
-    if (/^[-/](c|command)$/.test(arg)) return args.slice(i + 1).join(' ') || null
-    if (/^[-/](e|ec|encodedcommand)$/.test(arg)) {
-      const encoded = args[i + 1]
-      return encoded ? Buffer.from(encoded, 'base64').toString('utf16le') : null
+    const written = /^(?:[-–—―]{1,2}|\/)(\w+)$/.exec(args[i] ?? '')?.[1]?.toLowerCase()
+    // - alone takes what comes in.
+    if (written === undefined) return { line: args.slice(i).join(' ') }
+    const [option] =
+      POWERSHELL_OPTIONS.find(
+        ([name, start = name, short]) => written === short || (written.startsWith(start) && name.startsWith(written)),
+      ) ?? []
+    const next = args[i + 1]
+    if (option === 'command' || option === 'commandwithargs') {
+      const line = args.slice(i + 1).join(' ')
+      return line ? { line } : {}
     }
-    // Options that take a value, like -ExecutionPolicy Bypass.
-    if (/^[-/](executionpolicy|ep|file|f|workingdirectory|wd|inputformat|outputformat|of|windowstyle|w)$/.test(arg)) i++
-    else if (!arg.startsWith('-') && !arg.startsWith('/')) return args.slice(i).join(' ')
+    // What a variable or a command gives stays as it is written, which nobody can read.
+    if (option === 'encodedcommand' && next)
+      return { line: /^[\w+/=-]+$/.test(next) ? Buffer.from(next, 'base64').toString('utf16le') : next }
+    if (option === 'encodedcommand') return {}
+    if (option === 'file') return next === undefined ? {} : { file: next }
+    // Alone, -Version tells the version of PowerShell 7.
+    if (option !== undefined && !(option === 'version' && /^[-/]/.test(next ?? '-'))) i++
+  }
+  return {}
+}
+
+/**
+ * What cmd.exe runs by its arguments: all that comes after /c, /k or /r, also in the same word, like /crd or /d/s/c.
+ * In Git Bash each / is written twice, like cmd //c rd //s, so that it is no path of Git Bash. A word with a space gets
+ * its quotes again, as every shell gives them to cmd, but where the first has one, because cmd then takes quotes away;
+ * and one quote alone groups nothing here, because what it groups in cmd nobody can say. `null` where it runs what comes
+ * in.
+ */
+export function cmdLine(args: readonly string[]): string | null {
+  for (const [n, arg] of args.entries()) {
+    const found = /^(?:\/{1,2}[a-z](?::\w*)?)*?\/{1,2}[ckr](?!:)(.*)$/is.exec(arg)
+    if (!found) continue
+    const words = [found[1] ?? '', ...args.slice(n + 1)].filter(Boolean)
+    const plain = arg.startsWith('//') ? words.map((word) => word.replace(/^\/\/(?=[a-z?]+(?::|$))/i, '/')) : words
+    if (plain.length < 2) return plain.join(' ')
+    if (plain.some((word) => word.split('"').length % 2 === 0)) return plain.join(' ').replaceAll('"', '')
+    const quotes = !/[\s"]/.test(plain[0] ?? '')
+    return plain.map((word) => (quotes && /\s/.test(word) && !word.includes('"') ? `"${word}"` : word)).join(' ')
   }
   return null
 }
@@ -614,128 +780,41 @@ export function programOf(path: string): string {
   return bare === name ? name : bare.toLowerCase()
 }
 
-/**
- * PowerShell: a backtick takes the next letter as it is, text in single quotes is as written, and text in double quotes
- * can run what stands in $(…). Script blocks and parentheses can run commands too, so their calls count.
- */
-function callsInPowerShell(text: string): Call[] {
-  return nested(() => readPowerShell(text))
-}
+/** A command of cmd itself and what stands right behind it, but not a file like start.bat. */
+const WITHOUT_SPACE =
+  /^(@*(?:(?:cd|chdir|pushd|popd|rd|rmdir|del|erase)(?=[\\/,;=]|\.(?:[.\\/]|$))|start(?=\/)))(.+)$/is
 
-function readPowerShell(text: string): Call[] {
-  const calls: Call[] = []
-  let call: Call = { words: [], stdin: '' }
-  let word: string | null = null
-  /** Which of the words of the call are files of a redirection, and whether the next word is one. */
-  let files: boolean[] = []
-  let file = false
-  /** The next word is a file that the call writes, or adds to with >>. */
-  let writes: 'out' | 'append' | null = null
-  const endWord = () => {
-    if (word !== null) {
-      call.words.push(word)
-      files.push(file)
-      if (writes) call.outputs = [...(call.outputs ?? []), word]
-      if (writes === 'append') call.appends = [...(call.appends ?? []), word]
-      file = false
-      writes = null
-    }
-    word = null
-  }
-  const endCall = (piped = false) => {
-    endWord()
-    call.words = asRun(call.words, files, false, false)
-    files = []
-    file = false
-    writes = null
-    const ended = call
-    if (call.words.length) calls.push(call)
-    call = { words: [], stdin: '' }
-    if (piped) call = ended.words.length ? { ...call, piped, producer: ended } : { ...call, piped }
-    else if (ended.words.length === 0 && ended.piped) call = carried(ended)
-  }
-  const add = (more: string) => {
-    word = (word ?? '') + more
-  }
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charAt(i)
-    const next = text.charAt(i + 1)
-    if (c === '`') {
-      // At the end of a line it joins the next one.
-      if (next !== '\n' && next !== '\r') add(next)
-      i++
-    } else if (c === "'") {
-      let value = ''
-      let j = i + 1
-      for (; j < text.length; j++) {
-        if (text[j] === "'" && text[j + 1] === "'") {
-          value += "'"
-          j++
-        } else if (text[j] === "'") break
-        else value += text[j]
-      }
-      add(value)
-      i = j
-    } else if (c === '"') {
-      let value = ''
-      let j = i + 1
-      for (; j < text.length; j++) {
-        const d = text[j]
-        if (d === '`') value += text[++j] ?? ''
-        else if (d === '"' && text[j + 1] === '"') {
-          value += '"'
-          j++
-        } else if (d === '"') break
-        else if (d === '$' && text[j + 1] === '(') {
-          const end = endOfGroup(text, j + 1, '(', ')')
-          calls.push(...callsInPowerShell(text.slice(j + 2, end)))
-          value += '$()'
-          j = end
-        } else value += d
-      }
-      add(value)
-      i = j
-    } else if ((c === '$' || c === '@') && next === '(') {
-      const end = endOfGroup(text, i + 1, '(', ')')
-      calls.push(...callsInPowerShell(text.slice(i + 2, end)))
-      add('$()')
-      i = end
-    } else if (c === '(' || c === '{') {
-      const end = endOfGroup(text, i, c, c === '(' ? ')' : '}')
-      calls.push(...callsInPowerShell(text.slice(i + 1, end)))
-      add(c === '(' ? '()' : '{}')
-      i = end
-    } else if (c === '<' && next === '#') {
-      i = indexOrEnd(text, '#>', i + 2) + 1
-    } else if (c === '#' && word === null) {
-      i = indexOrEnd(text, '\n', i) - 1
-    } else if (c === '>' || (c === '<' && call.words.length > 0)) {
-      if (word !== null && /^[\d*]$/.test(word)) word = null
-      endWord()
-      const more = /^>?(&\d)?/.exec(text.slice(i + 1))?.[0] ?? '' // like 2>&1 or >>
-      i += more.length
-      file = !more.includes('&')
-      writes = file && c === '>' ? (more.startsWith('>') ? 'append' : 'out') : null
-    } else if (c === '&' && next !== '&' && word === null && call.words.length === 0) {
-      // The call operator: what follows is the program.
-    } else if (c === '\n' || c === ';' || c === '|' || c === '&') {
-      // One | gives the output of a call to the next, like '…' | Invoke-Expression; || and && do not.
-      endCall(c === '|' && next !== '|')
-      if ((c === '|' || c === '&') && next === c) i++
-    } else if (/\s/.test(c)) {
-      endWord()
-    } else {
-      add(c)
-    }
-  }
-  endCall()
-  // Dot-sourcing runs a script like the call operator does.
-  return calls.map((found) => (found.words[0] === '.' ? { ...found, words: found.words.slice(1) } : found))
+/** The words of cmd as it reads its own commands: also without a space, like cd.. and rd/s, and options like /s/q. */
+export function spacedOut(words: string[]): string[] {
+  const [first = '', ...rest] = words
+  const [, own, more] = WITHOUT_SPACE.exec(first) ?? []
+  const all = own !== undefined && more !== undefined ? [own, more, ...rest] : words
+  // , ; and = stand between words like a space.
+  if (/^@*(?:cd|chdir|pushd)$/i.test(all[0] ?? ''))
+    return all.map((word) => word.replace(/^[,;=]+/, '')).filter(Boolean)
+  return /^@*(?:rd|rmdir|del|erase)$/i.test(all[0] ?? '')
+    ? all.flatMap((word) => word.split(/[,;=]+|(?<=^(?:\/[a-z])+)(?=(?:\/[a-z])+$)/i)).filter(Boolean)
+    : all
 }
 
 /** cmd.exe: ^ takes the next letter as it is, double quotes group, and &, &&, || and | separate the calls. */
 function callsInCmd(text: string): Call[] {
   const calls: Call[] = []
+  const parts = new LineParts()
+  /**
+   * The groups that are open: `true` for ( … ), and `false` for what an if, for or else runs, up to the end of its line.
+   * With goto, each line may be left out.
+   */
+  const groups: boolean[] = []
+  /** The call before runs what comes after it only sometimes, like if and do in front of ( … ). */
+  let isBranch = false
+  const jumps = /\bgoto\b/i.test(text)
+  const endBranches = () => {
+    while (groups.at(-1) === false) {
+      groups.pop()
+      parts.close()
+    }
+  }
   let call: Call = { words: [], stdin: '' }
   let word: string | null = null
   /** Which of the words of the call are files of a redirection, and whether the next word is one. */
@@ -756,10 +835,26 @@ function callsInCmd(text: string): Call[] {
   }
   const endCall = (piped = false) => {
     endWord()
-    call.words = asRun(call.words, files, false, false)
+    call.words = spacedOut(asRun(call.words, files, false, false))
     files = []
     file = false
     writes = null
+    if (call.words.length > 0) {
+      const [, begins] = /^@*(if|for|else)$/i.exec(call.words[0] ?? '') ?? []
+      if (begins?.toLowerCase() === 'else') endBranches()
+      if (begins || (jumps && groups.length === 0)) {
+        groups.push(false)
+        parts.open('maybe')
+      }
+      // Its own command, like popd of if exist x popd, may not run where the rest of its line does.
+      const does = /^@*do$/i.test(call.words[0] ?? '')
+      if (does && groups.at(-1) === false) parts.branch('maybe', { loops: true })
+      isBranch = begins !== undefined || does
+      if (isBranch) parts.open('maybe')
+      call.part = parts.here
+      if (isBranch) parts.close()
+      parts.begin()
+    }
     const ended = call
     if (call.words.length && !/^rem$/i.test(call.words[0] ?? '')) calls.push(call)
     call = { words: [], stdin: '' }
@@ -775,14 +870,31 @@ function callsInCmd(text: string): Call[] {
       const end = indexOrEnd(text, '"', i + 1)
       word = (word ?? '') + text.slice(i + 1, end)
       i = end
-    } else if (c === '|' && text.charAt(i + 1) === '|') {
+    } else if ((c === '|' || c === '&') && text.charAt(i + 1) === c) {
       endCall()
+      parts.next(c === '|' ? '||' : '&&')
       i++
     } else if (c === '|') {
       // Its output goes to the next call, like echo … | cmd.
       endCall(true)
-    } else if ('&()\n'.includes(c)) {
+      parts.next('|')
+    } else if (c === '&') {
       endCall()
+      // One after the other, unlike & of sh.
+      parts.next(';')
+    } else if (c === '(') {
+      endCall()
+      groups.push(true)
+      parts.open(isBranch ? 'maybe' : 'surely')
+      isBranch = false
+    } else if (c === ')') {
+      endCall()
+      endBranches()
+      if (groups.pop()) parts.close()
+    } else if (c === '\n') {
+      endCall()
+      endBranches()
+      parts.endLine()
     } else if (c === '>' || c === '<') {
       if (word !== null && /^\d$/.test(word)) word = null
       endWord()
@@ -797,22 +909,8 @@ function callsInCmd(text: string): Call[] {
     }
   }
   endCall()
+  if (parts.isPlain) for (const each of calls) delete each.part
   return calls
-}
-
-/** Where a group that starts at `start` with `open` ends, past the quotes of PowerShell inside it. */
-function endOfGroup(text: string, start: number, open: string, close: string): number {
-  let depth = 0
-  for (let i = start; i < text.length; i++) {
-    const c = text[i]
-    if (c === '`') i++
-    else if (c === "'") i = indexOrEnd(text, "'", i + 1)
-    else if (c === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === '`') i++
-    } else if (c === open) depth++
-    else if (c === close && --depth === 0) return i
-  }
-  return text.length
 }
 
 /** The command without the way to the workspace, where it starts anyway. */

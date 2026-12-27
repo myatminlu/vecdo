@@ -7,11 +7,13 @@ import {
   type FoundProject,
   type Project,
   type Settings,
+  turningOn,
 } from '@vecdo/protocol'
 
 import { isSamePath } from '../../shared/paths.ts'
 import { connectLogin } from '../accounts/connect.ts'
 import { NEEDS } from '../accounts/sign-ins.ts'
+import { knowsFullPermission } from '../permission/plan.ts'
 
 // What the first launch shows and what "Start using Vecdo" does, without the screen, so that it can be tested.
 
@@ -139,6 +141,15 @@ export function withPicked(projects: ProjectChoice[], { id, name, path, git }: P
 /** The questions of "Ask me before an agent". Deleting and spending are always asked, so they cannot be turned off. */
 export type AskBefore = Settings['askBefore']
 
+/**
+ * What "Start using Vecdo" says of permissions: full permission, which is chosen at first, as the owner decided on
+ * 2026-12-25, with the risk under it on the same screen, or to be asked. An engine from before it is told nothing of it.
+ */
+export function permissionOf(settings: Settings | null, way: 'full' | 'ask'): Partial<Settings> {
+  if (!settings || !knowsFullPermission(settings)) return {}
+  return way === 'full' ? turningOn(settings) : { fullPermission: false }
+}
+
 /** What "Start using Vecdo" does: the ticked logins become accounts, the ticked folders projects. */
 export async function startUsing(
   client: EngineClient,
@@ -146,6 +157,7 @@ export async function startUsing(
     agents,
     projects,
     askBefore,
+    permission = {},
     onAgentAdded,
     onAgentRemoved,
     onProjectAdded,
@@ -153,6 +165,8 @@ export async function startUsing(
     agents: AgentChoice[]
     projects: ProjectChoice[]
     askBefore: AskBefore
+    /** See `permissionOf`. */
+    permission?: Partial<Settings>
     onAgentAdded?: (id: string) => void
     onAgentRemoved?: (id: string, nextId: string) => void
     onProjectAdded?: (id: string) => void
@@ -175,7 +189,7 @@ export async function startUsing(
     await client.request('project.add', { id, path })
     onProjectAdded?.(id)
   }
-  await client.request('settings.set', { askBefore, cliSetupDone: true })
+  await client.request('settings.set', { askBefore, ...permission, cliSetupDone: true })
   // The first task then has its models. A CLI that does not answer keeps nobody here: it is asked again later.
   let timer: ReturnType<typeof setTimeout> | undefined
   const longEnough = new Promise((resolve) => {

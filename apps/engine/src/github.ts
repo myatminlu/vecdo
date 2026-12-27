@@ -2,12 +2,15 @@ import { promisify } from 'node:util'
 import { type GithubRepo, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
 import { program } from './guard.ts'
+import { isWindows } from './platform.ts'
 import { execFile } from './processes.ts'
 
 const exec = promisify(execFile)
 
 /** How long the list is kept: an account with many repositories takes a few seconds. */
 const KEEP_MS = 5 * 60_000
+/** The usual way to install the GitHub CLI on this computer. */
+export const INSTALL_GH = isWindows ? 'winget install GitHub.cli' : 'brew install gh'
 /** Owned, shared and those of the organisations of the user, as GitHub lists them on its own pages. */
 const LIST = 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member&sort=pushed'
 const FIELDS = '.[] | {name: .full_name, private: .private, pushedAt: .pushed_at, url: .clone_url, description}'
@@ -78,6 +81,17 @@ export interface PullNow extends PullRequest {
   more: boolean
   /** The commit that its merge made. */
   mergeCommit: string | null
+}
+
+/** A release on GitHub that everybody sees. */
+export interface Release {
+  tag: string
+  /** When it came out. */
+  at: number
+  /** GitHub calls it a pre-release. */
+  early: boolean
+  /** `isUp`: it is there to its end. */
+  files: { name: string; isUp: boolean }[]
 }
 
 /** What GitHub says of one check of a commit. */
@@ -193,7 +207,7 @@ export class GitHub {
       if (code === 'ENOENT') {
         throw new RequestError(
           'not_found',
-          'The GitHub CLI is not installed. Install it, like with "brew install gh", and sign in with "gh auth login".',
+          `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}", and sign in with "gh auth login".`,
         )
       }
       const said = (stderr || stdout || String(error)).trim()
@@ -341,10 +355,54 @@ export class GitHub {
     try {
       data = JSON.parse(await this.#gh(['pr', 'view', String(which), '--repo', repo, '--json', PULL_FIELDS]))
     } catch (error) {
-      if (error instanceof RequestError && /no pull requests? found/i.test(error.message)) return null
+      // The first is what it says of a branch, the other of a number.
+      const isNone = /no pull requests? found|could not resolve to a pullrequest/i
+      if (error instanceof RequestError && isNone.test(error.message)) return null
       throw error
     }
     return pullOf(data)
+  }
+
+  /** When a pull request was opened. */
+  async openedAt(repo: string, number: number): Promise<number | null> {
+    return Date.parse(textOf(asRecord(await this.#api(repo, `pulls/${number}`)).created_at)) || null
+  }
+
+  /** When a branch was made on the server last, and by whom. `null`: GitHub does not say it. */
+  async branchMade(repo: string, branch: string): Promise<{ at: number; by: string } | null> {
+    const ref = encodeURIComponent(`refs/heads/${branch}`)
+    const made = await this.#api(repo, `activity?ref=${ref}&activity_type=branch_creation&per_page=1`)
+    const [{ timestamp, actor } = {}] = listOf(made)
+    const at = Date.parse(textOf(timestamp))
+    return at ? { at, by: textOf(asRecord(actor).login) } : null
+  }
+
+  /** The files that a pull request changes: how many, and the first hundred of them, which is all that `gh` says. */
+  async filesOf(repo: string, number: number): Promise<{ count: number; paths: string[] }> {
+    const said = await this.#gh(['pr', 'view', String(number), '--repo', repo, '--json', 'changedFiles,files'])
+    const { changedFiles, files } = asRecord(JSON.parse(said))
+    const paths = listOf(files).flatMap(({ path }) => textOf(path) || [])
+    return { count: typeof changedFiles === 'number' ? changedFiles : paths.length, paths }
+  }
+
+  /** The commit that a branch or a tag has now. */
+  async commitOf(repo: string, ref: string): Promise<string> {
+    const sha = textOf(asRecord(await this.#api(repo, `commits/${encodeURIComponent(ref)}`)).sha)
+    if (!sha) throw new Error(`GitHub shows no commit of ${ref}.`)
+    return sha
+  }
+
+  /** The releases that everybody sees, the newest first, with their files. Without drafts. */
+  async releases(repo: string): Promise<Release[]> {
+    return listOf(await this.#api(repo, 'releases?per_page=10'))
+      .filter(({ draft, tag_name }) => draft !== true && textOf(tag_name) !== '')
+      .map((release) => ({
+        tag: textOf(release.tag_name),
+        at: Date.parse(textOf(release.published_at)) || 0,
+        early: release.prerelease === true,
+        files: listOf(release.assets).map(({ name, state }) => ({ name: textOf(name), isUp: state === 'uploaded' })),
+      }))
+      .toSorted((a, b) => b.at - a.at)
   }
 
   /** A pull request with its checks and the main branch, all at one moment, for a merge that nobody is asked about. */

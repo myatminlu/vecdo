@@ -11,13 +11,16 @@ import {
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { isSameAsk } from '../src/asked-again.ts'
 import { startEngine } from '../src/engine.ts'
 import {
+  ANSWERED_BEFORE,
   DECIDER_CHALLENGE_INSTRUCTIONS,
   DECIDER_COMPARE_INSTRUCTIONS,
   DECIDER_NEXT_INSTRUCTIONS,
   DECIDER_SKEPTIC_INSTRUCTIONS,
   deciderGoesOn,
+  deciderNotNow,
   leftNext,
   readDeciderCompare,
   readDeciderNext,
@@ -45,7 +48,7 @@ async function setup() {
     say: (_input: TurnInput, _turn: number): string => ASKS,
     next: {
       items: [item('Merge PR #12 into dev', 'merge', 'yes'), item('Admin or mobile first', 'priority', 'admin first')],
-    },
+    } as { items: object[] },
     compare: {
       items: [
         { user: 'ok', same: true },
@@ -65,6 +68,8 @@ async function setup() {
     } as unknown,
     /** Whether each claim holds, as the doubter finds. */
     holds: true as boolean | null,
+    /** Whether the worker uses a tool in its turns, by number. */
+    works: (_turn: number): boolean => false,
     /** What the Decider waits for before it answers the end of a turn, like the user writing meanwhile. */
     thinking: null as Promise<void> | null,
   }
@@ -96,7 +101,11 @@ async function setup() {
           const claims = input.text.split('\n').filter((line) => /^\d+\. /.test(line)).length
           const checks = Array.from({ length: claims }, () => ({ holds: plan.holds, how: 'README.md:1' }))
           yield { type: 'text.delta', text: block({ checks }) }
-        } else yield { type: 'text.delta', text: plan.say(input, turns++) }
+        } else {
+          const turn = turns++
+          if (plan.works(turn)) yield { type: 'tool.started', id: randomUUID(), kind: 'command', title: 'pnpm test' }
+          yield { type: 'text.delta', text: plan.say(input, turn) }
+        }
         yield { type: 'turn.finished' }
       }
       return {
@@ -299,7 +308,11 @@ test('what it leaves to the user shows everything to decide at once, with Reply 
   const { say, thought, events, started, settled, mode, plan, told } = await setup()
   const status = {
     done: ['The login API works'],
-    decide: { title: 'Your decision', items: ['Merge PR #12 into dev?', 'Which colour has the new button?'] },
+    // A note asks nothing, so it is none of the points.
+    decide: {
+      title: 'Your decision',
+      items: ['Restart the Mac when you have time', 'Merge PR #12 into dev?', 'Which colour has the new button?'],
+    },
   }
   plan.say = () => `Login API is done.\n\n\`\`\`${STATUS_FENCE}\n${JSON.stringify(status)}\n\`\`\``
   const options = [
@@ -424,6 +437,7 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   expect(same.started()).toHaveLength(2)
 
   const many = await setup()
+  many.plan.works = () => true
   many.plan.say = (_input, turn) => `Step ${turn + 1} done. Should I go on with the next step?`
   many.plan.next = { items: [item('Go on with the next step', 'approach', 'yes')] }
   await many.mode('on')
@@ -435,6 +449,131 @@ test('it does not go round in circles: the same answer again, or ten times in a 
   )
   expect(many.started().filter(({ byDecider }) => byDecider)).toHaveLength(10)
 }, 120_000)
+
+// As it was on 2026-12-27, when the same three questions were asked and left to the user five times in five minutes, each
+// time with a new turn: only the one that was "decided", for later, started the agent again.
+const point = (text: string) => ({ text, options: ['တင်ပါ', 'မတင်သေးနဲ့'], recommended: 'တင်ပါ' })
+const UPLOAD = '0.3 ကို GitHub (private repo) ရဲ့ main ပေါ် တင်ခွင့်ပြုမလား? commit တစ်ခု ထပ်တိုးရုံပါ။'
+const FOLDER = '0.3 ကို Documents/VECTOR/VECTOR Font ဖိုလ်ဒါထဲ ထည့်ခွင့်ပြုမလား? ဘာမှ မဖျက်ပါ။'
+const INSTALL = '0.3 ကို ဒီ Mac ရဲ့ ဖောင့်ဖိုလ်ဒါ (~/Library/Fonts) မှာပါ install လုပ်ပေးရမလား?'
+const askThree = (turn: number, asks = [UPLOAD, FOLDER, INSTALL]) => {
+  const status = { decide: { title: 'ဆုံးဖြတ်ရန်', items: asks.map(point) } }
+  return `ဖောင့် 0.3 က အသင့်ပါ (${turn + 1})။ အောက်က မေးခွန်းတွေကို ဖြေပေးပါ။\n\n\`\`\`vecdo-status\n${JSON.stringify(status)}\n\`\`\``
+}
+const THREE = [
+  item('0.3 ကို GitHub (private repo) ရဲ့ main ပေါ် တင်မလား', 'release', 'တင်ပါ', { point: 1 }),
+  item('0.3 ကို Documents/VECTOR/VECTOR Font ဖိုလ်ဒါထဲ ထည့်မလား', 'data', 'ထည့်ပါ', { point: 2 }),
+  item('0.3 ကို ဒီ Mac ရဲ့ ~/Library/Fonts မှာ install လုပ်မလား', 'scope', 'မလိုပါ', { point: 3, leave: 'ပိုင်ရှင် မခိုင်းထားပါ' }),
+]
+const LATER = item('Tech ရဲ့ စ နဲ့ ခ က အစွန်းလေးတွေကို နောက် round မှာ ပြင်မယ်', 'priority', 'အခု မလုပ်သေးနဲ့၊ နောက် round မှာ ပြင်ပါ')
+const TENS = 400
+const quiet = () => new Promise((resolve) => setTimeout(resolve, TENS))
+
+test('when nothing of what it answers is to do now, no new turn starts and the user is asked once', async () => {
+  const { client, say, thought, events, started, settled, mode, plan } = await setup()
+  plan.say = (_input, turn) => askThree(turn)
+  plan.next = { items: [...THREE, { ...LATER, now: false }] }
+  await mode('on')
+  await say('0.3 ကို ပြီးအောင် လုပ်ပါ')
+  await settled(1)
+  const run = await thought()
+  await quiet()
+  expect(started()).toHaveLength(1)
+  expect(run).toMatchObject({ status: 'advised', leftToUser: 'Some of it is for the user.' })
+  expect(run.items?.map(({ leftToUser }) => leftToUser !== null)).toEqual([true, true, true, false])
+  // All three are the user's, in one card, and nothing of them is said to be allowed.
+  expect(lefts(events).map(({ items, next }) => [items.map(({ point: at }) => at), next])).toEqual([
+    [[UPLOAD, FOLDER, INSTALL], leftNext(false)],
+  ])
+  // What it answered is said once, so that the user knows that it was not done.
+  expect(notices(events).filter((text) => text.includes('not started again'))).toEqual([deciderNotNow([LATER])])
+  // The user writes, and what is asked then is answered anew.
+  plan.next = { items: [item('Tests ထပ် run မလား', 'approach', 'run ပါ')] }
+  plan.say = (_input, turn) => (turn === 1 ? 'Tests ထပ် run မလား?' : 'ပြီးပါပြီ။')
+  await say('0.4 ကို စပါ')
+  await settled(3)
+  expect(started().map(({ byDecider }) => byDecider ?? false)).toEqual([false, false, true])
+  expect((await client.request('decider.list', {}))[0]).toMatchObject({ status: 'decided' })
+})
+
+test('what it left to the user stays theirs when it is asked again in other words, and what it answered is not answered twice', async () => {
+  const { say, events, started, settled, mode, plan, told, runs } = await setup()
+  plan.say = (_input, turn) => askThree(turn)
+  // It does not say that the fourth is for later, so the agent is started once more.
+  plan.next = { items: [...THREE, LATER] }
+  await mode('on')
+  await say('0.3 ကို ပြီးအောင် လုပ်ပါ')
+  await vi.waitFor(() => expect(started()).toHaveLength(2), { timeout: left() })
+  // The same in other words, and now it is sure of all of them and would let the agent do them.
+  const sure = { confidence: 99, now: true, topic: 'approach' }
+  plan.next = {
+    items: [
+      { ...item('0.3 ကို GitHub (private repo) ရဲ့ main ပေါ် တင်ခွင့်ပြုမလား', 'approach', 'တင်ပါ'), ...sure },
+      { ...item('ဖောင့်အသစ်ကို VECTOR ထဲ ကူးပေးရမလား', 'approach', 'ကူးပါ', { point: 2 }), ...sure },
+      { ...item('ဖောင့်ကို စက်ထဲ သွင်းမလား', 'approach', 'သွင်းပါ', { again: 3 }), ...sure },
+      { ...LATER, ...sure },
+    ],
+  }
+  await settled(2)
+  await vi.waitFor(async () => expect((await runs()).filter(({ status }) => status !== 'thinking')).toHaveLength(2), {
+    timeout: left(),
+  })
+  await quiet()
+  expect(started()).toHaveLength(2)
+  const [second, first] = await runs()
+  expect(first?.status).toBe('decided')
+  expect(second?.status).toBe('advised')
+  const whys = first?.items?.map(({ leftToUser }) => leftToUser) ?? []
+  expect(whys.slice(0, 3).every((why) => why !== null)).toBe(true)
+  expect(second?.items?.map(({ leftToUser }) => leftToUser)).toEqual([...whys.slice(0, 3), ANSWERED_BEFORE])
+  expect(lefts(events)).toHaveLength(2)
+  // It read what it had answered, and that nobody has decided the rest.
+  const [asked, again] = told.filter(({ instructions }) => instructions === DECIDER_NEXT_INSTRUCTIONS)
+  expect(asked?.text).not.toContain('What you answered in this task already')
+  expect(again?.text).toContain('တင်မလား: you left it to the user, who has not decided it')
+  expect(again?.text).toContain('ပြင်မယ်: you answered: အခု မလုပ်သေးနဲ့')
+})
+
+test('a new question beside those that were left to the user is answered, and the user is not shown the same card again', async () => {
+  const { say, events, started, settled, mode, plan, told } = await setup()
+  plan.works = () => true
+  plan.say = (_input, turn) =>
+    turn === 0 ? askThree(0) : turn === 1 ? askThree(1, [UPLOAD, 'Tests ကို အရင် run မလား?']) : 'ပြီးပါပြီ။'
+  plan.next = { items: [...THREE.slice(0, 1), item('README ပြင်မလား', 'approach', 'ပြင်ပါ')] }
+  await mode('on')
+  await say('0.3 ကို ပြီးအောင် လုပ်ပါ')
+  await vi.waitFor(() => expect(started()).toHaveLength(2), { timeout: left() })
+  plan.next = { items: [...THREE.slice(0, 1), item('Tests ကို အရင် run မလား', 'approach', 'run ပါ', { point: 2 })] }
+  await settled(3)
+  expect(started().map(({ byDecider }) => byDecider ?? false)).toEqual([false, true, true])
+  expect(lefts(events)).toHaveLength(1)
+  // The agent still reads that the first is not allowed.
+  const last = told.findLast(({ text }) => text.startsWith('The Decider answers in the place of the user'))
+  expect(last?.text).toContain('main ပေါ် တင်မလား: the user decides this one, so do not do it yet.')
+  expect(last?.text).toContain('Tests ကို အရင် run မလား: run ပါ')
+})
+
+test('two questions are the same with the same names in nearly the same words, or as the same point', () => {
+  const same: [string, string][] = [
+    ['0.3 ကို main ပေါ် တင်မလား', '0.3 ကို main ပေါ် တင်ခွင့်ပြုမလား?'],
+    ['0.3 ကို ဒီ Mac ရဲ့ ~/Library/Fonts မှာ install လုပ်မလား', '0.3 ကို ဒီ Mac ရဲ့ ~/Library/Fonts မှာ install လုပ်ပေးရမလား'],
+    ['Merge PR #12 into dev?', 'merge PR #12 into dev'],
+  ]
+  const other: [string, string][] = [
+    ['0.3 ကို main ပေါ် တင်မလား', '0.4 ကို main ပေါ် တင်မလား'],
+    ['0.3 ကို main ပေါ် တင်မလား', '0.3 ကို main ပေါ်က ဖျက်မလား'],
+    ['Merge PR #12 into dev', 'Merge PR #12 into main'],
+    ['Merge PR #12 into dev', 'Merge PR #13 into dev'],
+    ['Go on with step 2', 'Go on with step 3'],
+    ['README ကို ပြင်မလား', 'README ကို ဖျက်မလား'],
+    ['Login စာမျက်နှာကို ပြင်မလား', 'Login ခလုတ်ကို ပြင်မလား'],
+    ['?', '!'],
+  ]
+  for (const [one, two] of same) expect(isSameAsk({ ask: one }, { ask: two }), `${one} = ${two}`).toBe(true)
+  for (const [one, two] of other) expect(isSameAsk({ ask: one }, { ask: two }), `${one} ≠ ${two}`).toBe(false)
+  expect(isSameAsk({ ask: 'Upload it', point: UPLOAD }, { ask: 'Push 0.3', point: UPLOAD })).toBe(true)
+  expect(isSameAsk({ ask: 'Upload it', point: UPLOAD }, { ask: 'Push 0.3', point: FOLDER })).toBe(false)
+})
 
 test('an end of a turn that asks nothing is not read, and off reads nothing', async () => {
   const { say, settled, mode, plan, runs } = await setup()
@@ -464,8 +603,12 @@ test('the answers about the end of a turn and the comparison are read from their
       merges: false,
       options: [],
       point: null,
+      now: true,
+      again: null,
     },
   ])
+  const again = readDeciderNext(block({ items: [item('B', 'merge', 'later', { now: false, again: 2 })] }))
+  expect(again?.[0]).toMatchObject({ now: false, again: 2 })
   expect(readDeciderNext(block({ items: [item('B', 'merge', 'yes', { merges: true })] }))?.[0]?.merges).toBe(true)
   // The options with a label, and the number of a point of the status, or nothing.
   const options = [{ label: 'yes', means: 'It merges.' }, { label: '', means: 'nothing' }, 'no', { label: 'later' }]

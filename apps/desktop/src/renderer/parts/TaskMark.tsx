@@ -1,4 +1,4 @@
-import type { ChatStatus } from '@vecdo/protocol'
+import { type ChatStatus, GOES_ON_SOON } from '@vecdo/protocol'
 import iconDone from '../assets/icon-done-12.svg'
 import iconProblem from '../assets/icon-problem-12.svg'
 import { PixelV } from './PixelV.tsx'
@@ -21,12 +21,25 @@ const NAMES: Partial<Record<ChatStatus, string>> = {
  * agent while it works, and still marks for the rest — a dot while it waits for the user, a check when it is done, a
  * square when it was stopped, a ring with a stroke when a problem stopped it, and an empty ring while it is paused.
  * The check of a task has the colour of the account that worked on it last too, as the owner asked on 2026-12-23;
- * `done` is another colour for it, where no account stands behind it.
+ * `done` is another colour for it, where no account stands behind it. `next`: it waits for its turn to go on by itself
+ * (`Chat.lined`), a ring in the colour of what works.
  */
-export function TaskMark({ status, colour, done = colour }: { status: ChatStatus; colour: string; done?: string }) {
+export function TaskMark({
+  status,
+  colour,
+  done = colour,
+  next = false,
+}: {
+  status: ChatStatus
+  colour: string
+  done?: string
+  next?: boolean
+}) {
   return (
-    <span className={styles.mark} title={NAMES[status]}>
-      {status === 'running' ? (
+    <span className={styles.mark} title={next ? GOES_ON_SOON : NAMES[status]}>
+      {next ? (
+        <span className={styles.next} />
+      ) : status === 'running' ? (
         <PixelV colour={colour} size={12} />
       ) : status === 'waiting' ? (
         <span className={styles.waits} />

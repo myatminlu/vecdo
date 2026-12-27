@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/server'
 import {
@@ -19,32 +20,39 @@ import {
   type Workspace,
   wokeLine,
 } from '@vecdo/protocol'
+import { asidesOfTask } from './around-aside.ts'
 import { isElsewhere } from './as-agent.ts'
 import type { Attachments } from './attachments.ts'
 import { type Authority, BEYOND, type Judged, WITHIN } from './authority.ts'
 import type { Context } from './context.ts'
 import { type Decisions, TurnEnded } from './decisions.ts'
 import type { FollowUps } from './follow-ups.ts'
+import { type Fate, OF_VECDO } from './full-permission.ts'
+import { cloneFate, handsOnFate, switchFate } from './full-permission-own.ts'
 import { giveWay, givingWay } from './give-way.ts'
-import { fullAccessGuard } from './guard.ts'
+import { goesOnFrom } from './going-on.ts'
+import { fullAccessGuard, withoutHooks } from './guard.ts'
 import {
-  answeredFor,
+  HELD_THERE,
   handedArtifacts,
+  handedAsides,
   repositoryComing,
   repositoryOpened,
   savedSecret,
   TASK_TOOLS,
 } from './instructions.ts'
 import type { LocalSetup } from './local-setup.ts'
-import { notByMain } from './managing.ts'
+import { namedByAgent } from './locate.ts'
+import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
-import { inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
+import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
+import { endOf } from './steps.ts'
 import type { Store } from './store.ts'
 import { SecretRefused, secretName, type TaskSecrets } from './task-secrets.ts'
 import {
@@ -52,14 +60,18 @@ import {
   hostTrash,
   MOST_IN_TRASH,
   measure,
+  TRASH,
   type Trash,
   totalOf,
   trashLines,
+  trashPath,
   trashRefusal,
 } from './trash.ts'
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
-import { accessOf, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
+import { shortId } from './vecdo-bot-lines.ts'
+import { isOwners } from './vecdo-bot-owner.ts'
+import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
@@ -67,8 +79,8 @@ import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
 /** What an agent may choose for a task it starts. Ultracode starts many agents, so only the user turns it on. */
 const AGENT_EFFORTS = Effort.options.filter((effort) => effort !== 'ultracode')
 
-/** At most this many tasks start at once with new_tasks. */
-const MOST_AT_ONCE = 10
+/** After several tasks were started at once (`Runner.useLine`). */
+const INLINE = 'Their agents start one after the other, as fast as this computer has room for them. '
 /** The longest page an agent can show, in letters: a page, not a whole site. */
 const MOST_ARTIFACT = 2_000_000
 /** The most of an artifact that read_artifact gives at once. */
@@ -94,12 +106,14 @@ const notByAgents = ({ label }: Account) =>
 const NOT_THE_BOT =
   'This is Vecdo Bot, to which only the user writes. Say in your answer what it should know: it hears when your task ends.'
 
-type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'mayTell' | 'reserve' | 'noteAction'>
+type Brakes = Pick<VecdoBot, 'is' | 'leads' | 'mayAct' | 'mayStart' | 'failsNote' | 'reserve' | 'noteAction' | 'wrote'>
 
 /** The turn that uses a tool, and its project. */
 export interface Caller {
   turn: Turn
   projectId: string
+  /** What stood on the list of the user and one call of a tool does now, of which its end is written down. */
+  used?: string[]
 }
 
 /** What an agent reads of another task. The newest part counts. */
@@ -154,7 +168,6 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
       properties: {
         tasks: {
           type: 'array',
-          maxItems: MOST_AT_ONCE,
           items: {
             type: 'object',
             properties: {
@@ -382,6 +395,11 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
         why: words(
           'Why it has to run outside the data guard, in a sentence for the user in the language and the way they want to be talked to',
         ),
+        no_guard: {
+          type: 'boolean',
+          description:
+            'Only when the minimum guard stopped this command as well, or for what it always keeps closed, like Docker, the Simulator or Shortcuts',
+        },
       },
       required: ['command', 'why'],
     },
@@ -557,7 +575,16 @@ export class TaskTools {
 
   /** What the agent can do something about fails as a whole, and the hub gives it the reason. */
   async call(caller: Caller, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
-    return { content: [{ type: 'text', text: await this.#call(caller, name, args) }] }
+    // Each call has its own, because an agent may use several at once.
+    const own = { ...caller, used: [] as string[] }
+    try {
+      const text = await this.#call(own, name, args)
+      this.#store.endAside(own.used, 'well')
+      return { content: [{ type: 'text', text }] }
+    } catch (error) {
+      this.#store.endAside(own.used, 'failed')
+      throw error
+    }
   }
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
@@ -617,7 +644,7 @@ export class TaskTools {
       case 'change_repository':
         return this.#changeRepository(caller, text('repository'))
       case 'run_outside_guard':
-        return this.#outsideGuard(caller, text('command'), text('why'))
+        return this.#outsideGuard(caller, text('command'), text('why'), args.no_guard === true)
       case 'forward':
         return this.#forward(caller, text('host'), args.port)
       case 'move_to_trash':
@@ -677,25 +704,25 @@ export class TaskTools {
     const project = which ? this.#project(which) : this.#store.getProject(caller.projectId)
     const tasks = this.#tasks(project.id).sort((a, b) => b.chat.updatedAt - a.chat.updatedAt)
     if (tasks.length === 0) return `${project.name} has no tasks yet.`
-    // Vecdo Bot and what it leads look at such a list often: of a task that read text from outside it has no words, so
-    // that looking alone does not mark who looks (`Authority.spreads`).
+    // Of a task that read text from outside such a list has only what the user wrote there.
     const { chatId: asks } = caller.turn
-    const careful = (this.#bot.is(asks) || this.#bot.leads(asks)) && this.#store.outsideOf(asks) === null
+    const careful = this.#careful(caller)
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
       const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
-      const { woke, letDo } = (turn && this.#store.startOf(turn.id)) ?? {}
+      const start = turn && this.#store.startOf(turn.id)
+      const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
       const own = chat.id === caller.turn.chatId ? ' (this task)' : ''
       const parts = [
-        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
+        `- ${this.#store.quoted(chat.id, workspace.name)}${own} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}${who}, ${day(chat.updatedAt)}`,
         // What Vecdo wrote to begin a turn is not what was asked there.
         turn &&
           (woke
             ? `  ${wokeLine(woke)}`
             : letDo
-              ? `  The user let it do a step of their list: ${short(letDo.what)}`
-              : `  Asked: ${short(turn.text)}`),
+              ? `  The user let it do a step of their list${quiet ? '' : `: ${short(letDo.what)}`}`
+              : (!quiet || (start && isOwners(start))) && `  Asked: ${short(turn.text)}`),
         turn?.result && !quiet && `  Result: ${short(turn.result)}`,
         chat.waitingFor && `  Waits for the user${quiet ? '' : `: ${short(chat.waitingFor.title)}`}`,
         quiet && '  It read text from outside, so its own words are not here: read_task shows them.',
@@ -703,6 +730,14 @@ export class TaskTools {
       return parts.filter(Boolean).join('\n')
     })
     return `Tasks of ${project.name}, the newest first:\n${lines.join('\n')}`
+  }
+
+  /**
+   * Whether who looks at a list gets no words of a task that read text from outside: Vecdo Bot and what it leads look often,
+   * and looking alone should not mark them (`Authority.spreads`).
+   */
+  #careful({ turn: { chatId } }: Caller): boolean {
+    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId) === null
   }
 
   #readTask(caller: Caller, { workspace, chat }: Task): string {
@@ -719,7 +754,7 @@ export class TaskTools {
     const others = workspace.repositories.map(
       ({ repository, branch, path }) => `, ${repository} on ${branch} in ${path}`,
     )
-    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${chat.status}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
+    const head = `${this.#store.quoted(chat.id, workspace.name)} (id ${chat.id}): ${statusOf(chat)}, branch ${workspace.branch}, in ${workspace.path}${others.join('')}`
     return `${head}\n\n${said.length > READ_LENGTH ? `…${said.slice(-READ_LENGTH)}` : said}`
   }
 
@@ -745,13 +780,13 @@ export class TaskTools {
   async #newTask(caller: Caller, asked: Asked): Promise<string> {
     const plan = this.#plan(caller, asked)
     if (this.#isLed(caller)) this.#bot.mayStart(1, 1)
-    const text = asked.task + this.#handed(caller, asked.artifacts)
+    const text = asked.task + this.#handed(caller, asked.artifacts) + this.#asides(caller)
     const where = plan.create.from ? `, from ${plan.create.from}` : ''
     await this.#allow(
       caller,
       `Start a new task with ${plan.account.label} · ${plan.modelName}${plan.effort ? ` · ${plan.effort}` : ''}`,
       `"${plan.name}" in ${plan.project.name}${where}:\n\n${text}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, [plan]) },
     )
     return `${await this.#begin(caller, plan, text)} ${this.#tells(caller)}`
   }
@@ -759,7 +794,6 @@ export class TaskTools {
   /** Several tasks at once, asked once for all of them, which then work beside each other. */
   async #newTasks(caller: Caller, given: unknown, project: string, from: string): Promise<string> {
     if (!Array.isArray(given) || given.length === 0) throw new Refused('Say the tasks, each with what it should do.')
-    if (given.length > MOST_AT_ONCE) throw new Refused(`At most ${MOST_AT_ONCE} tasks at once.`)
     const asked = given.map((one): Asked => {
       const text = (key: string) => {
         const value = (one as Record<string, unknown> | null)?.[key]
@@ -780,7 +814,7 @@ export class TaskTools {
       }
     })
     if (this.#isLed(caller)) this.#bot.mayStart(plans.length, plans.length)
-    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts))
+    const texts = asked.map((one) => one.task + this.#handed(caller, one.artifacts) + this.#asides(caller))
     const lines = plans.map(
       (plan, n) =>
         `${n + 1}. "${plan.name}", ${plan.account.label} · ${plan.modelName}: ${asked[n]?.task.split('\n')[0]}`,
@@ -790,11 +824,11 @@ export class TaskTools {
       caller,
       `Start ${plans.length} tasks${first ? ` in ${first.project.name}` : ''}`,
       `${lines.join('\n')}${from ? `\n\nEach on a branch from ${from}.` : ''}`,
-      { reach: WITHIN },
+      { reach: WITHIN, fate: this.#startFate(caller, plans) },
     )
     const started: string[] = []
     for (const [n, plan] of plans.entries()) started.push(await this.#begin(caller, plan, texts[n] ?? ''))
-    return `${started.join('\n')}\n\n${this.#tells(caller)}`
+    return `${started.join('\n')}\n\n${INLINE}${this.#tells(caller)}`
   }
 
   /** What a new task would be, before the user is asked: its project, account, model, effort and name. */
@@ -882,18 +916,35 @@ export class TaskTools {
   }
 
   /** Makes a task that the user has allowed, or the brakes of Vecdo Bot in a task of it, and starts its agent. */
+  /** The user may stop or pause all of it while several tasks are made: then none that has not begun begins any more. */
+  #stillWorks(caller: Caller): void {
+    if (this.#runner.works(caller.turn.id) && !this.#store.held()) {
+      if (this.#isLed(caller)) this.#bot.mayAct()
+      return
+    }
+    throw new Refused('This turn was stopped or paused meanwhile, so nothing more is started.')
+  }
+
   async #begin(caller: Caller, plan: Plan, text: string): Promise<string> {
     const { account, model, effort, name, create, modelName, project } = plan
+    this.#stillWorks(caller)
     const free = this.#isLed(caller) ? this.#bot.reserve(1, 1) : null
     let branch: string
     const chatId = randomUUID()
     try {
       const workspace = await this.#workspaces.create(create)
       branch = workspace.branch
-      this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
-      this.#gate?.spreads(caller.turn.chatId, chatId)
-      if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
-      this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
+      try {
+        this.#stillWorks(caller)
+        this.#store.createChat({ id: chatId, workspaceId: workspace.id, title: name })
+        this.#gate?.spreads(caller.turn.chatId, chatId)
+        if (free) this.#bot.noteAction('start', `A task of it started "${name}" in ${project.name}.`, chatId)
+        this.#runner.start({ id: randomUUID(), chatId, accountId: account.id, model, effort, text }, 'task')
+      } catch (error) {
+        // Nothing has worked in it, so nothing is lost with it.
+        await this.#workspaces.delete(workspace.id).catch(() => {})
+        throw error
+      }
     } finally {
       free?.()
     }
@@ -908,8 +959,8 @@ export class TaskTools {
       throw new Refused(
         `The task "${workspace.name}" is paused, by the user or with its account. It goes on when they resume it, so tell them.`,
       )
-    const message = said + this.#handed(caller, artifacts)
-    const turn = chat.lastTurn
+    const message = said + this.#handed(caller, artifacts) + this.#asides(caller)
+    const turn = chat.lastTurn && this.#store.goesOnAs(chat.lastTurn)
     const own = this.#store.findTurn(caller.turn.id) ?? caller.turn
     const last = turn ?? own
     // A task whose account is used up or paused goes on with who works here now, which the question says.
@@ -927,8 +978,7 @@ export class TaskTools {
     const led = this.#isLed(caller)
     const again = turn?.status !== 'running'
     if (led) {
-      this.#bot.mayTell(chat.id, workspace.name, again)
-      if (again) this.#bot.mayStart(1, 0)
+      if (again) this.#bot.mayStart(agentsMore(this.#store, chat.id), 0)
       // Like Vecdo Bot itself: an agent that the user lets work without a guard takes nothing from it.
       if (turn && this.#runner.isUnguarded(turn.id))
         throw new Refused(
@@ -937,23 +987,34 @@ export class TaskTools {
     }
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = led && reach === BEYOND
-    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, { alsoFull, reach })
+    const { unguarded } = accessOf(this.#store, workspace.projectId, chat.id)
+    // The key, if any, is the one that the user chose for that task.
+    const fate = this.#handsOn(caller, { key: false, unguarded })
+    const about = { alsoFull, reach, fate }
+    await this.#allow(caller, `Send a message to the task "${workspace.name}"${why}`, message, about)
     this.#gate?.spreads(caller.turn.chatId, chat.id)
-    const params = { id: randomUUID(), chatId: chat.id, accountId: by.accountId, model: by.model, text: message }
-    const free = led && again ? this.#bot.reserve(1, 0) : null
+    // The user may have chosen another login for that task while they were asked.
+    const { accountId, model, effort } = chat.lastTurn && !instead ? this.#store.goesOnAs(chat.lastTurn) : by
+    const params = { id: randomUUID(), chatId: chat.id, accountId, model, text: message }
+    const free = led && again ? this.#bot.reserve(agentsMore(this.#store, chat.id), 0) : null
+    const fails = led && again ? this.#bot.failsNote(chat.id) : ''
     let started: Turn
     try {
       if (led) this.#bot.noteAction(again ? 'again' : 'tell', `A task of it wrote to "${workspace.name}".`, chat.id)
-      started = this.#runner.start({ ...params, effort: by.effort }, 'task')
+      started = this.#runner.start({ ...params, effort }, 'task')
+      this.#bot.wrote(caller.turn.chatId, chat.id)
     } finally {
       free?.()
     }
     return started.id === turn?.id
       ? `Sent. "${workspace.name}" works now and takes it in at its next step.`
-      : `Sent. "${workspace.name}" works on it now.`
+      : `Sent. "${workspace.name}" works on it now.${fails}`
   }
 
-  /** Plans a look at something later, in this chat. Only one that may change something asks the user. */
+  /**
+   * Plans a look at something later, in this chat. Only one that may change something asks the user, but not with full
+   * permission.
+   */
   async #followUp(caller: Caller, when: string, title: string, prompt: string, changes: boolean): Promise<string> {
     const at = this.#followUps.check(caller.turn.chatId, { when, title, prompt })
     const day = new Date(at).toLocaleString('en-US', { dateStyle: 'full', timeStyle: 'short' })
@@ -996,11 +1057,29 @@ export class TaskTools {
   async #stop(caller: Caller, { workspace, chat }: Task): Promise<string> {
     this.#mayDirect(caller, workspace)
     const turn = chat.lastTurn
-    if (turn?.status !== 'running') return `"${workspace.name}" does not work now (${chat.status}).`
+    if (!turn || (turn.status !== 'running' && !chat.lined))
+      return `"${workspace.name}" does not work now (${chat.status}).`
     const reach = this.#bot.leads(chat.id) ? WITHIN : BEYOND
     const alsoFull = this.#isLed(caller) && reach === BEYOND
     await this.#allow(caller, `Stop the task "${workspace.name}"`, short(turn.text), { alsoFull, reach })
-    await this.#runner.stop(turn.id, 'user', 'task')
+    // Meanwhile it may have ended, or gone on by itself at its turn, which is the same work in a new turn. Nothing else
+    // that began there since is stopped: the yes was for what stood on the card.
+    const now = this.#store.findChat(chat.id)
+    const last = now?.lastTurn
+    // Neither done nor failed: there was nothing to stop.
+    const nothing = (why: string) => {
+      caller.used = []
+      return why
+    }
+    if (!last || (last.status !== 'running' && !now?.lined))
+      return nothing(
+        `"${workspace.name}" does not work any more (${now?.status ?? 'it is gone'}), so nothing was stopped.`,
+      )
+    if (last.id !== turn.id && !goesOnFrom(this.#store, last, turn.id))
+      return nothing(
+        `"${workspace.name}" works on something new since you asked, so it was not stopped: ${short(last.text)}`,
+      )
+    await this.#runner.stop(last.id, 'user', 'task')
     return `Stopped "${workspace.name}".`
   }
 
@@ -1008,8 +1087,13 @@ export class TaskTools {
   async #addProject(caller: Caller, path: string, url: string, into: string): Promise<string> {
     if (url) {
       const name = basename(url.replace(/\/+$/, '')).replace(/\.git$/, '') || 'repository'
-      const target = join(into || dirname(this.#store.getProject(caller.projectId).path), name)
-      await this.#allow(caller, `Clone a repository into ${target}`, url, { alsoFull: this.#isLed(caller) })
+      const beside = dirname(this.#store.getProject(caller.projectId).path)
+      const target = join(into || beside, name)
+      const isBeside = dirname(target) === beside && beside !== homedir()
+      await this.#allow(caller, `Clone a repository into ${target}`, url, {
+        alsoFull: this.#isLed(caller),
+        fate: cloneFate({ beside: isBeside, name, outside: this.#readOutside(caller) }),
+      })
       const project = await this.#workspaces.cloneProject({ id: randomUUID(), url, path: target })
       return `Cloned ${url} into ${project.path}. It is the project ${project.name} now.`
     }
@@ -1031,11 +1115,12 @@ export class TaskTools {
     const wanted = which.trim()
     const named = (name: string) => name.toLowerCase() === wanted.toLowerCase()
     const other = this.#store.listProjects().find((p) => p.id !== project.id && (p.id === wanted || named(p.name)))
+    // Never a path of another computer: looking at it would sign the user in to that server.
+    const whole = isAbsolute(wanted) ? namedByAgent(wanted, project.path) : null
     const path = other
       ? other.path
       : (project.repositories.find((repository) => named(basename(repository))) ??
-        // Never a path of another computer: looking at it would sign the user in to that server.
-        (isAbsolute(wanted) && !isElsewhere(wanted) && existsSync(wanted) ? resolve(wanted) : null))
+        (whole && existsSync(whole) ? whole : null))
     if (!path) {
       const names = this.#store
         .listProjects()
@@ -1069,11 +1154,6 @@ export class TaskTools {
   }
 
   /**
-   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
-   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
-   * after Full access this runs without asking for the rest of the turn.
-   */
-  /**
    * A port on 127.0.0.1 that leads to a host, for a program of the task in the guard of Windows that takes no proxy,
    * like the client of a database: it reaches the same hosts as through the proxy, so nobody is asked.
    */
@@ -1093,7 +1173,13 @@ export class TaskTools {
     return `127.0.0.1:${local} leads to ${host} port ${port} while this task lasts. Connect the program there, and keep checking the certificate of ${host} where it can, like psql with "host=${host} hostaddr=127.0.0.1 port=${local} sslmode=verify-full".`
   }
 
-  async #outsideGuard(caller: Caller, command: string, why: string): Promise<string> {
+  /**
+   * A command that the data guard blocks, run outside it in the folder of the task once the user allows it: once, or
+   * with Full access for the project, which then never asks again. A turn keeps its guard until its next message, so
+   * after Full access this runs without asking for the rest of the turn. With full permission nobody is asked: it runs in
+   * the minimum guard, or is left out. `noGuard`: its agent says that it needs what that one keeps closed.
+   */
+  async #outsideGuard(caller: Caller, command: string, why: string, noGuard: boolean): Promise<string> {
     if (!command) throw new Refused('Say which command to run.')
     if (!why) throw new Refused('Say why it has to run outside the data guard.')
     const project = this.#store.getProject(caller.projectId)
@@ -1109,17 +1195,27 @@ export class TaskTools {
     let given = ''
     // What the chat says once it has run well, like data of a database here that went without a question.
     let told: string[] = []
-    // What Vecdo Bot allowed in the user's place runs in the minimum guard, never without any.
+    // What stood on the list of the user and is done with it, where how it ended is written down.
+    let used: string[] = []
+    // What the user did not allow themselves runs in the minimum guard, never without any.
     let within: ((command: string[]) => string[]) | null = null
+    // The folder of a git that nobody let run a hook.
+    let noHooks: string | undefined
     // In a task of Vecdo Bot, Full access is a guard too (`accessOf`), so the user is asked as without Full access:
     // nothing that the bot began runs without a guard, but the one command that they allow.
     const { unguarded, led } = accessOf(this.#store, project.id, caller.turn.chatId)
     if (!unguarded || led) {
+      // Neither for another task whose step waits for the user, nor before it was tried in the guard.
+      const waits = this.#runner.waitsForUser(caller.turn, command, undefined, true)
+      if (waits) throw new Refused(waits)
+      const tries = (asks: boolean) => this.#runner.tries(caller.turn, command, shell, asks)
       // One question for the whole line, which also names what else in it is asked, like a forced push.
-      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders)
+      const answer = await this.#decisions.outsideGuard(caller.turn, command, why, folders, noGuard, tries)
       if ('refused' in answer) throw new Refused(answer.refused)
       told = answer.told
-      if (answer.byBot) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      used = answer.used
+      if (answer.minimum) within = (line) => fullAccessGuard(true)(line, withTheirGit(folders))
+      noHooks = answer.noHooks
       if (answer.ran === 'full') {
         this.#store.setProjectAccess(project.id, 'full')
         given = led
@@ -1131,21 +1227,32 @@ export class TaskTools {
       const permission = await this.#decisions.permit(caller.turn, command, folders, undefined, why)
       if (!permission.allowed) throw new Refused(permission.message)
       told = permission.told ?? []
+      used = permission.used ?? []
     }
     // It ends with the turn, so that Stop also stops what runs outside the guard.
     const ended = () => this.#store.findTurn(caller.turn.id)?.status !== 'running'
     // It may write where the data guard let nothing write, like over the `.env` of the user's own checkout.
     await this.#decisions.keepEnv(caller.turn, [...folders, project.path, ...project.repositories])
     // What it changes in git is what the user let it do: no turn puts it back (turn-git.ts).
-    const { output, code, stopped } = await asTheUserLet(folders, () => runOutside(command, path, ended, within))
-    if (code === 0 && !stopped) for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+    const { output, code, stopped } = await asTheUserLet(folders, () =>
+      runOutside(command, path, ended, within, noHooks === undefined ? process.env : withoutHooks(noHooks)),
+    )
+    const isWell = code === 0 && !stopped
+    this.#store.endAside(used, endOf(command, isWell))
+    if (isWell) {
+      for (const text of told) this.#store.append(caller.turn, { type: 'notice', text })
+      // Done now, so it waits for the user no more, should it stand on their list.
+      this.#store.settleRun(caller.turn.chatId, command, null, true, endOf(command, true))
+    }
+    // It was not asked, so nobody could tell its agent that this guard is what stopped it.
+    const isHeld = within !== null && !stopped && code !== 0 && this.#store.fullPermissionIn(caller.turn.chatId)
     const end =
       stopped === 'time'
         ? `It was stopped after ${OUTSIDE_MINUTES} minutes.`
         : stopped === 'turn'
           ? 'It was stopped, because this turn ended.'
           : `It ended with exit code ${code}.`
-    return `${given}${end}\n${output || '(It printed nothing.)'}`
+    return `${given}${end}${isHeld ? HELD_THERE : ''}\n${output || '(It printed nothing.)'}`
   }
 
   /**
@@ -1156,19 +1263,20 @@ export class TaskTools {
     const paths = [
       ...new Set(Array.isArray(given) ? given.filter((path): path is string => typeof path === 'string') : []),
     ]
-    if (paths.length === 0) throw new Refused('Give the whole paths of what should go to the Trash.')
+    if (paths.length === 0) throw new Refused(`Give the whole paths of what should go to the ${TRASH}.`)
     if (paths.length > MOST_IN_TRASH) throw new Refused(`At most ${MOST_IN_TRASH} at once.`)
     if (!why) throw new Refused('Say why they can go.')
+    if (this.#trashCan.missing) throw new Refused(`Nothing went to the ${TRASH}. ${this.#trashCan.missing}`)
     // Before anything looks at them: a path of another computer would sign the user in to that server.
     if (paths.some(isElsewhere))
-      throw new Refused('Nothing went to the Trash. Give files and folders of this computer.')
+      throw new Refused(`Nothing went to the ${TRASH}. Give files and folders of this computer.`)
     const projects = this.#store.listProjects().flatMap(({ path, repositories }) => [path, ...repositories])
     const { home, move } = this.#trashCan
     const refused = paths
       .map((path) => trashRefusal(path, { dataDir: this.#dataDir, projects, home }))
       .filter((reason) => reason !== null)
-    if (refused.length > 0) throw new Refused(`Nothing went to the Trash. ${refused.join('. ')}.`)
-    const whole = paths.map((path) => resolve(path.replace(/^~(?=\/|$)/, home)))
+    if (refused.length > 0) throw new Refused(`Nothing went to the ${TRASH}. ${refused.join('. ')}.`)
+    const whole = [...new Set(paths.flatMap((path) => trashPath(path, home) ?? []))]
     const items = await measure(whole)
     const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
     if ('refused' in answer) throw new Refused(answer.refused)
@@ -1183,17 +1291,22 @@ export class TaskTools {
       const size = total === null ? '' : `, ${bytesInWords(total)}`
       this.#store.append(caller.turn, {
         type: 'notice',
-        text: `Moved to the Trash${size}:\n${trashLines(moved, home)}`,
+        text: `Moved to the ${TRASH}${size}:\n${trashLines(moved, home)}`,
       })
     }
     const lines = [
       moved.length > 0 &&
-        `Moved to the Trash${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the Trash. Their space is free only when the Trash is emptied: ask the user before you empty it.`,
+        `Moved to the ${TRASH}${total === null ? '' : `, ${bytesInWords(total)} together`}:\n${trashLines(moved, home)}\nThey can be put back from the ${TRASH}. Their space is free only when it is emptied: ask the user before you empty it.`,
       kept.length > 0 && `The user kept these, so leave them as they are:\n${trashLines(kept, home)}`,
       failed.length > 0 &&
         `These could not be moved:\n${failed.map(({ path, why: reason }) => `- ${path}: ${reason}`).join('\n')}`,
     ]
     return lines.filter(Boolean).join('\n\n')
+  }
+
+  /** What another task is told of the steps of this one that wait for the user, so that it does none of them for it. */
+  #asides(caller: Caller): string {
+    return this.#toldOthers(caller, handedAsides(asidesOfTask(this.#store, caller.turn.chatId)))
   }
 
   /** What another task is told of the artifacts of this project that it should read, with their whole paths. */
@@ -1217,11 +1330,20 @@ export class TaskTools {
     const pages = this.#context.listArtifacts(project.id)
     if (pages.length === 0) return `${project.name} has no artifacts yet.`
     const chats = this.#store.listChats()
+    const careful = this.#careful(caller)
     return pages
       .map(({ name, title, kind, chatId, at }) => {
         const by = chats.find(({ id }) => id === chatId)?.title ?? 'a task that is gone'
         const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
-        return `- ${name}: "${title}", ${kind === 'html' ? 'a page' : 'Markdown'}, shown by "${by}" at ${when} UTC`
+        const what = kind === 'html' ? 'a page' : 'Markdown'
+        const isBot = this.#bot.is(caller.turn.chatId)
+        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId) !== null
+        // The bot needs the titles to know which page is meant. It has these words before it then, but only in this turn,
+        // while a task that it leads would carry them from now on.
+        if (marked && isBot) this.#gate?.spreads(chatId, caller.turn.chatId)
+        if (marked && !isBot)
+          return `- ${name}: ${what} of the task ${shortId(chatId)} at ${when} UTC, which read text from outside, so its title is not here: read_artifact shows the page`
+        return `- ${name}: "${title}", ${what}, shown by "${by}" at ${when} UTC`
       })
       .join('\n')
   }
@@ -1263,10 +1385,8 @@ export class TaskTools {
   /** A file of the agent, like a screenshot of the app it tested, in the chat, as a copy that the chat keeps. */
   async #showFile(caller: Caller, path: string, title: string): Promise<string> {
     if (!path) throw new Refused('Give the path of the file.')
-    // Before anything looks at it: a path of another computer would sign the user in to that server.
-    if (isElsewhere(path)) throw new Refused('Give a file of this computer.')
     const { path: folder } = this.#store.getWorkspace(this.#store.getChat(caller.turn.chatId).workspaceId)
-    const from = resolve(folder, path)
+    const from = fileOf(path, folder)
     const kept = await this.#attachments.keepFile(from)
     const { path: _copy, ...file } = kept
     // Where the agent's file is, the original, for Show in Finder.
@@ -1313,7 +1433,7 @@ export class TaskTools {
         continue
       }
       try {
-        const from = resolve(folder, picture)
+        const from = fileOf(picture, folder)
         const { path: copy, ...file } = await this.#attachments.keepFile(from, ATTACHMENT_BYTES)
         kept.push(file.id)
         // By what the copy is, not by its name.
@@ -1341,7 +1461,7 @@ export class TaskTools {
       if (error instanceof TurnEnded) this.#attachments.forget(kept)
       throw error
     }
-    return answeredFor(this.#store.getDecision(id), answer) ?? `The user answered: ${answer}`
+    return this.#decisions.toldAnswer(id, answer) ?? `The user answered: ${answer}`
   }
 
   /** The folder of a project or of a task on another branch, after the user has read what that does. */
@@ -1357,8 +1477,8 @@ export class TaskTools {
     const where = found ? `the task "${found.workspace.name}"` : `the folder of ${project.name}`
     const preview = await this.#workspaces.switchPreview(target)
     if (!preview.canSwitch) throw new Refused(preview.consequences.join(' '))
-    const alsoFull = this.#isLed(caller)
-    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), { alsoFull })
+    const about = { alsoFull: this.#isLed(caller), fate: switchFate(!found) }
+    await this.#allow(caller, `Switch ${where} to ${branch}`, preview.consequences.join('\n'), about)
     await this.#workspaces.switchBranch(target)
     return `Switched ${where} to ${branch}.`
   }
@@ -1367,16 +1487,42 @@ export class TaskTools {
    * Asks the user, unless they have allowed the same for this task or for good in this project, or gave the project Full
    * access. `alsoFull`: not even then, like when a task of Vecdo Bot reaches beyond what the bot leads, so that nothing
    * gets further through a project with Full access than through the bot itself. `reach`: whether Vecdo Bot may allow
-   * it, because it stays within the tasks that it leads; without it, it reaches beyond them.
+   * it, because it stays within the tasks that it leads; without it, it reaches beyond them. `fate`: what becomes of it
+   * with full permission (full-permission-own.ts), where it runs unless it says else.
    */
   async #allow(
     caller: Caller,
     title: string,
     detail: string,
-    { alsoFull = false, reach = BEYOND }: { alsoFull?: boolean; reach?: Judged } = {},
+    { alsoFull = false, reach = BEYOND, fate = OF_VECDO }: { alsoFull?: boolean; reach?: Judged; fate?: Fate } = {},
   ): Promise<void> {
-    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach })
+    const permission = await this.#decisions.allowTool(caller.turn, title, detail, null, { alsoFull, reach, fate })
     if (!permission.allowed) throw new Refused(permission.message)
+    caller.used?.push(...(permission.used ?? []))
+  }
+
+  /** What the task that asks read from outside, like a page of the web. */
+  #readOutside({ turn }: Caller): string | null {
+    return this.#store.outsideOf(turn.chatId)?.what ?? null
+  }
+
+  /** What becomes of giving work to another task with full permission: `unguarded` says how that one works. */
+  #handsOn(caller: Caller, to: { key: boolean; unguarded: boolean }): Fate {
+    const own = accessOf(this.#store, caller.projectId, caller.turn.chatId)
+    return handsOnFate({
+      ...{ key: to.key, freer: to.unguarded && !own.unguarded, outside: this.#readOutside(caller) },
+    })
+  }
+
+  /** The same of new tasks, by the worst of them. The key that the user chose for this task is not a choice of its agent. */
+  #startFate(caller: Caller, plans: readonly Plan[]): Fate {
+    const { accountId } = this.#store.findTurn(caller.turn.id) ?? caller.turn
+    const fates = plans.map(({ account, project }) =>
+      this.#handsOn(caller, {
+        ...{ key: account.kind === 'key' && account.id !== accountId, unguarded: project.access === 'full' },
+      }),
+    )
+    return fates.find(({ does }) => does === 'critical') ?? OF_VECDO
   }
 
   #tasks(projectId?: string): Task[] {
@@ -1441,12 +1587,22 @@ const withTheirGit = (folders: string[]): string[] =>
     }
   })
 
+/** The file that an agent names, before anything looks at it. */
+const fileOf = (path: string, folder: string) => {
+  const file = namedByAgent(path, folder)
+  if (file === null) throw new Refused('Give a file of this computer.')
+  return file
+}
+
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 const short = (text: string) => {
   const line = text.replace(/\s+/g, ' ').trim()
   return line.length > LINE ? `${line.slice(0, LINE - 1)}…` : line
 }
+
+/** How a task is, for an agent that looks at it. */
+const statusOf = ({ status, lined }: Chat): string => (lined ? GOES_ON_ITSELF : status)
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 16).replace('T', ' ')
 
@@ -1470,13 +1626,15 @@ export function runOutside(
   cwd: string,
   ended: () => boolean,
   within: ((command: string[]) => string[]) | null = null,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ output: string; code: number | null; stopped: 'time' | 'turn' | null }> {
   return new Promise((done) => {
     // Agents write PowerShell on Windows, and sh elsewhere.
     const line = isWindows ? jobbed(inPowerShell(command)) : inShell(command)
     const [shell = '', ...args] = givingWay(within ? within(line) : line)
     // In a group of its own, so that a stop also ends what it started.
-    const child = spawn(shell, args, { cwd, env: process.env, detached: !isWindows, windowsHide: true })
+    const quiet = { ...env, ...gitAsksNobody() }
+    const child = spawn(shell, args, { cwd, env: quiet, detached: !isWindows, windowsHide: true })
     giveWay(child.pid)
     let output = ''
     const keep = (chunk: Buffer) => {

@@ -31,6 +31,9 @@ test('the words say who moved it, and that it went back', () => {
     'All tasks of this chat are in vecdo, where agents have Full access. So only you move the chat there.',
   )
   expect(words({ did: 'offered', why: ['full', 'led'] })).toContain('Full access and which Vecdo Bot leads for you. So')
+  expect(words({ did: 'offered', why: ['permission'] })).toContain(
+    'vecdo, where agents have full permission. So only you',
+  )
   expect(movedNote('Fix', 'vecdo', [])).toBe('"Fix" is in vecdo now.')
   expect(movedNote('Fix', 'vecdo', [{ name: 'Part', why: 'It has work.' }])).toBe(
     '"Fix" is in vecdo now. "Part" stayed: It has work.',

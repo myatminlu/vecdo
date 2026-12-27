@@ -16,7 +16,7 @@ import { type AddressInfo, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { expect, onTestFinished, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { guardFor } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
@@ -91,10 +91,45 @@ test.runIf(process.platform === 'darwin')('the settings and hooks of git stay cl
   expect(sh('rm -rf "$1/hooks"')).toBe(false)
   expect(sh('echo "gitdir: /tmp/evil" > .git')).toBe(false)
   expect(sh('echo /tmp/evil > "$1/worktrees/task/commondir"')).toBe(false)
+  // Nor where git has written down the place of a worktree: with another one in there it takes this one for that.
+  expect(sh('echo /tmp/evil > "$1/worktrees/task/gitdir"')).toBe(false)
+  expect(sh('rm -f "$1/worktrees/task/gitdir"')).toBe(false)
   expect(readFileSync(join(common, 'config'), 'utf8')).not.toContain('evil')
   expect(existsSync(join(common, 'hooks/pre-commit'))).toBe(false)
   expect(execFileSync('git', ['-C', worktree, 'log', '--format=%s'], { encoding: 'utf8' })).toBe('Work\nFirst\n')
 })
+
+test.runIf(process.platform === 'darwin')(
+  'a .git file that a task writes elsewhere opens no worktree of another task',
+  () => {
+    const home = realpathSync(mkdtempSync(join(base, '.guard-home-')))
+    onTestFinished(() => rmSync(home, { recursive: true, force: true }))
+    vi.stubEnv('HOME', home)
+    onTestFinished(() => void vi.unstubAllEnvs())
+    const repository = join(home, 'shop')
+    const cache = join(home, '.cache')
+    const [task, other] = [join(home, 'task'), join(home, 'other')]
+    const git = (...args: string[]) => execFileSync('git', ['-C', repository, ...args], { stdio: 'pipe' })
+    for (const folder of [repository, cache]) mkdirSync(folder)
+    git('init', '--quiet', '--initial-branch=main')
+    git('-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'First')
+    for (const folder of [task, other]) git('worktree', 'add', '--quiet', '-b', basename(folder), folder)
+    const common = join(repository, '.git')
+    const sh = (script: string) => {
+      const [file = '', ...args] = macGuard(
+        ['/bin/sh', '-c', script, 'sh', common],
+        [task, common, ownBranch(common, 'task')],
+      )
+      return spawnSync(file, args, { cwd: task, env: { ...process.env, HOME: home } }).status === 0
+    }
+    // A cache is open to every task, so each can write there. The next guard reads what it names.
+    expect(sh(`echo "gitdir: $1/worktrees/other" > "${cache}/.git"`)).toBe(true)
+    expect(readFileSync(join(cache, '.git'), 'utf8')).toContain('worktrees/other')
+    for (const name of ['index', 'HEAD', 'gitdir', 'logs/HEAD'])
+      expect(sh(`echo x > "$1/worktrees/other/${name}"`)).toBe(false)
+    expect(sh('echo x > "$1/worktrees/task/logs/HEAD"')).toBe(true)
+  },
+)
 
 test.runIf(process.platform === 'darwin')('a reviewer runs pnpm and builds, but cannot change the code', () => {
   const worktree = realpathSync(mkdtempSync(join(base, '.guard-review-')))

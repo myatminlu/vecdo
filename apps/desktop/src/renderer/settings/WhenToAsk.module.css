@@ -28,6 +28,14 @@
   background: var(--status-waiting);
 }
 
+.words {
+  background: var(--status-running);
+}
+
+.left {
+  background: var(--text-quiet);
+}
+
 .never {
   background: var(--status-danger);
 }

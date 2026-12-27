@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import {
+  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -13,6 +14,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -212,20 +214,24 @@ function readOwnBytes(file: string, root?: string, limit = READ_LIMIT): Buffer |
   return readItself(path, { limit, flags: root === undefined ? 0 : NO_LINK_ON_THE_WAY })
 }
 
+/** What `writeOwn` and `linkOwn` call right before the new one takes its place. */
+type Writing = { ready?: (() => void) | undefined }
+
 /**
  * Writes `text` into `file` in one step, so that nothing reads half of it: into a new file next to it, with a name of
  * its own and made only where nothing is (`wx`, which never writes through a link), then moved into the place of
  * `file`, which replaces a link there instead of writing through it. With `root`, only in a folder that is `root` or
  * inside it with no link on the way, also one put there while it writes; else it throws. `sync`: it is on the disk
- * before it takes its place, for what nothing else has, so that a power cut never leaves an empty file.
+ * before it takes its place, for what nothing else has, so that a power cut never leaves an empty file. `ready` is
+ * called when the new file is whole, right before it takes its place: what it throws leaves the old one there.
  */
 export function writeOwn(
   file: string,
   text: string | Buffer,
-  { root, mode = 0o600, sync = false }: { root?: string; mode?: number; sync?: boolean } = {},
+  { root, mode = 0o600, sync = false, ready }: Writing & { root?: string; mode?: number; sync?: boolean } = {},
 ): void {
   const bytes = typeof text === 'string' ? Buffer.from(text) : text
-  writeOwnWith(file, { root, mode }, (fd) => {
+  writeOwnWith(file, { root, mode, ready }, (fd) => {
     writeAll(fd, bytes)
     if (sync) fsyncSync(fd)
     return true
@@ -233,28 +239,94 @@ export function writeOwn(
 }
 
 /**
+ * A name of its own next to `path`, for what takes its place (`new`) or steps aside for it (`old`). Short, and without
+ * the name of `path`, which may have as many letters as the disk takes already: 85 of Burmese are all on Linux.
+ */
+const beside = (path: string, as: 'new' | 'old') => join(dirname(path), `.${randomBytes(6).toString('hex')}.${as}`)
+
+/**
  * `writeOwn` with what `write` writes into the new file, which it has open. When `write` says `false`, the new file is
  * removed and nothing moves into the place of `file`.
  */
 function writeOwnWith(
   file: string,
-  { root, mode = 0o600 }: { root?: string | undefined; mode?: number },
+  { root, mode = 0o600, ready }: Writing & { root?: string | undefined; mode?: number },
   write: (fd: number) => boolean,
 ): boolean {
   const path = root === undefined ? file : ownPath(file, root)
   if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
-  const part = `${path}.${randomBytes(6).toString('hex')}.new`
+  const part = beside(path, 'new')
   try {
     if (!createOwnWith(part, mode, root === undefined ? 0 : NO_LINK_ON_THE_WAY, write)) {
       rmSync(part, { force: true })
       return false
     }
-    renameOver(part, path)
+    ready?.()
+    takePlace(part, path)
     return true
   } catch (error) {
     rmSync(part, { force: true })
     throw error
   }
+}
+
+/**
+ * Makes a link at `file` that says `target`, as `writeOwn` writes a file: what is there stays until the new link is
+ * made, also where this computer lets nobody make one, like a Windows without its Developer Mode.
+ */
+export function linkOwn(file: string, target: string, { root, ready }: Writing & { root: string }): void {
+  const path = ownPath(file, root)
+  if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
+  const part = beside(path, 'new')
+  try {
+    symlinkSync(target, part)
+    ready?.()
+    takePlace(part, path)
+  } catch (error) {
+    rmSync(part, { force: true }) // the link itself, never what it leads to
+    throw error
+  }
+}
+
+/**
+ * Moves the new file or link `from` into the place of `to`, which stays as it is when that fails. Windows moves nothing
+ * over a link to a folder or a file that is only to read, so there these step aside first.
+ */
+function takePlace(from: string, to: string): void {
+  const there = process.platform === 'win32' ? lstatSync(to, { throwIfNoEntry: false }) : undefined
+  if (!there || there.isDirectory() || (there.isFile() && there.mode & 0o200)) {
+    renameOver(from, to)
+    return
+  }
+  const aside = insteadOf(to, () => renameInto(from, to))
+  try {
+    if (there.isFile()) chmodSync(aside, 0o600) // Windows removes no file that is only to read
+    rmSync(aside, { force: true })
+  } catch {
+    // Something holds the old one: the new one is in its place all the same.
+  }
+}
+
+/**
+ * Does `make`, which puts something into the place of `path`, while what is there waits under a name next to it, which
+ * `make` is told: that comes back when `make` fails. Returns that name, for the caller to remove what is there now. An
+ * engine that ends in the middle leaves the old one there (`.old`), and what `writeOwn` had made of the new one
+ * (`.new`), so never neither: nothing removes these later, as they are in a folder that may be the user's.
+ */
+export function insteadOf(path: string, make: (aside: string) => void): string {
+  const aside = beside(path, 'old')
+  renameOver(path, aside)
+  try {
+    make(aside)
+  } catch (error) {
+    try {
+      renameInto(aside, path)
+    } catch {
+      throw new Error(`What was there could not come back, and is now at ${aside}`, { cause: error })
+    }
+    throw error
+  }
+  return aside
 }
 
 /** Writes all of `bytes` into the open file `fd`. */
@@ -367,11 +439,14 @@ export function copyOwn(
  * scanner, and a process that outlived its turn can still make one in it meanwhile, so it tries again for about five
  * seconds, waiting without stopping the engine. The rmSync runs in a thread of its own, so that the engine goes on
  * meanwhile, also while a task with a hundred thousand files of node_modules goes.
+ *
+ * `opens`: it opens folders of the engine's own user that are closed to writing before it tries again, as the packages of
+ * Go are, from which nothing can be removed else. Only for what is Vecdo's own as a whole.
  */
-export async function removeTree(folder: string): Promise<void> {
+export async function removeTree(folder: string, { opens = false }: { opens?: boolean } = {}): Promise<void> {
   for (let tries = 1; ; tries++) {
     try {
-      await removeInThread(folder)
+      await removeInThread(folder, opens)
       return
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code ?? ''
@@ -381,20 +456,51 @@ export async function removeTree(folder: string): Promise<void> {
   }
 }
 
-/** The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. */
+/**
+ * The rmSync of `removeTree`, in a worker thread, with the code of its error when it fails. `opens`: it gives the user of
+ * the engine the right to write back in each folder that is theirs, by what it opened and not through a link, so that a
+ * folder elsewhere keeps its rights, and not of files, which can have a second name elsewhere.
+ */
 const REMOVE_IN_THREAD = `
-const { rmSync } = require('node:fs')
+const { closeSync, constants, fchmodSync, fstatSync, openSync, readdirSync, realpathSync, rmSync } = require('node:fs')
+const { join } = require('node:path')
 const { parentPort, workerData } = require('node:worker_threads')
+const { folder, opens } = workerData
+const remove = () => rmSync(folder, { recursive: true, force: true })
+const open = (path) => {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const { mode, uid } = fstatSync(fd)
+    if (realpathSync(path) !== path || uid !== process.getuid()) return
+    if ((mode & 0o700) !== 0o700) fchmodSync(fd, (mode & 0o777) | 0o700)
+  } finally {
+    closeSync(fd)
+  }
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue
+    try {
+      open(join(path, entry.name))
+    } catch {} // It stays closed, and what is in it with it.
+  }
+}
 try {
-  rmSync(workerData, { recursive: true, force: true })
+  try {
+    remove()
+  } catch (error) {
+    if (!opens || process.platform === 'win32' || !['EACCES', 'EPERM', 'ENOTEMPTY'].includes(error.code)) throw error
+    try {
+      open(realpathSync(folder))
+    } catch {}
+    remove()
+  }
   parentPort.postMessage(null)
 } catch (error) {
   parentPort.postMessage({ message: error.message, code: error.code })
 }`
 
-function removeInThread(folder: string): Promise<void> {
+function removeInThread(folder: string, opens: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: folder })
+    const worker = new Worker(REMOVE_IN_THREAD, { eval: true, workerData: { folder, opens } })
     worker.once('message', (failed: { message: string; code?: string } | null) =>
       failed ? reject(Object.assign(new Error(failed.message), { code: failed.code })) : resolve(),
     )

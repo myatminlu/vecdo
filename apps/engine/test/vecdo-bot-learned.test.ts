@@ -10,7 +10,7 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { connect, notOnWindowsYet, withServer } from './helpers.ts'
 import { everyPortIsPostgres, Pretend } from './pretend-databases.ts'
-import { DAY, does, PATIENTLY, type Script, says, settled, setup, together, tool } from './vecdo-bot-setup.ts'
+import { DAY, outsideGuard, PATIENTLY, type Script, says, settled, setup, together } from './vecdo-bot-setup.ts'
 
 // What Vecdo Bot learns from the user's own answers (R6), with an engine and a clock that the test moves: never by
 // waiting for two real days.
@@ -228,7 +228,7 @@ notOnWindowsYet('a rule for a command outside the guard ends where its script be
     writeFileSync(join(tasks.find(({ id }) => id === workspaceId)?.path ?? '', 'reset.sh'), `${text}\n`)
   script(mine, 'echo ready')
   script(its, 'echo ready')
-  plan.tasks.set('Outside', does(tool('run_outside_guard', { command: 'sh reset.sh', why: 'The guard blocks it.' })))
+  plan.tasks.set('Outside', outsideGuard('sh reset.sh'))
   for (const days of [0, 0, 1]) {
     clock.ahead += days * DAY
     await start(mine.id, 'Outside')

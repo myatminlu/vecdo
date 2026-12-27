@@ -1,4 +1,4 @@
-import { waitsForUser } from '@vecdo/protocol'
+import { GOES_ON_SOON, waitsForUser } from '@vecdo/protocol'
 import { dayLabel } from '../decisions/plan.ts'
 import type { Task } from '../shell/plan.ts'
 
@@ -20,6 +20,7 @@ export function tasksByDay(tasks: Task[], now = Date.now()): { day: string; task
 export function stateOf(task: Task): { text: string; tone: 'waiting' | 'running' | 'failed' | 'quiet' } {
   const { status } = task.chat
   if (waitsForUser(task.chat)) return { text: 'Waits for you', tone: 'waiting' }
+  if (task.chat.lined) return { text: GOES_ON_SOON, tone: 'quiet' }
   if (status === 'running') return { text: 'Working', tone: 'running' }
   if (status === 'failed') return { text: 'Stopped by a problem', tone: 'failed' }
   if (status === 'stopped') return { text: 'Stopped', tone: 'quiet' }

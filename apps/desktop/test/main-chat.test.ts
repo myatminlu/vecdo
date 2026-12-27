@@ -154,7 +154,8 @@ test('what a finished task left to the user waits in the Decision Box until it i
   expect(box()).toEqual([
     ['Fix the footer', 'Fix the footer: may I?', undefined],
     ['Colours', 'Which green?', 1],
-    ['Footer', 'PR သေးသေး ဖွင့်မလား?', 2],
+    // Its other point is only told: it has no choice and asks nothing (asks.ts).
+    ['Footer', 'PR သေးသေး ဖွင့်မလား?', 1],
   ])
   expect(box(({ id }) => id === later.chat.id).map(([title]) => title)).toEqual(['Fix the footer', 'Footer'])
   // The user wrote while it worked, and it answered again: only what the last answer leaves is left.

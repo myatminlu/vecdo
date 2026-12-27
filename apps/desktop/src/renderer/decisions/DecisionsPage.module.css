@@ -25,9 +25,10 @@
   composes: reading quiet from "../type.module.css";
 }
 
-/* Filter: Decided and Always allowed. */
+/* Filter: Set aside, Decided, Done without asking and the others. */
 .filter {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 8px 0;
 }

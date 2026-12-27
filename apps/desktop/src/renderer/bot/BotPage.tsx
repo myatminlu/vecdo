@@ -42,6 +42,7 @@ import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task
 import { transcript } from '../task/transcript.ts'
 import { AsideList } from './AsideList.tsx'
 import { AwayCard } from './AwayCard.tsx'
+import { SetAside } from './aside.ts'
 import { Board } from './Board.tsx'
 import { BotCharacter } from './BotMood.tsx'
 import styles from './BotPage.module.css'
@@ -51,7 +52,9 @@ import { ComputerView } from './ComputerView.tsx'
 import { botChoice, botPicker, choiceNotes } from './choice.ts'
 import { EverythingBanner, useHanded } from './Everything.tsx'
 import { Everything } from './everything.ts'
+import { GoalCards } from './GoalCards.tsx'
 import { cursorPoint, type Point } from './gaze.ts'
+import { goalsOnCards } from './goals.ts'
 import { handedRows } from './hand-overs.ts'
 import { goneIn } from './mentions.ts'
 import { Perch } from './Perch.tsx'
@@ -68,9 +71,11 @@ import {
 } from './plan.ts'
 import { useBotMentions } from './useBotMentions.ts'
 import { useComputer } from './useComputer.ts'
+import { lastReportOf, useReportBegins } from './useReport.ts'
 import { useBeginsAt, useWhileAway } from './useWhileAway.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const openLink = (url: string) => (bridge ? void bridge.open(url) : void window.open(url, '_blank', 'noopener'))
 
 /** How close to the end the chat must be shown to follow what comes in, like in a task. */
 const FOLLOW_PX = 48
@@ -114,7 +119,7 @@ interface PageProps {
   onOpenProject: (projectId: string) => void
   onSettings: () => void
   /** Shows a part of what the bot did, one by one. */
-  onSeeLog?: (part: LogPart) => void
+  onSeeLog?: (part: LogPart | 'done') => void
 }
 
 /**
@@ -295,7 +300,7 @@ export function BotPage(props: PageProps) {
                     onOpenTask={onOpenTask}
                     onManage={props.onManage}
                     onOpenProject={onOpenProject}
-                    onOpenLink={(url) => (bridge ? void bridge.open(url) : window.open(url, '_blank', 'noopener'))}
+                    onOpenLink={openLink}
                   />
                 }
                 computer={<ComputerView now={computerNow.look} seen={computerLook} onOpenTask={onOpenTask} />}
@@ -415,7 +420,13 @@ function BotChat({
 
   // A chat shows its end and follows what comes in. Where more of its beginning came in, what was seen stays in place.
   const heldFrom = useRef<number | null>(null)
-  const asides = listedAside(bot)?.length ?? 0
+  const asides = (listedAside(bot)?.length ?? 0) + (useContext(SetAside)?.left?.length ?? 0)
+  const goals = goalsOnCards(bot.board.goals)
+  /** The cards of the goals are higher or lower now. Who reads further up is not moved. */
+  const goalsGrew = useCallback(() => {
+    const box = scroller.current
+    if (box && following.current) box.scrollTop = box.scrollHeight
+  }, [])
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new block, a new decision or its card growing or folding moves it
   useLayoutEffect(() => {
     const box = scroller.current
@@ -434,7 +445,9 @@ function BotChat({
   )
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
-  const empty = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0 && !listed && !happened.away
+  useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
+  const nothing = blocks.length === 0 && all.length === 0 && chat?.lastSeq === 0
+  const empty = nothing && !listed && !happened.away && goals.length === 0
 
   const toLatest = () => {
     const box = scroller.current
@@ -448,24 +461,27 @@ function BotChat({
 
   /**
    * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
-   * composer is kept, so what is named here only says which ones the window showed.
+   * composer is kept, so what is named here only says which ones the window showed. `typed`: from the box, and not put
+   * together for them, so that what they ask for with it counts as their yes (`EngineClient.write`).
    */
   const say = async (
     id: string,
     message: ReturnType<typeof outgoing>,
     about: About | null = null,
     replies: Quote | null = null,
+    typed = false,
   ) => {
     const { accountId, model } = bot.next ??
       bot.worksOn ?? { accountId: last?.accountId ?? '', model: last?.model ?? '' }
     if (!accountId || !model) throw new Error(bot.problem ?? 'Vecdo Bot has no login to work on now.')
-    await client.request('turn.start', {
+    const params = {
       ...{ id, chatId, accountId, model, effort: null, text: message.words, about },
       attachments: uploadsOf(message.files),
       ...(message.folders.length > 0 ? { folders: message.folders } : {}),
       ...(message.chips.length > 0 ? { chips: message.chips } : {}),
       ...(replies ? { replyTo: replyToOf(replies, chatId) } : {}),
-    })
+    }
+    await (typed ? client.write(params) : client.request('turn.start', params))
     following.current = true
     happened.fold(true)
   }
@@ -480,7 +496,7 @@ function BotChat({
     try {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply)
+      await say(turnId.current, message, null, reply, true)
       turnId.current = null
       setText('')
       setReply(null)
@@ -598,8 +614,8 @@ function BotChat({
           </div>
           <h1 className={styles.emptyTitle}>What should get done?</h1>
           <p className={styles.emptyText}>
-            Tell it a goal for any project. It starts tasks, watches them, and is woken when one finishes, asks or
-            fails. A task you already have, or a whole project, comes under it with “Hand to Vecdo Bot” in its menu.
+            Tell it a goal for any project, and it starts tasks and watches them until it is done. All else in Vecdo it
+            does for you too, like “rename these tasks”, “lead Shop until tomorrow” or “turn the light theme on”.
           </p>
         </div>
       ) : (
@@ -644,7 +660,9 @@ function BotChat({
             onContinue={null}
             readAttachment={readAttachment}
             onOpenTask={onOpenTask}
-            onAnswers={(reply, id) => say(id, { words: reply, files: [], folders: [], chips: [] })}
+            onAnswers={(reply, id, isTheirs) =>
+              say(id, { words: reply, files: [], folders: [], chips: [] }, null, null, isTheirs)
+            }
             skills={data.skills ?? []}
             onOpenSkill={onOpenSkill}
             onRef={openRef}
@@ -668,6 +686,8 @@ function BotChat({
             />
           )}
           <AsideList onDecide={() => setDecidedHere(true)} />
+          {/* The last, so that how the goals stand is what the end of the chat shows. */}
+          <GoalCards goals={goals} onSize={goalsGrew} onOpenTask={onOpenTask} onOpenLink={openLink} />
           {readProblem && <p className={styles.problem}>{readProblem}</p>}
         </div>
       )}

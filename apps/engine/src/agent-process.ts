@@ -6,10 +6,19 @@ import { createInterface } from 'node:readline'
 import { RequestError, type SignInState } from '@vecdo/protocol'
 import { giveWay, givingWay } from './give-way.ts'
 import { withoutSecrets } from './masking.ts'
-import { cliFolders, endsWithItsProgram, isWindows, killTree, startsInHelper, systemProgram } from './platform.ts'
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from './processes.ts'
+import { type NotStarted, notStarted } from './not-started.ts'
+import {
+  cliFolders,
+  endsWithItsProgram,
+  gitAsksNobody,
+  isWindows,
+  killTree,
+  startsInHelper,
+  systemProgram,
+} from './platform.ts'
+import { type ChildProcessWithoutNullStreams, type ExecFileException, execFile, spawn } from './processes.ts'
 import { takeNewFolders } from './registered-path.ts'
-import { jobbed, noteStartFailure } from './windows-helper.ts'
+import { jobbed, noteStartFailure, programIn } from './windows-helper.ts'
 
 const KILL_AFTER_MS = 3_000
 const LOGIN_TIMEOUT_MS = 5 * 60_000
@@ -54,6 +63,7 @@ export class AgentProcess {
   /** The end of what the CLI wrote to stderr. */
   stderr = ''
   readonly lines: AsyncIterable<string>
+  readonly #program: string
   readonly #child: ChildProcessWithoutNullStreams
   readonly #closed: Promise<void>
 
@@ -62,6 +72,7 @@ export class AgentProcess {
     command: string[],
     { cwd, env, givesWay = true }: { cwd: string; env: Record<string, string | undefined>; givesWay?: boolean },
   ) {
+    this.#program = programIn(command)
     // On Windows the helper keeps the CLI and what it starts in a job, which ends with the helper: when it is stopped,
     // and when the engine ends, which ends the helper. Windows has no sh for the watcher below.
     const [file = '', ...args] = isWindows ? jobbed(command) : command
@@ -123,6 +134,22 @@ export class AgentProcess {
     return this.#child.exitCode
   }
 
+  /** Whether the CLI has ended, by itself or because it was stopped, or never began. */
+  get hasEnded(): boolean {
+    const { pid, exitCode, signalCode } = this.#child
+    return pid === undefined || exitCode !== null || signalCode !== null
+  }
+
+  /** Why Windows did not start the CLI, `null` when nothing says so. */
+  get notStarted(): NotStarted | null {
+    return notStarted(this.stderr, this.#program)
+  }
+
+  /** Why it ended before its work was done: that it never started, else the last that it said, else `otherwise`. */
+  ended(otherwise: string): Error {
+    return this.notStarted ?? new Error(this.stderr.trim() || otherwise)
+  }
+
   /** Tells the CLI that nothing more will come, and ends it if it does not finish by itself. */
   async finish(graceMs = 10_000): Promise<void> {
     this.#child.stdin.end()
@@ -151,17 +178,30 @@ export interface LoginEnd {
   waited: number | null
 }
 
+/** Another way through a sign-in than the browser that comes back, with a code, which `runLogin` tells of its program. */
+export interface LoginWay {
+  /** `stop` ends the program, and `wait` begins the time anew that it may wait for the user, or another one. */
+  begin(login: AgentProcess, run: { stop: () => void; wait: (ms?: number) => void }): void
+  /** The program ended, or was told to. */
+  end(): void
+  /** What ended the sign-in, other than its program. */
+  readonly failure: Error | null
+  /** What the CLI said, without the code. */
+  hide(said: string): string
+}
+
 /**
  * Runs the sign-in command of a CLI. It opens the browser and ends when the user is done there, or when `signal` stops
  * it, like when the user skips it. A browser that refuses the account says so to the user alone: the CLI goes on waiting
- * then, for `waitMs` at most. `byCode`: the way with a code, for a CLI that has one.
+ * then, for `waitMs` at most. `byCode`: the way with a code, for a CLI that has one. Where Windows did not start it, this
+ * throws with why, and what the user does about it.
  */
 export async function runLogin(
   command: string[],
   env: Record<string, string | undefined>,
   signal?: AbortSignal,
   waitMs = LOGIN_TIMEOUT_MS,
-  byCode?: LoginCode,
+  byCode?: LoginWay,
 ): Promise<LoginEnd> {
   signal?.throwIfAborted()
   // The browser that it may open is the user's, and would keep a lower priority for as long as it runs.
@@ -172,12 +212,12 @@ export async function runLogin(
   }
   let waited: number | null = null
   let timer: NodeJS.Timeout | undefined
-  const wait = () => {
+  const wait = (ms = waitMs) => {
     clearTimeout(timer)
     timer = setTimeout(() => {
-      waited = waitMs
+      waited = ms
       stop()
-    }, waitMs)
+    }, ms)
   }
   wait()
   signal?.addEventListener('abort', stop, { once: true })
@@ -193,8 +233,12 @@ export async function runLogin(
     byCode?.end()
   }
   if (byCode?.failure) throw byCode.failure
+  const { exitCode: code } = login
+  // One that ended well, or that said something before, like its page, did start, whatever it says of a program.
+  const blocked = code === 0 || said.length > 0 || signal?.aborted ? null : login.notStarted
+  if (blocked) throw new RequestError('invalid', blocked.message)
   const words = [...said.slice(-3), login.stderr.trim()].filter(Boolean).join('\n')
-  return { code: login.exitCode, said: byCode ? byCode.hide(words) : words, waited }
+  return { code, said: byCode ? byCode.hide(words) : words, waited }
 }
 
 /** So long a CLI that said something about a code may take to end, before that means that it waits for another one. */
@@ -218,7 +262,7 @@ interface CodeWay {
  * what comes first and nothing after it, so the browser may still come back. The code is only for that one program, which
  * alone has the secret that belongs to it: it is in the memory of the engine until the program ends, and nowhere else.
  */
-export class LoginCode {
+export class LoginCode implements LoginWay {
   /** How the sign-in gets its answer. `null` while only the browser can give it, and when it does not wait any more. */
   state: SignInState | null = null
   /** Whether the user went on with a code. */
@@ -240,7 +284,6 @@ export class LoginCode {
     this.#way = way
   }
 
-  /** For `runLogin`: `stop` ends the program, and `wait` begins the time anew that it may wait for the user. */
   begin(login: AgentProcess, { stop, wait }: { stop: () => void; wait: () => void }): void {
     this.#run = { login, stop, wait }
     login.hear((said, from) => {
@@ -390,15 +433,36 @@ export function cleanEnv(extra: Record<string, string>, windows = isWindows): Re
   return { ...Object.fromEntries(inherited), ...extra }
 }
 
-/** What a reviewer gets beside: git shows it every commit as it is, never what `git replace` puts in its place. */
-export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> =>
-  readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}
+/**
+ * What an agent gets beside: its git asks nobody for a sign-in. That of a reviewer also shows every commit as it is, never
+ * what `git replace` puts in its place.
+ */
+export const envOf = ({ readOnly }: { readOnly: boolean }): Record<string, string> => ({
+  ...gitAsksNobody(),
+  ...(readOnly ? { GIT_NO_REPLACE_OBJECTS: '1' } : {}),
+})
 
-/** Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. */
+/** Why a program does not start now although it may a moment later: something holds its file, or the computer is full. */
+const FOR_A_MOMENT = new Set(['EBUSY', 'ETXTBSY', 'EAGAIN', 'EMFILE', 'ENFILE', 'ENOMEM'])
+
+/** Why a program that was started does not run, `null` when it did or when it may only be slow or held for a moment. */
+export function whyItDoesNotRun(error: (Error & Partial<ExecFileException>) | null): string | null {
+  if (!error || error.killed || FOR_A_MOMENT.has(String(error.code))) return null
+  // Not the words of the program, which are in the message too: nobody knows what is in them.
+  if (typeof error.code === 'number') return `it ended with ${error.code}`
+  return error.signal ? `it ended with ${error.signal}` : error.message
+}
+
+/**
+ * Where a CLI is and the version it says, `null` when it is not installed or the chosen program is gone. One that is there
+ * but does not run, like the half of a file, throws with why. Of one that may only be slow or held for a moment, like
+ * while a virus scanner looks at a new program, nothing is known: it has no version, and nobody hears that it is broken.
+ */
 export async function detectCli(
   name: string,
   chosen: string | null = null,
   places: string[] = [],
+  timeout = 15_000,
 ): Promise<{ path: string; version: string | null } | null> {
   let path: string
   try {
@@ -406,10 +470,17 @@ export async function detectCli(
   } catch {
     return null
   }
-  const said = await new Promise<string>((resolve) =>
-    execFile(path, ['--version'], { timeout: 15_000, env: cleanEnv({}) }, (_, stdout) => resolve(String(stdout ?? ''))),
-  )
-  return { path, version: /\d+\.\d+\.\d+[\w.-]*/.exec(said)?.[0] ?? null }
+  const { error, stdout } = await new Promise<{ error: ExecFileException | null; stdout: string }>((resolve) => {
+    try {
+      execFile(path, ['--version'], { timeout, env: cleanEnv({}) }, (error, stdout) => resolve({ error, stdout }))
+    } catch (error) {
+      resolve({ error: error as ExecFileException, stdout: '' }) // like a file that something holds, or a damaged one
+    }
+  })
+  const version = /\d+\.\d+\.\d+[\w.-]*/.exec(stdout)?.[0] ?? null
+  const why = version ? null : whyItDoesNotRun(error)
+  if (why) throw new Error(why)
+  return { path, version }
 }
 
 /**

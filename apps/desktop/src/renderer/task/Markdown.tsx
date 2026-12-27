@@ -1,4 +1,4 @@
-import { type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
+import { askingPart, type Located, lastStatusJson, readStatus, STATUS_FENCE, type StatusSection } from '@vecdo/protocol'
 import { createContext, isValidElement, memo, type ReactNode, useContext, useMemo, useState } from 'react'
 import ReactMarkdown, { type Components, defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -326,9 +326,11 @@ function componentsFor(
       // Where the task stands, which the agent ends its answer with: a checklist. Half written, it is not shown yet;
       // whole but not a status, it is shown as it was written.
       if (language === STATUS_FENCE) {
-        // What the user decides shows apart, in the card of what is left to them, when the chat has one for it. What
-        // the agent handed over stays here, also when the card has no other point left.
-        const status = readStatus(text)?.filter(({ kind }) => !decideApart || kind !== 'decide')
+        // What asks the user shows apart, in the card of what is left to them, when the chat has one for it. What is only
+        // a note for them stays here, and so does what the agent handed over, also when no other point is left.
+        const status = readStatus(text)?.flatMap((section) => {
+          return decideApart && section.kind === 'decide' ? (askingPart(section, false) ?? []) : section
+        })
         if (status) return <Status status={status} json={text} onReply={onReply} />
         if (!text.trimEnd().endsWith('}')) return <StatusComing />
       }

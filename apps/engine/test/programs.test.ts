@@ -64,6 +64,7 @@ const ALLOWED = [/^systemProgram\(.+\)$/, /^program\('(git|gh|docker)'\)$/, /^gi
 const REVIEWED: Record<string, Record<string, string>> = {
   'adapters/antigravity.ts': { file: 'the CLI by the whole path that findCli found, or the fake of a test' },
   'adapters/codex.ts': { command: 'the CLI by the whole path that findCli found, or the fake of a test' },
+  'adapters/codex-sign-in.ts': { file: 'the same CLI, which adapters/codex.ts gives it' },
   'agent-process.ts': {
     file: 'what a guard starts, by its whole path, or the CLI by the whole path that findCli found',
     path: 'the CLI by the whole path that findCli found',
@@ -93,6 +94,7 @@ const REVIEWED: Record<string, Record<string, string>> = {
   'secrets.ts': { helper: 'the helper of Windows by its whole path' },
   'task-tools.ts': { shell: 'the shell of inShell or PowerShell of inPowerShell, maybe in a job of the helper' },
   'terminals.ts': { file: 'the shell of the user by its whole path (userShell)' },
+  'trash.ts': { helper: 'the helper of Windows by its whole path' },
   'watchers.ts': { cli: "gh by program('gh'), or the fake of a test" },
   'windows-helper.ts': { helper: 'the helper of Windows by its whole path' },
 }
@@ -118,10 +120,14 @@ const PROGRAM_NAMES = new Set([
 ])
 
 /**
- * The files that read the commands of agents, to ask about them or to show in Vecdo what one would open in another app
- * (`open-here.ts`), with the names of programs in them: they start none.
+ * The files that read the commands of agents, to ask about them, to say what becomes of them with full permission
+ * (`full-permission.ts`), to show in Vecdo what one would open in another app (`open-here.ts`) or to tell whether one can
+ * be tried in the guard first (`tried.ts`), with the names of programs in them: they start none.
  */
-const READS_COMMANDS = new Set(['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts'])
+const READS_COMMANDS = new Set([
+  ...['open-here.ts', 'policy.ts', 'shell.ts', 'databases.ts', 'secret-paths.ts', 'full-permission.ts'],
+  ...['powershell.ts', 'tried.ts'],
+])
 
 test('the engine starts no program by its name, only by a whole path', () => {
   const problems: string[] = []

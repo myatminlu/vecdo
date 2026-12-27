@@ -66,8 +66,9 @@ export function KeptForUndo({
       <SettingsList label="Kept for Undo">
         {list.length === 0 && (
           <p className={own.empty}>
-            Nothing is kept now. Before a command that you allowed deletes files or git history, and before one changes
-            the tables of a database on this computer or deletes from it, Vecdo keeps them here for {BACKUP_DAYS} days.
+            Nothing is kept now. Before a command that you allowed, or that runs with full permission, deletes files or
+            git history, and before one changes the tables of a database on this computer or deletes from it, Vecdo
+            keeps them here for {BACKUP_DAYS} days.
           </p>
         )}
         {list.map((backup) => {

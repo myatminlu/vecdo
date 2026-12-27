@@ -66,9 +66,13 @@ export interface Bridge {
   /**
    * Where the engine listens, started first when it does not run. An engine of another version, like one that still runs
    * after an update, is started again with this one, unless it runs turns: then `otherVersion` says how many, and only
-   * `restart` starts it again.
+   * `restart` starts it again. `notStarted`: why it did not start, in words for the user, and where its log is.
    */
-  engine(restart?: boolean): Promise<{ url: string; token: string } | { otherVersion: number | null }>
+  engine(
+    restart?: boolean,
+  ): Promise<
+    { url: string; token: string } | { otherVersion: number | null } | { notStarted: { why: string; log: string } }
+  >
   /** The device of this app, whose key proves that an answer comes from the user. */
   device: DeviceBridge
   /** A folder the user picks, `null` when they cancel. */
@@ -137,6 +141,11 @@ export interface Bridge {
    * of an administrator. `null`: this computer cannot.
    */
   lidAwake(on?: boolean): Promise<boolean | null>
+  /**
+   * Whether Vecdo starts with Windows, in the notification area and without its window, and with `on` that it should.
+   * `null` where the app does not do that itself: elsewhere the engine does (`service.get`).
+   */
+  startAtLogin(on?: boolean): Promise<boolean | null>
   /** The theme the user chose, for what macOS draws itself: the menus, the dialogs and the window behind the page. */
   theme(choice: ThemeChoice): void
   /**
@@ -173,7 +182,7 @@ export interface Bridge {
      * many tasks run when it does not, yet: with `ask` it then does not, with `idle` it waits until they are done.
      */
     restart(when: RestartWhen): Promise<number>
-    /** Closes the note that says that Vecdo was updated. */
+    /** Closes the note that says that Vecdo was updated, or that it was not. */
     closeNote(): void
   }
   platform: string
