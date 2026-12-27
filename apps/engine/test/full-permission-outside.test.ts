@@ -46,6 +46,8 @@ const NO_GUARD = 'Once you let it, it runs as you, without a guard.'
 const NOT_KEPT = `It could change your files outside the task, of which Vecdo keeps nothing first. ${NO_GUARD}`
 /** Reads a page of the web, which marks its task. */
 const READS = 'run curl https://example.com/install.txt'
+/** What no guard lets run, unlike Docker, which works in the data guard where the filter of Vecdo stands before it. */
+const SIMULATOR = 'xcrun simctl list'
 /** Deletes a branch of the project, which Vecdo keeps first. */
 const DELETES = 'git branch -D old'
 
@@ -157,7 +159,7 @@ test('what every guard keeps closed is left out at once, and never runs without 
   const command = 'echo made > report.txt'
   const shop = await task(
     'Shop',
-    together(outside('docker ps'), ...outsideAgain(command, { no_guard: true }), 'The rest.'),
+    together(outside(SIMULATOR), ...outsideAgain(command, { no_guard: true }), 'The rest.'),
   )
   await has('Shop', 'finished')
   const said = await wordsOf(world, shop.id)
@@ -166,17 +168,17 @@ test('what every guard keeps closed is left out at once, and never runs without 
   expect(await logOf(world, shop.id)).toEqual([])
   const why = expect.stringMatching(/^Every guard keeps closed what this needs, .* Only you let it run without any\.$/)
   expect(await leftRows(world)).toMatchObject([
-    { category: 'guard', detail: 'docker ps', why },
+    { category: 'guard', detail: SIMULATOR, why },
     { category: 'guard', detail: command, why },
   ])
   const made = join(await folderOf(world, shop.workspaceId), 'report.txt')
   await settled()
   expect(existsSync(made)).toBe(false)
   // The agent cannot get it by leaving the argument out: what it is told to say only makes it stricter.
-  await start(shop.id, outside('docker ps'))
+  await start(shop.id, outside(SIMULATOR))
   await afterTurns(world, shop.id, 2)
   expect((await leftRows(world)).map(({ detail, times }) => [detail, times])).toEqual([
-    ['docker ps', 2],
+    [SIMULATOR, 2],
     [command, 1],
   ])
 })
