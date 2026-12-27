@@ -213,7 +213,14 @@ export class TheirWords {
         answered: this.#answered(newest),
         what: `A step of a task: ${step.titles.map((title) => title.replace(/\?$/, '')).join(', ')}`,
         exact: withoutSecrets(this.#store.hides(chatId, step.line)),
-        facts: this.#facts(turn, step, { counts, written, done, newest: newest.at }),
+        facts: [
+          ...this.#facts(turn, step, { counts, written, done, newest: newest.at }),
+          ...(this.#mayAnswerAnother(newest)
+            ? [
+                'A question of an agent waited in that chat when the owner wrote their newest words. Whether these answer that, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.',
+              ]
+            : []),
+        ],
         from: step.order?.at ?? null,
       },
       this.#own(turn),
@@ -329,17 +336,32 @@ export class TheirWords {
     return chatId === this.#store.getBot().chatId ? '[to Vecdo Bot] ' : '[in the main chat of the task] '
   }
 
-  /** What an agent had said when they wrote their newest words, which may only be "yes". */
-  #answered({ id, chatId, seq }: Said): string | null {
-    // A message into a turn that ran has its own id, and what its agent had said until then is what they had read.
-    const turnId = this.#store.findTurn(id) ? id : null
-    const quote = turnId && this.#store.quoteOf(turnId)
+  /**
+   * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
+   * wanted and that nobody was asked about is nothing that they answered.
+   */
+  #answered(newest: Said): string | null {
+    const { chatId, seq } = newest
+    if (this.#mayAnswerAnother(newest)) return null
+    const quote = this.#quoteOf(newest)
     const last = this.#store.getChat(chatId).lastTurn
     const before = seq === undefined ? [] : this.#store.wroteBefore(chatId, seq)
     const said = quote
       ? quote.text
-      : (before.findLast(({ by }) => by === 'agent')?.text ?? (last && this.#store.saidBefore(last, 1).at(-1)))
+      : (before.findLast(({ by, asked }) => by === 'agent' && !asked)?.text ??
+        (last && this.#store.saidBefore(last, 1).at(-1)))
     return said ? withoutSecrets(said).trim().slice(-ANSWER) : null
+  }
+
+  /** What they replied to with a message. One into a turn that ran has its own id, and replies to nothing. */
+  #quoteOf({ id }: Said) {
+    return this.#store.findTurn(id) ? this.#store.quoteOf(id) : null
+  }
+
+  /** Whether a question waited in the chat when they wrote there, which their "yes" may be about: that nobody knows. */
+  #mayAnswerAnother(one: Said): boolean {
+    // Their answer to a question itself has that beside it.
+    return one.seq !== undefined && !this.#quoteOf(one) && this.#store.waitedAt(one.chatId, one.at)
   }
 
   #facts(

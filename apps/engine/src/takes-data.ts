@@ -14,6 +14,7 @@ const MIGRATION =
 const BESIDE = /\.(mdx?|txt|mako|ini|png|svg|snap)$|(^|\/)(\.gitkeep|migration_lock\.toml)$|(^|\/)meta\/[^/]*\.json$/i
 /** The whole of a database as it is to be, which a tool brings about by itself: what is not in it any more goes. */
 const SCHEMA = /(^|\/)schema\.(prisma|rb)$|\.prisma$/i
+const SQL = /\.sql$/i
 /** More of them at once, or a longer one, nobody has looked at one by one. */
 const MOST = 30
 const LONGEST = 200_000
@@ -34,27 +35,38 @@ export async function takesData(parts: {
     (path) => MIGRATION.test(path) && !BESIDE.test(path) && head.has(path) && !SCHEMA.test(path),
   )
   if (schemas.length + changed.length > MOST) return `${changed.length} files that change a database`
-  for (const path of schemas) {
+  // Some tools bring about what a file of SQL says too, so one that was there may only grow.
+  for (const path of [...schemas, ...all.filter((path) => SQL.test(path))]) {
     if (!parted.has(path)) continue
-    const after = head.has(path) ? new Set(linesOf(await textAt(path, 'head'))) : new Set()
-    if (linesOf(await textAt(path, 'parted')).some((line) => !after.has(line))) return path
+    const after = head.has(path) ? linesOf(await textAt(path, 'head'), path) : []
+    if (!onlyGrew(linesOf(await textAt(path, 'parted'), path), after)) return path
   }
   for (const path of changed) {
     const text = await textAt(path, 'head')
-    if (text.trim() !== '' && !(/\.sql$/i.test(path) && text.length <= LONGEST && onlyAdds(text))) return path
+    if (text.trim() !== '' && !(SQL.test(path) && text.length <= LONGEST && onlyAdds(text))) return path
   }
   return null
 }
 
-/** The lines of a schema that say something, however they are set. */
-const linesOf = (text: string): string[] =>
-  text.split('\n').flatMap((line) => {
-    const plain = line
-      .replace(/\/\/.*$/, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-    return plain === '' ? [] : [plain]
-  })
+/** The lines of a schema that say something, however they are set, and whether another one comes after them or not. */
+const linesOf = (text: string, path: string): string[] =>
+  text
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .split('\n')
+    .flatMap((line) => {
+      const plain = (SQL.test(path) ? line.replace(/^\s*--.*$/, '') : line.replace(/\/\/.*$/, ''))
+        .replace(/\s+/g, ' ')
+        .replace(/[ ,]+$/, '')
+        .trim()
+      return plain === '' ? [] : [plain]
+    })
+
+/** Whether all lines of before are still there, in their order: a column that two tables had may be gone from one. */
+function onlyGrew(before: string[], after: string[]): boolean {
+  let at = 0
+  for (const line of after) if (line === before[at]) at++
+  return at === before.length
+}
 
 /** What stands for a text and for a name in quotes. */
 const TEXT = "''"
@@ -83,7 +95,7 @@ const ALTER = [
 ]
 /** Where a word of `ELSE` only says what comes later, or is part of what is added. */
 const HARMLESS =
-  /\bon (?:delete|update) (?:cascade|restrict|set null|set default|no action|current_timestamp)\b|\bon conflict [^;]{0,300}?\bdo nothing\b|\bdrop (?:not null|default)\b/g
+  /\bon (?:delete|update) (?:cascade|restrict|set null|set default|no action|current_timestamp)\b|\bon conflict (?:(?!\bdo\b)[^;]){0,300}?\bdo nothing\b|\bdrop (?:not null|default)\b/g
 /** What does something else, also in the middle of a statement: not every database needs a sign between two of them. */
 const ELSE =
   /\b(?:drop|delete|truncate|update|merge|replace|rename|modify|change|exec|execute|call|do|perform|select|with|copy|load|grant|revoke|owner|disable|attach|detach|go|using|function|procedure|trigger|rule|view)\b/
@@ -95,7 +107,10 @@ export function onlyAdds(sql: string): boolean {
     statements?.every((statement) => {
       if (ELSE.test(statement.replace(HARMLESS, ' '))) return false
       const [, does] = ALTERS.exec(statement) ?? []
-      if (does !== undefined) return partsOf(does).every((part) => ALTER.some((one) => one.test(part)))
+      // One in the middle is another statement, in a database that needs no sign before it.
+      const parts = does === undefined ? [statement] : partsOf(does)
+      if (parts.some((part) => /.\balter\b/.test(part))) return false
+      if (does !== undefined) return parts.every((part) => ALTER.some((one) => one.test(part)))
       return ADDS.some((one) => one.test(statement))
     }) ?? false
   )
@@ -112,6 +127,8 @@ function statementsOf(sql: string): string[] | null {
   for (const { 0: part, index } of sql.matchAll(parts)) {
     // A star after it would begin a comment that is none, or that some databases run.
     if (part === '/' && sql[index + 1] === '*') return null
+    // Some databases read a comment in a comment, and others not, so where this one ends nobody knows.
+    if (part.startsWith('/*') && part.includes('/*', 2)) return null
     // Not every database takes a comment without a space, so what stands in it may run. Drizzle has a sign of its own.
     if (part.startsWith('--') && !/^--+(?:\s|$)|^--> statement-breakpoint\s*$/.test(part)) return null
     if (part.startsWith('--') || part.startsWith('/*')) plain += ' '

@@ -389,6 +389,10 @@ test('what takes data away is no part of it: no revert brings that back', async 
     'ALTER TABLE users ADD COLUMN cart int DEFAULT 1 --1; DROP TABLE users;',
     'CREATE INDEX a ON users (name);--> DROP TABLE users;',
     'ALTER TABLE users MODIFY age smallint;',
+    '/* a /* b */ c */ CREATE TABLE a (id int);',
+    'INSERT INTO a (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = 2 ON CONFLICT DO NOTHING;',
+    'ALTER TABLE a ADD b int ALTER TABLE users ALTER COLUMN age smallint;',
+    'CREATE TABLE a (id int) ALTER TABLE users ALTER COLUMN age smallint;',
     // It does not end, so what it says nobody can tell.
     "INSERT INTO users (name) VALUES ('a",
   ])
@@ -429,6 +433,26 @@ test('what takes data away is no part of it: no revert brings that back', async 
   expect(await files({ [schema]: [model, null] })).toBe(schema)
   expect(await files({ [schema]: [model, `${model}model Cart {\n  id Int @id\n}\n`] })).toBeNull()
   expect(await files({ [schema]: [null, model] })).toBeNull()
+  // So is a file of SQL that says what the database is to be: it may only grow.
+  const tables = 'supabase/schemas/shop.sql'
+  const users = 'create table users (\n  id int,\n  email text\n);\n'
+  const carts = 'create table carts (\n  id int,\n  email text\n);\n'
+  const grown = users.replace('email text', 'email text,\n  cart int')
+  expect(
+    await files({ [tables]: [users + carts, `-- The shop\n${grown}${carts}create table prices (id int);\n`] }),
+  ).toBeNull()
+  for (const less of [
+    users,
+    carts,
+    users + carts.replace(',\n  email text', ''),
+    users.replace(',\n  email text', '') + carts,
+    users.replace('  email text', '  -- email text') + carts,
+    users.replace('  email text', '  /*\n  email text\n  */') + carts,
+    users.replace('email text', 'email int') + carts,
+    '',
+    null,
+  ])
+    expect(await files({ [tables]: [users + carts, less] }), String(less)).toBe(tables)
   // What the pull request does not touch is not looked at, and too much of it nobody has looked at.
   expect(
     await files({ [sql]: ['DROP TABLE users;', 'DROP TABLE users;'], 'login.ts': [null, 'dropTable()'] }),

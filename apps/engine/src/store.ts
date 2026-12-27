@@ -497,10 +497,10 @@ const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'de
     .filter(Boolean)
     .join('\n')
 
-/** What was written in a chat until its event `last`. `goesOn`: what an agent writes next belongs to the text before. */
+/** What was written in a chat until its event `last`. `goesOn`: the text to which what an agent writes next belongs. */
 interface WroteIn {
   last: number
-  goesOn: boolean
+  goesOn: number | null
   all: Wrote[]
 }
 /** So many orders to finish everything are remembered, more than are given while their words count. */
@@ -5344,22 +5344,20 @@ export class Store {
 
   #addWrote(known: WroteIn, { seq, turnId, event }: Pick<ChatEvent, 'seq' | 'turnId' | 'event'>): void {
     known.last = seq
-    const last = known.all.at(-1)
     if (event.type === 'text.delta') {
       // One text until the next message, in one that is new, as what was read of the one before counts no more.
-      if (known.goesOn && last) known.all[known.all.length - 1] = { ...last, text: last.text + event.text }
-      else known.all.push({ seq, by: 'agent', text: event.text })
-      known.goesOn = true
+      const last = known.goesOn === null ? undefined : known.all[known.goesOn]
+      if (known.goesOn !== null && last) known.all[known.goesOn] = { ...last, text: last.text + event.text }
+      else known.goesOn = known.all.push({ seq, by: 'agent', text: event.text }) - 1
       return
     }
     if (event.type === 'decision.asked') {
-      known.goesOn = false
       const asked = this.#db.select().from(decisions).where(eq(decisions.id, event.decisionId)).get()
-      known.all.push({ seq, by: 'agent', text: asked ? askedIn(asked) : event.title })
+      known.all.push({ seq, by: 'agent', text: asked ? askedIn(asked) : event.title, asked: true })
       return
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return
-    known.goesOn = false
+    known.goesOn = null
     if ((event.byTask || event.byBot) && !event.byVoice) known.all.push({ seq, by: 'agent', text: event.text })
     const id = event.type === 'message.added' ? event.id : turnId
     if (isOwners(event) && !event.byVoice && this.isGranted(wordsSubject(id, event.text)))
@@ -5400,8 +5398,24 @@ export class Store {
       .orderBy(desc(decisions.createdAt))
       .limit(WROTE_TURNS)
       .all()
-      .map((one) => ({ seq: 0, by: 'agent' as const, text: askedIn(one) }))
-    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: false, all: [...asked, ...answers] }
+      .map((one) => ({ seq: 0, by: 'agent' as const, text: askedIn(one), asked: true as const }))
+    return { last: first?.seq ? first.seq - 1 : (end?.seq ?? 0), goesOn: null, all: [...asked, ...answers] }
+  }
+
+  /**
+   * Whether something that an agent asked still waited in a chat at this time, also a permission: then nobody knows
+   * whether a "yes" that the user wrote there answers that or a text beside it. What nobody was asked waited for nothing.
+   */
+  waitedAt(chatId: string, at: number): boolean {
+    const open = or(isNull(decisions.answeredAt), gte(decisions.answeredAt, at))
+    // Of one that was dropped nobody wrote down when, but none waits longer than its turn, unless a pause holds it.
+    const runs = or(eq(decisions.status, 'held'), isNull(turns.endedAt), gte(turns.endedAt, at))
+    const found = this.#db
+      .select({ id: decisions.id })
+      .from(decisions)
+      .innerJoin(turns, eq(turns.id, decisions.turnId))
+      .where(and(eq(decisions.chatId, chatId), lte(decisions.createdAt, at), open, runs))
+    return found.limit(1).get() !== undefined
   }
 
   eventAt(chatId: string, seq: number): ChatEvent | undefined {

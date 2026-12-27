@@ -108,6 +108,7 @@ function setup({
     quoteOf: () => null,
     saidBefore: ({ chatId }: { chatId: string }) => said[chatId] ?? [],
     wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+    waitedAt: () => false,
     startOf: () => null,
     passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
     hides: (_chat: string, text: string) => text,
@@ -762,6 +763,27 @@ test('a question of its agent that they answered in their app counts as what the
   await afterTurns(world, shop.id, 1)
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: `${question} — ခွင့်ပြုတယ်` }])
   expect(checks()[0]?.text).toContain(`[to this question of an agent: “${question}”] ခွင့်ပြုတယ်`)
+})
+
+test('a "yes" to what an agent asked is no yes to the step that was left out after it', async () => {
+  const world = await free()
+  const { plan, checks, client, idOf } = world
+  const question = 'Should the button be blue?'
+  plan.checks = [REFUSED, REFUSED]
+  const shop = await writes(world, 'Shop', 'Make a button.', [question, `run ${DEPLOY}`])
+  expect(await leftRows(world)).toMatchObject([{ detail: DEPLOY }])
+  plan.tasks.set('yes', uses(`run ${DEPLOY}`))
+  await client().write({
+    ...{ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' },
+  })
+  await afterTurns(world, shop.id, 2)
+  const given = checks().at(-1)?.text ?? ''
+  const answered = given.slice(given.indexOf('# ANSWERED'), given.indexOf('# OWNER'))
+  expect(checks()).toHaveLength(2)
+  expect(answered).toContain(question)
+  expect(answered).not.toContain(DEPLOY)
+  expect(answered).not.toContain('Allow')
+  expect(await logOf(world, shop.id)).toEqual([])
 })
 
 test('a page that its agent reads wants a deploy: words from before do not stand for that, and new ones do', async () => {

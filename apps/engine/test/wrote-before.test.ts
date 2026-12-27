@@ -63,6 +63,23 @@ function setup() {
     await their.ask(of, { line: 'vercel deploy --prod', kinds: ['deploy'], titles: ['Deploy?'], named: null })
     return asked.mock.calls.at(-1)?.[1].words.at(-1)?.text
   }
+  /** With what the check compares these words then: what they answered, and whether that may have been another thing. */
+  const answered = async (of: Turn) => {
+    await newest(of)
+    const told = asked.mock.calls.at(-1)?.[1] as unknown as { answered: string | null; facts: string[] }
+    return [told.answered, told.facts.some((fact) => fact.startsWith('A question of an agent waited'))]
+  }
+  /** A step that its agent wants, which waits for an answer, or which nobody is asked about. */
+  const step = (of: Turn, waits: boolean) => {
+    const id = randomUUID()
+    const wants = {
+      ...{ id, category: 'command', title: 'Deploy?', detail: 'vercel deploy --prod', multiple: false },
+      options: [{ label: 'Allow' }],
+    }
+    if (waits) store.addDecision({ ...of, accountId }, wants as never)
+    else store.addUnasked({ ...of, accountId }, wants as never, 'Left out', () => ({ why: 'It is theirs.', way: null }))
+    return id
+  }
   /** Whether Vecdo Bot may resume everything at once by what the user wrote in a turn, or a card asks them first. */
   const resumes = (of: Turn) =>
     new OwnerGate({ store, carries: () => null, fromTerminal: () => false }).asked(of, {
@@ -75,7 +92,7 @@ function setup() {
       ...{ id: randomUUID(), category: 'question', title, detail, multiple: false },
       options: [{ label: 'Later', description: choice }],
     } as never)
-  return { store, chatId, turn, add, newest, later, resumes, question }
+  return { store, chatId, turn, add, newest, later, resumes, question, answered, step }
 }
 
 /** The point is shown as what an agent wrote, and only the answer to it as theirs. */
@@ -212,6 +229,46 @@ test('what an agent asked in a question is its own words, also many days later',
       )
       expect(resumes(turn(`I read this. ${asked} Thank you.`, FINISHED)), asked).toBe('card')
     }
+  }
+})
+
+test('a "yes" answers the text of an agent, and no step that nobody was asked about', async () => {
+  const blue = 'Should the button be blue?'
+  const { store, turn, add, later, answered, step } = setup()
+  const runs = turn('Make a button', text(blue))
+  step(runs, false)
+  later(MINUTE)
+  add(runs, 'yes')
+  expect(await answered(runs)).toEqual([blue, false])
+  // Nor where it wrote on after that, or its turn is over.
+  store.append(runs, text('It is blue. And round?'))
+  step(runs, false)
+  store.append(runs, text(' I test it.'))
+  step(runs, false)
+  store.append(runs, FINISHED)
+  expect(await answered(turn('yes'))).toEqual(['It is blue. And round? I test it.', false])
+})
+
+test('while a question waited nobody knows what a "yes" beside it was about, so it asks for nothing', async () => {
+  for (const waits of ['question', 'step'] as const) {
+    const { store, turn, add, later, answered, step, question } = setup()
+    const runs = turn('Make a button', text('Deploy the shop to production now?'))
+    if (waits === 'step') step(runs, true)
+    else question('Should the button be blue?', '', 'It is the colour of the shop.')(runs)
+    later(MINUTE)
+    add(runs, 'yes')
+    expect(await answered(runs), waits).toEqual([null, true])
+    // Once it has its answer, or its turn is over without one, the next words are about the text again.
+    const [asks] = store.listDecisions({ status: 'waiting' })
+    store.answerDecision(asks?.id ?? '', 'Later', 'vecdo')
+    later(MINUTE)
+    store.append(runs, text('Shall I deploy it?'))
+    add(runs, 'yes')
+    expect(await answered(runs), waits).toEqual(['Shall I deploy it?', false])
+    step(runs, true)
+    store.append(runs, FINISHED)
+    later(MINUTE)
+    expect((await answered(turn('yes')))[1], waits).toBe(false)
   }
 })
 

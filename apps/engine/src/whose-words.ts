@@ -75,6 +75,8 @@ export interface Wrote {
   seq: number
   by: 'user' | 'agent'
   text: string
+  /** What an agent asked with an answer of its own, or a step that it wanted: no text that a message answers. */
+  asked?: true
 }
 
 /** Between a point of an agent and the answer to it, as the app writes both in one line. */
