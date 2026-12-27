@@ -225,21 +225,30 @@ test('what it waits for is told after a stop and after a restart, once, with why
 })
 
 test('an idea of its own starts nothing: a new task goes on with something of the owner', async () => {
-  const { tell, plan, clock, chatNamed, has, log, chat, botInputs, project } = await world()
+  const { tell, plan, clock, chatNamed, has, log, chat, told, wakesOf, project } = await world()
   await tell('Build the shop', uses(begins(project, 'Shop', 'Build the shop'), tool('write_todo', { text: TODO })))
-  await has('Shop', 'finished')
+  await told('task.finished Shop')
+  const waited = () => wakesOf().flatMap(({ waited = [] }) => waited).length
+  /** Until no turn of the bot runs: what the owner writes meanwhile would be a word of theirs in that one. */
+  const rests = async (is = () => {}) => {
+    const count = (type: string) => chat.events.filter(({ event }) => event.type === type).length
+    await vi.waitFor(() => {
+      is()
+      expect(count('turn.finished') + count('turn.failed')).toBe(count('turn.started'))
+    }, PATIENTLY)
+    await settled()
+  }
   /** It is woken by itself, and does this then. */
   const wakes = async (...does: string[]) => {
-    const before = botInputs().length
-    await settled()
+    const before = waited()
+    await rests()
     await tell('Remind me', tool('wake_me_when', { at: localTime(Date.now() + HOUR), why: 'Go on.' }))
     plan.bot.push(uses(...does))
     clock.ahead += 2 * HOUR
-    await vi.waitFor(() => {
-      expect(botInputs().length).toBeGreaterThan(before + 1)
+    await rests(() => {
+      expect(waited()).toBe(before + 1)
       expect(plan.bot).toEqual([])
-    }, PATIENTLY)
-    await settled()
+    })
   }
   await wakes(begins(project, 'An idea', 'Rewrite all of it in another language'))
   expect(textOf(chat.events)).toContain('The owner wrote nothing in this turn')
