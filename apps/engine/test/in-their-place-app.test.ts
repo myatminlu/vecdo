@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { EngineClient } from '@vecdo/client'
 import type { Turn } from '@vecdo/protocol'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 import { terminalSigner } from '../src/device-key.ts'
 import { InTheirPlace } from '../src/in-their-place.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import { connect, isEnd } from './helpers.ts'
 import { agreed, PATIENTLY, type Script, says, setup, type World, windowOf } from './vecdo-bot-setup.ts'
 
@@ -159,4 +160,19 @@ test('what they wrote before still stands after a restart, by the words that the
   })
   expect(checks()[0]?.text).toContain('Call the second login Work.')
   expect(checks()[0]?.text).toContain('Go on.')
+})
+
+test('a repository that the bot clones opens no window for a sign-in, which is only for them', async () => {
+  const made = await world()
+  const clones = vi.spyOn(Workspaces.prototype, 'cloneProject').mockResolvedValue(made.project)
+  onTestFinished(() => clones.mockRestore())
+  const clone = { id: randomUUID(), url: 'https://shop.invalid/shop.git', path: '/tmp/shop' }
+  made.plan.checks = [agreed('Clone https://shop.invalid/shop.git')]
+  const cloned: Wanted = (place, turn) => place.do(turn, 'project.clone', clone)
+  const came = await wants(made, (params) => made.client().write(params), `Clone ${clone.url} please.`, cloned)
+  expect(came).toMatchObject({ because: { by: 'words' } })
+  expect(clones.mock.lastCall?.[1]).toEqual({ userAsked: false })
+  // The button of the app is pressed by somebody who is there.
+  await made.client().request('project.clone', { ...clone, id: randomUUID() })
+  expect(clones.mock.lastCall?.[1]).toEqual({ userAsked: true })
 })

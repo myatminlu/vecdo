@@ -391,7 +391,8 @@ class Connection implements Viewer, Speaker {
       },
       'project.add': (params) => workspaces.addProject(params),
       'project.computer': ({ id }) => workspaces.computer(id),
-      'project.clone': (params) => workspaces.cloneProject(params, { userAsked: true }),
+      // For the bot, which may do it while nobody is there, git opens no window for a sign-in: that is never its own.
+      'project.clone': (params) => workspaces.cloneProject(params, { userAsked: socket !== NO_SOCKET }),
       'project.list': () => workspaces.listProjects(),
       'github.repos': ({ refresh }) => github.repos(refresh),
       'project.repositories': ({ projectId, paths }) => workspaces.setRepositories(projectId, paths),
