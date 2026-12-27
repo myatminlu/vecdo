@@ -393,25 +393,36 @@ export function describeContext({ usedTokens, windowTokens }: { usedTokens: numb
   return `${tokens(usedTokens)} of ${tokens(windowTokens)} used, ${left}% left`
 }
 
+/** What putting a task into its folder, or taking it out again, did: the files of it that are said to the user. */
+type Done = { written: string[]; removed: string[]; failed?: { path: string; why: string }[] | undefined }
+
+/** The files that stayed as they were in the folder, each with why. */
+const failedLines = ({ failed = [] }: Done, what: string) =>
+  failed.length > 0 &&
+  [`${what}, so it is as it was there:`, ...failed.map(({ path, why }) => `  ${path}: ${why}`)].join('\n')
+
 /** What putting the changes of a task into its folder did. For the terminal and the screen. */
-export function describeApplied(
-  { written, removed }: { written: string[]; removed: string[] },
-  folder: string,
-): string {
-  if (written.length + removed.length === 0) return `${folder} has all changes of this task already.`
+export function describeApplied(done: Done, folder: string): string {
+  const { written, removed } = done
+  const failed = failedLines(done, `Could not be put into ${folder}`)
+  if (written.length + removed.length === 0) return failed || `${folder} has all changes of this task already.`
   const lines = [
     written.length > 0 && `Put into ${folder}: ${written.join(', ')}`,
     removed.length > 0 && `Removed from ${folder}: ${removed.join(', ')}`,
+    failed,
   ]
   return [...lines.filter(Boolean), dim('What the folder was before is kept in the history of Vecdo.')].join('\n')
 }
 
 /** What taking the changes of a task out of its folder again did. For the terminal and the screen. */
-export function describeTakenOut({ written, removed }: { written: string[]; removed: string[] }, folder: string) {
-  if (written.length + removed.length === 0) return `${folder} is as it was before already.`
+export function describeTakenOut(done: Done, folder: string): string {
+  const { written, removed } = done
+  const failed = failedLines(done, `Could not be put back into ${folder}`)
+  if (written.length + removed.length === 0) return failed || `${folder} is as it was before already.`
   const lines = [
     written.length > 0 && `Put back into ${folder} as before: ${written.join(', ')}`,
     removed.length > 0 && `Removed from ${folder}: ${removed.join(', ')}`,
+    failed,
   ]
   return lines.filter(Boolean).join('\n')
 }

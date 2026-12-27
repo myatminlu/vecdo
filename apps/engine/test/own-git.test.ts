@@ -334,6 +334,26 @@ test.skipIf(isWindows)('the first task of a computer without git gets it by itse
   expect(gitProgress()).toBeNull()
 })
 
+test.skipIf(isWindows)('a folder that came while a clone waited for git is not what a broken clone left', async () => {
+  const gate = Promise.withResolvers<void>()
+  const { get } = await servers(async (_, response) => {
+    response.writeHead(200)
+    response.write(UNPACKS.slice(0, 100))
+    await gate.promise
+    response.end(UNPACKS.slice(100))
+  })
+  const { client } = await setup({ git: release(), get, retryMs })
+  const path = join(temporaryFolder(), 'shop')
+  const cloned = client.request('project.clone', { id: randomUUID(), url: 'https://shop.invalid/shop.git', path })
+  const refused = expect(cloned).rejects.toThrow('is there already')
+  await vi.waitFor(async () => expect((await client.request('git.find', {})).getting).toBeGreaterThan(0))
+  mkdirSync(path)
+  writeFileSync(join(path, 'mine.txt'), 'Of the user\n')
+  gate.resolve()
+  await refused
+  expect(readFileSync(join(path, 'mine.txt'), 'utf8')).toBe('Of the user\n')
+})
+
 // The real file from its real address, on the Windows of the CI alone: it is 70 MB, and 426 MB once it is unpacked. The
 // git of that computer is hidden: from PATH, from where its installer puts it, and in the registry.
 test.runIf(isWindows && !!process.env.CI)(

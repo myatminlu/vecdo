@@ -5,9 +5,9 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
@@ -50,8 +50,8 @@ import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } fr
 import { needGit } from './install.ts'
 import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
 import {
-  createOwn,
   isOwnFolder,
+  linkOwn,
   makeOwnFolder,
   readItself,
   readOwn,
@@ -401,8 +401,11 @@ export class Workspaces {
     if (!CLONE_URL.test(url)) throw new RequestError('invalid', `This is not the address of a repository: ${url}`)
     if (!isAbsolute(path)) throw new RequestError('invalid', `Choose a whole path for the new folder: ${path}`)
     if (!existsSync(dirname(path))) throw new RequestError('not_found', `No folder ${dirname(path)}`)
-    if (existsSync(path)) throw new RequestError('invalid', `${path} is there already. Choose another name.`)
+    const taken = () => new RequestError('invalid', `${path} is there already. Choose another name.`)
+    if (existsSync(path)) throw taken()
     await this.#haveGit()
+    // Looked at again, as git may have come for minutes: what is there now is not what a broken clone left.
+    if (existsSync(path)) throw taken()
     try {
       await exec(gitProgram(), [...UNGUARDED_GIT, 'clone', '--quiet', '--', url, path], {
         env: { ...process.env, ...serverEnv({ userAsked }) },
@@ -1205,7 +1208,8 @@ export class Workspaces {
       }
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
       const done = await this.#write(project, history, take)
-      if (take.length > 0) {
+      // Not when nothing could be written: what was put in before can still be taken out then.
+      if (done.written.length + done.removed.length > 0) {
         const after = await this.#snapshot(project, history, `${workspace.name} was put into the folder`)
         // So that it can be taken out again.
         for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
@@ -1245,6 +1249,8 @@ export class Workspaces {
       if (conflicts.length > 0) return { written: [], removed: [], conflicts }
       const done = await this.#write(project, history, take)
       if (take.length > 0) await this.#snapshot(project, history, `${workspace.name} was taken out of the folder`)
+      // What could not be put back can still be, once what stood in its way is gone.
+      if (done.failed) return { ...done, conflicts: [] }
       for (const which of ['before', 'after']) await vecdoChanges(history, `${applied(workspace.id)}/${which}`)
       await git(history, 'update-ref', '-d', `${applied(workspace.id)}/after`)
       await git(history, 'update-ref', '-d', `${applied(workspace.id)}/before`)
@@ -1792,6 +1798,11 @@ export class Workspaces {
    * Writes files of Vecdo's history into the folder. `null` removes one. Only into folders of the folder itself: a link
    * on the way, also one that an agent made there, which the guard allows, would lead the files of the task elsewhere,
    * like into ~/Library/LaunchAgents. So when one is there, nothing is written, and the user is told.
+   *
+   * What is there goes only once the new one is whole and takes its place. One that cannot be written, like a link on a
+   * Windows that lets nobody make one, or any file on a full disk, stays as it was and is told with why (`failed`), and
+   * the others go on. First what is removed: on a disk that takes `A.md` for `a.md` the new name is the same file, and a
+   * file can come where the folder of removed ones was. Links last, as Windows asks what they lead to when it makes them.
    */
   async #write(project: Project, history: string, files: Written[]): Promise<Omit<Applied, 'conflicts'>> {
     const inside = files.filter(({ path }) => resolve(project.path, path).startsWith(`${project.path}${sep}`))
@@ -1805,27 +1816,36 @@ export class Workspaces {
     }
     const written: string[] = []
     const removed: string[] = []
-    for (const { path, sha, mode } of inside) {
+    const failed: NonNullable<Applied['failed']> = []
+    const step = ({ sha, mode }: Written) => (sha === null ? 0 : mode === LINK ? 2 : 1)
+    for (const { path, sha, mode } of inside.toSorted((a, b) => step(a) - step(b))) {
       const file = resolve(project.path, path)
-      if (sha === null) {
-        // The file itself, never what a link in its place leads to, and only in a folder of the folder.
-        if (isOwnFolder(dirname(file), project.path)) rmSync(file, { force: true })
-        removed.push(path)
-        continue
+      let emptied = false
+      try {
+        if (sha === null) {
+          // The file itself, never what a link in its place leads to, and only in a folder of the folder.
+          if (isOwnFolder(dirname(file), project.path)) rmSync(file, { force: true })
+          removed.push(path)
+          continue
+        }
+        const content = await blob(history, sha)
+        if (!makeOwnFolder(dirname(file), project.path, { mode: 0o755 })) {
+          throw new RequestError('invalid', 'its folder could not be made, or is a link now')
+        }
+        // Only a folder that is empty makes room for a file: one with something in it is the user's.
+        if (lstatSync(file, { throwIfNoEntry: false })?.isDirectory()) {
+          rmdirSync(file)
+          emptied = true
+        }
+        if (mode === LINK) linkOwn(file, content.toString(), project.path)
+        else writeOwn(file, content, { root: project.path, mode: mode === '100755' ? 0o755 : 0o644 })
+        written.push(path)
+      } catch (error) {
+        if (emptied) makeOwnFolder(file, project.path, { mode: 0o755 })
+        failed.push({ path, why: whyNotWritten(error, mode === LINK && sha !== null) })
       }
-      const content = await blob(history, sha)
-      if (!makeOwnFolder(dirname(file), project.path, { mode: 0o755 })) {
-        throw new RequestError(
-          'invalid',
-          `A folder of ${path} became a link, so Vecdo stopped putting files into the folder`,
-        )
-      }
-      rmSync(file, { force: true })
-      if (mode === LINK) symlinkSync(content.toString(), file)
-      else createOwn(file, content, mode === '100755' ? 0o755 : 0o644) // only as a new file, never through a link
-      written.push(path)
     }
-    return { written, removed }
+    return { written, removed, ...(failed.length > 0 ? { failed } : {}) }
   }
 
   /**
@@ -2478,6 +2498,20 @@ const LINK = '120000'
 
 /** A file to write into the folder, `sha: null` to remove it. */
 type Written = { path: string; sha: string | null; mode: string }
+
+/** Why a file of a task is not in the folder, or is still there, in words for the user. */
+function whyNotWritten(error: unknown, isLink: boolean): string {
+  const { code = '', syscall, message } = error as NodeJS.ErrnoException
+  if (['ENOSPC', 'EDQUOT'].includes(code)) return 'the disk is full'
+  if (['ENOTEMPTY', 'EEXIST', 'EISDIR', 'ERR_FS_EISDIR'].includes(code))
+    return 'a folder with other files is in its place'
+  if (isWindows && isLink && code === 'EPERM') {
+    return 'it is a link, and Windows lets only an administrator make one, or everybody once its Developer Mode is on'
+  }
+  if (HELD.includes(code)) return 'this computer does not allow it, or a program holds it'
+  // Of what the system says, like "EROFS: read-only file system, open '/…'", only why: which file it is, stands before it.
+  return syscall ? (message.split(', ')[0] ?? message) : message
+}
 
 /** Where Vecdo's history of a folder keeps the last apply of a task, as the folder before and after it. */
 const applied = (workspaceId: string) => `refs/vecdo/applied/${workspaceId}`

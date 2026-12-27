@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import {
+  chmodSync,
   closeSync,
   constants,
   fchmodSync,
@@ -13,6 +14,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeSync,
 } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
@@ -249,11 +251,60 @@ function writeOwnWith(
       rmSync(part, { force: true })
       return false
     }
-    renameOver(part, path)
+    takePlace(part, path)
     return true
   } catch (error) {
     rmSync(part, { force: true })
     throw error
+  }
+}
+
+/**
+ * Makes a link at `file` that says `target`, as `writeOwn` writes a file: what is there stays until the new link is
+ * made, also where this computer lets nobody make one, like a Windows without its Developer Mode.
+ */
+export function linkOwn(file: string, target: string, root: string): void {
+  const path = ownPath(file, root)
+  if (path === null) throw new Error(`${dirname(file)} is not where it should be, so Vecdo does not write there`)
+  const part = `${path}.${randomBytes(6).toString('hex')}.new`
+  try {
+    symlinkSync(target, part)
+    takePlace(part, path)
+  } catch (error) {
+    rmSync(part, { force: true }) // the link itself, never what it leads to
+    throw error
+  }
+}
+
+/**
+ * Moves the new file or link `from` into the place of `to`, which stays as it is when that fails. Windows moves nothing
+ * over a link to a folder or a file that is only to read, so there these step aside first, under a name next to them,
+ * and come back when it fails. An engine that ends in the middle leaves the new one or the old one under such a name
+ * (`.new`, `.old`), and never neither: nothing removes these later, as they are in a folder that may be the user's.
+ */
+function takePlace(from: string, to: string): void {
+  const there = process.platform === 'win32' ? lstatSync(to, { throwIfNoEntry: false }) : undefined
+  if (!there || there.isDirectory() || (there.isFile() && there.mode & 0o200)) {
+    renameOver(from, to)
+    return
+  }
+  const aside = `${to}.${randomBytes(6).toString('hex')}.old`
+  renameOver(to, aside)
+  try {
+    renameInto(from, to)
+  } catch (error) {
+    try {
+      renameInto(aside, to)
+    } catch {
+      throw new Error(`${(error as Error).message}. What was there is now at ${aside}`)
+    }
+    throw error
+  }
+  try {
+    if (there.isFile()) chmodSync(aside, 0o600) // Windows removes no file that is only to read
+    rmSync(aside, { force: true })
+  } catch {
+    // Something holds the old one: the new one is in its place all the same.
   }
 }
 
