@@ -2164,8 +2164,9 @@ function windowsGuardThrough(
   network: GuardNetwork | null,
   sealed: { done: boolean },
 ): Guard {
-  // Nothing in it is looked at only and it has no filter of Docker, but the secrets of the command's own task are read.
-  const guard: Guard = (command, writable, more = [], logins = [], _looked, _docker, readable = []) => {
+  // It has no filter of Docker, but the secrets of the command's own task are read. What is looked at only is read as
+  // everything is; the git there is told of it (`safeTasks`).
+  const guard: Guard = (command, writable, more = [], logins = [], looked = [], _docker, readable = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -2233,7 +2234,10 @@ function windowsGuardThrough(
       sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    const environment = { ...withoutUpkeep(), ...(network ? networkEnvironment(network, helper) : {}) }
+    // Both tell git in the same variable, so the folders come after the upkeep there, which comes after what the user has.
+    const upkeep = withoutUpkeep()
+    const told = { ...upkeep, ...safeTasks([...writable, ...looked], upkeep) }
+    const environment = { ...told, ...(network ? networkEnvironment(network, helper) : {}) }
     const path = network?.bin ? [network.bin] : []
     const policy = { writable: open, closed, unreadable: named, environment, path }
     writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
@@ -2249,6 +2253,48 @@ function windowsGuardThrough(
     }
   }
   return guard
+}
+
+/**
+ * What tells git in the guard of Windows that the folders of the task are the user's own (`safe.directory`). Where Vecdo
+ * runs as an administrator, like without UAC, what it makes belongs to the group of the administrators. git takes that
+ * for its user's own, but in the guard nobody is in that group, and git refused every command in the folder of the task
+ * ("detected dubious ownership").
+ *
+ * Never `*` alone, nor any folder but those of tasks among `folders`: everywhere else git asks whose a folder is as before, so
+ * the settings of a repository of someone else start no program. The engine's own git, outside the guard, gets none of
+ * this: it still refuses a project that belongs to someone else, before a task of it can begin.
+ *
+ * In the variable of `git -c`, which every git reads, after what `env` has in it: what the user has (`withLongPaths`),
+ * and that git does no upkeep there (`withoutUpkeep`). Nothing where no folder is one of a task.
+ */
+export function safeTasks(folders: string[], env: NodeJS.ProcessEnv): Record<string, string> {
+  const tasks = [...new Set(folders.filter(isTaskFolder).map(realPath))]
+  if (tasks.length === 0) return {}
+  // Each with what is in it, like a repository that the agent makes there, which git takes since 2.46. As git names a
+  // folder on Windows, and in the quotes of a shell, which git takes off.
+  const quoted = tasks
+    .map((path) => path.split(sep).join('/').replaceAll("'", "'\\''"))
+    .flatMap((path) => [`'safe.directory=${path}'`, `'safe.directory=${path}/*'`])
+  return { GIT_CONFIG_PARAMETERS: [variable(env, 'GIT_CONFIG_PARAMETERS'), ...quoted].filter(Boolean).join(' ') }
+}
+
+/**
+ * Whether the engine made this folder for a task: a worktree among those of the tasks in its data folder, with no link on
+ * the way, of which the admin folder in the git folder of the project says that it is there. A `.git` file that something
+ * in the guard made or changed, so that it names the git folder of someone else, makes no such folder, nor does one in
+ * another folder that an agent writes there, like that of its account, which other tasks have too, or of its caches.
+ */
+function isTaskFolder(folder: string): boolean {
+  try {
+    const data = dataFolderOf(folder)
+    if (data === null || !isInside(join(data, 'workspaces'), folder) || !isWhereItShouldBe(folder)) return false
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+    return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder))
+  } catch {
+    return false // gone, or nothing that can be looked at
+  }
 }
 
 /** Where the programs of this computer itself are, which the proxy of Vecdo leaves to the programs. */
