@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { ChatEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { isTheirs } from '../src/asks.ts'
 import { fitting } from '../src/checker.ts'
@@ -10,11 +11,13 @@ import { answers, commit, DONE, git, MERGE, REPO, ran, second, shop } from './me
 import {
   agreed,
   another,
+  does,
   hands,
   LEFT_OUT,
   leftRows,
   PATIENTLY,
   RAN,
+  type Script,
   says,
   together,
   tool,
@@ -87,10 +90,14 @@ function setup({
     ownerWords: (id: string, most: number) => (words[id] ?? []).slice(-most),
     stoppedByUser: (id: string) => no[id] ?? 0,
     listDecisions: () => [],
-    saidBefore: () => [],
+    quoteAt: () => null,
+    waitedAt: () => false,
     wroteBefore: () => [],
     eventsOf: () =>
-      written.map((text, n) => ({ at: NOW - 60_000 + n, event: { type: 'message.added', id: `w${n}`, text } })),
+      written.map((text, n) => ({
+        ...{ at: NOW - 60_000 + n, seq: n + 1 },
+        event: { type: 'message.added', id: `w${n}`, text },
+      })),
     getPulls: () => ({ list: [], others: [] }),
     listLeftOut: () => [],
     passedByWords: () => [],
@@ -705,6 +712,40 @@ test('what is not an order, or is not clear, changes nothing', async () => {
   }
   expect(await does(`run ${world.whole()}`)).toContain(LEFT_OUT)
   expect(merged()).toEqual([])
+}, 180_000)
+
+test('a "yes" into a turn answers what the bot had just asked there, and not what it asked in the turn before', async () => {
+  const world = await ordered()
+  const { plan, chat, client, idOf, checks, get } = world
+  const offer = 'Two are left. Shall I finish everything now, with all merges and deploys?'
+  const names = 'I would call them Shop and Prices. Is that right?'
+  /** The check says yes wherever it is shown that offer as what they answered. */
+  const check: Script = (input, stopped) =>
+    answers(input.text.includes(offer) ? agreed('yes') : says('no', 'It is about the names.'))(input, stopped)
+  /** The bot asks for the names, and they write "yes" while it works, or reply so to what it had said before. */
+  const yes = (seq?: number): Script =>
+    async function* (input, stopped) {
+      yield { type: 'text.delta', text: names }
+      const has = (is: (event: ChatEvent) => boolean) =>
+        vi.waitFor(() => expect(chat.events.some(is)).toBe(true), PATIENTLY)
+      await has(({ seq: at, event }) => at > (seq ?? 0) && event.type === 'text.delta' && event.text.includes(names))
+      const id = randomUUID()
+      const message = { id, chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' }
+      await client().write({ ...message, ...(seq === undefined ? {} : { replyTo: { seq } }) })
+      await has(({ event }) => event.type === 'message.added' && event.id === id)
+      yield* does(tool('finish_everything', {}))(input, stopped)
+    }
+  await write(world, 'What is left?', answers(offer))
+  const seq = chat.events.findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
+
+  plan.checks.push(check)
+  expect(await write(world, 'First give the tasks better names', yes())).toContain('does not find in what the owner')
+  expect(checks().at(-1)?.text).toContain(names)
+  expect((await get()).order).toBeNull()
+  // With Reply it is about that offer, also while the bot works.
+  plan.checks.push(check)
+  expect(await write(world, 'And shorter names', yes(seq))).toContain(GIVEN)
+  expect(checks().at(-1)?.text).not.toContain(names)
 }, 180_000)
 
 test('with it too a red CI, a pull request of somebody else, and a new commit after the check do not go in', async () => {

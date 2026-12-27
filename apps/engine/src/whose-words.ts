@@ -1,4 +1,5 @@
 import { findStatus, type TextChip, type TurnEvent } from '@vecdo/protocol'
+import type { Store } from './store.ts'
 
 // What a message of the user has of an agent's words. Their app signs all that they send, but not all of it is theirs: an
 // answer in a card, or with Reply, has the point of the agent before it, like "Merge #12? — not yet", and what they copy
@@ -95,6 +96,21 @@ export function saidLast(before: readonly Wrote[]): { text: string | undefined }
     ({ waits }, n) => waits && !waits.theirs && (waits.until === null ? n > wrote : waits.until > from),
   )
   return isOpen ? null : { text: before[at]?.text }
+}
+
+/**
+ * What a message of the user answers, which may only be "yes": what they replied to, also with a message into a turn that
+ * ran, or else what an agent had written last in that chat, also in that turn. `chatId`: where that stands, because with
+ * Reply it may be of another task. `null`: nobody knows, because an agent asked something that they never answered.
+ */
+export function answersTo(
+  store: Pick<Store, 'quoteAt' | 'wroteBefore' | 'waitedAt'>,
+  { chatId, seq, at }: { chatId: string; seq: number; at: number },
+): { text: string | undefined; chatId: string } | null {
+  const quote = store.quoteAt(chatId, seq)
+  if (quote) return { text: quote.text, chatId: quote.chatId }
+  const said = saidLast(store.wroteBefore(chatId, seq))
+  return said && !store.waitedAt(chatId, at) ? { ...said, chatId } : null
 }
 
 /** Between a point of an agent and the answer to it, as the app writes both in one line. */

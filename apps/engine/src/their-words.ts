@@ -9,7 +9,7 @@ import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
-import { ownWords, quoted, saidLast, typedBy, type Whose, whoseWords } from './whose-words.ts'
+import { answersTo, ownWords, quoted, typedBy, type Whose, whoseWords } from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
 // asked for it in their own words, and is left out when they did not. This is where a step of a task finds that, like a
@@ -200,7 +200,7 @@ export class TheirWords {
     const before = this.#refused.get(key)
     if (before && this.#now() - before.at < NO_MS) return { why: before.why }
 
-    const answered = this.#answered(newest)
+    const answered = this.#answered(newest, chatId)
     const check = await this.#checker.asked(
       turn,
       {
@@ -332,15 +332,21 @@ export class TheirWords {
 
   /**
    * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
-   * wanted and that nobody was asked about is nothing that they answered.
+   * wanted and that nobody was asked about is nothing that they answered. `ofTask`: the chat of the step. What they
+   * replied to in the chat of another task is about that one, also where this one hears it, like in their main chat.
    */
-  #answered({ chatId, seq, at }: Said): { text: string | null; facts: string[] } {
+  #answered({ chatId, seq, at }: Said, ofTask: string): { text: string | null; facts: string[] } {
     // Their answer to a question itself has that beside it.
     if (seq === undefined) return { text: null, facts: [] }
-    // What they replied to, also with a message into a turn that ran.
-    const quote = this.#store.quoteAt(chatId, seq)
-    const said = quote ?? saidLast(this.#store.wroteBefore(chatId, seq))
-    if (!said || (!quote && this.#store.waitedAt(chatId, at)))
+    const said = answersTo(this.#store, { chatId, seq, at })
+    if (said && said.chatId !== ofTask && said.chatId !== chatId)
+      return {
+        text: null,
+        facts: [
+          'With their newest words the owner replied to a message in another task, not in this one: a "yes" alone, or words that do not name this step or this task themselves, are about that other task and ask for nothing here.',
+        ],
+      }
+    if (!said)
       return {
         text: null,
         facts: [

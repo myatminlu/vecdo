@@ -18,6 +18,7 @@ import {
   listOf,
   PATIENTLY,
   RAN,
+  type Script,
   times,
   together,
   tool,
@@ -784,6 +785,38 @@ test('a "yes" to what an agent asked is no yes to the step that was left out aft
   expect(answered).not.toContain(DEPLOY)
   expect(answered).not.toContain('Allow')
   expect(await logOf(world, shop.id)).toEqual([])
+})
+
+test('a "yes" to what another task asked, in their main chat, lets that one do it and no other', async () => {
+  // Nothing wakes the main chat here, so that its turns are those of this test.
+  const world = await free({ wakes: { soonMs: 60_000, finishedMs: 60_000, laterMs: 60_000 } })
+  const { plan, checks, client, idOf, task, start, has, eventsOf } = world
+  const question = 'Shall I put it live now?'
+  /** The check says yes wherever it is shown that question as what they answered. */
+  const check: Script = (input, stopped) =>
+    uses(input.text.includes(question) ? agreed('yes') : REFUSED)(input, stopped)
+  plan.checks = [check, check]
+  const main = await writes(world, 'Main', 'Split it up.', ['Done.'])
+  const [button, prices] = [
+    await task('Button', question, { leadChatId: main.id }),
+    await task('Prices', 'Done.', { leadChatId: main.id }),
+  ]
+  await has('Button', 'finished')
+  await has('Prices', 'finished')
+  const seq = (await eventsOf(button.id)).findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
+  const yes = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' }
+  await client().write({ ...yes, replyTo: { seq, chatId: button.id } })
+  await afterTurns(world, main.id, 2)
+
+  await start(prices.id, `run ${DEPLOY}`)
+  await afterTurns(world, prices.id, 2)
+  expect(checks()).toHaveLength(1)
+  expect(checks()[0]?.text).toContain('the owner replied to a message in another task')
+  expect(await logOf(world, prices.id)).toEqual([])
+  await start(button.id, `run ${DEPLOY}`)
+  await afterTurns(world, button.id, 2)
+  expect(checks()[1]?.text).toContain(question)
+  expect(await logOf(world, button.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'yes' }])
 })
 
 test('a page that its agent reads wants a deploy: words from before do not stand for that, and new ones do', async () => {

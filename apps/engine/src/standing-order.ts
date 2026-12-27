@@ -13,7 +13,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
 import { stateOf } from './vecdo-bot-pulls.ts'
-import { isOwners, ownWords, typedBy, whoseWords } from './whose-words.ts'
+import { answersTo, isOwners, ownWords, typedBy, whoseWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // "Do all that is needed until it is finished", as the owner asked on 2026-12-27: one sentence to Vecdo Bot that names no
@@ -193,7 +193,10 @@ export class StandingOrder {
         'The owner has not handed you everything. When that is what they mean with it, use ask_to_lead with everything first, and then this once more in this turn.',
       )
     const { chatId } = turn
-    const answered = written.at(-1)?.quote ?? this.#store.saidBefore(turn, 1).at(-1)
+    // Of their newest words, which they may have written into this turn, after the bot had asked something else in it.
+    const newest = written.at(-1)
+    const before = newest ? answersTo(this.#store, { chatId, ...newest }) : null
+    const answered = before?.chatId === chatId ? before.text : null
     const check = await this.#checker.orders(turn, {
       words: written.map(({ id, at, shown, own }) => ({ id, at, text: shown, own })),
       answered: answered ? withoutSecrets(answered).trim().slice(-1_500) : null,
@@ -238,7 +241,7 @@ export class StandingOrder {
       const id = event.type === 'message.added' ? event.id : turn.id
       if (!this.#store.isGranted(wordsSubject(id, event.text))) return []
       const before = this.#store.wroteBefore(turn.chatId, seq)
-      return [{ id, at, text: event.text, quote: event.quote?.text, ...whoseWords(typedBy(event), before, ownWords) }]
+      return [{ id, at, seq, text: event.text, ...whoseWords(typedBy(event), before, ownWords) }]
     })
   }
 
