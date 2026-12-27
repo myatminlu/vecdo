@@ -1,4 +1,4 @@
-import type { Chat, Storage, TaskStorage, Workspace } from '@vecdo/protocol'
+import type { Chat, Storage, StorageLeft, TaskStorage, Workspace } from '@vecdo/protocol'
 
 /** Like the Finder: 1.2 GB, 640 MB, 12 KB, in powers of 1000. */
 export function formatBytes(bytes: number): string {
@@ -90,6 +90,45 @@ export function unusedTasks(
       const own = chats.filter(({ workspaceId }) => workspaceId === workspace.id)
       return now - Math.max(workspace.createdAt, ...own.map(({ updatedAt }) => updatedAt)) >= after
     })
+}
+
+/** Names of projects or tasks in a sentence: "A", "A and B", or "A, B and 3 more". */
+const inWords = (names: string[]) => {
+  const said = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names
+  return said.length < 2 ? (said[0] ?? '') : `${said.slice(0, -1).join(', ')} and ${said.at(-1)}`
+}
+
+/**
+ * What Compact would free and what not now, by what was measured: only what the backups and histories of folders have
+ * twice. `working`: the projects of these in which a task works or waits.
+ */
+export function compactDetail(doubled: number | undefined, working: string[]): string {
+  // An engine from before does not say it, and its Compact also takes what deleted tasks left.
+  if (doubled === undefined) return 'What deleted tasks left in them goes. Undo stays for the others.'
+  if (doubled === 0) return 'Nothing in them is kept twice.'
+  const waits = working.length > 0 ? ` Not now in ${inWords(working)}, where a task works or waits for you.` : ''
+  return `${formatBytes(doubled)} of them are second copies. Only these go, so Undo and Restore stay.${waits}`
+}
+
+/** What Compact has done: how much it freed, and what it left as it was, with why and what helps. */
+export function compactNote(
+  { freed, left = [] }: { freed: number; left?: StorageLeft[] | undefined },
+  projectName: (id: string) => string,
+  taskName: (id: string) => string,
+): string {
+  const stayed = left.map(({ projectId, why, workspaceIds }) => {
+    const stays = `${projectId ? projectName(projectId) : 'Another repository of your tasks'} stays as it is`
+    const one = workspaceIds.length === 1
+    const tasks = inWords(workspaceIds.map((id) => `“${taskName(id)}”`))
+    if (why === 'works') {
+      return `${stays}: ${tasks} ${one ? 'works or waits' : 'work or wait'} for you. Press Compact again when ${one ? 'it has' : 'they have'} ended.`
+    }
+    if (why === 'held') return `${stays}: another program has a file of its history open. Try again in a moment.`
+    if (why === 'damaged') return `${stays}: git found a damaged file in its history, so Vecdo removed nothing there.`
+    return `${stays}: Vecdo could not prove that nothing is lost, so it removed nothing there. Try again.`
+  })
+  if (freed === 0 && stayed.length === 0) return 'Nothing was left to free.'
+  return [...(freed > 0 ? [`${formatBytes(freed)} freed.`] : []), ...stayed].join(' ')
 }
 
 /** All a project takes besides its own folder: its tasks, its backups and Vecdo's history of it. */

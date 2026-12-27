@@ -100,7 +100,7 @@ export async function addAll(cwd: string, env: Record<string, string>): Promise<
 }
 
 /** Git with `input` on its standard input and room for long lists, which it answers as it is. */
-function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
+export function gitWith(cwd: string, args: string[], input: string, env: Record<string, string> = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const command = [...unguardedGit(cwd), ...args]
     const options = { env: gitEnv({ ...process.env, ...env }), maxBuffer: LISTS }
@@ -244,7 +244,7 @@ const pathsOf = (staged: string) =>
 
 /**
  * Whether git still has the files that a kept index names and the worktree does not track. Git cleans up what no commit
- * names, like after Storage cleaned the backups, and the tree of such an index would name files that are gone: git
+ * names by itself after a while, and the tree of such an index would name files that are gone: git
  * builds it from what the index remembers of the last one, without looking.
  */
 async function stillThere(path: string, index: string, tracked: string): Promise<boolean> {

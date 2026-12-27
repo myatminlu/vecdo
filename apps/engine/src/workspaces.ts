@@ -46,6 +46,7 @@ import {
   treeAfresh,
   US,
 } from './backups.ts'
+import type { Users } from './doubles.ts'
 import { gitEnv, gitProgram, isWhereItShouldBe, UNGUARDED_GIT, unguardedGit } from './guard.ts'
 import { needGit } from './install.ts'
 import { kindOf, ownFolders, realOrNull, wholePath, withRealPaths } from './locate.ts'
@@ -216,7 +217,7 @@ interface Aside {
 }
 
 /** How the name of a folder that is set aside to be removed begins, next to where it was. */
-const LEAVING = '.leaving-'
+export const LEAVING = '.leaving-'
 /** What Windows says of a folder that a program holds: one that works in it, or has a file of it open. */
 const HELD = ['EPERM', 'EACCES', 'EBUSY']
 
@@ -2138,6 +2139,29 @@ export class Workspaces {
     this.#fetchedAt.set(origin.id, Date.now())
     const args = [...UNGUARDED_GIT, '-C', origin.path, 'fetch', '--quiet', '--no-tags', 'origin', origin.branch]
     exec(gitProgram(), args, { env: { ...process.env, ...serverEnv() }, timeout: 60_000 }).catch(() => {})
+  }
+
+  /**
+   * Who uses one of Vecdo's own repositories, the history of a folder without git or the backups, by the name that both
+   * have: the project, or another repository that tasks change (`keyOf`). `alone` runs its work in the queue in which
+   * each turn first copies the files (`save`), so that no agent starts before it has ended. For freeing what a
+   * repository keeps more than once (`freeDoubled`).
+   */
+  usersOf(name: string): Users {
+    const tasks = () =>
+      this.#store
+        .listWorkspaces()
+        .filter(
+          ({ projectId, repositories }) =>
+            projectId === name || repositories.some(({ repository }) => keyOf(repository) === name),
+        )
+    const other = tasks()
+      .flatMap(({ repositories }) => repositories)
+      .find(({ repository }) => keyOf(repository) === name)
+    return {
+      working: () => tasks().flatMap(({ id }) => (this.#works(id) ? [id] : [])),
+      alone: (work) => this.#alone(other ? this.#queueOf(other.repository) : name, work),
+    }
   }
 
   /** One at a time per project or other repository, because git locks the repository. */
