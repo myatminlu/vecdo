@@ -9,6 +9,7 @@ import { Confirm } from '../parts/Confirm.tsx'
 import { Button, Icon, Tile, Toggle } from '../parts/parts.tsx'
 import { TaskMark } from '../parts/TaskMark.tsx'
 import { useRowMenu } from '../parts/useRowMenu.tsx'
+import { useStartAtLogin } from '../settings/start-at-login.ts'
 import type { EngineData, EngineState } from '../state/engine-state.ts'
 import { FollowUpCard } from '../task/FollowUpCard.tsx'
 import styles from './AutomationsPage.module.css'
@@ -43,7 +44,7 @@ export function AutomationsPage({
 }) {
   const { client } = state
   const [runs, setRuns] = useState<(AutomationRun & { automation: Automation })[]>([])
-  const [service, setService] = useState<{ supported: boolean; on: boolean } | null>(null)
+  const [service, startAtLogin] = useStartAtLogin(client)
   const [problem, setProblem] = useState<string | null>(null)
   const [removing, setRemoving] = useState<Automation | null>(null)
   const rowMenu = useRowMenu(220)
@@ -69,10 +70,6 @@ export function AutomationsPage({
       gone = true
     }
   }, [client, changed])
-
-  useEffect(() => {
-    client.request('service.get', {}).then(setService, () => setService(null))
-  }, [client])
 
   const act = (work: Promise<unknown>) =>
     work.then(
@@ -133,10 +130,7 @@ export function AutomationsPage({
               Automations run while Vecdo runs. Turn on <b>Start when you log in</b>, so that they also run after your
               computer restarts.
             </p>
-            <Button
-              look="secondary"
-              onClick={() => void act(client.request('service.set', { on: true }).then(setService))}
-            >
+            <Button look="secondary" onClick={() => void act(startAtLogin(true))}>
               Turn on
             </Button>
           </div>

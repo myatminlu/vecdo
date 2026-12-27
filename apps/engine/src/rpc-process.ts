@@ -61,7 +61,7 @@ export class RpcProcess {
         } else waiting?.resolve(message.result)
       }
     }
-    const error = new Error(this.process.stderr.trim() || 'The CLI ended')
+    const error = this.process.ended('The CLI ended')
     for (const { reject } of this.#waiting.values()) reject(error)
     this.#waiting.clear()
   }

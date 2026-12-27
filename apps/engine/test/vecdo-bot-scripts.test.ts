@@ -3,8 +3,9 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Decision, PERMISSION } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { MOST } from '../src/bot-scripts.ts'
 import { Store } from '../src/store.ts'
+import { TO_ANOTHER } from '../src/whose-words.ts'
+import { logOf } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
 import {
   does,
@@ -14,7 +15,6 @@ import {
   isLeft,
   linesOf,
   looks,
-  MINUTE,
   PATIENTLY,
   RAN,
   type Script,
@@ -143,7 +143,7 @@ posix('the check is told what the task was given to do, and that only the ownerâ
 })
 
 posix('of what another task split off it sees that, and what the owner wrote there, also in a later turn', async () => {
-  const { tell, led, start, plan, checks, has } = await world()
+  const { tell, led, task, start, plan, checks, has, client, idOf, eventsOf } = await world()
   plan.tasks.set('It is mingalaba everywhere', does(tool('new_task', { name: 'Part', task: 'Rename build.sh.' })))
   for (const begins of ['Rename build.sh.', 'Once more, please.']) plan.tasks.set(begins, does(`run ${LINE}`))
   const allowed = async (n: number) => {
@@ -154,8 +154,15 @@ posix('of what another task split off it sees that, and what the owner wrote the
   }
   // First that the main chat starts it, then what it runs.
   plan.answers.push([yes])
-  await start((await led('Main')).id, 'It is mingalaba everywhere.')
+  const main = await led('Main')
+  await start(main.id, 'It is mingalaba everywhere.')
   await allowed(1)
+  // What they reply to another part of it is about that one, which the check hears.
+  const { id: other } = await task('Other', 'Shall I do the same in the app?', { leadChatId: main.id })
+  await has('Other', 'finished')
+  const seq = (await eventsOf(other)).findLast(({ event }) => event.type === 'text.delta')?.seq ?? 0
+  const good = { id: randomUUID(), chatId: main.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Yes, do it.' }
+  await client().write({ ...good, replyTo: { seq, chatId: other } })
   await tell('Again.', tool('message_task', { task: 'Part', message: 'Once more, please.' }))
   await allowed(2)
   const [first = '', later = ''] = checks().map(({ text }) => text)
@@ -165,6 +172,7 @@ posix('of what another task split off it sees that, and what the owner wrote the
     expect(text).toContain('\nThe agent of another task wrote:\n> Rename build.sh.\n')
   }
   expect(first).not.toContain('Once more')
+  expect(later).toContain(`${TO_ANOTHER}${good.text}`)
   expect(later).toContain('\nVecdo Bot wrote:\n> Once more, please.\n')
 })
 
@@ -345,51 +353,22 @@ posix('a question that did not fit into what the bot reads it does not allow, al
   expect(await log('script')).toHaveLength(1)
 })
 
-posix('many small steps of a task are the ownerâ€™s after a few, and the check sees those before', async () => {
-  const { shop, run, start, plan, card, has, answer, checks, log, get, clock } = await world()
-  const steps = Array.from({ length: MOST.row + 1 }, (_, n) => `run ${renames(`step ${n}`, 'x')}`)
+posix('many small steps are each looked at, and the check sees those before', async () => {
+  const { shop, start, plan, has, checks, log, get } = await world()
+  const steps = Array.from({ length: 7 }, (_, n) => `run ${renames(`step ${n}`, 'x')}`)
   plan.tasks.set('Steps', uses(...steps))
-  for (let n = 0; n < MOST.row; n++) {
+  for (const _ of steps) {
     plan.answers.push([yes])
     plan.checks.push(says('yes'))
   }
   await start(shop.id, 'Steps')
-  const last = await card(({ status, authority }) => status === 'waiting' && authority?.class === 'C')
-  expect(last.authority?.why).toContain('many small steps may do together what none of them does alone')
-  expect(await log('script')).toHaveLength(MOST.row)
+  await has('Shop', 'finished')
+  expect(await log('script')).toHaveLength(steps.length)
+  expect(checks()).toHaveLength(steps.length)
   expect(checks()[0]?.text).not.toContain('# BEFORE')
-  const { text = '' } = checks()[MOST.row - 1] ?? {}
+  const { text = '' } = checks()[3] ?? {}
   const before = text.slice(text.indexOf('# BEFORE'), text.indexOf('# The command, exactly'))
   expect(before.match(/^> - python3 - .*step \d/gm)?.map((line) => line.at(-1))).toEqual(['0', '1', '2'])
-  // The bot goes on: this is no trip wire.
-  expect((await get()).halted).toBeNull()
-  await answer(PERMISSION.no)
-  await has('Shop', 'finished')
-
-  // Later it may again.
-  clock.ahead += 11 * MINUTE
-  plan.answers.push([yes])
-  plan.checks.push(says('yes'))
-  await run()
-  await has('Shop', 'finished')
-  expect(await log('script')).toHaveLength(MOST.row + 1)
-})
-
-posix('so are those of all tasks together, which count with all else that it allowed', async () => {
-  const { shop, run, plan, card, has, log, get, store } = await world()
-  for (let n = 1; n < MOST.allows; n++) {
-    const kind = n % 2 === 0 ? 'allow' : 'script'
-    store.logBot({ id: randomUUID(), kind, text: 'Allowed', chatId: null, decisionId: null, at: Date.now() })
-  }
-  plan.answers.push([yes])
-  plan.checks.push(says('yes'))
-  await run()
-  await has('Shop', 'finished')
-  await run()
-  const next = await card(({ status }) => status === 'waiting')
-  expect(next).toMatchObject({ chatId: shop.id, authority: { class: 'C' } })
-  expect(next.authority?.why).toContain('many small steps')
-  expect((await log('script')).filter(({ chatId }) => chatId === shop.id)).toHaveLength(1)
   expect((await get()).halted).toBeNull()
 })
 
@@ -528,6 +507,28 @@ posix('what it was asked in a turn that a restart ended is asked anew, and nothi
   expect(await log('script')).toEqual([])
   expect(readFileSync(join(await pathOf(shop), 'build.sh'), 'utf8')).toBe('echo hello\n')
   await card(() => true)
+})
+
+posix('with full permission it runs at once, and only without it the bot and the check look at it', async () => {
+  const made = await world({ settings: { fullPermission: true } })
+  const { client, project, shop, run, plan, card, has, checks, log } = made
+  await run()
+  expect((await has('Shop', 'finished')).lastTurn.result).toContain(`${RAN}: ${LINE}`)
+  expect(await client().request('decision.list', { chatId: shop.id })).toEqual([])
+  expect([checks(), await log('script')]).toEqual([[], []])
+  // The log of what was done has it, with that nobody could read it first.
+  expect(await logOf(made, shop.id)).toMatchObject([{ detail: LINE, by: 'fullPermission', unread: true }])
+
+  // Where the project says no to it, it is as without it, also in the same task.
+  await client().request('project.fullPermission', { project: project.id, on: false })
+  plan.answers.push([yes])
+  plan.checks.push(says('yes'))
+  await run()
+  expect(await card(isAnswered)).toMatchObject({ byBot: true, answer: ONCE, detail: LINE })
+  await has('Shop', 'finished')
+  expect(checks()).toHaveLength(1)
+  expect(await log('script')).toHaveLength(1)
+  expect(await logOf(made, shop.id)).toHaveLength(1)
 })
 
 posix('while the owner is not asked, its task tries plain commands first, and only then the bot looks', async () => {

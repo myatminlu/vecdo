@@ -227,7 +227,7 @@ export function AddAccount({
           {signIn ? (
             <WaitingText signIn={signIn} family={familyOf(kind)} />
           ) : kind === 'key' ? (
-            `The key goes into ${theKeychain()} on ${thisComputer()}. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends.`
+            `The key goes into ${theKeychain()} on ${thisComputer()}. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends. With full permission it asks only when the monthly limit is used up.`
           ) : (
             <>
               {kind === 'antigravity'
@@ -247,7 +247,7 @@ export function AddAccount({
             Cancel
           </Button>
           <Button
-            look={signIn?.answer?.by === 'code' ? 'secondary' : 'primary'}
+            look={signIn?.answer && signIn.answer.by !== 'browser' ? 'secondary' : 'primary'}
             disabled={busy !== null && !signIn}
             onClick={() => void add()}
           >

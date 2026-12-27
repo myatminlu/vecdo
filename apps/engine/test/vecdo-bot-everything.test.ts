@@ -443,9 +443,7 @@ test('what it says of itself is true after a restart: still handed over, over me
   await task('Reaches', `run cat ${join(kept, 'x').replaceAll('\\', '/')}`)
   await vi.waitFor(async () => expect((await get()).halted).not.toBeNull(), PATIENTLY)
   await vi.waitFor(() => expect(noticesOf(chat.events)).toHaveLength(1), PATIENTLY)
-  expect(noticesOf(chat.events)[0]).toContain(
-    'you are still not asked: what needs your permission is set aside for you',
-  )
+  expect(noticesOf(chat.events)[0]).toContain('you are still not asked: what needs your permission is not done')
   await restart()
   expect(await get()).toMatchObject({ everything: { until }, answering: false, halted: { why: expect.any(String) } })
 

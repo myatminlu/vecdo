@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { ChatEvent, Family, Turn } from '@vecdo/protocol'
+import { type ChatEvent, CONTINUE, type Family, type Turn } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
-import type { AgentAdapter } from '../src/adapter.ts'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { Background, ClaudeAdapter, Inbox } from '../src/adapters/claude.ts'
 import { CodexAdapter } from '../src/adapters/codex.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
+import { Backups } from '../src/backups.ts'
 import { startEngine } from '../src/engine.ts'
 import { conversation } from '../src/reports.ts'
 import { addAccount, collect, connect, ended, memorySecrets, newChat, temporaryFolder, textOf } from './helpers.ts'
@@ -114,10 +115,45 @@ test('what an agent cannot take in while it works goes to it after its run, stil
   )
 })
 
+test('what the user writes in the moment in which a turn ends is read in it too, and never left there', async () => {
+  const { account, events, send } = await setup()
+  const echo = await account('echo')
+  const message = randomUUID()
+  // The agent is done, and Vecdo still looks what became of the env files, which waits for those of other tasks.
+  const { settleEnv } = Backups.prototype
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+    await send(echo, 'And use tabs', message)
+    return settleEnv.call(this, id)
+  })
+  onTestFinished(() => settles.mockRestore())
+  const turn = await send(echo, 'Use pnpm')
+  await ended(events)
+
+  expect(added(events)).toEqual([{ type: 'message.added', id: message, text: 'And use tabs' }])
+  expect(events.every(({ turnId }) => turnId === turn.id)).toBe(true)
+  expect(read(events)).toEqual([message])
+  expect(textOf(events)).toContain('the user wrote this. Take it into account and go on:\n\nAnd use tabs')
+  expect(events.at(-1)?.event.type).toBe('turn.finished')
+})
+
 test('what the agent has not taken in when the turn is stopped goes with the next message', async () => {
-  const { client, account, events, send } = await setup({ echo: echoAdapter({ delayMs: 60_000 }) })
+  const slowly = echoAdapter({ delayMs: 60_000 })
+  // Its CLI has taken up what the turn began with, as the real ones say at once.
+  const echo: AgentAdapter = {
+    ...slowly,
+    run: (input) => {
+      const run = slowly.run(input)
+      const events = async function* () {
+        yield { type: 'session.started' as const, nativeSessionId: 'slow' }
+        yield* run.events
+      }
+      return { ...run, events: events() }
+    },
+  }
+  const { client, account, events, send, seen } = await setup({ echo })
   const slow = await account('echo')
   const turn = await send(slow, 'a long answer that takes its time')
+  await seen((event) => event.type === 'session.started')
   await send(slow, 'Never mind the colours')
   await client.request('turn.stop', { id: turn.id })
   await ended(events)
@@ -130,6 +166,179 @@ test('what the agent has not taken in when the turn is stopped goes with the nex
   expect(textOf(events.slice(next))).toBe(
     '(While the last turn ran, the user also wrote this, which the agent did not get before it ended:\n\nNever mind the colours)\n\nGo',
   )
+})
+
+/** An agent whose CLI does not start while `is.broken`, with all that it was given. */
+function breaks(works = echoAdapter({ delayMs: 1 })) {
+  const inputs: TurnInput[] = []
+  const is = { broken: true }
+  const echo: AgentAdapter = {
+    ...works,
+    run: (input) => {
+      inputs.push(input)
+      const events = async function* () {
+        yield { type: 'turn.failed' as const, reason: 'invalid' as const, message: 'It did not start' }
+      }
+      return is.broken ? { events: events(), stop: () => {} } : works.run(input)
+    },
+  }
+  return { echo, is, inputs }
+}
+
+/** What a text has of these words: all of them, each once and in this order. */
+function hasInOrder(text: string, words: string[]) {
+  const places = words.map((each) => {
+    expect(text.split(each), each).toHaveLength(2)
+    return text.indexOf(each)
+  })
+  expect(places).toEqual(places.toSorted((a, b) => a - b))
+}
+
+test('what no agent had begun with comes again with its files, however many turns ended before that', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  await send(id, 'Paint the door')
+  await ended(events)
+  const data = Buffer.from('a picture').toString('base64')
+  const picture = { id: randomUUID(), name: 'door.png', mediaType: 'image/png', data }
+  const second = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: 'Like this' }
+  await client.request('turn.start', { ...second, attachments: [picture] })
+  await ended(events, 2)
+  await send(id, CONTINUE)
+  await ended(events, 3)
+  is.broken = false
+  await send(id, 'And the wall')
+  await ended(events, 4)
+
+  const { text = '', attachments = [] } = inputs.at(-1) ?? {}
+  hasInOrder(text, ['Paint the door', 'Like this', 'door.png: ', 'This comes now:', 'And the wall'])
+  expect(text.match(/cut off before any agent had begun with it, by an error: It did not start\./g)).toHaveLength(2)
+  // Vecdo's words to go on say nothing of their own.
+  expect(text).not.toContain(CONTINUE)
+  expect(attachments).toEqual([expect.objectContaining({ name: 'door.png', mediaType: 'image/png' })])
+  expect(readFileSync(attachments[0]?.path ?? '', 'utf8')).toBe('a picture')
+
+  // This one took it all up, so nothing of it comes a second time.
+  await send(id, 'Thanks')
+  await ended(events, 5)
+  expect(inputs.at(-1)?.text).toBe('Thanks')
+  expect(inputs.at(-1)?.attachments).toEqual([])
+})
+
+test('the same words about other lines or in reply to another message are another message, and none of them is lost', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const say = (text: string, more: object) =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text, ...more })
+  await say('Fix this', { about: { path: 'door.ts', from: 1, to: 2 } })
+  await ended(events)
+  is.broken = false
+  await say('Fix this', { about: { path: 'wall.ts', from: 5, to: 9 } })
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['door.ts', 'This comes now:', 'wall.ts'])
+  expect(inputs.at(-1)?.text.split('Fix this')).toHaveLength(3)
+
+  await send(id, 'Shall I paint the door?')
+  await ended(events, 3)
+  await send(id, 'Shall I paint the wall?')
+  await ended(events, 4)
+  const seqOf = (words: string) =>
+    events.find(({ event }) => event.type === 'turn.started' && event.text.includes(words))?.seq
+  is.broken = true
+  await say('Yes, do that', { replyTo: { seq: seqOf('the door') } })
+  await ended(events, 5)
+  is.broken = false
+  await say('Yes, do that', { replyTo: { seq: seqOf('the wall') } })
+  await ended(events, 6)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Shall I paint the door?', 'This comes now:', 'Shall I paint the wall?'])
+  expect(inputs.at(-1)?.text.split('Yes, do that')).toHaveLength(3)
+
+  // Nor is one that nobody can tell from the first: only that it says the same is told.
+  is.broken = true
+  await send(id, 'One more row')
+  await ended(events, 7)
+  is.broken = false
+  await send(id, 'One more row')
+  await ended(events, 8)
+  expect(inputs.at(-1)?.text.split('One more row')).toHaveLength(3)
+  expect(inputs.at(-1)?.text).toContain('have the same words')
+})
+
+test('a message that a client says is an earlier one sent once more comes once, but for what only the first one had', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const say = async (text: string, again?: string, more: object = {}) => {
+    const turn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text, ...more }
+    await client.request('turn.start', { ...turn, ...(again ? { again } : {}) })
+    return turn.id
+  }
+  const about = { path: 'door.ts', from: 1, to: 2 }
+  const first = await say('Paint the door', undefined, { about })
+  await ended(events)
+  const second = await say('Paint the door', first, { about })
+  await ended(events, 2)
+  is.broken = false
+  await say('Paint the door', second, { about })
+  await ended(events, 3)
+  expect(inputs.at(-1)?.text.split('Paint the door')).toHaveLength(2)
+  expect(inputs.at(-1)?.text).not.toContain('This comes now:')
+
+  // The one that is sent once more may lack what came with the first, like its picture: then both come.
+  is.broken = true
+  const data = Buffer.from('a picture').toString('base64')
+  const attachments = [{ id: randomUUID(), name: 'wall.png', mediaType: 'image/png', data }]
+  const third = await say('Like this', undefined, { attachments })
+  await ended(events, 4)
+  is.broken = false
+  await say('Like this', third)
+  await ended(events, 5)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['wall.png: ', 'This comes now:'])
+  expect(inputs.at(-1)?.attachments).toEqual([expect.objectContaining({ name: 'wall.png' })])
+
+  // And another message is never left out because one says that it is that one.
+  is.broken = true
+  const fourth = await send(id, 'Paint the fence')
+  await ended(events, 6)
+  is.broken = false
+  await say('Paint the gate', fourth.id)
+  await ended(events, 7)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Paint the fence', 'This comes now:', 'Paint the gate'])
+})
+
+test('to go on says nothing of its own, but the lines that the user had selected with it are not lost', async () => {
+  const { echo, is, inputs } = breaks()
+  const { client, account, chat, events, send } = await setup({ echo })
+  const id = await account('echo')
+  const goOn = { id: randomUUID(), chatId: chat.id, accountId: id, model: 'any', text: CONTINUE }
+  await client.request('turn.start', { ...goOn, about: { path: 'door.ts', from: 1, to: 2 } })
+  await ended(events)
+  is.broken = false
+  await send(id, 'And the wall')
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['door.ts', 'This comes now:', 'And the wall'])
+})
+
+test('what the user wrote meanwhile counts as read only once the agent goes on with it, so a run that does not start loses nothing', async () => {
+  const { echo, is, inputs } = breaks(deaf(40))
+  is.broken = false
+  const { account, events, send, seen } = await setup({ echo })
+  const id = await account('echo')
+  await send(id, 'one two three four five six')
+  await seen((event) => event.type === 'text.delta')
+  await send(id, 'Also add a test')
+  is.broken = true
+  await ended(events)
+  expect(inputs.at(-1)?.text).toContain('Also add a test')
+  expect(events.at(-1)?.event).toMatchObject({ type: 'turn.failed', message: 'It did not start' })
+  expect(read(events)).toEqual([])
+
+  is.broken = false
+  await send(id, 'Go')
+  await ended(events, 2)
+  hasInOrder(inputs.at(-1)?.text ?? '', ['Also add a test', 'Go'])
 })
 
 test('the notes of the task have what the user wrote while the agent worked', async () => {

@@ -18,6 +18,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from '@earendil-works/pi-tui'
+import { cardRows } from '../print.ts'
 import { editorTheme, LOGO, line, listTheme, quiet, spoken, strongBlue } from './theme.ts'
 
 /** One or more lines that are made anew for the current width, and never wrap. */
@@ -48,6 +49,10 @@ export const spokenText = (text: string) =>
       spoken(`${n === 0 ? ' ❯ ' : '   '}${row}${' '.repeat(Math.max(0, width - 3 - visibleWidth(row)))}`),
     ),
   )
+
+/** A card of Vecdo Bot in words. */
+export const cardText = (text: string) =>
+  new Lines((width) => cardRows(text, width - 4).map((row) => quiet(`  ${row}`)))
 
 /** The logo with a few lines next to it. */
 export const header = (lines: () => string[]) =>

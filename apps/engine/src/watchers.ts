@@ -4,7 +4,8 @@ import { promisify } from 'node:util'
 import type { CallToolResult } from '@modelcontextprotocol/server'
 import { type AutomationTrigger, type News, RequestError } from '@vecdo/protocol'
 import { cleanEnv } from './agent-process.ts'
-import { gitEnv, gitProgram, program, UNGUARDED_GIT } from './guard.ts'
+import { INSTALL_GH } from './github.ts'
+import { gitEnv, gitProgram, program, unguardedGit } from './guard.ts'
 import type { McpServers } from './mcp-servers.ts'
 import { execFile } from './processes.ts'
 import type { WatchState } from './schema.ts'
@@ -18,6 +19,8 @@ const exec = promisify(execFile)
 
 /** How often a watcher looks. */
 export const WATCH_MS = 15 * 60_000
+/** How many runs a watcher starts in a day at most (1B). What it finds after that waits for the next day. */
+export const RUNS_A_DAY = 10
 /** How many keys of what was seen are kept, the newest. */
 const SEEN = 500
 /** How many changed files one look gives at most. */
@@ -55,15 +58,19 @@ export function noted(
   return { news: waiting, state: { checkedAt: now, seen: keys, etags, waiting } }
 }
 
+/** What git says of a folder, nothing where it does not. */
+async function gitSays(path: string, ...args: string[]): Promise<string> {
+  try {
+    return (await exec(gitProgram(), [...unguardedGit(path), ...args], { env: gitEnv() })).stdout.trim()
+  } catch {
+    return ''
+  }
+}
+
 /** The repository of a folder on GitHub, like "octo/shop-web", from its remote origin. */
 export async function githubRepository(path: string): Promise<string> {
   // As written in the settings of the repository, before an `insteadOf` of the user points it elsewhere.
-  const url = await exec(gitProgram(), [...UNGUARDED_GIT, '-C', path, 'config', '--get', 'remote.origin.url'], {
-    env: gitEnv(),
-  }).then(
-    ({ stdout }) => stdout.trim(),
-    () => '',
-  )
+  const url = await gitSays(path, 'config', '--get', 'remote.origin.url')
   const found = /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(url)
   if (!found?.[1]) {
     throw new RequestError(
@@ -76,14 +83,7 @@ export async function githubRepository(path: string): Promise<string> {
 
 /** The main branch of a folder, as origin says it, else "main". */
 async function mainBranch(path: string): Promise<string> {
-  const head = await exec(
-    gitProgram(),
-    [...UNGUARDED_GIT, '-C', path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
-    { env: gitEnv() },
-  ).then(
-    ({ stdout }) => stdout.trim(),
-    () => '',
-  )
+  const head = await gitSays(path, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD')
   return head.startsWith('refs/remotes/origin/') ? head.slice('refs/remotes/origin/'.length) : 'main'
 }
 
@@ -130,10 +130,7 @@ export class GithubWatcher {
       ({ stdout }) => stdout,
       (error: { code?: string; stdout?: string; stderr?: string }) => {
         if (error.code === 'ENOENT') {
-          throw new RequestError(
-            'not_found',
-            'The GitHub CLI is not installed. Install it, like with "brew install gh".',
-          )
+          throw new RequestError('not_found', `The GitHub CLI is not installed. Install it, like with "${INSTALL_GH}".`)
         }
         if (/^HTTP\/[\d.]+ 304/.test(error.stdout ?? '')) return error.stdout ?? ''
         const said = (error.stderr ?? '').trim()

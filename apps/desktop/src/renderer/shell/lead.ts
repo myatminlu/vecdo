@@ -85,8 +85,9 @@ const LEFT_FOR_MS = 14 * 24 * 60 * 60_000
  * itself.
  *
  * After them comes what finished tasks left to the user (`leftToUser`), as the owner asked on 2026-12-23, until they
- * answer or skip it (`dealtWith`). Not of a task of a main chat, whose answer its main chat reads and passes on, nor of an
- * archived one.
+ * answer or skip it (`dealtWith`), without what they dropped of it on another list (`droppedOf`, by its numbers). Not of a
+ * task of a main chat, whose answer its main chat reads and passes on, nor of an archived one: `isInBox` in the engine
+ * (asks.ts) goes by the same, so that what does not stand here stays on the list of what is set aside.
  */
 export function decisionBoxOf(
   tasks: Task[],
@@ -94,6 +95,7 @@ export function decisionBoxOf(
   waiting: Decision[],
   dealtWith: (chat: Chat) => boolean = () => false,
   now = Date.now(),
+  droppedOf: (chat: Chat) => readonly number[] = () => [],
 ): BoxEntry[] {
   const byLead = new Map<string, Task[]>()
   const alone: Task[] = []
@@ -138,7 +140,7 @@ export function decisionBoxOf(
   const left = tasks.flatMap((task): BoxEntry[] => {
     const { workspace, chat } = task
     if (there.has(workspace.id) || workspace.archivedAt !== null) return []
-    const points = leftToUser(chat)
+    const points = leftToUser(chat, droppedOf(chat))
     if (!points || now - points.at > LEFT_FOR_MS || dealtWith(chat) || leadOf(task, chats)) return []
     return [{ task, need: points.text, updatedAt: points.at, left: points.count }]
   })

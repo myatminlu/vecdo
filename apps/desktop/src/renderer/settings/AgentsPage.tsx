@@ -40,6 +40,7 @@ import {
   modelsOf,
   secondLine,
   shortPath,
+  startsHere,
   statusOf,
   tabName,
   withoutDefault,
@@ -139,6 +140,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
                 data={data}
                 account={account}
                 open={opened === account.id}
+                starts={startsHere(settings, account)}
                 onToggle={() => setOpened(opened === account.id ? null : account.id)}
                 onProblem={setProblem}
               />
@@ -168,7 +170,7 @@ export function AgentsPage({ state, data }: { state: EngineState; data: EngineDa
             <SettingsList>
               <SettingsRow
                 name="Ask before a task uses a key"
-                detail="Keys cost money, so a task never moves to one by itself."
+                detail="Keys cost money, so a task never moves to one by itself. With full permission, one that you gave a key spends up to its monthly limit without asking again."
                 control={<FixedValue>Always on</FixedValue>}
               />
             </SettingsList>
@@ -192,6 +194,7 @@ function AccountRow({
   data,
   account,
   open,
+  starts,
   onToggle,
   onProblem,
 }: {
@@ -199,6 +202,8 @@ function AccountRow({
   data: EngineData
   account: Account
   open: boolean
+  /** Whether the user set it as the login that new tasks start on. `null`: they cannot. */
+  starts: boolean | null
   onToggle: () => void
   onProblem: (problem: string | null) => void
 }) {
@@ -247,10 +252,15 @@ function AccountRow({
         <Tile name={account.label} family={key ? 'echo' : account.family} size="medium" />
         <span className={styles.accountText}>
           <span className={styles.accountName}>
-            {account.label}
+            <span className={styles.accountLabel}>{account.label}</span>
             {isShared(account) && (
-              <span className={styles.terminalBadge} title="It uses the login of your terminal, which can change it">
+              <span className={styles.badge} title="It uses the login of your terminal, which can change it">
                 Terminal login
+              </span>
+            )}
+            {starts && (
+              <span className={styles.badge} title="While it has nothing left, Vecdo starts them on another one">
+                New tasks start here
               </span>
             )}
           </span>
@@ -348,6 +358,22 @@ function AccountRow({
                 </Button>
               )
             )}
+            {starts !== null && (
+              <Button
+                look="secondary"
+                disabled={busy !== null}
+                title={
+                  starts
+                    ? 'New tasks start on the login of your last message again'
+                    : 'New tasks start on it, also after a message on another one'
+                }
+                onClick={() =>
+                  void act('starts', () => client.request('settings.set', { startsOn: starts ? null : account.id }))
+                }
+              >
+                {starts ? 'Stop starting new tasks here' : 'Start new tasks here'}
+              </Button>
+            )}
             {isShared(account) && !signIn && (
               <Button
                 look="secondary"
@@ -358,7 +384,6 @@ function AccountRow({
                 Keep it as it is
               </Button>
             )}
-            <span className={styles.space} />
             <button
               type="button"
               className={styles.remove}

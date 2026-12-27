@@ -325,6 +325,23 @@ test('the card that asks again takes the focus at the same thing, in its field a
   expect(field(second as HTMLElement).value).toBe('အခုမဝယ်ပါနဲ့')
 })
 
+test('answers to what an agent wrote go as words of the user, and those to words of the Decider do not', async () => {
+  const signed: boolean[] = []
+  for (const source of ['agent', 'decider'] as const) {
+    const view = mount(
+      card({
+        ...{ id: `signed:${crypto.randomUUID()}`, left: deciderCard('Merge #549?'), text: '', open: true },
+        ...{ answered: null, source },
+        onAnswers: async (_words: string, _id: string, isTheirs: boolean) => void signed.push(isTheirs),
+      }),
+    )
+    type(view.container, 'ခွင့်ပြုတယ်')
+    enter(view.container)
+    await settle()
+  }
+  expect(signed).toEqual([true, false])
+})
+
 test('a failed send waits for a click; Change after it goes with a new id', async () => {
   const ids: string[] = []
   let fail = true
@@ -371,7 +388,7 @@ test('in the chat, an answer given in the Decider card comes to the card that as
   const work = crypto.randomUUID()
   const PA = 'PR #12 ကို dev ထဲ merge လုပ်မလား'
   const PB = 'GitHub Pro ဝယ်မလား'
-  const PC = 'Login ခလုတ်ရဲ့ အရောင်'
+  const PC = 'Login ခလုတ်က ဘယ်အရောင်လဲ'
   const item = (what: string, point: string) => ({
     ...{ what, why: 'it is yours.', leaning: null, reason: '', sure: null, options: [], point },
   })

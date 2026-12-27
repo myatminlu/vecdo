@@ -79,7 +79,7 @@ export function allOfIt(projects: readonly Project[], workspaces: readonly Works
   }
 }
 
-const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
+export const count = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 
 export const TITLE = 'Hand over everything, and stop asking you?'
 /** What the one press says that begins it. */
@@ -105,7 +105,7 @@ export const neverList = (merges: boolean): string =>
 /** Nobody takes back for them what they let go before without a question: with Full access, "Always" or in When to ask. */
 export const BUT = 'but for what you let go without a question before'
 export const neverWords = (merges: boolean): string =>
-  `${neverList(merges)}. Vecdo sets them aside for you, and the task goes on with the rest. What you let go without a question before, like with “Always allow”, still goes.`
+  `${neverList(merges)}. Vecdo leaves them undone, and the task goes on with the rest. What you let go without a question before, like with “Always allow”, still goes.`
 
 /**
  * What is in the way of it when the user hands it over now: a bot that does not work, for which the card would promise too
@@ -124,7 +124,7 @@ export function inTheWay(
     : paused
       ? 'All is paused. Until you resume it, what its tasks ask is kept for you.'
       : problem &&
-        'The bot has no login to work on. Until it has one, Vecdo answers what its tasks ask, or sets it aside for you.'
+        'The bot has no login to work on. Until it has one, Vecdo answers what its tasks ask, or leaves it undone.'
   return [again, still].filter(Boolean).join(' ') || null
 }
 
@@ -151,7 +151,7 @@ export function fullWords(names: readonly string[]): string | null {
   if (names.length === 0) return null
   const listed = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
   const who = names.length > 3 ? count(names.length, 'project') : listed
-  return `${who} ${names.length === 1 ? 'has' : 'have'} it. While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and what needs those is set aside. ${FULL_STILL}`
+  return `${who} ${names.length === 1 ? 'has' : 'have'} it. While the bot leads them, their agents keep a guard. Docker and simulators are closed to them, and what needs those is left undone. ${FULL_STILL}`
 }
 
 /**
@@ -198,7 +198,7 @@ export function takenWords(
  * paused, its tasks ask as always. Without a login nobody is asked, but it is not the bot that answers.
  */
 export function bannerWords(
-  { stopped, halted, problem }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem'>,
+  { stopped, halted, problem, order }: Pick<VecdoBot, 'stopped' | 'halted' | 'problem' | 'order'>,
   handed: Handed,
   { paused, taken, now }: { paused: boolean; taken: string | null; now: number },
 ): { strong: string; rest: string } {
@@ -210,9 +210,17 @@ export function bannerWords(
   // Why, and who answers then, stands in the banner about that.
   if (halted) return said(still, left, taken)
   if (problem) {
-    const instead = 'You are not asked: Vecdo answers what its tasks ask, or sets it aside for you'
+    const instead = 'You are not asked: Vecdo answers what its tasks ask, or leaves it undone'
     return said('Vecdo Bot leads everything, but cannot work now', instead, left)
   }
+  // They told it to finish everything: then it does what is left out otherwise, which has to stand where they see it.
+  if (order)
+    return said(
+      'Vecdo Bot finishes everything and does not ask you',
+      'It merges, deploys and releases too',
+      left,
+      taken,
+    )
   return said('Vecdo Bot leads everything and does not ask you', left, taken)
 }
 
@@ -271,14 +279,20 @@ export function answersAsked(bot: VecdoBot | null, setting: boolean, paused: boo
   return setting && !bot.stopped && !bot.halted && !paused
 }
 
-/** What the bot does with the questions of a task that it leads, on the page of that task. */
+/**
+ * What the bot does with the questions of a task that it leads, on the page of that task. `goesOn`: with full permission,
+ * after how many minutes without an answer its agent goes on by itself.
+ */
 export function questionWords(
   { halted, problem }: Pick<VecdoBot, 'halted' | 'problem'>,
-  { unasked, answers }: { unasked: boolean; answers: boolean },
+  { unasked, answers, goesOn = null }: { unasked: boolean; answers: boolean; goesOn?: number | null },
 ): string {
   if (unasked && (halted || problem))
-    return 'You are not asked: Vecdo itself answers what it asks, or sets it aside for you.'
-  if (unasked) return 'You are not asked: it answers what it may, and the rest is set aside for you.'
+    return 'You are not asked: Vecdo itself answers what it asks, or leaves it undone.'
+  if (unasked) return 'You are not asked: it answers what it may, and the rest is left undone.'
+  if (answers && goesOn !== null) return 'It answers its questions, and nothing waits for you.'
+  if (goesOn !== null)
+    return `You can answer its questions here. Without you it goes on by itself after ${goesOn} minutes.`
   return answers
     ? 'It answers what can be undone and what you handed over. The rest comes to you.'
     : 'You answer its questions, here or there.'

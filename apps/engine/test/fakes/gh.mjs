@@ -16,12 +16,15 @@ const fail = (message) => {
 const idIn = (path, pattern) => pattern.exec(path)?.[1] ?? ''
 const git = (...words) => execFileSync('git', ['-C', plan.repository, ...words], { encoding: 'utf8' }).trimEnd()
 const main = plan.defaultBranch ?? 'main'
+/** The pull request of this number or branch. A plan with only one, `pr`, has it for each. `more`: others beside it. */
+const pullOf = (which) =>
+  plan.more ? [plan.pr, ...plan.more].find((pr) => [String(pr.number), pr.headRefName].includes(which)) : plan.pr
 
 /** Everything of the pull request at one moment, as GraphQL gives it. */
-function pullNow() {
-  const { headRefOid: oid, headRefName: name, state } = plan.pr
+function pullNow(pr) {
+  const { headRefOid: oid, headRefName: name, state } = pr
   // A run is of this pull request, and began after it was opened, where a test says nothing else.
-  const suite = { createdAt: '2026-12-24T10:00:00Z', branch: { name } }
+  const suite = { createdAt: plan.ranAt ?? '2026-12-24T10:00:00Z', branch: { name } }
   const nodes = (plan.checks ?? []).map((node) =>
     node.checkSuite ? { ...node, checkSuite: { ...suite, ...node.checkSuite } } : node,
   )
@@ -36,11 +39,11 @@ function pullNow() {
       ...{ isMergeQueueEnabled: false, createdAt: '2026-12-24T09:00:00Z' },
       timelineItems: { nodes: plan.baseChangedAt ? [{ createdAt: plan.baseChangedAt }] : [] },
       headRef: {
-        associatedPullRequests: { nodes: [{ number: plan.pr.number, closedAt: null }, ...(plan.others ?? [])] },
+        associatedPullRequests: { nodes: [{ number: pr.number, closedAt: null }, ...(plan.others ?? [])] },
       },
       latestOpinionatedReviews: { nodes: [] },
       mergeCommit: state === 'MERGED' ? { oid: 'c'.repeat(40) } : null,
-      ...plan.pr,
+      ...pr,
       commits: {
         nodes: [
           {
@@ -68,6 +71,9 @@ function around() {
   return { head: seen, defaultBranchRef: { target: { history: { nodes: [seen] } } } }
 }
 
+/** Whether only this is taken from the answer. */
+const asks = (jq) => args[args.indexOf('--jq') + 1] === jq
+
 /** What the API says of the repository to who may merge without asking. `undefined` for what it is not asked here. */
 function said(path) {
   if (path.startsWith('orgs/')) return plan.sharedHooks
@@ -77,11 +83,22 @@ function said(path) {
   const [, file, at] = /^contents\/(.+)\?ref=(\w+)$/.exec(what) ?? []
   if (what === '') return { pages: plan.pages ?? false, organisation: plan.organisation ?? null }
   if (what === 'actions/permissions/workflow') return 'read'
+  const [, branch] = /^activity\?ref=refs%2Fheads%2F([^&]+)&activity_type=branch_creation/.exec(what) ?? []
+  if (branch) return plan.made?.[decodeURIComponent(branch)] ?? []
+  const [, number] = /^pulls\/(\d+)$/.exec(what) ?? []
+  if (number) return asks('.created_at') ? pullOf(number)?.createdAt : { created_at: pullOf(number)?.createdAt }
+  const [, ref] = /^commits\/([^/?]+)$/.exec(what) ?? []
+  if (ref && asks('.commit.committer.date')) return plan.mainAt ?? '2026-12-24T08:00:00Z'
+  if (ref) return { sha: git('rev-parse', decodeURIComponent(ref)) }
+  const [, tag] = /^git\/matching-refs\/tags\/(.+)$/.exec(what) ?? []
+  if (tag) return (plan.tags ?? []).filter((one) => one.startsWith(tag)).map((one) => `refs/tags/${one}`)
   if (what.startsWith('hooks?')) return plan.hooks === null ? undefined : (plan.hooks ?? 0)
   if (what.startsWith('keys?')) return plan.keys ?? 0
   if (what.startsWith('deployments?')) return plan.deployments ?? []
   if (from) {
     const commit = git('merge-base', from, to)
+    const tip = git('rev-parse', to)
+    if (asks('.status')) return commit !== git('rev-parse', from) ? 'diverged' : commit === tip ? 'identical' : 'ahead'
     return { commit, tree: git('rev-parse', `${commit}^{tree}`) }
   }
   if (tree) {
@@ -94,7 +111,8 @@ function said(path) {
 const [group, verb] = args
 if (group === 'api' && verb === 'graphql') {
   if (plan.down) fail('gh: could not reach the server')
-  say({ data: { repository: args.some((arg) => arg.startsWith('number=')) ? pullNow() : around() } })
+  const number = args.find((arg) => arg.startsWith('number='))?.slice('number='.length)
+  say({ data: { repository: number ? pullNow(pullOf(number)) : around() } })
 } else if (group === 'api') {
   const path = args.find((arg) => arg === 'user' || /^(repos|orgs)\//.test(arg)) ?? ''
   if (path === 'user') say(`${plan.login}\n`)
@@ -118,19 +136,30 @@ if (group === 'api' && verb === 'graphql') {
     rebaseMergeAllowed: true,
   })
 } else if (group === 'pr' && verb === 'view') {
-  if (!plan.pr) fail(`no pull requests found for branch "${args[2]}"`)
-  if (plan.pr.mergesAfter) {
-    plan.pr.mergesAfter--
-    if (plan.pr.mergesAfter === 0) plan.pr.state = 'MERGED'
+  const pr = pullOf(args[2])
+  if (!pr) fail(`no pull requests found for branch "${args[2]}"`)
+  if (pr.mergesAfter) {
+    pr.mergesAfter--
+    if (pr.mergesAfter === 0) pr.state = 'MERGED'
     writeFileSync(planFile, JSON.stringify(plan))
   }
-  say(plan.pr)
+  say(pr)
 } else if (group === 'pr' && verb === 'merge') {
+  const pr = pullOf(args[2])
+  // As the real one does where nobody is at a terminal, whom it could ask how.
+  const ways = ['merge', 'squash', 'rebase'].filter((way) => args.includes(`--${way}`))
+  if (ways.length === 0) fail('--merge, --rebase, or --squash required when not running interactively')
+  if (ways.length > 1) fail('only one of --merge, --rebase, or --squash can be enabled')
+  if (ways[0] === 'merge' && plan.mergeCommitAllowed === false)
+    fail('Merge commits are not allowed on this repository.')
+  const pinned = args[args.indexOf('--match-head-commit') + 1]
+  if (args.includes('--match-head-commit') && pinned !== pr.headRefOid)
+    fail('Head branch was modified. Review and try the merge again.')
   if (plan.mergeError) fail(plan.mergeError)
   // It merges in the end, and says so only after some looks at it.
-  if (plan.mergesAfter) plan.pr.mergesAfter = plan.mergesAfter
-  else plan.pr.state = 'MERGED'
-  if (plan.mergesInto) plan.pr.baseRefName = plan.mergesInto
+  if (plan.mergesAfter) pr.mergesAfter = plan.mergesAfter
+  else pr.state = 'MERGED'
+  if (plan.mergesInto) pr.baseRefName = plan.mergesInto
   writeFileSync(planFile, JSON.stringify(plan))
   if (plan.answerLost) fail('unexpected end of JSON input')
 } else fail(`gh: no answer for ${args.join(' ')}`)

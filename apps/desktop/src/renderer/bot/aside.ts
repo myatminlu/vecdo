@@ -1,18 +1,27 @@
-import { type BotAside, type Decision, insteadLine } from '@vecdo/protocol'
+import { type BotAside, type BotLeft, type Decision, insteadLine } from '@vecdo/protocol'
 import { createContext } from 'react'
-import { asksThen, type OfAside } from '../decisions/plan.ts'
+import { asksThen, isWell, type OfAside } from '../decisions/plan.ts'
 import { CONSEQUENCES } from '../task/decisions.ts'
 
 // What was set aside for the user while they handed over everything and are not asked, in words: for their list in the
 // chat of Vecdo Bot and for the chats of its tasks. What comes on it and what "Do it" allows is the engine's
 // (let-do.ts there). No React here but the context, so that tests can check it.
 
-type AsideState = NonNullable<Decision['aside']>['state']
+type AsideNow = NonNullable<Decision['aside']>
+type AsideState = AsideNow['state']
+/** What the engine did not see end, or cannot tell, is never told as done. */
+const NOT_SEEN = 'Vecdo has not seen how it ended.'
 
 /** What is on the list, and how the user decides it. `null`: not where they can. */
 export const SetAside = createContext<{
   /** The newest first. `null` while the engine did not say it, like an older one. */
   list: readonly BotAside[] | null
+  /**
+   * What tasks ask at the end of an answer and Vecdo Bot left to them, the newest first: no step that anyone could let
+   * them do, so they answer it in the chat of the task, or take it off the list.
+   */
+  left?: readonly BotLeft[]
+  dropLeft?: (left: Pick<BotLeft, 'chatId' | 'at'>) => Promise<unknown>
   /** All of one, with its whole command and how it stands now, once the window has it. */
   decisionOf: (decisionId: string) => Decision | null
   /** The folder of a task, without which its commands show. */
@@ -33,6 +42,35 @@ export interface AsideItem {
   state: AsideState
 }
 
+/** Which of them matter first, by what comes of them: what others use, then data, and scripts last. */
+const WEIGHT: Record<Decision['category'], number> = {
+  ...{ push: 0, deploy: 0, publish: 0, data: 1, history: 1, secret: 2, signIn: 2, spend: 2, tool: 3, guard: 4 },
+  question: 5,
+}
+const UNREAD = 'Run a script that Vecdo cannot read first'
+const weightOf = ({ category, title }: Pick<BotAside, 'category' | 'title'>): number =>
+  asideTitle(title) === UNREAD ? 5 : (WEIGHT[category] ?? 5)
+
+/** Those that matter most first, and of the same the newest. */
+export const byWeight = (list: readonly BotAside[]): BotAside[] =>
+  list.toSorted((a, b) => weightOf(a) - weightOf(b) || b.at - a.at)
+
+/**
+ * One of them in a line, so that no two look the same, as the owner asked on 2026-12-26: what it is, and what tells it
+ * from the others: a short command as it stands, else what its agent says that it is for, in quotes, as nobody checked it.
+ */
+export function asideName({ title, detail, about }: Pick<BotAside, 'title' | 'detail' | 'about'>): {
+  name: string
+  which: string
+} {
+  const name = asideTitle(title) === UNREAD ? 'Run a script' : asideTitle(title)
+  const lines = (detail ?? '').trim().split('\n')
+  const [first = ''] = lines
+  if (lines.length === 1 && first.length > 0 && first.length <= SHORT) return { name, which: first }
+  return { name, which: about ? `“${about}”` : first }
+}
+const SHORT = 90
+
 /**
  * The list as the chat of the bot shows it. One that the user decided here stays in its place, so that nothing else
  * comes under the pointer and they see what became of it, until they leave the chat.
@@ -45,7 +83,7 @@ export function asideItems(
   const listed = new Set(list.map(({ decisionId }) => decisionId))
   const gone = [...decided.values()].filter(({ decisionId }) => !listed.has(decisionId))
   return [...list, ...gone]
-    .toSorted((a, b) => b.at - a.at)
+    .toSorted((a, b) => weightOf(a) - weightOf(b) || b.at - a.at)
     .flatMap((aside) => {
       const state = decisionOf(aside.decisionId)?.aside?.state ?? (listed.has(aside.decisionId) ? 'open' : null)
       return state ? [{ aside, state }] : []
@@ -91,12 +129,25 @@ export function asideFacts(
   ].filter(Boolean)
 }
 
-/** What the list says of one after it was decided, while its task goes on with it. `null`: it still waits for the user. */
-export function decidedWords(state: AsideState | null, asks: boolean): string | null {
+/**
+ * What the list says of one after it was decided, while its task goes on with it. `why`: of one that is closed. `ended`:
+ * how it went, as the engine saw it. `null`: it still waits for the user.
+ */
+export function decidedWords(
+  state: AsideState | null,
+  asks: boolean,
+  { why, ended }: { why?: string | null | undefined; ended?: AsideNow['ended'] } = {},
+): string | null {
   if (state === 'allowed') return asks ? 'You are asked when its task comes to it.' : 'You let its task do it next.'
-  if (state === 'used') return asks ? 'Its task came to it.' : 'Done, as you let it.'
+  if (state === 'used') {
+    if (ended === 'failed') return 'It failed. Its task tried it once, as you let it, and Vecdo does not try it again.'
+    if (asks) return 'Its task came to it.'
+    return isWell({ ended }) ? 'Done, as you let it.' : `Its task came to it, as you let it. ${NOT_SEEN}`
+  }
   if (state === 'dropped') return 'Dropped. Its task does not do it.'
   if (state === 'same') return 'It is on your list again.'
+  if (state === 'left') return 'Left out. Nobody is asked about it.'
+  if (state === 'closed') return `Not done, and closed.${why ? ` ${why}` : ''}`
   return null
 }
 
@@ -110,10 +161,18 @@ export function insteadWords(
   first: Pick<Decision, 'aside'> | null = null,
 ): string | null {
   const state = decision?.aside?.state
+  if (state === 'closed' && (answered.instead === 'aside' || answered.instead === 'left'))
+    return `Not done, and closed.${decision?.aside?.why ? ` ${decision.aside.why}` : ''}`
+  const failed = state === 'used' && decision?.aside?.ended === 'failed'
+  if (failed && answered.instead === 'let') return 'It ran, as you let it do this from your list, and failed.'
   if (answered.instead !== 'aside' || !decision || !state || state === 'open') return insteadLine(answered)
+  if (state === 'left') return insteadLine({ ...answered, instead: 'left' })
   if (state === 'dropped') return 'It was set aside for you, and you dropped it.'
   if (state === 'same') {
     if (first?.aside?.state === 'dropped') return 'You dropped this before. The task goes on without it.'
+    // The list ended since, like when full permission was turned on.
+    if (first?.aside?.state === 'left') return insteadLine({ ...answered, instead: 'left' })
+    if (first?.aside?.state === 'closed') return 'Not done, and closed.'
     return 'It is on your list already. The task goes on with the rest.'
   }
   const asks = asksThen(decision)
@@ -121,19 +180,22 @@ export function insteadWords(
     return asks
       ? 'It was set aside for you, and you are asked when the task comes to it.'
       : 'It was set aside for you, and you let the task do it once.'
-  return asks
-    ? 'It was set aside for you, and you were asked about it since.'
-    : 'It was set aside for you, and is done since.'
+  if (failed) return 'It was set aside for you. It ran since, and failed.'
+  if (asks) return 'It was set aside for you, and you were asked about it since.'
+  return decision.aside && isWell(decision.aside)
+    ? 'It was set aside for you, and is done since.'
+    : `It was set aside for you, and its task came to it since. ${NOT_SEEN}`
 }
 
 /** What was set aside, as its own decision tells it, for a task whose chat shows it: like the list has it. */
 export function asideOf(decision: Decision): BotAside | null {
-  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside } = decision
+  const { id: decisionId, chatId, category, title, detail, about, also, consequence, backup, aside, tried } = decision
   if (!aside) return null
   return {
     ...{ decisionId, workspaceId: '', chatId, name: '', project: '', category, title, detail, about, also },
     consequence,
     backup: backup ? { kept: backup.kept, text: backup.text } : null,
+    ...(tried ? { tried } : {}),
     ...{ why: aside.why ?? decision.bot?.left ?? null, times: aside.times, at: aside.at },
     ...(aside.folder ? { folder: aside.folder } : {}),
     ...(asksThen(decision) ? { asks: true } : {}),

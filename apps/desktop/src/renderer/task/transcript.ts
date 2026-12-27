@@ -2,6 +2,7 @@ import {
   type About,
   type ArtifactKind,
   type Attachment,
+  askingPart,
   type ChatEvent,
   checksWaitFor,
   type DeciderMerge,
@@ -9,7 +10,6 @@ import {
   type FailureReason,
   findStatus,
   forUser,
-  goesOnAt,
   type Job,
   type LetDo,
   lastStatusJson,
@@ -28,9 +28,11 @@ import {
   TurnReviews,
   type Woke,
   WorkClock,
+  waitsWords,
   writerOf,
 } from '@vecdo/protocol'
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
+import type { DoneStep } from '../decisions/done.ts'
 import type { Member } from '../shell/lead.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
@@ -45,6 +47,8 @@ export interface ToolStep {
   title: string
   /** `null` while it runs. */
   ok: boolean | null
+  /** It did not run, because nobody was asked about it, which is no failure. */
+  instead?: 'aside' | 'left' | 'way'
 }
 
 /** What the agent thought at one time, as its CLI sums it up. */
@@ -204,12 +208,27 @@ export type Block =
     >)
   /** At the end of a turn: the commands of it that Vecdo could not read first and that ran without a question. */
   | { type: 'unread'; key: string; ran: { command: string; guarded: boolean }[] }
+  /** At the end of a turn with full permission: all that it did without asking the user, each as the log has it. */
+  | { type: 'done'; key: string; steps: DoneStep[] }
   /** In the chat of Vecdo Bot, about what the user handed over. How a project stands now is in `HandOvers`. */
   | ({ type: 'handed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'handed' }>, 'type'>)
+  /** In the chat of Vecdo Bot: how a goal goes on, and what came out of it. How it stands now is on its card. */
+  | ({ type: 'goal'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'goal' }>, 'type'>)
+  /** In the chat of Vecdo Bot: what it asks of the app itself, because the user wrote so. */
+  | ({ type: 'app.asked'; key: string; at: number } & Omit<Extract<ChatEvent['event'], { type: 'app.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for the tasks and projects that the user asked it to lead. */
   | ({ type: 'lead.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'lead.asked' }>, 'type'>)
   /** In the chat of Vecdo Bot: the card for a login that the user told it to use up. */
   | { type: 'lend.asked'; key: string; accountId: string; text: string }
+  /** In the chat of Vecdo Bot: a card that it prepared for something that only the user does. */
+  | ({ type: 'card.asked'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'card.asked' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it gave another name. */
+  | ({ type: 'tasks.renamed'; key: string } & Omit<Extract<ChatEvent['event'], { type: 'tasks.renamed' }>, 'type'>)
+  /** In the chat of Vecdo Bot: the tasks that it switched to another login, model or effort. `undone`: taken back since. */
+  | ({ type: 'tasks.switched'; key: string; undone: boolean } & Omit<
+      Extract<ChatEvent['event'], { type: 'tasks.switched' }>,
+      'type'
+    >)
   | { type: 'artifact'; key: string; name: string; title: string; kind: ArtifactKind }
   /** A password, a key or a token that the agent kept for the task: its name and note, never its value. */
   | { type: 'secret'; key: string; name: string; note: string; by: 'agent' | 'user' }
@@ -265,7 +284,13 @@ export type Block =
       type: 'note'
       key: string
       note:
-        | { kind: 'switched'; from: string; to: string; at: number; byUser?: { model: string; effort: Effort | null } }
+        | {
+            kind: 'switched'
+            from: string
+            to: string
+            at: number
+            byUser?: { model: string; effort: Effort | null; byBot: boolean }
+          }
         /** The user paused the account that worked on it, and Vecdo goes on with another one. */
         | { kind: 'moved'; from: string; to: string; at: number }
         /** `retry`: Vecdo tries the turn again by itself at that time, or waits for the internet (`null`). */
@@ -342,6 +367,8 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   /** What ran unread in the turn that goes on, for one line at its end. */
   let unread: { command: string; guarded: boolean }[] = []
+  /** What went on without a question in it with full permission, for one line at its end. */
+  let done: DoneStep[] = []
   /** Where the checks of a turn wait for their turn now, by its id: those of a merge may wait beside the next turn. */
   const checksWait = new Map<string, Extract<Block, { type: 'activity' }>>()
   /** They no longer wait: they go on in `next`, or the turn has ended. Where nothing else happened, nothing is left. */
@@ -357,6 +384,8 @@ export function transcript(events: ChatEvent[]): Block[] {
     noLongerWait(turnId, null)
     if (unread.length > 0) blocks.push({ type: 'unread', key: `${key}:unread`, ran: unread })
     unread = []
+    if (done.length > 0) blocks.push({ type: 'done', key: `${key}:done`, steps: done })
+    done = []
     for (const added of waiting) added.state = 'unread'
     waiting = []
     // A use of a skill that never said whether it worked, like when the turn was stopped, counts as done.
@@ -403,6 +432,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         said = null
         handed = null
         unread = []
+        done = []
         skills = new Map()
         unanswered('turn')
         if (event.movedFrom) note(`${key}:moved`, { kind: 'moved', from: event.movedFrom, to: event.accountId, at })
@@ -489,6 +519,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         )
         const tool = step?.type === 'activity' ? step.tools.find((t) => t.id === event.id) : undefined
         if (tool) tool.ok = event.ok
+        if (tool && event.instead) tool.instead = event.instead
         // The same command can have read a skill.
         for (const line of skills.values()) for (const use of line.uses) if (use.id === event.id) use.ok = event.ok
         break
@@ -558,7 +589,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'account.switched':
         note(key, {
           ...{ kind: 'switched', from: event.from, to: event.to, at },
-          ...(event.by === 'user' ? { byUser: { model: event.model ?? '', effort: event.effort ?? null } } : {}),
+          ...(event.by
+            ? { byUser: { model: event.model ?? '', effort: event.effort ?? null, byBot: event.by === 'bot' } }
+            : {}),
         })
         break
       case 'notice':
@@ -575,13 +608,33 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'backup':
       case 'learned':
       case 'handed':
+      case 'goal':
       case 'lead.asked':
       case 'lend.asked':
+      case 'card.asked':
         blocks.push({ ...event, key })
         break
+      case 'tasks.renamed':
+        blocks.push({ ...event, key })
+        break
+      case 'app.asked':
+        blocks.push({ ...event, key, at })
+        break
+      case 'tasks.switched': {
+        // One of which nothing could be given back is not taken back.
+        const before = blocks.find((block) => block.type === 'tasks.switched' && block.id === event.back)
+        if (before?.type === 'tasks.switched' && event.moved.length > 0) before.undone = true
+        blocks.push({ ...event, key, undone: false })
+        break
+      }
       case 'unread.ran':
         unread.push({ command: event.command, guarded: event.guarded })
         break
+      case 'passed': {
+        const { type: _, ...step } = event
+        done.push(step)
+        break
+      }
       case 'task.moved': {
         const { type: _, ...moved } = event
         const before = blocks.findLast((block) => block.type === 'moved')
@@ -641,7 +694,7 @@ export function transcript(events: ChatEvent[]): Block[] {
         break
       }
       case 'turn.waits':
-        note(key, { kind: 'notice', text: goesOnAt(event.until) })
+        note(key, { kind: 'notice', text: waitsWords(event) })
         break
       case 'turn.failed':
         ended(turnId, key)
@@ -782,7 +835,7 @@ function steadyCarry(id: string, list: Carried[]): Carried[] {
 const agentCards = new Map<string, { text: string; card: CardLeft | null }>()
 
 /**
- * What the status at the end of a finished answer leaves to the user, as the things of its card, `null` for none. A
+ * What the status at the end of a finished answer asks the user, as the things of its card, `null` for none. A
  * finished answer does not change, so its card is made once, and the memo of the card holds while an agent writes; with
  * other words under the same id, it is made again.
  */
@@ -790,7 +843,8 @@ function agentCardOf(id: string, text: string): CardLeft | null {
   const known = agentCards.get(id)
   if (known?.text === text) return known.card
   const decide = findStatus(text)?.status?.find(({ kind }) => kind === 'decide')
-  const card = decide ? agentLeft(decide) : null
+  const asks = decide ? askingPart(decide, true) : null
+  const card = asks ? agentLeft(asks) : null
   // The newest few hundred are enough for the chats that are open.
   if (!known && agentCards.size >= 500) agentCards.delete(agentCards.keys().next().value ?? '')
   agentCards.set(id, { text, card })
@@ -869,6 +923,19 @@ export function list(parts: string[]): string {
   return `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 }
 
+/** Whether a step went wrong. What was set aside or left out, or shall be done in another way, only did not run. */
+export const hasFailed = ({ ok, instead }: ToolStep): boolean => ok === false && !instead
+
+/** Why a step did not run, for its mark. `null` for the others. */
+export const notRunNote = ({ instead }: ToolStep): string | null =>
+  instead === 'aside'
+    ? 'Not run: it is set aside for you'
+    : instead === 'left'
+      ? 'Not run: it is left out, and nobody is asked'
+      : instead
+        ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
+        : null
+
 /**
  * The one line of an activity, like "Read 14 files and ran 3 commands (1 failed), then test passes". `name` gives the name
  * of the account that reviews.
@@ -878,14 +945,21 @@ export function activityLine(
   name: (accountId: string) => string,
 ): string {
   const parts = ORDER.flatMap((kind) => {
-    const count = tools.filter((tool) => tool.kind === kind).length
+    const count = tools.filter((tool) => tool.kind === kind && !tool.instead).length
     return count ? [TOOL_WORDS[kind](count)] : []
   })
-  const failed = tools.filter((tool) => tool.ok === false).length
   const thought = thoughts.reduce((sum, { ms }) => sum + (ms ?? 0), 0)
   const thinks = thoughts.length > 0 ? `thought ${workedFor(thought)}` : ''
+  const count = (what: (tool: ToolStep) => boolean) => tools.filter(what).length
+  const failed = count(hasFailed)
   const did = list(parts) + (failed ? ` (${failed} failed)` : '')
-  const sentences = [[thinks, did].filter(Boolean).join(', ')]
+  // What did not run is none of what it did.
+  const left = [
+    [count(({ instead }) => instead === 'aside'), 'set aside'] as const,
+    [count(({ instead }) => instead === 'left'), 'left out'] as const,
+    [count(({ instead }) => instead === 'way'), 'not run'] as const,
+  ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
+  const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
   if (checks.length) {
     const names = list(checks.map((check) => check.name))
     const done = checks.every((check) => check.ok !== null)
@@ -991,13 +1065,21 @@ export function stepsOf({
   ]
 }
 
-/** What a step of an activity was, for its list when it is opened. */
-export function stepLine(tool: ToolStep): string {
-  const verb = { command: 'Ran', read: 'Read', edit: 'Edited', search: 'Searched', web: 'Opened', other: 'Used' }[
-    tool.kind
-  ]
-  return `${verb} ${tool.title.split('\n')[0]}`
+const VERBS: Record<ToolKind, string> = {
+  command: 'Ran',
+  read: 'Read',
+  edit: 'Edited',
+  search: 'Searched',
+  web: 'Opened',
+  other: 'Used',
 }
+
+/** What became of a step, like "Ran", or "Left out" for one that did not run because nobody was asked about it. */
+export const stepVerb = ({ kind, instead }: ToolStep): string =>
+  instead === 'aside' ? 'Set aside' : instead === 'left' ? 'Left out' : instead ? 'Not run' : VERBS[kind]
+
+/** What a step of an activity was, for its list when it is opened. */
+export const stepLine = (tool: ToolStep): string => `${stepVerb(tool)} ${tool.title.split('\n')[0]}`
 
 /** How long a turn works so far, to a tenth of a second: "20.0s", "13m, 20.0s", "1h, 2m, 15.3s". */
 export function elapsed(ms: number): string {

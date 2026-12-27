@@ -5,7 +5,15 @@ import { Client, type Transport } from '@modelcontextprotocol/client'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { aboutSignIns, figmaAppSays } from '../src/instructions.ts'
-import { asks, connectWithin, type FigmaApp, isFigmaApp, McpServers, onlyReading } from '../src/mcp-servers.ts'
+import {
+  asks,
+  connectWithin,
+  type FigmaApp,
+  isFigmaApp,
+  McpServers,
+  onlyReading,
+  ToolFailed,
+} from '../src/mcp-servers.ts'
 import { Store } from '../src/store.ts'
 import { memorySecrets, notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { lateNotes } from './notes-server.ts'
@@ -119,6 +127,29 @@ test('after a start, agents wait a moment for servers that have not listed their
   // The engine started again with the same data: it knows nothing of the server yet but its settings.
   const { mcp } = servers(folder, secrets)
   expect((await timed(mcp)).names).toEqual(NOTE_TOOLS)
+})
+
+test('a tool failed for sure when it was never called or its server says so, and else nobody knows what it did', async () => {
+  const { mcp } = servers()
+  const env = { NOTES_COUNTS: '1' }
+  await mcp.add({ id: randomUUID(), name: 'notes', command: NOTES, env })
+  await mcp.add({ id: randomUUID(), name: 'broken', command: [process.execPath, '-e', 'process.exit(1)'] })
+  const ends = (server: string, name: string, text = '') =>
+    mcp.call(server, name, { text }).then(
+      ({ isError }) => (isError ? 'says no' : 'well'),
+      (error: Error) => [error instanceof ToolFailed ? 'failed' : 'open', error.message],
+    )
+  expect(await ends('notes', 'add_note', 'Tea')).toBe('well')
+  expect(await ends('notes', 'add_note', 'says no')).toBe('says no')
+  expect(await ends('notes', 'add_note', 'answers with an error')).toEqual([
+    'failed',
+    expect.stringContaining('The notes are locked'),
+  ])
+  expect(await ends('gone', 'add_note')).toEqual(['failed', 'There is no server gone any more'])
+  expect(await ends('broken', 'add_note')).toEqual(['failed', expect.any(String)])
+  // It did its work, and only its answer is not what it promised.
+  expect(await ends('notes', 'count_notes')).toEqual(['open', expect.stringContaining('output schema')])
+  expect(await ends('notes', 'add_note', 'is gone')).toEqual(['open', expect.any(String)])
 })
 
 test('a server on this computer that did not answer is tried again at once, like the Figma app after the user opened it', async () => {

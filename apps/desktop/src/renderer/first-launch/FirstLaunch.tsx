@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { AGENT_NAMES, ago, type Family } from '@vecdo/protocol'
+import { AGENT_NAMES, ago, type Family, type Settings } from '@vecdo/protocol'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { AddAccount } from '../accounts/AddAccount.tsx'
 import { runInstall } from '../accounts/installs.ts'
@@ -20,6 +20,8 @@ import iconPlus from '../assets/icon-plus.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { bridge } from '../engine.ts'
 import { AgentLogo, Button, CheckBox, Icon, ProviderLogo, Tile } from '../parts/parts.tsx'
+import { Risk, Ways } from '../permission/FullPermission.tsx'
+import { knowsFullPermission } from '../permission/plan.ts'
 import { UpdateCard } from '../shell/UpdateCard.tsx'
 import { useCuts } from '../shell/use-cuts.ts'
 import styles from './FirstLaunch.module.css'
@@ -29,6 +31,7 @@ import {
   agentChoices,
   INSTALL_PAGES,
   type ProjectChoice,
+  permissionOf,
   projectChoices,
   readyNote,
   reservedLocalFamilies,
@@ -61,6 +64,10 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
   const [agents, setAgents] = useState<AgentChoice[] | null>(null)
   const [projects, setProjects] = useState<ProjectChoice[] | null>(null)
   const [askBefore, setAskBefore] = useState<AskBefore>({ push: true, publish: true, branch: false })
+  /** `null` until the engine said them. */
+  const [settings, setSettings] = useState<Settings | null>(null)
+  /** Full permission is chosen at first on every system, as the owner decided: the user reads its risk under it. */
+  const [way, setWay] = useState<'full' | 'ask'>('full')
   const [adding, setAdding] = useState(false)
   const [showAll, setShowAll] = useState(false)
   /** The agents could not be looked for: the user can start all the same, or look again. */
@@ -133,7 +140,12 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
     let gone = false
     const fail = (error: unknown) => !gone && setProblem(messageOf(error))
     const timer = setTimeout(() => setLate(true), LOOKING_MS)
-    client.request('settings.get', {}).then((settings) => !gone && setAskBefore(settings.askBefore), fail)
+    client.request('settings.get', {}).then((now) => {
+      if (gone) return
+      setSettings(now)
+      setAskBefore(now.askBefore)
+      if (now.fullPermission === false) setWay('ask')
+    }, fail)
     if (WINDOWS) client.request('git.find', {}).then(({ path }) => !gone && path === null && getGit(), fail)
     // Looking through the chats of the CLIs takes a moment, so the rest is shown first.
     client.request('import.scan', {}).then((found) => !gone && setProjects(projectChoices(found)), fail)
@@ -225,6 +237,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         agents: agents ?? [],
         projects: projects ?? [],
         askBefore,
+        permission: permissionOf(settings, way),
         onAgentAdded: (id) => setAgents((all) => all?.map((a) => (a.id === id ? { ...a, added: true } : a)) ?? null),
         onAgentRemoved: (id, nextId) =>
           setAgents((all) => all?.map((a) => (a.id === id ? { ...a, id: nextId, added: false } : a)) ?? null),
@@ -243,6 +256,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
 
   const found = projects ?? []
   const reserved = reservedLocalFamilies(agents)
+  const knows = knowsFullPermission(settings)
   // Folders that were picked are always shown, the rest up to a few until "Show more".
   const picked = found.filter(({ lastUsedAt }) => lastUsedAt === null)
   const rest = found.filter(({ lastUsedAt }) => lastUsedAt !== null)
@@ -329,7 +343,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         {waiting.length > 0 && (
           // One for all rows, below them, so that no button moves away under a user who clicks one after the other.
           <div className={styles.help} role="status">
-            {waiting.some((agent) => signInOf(agent)?.answer?.by !== 'code') && <p>{WAITING_HELP}</p>}
+            {waiting.some((agent) => (signInOf(agent)?.answer?.by ?? 'browser') === 'browser') && <p>{WAITING_HELP}</p>}
             <ul className={styles.needs}>
               {waiting.map(({ family }) => (
                 <li key={family}>
@@ -342,7 +356,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
               if (!signIn?.answer) return null
               return (
                 <div key={agent.family} className={styles.code}>
-                  {signIn.answer.by === 'code' && (
+                  {signIn.answer.by !== 'browser' && (
                     <p>
                       <span className={styles.needsName}>{AGENT_NAMES[agent.family]}</span> {codeHelp(signIn.answer)}
                     </p>
@@ -400,30 +414,46 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
         </div>
       </div>
 
-      <Heading title="Ask me before an agent" note="Everything else runs without asking" />
-      <div className={styles.askList}>
-        <div className={styles.askRow}>
-          <Ask text="Deletes files or data" alwaysOn />
-          <Ask
-            text="Pushes, merges or deploys"
-            checked={askBefore.push}
-            onChange={(push) => setAskBefore({ ...askBefore, push })}
-          />
+      {knows && (
+        <>
+          <Heading title="Permissions" note="Change it at any time in Settings › When to ask" />
+          <Ways value={way} recommended onChange={setWay} />
+        </>
+      )}
+      {knows && way === 'full' && (
+        <div className={styles.risk}>
+          <Risk projects={[]} />
         </div>
-        <div className={styles.askRow}>
-          <Ask
-            text="Publishes something"
-            checked={askBefore.publish}
-            onChange={(publish) => setAskBefore({ ...askBefore, publish })}
-          />
-          {/* Spending money is always asked, so it cannot be turned off, like deleting. */}
-          <Ask text="Spends money" alwaysOn />
-        </div>
-      </div>
-      <p className={styles.askNote}>
-        Agents read anything but passwords and keys, and reset a database on this computer without asking: Vecdo tells
-        you what went. Settings › When to ask says what they may do.
-      </p>
+      )}
+      {/* Nothing of it before the engine said what it knows, so that nothing changes under the hand of the user. */}
+      {settings && !(knows && way === 'full') && (
+        <>
+          <Heading title="Ask me before an agent" note="Everything else runs without asking" />
+          <div className={styles.askList}>
+            <div className={styles.askRow}>
+              <Ask text="Deletes files or data" alwaysOn />
+              <Ask
+                text="Pushes, merges or deploys"
+                checked={askBefore.push}
+                onChange={(push) => setAskBefore({ ...askBefore, push })}
+              />
+            </div>
+            <div className={styles.askRow}>
+              <Ask
+                text="Publishes something"
+                checked={askBefore.publish}
+                onChange={(publish) => setAskBefore({ ...askBefore, publish })}
+              />
+              {/* Spending money is always asked, so it cannot be turned off, like deleting. */}
+              <Ask text="Spends money" alwaysOn />
+            </div>
+          </div>
+          <p className={styles.askNote}>
+            Agents read anything but passwords and keys, and reset a database on this computer without asking: Vecdo
+            tells you what went. Settings › When to ask says what they may do.
+          </p>
+        </>
+      )}
 
       <div className={styles.footer}>
         {problem ? (
@@ -435,7 +465,7 @@ export function FirstLaunch({ client, onDone }: { client: EngineClient; onDone: 
             {startNote({ agents, signingIn: waiting.length > 0, installing: installs.length > 0 })}
           </p>
         )}
-        <Button onClick={() => void start()} disabled={looking || busy.has('start')}>
+        <Button onClick={() => void start()} disabled={looking || !settings || busy.has('start')}>
           Start using Vecdo
         </Button>
       </div>
@@ -521,7 +551,9 @@ function Agent({
           <p className={styles.agentName}>{name}</p>
           <p className={styles.agentDetail}>
             {signIn && agent.state === 'sign-in' ? (
-              signIn.answer?.by === 'code' ? (
+              signIn.answer?.by === 'device' ? (
+                'Enter the code below in your browser.'
+              ) : signIn.answer?.by === 'code' ? (
                 <>
                   Waiting for the code, <Since at={signIn.since} />. Paste it below.
                 </>

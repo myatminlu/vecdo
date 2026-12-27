@@ -296,6 +296,7 @@ test('on its page a row that is picked is sent as a reference, and the account b
     onTerminal: () => {},
     watch: async () => {},
     unwatch: async () => {},
+    write: (params: Record<string, unknown>): unknown => client.request('turn.start', params as never),
     request: async (method: string, params: Record<string, unknown>) => {
       asked.push({ method, params })
       return null
@@ -367,6 +368,7 @@ test('a sent message carries the reference, the files stay possible, and what is
     onTerminal: () => {},
     watch: async () => {},
     unwatch: async () => {},
+    write: (params: Record<string, unknown>): unknown => client.request('turn.start', params as never),
     request: async (method: string, params: Record<string, unknown>) => {
       if (method === 'turn.start') sent.push(params)
       return null

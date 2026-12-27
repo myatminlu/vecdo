@@ -627,7 +627,7 @@ test('Vecdo Bot is turned on, let go on and given tasks only from an app, its st
     'keep 0 percent of every login from Vecdo Bot, let 30 agents of Vecdo Bot work at once at most',
     true,
   )
-  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: 6 })
+  expect((await app.request('settings.get', {})).vecdoBot).toMatchObject({ keep: 30, agents: null })
 
   // That it answers for the user is a word of an app too, whichever way it is asked, and so is taking it away.
   expect(await app.request('bot.get', {})).toMatchObject({ answering: false, halted: null })

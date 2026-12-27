@@ -14,8 +14,9 @@ import {
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { hooksInSettings, settingsFrom } from './git-settings.ts'
 import { readItself, wayIsClear } from './own-files.ts'
-import { cliFolders, gitProgram, isInside, realPath, systemProgram } from './platform.ts'
+import { cliFolders, gitProgram, isInside, realPath, samePath, systemProgram } from './platform.ts'
 import { execFile, execFileSync } from './processes.ts'
 import { cachesIn, cachesOf } from './task-caches.ts'
 import { sealClosed } from './windows-helper.ts'
@@ -97,15 +98,62 @@ export const withReadable = (guard: Guard, folders: string[] | undefined): Guard
  * a worktree runs there: no hooks, which can be in the worktree, and no fsmonitor. Nor does git go into a submodule,
  * which an agent can make in its workspace with a `.git` file that names a git folder of its own: git would take the
  * settings of that folder there, like a filter, whose program would run outside the guard, as `git status` did at the
- * end of a turn (the review of 2026-12-11). `git add` goes in all the same, so the engine adds without them (`addAll`).
+ * end of a turn (the review of 2026-12-11). These settings alone do not hold it back: a `.gitmodules` with
+ * `ignore = none` counts more than `diff.ignoreSubmodules` (2026-12-25), and only an option of the command counts more
+ * than that. So every `git status` takes `NO_SUBMODULES` too (`notCommitted`), `git switch` is quiet, which else shows
+ * what is not committed, the engine compares only commits and trees and merges only what is a fast-forward, because git
+ * puts the rest aside first (`Workspaces.update`), and nothing aside for that either (`goForward`), and it adds without
+ * submodules (`addAll`). What a diff says of a submodule is only its commit: more it would ask a git that it starts there.
+ * Nor does git tidy up after a fetch: that is the work of the user's own git, and it runs `gc.recentObjectsHook`.
  * Nor does a repository that it makes, with `init` or `clone`, get the files of git's template folder: Homebrew's git
  * keeps it in a folder of the user, where an agent could add settings with a filter, which the engine's git would then
  * run in the new repository (C8, the review of 2026-12-11).
+ *
+ * Never alone: the hooks that settings define have to be turned off besides (`engineGit`, `unguardedGit`).
  */
 export const UNGUARDED_GIT = [
   ...['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'init.templateDir='],
   ...['-c', 'diff.ignoreSubmodules=dirty', '-c', 'submodule.recurse=false', '-c', 'fetch.recurseSubmodules=false'],
+  ...['-c', 'diff.submodule=short', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0'],
 ]
+
+/**
+ * What turns off the hooks that the settings of git define, like [hook "lint"], for a git that works in `folder`, or
+ * that has no repository yet: git runs them besides those of `core.hooksPath`, and each is turned off only by itself.
+ * Read anew for every git, right before it starts.
+ */
+export function hooksOff(folder: string | null): string[] {
+  const hooks = hooksInSettings(folder)
+  // Such a setting ends at the first "=", so git would turn off another one.
+  const unclear = hooks.find((hook) => hook.includes('='))
+  if (unclear !== undefined)
+    throw new Error(`Vecdo cannot turn off ${unclear} of the settings of git, because of the = in its name`)
+  return hooks.flatMap((hook) => ['-c', `${hook}.enabled=false`])
+}
+
+/** The start of a git command of the engine that works in `folder`, or that makes a repository: nothing of others runs. */
+export const engineGit = (folder: string | null): string[] => [...UNGUARDED_GIT, ...hooksOff(folder)]
+
+/**
+ * The environment of a line of an agent that runs outside the data guard because nothing in it starts another program
+ * (`onlyTakes`): its git, which works in `folder`, has the settings of `engineGit`, so that a hook which comes there
+ * meanwhile does not run.
+ */
+export function withoutHooks(folder: string, env: NodeJS.ProcessEnv = gitEnv()): NodeJS.ProcessEnv {
+  const settings = [
+    ...UNGUARDED_GIT.filter((word) => word !== '-c').map((setting) => setting.split(/=(.*)/s)),
+    ...hooksInSettings(folder).map((hook) => [`${hook}.enabled`, 'false']),
+  ]
+  const first = Number(env.GIT_CONFIG_COUNT) || 0
+  const added = settings.flatMap(([key = '', value = ''], n) => [
+    [`GIT_CONFIG_KEY_${first + n}`, key],
+    [`GIT_CONFIG_VALUE_${first + n}`, value],
+  ])
+  return { ...env, ...Object.fromEntries(added), GIT_CONFIG_COUNT: String(first + settings.length) }
+}
+
+/** For `git status`, beside `UNGUARDED_GIT`: whether a submodule is at another commit, and never what is in it. */
+export const NO_SUBMODULES = '--ignore-submodules=dirty'
 
 /**
  * The environment of the git of the engine in a folder that an agent writes in, like `git status` at the end of every
@@ -116,8 +164,9 @@ export const UNGUARDED_GIT = [
  * system keeps what git needs to work, like the line ends and the credential manager of Git for Windows, or the filter
  * of git-lfs that its packages for Linux put there.
  *
- * Everywhere without the replacements of `git replace`, by which an agent could show the engine other files than a commit
- * has, like to the review before a merge.
+ * Everywhere without the replacements of `git replace`, which every task of a repository may make, and by which an agent
+ * could show the engine other files than a commit has, like to the review before a merge, or another commit in the place
+ * of one: a branch that is merged nowhere would look as if the main branch had all of it.
  */
 export function gitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const ofSystem = process.platform === 'darwin' ? { GIT_CONFIG_NOSYSTEM: '1', GIT_ATTR_NOSYSTEM: '1' } : {}
@@ -1047,7 +1096,7 @@ export function namedByStartup(home: string, env: NodeJS.ProcessEnv = process.en
     visit(file, 0, READ.most)
   }
   for (const file of fishes) visit(file, 0, READ.most)
-  for (const path of gitIncludes(home, env)) named.add(path)
+  for (const path of gitIncludes(home, secret)) named.add(path)
   // A cache and what is in it (the caches are open, and their hooks are a finding of their own, L5), and the folders that
   // tools or the engine make above one, but what is in the folders of the engine, like ~/.config/zsh.
   const caches = CACHES.map((name) => join(home, name))
@@ -1118,36 +1167,19 @@ function pathsIn(line: string, home: string): string[] {
 }
 
 /**
- * The files that the user's settings of git include, `include.path` and `includeIf.<condition>.path`, as git itself says
- * them, with the home folder of `env` like git: a missing one would be read by every git of the user, outside the guard.
+ * The files that the user's settings of git include, also under a condition, and those that these include: a missing one
+ * would be read by every git of the user, outside the guard.
  */
-function gitIncludes(home: string, env: NodeJS.ProcessEnv): string[] {
-  let listed: string
-  try {
-    // By its whole path, never one that an agent put first on PATH (platform.ts).
-    listed = execFileSync(
-      gitProgram(),
-      ['config', '--global', '--show-origin', '--get-regexp', '^include(if\\..*)?\\.path$'],
-      {
-        encoding: 'utf8',
-        timeout: 3_000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...gitEnv(env), HOME: home, XDG_CONFIG_HOME: join(home, '.config') },
-        windowsHide: true,
-      },
-    )
-  } catch {
-    return [] // none, or no git
+function gitIncludes(home: string, isSecret: (file: string) => boolean): string[] {
+  const own = [join(home, '.config', 'git', 'config'), join(home, '.gitconfig')]
+  const named: string[] = []
+  const read = (file: string) => {
+    named.push(file)
+    const text = isSecret(file) ? null : readItself(file, { limit: READ.most, follow: true })
+    return text?.toString('utf8') ?? null
   }
-  return listed.split('\n').flatMap((line) => {
-    // `file:<settings>\t<key> <path>`
-    const tab = line.indexOf('\t')
-    const settings = line.startsWith('file:') && tab !== -1 ? line.slice('file:'.length, tab) : home
-    const value = line.slice(tab + 1).replace(/^\S+\s+/, '')
-    if (!value) return []
-    const path = value.startsWith('~/') ? join(home, value.slice(2)) : resolve(dirname(settings), value)
-    return [path]
-  })
+  settingsFrom(own, read, home)
+  return named.filter((file) => !own.includes(file)).map((file) => resolve(file))
 }
 
 /** The rule of a profile that keeps the paths of `namedByStartup` from being made, but in the turn's own folders. */
@@ -1700,7 +1732,8 @@ function named(file: string, form: RegExp): string | null {
 }
 
 /**
- * The settings and hooks of a git folder and those of its worktrees. Its `modules` as a whole, also when it is not there
+ * The settings and hooks of a git folder and those of its worktrees, with the file in which git has where each worktree
+ * is: with another place in it, git would take the worktree of another task for this one. Its `modules` as a whole, also when it is not there
  * yet: git keeps the submodules of the user's own checkout there, at every depth, and makes one there when the user
  * fetches it, also through a link that something in the guard put in its place or in that of one of them (the reviews
  * of 2026-12-11). No task needs it: git keeps the submodules of a worktree in its admin folder, where an agent may still
@@ -1713,6 +1746,7 @@ function settingsOf(git: string): string[] {
     join(git, 'hooks'),
     join(git, 'modules'),
     join(git, 'worktrees/*/commondir'),
+    join(git, 'worktrees/*/gitdir'),
     join(git, 'worktrees/*/config.worktree'),
     ...unread,
     ...gits.flatMap((module) => [join(module, 'config'), join(module, 'hooks')]),
@@ -1996,12 +2030,23 @@ function refsOf(git: string): { names: string[]; loose: Set<string> } {
   return { names: [...names], loose }
 }
 
-/** The admin folders of the worktrees of `git` that are open, as their `.git` files name them. */
+/** The admin folders of the worktrees of `git` that are open. */
 function ownAdmins(git: string, opened: string[]): string[] {
   return opened.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin !== null && isInside(join(git, 'worktrees'), real(admin)) ? [real(admin)] : []
   })
+}
+
+/**
+ * The admin folder of a worktree, as its `.git` file names it, when that one names the worktree too: a task can write a
+ * `.git` file in every open folder that has none yet, like in a cache or beside its notes, and name the admin folder of
+ * another task in it. In that one nothing but the engine says where its worktree is (`settingsOf`).
+ */
+function adminOf(folder: string): string | null {
+  const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+  const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+  return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder)) ? admin : null
 }
 
 /** A name as a pattern that finds it in every case of its letters, which a folder of macOS does not tell apart. */
@@ -2119,8 +2164,9 @@ function windowsGuardThrough(
   network: GuardNetwork | null,
   sealed: { done: boolean },
 ): Guard {
-  // Nothing in it is looked at only and it has no filter of Docker, but the secrets of the command's own task are read.
-  const guard: Guard = (command, writable, more = [], logins = [], _looked, _docker, readable = []) => {
+  // It has no filter of Docker, but the secrets of the command's own task are read. What is looked at only is read as
+  // everything is; the git there is told of it (`safeTasks`).
+  const guard: Guard = (command, writable, more = [], logins = [], looked = [], _docker, readable = []) => {
     // What is there of them, by their long names, like C:\Users\runneradmin and not C:\Users\RUNNER~1, as programs name
     // them. MXC knows no patterns, so a path with *, like ~\.claude.json* of the default login of Claude Code, opens the
     // files that are there.
@@ -2188,7 +2234,10 @@ function windowsGuardThrough(
       sealed.done = true
     }
     const file = join(folder, `${randomUUID()}.json`)
-    const environment = { ...withoutUpkeep(), ...(network ? networkEnvironment(network, helper) : {}) }
+    // Both tell git in the same variable, so the folders come after the upkeep there, which comes after what the user has.
+    const upkeep = withoutUpkeep()
+    const told = { ...upkeep, ...safeTasks([...writable, ...looked], upkeep) }
+    const environment = { ...told, ...(network ? networkEnvironment(network, helper) : {}) }
     const path = network?.bin ? [network.bin] : []
     const policy = { writable: open, closed, unreadable: named, environment, path }
     writeFileSync(file, JSON.stringify(policy), { mode: 0o600 })
@@ -2204,6 +2253,48 @@ function windowsGuardThrough(
     }
   }
   return guard
+}
+
+/**
+ * What tells git in the guard of Windows that the folders of the task are the user's own (`safe.directory`). Where Vecdo
+ * runs as an administrator, like without UAC, what it makes belongs to the group of the administrators. git takes that
+ * for its user's own, but in the guard nobody is in that group, and git refused every command in the folder of the task
+ * ("detected dubious ownership").
+ *
+ * Never `*` alone, nor any folder but those of tasks among `folders`: everywhere else git asks whose a folder is as before, so
+ * the settings of a repository of someone else start no program. The engine's own git, outside the guard, gets none of
+ * this: it still refuses a project that belongs to someone else, before a task of it can begin.
+ *
+ * In the variable of `git -c`, which every git reads, after what `env` has in it: what the user has (`withLongPaths`),
+ * and that git does no upkeep there (`withoutUpkeep`). Nothing where no folder is one of a task.
+ */
+export function safeTasks(folders: string[], env: NodeJS.ProcessEnv): Record<string, string> {
+  const tasks = [...new Set(folders.filter(isTaskFolder).map(realPath))]
+  if (tasks.length === 0) return {}
+  // Each with what is in it, like a repository that the agent makes there, which git takes since 2.46. As git names a
+  // folder on Windows, and in the quotes of a shell, which git takes off.
+  const quoted = tasks
+    .map((path) => path.split(sep).join('/').replaceAll("'", "'\\''"))
+    .flatMap((path) => [`'safe.directory=${path}'`, `'safe.directory=${path}/*'`])
+  return { GIT_CONFIG_PARAMETERS: [variable(env, 'GIT_CONFIG_PARAMETERS'), ...quoted].filter(Boolean).join(' ') }
+}
+
+/**
+ * Whether the engine made this folder for a task: a worktree among those of the tasks in its data folder, with no link on
+ * the way, of which the admin folder in the git folder of the project says that it is there. A `.git` file that something
+ * in the guard made or changed, so that it names the git folder of someone else, makes no such folder, nor does one in
+ * another folder that an agent writes there, like that of its account, which other tasks have too, or of its caches.
+ */
+function isTaskFolder(folder: string): boolean {
+  try {
+    const data = dataFolderOf(folder)
+    if (data === null || !isInside(join(data, 'workspaces'), folder) || !isWhereItShouldBe(folder)) return false
+    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const back = admin === null ? null : named(join(admin, 'gitdir'), /^(.+)$/m)
+    return back !== null && basename(back) === '.git' && samePath(real(dirname(back)), real(folder))
+  } catch {
+    return false // gone, or nothing that can be looked at
+  }
 }
 
 /** Where the programs of this computer itself are, which the proxy of Vecdo leaves to the programs. */
@@ -2392,7 +2483,7 @@ function windowsHistory(writable: string[]): string[] {
     }
   }
   const admins = writable.flatMap((folder) => {
-    const admin = named(join(folder, '.git'), /^gitdir: (.+)$/m)
+    const admin = adminOf(folder)
     return admin === null ? [] : [found(admin)]
   })
   const entries = (folder: string) => {
@@ -2546,14 +2637,14 @@ function dataFolderOf(path: string): string | null {
 }
 
 /**
- * The start of a git command that the engine runs itself, outside the guard, in `cwd`: UNGUARDED_GIT, and in a data
+ * The start of a git command that the engine runs itself, outside the guard, in `cwd`: `engineGit`, and in a data
  * folder of the engine only in a folder of its own, with no link on the way, nor in the place of the admin folder of a
  * worktree. Through a link that something in the guard put there, git would take the settings of a repository of the
  * agent, like a filter, and start its program outside the guard (the reviews of 2026-12-10).
  */
 export function unguardedGit(cwd: string): string[] {
   if (!isWhereItShouldBe(cwd)) throw new Error(`${cwd} is not where it should be, so Vecdo does not run git there`)
-  return [...UNGUARDED_GIT, '-C', cwd]
+  return [...engineGit(cwd), '-C', cwd]
 }
 
 /**
@@ -2636,7 +2727,7 @@ function gitsElsewhere(): string {
   const settings = [
     `${IN_GIT}/config(\\.worktree)?$`,
     `${IN_GIT}/hooks(/|$)`,
-    `${IN_GIT}/worktrees/[^/]+/(commondir|config\\.worktree)$`,
+    `${IN_GIT}/worktrees/[^/]+/(commondir|gitdir|config\\.worktree)$`,
     `${IN_GIT}/modules/(.*/)?(config(\\.worktree)?|hooks(/.*)?)$`,
   ]
   const names = regex(`${IN_GIT}/(.*/)?(refs/(heads|remotes|tags)|logs/refs)/`)

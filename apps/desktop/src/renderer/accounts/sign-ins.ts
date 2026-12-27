@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import type { Account, Family, SignInState } from '@vecdo/protocol'
+import type { Account, DeviceCode, Family, SignInState } from '@vecdo/protocol'
 import { useWindowList, WindowList } from '../state/window-list.ts'
 
 // The sign-ins that this window waits for, the same on every screen: one that began in the setup goes on after it, and
@@ -20,8 +20,13 @@ export interface SignIn {
    * user in with another login.
    */
   readonly method: SignInMethod
-  /** How it gets its answer, by the account of the engine, where the user can paste a code instead of the browser. */
-  readonly answer?: SignInState & { accountId: string }
+  /** How it gets its answer, by the account of the engine, where a code can be another way than the browser. */
+  readonly answer?: SignInState & { accountId: string; enter?: EnterCode }
+}
+
+/** The code that the user enters in a browser, and until when it counts by the clock of this window. */
+export interface EnterCode extends Pick<DeviceCode, 'code' | 'page'> {
+  readonly until: number
 }
 
 interface Running extends SignIn {
@@ -98,12 +103,19 @@ const LOOK_MS = 1_000
 
 async function lookHow(client: EngineClient, id: string, signal: AbortSignal): Promise<void> {
   const how = await client.request('account.signInState', { id }).catch(() => null)
+  const given = how?.by === 'device' ? await client.request('account.deviceCode', { id }).catch(() => null) : null
+  const enter = given ? { code: given.code, page: given.page, until: Date.now() + given.left } : undefined
   signIns.change(
     client,
-    ({ abort, answer }) => abort.signal === signal && (answer?.by !== how?.by || answer?.why !== how?.why),
-    ({ answer: _, ...one }) => (how ? { ...one, answer: { ...how, accountId: id } } : one),
+    ({ abort, answer }) =>
+      abort.signal === signal && (answer?.by !== how?.by || answer?.why !== how?.why || !isSame(answer?.enter, enter)),
+    ({ answer: _, ...one }) => (how ? { ...one, answer: { ...how, accountId: id, ...(enter ? { enter } : {}) } } : one),
   )
 }
+
+/** The answers of the engine take a moment, so the same end is never exactly the same. */
+const isSame = (one: EnterCode | undefined, other: EnterCode | undefined) =>
+  one?.code === other?.code && Math.abs((one?.until ?? 0) - (other?.until ?? 0)) < 2_000
 
 /**
  * What the account of each agent has to be, in a few words before the sign-in, from the pages of their makers on
@@ -119,6 +131,12 @@ export const NEEDS: Partial<Record<Family, string>> = {
 export const WAITING_HELP =
   'Finish the sign-in in your browser. Vecdo cannot see what the browser shows: if it says no, or its page is gone, cancel or try again. Vecdo stops waiting by itself after a few minutes.'
 
+/** For a code that the user enters in the browser: any one will do, because nothing has to come back to this computer. */
+const ENTER_HELP =
+  'Sign in on the page of OpenAI, here or on your phone, and enter the code there. Vecdo goes on by itself.'
+
 /** The same for a sign-in with a code, and why it is one when the user did not ask for it. */
-export const codeHelp = ({ why }: SignInState): string =>
-  `${why === 'unreachable' ? 'This computer does not let the browser come back to the agent by itself. ' : ''}Sign in on the page in your browser. It then shows a code: copy it and paste it here.`
+export const codeHelp = ({ by, why }: SignInState): string =>
+  by === 'device'
+    ? ENTER_HELP
+    : `${why === 'unreachable' ? 'This computer does not let the browser come back to the agent by itself. ' : ''}Sign in on the page in your browser. It then shows a code: copy it and paste it here.`

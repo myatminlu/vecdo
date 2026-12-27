@@ -3,28 +3,30 @@ import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import { mergesByTool } from '../src/decisions.ts'
-import { GitHub, type PullCheck, type PullNow } from '../src/github.ts'
+import { GitHub, type MergeMethod, type PullCheck, type PullNow } from '../src/github.ts'
 import { isAbout, mergeIn, standingOf } from '../src/own-merges.ts'
 import { temporaryFolder } from './helpers.ts'
 
 // What counts as a request for a merge while the user is not asked, and when GitHub says that a pull request is green.
 // How the engine goes by it is in vecdo-bot-merges.test.ts.
 
-const ask = (which: string | null, repo: string | null = null, commit: string | null = null) => ({
-  which,
-  repo,
-  commit,
+const ask = (which: string | null, more: { repo?: string; commit?: string; way?: MergeMethod } = {}) => ({
+  ...{ which, repo: null, commit: null, way: null },
+  ...more,
 })
 
 describe('a line asks for a merge only when that is all it does', () => {
   test.each([
     ['gh pr merge', ask(null)],
     ['gh pr merge 12', ask('12')],
-    ['gh pr merge 12 --merge', ask('12')],
-    ['gh  pr merge -s "12"', ask('12')],
-    ['gh pr merge vecdo/shop --rebase', ask('vecdo/shop')],
-    ['gh pr merge 12 --repo me/shop', ask('12', 'me/shop')],
-    ['gh pr merge -R me/shop --match-head-commit=abc 12', ask('12', 'me/shop', 'abc')],
+    ['gh pr merge 12 --merge', ask('12', { way: 'merge' })],
+    ['gh  pr merge -s "12"', ask('12', { way: 'squash' })],
+    ['gh pr merge vecdo/shop --rebase', ask('vecdo/shop', { way: 'rebase' })],
+    ['gh pr merge 12 --repo me/shop', ask('12', { repo: 'me/shop' })],
+    ['gh pr merge -R me/shop --match-head-commit=abc 12', ask('12', { repo: 'me/shop', commit: 'abc' })],
+    // Of two ways at once gh takes none, so it says as little how as without one.
+    ['gh pr merge 12 --merge -m', ask('12', { way: 'merge' })],
+    ['gh pr merge 12 --merge --squash', ask('12')],
   ])('%s', (line, asked) => {
     expect(mergeIn(line, 'sh')).toEqual(asked)
   })

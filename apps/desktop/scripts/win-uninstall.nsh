@@ -29,6 +29,12 @@
 Var pid
 
 !macro customUnInstall
+  ; What starts Vecdo with Windows, when the user turned that on (start-at-login.ts), and what the Task Manager keeps of it.
+  ; Not for an update, after which it goes on as before.
+  ${IfNot} ${isUpdated}
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Vecdo"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "Vecdo"
+  ${EndIf}
   Push $0
   Push $1
   Push $2

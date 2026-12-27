@@ -15,6 +15,7 @@ import { act, type ComponentProps, createElement, type ReactNode, useState } fro
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { SetAside } from '../src/renderer/bot/aside.ts'
+import { HandedLine } from '../src/renderer/bot/HandedLine.tsx'
 import { actionName, daySummary, logDetail, sideOf, whoAnswered } from '../src/renderer/bot/plan.ts'
 import { resultOf } from '../src/renderer/decisions/plan.ts'
 import type { Task } from '../src/renderer/shell/plan.ts'
@@ -68,6 +69,17 @@ const button = (words: string, within: ParentNode) => {
   const found = [...within.querySelectorAll('button')].find((one) => one.textContent?.includes(words))
   if (!found) throw new Error(`There is no button "${words}"`)
   return found
+}
+
+/** What is set aside is one line, and each of it another one, which open after a press. */
+const openAside = async (within: ParentNode) => {
+  for (let n = 0; n < 2; n++)
+    await act(async () => {
+      for (const one of within.querySelectorAll<HTMLButtonElement>(
+        'section[aria-label="Set aside for you"] button[aria-expanded="false"]',
+      ))
+        one.click()
+    })
 }
 
 const project = (name: string, computer = false): Project => ({
@@ -124,7 +136,11 @@ const setAside = (chat: Chat, state: Aside['state'] = 'open', more: Partial<Deci
   ...{ id: 'd0', chatId: chat.id, turnId: 't', accountId: 'a', category: 'deploy', title: 'Deploy?' },
   ...{ detail: `${DEPLOY} 0`, about: null, options: [], multiple: false, status: 'answered', answer: PERMISSION.no },
   ...{ createdAt: 0, answeredAt: 0, byVecdo: false, byDecider: false, deciding: false, trash: null, also: [] },
-  ...{ consequence: null, byBot: true, aside: { state, at: 0, times: 1 } },
+  ...{
+    consequence: null,
+    byBot: true,
+    aside: { state, at: 0, times: 1, ...(state === 'used' ? { ended: 'well' } : {}) },
+  },
   bot: {
     ...{ did: 'answered', answer: PERMISSION.no, why: null, left: WHY, changes: null, back: null },
     ...{ check: null, backup: null, at: 0 },
@@ -160,6 +176,8 @@ test('the chat of the bot ends with the list, also while the bot is off, and its
     [false, 4],
     [true, 0],
   ] as const) {
+    // As an app that nobody opened the list in: how they left it is kept (aside-list.test.ts).
+    localStorage.clear()
     const { data: all, bot, aside, led } = world({ on })
     const data = { ...all, chats: all.chats.map((chat) => (chat.id === bot.chatId ? { ...chat, lastSeq } : chat)) }
     const opened: string[] = []
@@ -182,12 +200,14 @@ test('the chat of the bot ends with the list, also while the bot is off, and its
       ),
     )
     const card = holder.querySelector('section[aria-label="Set aside for you"]')
-    expect(card?.textContent).toContain('Set aside for you · 1')
+    expect(card?.textContent).toContain('Set aside · 1')
+    expect(card?.textContent).not.toContain(`${DEPLOY} 0`)
+    await openAside(holder)
     expect(card?.textContent).toContain(`${DEPLOY} 0`)
     expect(button('Do it', holder).getAttribute('aria-label')).toBe('Do it: Deploy')
-    const part = holder.querySelector('section[aria-label="SET ASIDE FOR YOU · 1"]')
+    const part = holder.querySelector('section[aria-label="SET ASIDE · 1"]')
     if (!part) throw new Error('The board has no part of it')
-    expect(part.textContent).toContain('DeployShop · Checkout')
+    expect(part.textContent).toContain(`Deploy · ${DEPLOY} 0Shop · Checkout`)
     // From the board nothing is decided: it opens the task, where its whole command stands.
     expect([...part.querySelectorAll('button')]).toHaveLength(1)
     await act(async () => button('Deploy', part).click())
@@ -222,6 +242,7 @@ test('in a chat that nobody wrote to, the last one that the user decides says th
   for (const chat of here.data.chats) chat.lastSeq = 0
   const pressed = async (name: string) => {
     const holder = await draw(createElement(Decides, { world: here }))
+    await openAside(holder)
     // After the time to read it.
     const clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 60_000)
     await act(async () => button(name, holder).click())
@@ -236,8 +257,8 @@ test('in a chat that nobody wrote to, the last one that the user decides says th
 })
 
 test('its row in the sidebar says quietly how much there is, and first what holds a task up', async () => {
-  const row = async (data: EngineData) => {
-    const bot = sideOf(data, false)
+  const row = async (data: EngineData, left?: number) => {
+    const bot = sideOf(data, false, left)
     if (!bot) throw new Error('No row')
     const holder = await draw(createElement(app.BotRow, { bot, selected: false, onOpen: () => {} }))
     return [holder.textContent, bot.look, bot.words]
@@ -245,6 +266,8 @@ test('its row in the sidebar says quietly how much there is, and first what hold
   const { data, led } = world({}, 3)
   // Nothing waits for them: no dot, no colour of waiting, only the number.
   expect(await row(data)).toEqual(['Vecdo Bot3', 'quiet', '3 set aside for you'])
+  // With what tasks asked at the end of an answer and the bot left to them.
+  expect(await row(data, 2)).toEqual(['Vecdo Bot5', 'quiet', '5 set aside for you'])
   const question = setAside(led.chat, 'open', { status: 'waiting', aside: null, byBot: false, bot: null })
   expect(await row({ ...data, waiting: [question] })).toEqual([
     'Vecdo Bot1',
@@ -348,23 +371,57 @@ test('the Decision Box says how it stands, and by whom nobody was asked', async 
   expect([
     resultOf(setAside(led.chat, 'dropped')),
     resultOf(setAside(led.chat, 'used')),
+    resultOf(setAside(led.chat, 'used', { aside: { state: 'used', at: 0, times: 1, ended: 'failed' } })),
+    resultOf(setAside(led.chat, 'used', { aside: { state: 'used', at: 0, times: 1 } })),
     // The user was asked about it then, and answered: what they said counts.
     resultOf(setAside(led.chat, 'allowed', { aside: { state: 'allowed', at: 0, times: 1, of: 'd9' }, byBot: false })),
-  ]).toEqual(['You dropped it', 'Done, as you let it', 'Not allowed'])
+  ]).toEqual(['You dropped it', 'Done, as you let it', 'It ran and failed', 'Its task came to it', 'Not allowed'])
   // What the bot answered itself is still its own.
   const own = setAside(led.chat, 'open', { aside: null, answer: PERMISSION.once })
   expect(whoAnswered(own)).toBe('by the bot')
 })
 
+test('the Decision Box leaves the list when it ends, like when full permission is turned on while it is open', async () => {
+  const { led, data, aside } = world({}, 3)
+  const client = engine({ 'decision.list': [setAside(led.chat, 'left')], 'allowed.list': [] })
+  const state = new EngineState(client)
+  const page = (full: boolean) => {
+    const settings = { fullPermission: full } as EngineData['settings']
+    const now = { ...data, settings }
+    return deciding(full ? [] : aside, [], createElement(app.DecisionsPage, { state, data: now, onOpen: () => {} }))
+  }
+  const holder = document.createElement('div')
+  document.body.append(holder)
+  const root = createRoot(holder)
+  unmounts.push(() => act(() => root.unmount()))
+  await act(async () => root.render(page(false)))
+  const tab = () => holder.querySelector('[role="tab"][aria-selected="true"]')?.textContent
+  expect(tab()).toBe('Set aside 3')
+  await act(async () => root.render(page(true)))
+  expect(tab()).toBe('Decided 1')
+  expect(holder.textContent).toContain('Left out')
+  expect(holder.textContent).not.toContain('Set aside')
+})
+
+test('that the list ended is one quiet line in the chat of the bot', async () => {
+  const text = 'Full permission has no list to press, so 85 steps of 2 tasks that stood on it were left out.'
+  const holder = await draw(
+    createElement(HandedLine, { did: 'left', text, projectIds: [], last: [] } as ComponentProps<typeof HandedLine>),
+  )
+  expect(holder.textContent).toBe(`left out${text}`)
+  expect(holder.querySelectorAll('button')).toHaveLength(0)
+})
+
 test('the log has a name for all that happens while the user is not asked, and says how each stands', () => {
   const kinds = [
     ...['soon', 'chose', 'way', 'aside', 'unseen', 'unwanted', 'flood', 'letDo', 'done', 'notDone', 'dropped'],
+    ...['closed', 'leftOut'],
     ...['lent', 'unlent'],
   ]
   expect(kinds.map(actionName)).not.toContain('Did')
   // The column of the names is 96 pixels wide.
   expect(kinds.map(actionName).filter((name) => name.length > 13)).toEqual([])
-  expect(daySummary([{ kind: 'aside' }, { kind: 'unseen' }, { kind: 'allow' }])).toBe('1 answer · 2 set aside')
+  expect(daySummary([{ kind: 'aside' }, { kind: 'unseen' }, { kind: 'allow' }])).toBe('1 answer · 2 not done')
   const { led } = world()
   expect(logDetail(setAside(led.chat), null)).toBe(`${WHY} · waits on your list`)
   expect(logDetail(setAside(led.chat, 'dropped'), null)).toBe(`${WHY} · you dropped it`)

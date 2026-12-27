@@ -38,13 +38,6 @@ import { untrusted } from './vecdo-bot-words.ts'
  */
 export const AFTER_OUTSIDE_TEXT: boolean = false
 
-/**
- * After so many answers to one task within ten minutes, or so many permissions to all of them, such a line is the
- * user's: many small steps may do together what none of them does alone. Fewer than what touches a trip wire of the bot
- * (`WIRES` in authority.ts), so that such lines never stop it.
- */
-export const MOST = { row: 4, allows: 10 }
-
 /** What the engine found of such a line, for whoever answers in the place of the user. */
 export interface Script {
   /**

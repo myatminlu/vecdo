@@ -338,7 +338,7 @@ test('the summary of a day is told once, silently, and that the bot stopped itse
   const day = { at: now - 60_000, title: 'Vecdo Bot: 2 failed', text: '7 tasks finished, 6 pull requests green' }
   const halted = { at: now - 1000, why: 'the gate refused it 3 times in an hour in “Checkout”.' }
   const bot = (more: Partial<VecdoBot>) => ({ on: true, told: null, halted: null, ...more }) as VecdoBot
-  const none = { day: null, halted: null }
+  const none = { day: null, halted: null, goals: null }
   const first = botNotes(bot({ told: day }), none, prefs(), now)
   expect(first).toEqual({
     show: [
@@ -347,7 +347,7 @@ test('the summary of a day is told once, silently, and that the bot stopped itse
         ...{ group: 'bot', whenIdle: true },
       },
     ],
-    last: { day: day.at, halted: null },
+    last: { day: day.at, halted: null, goals: null },
   })
   // Said again by the engine, or after a restart of the app: known by its time.
   expect(botNotes(bot({ told: day }), first.last, prefs(), now).show).toEqual([])
@@ -368,7 +368,10 @@ test('the summary of a day is told once, silently, and that the bot stopped itse
   // Nothing of days ago, nor what the user turned off, which does not come up when they turn it on again.
   expect(botNotes(bot({ told: day, halted }), none, prefs(), now + 25 * 3_600_000).show).toEqual([])
   const without = prefs({ kinds: { ...DEFAULT_PREFS.kinds, bot: false } })
-  expect(botNotes(bot({ told: day }), none, without, now)).toEqual({ show: [], last: { day: day.at, halted: null } })
+  expect(botNotes(bot({ told: day }), none, without, now)).toEqual({
+    show: [],
+    last: { day: day.at, halted: null, goals: null },
+  })
   expect(botNotes(null, none, prefs(), now)).toEqual({ show: [], last: none })
   expect(placeOf(`bot:day:${day.at}`, [])).toEqual({ kind: 'bot' })
 })

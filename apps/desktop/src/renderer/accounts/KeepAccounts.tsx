@@ -6,7 +6,7 @@ import { Button, Tile } from '../parts/parts.tsx'
 import dialog from './AddAccount.module.css'
 import styles from './KeepAccounts.module.css'
 import { isShared, sharedLogins } from './plan.ts'
-import { SignInButtons, WaitingText } from './SigningIn.tsx'
+import { SignInButtons, SignInCode, WaitingText } from './SigningIn.tsx'
 import { cancelSignIn, signInTo, useSignIns } from './sign-ins.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -105,6 +105,7 @@ export function KeepAccounts({
             'Your browser opens once for each. Sign in there as the account it should be; Vecdo never sees your password.'
           )}
         </p>
+        {signIn && signingIn && <SignInCode client={client} signIn={signIn} />}
         {problem && <p className={dialog.problem}>{problem}</p>}
         <div className={dialog.buttons}>
           <span className={dialog.note} />

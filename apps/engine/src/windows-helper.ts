@@ -132,6 +132,13 @@ export const startFailures = (): string[] => [...failedStarts]
  */
 export const inJob = (helper: string, command: string[]): string[] => [helper, 'run', '--', ...command]
 
+/** The program that a command starts in the end, also in a job of the helper and in its guard. */
+export function programIn(command: string[]): string {
+  const [file = '', verb] = command
+  const from = win32.basename(file).toLowerCase() === NAME && verb === 'run' ? command.indexOf('--') : -1
+  return from < 0 ? file : programIn(command.slice(from + 1))
+}
+
 /** A whole command line in a job of the helper, for cmd.exe, which reads its line in its own way. */
 export const lineInJob = (helper: string, line: string): string[] => [helper, 'run', '--line', line]
 

@@ -39,6 +39,7 @@ import {
 } from '../agent-process.ts'
 import { type Guard, NoGuard } from '../guard.ts'
 import { HUB_NAME } from '../hub.ts'
+import { notStarted } from '../not-started.ts'
 import { isOwnFolder, makeOwnFolder, readItself, writeOwn } from '../own-files.ts'
 import { isWindows, killTree, realPath, samePath } from '../platform.ts'
 import { execFile, spawn } from '../processes.ts'
@@ -327,6 +328,7 @@ export class AntigravityAdapter implements AgentAdapter {
         cancel?.()
         setTimeout(() => server?.process.kill(), STOP_GRACE_MS).unref()
       },
+      gone: () => server?.process.hasEnded ?? true,
     }
   }
 
@@ -654,8 +656,10 @@ export class AntigravityAdapter implements AgentAdapter {
     if (ended === 'with a code' && code !== 0) return 'with a code'
     // Without addresses, whose queries may hold what the sign-in sends, like its state, and without secrets.
     const words = lastWords(codes.reduce((text, each) => text.replaceAll(each, '…'), said))
+    const blocked = code === 0 ? null : notStarted(said, this.#cli()[0] ?? '')
     const failure: Error | null =
       refused ??
+      (blocked ? new RequestError('invalid', blocked.message) : null) ??
       (ended === 'timeout'
         ? new RequestError('unauthorized', waitedInVain('Antigravity', waits, byCode))
         : ended === 'no-page'
@@ -897,6 +901,8 @@ async function* follow(
       if (!line.includes('_chunk"')) input.log(line)
       if (method !== 'session/update') return
       heard?.()
+      const result = antigravityResult(params.update)
+      if (result) input.ended?.(result.tool, result.ok, result.printed)
       push(...parser.parse(params.update))
     })
     .finally(() => {
@@ -957,12 +963,25 @@ async function* follow(
       return
     }
     if (event) yield event
-    else if (ended) throw problem ?? new Error(server.process.stderr.trim() || 'Antigravity ended without a result')
+    else if (ended) throw problem ?? server.process.ended('Antigravity ended without a result')
     else await new Promise<void>((resolve) => (wake = resolve))
   }
 }
 
 class UnknownModel extends Error {}
+
+/** How a tool of Antigravity ended, with what it gave the agent, as the Agent Client Protocol has it. */
+export function antigravityResult(update: Json): { tool: string; ok: boolean; printed: string } | null {
+  const { sessionUpdate, toolCallId, status, content, rawOutput } = update ?? {}
+  if (sessionUpdate !== 'tool_call' && sessionUpdate !== 'tool_call_update') return null
+  if ((status !== 'completed' && status !== 'failed') || typeof toolCallId !== 'string') return null
+  const texts = Array.isArray(content) ? content.map((part) => part?.content?.text) : []
+  const printed = texts.filter((text) => typeof text === 'string').join('\n')
+  return { tool: toolCallId, ok: status === 'completed', printed: printed || outputIn(rawOutput) }
+}
+
+/** The output of a command where the CLI gives it only as it has it itself. */
+const outputIn = (raw: unknown): string => (typeof raw === 'string' ? raw : raw ? JSON.stringify(raw) : '')
 
 function failureOf(error: unknown): Extract<AgentEvent, { type: 'turn.failed' }>['reason'] | null {
   if (error instanceof UnknownModel) return 'model_unavailable'
@@ -987,7 +1006,7 @@ async function answerRequest({ method, params }: Json, { ask, permit }: TurnInpu
     const shell = process.platform === 'win32' ? 'powershell' : 'sh'
     const permission = await permit(
       command,
-      args?.Cwd,
+      args?.Cwd ?? null,
       about,
       shell,
       typeof toolCallId === 'string' ? toolCallId : undefined,

@@ -237,7 +237,7 @@ test('that a green pull request goes into main stands there only when the engine
   const { said, says } = await open(card(), { bot: { merges: true } })
   const merge = 'AlsoMerge a task’s own pull request into the main branch, when everything is green.'
   expect(said()).toContain(merge)
-  expect(said()).toContain('Never doesMoney, passwords, sign-ins, production and releases. Vecdo sets them aside')
+  expect(said()).toContain('Never doesMoney, passwords, sign-ins, production and releases. Vecdo leaves them undone')
   await says({ merges: false })
   expect(said()).not.toContain('Merge a task')
   expect(said()).toContain('production, releases and the main branch.')
@@ -660,14 +660,17 @@ test('the page of a task says who answers its questions, by how the engine treat
     false,
   ])
 
-  const words = (of: { unasked: boolean; answers: boolean }, more: Partial<VecdoBot> = {}) =>
+  const words = (of: { unasked: boolean; answers: boolean; goesOn?: number }, more: Partial<VecdoBot> = {}) =>
     questionWords({ ...BOT, ...more }, of)
-  const itself = 'You are not asked: Vecdo itself answers what it asks, or sets it aside for you.'
+  const itself = 'You are not asked: Vecdo itself answers what it asks, or leaves it undone.'
   expect(words({ unasked: true, answers: true })).toContain('You are not asked: it answers what it may')
   expect(words({ unasked: true, answers: false }, { halted })).toBe(itself)
   expect(words({ unasked: true, answers: true }, { problem: 'No login.' })).toBe(itself)
   expect(words({ unasked: false, answers: true })).toContain('The rest comes to you.')
   expect(words({ unasked: false, answers: false })).toBe('You answer its questions, here or there.')
+  // With full permission none of them waits for the user.
+  expect(words({ unasked: false, answers: false, goesOn: 15 })).toContain('it goes on by itself after 15 minutes')
+  expect(words({ unasked: false, answers: true, goesOn: 15 })).toContain('nothing waits for you')
 })
 
 const DATA: EngineData = { ...NO_DATA, loaded: true, projects: PROJECTS, workspaces: PLACES }
@@ -742,7 +745,7 @@ test('the banner is true when the bot is stopped, paused, answers nothing any mo
   expect(said()).not.toContain('does not ask you')
   await says({ halted: null, problem: 'No Claude login is ticked for it.' })
   expect(said()).toContain(
-    'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or sets it aside for you',
+    'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or leaves it undone',
   )
   // In each of them it can be taken back.
   expect(find('Take everything back')).toBeDefined()
@@ -788,6 +791,19 @@ test('what the user took back meanwhile stands in the banner, because it asks th
   expect(rest).toBe('until you take it back · 1 task that you took back asks you as before')
 })
 
+test('the banner says that it merges, deploys and releases too while the user told it to finish everything', () => {
+  const now = { paused: false, taken: null, now: EVENING }
+  const bot = { stopped: null, halted: null, problem: null }
+  const words = (more: object) => bannerWords({ ...bot, ...more }, handed(null), now)
+  expect(words({ order: EVENING })).toEqual({
+    strong: 'Vecdo Bot finishes everything and does not ask you',
+    rest: 'It merges, deploys and releases too · until you take it back',
+  })
+  // Not without it, with an engine from before it, or while the bot is stopped.
+  for (const more of [{}, { order: null }, { order: EVENING, stopped: { at: EVENING } }])
+    expect(words(more as object).strong).not.toContain('finishes')
+})
+
 test('the board begins it and takes it back too, with until when', async () => {
   const board = (bot: VecdoBot) =>
     createElement(app.Board, {
@@ -812,7 +828,9 @@ test('the board begins it and takes it back too, with until when', async () => {
 })
 
 test('the settings begin it and take it back, and say that the bot answers while it is so', async () => {
-  const settings = { vecdoBot: { on: true, answers: false, logins: [], keep: 20 } } as unknown as Settings
+  const settings = {
+    ...{ vecdoBot: { on: true, answers: false, logins: [], keep: 20 }, askBefore: { push: true, publish: true } },
+  } as unknown as Settings
   const client = { onTerminal: () => {}, request: async () => null } as unknown as EngineClient
   const page = (bot: VecdoBot) =>
     createElement(app.VecdoBotPage, {
@@ -836,15 +854,11 @@ test('the settings begin it and take it back, and say that the bot answers while
     'Turned off, it answers nothing any more, and everything is yours again at once, but for what you handed over one by one.',
   )
   expect(said()).toContain('Everything is handed over2 h left, until Dec 24, 12:50 am.')
-  expect(said()).toContain(
-    'It answers while everything is handed over, and what it may not answer is set aside for you.',
-  )
+  expect(said()).toContain('It answers while everything is handed over, and what it may not answer is left undone.')
   // Not while it cannot: then Vecdo itself does, as the lines under it say.
   for (const more of [{ halted: { at: 1, why: 'It allowed 15 things.' } }, { problem: 'No login.' }]) {
     await says(more)
-    expect(said()).toContain(
-      'It cannot answer now, so Vecdo itself answers what its tasks ask, or sets it aside for you.',
-    )
+    expect(said()).toContain('It cannot answer now, so Vecdo itself answers what its tasks ask, or leaves it undone.')
     expect(said()).not.toContain('It answers while everything')
     await says({ halted: null, problem: null })
   }

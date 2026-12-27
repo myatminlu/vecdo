@@ -11,3 +11,9 @@ export const thisComputer = (mac = onMac) => (mac ? 'this Mac' : 'this computer'
 /** Where this computer keeps passwords and keys, as people know it there: "the keychain", but on Windows. */
 export const theKeychain = (platform = bridge?.platform) =>
   platform === 'win32' ? 'the Credential Manager of Windows' : 'the keychain'
+
+/** What people call the place that deleted files go to on this computer, and who puts them back from there. */
+export const theTrash = (platform: string = bridge?.platform ?? 'darwin') =>
+  platform === 'win32'
+    ? { trash: 'Recycle Bin', back: 'Windows' }
+    : { trash: 'Trash', back: platform === 'darwin' ? 'the Finder' : 'the file manager' }

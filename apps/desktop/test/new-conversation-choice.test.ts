@@ -111,10 +111,12 @@ function renderNewConversation(accounts: Account[]) {
       confirmations: [],
       fromTerminal: [],
       byBot: [],
+      setAside: [],
       pause: { all: null, pausing: [], kept: 0 },
       backups: [],
       localChanges: {},
       bot: null,
+      cards: null,
     },
   }
   const holder = document.createElement('div')
@@ -302,10 +304,11 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...{ loaded: true, settings, accounts: [claude, signedOutCodex], allAccounts: [claude, signedOutCodex] },
     ...{ projects: [project], workspaces: [runningTask.workspace], chats: [runningTask.chat], waiting: [], skills: [] },
     ...{ servers: [], deciderRuns: [], automations: [], followUps: [], ideas: [], preferences: [], backups: [] },
-    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [] },
+    ...{ devices: [], confirmations: [], fromTerminal: [], byBot: [], setAside: [] },
     pause: { all: null, pausing: [], kept: 0 },
     localChanges: {},
     bot: null,
+    cards: null,
   }
   const unavailablePick = { accountId: signedOutCodex.id, model: 'gpt', effort: null }
   expect(taskChoice(runningTask, data, unavailablePick)).toEqual({
@@ -325,6 +328,9 @@ test('steering a running turn falls back from an unavailable saved pick while fi
     ...baseState,
     client: {
       ...baseState.client,
+      write(params: Record<string, unknown>) {
+        return this.request('turn.start', params)
+      },
       request: (method: string, params: unknown) => {
         requests.push({ method, params })
         if (method === 'skill.list') return Promise.resolve([])

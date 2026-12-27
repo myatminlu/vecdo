@@ -8,6 +8,7 @@ import {
   type DeciderSettings,
   type Decision,
   FAMILY_NAMES,
+  isNotNow,
   type MergeStep,
 } from '@vecdo/protocol'
 import type { Block } from '../task/transcript.ts'
@@ -104,6 +105,7 @@ export function outcomeOf(run: DeciderRun): string {
   if (run.agreed === true) return 'The same as you'
   if (run.agreed === false) return run.userAnswer ? `You: “${short(run.userAnswer)}”` : 'Not the same'
   if (run.status === 'decided') return run.kind === 'next' ? 'Went on' : 'Answered'
+  if (isNotNow(run)) return 'Nothing to do now'
   return run.mode === 'learn' ? 'Learns' : 'Left to you'
 }
 
@@ -118,7 +120,7 @@ export function weekOf(runs: DeciderRun[], now = Date.now()) {
   const compared = week.filter(({ agreed }) => agreed !== null)
   return {
     answered: week.filter(({ status }) => status === 'decided').length,
-    leftToYou: week.filter(({ status, mode }) => status === 'advised' && mode === 'on').length,
+    leftToYou: week.filter((run) => run.status === 'advised' && run.mode === 'on' && !isNotNow(run)).length,
     compared: compared.length,
     same: compared.filter(({ agreed }) => agreed).length,
   }

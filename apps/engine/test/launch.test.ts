@@ -12,6 +12,7 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), 'vecdo-launch-')))
 process.env.VECDO_HOME = home
 const { OtherVersion, openEngine, readInfo, stopEngine } = await import('../src/launch.ts')
 const { codeOf } = await import('../src/code.ts')
+const { EngineNotStarted } = await import('../src/not-started.ts')
 
 afterAll(async () => {
   await stopEngine()
@@ -132,11 +133,21 @@ test.skipIf(process.platform === 'win32')(
 
     await stopEngine()
     // Also one that a signal ends, like when it crashes or the memory is full, which leaves no exit code.
-    for (const end of ['exit 3', 'kill -9 $$']) {
+    for (const [end, why] of [
+      ['exit 3', 'It ended with an error that Vecdo does not know.'],
+      ['kill -9 $$', 'Something on this computer ended it (SIGKILL).'],
+      ["echo 'Error: ENOSPC: no space left on device' >&2; exit 1", 'The disk is full.'],
+    ] as const) {
       const started = performance.now()
-      await expect(openEngine({ node: nodeAfter(end) }), end).rejects.toThrow('The engine did not start. See ')
+      const failed = await openEngine({ node: nodeAfter(end) }).catch((error: unknown) => error)
+      expect(failed, end).toBeInstanceOf(EngineNotStarted)
+      expect(failed).toMatchObject({ why: expect.stringContaining(why), log: join(home, 'engine.log') })
+      expect(String(failed)).toContain('The engine did not start. ')
       expect(performance.now() - started, end).toBeLessThan(30_000)
     }
+    // What an engine before this one left in the log says nothing about this one.
+    await expect(openEngine({ node: nodeAfter('exit 3') })).rejects.toThrow('that Vecdo does not know')
+    await expect(openEngine({ node: join(home, 'gone') })).rejects.toThrow('A part of Vecdo is missing')
   },
 )
 

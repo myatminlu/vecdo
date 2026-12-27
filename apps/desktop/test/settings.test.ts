@@ -36,6 +36,7 @@ import {
   skillGroups,
   skillSource,
   splitCommand,
+  startsHere,
   statusOf,
   toolName,
   toolsNote,
@@ -99,6 +100,20 @@ test('an account says if it is connected, and its email or the end of its key', 
   const antigravity = { family: 'antigravity', home: 'C:\\Users\\me\\vecdo\\accounts\\a', info: signedOut } as const
   expect(secondLine(account(antigravity))).toBe('Sign in once in Vecdo, which keeps its own Antigravity sign-in here')
   expect(secondLine(account({ ...antigravity, home: null }))).toBe('Sign in again to use it')
+})
+
+test('new tasks can start on every login that is signed in, never on a key, and an older engine offers it for none', () => {
+  const [work, other] = [account({}), account({})]
+  const set = settings({ startsOn: work.id })
+  expect([work, other].map((each) => startsHere(set, each))).toEqual([true, false])
+  expect(startsHere(settings({ startsOn: null }), work)).toBe(false)
+  const signedOut = { ...INFO, signedIn: false }
+  expect(startsHere(set, account({ info: signedOut }))).toBeNull()
+  // One that is set can be taken back, also while it is signed out.
+  expect(startsHere(set, { ...work, info: signedOut })).toBe(true)
+  expect(startsHere(set, account({ kind: 'key', budget: 50 }))).toBeNull()
+  expect(startsHere(settings(), work)).toBeNull()
+  expect(startsHere(null, work)).toBeNull()
 })
 
 test('the details of an account: how it signs in, its folder, its models and its tasks', () => {
@@ -200,6 +215,8 @@ test('a server says if it is connected, and how many tools it has and how many a
   expect(toolsNote(server({ tools }))).toBe('2 tools, 1 ask first')
   expect(toolsNote(server({ tools: tools.map((tool) => ({ ...tool, asks: true })) }))).toBe('2 tools, all ask first')
   expect(toolsNote(server({ tools: tools.slice(0, 1) }))).toBe('1 tool')
+  // With full permission none asks, so it says what they may do.
+  expect(toolsNote(server({ tools }), true)).toBe('2 tools, 1 may change something')
   expect(toolName(server({}), 'notes__read_notes')).toBe('read_notes')
   expect(toolName(server({}), 'other')).toBe('other')
   // A sign-in again only for a server elsewhere: the Figma app's has none, unless it asks for one.

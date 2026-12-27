@@ -54,6 +54,9 @@ beforeAll(async () => {
   app = await load()
 }, 60_000)
 
+/** Before what the user is asked, as every engine says it, unless a test wants something else. */
+const askBefore = { push: true, publish: true, branch: false, backedUp: false, unread: false }
+
 const unmounts: (() => void)[] = []
 afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount()
@@ -469,7 +472,7 @@ test('the board opens its lines to the tasks, says a brake that holds, and can s
       onManage: () => {},
     }),
   )
-  expect(holder.textContent).toContain('BOARD · 3 tasks in 1 projects')
+  expect(holder.textContent).toContain('BOARD · 3 tasks in 1 project')
   expect(button('Failed', holder).disabled).toBe(true)
   await click(button('Working', holder))
   const rows = [...holder.querySelectorAll<HTMLButtonElement>('button[title^="ဆိုင် · "]')]
@@ -793,7 +796,7 @@ test('its settings have a switch of their own for its answers, which is part of 
   const { client, of } = engine()
   const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
   const page = (data: EngineData, answers: boolean | null) => {
-    const settings = { vecdoBot: { ...BOT_DEFAULTS, answers } } as unknown as Settings
+    const settings = { vecdoBot: { ...BOT_DEFAULTS, answers }, askBefore } as unknown as Settings
     return createElement(app.VecdoBotPage, { ...props, data, settings })
   }
   const answers = (holder: HTMLElement) =>
@@ -820,10 +823,68 @@ test('its settings have a switch of their own for its answers, which is part of 
   ])
 })
 
+test('its settings say what becomes of each kind of step, with full permission and without it', async () => {
+  const { client } = engine()
+  const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
+  const says = async (
+    fullPermission: boolean | null,
+    asks: Partial<Settings['askBefore']> = {},
+    access: Project['access'] = 'guarded',
+  ) => {
+    const own = { vecdoBot: BOT_DEFAULTS, fullPermission, askBefore: { ...askBefore, ...asks } }
+    const settings = own as unknown as Settings
+    const { data } = world()
+    const projects = data.projects.map((project) => (project.computer ? project : { ...project, access }))
+    const given = { ...props, data: { ...data, projects }, settings }
+    return (await draw(createElement(app.VecdoBotPage, given))).textContent
+  }
+  for (const off of [await says(false), await says(null)]) {
+    expect(off).toContain('Only you change what is on this page: the bot cannot.')
+    expect(off).toContain('Prepared, then you')
+    expect(off).not.toContain('nothing waits for a press')
+  }
+  // Nothing is there to press then, and only their own words let happen what nobody can undo.
+  const on = await says(true)
+  expect(on).toContain('here or in your own words to the bot. It never does by itself.')
+  expect(on).toContain('Only when you write it yourself')
+  expect(on).toContain('Else it is left out, and nothing waits for a press.')
+  expect(on).toContain('Money · passwords, keys and tokens · sign-ins · your devices')
+  for (const old of ['Prepared, then you', 'one click', 'the bot cannot']) expect(on).not.toContain(old)
+
+  // What they let go without a question is done without their words, so it does not stand among what needs them.
+  const [push, publish, theirs] = ['production', 'releases and packages', 'essages to people']
+  const [noPush, noPublish] = [
+    'You turned off being asked before pushing to main, merging and deploying, so agents do that too.',
+    'You turned off being asked before publishing, so agents do that too.',
+  ]
+  for (const [full, name] of [
+    [true, 'Only when you write it yourself'],
+    [false, 'Prepared, then you'],
+  ] as const) {
+    const row = async (...how: [Partial<Settings['askBefore']>?, Project['access']?]) => {
+      const [, rest = ''] = ((await says(full, ...how)) ?? '').split(name)
+      return rest.split('Never, and never learned')[0]?.toLowerCase() ?? ''
+    }
+    const asked = await row()
+    for (const words of [push, publish, theirs, 'the main branch']) expect(asked, words).toContain(words)
+    for (const words of ['you turned off', 'no data guard']) expect(asked, words).not.toContain(words)
+    expect(asked).toContain('like with “always allow”, still goes.')
+    const pushes = await row({ push: false })
+    expect(pushes).toContain(noPush.toLowerCase())
+    expect(pushes).toContain(`${publish} · m${theirs}`)
+    for (const words of [push, 'the main branch']) expect(pushes.split('.')[0], words).not.toContain(words)
+    const publishes = await row({ publish: false })
+    expect(publishes).toContain(noPublish.toLowerCase())
+    expect(publishes).toContain(push)
+    expect(publishes).not.toContain(publish)
+    expect(await row({}, 'full')).toContain('and you let agents merge, deploy and publish there: ')
+  }
+})
+
 test('its settings tick only logins, send only what changed, and turn it on with ids of the window', async () => {
   const { data, saya, own } = world({ on: false, projectId: null, workspaceId: null, chatId: null, worksOn: null })
   const { client, of } = engine()
-  const settings = { vecdoBot: BOT_DEFAULTS } as unknown as Settings
+  const settings = { vecdoBot: BOT_DEFAULTS, askBefore } as unknown as Settings
   const props = { state: new EngineState(client), busy: false, onOpen: () => {}, onStop: () => {}, onResume: () => {} }
   const page = (of: EngineData, vecdoBot: Settings['vecdoBot']) =>
     createElement(app.VecdoBotPage, { ...props, data: of, settings: { ...settings, vecdoBot } })
@@ -869,7 +930,7 @@ function SettingsWindow({
 }: Omit<ComponentProps<typeof app.VecdoBotPage>, 'settings'> & { hear: { now: (logins: string[]) => void } }) {
   const [logins, setLogins] = useState<string[]>([])
   hear.now = setLogins
-  const settings = { vecdoBot: { ...BOT_DEFAULTS, logins } } as unknown as Settings
+  const settings = { vecdoBot: { ...BOT_DEFAULTS, logins }, askBefore } as unknown as Settings
   return createElement(app.VecdoBotPage, { ...props, settings })
 }
 

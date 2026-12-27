@@ -5,19 +5,25 @@ import {
   type BotAside,
   type BotCheck,
   type BotFamily,
+  type BotLeft,
   type BotLogin,
   type BotPull,
   type BotTask,
   type Chat,
   type ChatEvent,
   type Decision,
+  doneAnyway,
+  GOES_ON_SOON,
   isPaused,
   lasted,
   ledTasks,
   leftOf,
   type Manages,
   PERMISSION,
+  type Project,
+  type Settings,
   unaskedTasks,
+  unguardedWords,
   type VecdoBot,
   type Woke,
   type Workspace,
@@ -180,13 +186,17 @@ export interface BotSide {
   led: string[]
   /** Everything as it is handed over at once, for the mark on the projects that came with it. */
   everything: VecdoBot['everything']
+  /** What the user dropped of what the last answers of tasks ask, which the Decision Box leaves out. */
+  dropped: NonNullable<VecdoBot['board']['dropped']>
   /** This computer while only the bot has its chat there: an empty project that the user never asked for. */
   hides: string | null
 }
 
+/** `left`: how many tasks asked something that Vecdo Bot left to them (`listedLeft`), which stands on the same list. */
 export function sideOf(
   data: Pick<EngineData, 'bot' | 'projects' | 'workspaces' | 'chats' | 'waiting'>,
   seeing: boolean,
+  left = 0,
 ): BotSide | null {
   const { bot } = data
   // An engine from before Vecdo Bot: nothing of it shows.
@@ -196,8 +206,9 @@ export function sideOf(
   const asks = botQuestions(led, data.waiting, data.chats).length
   const own = chat?.status === 'running'
   const agents = data.chats.filter(({ status, workspaceId }) => status === 'running' && led.has(workspaceId)).length
+  const soon = data.chats.filter(({ lined, workspaceId }) => lined && led.has(workspaceId)).length
   const look = lookOf(bot, asks, own || agents > 0)
-  const aside = listedAside(bot)?.length ?? 0
+  const aside = (listedAside(bot)?.length ?? 0) + left
   const words: Record<BotLook, string> = {
     off: 'Off. Turn it on in Settings › Vecdo Bot.',
     stopped: bot.stopped ? stoppedWords(bot.stopped).strong : '',
@@ -209,7 +220,8 @@ export function sideOf(
     ]
       .filter(Boolean)
       .join(' · '),
-    quiet: aside > 0 ? '' : 'Nothing to do now',
+    quiet:
+      soon > 0 ? `${count(soon, 'task')} ${soon === 1 ? 'goes' : 'go'} on soon` : aside > 0 ? '' : 'Nothing to do now',
   }
   const said = [words[look], aside > 0 && look !== 'off' ? `${aside} set aside for you` : '']
     .filter(Boolean)
@@ -219,7 +231,8 @@ export function sideOf(
   const used = data.workspaces.some(({ id, projectId }) => projectId === computer && id !== bot.workspaceId)
   const hides = bot.workspaceId && !used ? computer : null
   const all = bot.on ? (bot.everything ?? null) : null
-  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, hides }
+  const dropped = bot.board?.dropped ?? []
+  return { look, asks, aside, words: said, unread, led: [...led].toSorted(), everything: all, dropped, hides }
 }
 
 /** The quiet words beside its name, like "Saya · Opus 5.5 · 31 wake-ups today". */
@@ -262,7 +275,7 @@ export function haltedWords(
   unasked = false,
 ): { strong: string; rest: string } {
   const asks = unasked
-    ? 'Vecdo itself answers what its tasks ask, or sets it aside for you'
+    ? 'Vecdo itself answers what its tasks ask, or leaves it undone'
     : 'what its tasks ask comes to you'
   return {
     strong: `${BOT_NAME} answers nothing for you any more · ${timeOfDay(at)}`,
@@ -276,15 +289,32 @@ export function haltedWords(
  */
 export const listedAside = (bot: VecdoBot | null): readonly BotAside[] | null => bot?.board?.aside ?? null
 
+/**
+ * What tasks ask at the end of an answer and Vecdo Bot left to the user, on the same list, without what they took off it
+ * in this app (`dealtWith`, by `answeredSince` of left-answers.ts).
+ */
+export const listedLeft = (bot: VecdoBot | null, dealtWith: DealtWith = () => false): BotLeft[] =>
+  (bot?.board?.left ?? []).filter(({ chatId, at }) => !dealtWith(chatId, at))
+
+/** Those that wait for the user. With full permission they are only told (`BotLeft.told`), and nothing counts them. */
+export const waitingLeft = (left: readonly BotLeft[]): BotLeft[] => left.filter(({ told }) => !told)
+
+/** Whether the user dealt with what a chat asked them at a time. */
+export type DealtWith = (chatId: string, at: number) => boolean
+
 /** What marks an answer that Vecdo Bot gave, in the chat and in the Decision Box. */
 export const BY_THE_BOT = 'by the bot'
 
 /**
  * Who answered in the user's place, in the Decision Box. While they are not asked it is Vecdo itself that tells a task to
- * do something another way or answers its question, and what is set aside for them nobody answered.
+ * do something another way, answers its question or leaves a step out, and what is set aside for them nobody answered.
  */
 export const whoAnswered = (decision: Decision): string =>
-  decision.aside ? 'set aside' : decision.bot?.way || answeredItself(decision) ? 'by Vecdo' : BY_THE_BOT
+  decision.aside && decision.aside.state !== 'left'
+    ? 'set aside'
+    : decision.aside || decision.bot?.way || answeredItself(decision)
+      ? 'by Vecdo'
+      : BY_THE_BOT
 
 /** An answer of it as the chat says it: a permission in words, a question as it was answered. */
 export const answeredWords = (answer: string): string =>
@@ -327,8 +357,38 @@ export function botSaid({
 const answeredBy = (answer: string) =>
   answer === PERMISSION.once ? 'allow it once' : answer === PERMISSION.no ? 'not allow it' : `answer “${answer}”`
 
+interface MayDo {
+  name: string
+  detail: string
+  how: string
+}
+
+/** What of the settings and the projects changes what the bot and its tasks may do. */
+interface Allowed {
+  /** Full permission is on. */
+  full: boolean
+  askBefore: Pick<Settings['askBefore'], 'push' | 'publish'>
+  projects: readonly Pick<Project, 'name' | 'access' | 'computer'>[]
+}
+
+/** The parts of a line that are there, one after the other, which begin with a capital letter. */
+const partsOf = (...parts: (string | false)[]) =>
+  parts
+    .filter(Boolean)
+    .join(' · ')
+    .replace(/^./, (first) => first.toUpperCase())
+/** What is done all the same, because the user let it go without a question, as every place that tells the risk says. */
+const letGo = ({ askBefore, projects }: Allowed) =>
+  [
+    doneAnyway(askBefore),
+    unguardedWords(projects),
+    'What you let go without a question before, like with “Always allow”, still goes.',
+  ]
+    .filter(Boolean)
+    .join(' ')
+
 /** What it may do, for its settings, as the engine has it (authority.ts). Only words: nothing here changes it. */
-export const MAY_DO: { name: string; detail: string; how: string }[] = [
+const whenAsked = (allowed: Allowed): readonly MayDo[] => [
   {
     name: 'Without asking',
     detail:
@@ -343,8 +403,11 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   },
   {
     name: 'Prepared, then you',
-    detail:
-      'Production and staging · releases and packages · messages to people · the main branch · a push to another server · data of a database elsewhere · whatever Vecdo cannot tell. What you allow again and again you may hand over, but never what names production or the main branch.',
+    detail: `${partsOf(
+      allowed.askBefore.push && 'production and staging · the main branch · a push to another server',
+      allowed.askBefore.publish && 'releases and packages',
+      'messages to people · data of a database elsewhere · whatever Vecdo cannot tell',
+    )}. What you allow again and again you may hand over, but never what names production or the main branch. ${letGo(allowed)}`,
     how: 'one click',
   },
   {
@@ -354,8 +417,40 @@ export const MAY_DO: { name: string; detail: string; how: string }[] = [
   },
 ]
 
+/** The same with full permission, where nothing waits for a press (full-permission.ts and in-their-place.ts there). */
+const inFull = (allowed: Allowed): readonly MayDo[] => [
+  {
+    name: 'Without asking',
+    detail:
+      'Start, stop, name and go on with tasks · answer their questions · and in its tasks: commands, scripts and installs in the data guard · push a task’s own branch, with its pull request · tools and sites',
+    how: 'at once',
+  },
+  {
+    name: 'Once Vecdo has kept it',
+    detail: 'Delete files, or empty or change a database on this computer · the git history of a task’s own branch',
+    how: 'Undo for 7 days',
+  },
+  {
+    name: 'Only when you write it yourself',
+    detail: `${partsOf(
+      allowed.askBefore.push && 'production · the main branch',
+      allowed.askBefore.publish && 'releases and packages',
+      'messages to people · data of a database elsewhere · Full access · this page and its brakes',
+    )}. Else it is left out, and nothing waits for a press. ${letGo(allowed)}`,
+    how: 'by your words',
+  },
+  {
+    name: 'Never, and never learned',
+    detail: 'Money · passwords, keys and tokens · sign-ins · your devices',
+    how: 'only you',
+  },
+]
+
+/** What the bot may do, as the settings of the user and their projects have it now. */
+export const mayDo = (allowed: Allowed): readonly MayDo[] => (allowed.full ? inFull(allowed) : whenAsked(allowed))
+
 /** The colour of a state on the board, one of the status colours of the app. */
-export type Tone = 'working' | 'paused' | 'waiting' | 'done' | 'failed'
+export type Tone = 'working' | 'next' | 'paused' | 'waiting' | 'done' | 'failed'
 
 export interface BoardRow {
   key: Tone
@@ -363,26 +458,34 @@ export interface BoardRow {
   tasks: BotTask[]
 }
 
-/** The first part of the board: how many tasks of all projects do what. Paused shows only while something is. */
+/** The first part of the board: how many tasks of all projects do what. Some lines show only while something is in them. */
 export function boardRows({ board, stopped }: VecdoBot): BoardRow[] {
   const rows: BoardRow[] = [
     { key: 'working', name: 'Working', tasks: board.working },
+    { key: 'next', name: GOES_ON_SOON, tasks: board.lined ?? [] },
     { key: 'paused', name: 'Paused', tasks: board.paused },
     { key: 'waiting', name: 'Waiting for you', tasks: board.waiting },
     { key: 'done', name: 'Finished today', tasks: board.finished },
     { key: 'failed', name: 'Failed', tasks: board.failed },
   ]
-  return rows.filter(({ key, tasks }) => key !== 'paused' || tasks.length > 0 || stopped?.by === 'user')
+  return rows.filter(
+    ({ key, tasks }) =>
+      tasks.length > 0 || (key !== 'next' && key !== 'paused') || (key === 'paused' && stopped?.by === 'user'),
+  )
 }
 
 /** How a task on the board stands, in a word, and its colour. */
-export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'>): {
+export function taskWord({ status, asksBot, lined }: Pick<BotTask, 'status' | 'asksBot' | 'lined'>): {
   text: string
   tone: Tone | null
 } {
   // What only the bot is asked waits for nobody yet, as in the lines of the board.
-  if (status === 'running' || asksBot) return { text: 'Working', tone: 'working' }
+  if (asksBot) return { text: 'Working', tone: 'working' }
+  // Also one that a turn runs in already, whose agent waits until this computer has room for it.
+  if (lined) return { text: GOES_ON_SOON, tone: 'next' }
   switch (status) {
+    case 'running':
+      return { text: 'Working', tone: 'working' }
     case 'waiting':
       return { text: 'Waits for you', tone: 'waiting' }
     case 'failed':
@@ -401,7 +504,7 @@ export function taskWord({ status, asksBot }: Pick<BotTask, 'status' | 'asksBot'
 }
 
 /** Which state of a main chat and its tasks shows for all of them: what needs someone first. */
-const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'paused', 'done']
+const FIRST: readonly Tone[] = ['waiting', 'failed', 'working', 'next', 'paused', 'done']
 
 /** How a main chat stands with all of its tasks: like "1 / 3 done", in the colour of what needs someone first. */
 export function familyWord({ main, tasks, done, of }: BotFamily): { text: string; tone: Tone | null } {
@@ -448,10 +551,16 @@ export const MANAGERS: { who: Manages; name: string; title: string }[] = [
 ]
 
 /** What a pull request of one of its tasks is, in a word, and its colour. */
-export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; tone: Tone | null } {
+export function pullWord({ state, conflicts, draft, line }: Pick<BotPull, 'state' | 'conflicts' | 'draft' | 'line'>): {
+  text: string
+  tone: Tone | null
+} {
+  if (conflicts) return { text: 'conflicts', tone: 'failed' }
   switch (state) {
-    case 'green':
-      return { text: 'green', tone: 'done' }
+    case 'green': {
+      const where = draft ? 'draft' : line?.after ? `after #${line.after}` : line?.place === 1 ? 'next' : null
+      return { text: where ? `green · ${where}` : 'green', tone: 'done' }
+    }
     case 'red':
       return { text: 'red', tone: 'failed' }
     case 'running':
@@ -463,6 +572,28 @@ export function pullWord({ state }: Pick<BotPull, 'state'>): { text: string; ton
     default:
       return { text: 'no checks', tone: null }
   }
+}
+
+/** All that is known of where it stands among the others, under its title, for a pointer that rests on it. */
+export function pullHint({
+  title,
+  conflicts,
+  base,
+  line,
+}: Pick<BotPull, 'title' | 'conflicts' | 'base' | 'line'>): string {
+  const into = base ?? 'its branch'
+  const { place = null, after = null, shares = [] } = line ?? {}
+  const others = shares.map(({ number, files }) => `#${number} (${files})`).join(', ')
+  return [
+    title,
+    conflicts && `It conflicts with ${into}, which its task has to take in first.`,
+    after !== null && `It is built on #${after}, which goes in first.`,
+    place === 1 && `The best one to go into ${into} next. This is advice: Vecdo merges nothing because of it.`,
+    place !== null && place > 1 && `Number ${place} of those that can go into ${into} now, the small ones first.`,
+    others && `Changes some of the same files as ${others}.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /** When something ends, like "8:00 am" today, else with its day, like "Dec 30, 8:00 am". */
@@ -578,13 +709,16 @@ const ACTIONS: Record<string, string> = {
   tell: 'Wrote',
   again: 'Went on',
   stop: 'Stopped a task',
+  round: 'Many messages',
   suggest: 'Suggested',
+  switch: 'Switched tasks',
   manage: 'Who manages',
   day: 'Summary',
   stopped: 'Stopped',
   resumed: 'Resumed',
   on: 'On',
   off: 'Off',
+  putAway: 'Nothing left there',
   handed: 'Handed over',
   taken: 'Taken back',
   ended: 'Time is over',
@@ -601,6 +735,7 @@ const ACTIONS: Record<string, string> = {
   answers: 'Answering',
   learned: 'Learned',
   offered: 'Hand over?',
+  card: 'Card',
   handedOver: 'Handed over',
   kept: 'You keep it',
   takenBack: 'Asks again',
@@ -610,18 +745,27 @@ const ACTIONS: Record<string, string> = {
   // While the user handed over everything and is not asked: what Vecdo did instead, and what they decided on their list.
   chose: 'Vecdo chose',
   way: 'Another way',
-  aside: 'Set aside',
-  unseen: 'Set aside',
+  aside: 'Not done',
+  unseen: 'Not done',
   unwanted: 'Not wanted',
   flood: 'Paused a task',
   letDo: 'You let it',
   done: 'Done once',
   notDone: 'Not done',
   dropped: 'You dropped',
+  closed: 'Closed',
+  // Their list ended, because full permission holds there now.
+  leftOut: 'Left out',
+  // What a task asked at the end of its answer: what the bot answered, what it left to the user, what they dropped of it,
+  // and that it left nothing any more.
+  replied: 'Answered for you',
+  stays: 'Left to you',
+  passed: 'You dropped',
+  settled: 'Answered',
 }
 export const actionName = (kind: string): string => ACTIONS[kind] ?? 'Did'
 
-/** What the log says of a day: what it answered, left to the user and set aside, its wake-ups, and what it started. */
+/** What the log says of a day: what it answered, left to the user and did not do, its wake-ups, and what it started. */
 export function daySummary(actions: readonly { kind: string }[]): string {
   const of = (...kinds: string[]) => actions.filter(({ kind }) => kinds.includes(kind)).length
   const answers = of('answer', 'allow', 'script', 'deny')
@@ -630,7 +774,7 @@ export function daySummary(actions: readonly { kind: string }[]): string {
   return [
     answers > 0 ? count(answers, 'answer') : '',
     left > 0 ? `${left} left to you` : '',
-    aside > 0 ? `${aside} set aside` : '',
+    aside > 0 ? `${aside} not done` : '',
     of('wake') > 0 ? count(of('wake'), 'wake-up') : '',
     of('start') > 0 ? `${count(of('start'), 'task')} started` : '',
     of('suggest') > 0 ? `${count(of('suggest'), 'answer')} suggested` : '',

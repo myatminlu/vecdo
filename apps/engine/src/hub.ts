@@ -2,15 +2,17 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { localhostHostValidation, toNodeHandler } from '@modelcontextprotocol/node'
 import { type CallToolResult, createMcpHandler, Server, type Tool } from '@modelcontextprotocol/server'
 import { type Account, AGENT_NAMES, isLocalPage, type Turn } from '@vecdo/protocol'
 import type { DirectServer } from './adapter.ts'
-import { isElsewhere, readFileItself } from './as-agent.ts'
+import { readFileItself } from './as-agent.ts'
 import { type Authority, BEYOND, toolOf } from './authority.ts'
 import type { BrowserTools } from './browser.ts'
 import type { Decisions } from './decisions.ts'
+import { toolFate } from './full-permission.ts'
+import { SKILL_FATE } from './full-permission-own.ts'
 import {
   ADD_SKILL,
   aboutSignIns,
@@ -20,16 +22,19 @@ import {
   onlyReports,
   SEARCH_HISTORY,
   SIGN_IN,
+  STEP_NOT_NEEDED,
   taskBrowserInstead,
 } from './instructions.ts'
-import { realOrNull } from './locate.ts'
+import type { LetDo } from './let-do.ts'
+import { namedByAgent, realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
-import { asks, type HubTool, isFigma, type McpServers, onlyReading, toolName } from './mcp-servers.ts'
+import { asks, type HubTool, isFigma, type McpServers, onlyReading, ToolFailed, toolName } from './mcp-servers.ts'
 import { isInside } from './platform.ts'
 import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'
 import type { TaskTools } from './task-tools.ts'
+import { inLine } from './vecdo-bot-lines.ts'
 
 /** The name agents see for the hub. */
 export const HUB_NAME = HUB
@@ -101,6 +106,25 @@ const NOTHING: Tool = {
   annotations: { readOnlyHint: true, openWorldHint: false },
 }
 
+/** The tool with which a task closes a step of its own that did not run and is not needed any more (let-do.ts). */
+const NOT_NEEDED: Tool = {
+  name: 'step_not_needed',
+  description: STEP_NOT_NEEDED,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      step: { type: 'string', description: 'The command or the name of the step, exactly as you were told it' },
+      why: {
+        type: 'string',
+        description:
+          'Why it is not needed any more, in a sentence for the user in the language and the way they want to be talked to',
+      },
+    },
+    required: ['step', 'why'],
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false },
+}
+
 /** Tools of the browser that only go to a page, which a run that only reports needs to read the web. */
 const GOES_TO_PAGE = new Set(['browser_open', 'browser_history'])
 
@@ -146,6 +170,7 @@ export class Hub {
   /** The tools for the tasks of Vecdo, which need the runner, which is made after the hub. */
   #tasks: TaskTools | null = null
   #gate: Pick<Authority, 'spreads'> | null = null
+  #steps: Pick<LetDo, 'hasOpen' | 'notNeeded'> | null = null
   /** The tools for the browser of a task, which the app hosts. */
   #browser: BrowserTools | null = null
   /** The runner, which is made after the hub. */
@@ -204,6 +229,11 @@ export class Hub {
   /** What marks a task that reads the words of one that read text from outside. */
   useGate(gate: Pick<Authority, 'spreads'>): void {
     this.#gate = gate
+  }
+
+  /** The steps of a task that did not run, which its agent may close when they are not needed any more. */
+  useSteps(steps: Pick<LetDo, 'hasOpen' | 'notNeeded'>): void {
+    this.#steps = steps
   }
 
   useTasks(tools: TaskTools): void {
@@ -302,7 +332,11 @@ export class Hub {
   #serverFor(caller: Caller | null): Server {
     const server = new Server({ name: HUB_NAME, version: '0.0.0' }, { capabilities: { tools: {} } })
     server.setRequestHandler('tools/list', async () => ({
-      tools: this.#botOf(caller)?.tools ?? [...(caller?.runId ? [NOTHING] : []), ...(await this.#tools())],
+      tools: this.#botOf(caller)?.tools ?? [
+        ...(caller?.runId ? [NOTHING] : []),
+        ...(await this.#tools()),
+        ...(caller && this.#steps?.hasOpen(caller.turn.chatId) ? [NOT_NEEDED] : []),
+      ],
     }))
     server.setRequestHandler('tools/call', async ({ params }) =>
       this.#call(caller, params.name, params.arguments ?? {}).catch((error: unknown) =>
@@ -353,6 +387,8 @@ export class Hub {
       this.#store.markNothing(caller.runId)
       return text('Noted. When this turn ends, Vecdo puts this run away. End now with one short line.')
     }
+    if (name === NOT_NEEDED.name && this.#steps)
+      return this.#notNeeded(caller, this.#steps, String(args.step ?? '').trim(), String(args.why ?? '').trim())
     const own = [...(this.#tasks?.tools ?? []), ...(this.#browser?.tools ?? [])].find((tool) => tool.name === name)
     if (own && caller.onlyReads && own.annotations?.readOnlyHint !== true && !GOES_TO_PAGE.has(name)) {
       return failure(onlyReports(`use ${name}`))
@@ -377,20 +413,40 @@ export class Hub {
         !found.trusted && !asks(found.tool, { ...found, trusted: true })
           ? { server: found.server, trust: () => void this.#servers.trust(found.id, true) }
           : null
-      const { detail, cut } = toolDetail(args)
-      const permission = await this.#decisions.allowTool(
-        caller.turn,
-        `Use ${found.tool.name} of ${found.server}`,
-        detail,
-        trust,
-        {
-          reach: toolOf(found.tool.name, { trusted: found.trusted, deletes: found.tool.annotations?.destructiveHint }),
-          cut,
-        },
-      )
+      const shown = this.#decisions.hideIn(caller.turn, args)
+      const { detail, cut } = toolDetail(shown, args)
+      const { name: tool, annotations } = found.tool
+      const deletes = annotations?.destructiveHint
+      const permission = await this.#decisions.allowTool(caller.turn, `Use ${tool} of ${found.server}`, detail, trust, {
+        reach: toolOf(tool, { trusted: found.trusted, deletes }),
+        fate: toolFate(tool, { deletes, args }),
+        whole: `${found.server}: ${tool}\n${JSON.stringify(shown, null, 2)}`,
+        cut,
+      })
       if (!permission.allowed) return failure(permission.message)
+      const { used = [] } = permission
+      try {
+        const result = await this.#servers.call(found.server, found.tool.name, args)
+        this.#store.endAside(used, result.isError ? 'failed' : 'well')
+        return result
+      } catch (error) {
+        // Any other error, like when no answer came in time, leaves open what it did.
+        if (error instanceof ToolFailed) this.#store.endAside(used, 'failed')
+        throw error
+      }
     }
     return this.#servers.call(found.server, found.tool.name, args)
+  }
+
+  /** A task closes a step of its own that did not run. It allows nothing, and says what it could have meant. */
+  #notNeeded({ turn }: Caller, steps: Pick<LetDo, 'notNeeded'>, step: string, why: string): CallToolResult {
+    if (!why) return failure('Say in why, for the user, why it is not needed any more.')
+    const done = steps.notNeeded(turn.chatId, step || null, why)
+    if ('closed' in done) return text('Closed. Nobody is asked about it any more, and the user sees your reason.')
+    const open = done.open.map(({ title, detail }) => `- ${inLine(detail ?? title, 300)}`)
+    return failure(
+      open.length === 0 ? 'No step of this task is open.' : `Which one? Give its line as it is:\n${open.join('\n')}`,
+    )
   }
 
   /**
@@ -451,8 +507,8 @@ export class Hub {
     const workspace = this.#store.getWorkspace(workspaceId).path
     const inWorkspace = failure(`Give the folder of the skill in your workspace, ${workspace}`)
     // Before anything looks at it: a path of another computer would sign the user in to that server.
-    if (isElsewhere(folder)) return inWorkspace
-    const path = resolve(workspace, folder || '.')
+    const path = namedByAgent(folder || '.', workspace)
+    if (path === null) return inWorkspace
     // Where the folder really is: a link in the workspace must not lead out of it, like to the folder of another
     // account, because the engine reads and copies outside the data guard.
     const [real, own] = [realOrNull(path), realOrNull(workspace)]
@@ -466,6 +522,7 @@ export class Hub {
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error))
     }
+    let used: string[] = []
     try {
       const written = readFileItself(join(staged, 'SKILL.md'), { most: SKILL_BYTES })
       if (written === null) return failure(`There is no SKILL.md in ${path}`)
@@ -477,20 +534,27 @@ export class Hub {
         `Add the skill ${name} for every project`,
         `${description}\n\nFrom ${path}, into ~/.agents/skills, where every agent of every account reads it.`,
         null,
-        // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
-        // Its words say what it is for, and not what is in it.
-        { alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND, exact: installer.digestOf(id) },
+        {
+          // What an agent of Vecdo Bot's tasks adds for every project is asked, also where the project has Full access.
+          ...{ alsoFull: this.#store.ledByBot(turn.chatId), reach: BEYOND },
+          fate: SKILL_FATE,
+          // Its words say what it is for, and not what is in it.
+          exact: installer.digestOf(id),
+        },
       )
       if (!permission.allowed) return failure(permission.message)
+      used = permission.used ?? []
       // After the answer, which may take long: the copy is still the folder that was made, with no link in it.
       installer.checkStaged(id)
       await installer.look(id, { folder: staged })
       const [added] = await installer.add(id, [name], undefined, true)
+      this.#store.endAside(used, 'well')
       if (added) installer.noteWritten(added, 'an agent in Vecdo')
       return text(
         `The skill ${name} is added for every project. Every agent of every account has it from its next message.`,
       )
     } catch (error) {
+      this.#store.endAside(used, 'failed')
       // In Vecdo's own words: what the system said, with its paths, goes to the log.
       if (!(error instanceof Error && 'syscall' in error))
         return failure(error instanceof Error ? error.message : String(error))
@@ -519,7 +583,9 @@ export class Hub {
   #searchHistory({ projectId, turn }: Caller, query: string): CallToolResult {
     const found = this.#store.searchHistory(projectId, query, FOUND, turn.id)
     if (found.length === 0) return text(`Nothing with "${query}" in this project.`)
-    for (const { chatId } of found) this.#gate?.spreads(chatId, turn.chatId)
+    // What the user wrote to Vecdo Bot is from nowhere else.
+    for (const { chatId, turnId, what } of found)
+      if (what !== 'asked' || !this.#bot?.is(chatId)) this.#gate?.spreads(chatId, turn.chatId, turnId)
     const day = (at: number) => new Date(at).toISOString().slice(0, 10)
     const lines = found.map(
       ({ task, branch, at, what, text }) =>
@@ -529,11 +595,20 @@ export class Hub {
   }
 }
 
-/** The arguments of a tool, for its question. `cut`: they are long, so it does not show all of them. */
-export function toolDetail(args: Record<string, unknown>): { detail: string; cut: boolean } {
-  const detail = JSON.stringify(args, null, 2)
-  const cut = detail.length > DETAIL_LENGTH
-  return { detail: cut ? `${detail.slice(0, DETAIL_LENGTH)}…` : detail, cut }
+/**
+ * The arguments of a tool, for its question. `shown`: the same without its passwords and keys, which are hidden before
+ * anything is cut, or half of a key would stay. `cut`: they are long, so it does not show all of them. That goes by what
+ * the tool gets and not by what is left of it, because what looks like a long key may hide anything, and it is cut about
+ * where it would be with that, so that nothing looks whole that is not.
+ */
+export function toolDetail(
+  shown: Record<string, unknown>,
+  args: Record<string, unknown>,
+): { detail: string; cut: boolean } {
+  const detail = JSON.stringify(shown, null, 2)
+  const hidden = Math.max(0, JSON.stringify(args, null, 2).length - detail.length)
+  if (detail.length + hidden <= DETAIL_LENGTH) return { detail, cut: false }
+  return { detail: `${detail.slice(0, Math.max(DETAIL_LENGTH - hidden, DETAIL_LENGTH / 4))}…`, cut: true }
 }
 
 const text = (words: string): CallToolResult => ({ content: [{ type: 'text', text: words }] })

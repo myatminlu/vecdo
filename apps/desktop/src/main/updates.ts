@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { EngineClient } from '@vecdo/client'
 import { readInfo, stopEngine } from '@vecdo/engine/launch'
@@ -17,6 +17,7 @@ import {
   feedUrl,
   isMacArch,
   isNewer,
+  notInstalledOf,
   type RestartWhen,
   type UpdateState,
   type UpdateStatus,
@@ -24,6 +25,7 @@ import {
   WINDOWS_FEED,
 } from '../shared/updates.ts'
 import { ownSigner } from './device.ts'
+import { engineGate } from './engine-gate.ts'
 import { startRelay } from './update-relay.ts'
 
 // Vecdo updates itself with Squirrel.Mac of Electron. It looks at the feed of the newest release on GitHub when it starts
@@ -42,6 +44,8 @@ const WAIT_EVERY_MS = 5_000
 interface Saved {
   auto: boolean
   lastVersion: string | null
+  /** The version that a restart installs. When the next start is still of an older one, that did not work. */
+  installing: string | null
 }
 
 const listeners = new Set<(status: UpdateStatus) => void>()
@@ -59,15 +63,16 @@ function load(): Saved {
     return {
       auto: saved.auto !== false,
       lastVersion: typeof saved.lastVersion === 'string' ? saved.lastVersion : null,
+      installing: typeof saved.installing === 'string' ? saved.installing : null,
     }
   } catch {
-    return { auto: true, lastVersion: null } // the first start
+    return { auto: true, lastVersion: null, installing: null } // the first start
   }
 }
 
-function save(saved: Saved): void {
+function save(change: Partial<Saved>): void {
   try {
-    writeFileSync(savedFile(), `${JSON.stringify(saved)}\n`)
+    writeFileSync(savedFile(), `${JSON.stringify({ ...load(), ...change })}\n`)
   } catch {} // it is written again next time
 }
 
@@ -120,6 +125,7 @@ function windowsUpdater(): Updater {
   // Restart stops the engine first (go).
   updater.autoInstallOnAppQuit = false
   let offered: string | null = null
+  let installer: string | null = null
   updater.on('update-available', ({ version }) => {
     offered = version
   })
@@ -127,6 +133,7 @@ function windowsUpdater(): Updater {
     check: () => void updater.checkForUpdates().catch(() => {}), // the error event says it
     // Without questions, and Vecdo starts again.
     install: () => updater.quitAndInstall(true, true),
+    gone: () => installer !== null && !existsSync(installer),
     on: (event: UpdaterEvent, listener: (value: never) => void) => {
       if (event === 'progress')
         updater.on('download-progress', ({ transferred, total }) =>
@@ -134,7 +141,11 @@ function windowsUpdater(): Updater {
         )
       if (event === 'available') updater.on('update-available', () => listener(undefined as never))
       if (event === 'none') updater.on('update-not-available', () => listener(undefined as never))
-      if (event === 'downloaded') updater.on('update-downloaded', (info) => listener(info.version as never))
+      if (event === 'downloaded')
+        updater.on('update-downloaded', ({ version, downloadedFile }) => {
+          installer = downloadedFile
+          listener(version as never)
+        })
       if (event === 'error') updater.on('error', (error) => listener(error as never))
     },
   }
@@ -198,7 +209,9 @@ export async function startUpdates(): Promise<void> {
   const version = app.getVersion()
   // The first start after an update says so once, until the user closes the note.
   const updatedFrom = saved.lastVersion && isNewer(version, saved.lastVersion) ? saved.lastVersion : null
-  if (saved.lastVersion !== version) save({ ...saved, lastVersion: version })
+  const notInstalled = notInstalledOf(saved.installing, version)
+  if (saved.lastVersion !== version || saved.installing !== notInstalled)
+    save({ lastVersion: version, installing: notInstalled })
   const url = feed()
   const state: UpdateState = !app.isPackaged
     ? { kind: 'unsupported', why: 'built-here' }
@@ -207,7 +220,7 @@ export async function startUpdates(): Promise<void> {
       : canReplaceItself()
         ? { kind: 'idle' }
         : { kind: 'elsewhere' }
-  status = { version, auto: saved.auto, checkedAt: null, state, updatedFrom, waitingFor: null }
+  status = { version, auto: saved.auto, checkedAt: null, state, updatedFrom, notInstalled, waitingFor: null }
   change({}) // for a window that asked before
   if (state.kind !== 'idle' || !url) return
 
@@ -230,6 +243,9 @@ export async function startUpdates(): Promise<void> {
     onStatus: change,
     onStopAuto: () => lookByItself(false),
     isRestarting: () => restarting,
+    onNotInstalled: () => {
+      if (status?.state.kind === 'ready') stay(status.state.version)
+    },
   })
   if (!resumeBound) {
     resumeBound = true
@@ -252,7 +268,7 @@ export function onUpdateStatus(listener: (status: UpdateStatus) => void): () => 
 /** Whether Vecdo looks for new versions by itself. */
 export function lookForUpdates(on: boolean): void {
   if (!status) return
-  save({ auto: on, lastVersion: status.version })
+  save({ auto: on })
   change({ auto: on })
   lookByItself(on && canScheduleAuto(status.state.kind, restarting))
 }
@@ -273,44 +289,55 @@ async function runningTurns(): Promise<number> {
   }
 }
 
+/** Lets the engine be opened again, while a restart keeps it closed. */
+let openGate: (() => void) | null = null
+
+/** This version runs on after all. `notInstalled`: the version that could not be installed, `null` when none was tried. */
+function stay(notInstalled: string | null = null): void {
+  restarting = false
+  openGate?.()
+  openGate = null
+  if (notInstalled === null) save({ installing: null })
+  change({ waitingFor: null, ...(notInstalled !== null && { notInstalled }) })
+  if (status?.auto && canScheduleAuto(status.state.kind, false)) lookByItself(true)
+}
+
 /**
  * Into the new version, or to Applications. The engine of this version stops first, so that the new one starts its own:
  * the tasks it stops go on after the restart. macOS may take away the copy that an app from Downloads runs.
  */
 async function go(): Promise<void> {
   if (restarting) return
-  const kind = status?.state.kind
-  if (kind !== 'ready' && kind !== 'elsewhere') return
+  const state = status?.state
+  if (state?.kind !== 'ready' && state?.kind !== 'elsewhere') return
+  // Before any task is stopped: nothing can be installed, so it is downloaded again, and the user hears why.
+  if (state.kind === 'ready' && updater?.gone?.()) {
+    change({ waitingFor: null, notInstalled: state.version, state: { kind: 'idle' } })
+    checkForUpdate()
+    return
+  }
   restarting = true
   clearInterval(waitTimer)
   lookByItself(false)
+  openGate = await engineGate.close()
   await stopEngine(ownSigner()).catch(() => {}) // one that is gone already
-  const currentKind = status?.state.kind
-  if (kind === 'ready') {
-    if (currentKind === 'ready' && updater) {
-      try {
-        updater.install()
-        return
-      } catch (error) {
-        restarting = false
-        change({ waitingFor: null })
-        if (status?.auto && canScheduleAuto(status.state.kind, false)) lookByItself(true)
-        throw error
-      }
+  if (state.kind === 'ready') {
+    if (status?.state.kind !== 'ready' || !updater) return stay()
+    const { version } = status.state
+    // The next start sees by this whether it worked: the installer of Windows says nothing itself.
+    save({ installing: version })
+    try {
+      updater.install()
+    } catch (error) {
+      stay(version)
+      throw error
     }
-    restarting = false
-    change({ waitingFor: null })
-    if (status?.auto && canScheduleAuto(status.state.kind, false)) lookByItself(true)
     return
   }
   try {
-    if (!app.moveToApplicationsFolder()) {
-      restarting = false
-      change({ waitingFor: null }) // the user kept it where it is
-    }
+    if (!app.moveToApplicationsFolder()) stay() // the user kept it where it is
   } catch (error) {
-    restarting = false
-    change({ waitingFor: null })
+    stay()
     throw error
   }
 }
@@ -339,7 +366,8 @@ export async function restartForUpdate(when: RestartWhen): Promise<number> {
   return 0
 }
 
-/** Closes the note that says that Vecdo was updated. */
+/** Closes the note that says that Vecdo was updated, or that it was not. */
 export function closeUpdatedNote(): void {
-  change({ updatedFrom: null })
+  save({ installing: null })
+  change({ updatedFrom: null, notInstalled: null })
 }

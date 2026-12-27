@@ -5,6 +5,7 @@ import { appendFileSync, existsSync, globSync, mkdirSync, readFileSync, writeFil
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { callHub, hubTools } from './agent-tools.mjs'
+import { deviceSignIn, noteProgram } from './device-sign-in.mjs'
 import { signIn, signOut } from './sign-in.mjs'
 
 const home = process.env.CODEX_HOME
@@ -24,7 +25,16 @@ const signedOut = home.endsWith('-signed-out') || Boolean(process.env.FAKE_SIGNE
 const signedIn = !signedOut || existsSync(join(home, 'signed-in'))
 
 if (process.argv[2] === 'login') {
-  signIn(home)
+  if (process.argv.includes('--help')) {
+    // One from before it had codes does not know them.
+    const codes = process.env.FAKE_OLD_CLI ? '' : '      --device-auth\n          \n\n'
+    console.log(`Manage login\n\nUsage: codex login [OPTIONS] [COMMAND]\n\nOptions:\n${codes}  -h, --help`)
+    process.exit(0)
+  }
+  const byCode = process.argv.includes('--device-auth')
+  noteProgram(home, byCode ? 'device' : 'browser')
+  if (byCode) deviceSignIn(home)
+  else signIn(home)
   await new Promise(() => {})
 }
 if (process.argv[2] === 'logout') signOut(home)

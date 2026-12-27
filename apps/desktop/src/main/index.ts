@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, normalize } from 'node:path'
-import { OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
+import { EngineNotStarted, OtherVersion, openEngine, readInfo } from '@vecdo/engine/launch'
 import { execFile, execFileSync } from '@vecdo/engine/processes'
 import { BrowserCommand } from '@vecdo/protocol'
 import {
@@ -24,6 +24,7 @@ import {
   shell,
 } from 'electron'
 import { BUTTON_COLOURS, isThemeChoice, WINDOW_COLOURS } from '../shared/appearance.ts'
+import type { Bridge } from '../shared/bridge.ts'
 import { boundsOf, isAppKey, isBrowserAction, isBrowserTab, isEscapeKey } from '../shared/browser.ts'
 import { appName, extensionOf, fileNameOf, OPENER_SCRIPT, opensSafely, shownPath } from '../shared/files.ts'
 import type { Note } from '../shared/notes.ts'
@@ -35,12 +36,14 @@ import { ComesBack } from '../shared/window-back.ts'
 import { runForAgent } from './agent-browser.ts'
 import { Browsers, clearBrowsingData, keepBrowsingData, setUpBrowserSession, withPages } from './browser.ts'
 import { ownSigner, serveDevice } from './device.ts'
+import { engineGate } from './engine-gate.ts'
 import { endIdeaWindow, isIdeaWindow, serveIdeaWindow } from './idea-window.ts'
 import { canImport, importCookies, importedSites, importProfiles, importSites, removeImported } from './imports.ts'
 import { keepKeyboard, startKeepingKeyboard, watchTyping } from './keyboard.ts'
-import { systemNoteId } from './note-ids.ts'
 import { artifactEscapeScript } from './page-scripts.ts'
+import { ShownNotes } from './shown-notes.ts'
 import { offerSpelling, serveSpelling } from './spelling.ts'
+import { startAtLogin, startedInBackground, startsAtLogin } from './start-at-login.ts'
 import { setTrayWaiting, startTray, waitingDot } from './tray.ts'
 import {
   checkForUpdate,
@@ -118,13 +121,14 @@ const SECOND = process.platform === 'win32' && !CAPTURE && !app.requestSingleIns
 if (SECOND) app.exit(0)
 
 /** The engine, started first when needed. One of another version that runs turns is only restarted with `restart`. */
-async function engine(restart = false): Promise<{ url: string; token: string } | { otherVersion: number | null }> {
+async function engine(restart = false): ReturnType<Bridge['engine']> {
   try {
     // With the key of this app, so that stopping an engine of another version is its own request.
-    const client = await openEngine({ node: NODE, restart, device: ownSigner() })
+    const client = await engineGate.through(() => openEngine({ node: NODE, restart, device: ownSigner() }))
     client.close() // the window connects itself
   } catch (error) {
     if (error instanceof OtherVersion) return { otherVersion: error.running }
+    if (error instanceof EngineNotStarted) return { notStarted: { why: error.why, log: error.log } }
     throw error
   }
   const info = readInfo()
@@ -147,7 +151,7 @@ const windowButtons = () => ({
   height: 48,
 })
 
-function createWindow(): void {
+function createWindow({ hidden = false } = {}): void {
   const window = new BrowserWindow({
     ...{ width: 1440, height: 900, minWidth: 960, minHeight: 640, show: false, backgroundColor: windowColour() },
     // The window bar of the design, with the buttons of macOS in it, or those of Windows over its right end.
@@ -164,7 +168,8 @@ function createWindow(): void {
   })
   if (CAPTURE) capture(window, CAPTURE)
   // A build for the test of updates works without coming onto the screen of the user.
-  else if (!__VECDO_TEST_HOME__) window.once('ready-to-show', () => window.show())
+  // Nor does one that Windows started with the session, until the user opens it from the notification area.
+  else if (!__VECDO_TEST_HOME__ && !hidden) window.once('ready-to-show', () => window.show())
   // On macOS, closing the window only hides it, so that notifications go on, and the app ends with ⌘Q. On Windows the
   // same, with the icon in the notification area, as the owner chose on 2026-12-10, and the app ends with Ctrl+Q there.
   window.on('close', (event) => {
@@ -569,6 +574,12 @@ ipcMain.handle('vecdo:lid-awake', async (_, on: unknown) => {
   return lidAwake()
 })
 
+/** Whether Vecdo starts with Windows, for Settings › General. `null` elsewhere, and for a copy that is not installed. */
+ipcMain.handle('vecdo:start-at-login', (_, on: unknown) => {
+  if (process.platform !== 'win32' || !app.isPackaged) return null
+  return typeof on === 'boolean' ? startAtLogin(app, process.execPath, on) : startsAtLogin(app, process.execPath)
+})
+
 /** Whether a window is in front of the others, and has the keys, like for a notification that it shows itself. */
 const isFront = (window: BrowserWindow) => window.isVisible() && !window.isMinimized() && window.isFocused()
 
@@ -598,8 +609,7 @@ nativeTheme.on('updated', () => {
   }
 })
 
-/** Notifications that are shown, so that one can be replaced or taken away. A notification that is forgotten closes. */
-const notes = new Map<string, Notification>()
+const notes = new ShownNotes((options) => new Notification(options))
 
 ipcMain.on('vecdo:notify', (event, note: Note) => {
   // A notification that cannot be shown is told in the log, and the app goes on: never a dialog of an error.
@@ -614,41 +624,22 @@ ipcMain.on('vecdo:notify', (event, note: Note) => {
 const IDLE_S = 5 * 60
 const isIdle = () => ['idle', 'locked'].includes(powerMonitor.getSystemIdleState(IDLE_S))
 
-/** Shows a notification for a window that is not in front, by the ids that this system takes (`systemNoteId`). */
+/** Shows a notification for a window that is not in front. */
 function notify(sender: Electron.WebContents, note: Note): void {
   const window = BrowserWindow.fromWebContents(sender)
   if (!window || !Notification.isSupported()) return
   // In front, the window shows it itself.
   if (window.isVisible() && window.isFocused() && !(note.whenIdle && isIdle())) return
-  notes.get(note.id)?.close()
-  const ids = { id: systemNoteId(note.id), groupId: systemNoteId(note.group) }
-  const shown = new Notification({
-    ...{ ...ids, title: note.title, body: note.body, silent: !note.sound },
-    actions: note.actions.map((text) => ({ type: 'button' as const, text })),
-    hasReply: note.reply,
-    replyPlaceholder: 'Your answer',
-  })
-  const answer = (response: object) => {
-    notes.delete(note.id)
-    if (!window.isDestroyed()) window.webContents.send('vecdo:note', { id: note.id, ...response })
-  }
-  shown.on('click', () => {
-    if (!window.isDestroyed()) {
+  notes.show(note, (response) => {
+    if (window.isDestroyed()) return
+    if (response.kind === 'click') {
       window.show()
       window.focus()
     }
-    answer({ kind: 'click' })
+    window.webContents.send('vecdo:note', response)
   })
-  shown.on('action', (details) => answer({ kind: 'action', index: details.actionIndex }))
-  shown.on('reply', (details) => answer({ kind: 'reply', text: details.reply }))
-  shown.on('close', () => notes.delete(note.id))
-  notes.set(note.id, shown)
-  shown.show()
 }
-ipcMain.on('vecdo:unnotify', (_, id: string) => {
-  notes.get(id)?.close()
-  notes.delete(id)
-})
+ipcMain.on('vecdo:unnotify', (_, id: string) => notes.takeAway(id))
 ipcMain.on('vecdo:badge', (event, count: number) => {
   const waiting = Math.max(0, Math.floor(count))
   // Windows has no badge on its taskbar, but a small picture over the icon: a dot of the colour of waiting.
@@ -696,7 +687,10 @@ function devIcon(): void {
 // Vecdo again there brings the window of the one that runs, as the Dock does on a Mac.
 if (process.platform === 'win32' && !SECOND) {
   app.setAppUserModelId(process.env.VECDO_BUNDLE_ID || 'org.vecdo.desktop')
-  app.on('second-instance', () => showWindow())
+  // Not when Windows starts it with the session and the user was faster.
+  app.on('second-instance', (_, argv) => {
+    if (!startedInBackground(argv)) showWindow()
+  })
 }
 
 /** The window of the app, not the box that keeps an idea. */
@@ -725,7 +719,7 @@ if (!SECOND)
     }
     setUpBrowserSession(`${app.getName()}/${app.getVersion()}`)
     guardMicrophone()
-    createWindow()
+    createWindow({ hidden: startedInBackground() })
     // Not while a screen is captured, which ends at once.
     if (!CAPTURE) void startUpdates()
     if (!CAPTURE) startKeepingKeyboard()
