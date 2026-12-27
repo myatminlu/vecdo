@@ -477,10 +477,16 @@ test('what stands in front of a program hides nothing: words of sh and zsh, and 
   ] as const) {
     expect(titles(command, task, false, dialect), command).toEqual([])
   }
-  // A long line of launchers stays fast.
-  const started = performance.now()
+  // A long line of launchers stays fast: by the time that this thread works on it, which a computer busy with other work
+  // does not stretch, as the wall clock does.
+  const worked = () => {
+    const { user, system } =
+      typeof process.threadCpuUsage === 'function' ? process.threadCpuUsage() : process.cpuUsage()
+    return (user + system) / 1000
+  }
+  const started = worked()
   titles(`if ${'if '.repeat(200)}x`, task, false, 'cmd')
   titles(`start ${'start "t" '.repeat(100)}x`, task, false, 'cmd')
   titles(`Start-Process ${'Start-Process '.repeat(100)}x`, task, false, 'powershell')
-  expect(performance.now() - started).toBeLessThan(2000)
+  expect(worked() - started).toBeLessThan(2000)
 })

@@ -3,6 +3,7 @@ import iconChevronRight from '../assets/icon-chevron-right-12.svg'
 import iconShield from '../assets/icon-shield.svg'
 import { Icon } from '../parts/parts.tsx'
 import { shortCommand } from '../settings/kept.ts'
+import { fromFolder } from './transcript.ts'
 import styles from './UnreadLine.module.css'
 
 /** Opens Settings › When to ask, where the user can want to be asked. `null` where nobody can, like in a preview. */
@@ -33,8 +34,7 @@ export function UnreadLine({
 }) {
   const [open, setOpen] = useState(false)
   const settings = useContext(WhenToAsk)
-  const short = (command: string) =>
-    shortCommand(folder ? command.replaceAll(`${folder.replace(/\/+$/, '')}/`, '') : command, home)
+  const short = (command: string) => shortCommand(folder ? fromFolder(command, folder) : command, home)
   return (
     <div className={styles.block} data-copy="skip">
       <button type="button" className={styles.head} aria-expanded={open} onClick={() => setOpen(!open)}>

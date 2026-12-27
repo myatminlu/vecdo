@@ -331,9 +331,12 @@ export interface AgentAdapter {
   /** How the sign-in that waits gets its answer, where the user may paste a code instead. `null` when none waits. */
   signInState?(account: Account): SignInState | null
   /** Goes on with a code instead, for a browser that does not come back. */
-  signInByCode?(account: Account): void
-  /** The code that the user pasted, only for the CLI: it is kept nowhere. */
-  giveSignInCode?(account: Account, pasted: string): void
+  signInByCode?(account: Account): void | Promise<void>
+  /**
+   * The code that the user pasted, only for the CLI: it is kept nowhere. It fails when the sign-in goes on waiting for
+   * another one, and whether it was right says `login`.
+   */
+  giveSignInCode?(account: Account, pasted: string): void | Promise<void>
   /** Two sign-ins of the CLI at once get in each other's way, like at the port that the browser comes back to. */
   signsInOneAtATime?: boolean
   /**

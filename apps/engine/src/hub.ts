@@ -26,9 +26,10 @@ import {
   taskBrowserInstead,
 } from './instructions.ts'
 import type { LetDo } from './let-do.ts'
-import { isInside, realOrNull } from './locate.ts'
+import { realOrNull } from './locate.ts'
 import { withoutSecrets } from './masking.ts'
 import { asks, type HubTool, isFigma, type McpServers, onlyReading, ToolFailed, toolName } from './mcp-servers.ts'
+import { isInside } from './platform.ts'
 import { SKILL_BYTES, type SkillInstaller } from './skill-install.ts'
 import { frontMatter } from './skills.ts'
 import type { Store } from './store.ts'

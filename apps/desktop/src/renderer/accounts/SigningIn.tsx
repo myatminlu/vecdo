@@ -65,15 +65,24 @@ export function WaitingText({ signIn, family }: { signIn: SignIn; family: Family
 
 /**
  * For an agent that takes a code of its sign-in page too: the way there while its browser does not come back, and then the
- * field for the code. It goes to the agent alone, and this forgets it at once.
+ * field for the code. It goes to the agent alone, and this forgets it at once. `agent`: its name, where the sign-ins of
+ * more than one can wait side by side.
  */
-export function SignInCode({ client, signIn }: { client: EngineClient; signIn: SignIn }) {
+export function SignInCode({ client, signIn, agent }: { client: EngineClient; signIn: SignIn; agent?: string }) {
   const { answer, since } = signIn
   // Anew for each sign-in, as what was pasted for the one before is none for this one.
-  return answer ? <CodeOf key={since} client={client} answer={answer} /> : null
+  return answer ? <CodeOf key={since} client={client} answer={answer} agent={agent} /> : null
 }
 
-function CodeOf({ client, answer }: { client: EngineClient; answer: NonNullable<SignIn['answer']> }) {
+function CodeOf({
+  client,
+  answer,
+  agent,
+}: {
+  client: EngineClient
+  answer: NonNullable<SignIn['answer']>
+  agent: string | undefined
+}) {
   const { accountId: id, by } = answer
   const [code, setCode] = useState('')
   const [sent, setSent] = useState(false)
@@ -99,7 +108,9 @@ function CodeOf({ client, answer }: { client: EngineClient; answer: NonNullable<
     <div ref={meant} className={styles.code}>
       {by === 'browser' ? (
         <>
-          <p className={styles.text}>Does the browser show an error instead of coming back?</p>
+          <p className={styles.text}>
+            Does the browser show an error instead of coming back{agent ? ` to ${agent}` : ''}?
+          </p>
           <Button look="secondary" disabled={sent} onClick={() => ask(client.request('account.signInByCode', { id }))}>
             Use a code instead
           </Button>
@@ -111,7 +122,7 @@ function CodeOf({ client, answer }: { client: EngineClient; answer: NonNullable<
             value={code}
             maxLength={4096}
             placeholder={sent ? 'Checking the code…' : 'Paste the code'}
-            aria-label="Code of the sign-in page"
+            aria-label={`Code of the sign-in page${agent ? ` of ${agent}` : ''}`}
             autoComplete="off"
             spellCheck={false}
             disabled={sent}

@@ -18,6 +18,7 @@ import {
   type StoredOAuthTokens,
   StreamableHTTPClientTransport,
   type Tool,
+  type Transport,
   UnauthorizedError,
 } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -871,7 +872,7 @@ export class McpServers {
           if (this.#live.get(server.id) === live) this.#changed(server.id)
         }
         const ms = isWindows && downloadsFirst(server.command) ? DOWNLOAD_TIMEOUT_MS : CONNECT_TIMEOUT_MS
-        await withTimeout(client.connect(await this.#transport(server, live)), ms, () => client.close())
+        await connectWithin(client, await this.#transport(server, live), ms)
         // Removed in the meantime. Its program must not keep running.
         if (this.#live.get(server.id) !== live) return void (await client.close())
         live.client = client
@@ -1117,6 +1118,10 @@ export function browserHint(
   if (platform !== 'darwin' || !waits) return null
   return `If it waits for you in the browser, like to sign in: a server that is a program runs in the data guard, where nothing opens a page in your browser. When the server has an address, add it by that instead, and Vecdo signs in itself: vecdo mcp add <name> --url <address>, then vecdo mcp login <name>`
 }
+
+/** Waits `ms` for the first answer of a server, which the client itself would give up on after 60 seconds. */
+export const connectWithin = (client: Client, transport: Transport, ms: number): Promise<void> =>
+  withTimeout(client.connect(transport, { timeout: ms }), ms, () => client.close())
 
 async function withTimeout<T>(work: Promise<T>, ms: number, cancel: () => unknown): Promise<T> {
   let timer: NodeJS.Timeout | undefined

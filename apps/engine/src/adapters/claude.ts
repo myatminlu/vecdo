@@ -26,6 +26,8 @@ import {
   efforts,
   type Job,
   type LimitWindow,
+  RequestError,
+  type SignInState,
   type ToolKind,
 } from '@vecdo/protocol'
 import {
@@ -40,13 +42,24 @@ import {
   type SkillSource,
   type TurnInput,
 } from '../adapter.ts'
-import { AgentProcess, cleanEnv, detectCli, envOf, findCli, finishedLogin, runLogin } from '../agent-process.ts'
+import {
+  AgentProcess,
+  cleanEnv,
+  detectCli,
+  envOf,
+  findCli,
+  finishedLogin,
+  LoginCode,
+  noneWaits,
+  runLogin,
+  signInCode,
+} from '../agent-process.ts'
 import { PICTURES } from '../attachments.ts'
 import { type Guard, inTemporary } from '../guard.ts'
 import { HUB_NAME, toolTitle } from '../hub.ts'
 import { BACKGROUND } from '../instructions.ts'
 import { copyOwn, makeOwnFolder, removeTree, writeOwn } from '../own-files.ts'
-import { isInside, linkFolder, linkTargetOf, realPath, samePath } from '../platform.ts'
+import { isInside, linkFolder, linkTargetOf, realPath, samePath, systemProgram } from '../platform.ts'
 import type { Json } from '../rpc-process.ts'
 import { secretInToolInput } from '../secret-paths.ts'
 import { type Dialect, withoutWay } from '../shell.ts'
@@ -87,12 +100,16 @@ interface Options {
    * /tmp/claude-<uid>, with those of the user's own sessions, which the guard keeps closed (#207b).
    */
   tmpDir: string
+  /** Opens the page of a sign-in that shows a code. The other page Claude Code opens itself. */
+  open?: (url: string) => Promise<void>
   /** The CLI to start. Found automatically when empty. */
   command?: string[]
   /** How long a run waits for the CLI to go on by itself, other than `WAKE_MS`, for tests. */
   wakeMs?: number
   /** The longest command line it starts the CLI with, other than `LONGEST_COMMAND`, for tests. */
   longestCommand?: number
+  /** How long a sign-in waits for the user, for tests: five minutes by default. */
+  loginTimeoutMs?: number
 }
 
 /**
@@ -154,6 +171,10 @@ export class ClaudeAdapter implements AgentAdapter {
   readonly #options: Options
   /** The program the user has chosen, `null` to look for it. */
   #chosen: string | null = null
+  /** The sign-ins that run now, by account, for the user who goes on with a code. */
+  readonly #signingIn = new Map<string, LoginCode>()
+  /** The accounts whose user asked for a code and is not signed in yet: Try again asks for one at once. */
+  readonly #codeAsked = new Set<string>()
 
   constructor(options: Options) {
     this.#options = options
@@ -346,9 +367,45 @@ export class ClaudeAdapter implements AgentAdapter {
     return claudeInfo(answers.get('initialize'), answers.get('get_usage'), answers.get('get_settings'))
   }
 
+  /**
+   * Claude Code opens the browser and waits on this computer for it to come back. Where it cannot, like when something
+   * closes localhost for it, the user goes on with a code of the other page that Claude Code names (`LoginCode`).
+   */
   async login(account: Account, signal?: AbortSignal): Promise<void> {
-    const end = await runLogin([...this.#command(), 'auth', 'login'], env(account), signal)
-    if (!signal?.aborted) finishedLogin(AGENT_NAMES.claude, end)
+    const { open = async () => {}, loginTimeoutMs } = this.#options
+    const asked = this.#codeAsked.has(account.id)
+    const byCode = new LoginCode({ name: AGENT_NAMES.claude, pageIn: codePageIn, open, asked })
+    // Its own page did not work for this user: a browser that does nothing leaves them with the one that shows a code.
+    const own = env(account, asked ? { BROWSER: systemProgram('true') } : {})
+    this.#signingIn.set(account.id, byCode)
+    try {
+      const end = await runLogin([...this.#command(), 'auth', 'login'], own, signal, loginTimeoutMs, byCode)
+      if (signal?.aborted) return
+      finishedLogin(AGENT_NAMES.claude, end, byCode.used)
+      this.#codeAsked.delete(account.id)
+    } finally {
+      // One that was stopped can end after the next one began.
+      if (this.#signingIn.get(account.id) === byCode) this.#signingIn.delete(account.id)
+    }
+  }
+
+  signInState(account: Account): SignInState | null {
+    return this.#signingIn.get(account.id)?.state ?? null
+  }
+
+  async signInByCode(account: Account): Promise<void> {
+    await this.#waiting(account).use()
+    this.#codeAsked.add(account.id)
+  }
+
+  async giveSignInCode(account: Account, pasted: string): Promise<void> {
+    await this.#waiting(account).give(wholeCode(pasted))
+  }
+
+  #waiting(account: Account): LoginCode {
+    const running = this.#signingIn.get(account.id)
+    if (!running) throw noneWaits(AGENT_NAMES.claude)
+    return running
   }
 
   async signOut(account: Account): Promise<void> {
@@ -1766,7 +1823,7 @@ function claudeSettings(account: Pick<Account, 'home'>): string[] {
   ]
 }
 
-function env(account: Account): Record<string, string | undefined> {
+function env(account: Account, more: Record<string, string> = {}): Record<string, string | undefined> {
   return cleanEnv({
     // On Windows commands may also go through PowerShell, which needs no Git Bash.
     ...(ON_WINDOWS ? { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1' } : {}),
@@ -1775,7 +1832,50 @@ function env(account: Account): Record<string, string | undefined> {
     // Each account would remember other things about the same project.
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
     DISABLE_AUTOUPDATER: '1',
+    ...more,
   })
+}
+
+/** What Claude Code asks with once it takes a code (2.1.358). An older one does not, and then only the browser counts. */
+const ASKS_FOR_CODE = /paste code here/i
+/** Where Anthropic signs its users in, for a plan and for the Console. */
+const SIGN_IN_HOSTS = ['claude.ai', 'claude.com', 'platform.claude.com', 'console.anthropic.com']
+
+/**
+ * The page that shows a code, in what `claude auth login` says: the one that it prints, while the one that it opens
+ * itself comes back to this computer. https at Anthropic itself, with no user or port in the address, and going nowhere
+ * but to the page there that shows the code, when it says where it goes: that of 2.1.358 does not.
+ */
+export function codePageIn(said: string): string | null {
+  if (!ASKS_FOR_CODE.test(said)) return null
+  const atAnthropic = (url: string, path: string) => {
+    try {
+      const { protocol, host, username, password, pathname } = new URL(url)
+      return protocol === 'https:' && SIGN_IN_HOSTS.includes(host) && !username && !password && pathname.endsWith(path)
+    } catch {
+      return false
+    }
+  }
+  const pages = said.match(/https:\/\/[\x21-\x7e]+/g) ?? []
+  return (
+    pages.find(
+      (page) =>
+        atAnthropic(page, '/oauth/authorize') &&
+        new URL(page).searchParams.getAll('redirect_uri').every((back) => atAnthropic(back, '/oauth/code/callback')),
+    ) ?? null
+  )
+}
+
+/** The code of Claude's page, which has two halves. Claude Code refuses the same, but in words for a terminal (2.1.358). */
+function wholeCode(pasted: string): string {
+  const code = signInCode(pasted)
+  if (/^\d{4,8}$/.test(code)) {
+    const why = 'That is a code for the browser, like one from an e-mail. Enter it there.'
+    throw new RequestError('invalid', `${why} The page then shows a longer code: paste that one here.`)
+  }
+  if (!/^[^#]+#[^#]+$/.test(code))
+    throw new RequestError('invalid', 'That is not the whole code. Copy all of it, including the # in the middle.')
+  return code
 }
 
 /** Where the conversations of a folder are for all accounts, by the name that Claude makes from it. */

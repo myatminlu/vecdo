@@ -3,8 +3,10 @@ import { FitAddon } from '@xterm/addon-fit'
 import { type ITheme, Terminal } from '@xterm/xterm'
 import { useEffect, useRef, useState } from 'react'
 import { useTheme } from '../appearance/prefs.ts'
+import { bridge } from '../engine.ts'
 import type { EngineState } from '../state/engine-state.ts'
 import styles from './TerminalTool.module.css'
+import { clipboardKey } from './terminal-keys.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -98,6 +100,18 @@ export function TerminalTool({
       })
       const fit = new FitAddon()
       terminal.loadAddon(fit)
+      terminal.attachCustomKeyEventHandler((event) => {
+        const what = clipboardKey(event, terminal.hasSelection(), bridge?.platform ?? 'darwin')
+        if (!what) return true
+        // The browser itself pastes, which the terminal hears, unless the terminal takes the key.
+        if (what === 'copy' && event.type === 'keydown') {
+          event.preventDefault()
+          if (terminal.hasSelection()) void navigator.clipboard.writeText(terminal.getSelection())
+          // So that the next Ctrl+C stops the program.
+          terminal.clearSelection()
+        }
+        return false
+      })
       terminal.open(parent)
       shown.current = terminal
       stops.push(() => {

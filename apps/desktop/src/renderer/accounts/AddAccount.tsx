@@ -10,6 +10,7 @@ import iconDone from '../assets/icon-done-12.svg'
 import { Button, Dot, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import type { EngineState } from '../state/engine-state.ts'
 import { MEANT_MS } from '../voice/presses.ts'
+import { theKeychain, thisComputer } from '../where.ts'
 import styles from './AddAccount.module.css'
 import { connectLogin } from './connect.ts'
 import { signInsToOffer } from './plan.ts'
@@ -226,7 +227,7 @@ export function AddAccount({
           {signIn ? (
             <WaitingText signIn={signIn} family={familyOf(kind)} />
           ) : kind === 'key' ? (
-            'The key goes into the keychain of this computer. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends. With full permission it asks only when the monthly limit is used up.'
+            `The key goes into ${theKeychain()} on ${thisComputer()}. Every message with a key costs money, so Vecdo only uses it for a task when you choose it, and asks before it spends. With full permission it asks only when the monthly limit is used up.`
           ) : (
             <>
               {kind === 'antigravity'

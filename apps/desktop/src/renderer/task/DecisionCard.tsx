@@ -31,6 +31,8 @@ import { Viewer } from '../parts/Viewer.tsx'
 import { PermissionHere } from '../permission/FullPermission.tsx'
 import { shortPath } from '../settings/plan.ts'
 import { formatBytes } from '../settings/storage.ts'
+import { keysOf } from '../shell/shortcuts.ts'
+import { onMac } from '../where.ts'
 import { copySelection } from './copying.ts'
 import styles from './DecisionCard.module.css'
 import {
@@ -411,7 +413,11 @@ export function DecisionCard({
                   Clear
                 </Button>
               )}
-              <Button disabled={ready === null || sending} title="Send this answer · ⌘Return" onClick={sendPicked}>
+              <Button
+                disabled={ready === null || sending}
+                title={`Send this answer · ${keysOf('⌘Return', onMac)}`}
+                onClick={sendPicked}
+              >
                 {sending ? 'Sending…' : 'Send'}
               </Button>
             </>
@@ -828,7 +834,8 @@ function TrashCard({
       <span className={styles.kind}>Move to the Trash</span>
       <p className={styles.title}>{decision.about ?? decision.title}</p>
       <p className={styles.consequence}>
-        They go to the Trash, from where the Finder puts them back. Their space is free only when the Trash is emptied.
+        They go to the Trash, from where {onMac ? 'the Finder' : 'the file manager'} puts them back. Their space is free
+        only when the Trash is emptied.
       </p>
       <ul className={styles.trash} aria-label="What goes to the Trash">
         {items.map(({ path, bytes }, index) => (

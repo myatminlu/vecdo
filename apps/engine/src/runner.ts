@@ -835,18 +835,18 @@ export class Runner {
     return this.#adapters[account.family].signInState?.(account) ?? null
   }
 
-  signInByCode(id: string): Record<string, never> {
+  async signInByCode(id: string): Promise<Record<string, never>> {
     const account = this.#store.usableAccount(id)
-    this.#adapters[account.family].signInByCode?.(account)
+    await this.#adapters[account.family].signInByCode?.(account)
     return {}
   }
 
   /** The code of the user, which goes to the CLI alone. */
-  signInCode(id: string, code: string): Record<string, never> {
+  async signInCode(id: string, code: string): Promise<Record<string, never>> {
     const account = this.#store.usableAccount(id)
     const adapter = this.#adapters[account.family]
     if (!adapter.giveSignInCode) throw new RequestError('invalid', 'This agent takes no code')
-    adapter.giveSignInCode(account, code)
+    await adapter.giveSignInCode(account, code)
     return {}
   }
 
