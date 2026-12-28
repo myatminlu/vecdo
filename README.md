@@ -426,6 +426,7 @@ The desktop app is a client of the engine, like `vecdo`, and both use the same o
 | `apps/desktop` | The desktop app: Electron and React. Its window talks to the engine only through `packages/client`. |
 | `packages/protocol` | Messages between the engine and its clients, as Zod schemas. |
 | `packages/client` | Connects to an engine. Web APIs only, for desktop and mobile. |
+| `npm/vecdo` | The small package `vecdo` for npm, which opens the app or shows where to download it. On its own, outside the workspace. [More](docs/npm.md) |
 
 The engine listens on this computer only. It writes its address and a one-time token to `engine.json` in its data folder (`~/vecdo`, or `VECDO_HOME`).
 
