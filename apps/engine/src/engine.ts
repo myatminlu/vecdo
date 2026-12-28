@@ -37,6 +37,7 @@ import { DEVICE_KEYS, TERMINAL_KEY } from './device-key.ts'
 import { Devices } from './devices.ts'
 import { collectDiagnostics, type DiagnosticsAsk, lastTaskOf } from './diagnostics.ts'
 import { DockerFilter } from './docker-filter.ts'
+import { putAllBack } from './doubles.ts'
 import { FileFinder } from './find-files.ts'
 import { FollowUps } from './follow-ups.ts'
 import { GitHub, repositoryOf } from './github.ts'
@@ -1074,6 +1075,8 @@ export async function startEngine(
   })
   // What a remove left when the engine stopped meanwhile, or a folder that could not go at once.
   void workspaces.removeLeftovers()
+  // And what freeing the backups had set aside when the engine stopped, before anything looks for it.
+  putAllBack(join(dataDir, 'folders'), join(dataDir, 'backups'))
   const storage = new StorageOfData(dataDir, store, workspaces, {
     ...(options.unusedMs === undefined ? {} : { unusedMs: options.unusedMs }),
     ...(options.finished?.afterMs === undefined ? {} : { finishedMs: options.finished.afterMs }),
