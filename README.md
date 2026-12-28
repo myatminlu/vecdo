@@ -5,28 +5,26 @@
   </picture>
 </p>
 
-<h1 align="center">Let Them Do</h1>
+<p align="center"><b>Let Them Do</b></p>
 
-<p align="center">You give the direction. Claude Code, Codex and Antigravity do the work,<br>without permission prompts, inside a sandbox on your Mac.</p>
+# Vecdo
 
-<p align="center">
-  <a href="https://github.com/myatminlu/vecdo/releases/latest/download/Vecdo.dmg"><b>Download for Mac</b></a> (Apple silicon) ·
-  <a href="https://github.com/myatminlu/vecdo/releases/latest/download/Vecdo-Intel.dmg"><b>Mac with Intel</b></a> ·
-  <a href="https://github.com/myatminlu/vecdo/releases/latest"><b>Windows</b></a> (beta)
-</p>
+Vecdo is a desktop app for coding agents. It starts the official Claude Code, Codex and Antigravity programs on your computer, with your own logins, and you lead one task or many from one window. One of the three agents is enough. Vecdo judges each command itself and keeps the agents in a sandbox, so they do not have to stop for a yes. It also runs the checks of your project itself.
 
-<p align="center"><sub>macOS 13 or newer · Windows x64 · open source under the AGPL-3.0</sub></p>
+## Download
 
-Vecdo is a desktop app for coding agents. It starts the official Claude Code, Codex and Antigravity programs on your computer, with your own logins, and you lead one task or many from one window. One of the three agents is enough.
+- **Mac with Apple silicon:** [Vecdo.dmg](https://github.com/myatminlu/vecdo/releases/latest/download/Vecdo.dmg)
+- **Mac with Intel:** [Vecdo-Intel.dmg](https://github.com/myatminlu/vecdo/releases/latest/download/Vecdo-Intel.dmg)
+- **Windows x64, beta:** `Vecdo-Setup` in the [latest release](https://github.com/myatminlu/vecdo/releases/latest)
 
-**What is different:** an agent does not have to stop for a yes. Vecdo judges each command itself, keeps the agent in a sandbox and runs the checks of your project itself. None of that goes by what the agent says.
+A Mac needs macOS 13 or newer. What Windows needs is under [Limits](#limits). Vecdo is open source under the [AGPL-3.0](#license).
 
 ## What it does
 
 - **Agents work until they are done.** They run commands and tests, change files, push the branch of their task and open its pull request without stopping for a yes. The main branch, releases and production are left out unless you asked for them in your own words. A log has each step that Vecdo would have asked you about. See [Full permission](#full-permission).
 - **Each task has a sandbox and a branch of its own.** It works in its own git worktree, so many tasks can work on one repository at once and your checkout stays as it is. On a Mac the sandbox keeps an agent from changing the files that you have outside its task, and from deleting anything outside the project. Caches and temporary files stay open. See [What agents may do](#what-agents-may-do).
 - **The same rules for all three agents.** Vecdo puts the same sandbox around each of them and gives them the same skills and MCP tools. A task can also move from one agent to another, which goes on from its notes.
-- **Vecdo runs the checks itself.** When an agent has changed something, Vecdo runs the lint, types, tests and build of your project and gives the agent what fails. Then an agent in a clean session reviews the change. See [Checks](#checks) and [Reviews](#reviews).
+- **Vecdo runs the checks itself.** When an agent has changed something, Vecdo runs the lint, types, tests and build of your project and gives the agent what fails. It goes by the result and not by what the agent says. Then an agent in a clean session reviews the change. See [Checks](#checks) and [Reviews](#reviews).
 - **You can go back.** The files of a task are copied before every message, apart from what git ignores, and Undo puts them back. A command may also delete other files of the project or git history, but not before Vecdo has a copy, which it keeps for 7 days.
 
 ## Limits
@@ -42,7 +40,7 @@ Vecdo is a desktop app for coding agents. It starts the official Claude Code, Co
 
 You need git and a login for Claude Code, Codex or Antigravity. On a Mac, `xcode-select --install` brings git. On Windows, Vecdo gets it when it is missing.
 
-1. Open the download. On a Mac, drag Vecdo into Applications.
+1. Open the [download](#download). On a Mac, drag Vecdo into Applications.
 2. Vecdo looks for the three agents on your computer and installs the missing ones with their official installers. Sign in to one of them.
 3. Choose **Full permission** or **Ask me first**. You can change it at any time, for all projects or for one.
 4. Choose the folder of a project, write what should be done and press Enter.
