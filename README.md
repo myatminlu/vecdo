@@ -56,7 +56,7 @@ There is more below, like [Vecdo Bot](#vecdo-bot), which leads tasks in all your
 - **The chat** of a task shows the work as it happens, with the pages that its agent draws. Files and folders that the agent names are links. At the end of a turn stands what it handed over, like files, its pull request and its pages, each in a row that opens it. **Copy** there takes all that the agent said, ready for any app, and with ⌥ its Markdown.
 - **Files** (⌘U) and whole folders (⇧⌘U) go along with a message as chips in its words. The agent reads them where they are.
 - **Tabs** say which tasks work and which have something that you have not seen yet.
-- **The panel** beside the chat has what the task has changed, where you can ask about lines, its files, a terminal in its folder and [a browser](#the-browser). ⇧⌘↩ lays it over the whole window.
+- **The panel** beside the chat has what the task has changed, where you can ask about lines, its files, a terminal in its folder and [a browser](#the-browser). ⇧⌘ with Return lays it over the whole window.
 - **Notifications** come while Vecdo is in the background: when a task needs you, is done or stops, and when an API key nears its budget. The Dock icon counts what waits.
 - **Settings** has how Vecdo looks, the accounts and programs of each agent, the model of new tasks, what Vecdo remembers about how you like to work, when agents ask, where the work went and what it would cost, and the skills and MCP servers.
 
