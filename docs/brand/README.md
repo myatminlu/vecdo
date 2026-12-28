@@ -66,4 +66,12 @@ The gradient runs from the top of the grid to its bottom, the same for all five 
 
 All three are under the SIL Open Font License 1.1. In the logo, "vecdo" is in lower case in Michroma, 1 % of the size apart, turned into outlines, so no font is needed to show it. The mark is 1.12 times as tall as the word, centred on it, with 0.34 of the mark between them.
 
-The tagline is "Many agents. One direction."
+## Tagline
+
+**Let Them Do**
+
+It never stands alone. This sentence comes under it:
+
+> You give the direction. Claude Code, Codex and Antigravity do the work, without permission prompts, inside a sandbox on your Mac.
+
+Where a picture has little room, like those in `social/`, this line does: "Coding agents, in a sandbox on your Mac". The words in these pictures are outlines of the fonts in `fonts/`, and the title of each SVG says them, so that a search finds them.
