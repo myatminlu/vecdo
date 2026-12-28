@@ -462,7 +462,7 @@ const pathsOf = (staged: string) =>
 
 /**
  * Whether git still has the files that a kept index names and the worktree does not track. Git cleans up what no commit
- * names, like after Storage cleaned the backups, and the tree of such an index would name files that are gone: git
+ * names by itself after a while, and the tree of such an index would name files that are gone: git
  * builds it from what the index remembers of the last one, without looking.
  */
 async function stillThere(path: string, index: string, tracked: string): Promise<boolean> {

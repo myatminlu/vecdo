@@ -124,7 +124,7 @@ test('copies of the database and old logs go; the database and new logs stay', a
   expect(existsSync(old)).toBe(false)
   expect(existsSync(join(dataDir, 'logs', 'new.jsonl'))).toBe(true)
   expect(existsSync(join(dataDir, 'data.db'))).toBe(true)
-  expect(await client.request('storage.clean', { what: 'backups' })).toEqual({ freed: expect.any(Number) })
+  expect(await client.request('storage.clean', { what: 'backups' })).toEqual({ freed: 0, left: [] })
 })
 
 test('tasks nobody uses are archived, which frees their folders and keeps their work', async () => {

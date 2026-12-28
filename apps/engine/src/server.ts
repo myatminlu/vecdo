@@ -421,7 +421,7 @@ class Connection implements Viewer, Speaker {
       'storage.finished': ({ projectId, quick, workspaceIds, sizes }) =>
         storage.finished(projectId, { quick, workspaceIds, ...(sizes === undefined ? {} : { sizes }) }),
       'storage.sizes': async ({ workspaceIds }) => ({ sizes: await storage.sizes(workspaceIds) }),
-      'storage.clean': async ({ what, workspaceIds }) => ({ freed: await storage.clean(what, workspaceIds) }),
+      'storage.clean': ({ what, workspaceIds }) => storage.clean(what, workspaceIds),
       'usage.get': (params) => store.usage(params),
       'limits.history': ({ accountId }) => store.limitHistory(accountId),
       'workspace.create': (params) => workspaces.create(params),

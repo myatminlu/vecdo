@@ -48,6 +48,7 @@ import {
   treeAfresh,
   US,
 } from './backups.ts'
+import type { Users } from './doubles.ts'
 import { forgetWorktree, knowsWorktree, realPlace } from './forget-worktree.ts'
 import { engineGit, gitEnv, gitProgram, isWhereItShouldBe, unguardedGit } from './guard.ts'
 import { needGit } from './install.ts'
@@ -238,7 +239,7 @@ interface Aside {
 }
 
 /** How the name of a folder that is set aside to be removed begins, next to where it was. */
-const LEAVING = '.leaving-'
+export const LEAVING = '.leaving-'
 /** Such a name, with the one that the folder had, by which it comes back when what it belongs to never went. */
 const LEFT_NAME = /^\.leaving-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}-(.+)$/
 /** How long the files of a task may take to be read whose folders had just moved when the engine ended. */
@@ -2732,6 +2733,29 @@ export class Workspaces {
         timeout: 60_000,
       })
     fetch().catch(() => {})
+  }
+
+  /**
+   * Who uses one of Vecdo's own repositories, the history of a folder without git or the backups, by the name that both
+   * have: the project, or another repository that tasks change (`keyOf`). `alone` runs its work in the queue in which
+   * each turn first copies the files (`save`), so that no agent starts before it has ended. For freeing what a
+   * repository keeps more than once (`freeDoubled`).
+   */
+  usersOf(name: string): Users {
+    const tasks = () =>
+      this.#store
+        .listWorkspaces()
+        .filter(
+          ({ projectId, repositories }) =>
+            projectId === name || repositories.some(({ repository }) => keyOf(repository) === name),
+        )
+    const other = tasks()
+      .flatMap(({ repositories }) => repositories)
+      .find(({ repository }) => keyOf(repository) === name)
+    return {
+      working: () => tasks().flatMap(({ id }) => (this.#works(id) ? [id] : [])),
+      alone: (work) => this.#alone(other ? this.#queueOf(other.repository) : name, work),
+    }
   }
 
   /** One at a time per project or other repository, because git locks the repository. */

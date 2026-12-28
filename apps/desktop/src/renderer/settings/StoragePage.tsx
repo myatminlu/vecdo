@@ -1,4 +1,4 @@
-import { type Storage, type StorageClean, stayedText, type TaskSecret } from '@vecdo/protocol'
+import { type Chat, type Storage, type StorageClean, stayedText, type TaskSecret } from '@vecdo/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import iconDisclosure from '../assets/icon-disclosure.svg'
 import { bridge } from '../engine.ts'
@@ -13,9 +13,19 @@ import page from './page.module.css'
 import { shortPath } from './plan.ts'
 import { SettingsHeading, SettingsList, SettingsRow } from './rows.tsx'
 import own from './StoragePage.module.css'
-import { formatBytes, projectBytes, type StorageLine, storageLines, unusedTasks } from './storage.ts'
+import {
+  compactDetail,
+  compactNote,
+  formatBytes,
+  projectBytes,
+  type StorageLine,
+  storageLines,
+  unusedTasks,
+} from './storage.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+const isWorking = (status: Chat['status']) => status === 'running' || status === 'waiting'
 
 /** The list of the secrets is asked for again at most so often while the page is open. */
 const ASK_SECRETS_EVERY_MS = 1_000
@@ -100,9 +110,9 @@ export function StoragePage({
     setProblem(null)
     setNote(null)
     client.request('storage.clean', { what, ...(workspaceIds ? { workspaceIds } : {}) }).then(
-      ({ freed }) => {
+      (cleaned) => {
         setCleaning(null)
-        setNote(freed > 0 ? `${formatBytes(freed)} freed.` : 'Nothing was left to free.')
+        setNote(compactNote(cleaned, projectNameOf, titleOf))
         measure()
       },
       (error: unknown) => {
@@ -117,6 +127,7 @@ export function StoragePage({
     tasks.find(({ workspace }) => workspace.id === workspaceId)?.chat.title ??
     data.workspaces.find(({ id }) => id === workspaceId)?.name ??
     'A task'
+  const projectNameOf = (projectId: string) => data.projects.find(({ id }) => id === projectId)?.name ?? 'A project'
   const stayed = stayedText(
     (storage?.stayed ?? []).map(({ workspaceId, why }) => ({ name: titleOf(workspaceId), why })),
   )
@@ -126,6 +137,19 @@ export function StoragePage({
   const unused = storage ? unusedTasks(storage, data.workspaces, data.chats) : []
   const unusedBytes = unused.reduce((sum, { bytes }) => sum + bytes, 0)
   const backups = storage?.projects.reduce((sum, project) => sum + project.backups + project.history, 0) ?? 0
+  // What the engine does not say of one project, it says of none.
+  const doubled = storage?.projects.reduce<number | undefined>(
+    (sum, project) => (project.doubled === undefined ? sum : (sum ?? 0) + project.doubled),
+    undefined,
+  )
+  // By the chats as they are now, not as they were when it was measured.
+  const inWork = new Set(chats.flatMap(({ workspaceId, status }) => (isWorking(status) ? [workspaceId] : [])))
+  const working = (storage?.projects ?? [])
+    .filter(
+      ({ doubled, projectId }) =>
+        doubled && data.workspaces.some((task) => task.projectId === projectId && inWork.has(task.id)),
+    )
+    .map(({ projectId }) => projectNameOf(projectId))
   const button = (key: string, label: string, what: StorageClean, enabled = true, workspaceIds?: string[]) => (
     <Button
       look="secondary"
@@ -236,8 +260,9 @@ export function StoragePage({
                 />
               )}
               <SettingsRow
-                name={`Backups · ${formatBytes(backups)}`}
-                detail="What deleted tasks left in them goes. Undo stays for the others."
+                name={`Backups and histories · ${formatBytes(backups)}`}
+                detail={compactDetail(doubled, working)}
+                wrap
                 control={button('backups', 'Compact', 'backups', backups > 0)}
               />
             </SettingsList>

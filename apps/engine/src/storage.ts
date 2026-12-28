@@ -1,8 +1,18 @@
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { lstat, readdir, statfs } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { basename, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
-import type { Chat, FinishedTask, ProjectStorage, Storage, StorageClean, TaskStorage, Workspace } from '@vecdo/protocol'
+import type {
+  Chat,
+  FinishedTask,
+  ProjectStorage,
+  Storage,
+  StorageClean,
+  StorageLeft,
+  TaskStorage,
+  Workspace,
+} from '@vecdo/protocol'
+import { doubledIn, freeDoubled } from './doubles.ts'
 import { gitEnv, gitProgram, unguardedGit } from './guard.ts'
 import { removeTree } from './own-files.ts'
 import { isWindows, systemProgram } from './platform.ts'
@@ -36,7 +46,7 @@ const SIZE_FRESH_MS = 10 * 60_000
 
 /**
  * What Vecdo's own folder takes on the disk, and freeing it without losing work: what an install or a build makes again,
- * copies of the database it does not read, old logs, what deleted tasks left in the backups, and tasks nobody uses,
+ * copies of the database it does not read, old logs, what the backups and histories keep twice, and tasks nobody uses,
  * which are archived. The folders of the user's projects are never measured or touched.
  */
 export class StorageOfData {
@@ -50,6 +60,8 @@ export class StorageOfData {
   readonly #removed: Removes
   readonly #lookMs: number
   #cleaning = false
+  /** The freeing of what is kept twice that runs now, which another request joins. */
+  #compacting: Promise<{ freed: number; left: StorageLeft[] }> | null = null
   /** The finished tasks that did not go by themselves when Vecdo last tried, each with why. */
   #stayed: { workspaceId: string; why: string }[] = []
   /** Reading tasks with git, and measuring their folders: a few at a time, however many ask at once. */
@@ -102,11 +114,15 @@ export class StorageOfData {
     for (const project of this.#store.listProjects()) {
       const live = this.#store.listWorkspaces(project.id).filter(({ archivedAt }) => archivedAt === null)
       const tasks = await inTurns(live, (workspace) => this.#task(workspace, chats))
-      const [backups, history] = await Promise.all([
-        sizeOf(join(this.#dataDir, 'backups', `${project.id}.git`)),
-        sizeOf(join(this.#dataDir, 'folders', `${project.id}.git`)),
+      const own = ['backups', 'folders'].map((kind) => join(this.#dataDir, kind, `${project.id}.git`))
+      const [[backups = 0, history = 0], twice] = await Promise.all([
+        Promise.all(own.map(sizeOf)),
+        // Git may write its packs anew while they are read. Then it is said the next time.
+        Promise.all(own.map((repository) => doubledIn(repository).catch(() => ({ bytes: 0 })))),
       ])
-      projects.push({ projectId: project.id, tasks: tasks.toSorted((a, b) => b.bytes - a.bytes), backups, history })
+      const doubled = twice.reduce((sum, { bytes }) => sum + bytes, 0)
+      const sorted = tasks.toSorted((a, b) => b.bytes - a.bytes)
+      projects.push({ projectId: project.id, tasks: sorted, backups, history, doubled })
     }
     const copies = this.#copies()
     const [bytes, attachments, database, copied, logs, kept] = await Promise.all([
@@ -141,11 +157,19 @@ export class StorageOfData {
     }
   }
 
-  /** Frees what `what` says, see `storage.clean`. Returns how many bytes it freed. */
-  async clean(what: StorageClean, workspaceIds?: string[]): Promise<number> {
+  /** Frees what `what` says, see `storage.clean`. */
+  async clean(what: StorageClean, workspaceIds?: string[]): Promise<{ freed: number; left?: StorageLeft[] }> {
+    if (what !== 'backups') return { freed: await this.#clean(what, workspaceIds) }
+    this.#compacting ??= this.#compact().finally(() => {
+      this.#compacting = null
+    })
+    return this.#compacting
+  }
+
+  /** Returns how many bytes it freed. */
+  async #clean(what: Exclude<StorageClean, 'backups'>, workspaceIds?: string[]): Promise<number> {
     if (what === 'copies') return this.#remove(this.#copies())
     if (what === 'logs') return this.#remove(this.#oldLogs())
-    if (what === 'backups') return this.#compact()
     const chats = this.#store.listChats()
     const chosen = this.#store
       .listWorkspaces()
@@ -375,24 +399,35 @@ export class StorageOfData {
     return freed
   }
 
-  /** What deleted tasks left in the backups and in Vecdo's histories of folders goes when git cleans up now. */
-  async #compact(): Promise<number> {
-    const repositories = ['backups', 'folders'].flatMap((kind) => {
+  /**
+   * What the backups and Vecdo's histories of folders keep a second time goes, one repository after another, and nothing
+   * else (`freeDoubled`): not where a task works. What is left as it was is told with why, and never only as less freed.
+   */
+  async #compact(): Promise<{ freed: number; left: StorageLeft[] }> {
+    const projects = new Set(this.#store.listProjects().map(({ id }) => id))
+    const left: StorageLeft[] = []
+    let freed = 0
+    for (const kind of ['folders', 'backups']) {
       const folder = join(this.#dataDir, kind)
-      if (!existsSync(folder)) return []
-      return readdirSync(folder)
-        .filter((name) => name.endsWith('.git'))
-        .map((name) => join(folder, name))
-    })
-    const before = await sizesOf(repositories)
-    for (const repository of repositories) {
-      await Promise.resolve()
-        .then(() =>
-          exec(gitProgram(), [...unguardedGit(repository), 'gc', '--quiet', '--prune=now'], { env: gitEnv() }),
+      const names = existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith('.git')) : []
+      for (const name of names.map((file) => basename(file, '.git'))) {
+        const result = await freeDoubled(join(folder, `${name}.git`), this.#workspaces.usersOf(name)).catch(
+          (error): Awaited<ReturnType<typeof freeDoubled>> => {
+            console.error(`What ${name} keeps twice could not be freed`, error)
+            return { why: 'failed', tasks: [] }
+          },
         )
-        .catch(() => {})
+        if ('freed' in result) {
+          freed += result.freed
+          continue
+        }
+        const projectId = projects.has(name) ? name : null
+        // The history and the backups of a project stay for the same tasks: said once.
+        if (projectId && left.some((other) => other.projectId === projectId && other.why === result.why)) continue
+        left.push({ projectId, why: result.why, workspaceIds: result.tasks })
+      }
     }
-    return Math.max(0, before - (await sizesOf(repositories)))
+    return { freed, left }
   }
 }
 

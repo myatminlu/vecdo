@@ -1,6 +1,13 @@
-import { type Chat, type Storage, stayedText, type Workspace } from '@vecdo/protocol'
+import { type Chat, type Storage, type StorageLeft, stayedText, type Workspace } from '@vecdo/protocol'
 import { expect, test } from 'vitest'
-import { formatBytes, projectBytes, storageLines, unusedTasks } from '../src/renderer/settings/storage.ts'
+import {
+  compactDetail,
+  compactNote,
+  formatBytes,
+  projectBytes,
+  storageLines,
+  unusedTasks,
+} from '../src/renderer/settings/storage.ts'
 
 // The page of the storage reads like the Finder, the largest first, and finds the tasks nobody uses.
 
@@ -41,6 +48,38 @@ test('what takes the space comes largest first, without what takes none, and a p
   })
   const [shop] = storage().projects
   expect(shop && projectBytes(shop)).toBe(3_500_000_000)
+})
+
+test('Compact says before what it frees and where it cannot now, and an older engine still says what it does', () => {
+  expect(compactDetail(54_200_000_000, [])).toBe(
+    '54 GB of them are second copies. Only these go, so Undo and Restore stay.',
+  )
+  expect(compactDetail(7_000_000_000, ['Feedback', 'Shop'])).toMatch(
+    / Not now in Feedback and Shop, where a task works or waits for you\.$/,
+  )
+  expect(compactDetail(7_000_000_000, ['A', 'B', 'C', 'D'])).toContain('in A, B and 2 more, where')
+  expect(compactDetail(0, ['Feedback'])).toBe('Nothing in them is kept twice.')
+  expect(compactDetail(undefined, [])).toContain('What deleted tasks left')
+})
+
+test('Compact says after what it freed, and of each project that stays why and what helps', () => {
+  const name = (id: string) => ({ shop: 'Shop', film: 'Cut the film', logo: 'Logo' })[id] ?? id
+  const left = (why: StorageLeft['why'], workspaceIds: string[] = [], projectId: string | null = 'shop') => ({
+    ...{ projectId, why, workspaceIds },
+  })
+  const note = (freed: number, ...stays: StorageLeft[]) => compactNote({ freed, left: stays }, name, name)
+  expect(note(54_200_000_000)).toBe('54 GB freed.')
+  expect(note(0)).toBe('Nothing was left to free.')
+  expect(compactNote({ freed: 1_200 }, name, name)).toBe('1.2 KB freed.')
+  expect(note(0, left('works', ['film']))).toBe(
+    'Shop stays as it is: “Cut the film” works or waits for you. Press Compact again when it has ended.',
+  )
+  expect(note(1_200, left('works', ['film', 'logo']))).toBe(
+    '1.2 KB freed. Shop stays as it is: “Cut the film” and “Logo” work or wait for you. Press Compact again when they have ended.',
+  )
+  expect(note(0, left('held'))).toContain('another program has a file')
+  expect(note(0, left('damaged'))).toContain('Vecdo removed nothing there')
+  expect(note(0, left('failed', [], null))).toMatch(/^Another repository of your tasks stays as it is: /)
 })
 
 test('a task nobody wrote in for 30 days is unused, unless it works now', () => {

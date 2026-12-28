@@ -3175,6 +3175,8 @@ export const ProjectStorage = z.object({
   backups: z.int(),
   /** Vecdo's own history of a folder without git. */
   history: z.int(),
+  /** Of both, what is in them a second time, which `backups` of `storage.clean` frees. Older engines do not say it. */
+  doubled: z.int().optional(),
 })
 export type ProjectStorage = z.infer<typeof ProjectStorage>
 
@@ -3320,6 +3322,20 @@ export type LimitCheck = z.infer<typeof LimitCheck>
 /** What `storage.clean` frees, each without losing work. */
 export const StorageClean = z.enum(['built', 'copies', 'logs', 'backups', 'unused'])
 export type StorageClean = z.infer<typeof StorageClean>
+
+/**
+ * Backups and a history that `storage.clean` left as they were, although they keep something twice. `works`: tasks work
+ * there or wait for the user. `held`: another program has a file of them open. `damaged`: git found a damaged file in
+ * them. `failed`: something else kept Vecdo from proving that nothing is lost.
+ */
+export const StorageLeft = z.object({
+  /** `null` for another repository that tasks change, which is no project. */
+  projectId: Id.nullable(),
+  why: z.enum(['works', 'held', 'damaged', 'failed']),
+  /** The tasks that work or wait, for `works`. */
+  workspaceIds: z.array(Id),
+})
+export type StorageLeft = z.infer<typeof StorageLeft>
 
 /** What the user calls a task: the name of its branch, without the `vecdo/` of the branches that Vecdo makes. */
 export const taskName = (workspace: Workspace) => workspace.branch.replace(/^vecdo\//, '')
@@ -4840,12 +4856,14 @@ export const methods = {
   /**
    * Frees the disk without losing work. `built`: what git ignores and an install or a build makes again, in the folders
    * of tasks that do not work or wait now, all or those of `workspaceIds`. `copies`: copies of the database that Vecdo
-   * does not read. `logs`: logs older than a week. `backups`: what deleted tasks left in the backups. `unused`: archives
-   * the tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed.
+   * does not read. `logs`: logs older than a week. `backups`: what the backups and the histories of folders without git
+   * keep a second time, and never the only copy of anything, also not of what no branch names. `unused`: archives the
+   * tasks that nobody has used for 30 days, all or those of `workspaceIds`. Returns how much was freed, and for
+   * `backups` also what was left as it was, with why. Older engines do not say that.
    */
   'storage.clean': {
     params: z.object({ what: StorageClean, workspaceIds: z.array(Id).optional() }),
-    result: z.object({ freed: z.int() }),
+    result: z.object({ freed: z.int(), left: z.array(StorageLeft).optional() }),
   },
   /**
    * What agents did between the edges, which the client makes in its own time zone, like the days of a month: column i
