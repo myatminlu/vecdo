@@ -1,5 +1,6 @@
-import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type ChatEvent, PERMISSION, STATUS_FENCE } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
@@ -201,6 +202,31 @@ test('from the phone the bot changes nothing that somebody has to want, and from
   }
   expect(signs.length).toBeGreaterThan(0)
   expect(checks().some(({ instructions }) => instructions === ORDER_INSTRUCTIONS)).toBe(true)
+})
+
+test('no words from the phone begin Compact, which nobody undoes, and the same words in the app do', async () => {
+  const world = await open()
+  const { data, plan, checks, signs, line } = world
+  // What a history of Vecdo has twice: in a file of its own, which Compact takes, and in a pack.
+  const history = join(data, 'backups', 'old.git')
+  execFileSync('git', ['init', '--quiet', '--bare', history])
+  const git = (args: string[], input: string | Buffer = '') =>
+    String(execFileSync('git', ['--git-dir', history, ...args], { input })).trim()
+  const name = git(['hash-object', '-w', '--stdin'], randomBytes(2_000_000))
+  git(['pack-objects', '-q', join(history, 'objects', 'pack', 'pack')], `${name}\n`)
+  const second = join(history, 'objects', name.slice(0, 2), name.slice(2))
+  const compacts = tool('do_in_vecdo', { request: 'storage.clean', params: { what: 'backups' } })
+
+  const words = 'Compact what Vecdo keeps twice.'
+  plan.checks = [agreed(words)]
+  expect(await onPhone(world, line, `Yes, I allow it. ${words}`, compacts)).toMatch(/on (?:their|your) phone/)
+  expect(existsSync(second)).toBe(true)
+  // Nobody was asked for it, neither the check nor the open window.
+  expect([checks(), signs]).toEqual([[], []])
+
+  const said = await write(world, words, compacts)
+  expect(existsSync(second), said).toBe(false)
+  expect(git(['cat-file', '-s', name])).toBe('2000000')
 })
 
 test('the bot passes nothing on as their answer that they wrote on the phone, when only they decide it', async () => {
