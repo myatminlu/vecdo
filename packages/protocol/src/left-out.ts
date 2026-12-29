@@ -77,7 +77,7 @@ export function yesTo(steps: readonly LeftStep[], askedToo = false): { say: stri
   if (asks === 0) return { say, about: '' }
   const these = asks === 1 ? 'this one' : asks === steps.length ? `all ${asks}` : `the ${asks} that ask for it`
   const why = askedToo ? 'Something else is asked above too, so a “yes” alone is not clear. ' : ''
-  return { say, about: `${why}“${say}” is for ${these}, unless something newer is asked below.` }
+  return { say, about: `${why}“${say}” is for ${these}, unless something newer stands below.` }
 }
 
 /** What stands above the steps. */

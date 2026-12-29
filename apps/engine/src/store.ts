@@ -538,6 +538,9 @@ export interface ShownStep {
   detail: string | null
   folder: string | undefined
   asks: boolean
+  /** When it was left out, before it was shown, and why, as the message says it to them. */
+  leftAt: number
+  why: string
 }
 
 /** What was written in a chat until its event `last`. `goesOn`: the text to which what an agent writes next belongs. */
@@ -546,6 +549,8 @@ interface WroteIn {
   goesOn: number | null
   all: Wrote[]
 }
+/** So many of the last steps of an agent are looked through for what it did since something (`didSince`). */
+const DID_STEPS = 400
 /** So many orders to finish everything are remembered, more than are given while their words count. */
 const ORDERS_KEPT = 50
 /** A little longer than words of the user count (their-words.ts), and of so many older turns the answers, in as many chats. */
@@ -4404,10 +4409,34 @@ export class Store {
       return [...new Set([...steps.map(({ id }) => id), ...asks])].flatMap((id) => {
         const step = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
         if (!step || ('chatId' in which && step.chatId !== which.chatId)) return []
-        const { chatId: ofChat, title, detail, aside } = step
-        return [{ ...place, id, ofChat, title, detail, folder: aside?.folder, asks: asks.includes(id) }]
+        const { chatId: ofChat, title, detail, aside, createdAt } = step
+        const why = steps.find((one) => one.id === id)?.why ?? ''
+        // Once it was left out again since then, only its first time is known.
+        const leftAt = aside && aside.at <= place.at ? aside.at : createdAt
+        return [{ ...place, id, ofChat, title, detail, folder: aside?.folder, asks: asks.includes(id), leftAt, why }]
       })
     })
+  }
+
+  /**
+   * What the agents of a chat did since a time, by the names of their steps, the newest first: the commands that they ran
+   * and the files that they changed, and nothing that only reads.
+   */
+  didSince(chatId: string, since: number): { kind: 'command' | 'edit'; title: string }[] {
+    return this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(
+        and(eq(events.chatId, chatId), gte(events.at, since), sql`${events.event} like ${'{"type":"tool.started"%'}`),
+      )
+      .orderBy(desc(events.seq))
+      .limit(DID_STEPS)
+      .all()
+      .flatMap(({ event }) =>
+        event.type === 'tool.started' && (event.kind === 'command' || event.kind === 'edit')
+          ? [{ kind: event.kind, title: event.title }]
+          : [],
+      )
   }
 
   /** What a chat says already that went on because the user had asked for it (`did` of a notice), since a time. */
@@ -5593,7 +5622,7 @@ export class Store {
       if (this.#wrote.size <= WROTE_CHATS) break
       this.#wrote.delete(old)
     }
-    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked', 'decision.answered', 'notice']
+    const kinds = 'text.delta turn.started message.added decision.asked decision.answered notice card.asked'.split(' ')
     const rows = this.#db
       .select({ seq: events.seq, turnId: events.turnId, event: events.event })
       .from(events)
@@ -5638,9 +5667,15 @@ export class Store {
     }
     // What Vecdo shows them with a command of an agent in it is no word of theirs, and what they write next may answer it.
     if (event.type === 'notice') {
-      if (!event.steps?.length && !event.asks?.length) return
+      if (!event.steps?.length && !event.asks?.length && !event.did?.length) return
       known.goesOn = null
       known.all.push({ seq, by: 'agent', text: event.text, steps: event.asks ?? [] })
+      return
+    }
+    // A card waits for a press, but who writes "yes" below it may mean that.
+    if (event.type === 'card.asked') {
+      known.goesOn = null
+      known.all.push({ seq, by: 'agent', text: event.text, asked: true })
       return
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return

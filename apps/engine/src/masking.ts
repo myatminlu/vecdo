@@ -504,6 +504,25 @@ export function hideSecrets(text: string): { text: string; kinds: SecretKind[] }
 /** The text with its passwords and keys hidden. */
 export const withoutSecrets = (text: string): string => hideSecrets(text).text
 
+/** What stands in the place of something hidden: here, and in a chat (secrets.ts of the protocol). */
+export const MARKED = /🔑 [^\n()]{1,80} \(hidden\)|\[hidden[^\]\n]{0,20}\]|•••/gu
+/** A value as a shell takes one: a word, or something in quotes in which it runs nothing. */
+const ONE_VALUE = String.raw`(?:'[^'\n]*'|"[^"$\x60\\\n]*"|[^\s'"$\x60\\;&|<>(){}]+)`
+/** So many hidden parts are looked at, more than a command has. */
+const MOST_MARKS = 10
+
+/**
+ * Whether all that is hidden of a command is values, one for each mark, so that the rest of it says what it does. What
+ * looks like a private key, or like the password of an address, may have a whole other command in it.
+ */
+export function hidesOnlyValues(line: string, hidden: string): boolean {
+  const parts = hidden.split(MARKED)
+  if (parts.length === 1) return true
+  if (parts.length > MOST_MARKS + 1) return false
+  const whole = parts.map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join(ONE_VALUE)
+  return new RegExp(`^${whole}$`, 'u').test(line)
+}
+
 /**
  * The same with every text in a value, each by itself and with the name that it has there: in the JSON of the whole, a
  * password in quotes, like `password="…"` in a command, has a \ before them and looks like none any more.

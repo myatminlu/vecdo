@@ -8,6 +8,7 @@ import {
   type Turn,
 } from '@vecdo/protocol'
 import { endOfPassed } from './log-lines.ts'
+import { MOST_SHOWN, unseenIn } from './seen-lines.ts'
 import type { ShownStep, Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
@@ -22,10 +23,11 @@ import { isOwners, saidLast } from './whose-words.ts'
 // had asked for it they hear there too, with Undo (`did`). What an attack on it would try, and what stands against it:
 //
 // - An agent words what they say yes to. Nothing here is of an agent but the command itself, which is what would run: the
-//   title, the reason and the way are the engine's. What is too long to show whole, or has letters that nobody sees, takes
-//   no yes (`agent`).
-// - A yes to one step lets another one go on. Only the same line in the same folder of the same task counts, or the same
-//   pull request, whose commit is looked at anew.
+//   title, the reason and the way are the engine's. What is too long to show whole, has letters that nobody sees or that
+//   look like others, or has a part that Vecdo hides itself, takes no yes (`agent`, seen-lines.ts).
+// - It does more than its title says. Whatever else the line does stands in the reason.
+// - A yes to one step lets another one go on. Only the same line in the same folder of the same task counts, asked as the
+//   same question. Of the same pull request with another commit the check decides (their-words.ts).
 // - It asks again and again until they press on. Each step is shown once, and again only when words of theirs reached its
 //   task since, and it was left out all the same: then the reason is another one.
 // - Nothing of it calls them: while they handed over everything, it stands there until they come.
@@ -34,12 +36,8 @@ import { isOwners, saidLast } from './whose-words.ts'
 const SHOWN_MS = 7 * 24 * 60 * 60_000
 /** How many steps one message shows at most, the newest. The others the log has. */
 const MOST = 8
-/** How much of a command one message shows. A yes needs all of it. */
-const MOST_LETTERS = 2_000
-/** Letters that nobody sees, or that turn the others around. */
-const UNSEEN = /[\p{Cf}\p{Co}\p{Cn}\u2800\u3164\uffa0]|[^\P{Cc}\n\t]/u
-const TOO_LONG = 'It is too long to show you all of it.'
-const NOT_SEEN = 'It has letters that nobody sees.'
+/** Of a tool whose arguments were too long for its question. */
+const CUT = 'It is too long to show you all of it.'
 
 /** With these an agent works no more in a turn. */
 const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set([
@@ -165,18 +163,20 @@ export class LeftSteps {
     return !written.some((at) => at > last.at && at <= aside.at)
   }
 
-  #stepOf({ id, chatId, title, detail, aside, bot, doneBy }: Decision): LeftStep {
-    const isLong = (detail?.length ?? 0) > MOST_LETTERS
-    const isUnseen = UNSEEN.test(detail ?? title)
+  #stepOf({ id, chatId, title, detail, also, aside, bot, doneBy }: Decision): LeftStep {
     // All of it has to be seen by who says yes to it.
-    const takesNoYes = doneBy === 'words' && (isLong || isUnseen || this.#store.teachesOf(id)?.cut === true)
-    const why = [aside?.why ?? bot?.left ?? '', takesNoYes && (isUnseen ? NOT_SEEN : TOO_LONG)].filter(Boolean)
+    const isCut = this.#store.teachesOf(id)?.cut === true
+    const unseen = unseenIn([title, aside?.folder, detail].filter(Boolean).join('\n')) ?? (isCut ? CUT : null)
+    const takesNoYes = doneBy === 'words' && unseen !== null
+    const more = also.map((one) => `“${inLine(one.title.replace(/\?$/, ''), 120)}”`).join(', ')
+    const why = [aside?.why ?? bot?.left ?? '', more && `The same line does more: ${more}.`, takesNoYes && unseen]
+    const isLong = (detail?.length ?? 0) > MOST_SHOWN
     return {
       ...{ id, chatId, ...this.#whose(chatId), title: inLine(title, 200) },
       detail:
-        detail && isLong ? `${detail.slice(0, MOST_LETTERS)}… (${detail.length - MOST_LETTERS} more letters)` : detail,
+        detail && isLong ? `${detail.slice(0, MOST_SHOWN)}… (${detail.length - MOST_SHOWN} more letters)` : detail,
       ...(aside?.folder ? { folder: aside.folder } : {}),
-      why: why.join(' '),
+      why: why.filter(Boolean).join(' '),
       by: takesNoYes ? 'agent' : (doneBy ?? 'agent'),
     }
   }

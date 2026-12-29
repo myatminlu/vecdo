@@ -11932,7 +11932,7 @@ function kubectlWords(args: readonly string[]): string[] {
  * options only, is a reader with arguments that only show, nothing is written into a file, no path has secrets, and a
  * client of a database gets only statements that read, inline. A file or a pipe that Vecdo cannot read is not reading.
  */
-function readsOnly(command: string): boolean {
+export function readsOnly(command: string): boolean {
   // A > in quotes, like in SQL that compares, writes no file, as the re-review of the freedom fixes found.
   const unquoted = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
   const writes = unquoted.replace(/\d*>&\d+/g, '').replace(/\d*>\s*\/dev\/null/g, '')

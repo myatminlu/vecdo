@@ -61,7 +61,8 @@ function setup() {
   /** What the independent check reads as the newest words of the user, when the task wants to deploy. */
   const newest = async (of: Turn) => {
     const their = new TheirWords({ store, checker: { asked: asked as never }, now: () => now })
-    await their.ask(of, { line: 'vercel deploy --prod', kinds: ['deploy'], titles: ['Deploy?'], named: null })
+    const step = { line: 'vercel deploy --prod', titles: ['Deploy?'], title: 'Deploy?', named: null }
+    await their.ask(of, { ...step, kinds: ['deploy'] })
     return asked.mock.calls.at(-1)?.[1].words.at(-1)?.text
   }
   /** With what the check compares these words then: what they answered, and whether that may have been another thing. */

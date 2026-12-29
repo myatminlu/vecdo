@@ -70,6 +70,40 @@ export function ownWords(text: string): string {
 }
 
 /**
+ * What the app shows of a text of an agent, for what a "yes" to it can be about. It draws Markdown, which has parts that
+ * nobody sees: a comment, a tag, the address behind the words of a link, and in the block at the end of an answer what is
+ * none of its points. An agent that a page fooled may write there where a step goes, or a whole command.
+ */
+export function asShown(text: string): string {
+  const { start, end, status } = findStatus(text) ?? { start: text.length, end: null, status: null }
+  const points = (status ?? []).flatMap(({ title, items, points: offers = [] }) => [
+    ...[title, ...items],
+    ...offers.flatMap((offer) => offer?.options ?? []),
+  ])
+  const rest = end === null ? '' : text.slice(end)
+  return [text.slice(0, start), ...points, rest].map(withoutUnseen).join('\n').trim()
+}
+
+/** In code all of it is shown, but for what stands behind the marks with which a block of it begins. */
+const withoutUnseen = (text: string): string =>
+  text
+    .split(/(^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)|(?![\s\S]))|`[^`\n]+`)/m)
+    .map((part, n) =>
+      n % 2 === 1
+        ? part.replace(/^([ \t]*(?:```|~~~))[^\n]*/, '$1')
+        : part
+            .replace(/<!--[\s\S]*?(?:-->|(?![\s\S]))/g, ' ')
+            .replace(
+              /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\[[^\]\n]+\]:[^\n]*(?:\n[ \t]+(?:\S+$|["'(])[^\n]*)?/gm,
+              ' ',
+            )
+            .replace(/\]\((?:[^()\n]|\([^()\n]*\))*\)/g, ']')
+            .replace(/\]\[[^\]\n]*\]/g, ']')
+            .replace(/<(?![a-z][a-z0-9+.-]*:|[\w.+-]+@)[/!?]?[a-z][^>]*>/gi, ' '),
+    )
+    .join('')
+
+/**
  * What somebody wrote in a chat between two of its messages, and where that began. Of the user only what they typed: a
  * name that they picked and a text that they passed on others wrote.
  */
@@ -91,8 +125,8 @@ export interface SaidLast {
   text: string | undefined
   /**
    * The steps that Vecdo had shown them last there and asked them about (left-steps.ts), however long before. `isNew`:
-   * since the message that they wrote before this one. `isClear`: and nothing else asked them anything since that, so a
-   * "yes" without more is about exactly these.
+   * since the message that they wrote before this one. `isClear`: and nothing stands after that, nor did an agent ask
+   * them anything right before it, so a "yes" without more is about exactly these.
    */
   shown?: { steps: readonly string[]; isNew: boolean; isClear: boolean }
 }
@@ -119,11 +153,13 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   const isAgents = (one: Wrote) => isText(one) && !one.steps
   // What an agent wrote before Vecdo showed these, but not what they had answered by then.
   const { text } = (before[at]?.steps ? since.findLast(isAgents) : before[at]) ?? {}
-  const { steps } = before.findLast((one) => one.steps) ?? {}
-  if (!steps) return { text }
+  const shown = before.findLast((one) => one.steps)
+  if (!shown?.steps) return { text }
   const isAsked = asks(since.slice(0, Math.max(n, 0)).findLast(isAgents)?.text)
-  const isAskedSince = since.slice(n + 1).some((one) => one.by === 'user' || one.asked || asks(one.text))
-  return { text, shown: { steps, isNew: n >= 0, isClear: n >= 0 && !isAsked && !isAskedSince } }
+  // Whatever stands after it may be what a "yes" is to, like 'Write "yes" and I show it to you' in any language, and an
+  // "ok" may only take note of the next message of Vecdo. No list of words tells that, so then the check reads all of it.
+  const isLast = all.at(-1) === shown
+  return { text, shown: { steps: shown.steps, isNew: n >= 0, isClear: isLast && !isAsked } }
 }
 
 /**
@@ -169,7 +205,7 @@ const OF_STEPS =
  */
 export function answeredFor(said: SaidLast | null, own: string): { text: string | null; facts: string[] } {
   if (!said) return { text: null, facts: [NOBODY_KNOWS] }
-  const text = yesTo(said, own).length > 0 ? null : (said.text ?? null)
+  const text = yesTo(said, own).length > 0 || said.text === undefined ? null : asShown(said.text)
   return { text, facts: said.shown?.isNew ? [OF_STEPS] : [] }
 }
 
@@ -264,7 +300,7 @@ export function whoseWords(
   const answered = (point: string) => {
     const sign = place()
     about.push(point.trim())
-    held.set(sign, { shown: `[to this, which an agent wrote: “${quoted(point)}”] `, own: ' ', typed: ' ' })
+    held.set(sign, { shown: `[to this, which an agent wrote: “${quoted(asShown(point))}”] `, own: ' ', typed: ' ' })
     return sign
   }
 

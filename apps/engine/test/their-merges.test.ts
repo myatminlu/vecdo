@@ -179,7 +179,7 @@ test('words that name no pull request never merge one of somebody else', async (
     }
     const asked = vi.fn(async () => ({ says: 'yes', why: '', from: text }))
     const their = new TheirWords({ store: store as never, checker: { asked: asked as never } })
-    const answer = await their.ask(TURN, { line: WHOLE, kinds: ['main'], titles: ['Merge?'], named })
+    const answer = await their.ask(TURN, { line: WHOLE, kinds: ['main'], titles: ['Merge?'], title: 'Merge?', named })
     return answer !== null && 'words' in answer
   }
   const bobs = { number: 12, repo: null }

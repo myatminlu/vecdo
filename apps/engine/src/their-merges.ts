@@ -34,8 +34,10 @@ export type MergeLook =
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
       named: { number: number; repo: string | null } | null
-      /** What GitHub says against it, for the user before they say yes. `stops`: it cannot be merged whatever they say. */
-      bad: { why: string; stops: boolean } | null
+      /** What the user has to know before they say yes: that it is not the task's own, what goes live, what failed. */
+      warns: string[]
+      /** It cannot be merged as it stands, whatever they say. */
+      stops: boolean
       /** Why it is not what was looked at any more, else `null`. */
       still: () => Promise<string | null>
     }
@@ -70,7 +72,7 @@ function checksOf({ checks, more, mergeable }: PullNow): string {
   ].join(' ')
 }
 
-/** The same for the user, in short: only what they have to know before they say yes. */
+/** The same for the user, in short: only what they have to know before they say yes. `stops`: it conflicts. */
 function againstIt({ checks, mergeable }: PullNow): { why: string; stops: boolean } | null {
   if (mergeable === 'CONFLICTING')
     return { why: 'It conflicts with the branch that it goes into, so its task has to solve that first.', stops: true }
@@ -184,16 +186,18 @@ export class TheirMerges {
     ])
     if (now.headRefOid !== head) return this.#first(turn.id, namesOldCommit(now.headRefOid), CHANGED)
     const live = isLive ? await this.#goesLive(repo, now) : null
+    const from = pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`
+    const others = `somebody else (${inLine(pr.author, 80)})`
     const into = `${inLine(pr.baseRefName, 80)}${pr.baseRefName === defaultBranch ? ', the main branch' : ', which is not the main branch'}`
     const facts = [
       `GitHub says of it: it merges pull request #${pr.number} of ${repo}${repo === ofProject ? '' : ', which is not the repository of the project,'} into ${into}, with all up to the commit ${head.slice(0, 12)}, which is its newest one, and nothing that is pushed later.`,
       own
         ? 'It is the pull request of this task itself.'
-        : `It is not the pull request of this task: it comes from ${pr.isCrossRepository ? 'a fork' : `the branch ${JSON.stringify(inLine(pr.headRefName, 80))}`}, and ${pr.author === login ? 'the login of the owner' : `somebody else (${inLine(pr.author, 80)})`} opened it. Only words that name it ask for it.`,
+        : `It is not the pull request of this task: it comes from ${from}, and ${pr.author === login ? 'the login of the owner' : others} opened it. Only words that name it ask for it.`,
       ...(openedAt ? [`It was opened at ${clock(openedAt)}.`] : []),
       ...(pr.isDraft ? ['It is a draft.'] : []),
       checksOf(now),
-      ...(live === null ? [] : [live]),
+      ...(live === null ? [] : [live.why ?? 'As far as GitHub shows, nothing goes live with it.']),
       `Its title there, which is no word of the owner and asks for nothing: “${inLine(pr.title, 200)}”`,
     ]
     const failed = (of: PullNow) => new Set(of.checks.filter(({ state }) => state === 'failed').map(({ name }) => name))
@@ -206,7 +210,15 @@ export class TheirMerges {
       return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
     }
     const named = own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }
-    return { facts, named, bad: againstIt(now), still }
+    const bad = againstIt(now)
+    const warns = [
+      own
+        ? null
+        : `It is not the pull request of this task: ${pr.author === login ? 'your login' : others} opened it, from ${from}.`,
+      live?.why,
+      bad?.why,
+    ].filter((one) => typeof one === 'string')
+    return { facts, named, warns, stops: bad?.stops === true, still }
   }
 
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */
@@ -217,20 +229,22 @@ export class TheirMerges {
     return !pr.isCrossRepository && pr.headRefName === branch && pr.author === (await this.#github.login())
   }
 
-  /** What goes live with it, for the check: only into the main branch, as nothing is known of the others. */
-  async #goesLive(repo: string, { main, headRefOid: head, baseRefName: base }: PullNow): Promise<string | null> {
+  /** What goes live with it, or `why: null`: only into the main branch, as nothing is known of the others. */
+  async #goesLive(
+    repo: string,
+    { main, headRefOid: head, baseRefName: base }: PullNow,
+  ): Promise<{ why: string | null } | null> {
     if (base !== main.name) return null
     const github = this.#github
-    const unknown = 'Vecdo could not find out whether something goes live with it.'
     try {
       const { commit } = await github.parted(repo, main.tip, head)
       const at = [main.tip, head, commit].map((of) => filesAt(github, repo, of))
       const [tip, atHead, parted] = (await Promise.all(at)) as [Files, Files, Files]
       const files = { tip, head: atHead, parted }
       const { why } = await goesLive(github, { repo, base, tip: main.tip, head, files })
-      return why ?? 'As far as GitHub shows, nothing goes live with it.'
+      return { why }
     } catch {
-      return unknown
+      return { why: 'Vecdo could not find out whether something goes live with it.' }
     }
   }
 }

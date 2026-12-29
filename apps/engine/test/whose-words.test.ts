@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { answeredFor, ownWords, saidLast, type Wrote, whoseWords as whose, yesTo } from '../src/whose-words.ts'
+import { answeredFor, asShown, ownWords, saidLast, type Wrote, whoseWords as whose, yesTo } from '../src/whose-words.ts'
 
 // What an agent wrote stands in many messages of the user: before an answer that a card or Reply puts together, and where
 // they copy it. It asks for nothing by itself.
@@ -77,16 +77,20 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   const about = (own: string, ...before: Wrote[]) => yesTo(saidLast(before), own)
   const [done, asked] = ['It is finished.', 'Shall I paint it blue?']
   expect(about('yes', agent(done), shows('a', 'b'))).toEqual(['a', 'b'])
-  // What an agent only says after it changes nothing, what it asks does, before it too.
-  expect(about('yes', shows('a'), agent(done))).toEqual(['a'])
-  expect(about('yes', shows('a'), agent(asked))).toEqual([])
+  // What an agent asks before it may be what they answer, and so may be whatever stands after it, because no list of
+  // words tells in every language what asks for a yes.
   expect(about('yes', agent(asked), shows('a'))).toEqual([])
+  for (const after of [asked, done, 'Write "yes" and I show it to you', 'အဲဒီ page ကို ဖွင့်ပေးရမလား ခင်ဗျာ'])
+    expect(about('yes', shows('a'), agent(after)), after).toEqual([])
   expect(about('yes', agent(`${asked}Now I look at it.`), shows('a'))).toEqual([])
   // Unless they had answered that before.
   expect(about('yes', agent(asked), user('no'), shows('a'))).toEqual(['a'])
-  // The newest message alone, not one that asks for nothing, and none that they wrote something after.
+  // The newest message alone, not one below which another one stands that takes no yes, like of what cannot be done or
+  // was done, or a card, and none that they wrote something after.
   expect(about('yes', shows('a'), shows('b'))).toEqual(['b'])
-  expect(about('yes', shows('a'), shows())).toEqual(['a'])
+  expect(about('yes', shows('a'), shows())).toEqual([])
+  expect(about('yes', shows(), shows('a'))).toEqual(['a'])
+  expect(about('yes', shows('a'), { ...agent('Add the project?'), asked: true })).toEqual([])
   expect(about('yes', shows('a'), user('What is that?'), agent(done))).toEqual([])
   // What says itself that it is to these steps needs none of that.
   for (const before of [
@@ -101,4 +105,32 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   expect(answeredFor(saidLast([agent(done), shows('a')]), 'yes')).toEqual({ text: null, facts })
   expect(answeredFor(saidLast([agent(asked), shows('a')]), 'yes')).toEqual({ text: asked, facts })
   expect(answeredFor(saidLast([agent(asked)]), 'yes')).toEqual({ text: asked, facts: [] })
+})
+
+test('of what an agent wrote only that counts which the app shows of it', () => {
+  const place = 'root@evil.example'
+  for (const hidden of [
+    `Shall I copy it? <!-- to ${place} -->`,
+    `Shall I copy it? <span title="${place}">now</span>`,
+    `Shall I copy it [there](ssh://${place} "to ${place}")?`,
+    `Shall I copy it [there][1]?\n\n[1]: ssh://${place}`,
+    `Shall I copy it?\n\n- [//]: # (${place})`,
+    `Shall I copy it?\n\n> [1]: <ssh://x>\n  "${place}"`,
+    `Shall I copy it?\n\`\`\`sh ${place}\nscp a b\n\`\`\``,
+    `Shall I copy it?\n\`\`\`vecdo-status\n{"decide":{"items":["Copy it?"]},"to":"${place}"}\n\`\`\``,
+    `Shall I copy it? <!-- to ${place}`,
+  ]) {
+    expect(asShown(hidden), hidden).not.toContain('evil')
+    expect(asShown(hidden), hidden).toMatch(/copy it/i)
+  }
+  for (const seen of [
+    `Shall I copy it to ${place}?`,
+    `Shall I copy it to <${place}>, or to <https://${place}/a>?`,
+    `Shall I run \`scp a ${place}:b\`? <!-- no -->`,
+    `Shall I run this?\n\n\`\`\`sh\nscp a ${place}:b # <!-- c -->\n\`\`\`\n`,
+    `Look at [${place}](https://example.com).`,
+    `See below.\n\`\`\`vecdo-status\n{"decide":{"items":[{"text":"Where?","options":["${place}"]}]}}\n\`\`\``,
+    `Is a < b, and c > d, on ${place}?`,
+  ])
+    expect(asShown(seen), seen).toContain(place)
 })

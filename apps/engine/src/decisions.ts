@@ -212,7 +212,7 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask' | 'may'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may' | 'goesNot'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
@@ -260,7 +260,10 @@ export class Decisions {
   }
 
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
-  useWords(words: Pick<TheirWords, 'ask' | 'may'>, merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>): void {
+  useWords(
+    words: Pick<TheirWords, 'ask' | 'may' | 'goesNot'>,
+    merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>,
+  ): void {
     this.#words = words
     this.#theirMerges = merges
   }
@@ -800,15 +803,23 @@ export class Decisions {
         if (theirs) theirs = { ...theirs, by: 'agent' }
       } else {
         const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
+        // They have to have read it before a "yes" alone is one to this step, so what is left out says all of it.
+        const warns = [
+          ...(unmerged !== null && unmerged !== stays ? [unmerged] : []),
+          ...(merge?.warns ?? []),
+          ...(rights ? [withoutNamed(rights)] : []),
+        ]
         asked = await this.#words.ask(turn, {
           ...{
             ...step,
             order: covers?.order ?? null,
             facts: [...(step.facts ?? []), ...more],
             named: merge?.named ?? null,
+            warns,
           },
         })
-        const changed = asked && 'words' in asked ? ((await merge?.still()) ?? (await covers?.goes())) : null
+        const isAsked = asked !== null && 'words' in asked
+        const changed = isAsked ? ((await merge?.still()) ?? (await covers?.goes())) : null
         if (changed) asked = { why: changed }
         // They may have stopped it, or taken it back, while it was looked at.
         const still = covers && this.#order?.forTask(turn.chatId)
@@ -816,9 +827,9 @@ export class Decisions {
           asked = { why: still?.why ?? 'Your word to finish everything does not count any more.' }
         if (out && 'why' in out && !(asked && 'words' in asked))
           asked = { why: [out.why, asked?.why ?? ''].join(' ').trim() }
-        // What GitHub says against the merge they have to know before they say yes to it.
-        if (merge?.bad && theirs && !(asked && 'words' in asked))
-          theirs = { ...theirs, why: `${theirs.why} ${merge.bad.why}`, ...(merge.bad.stops ? { by: 'agent' } : {}) }
+        const goesOn = asked !== null && 'words' in asked
+        if (isAsked && !goesOn) this.#words.goesNot(turn, detail)
+        if (theirs && !goesOn) theirs = { ...withWarns(theirs, warns), ...(merge?.stops ? { by: 'agent' } : {}) }
       }
     }
     if (asked && 'words' in asked) {
@@ -828,6 +839,7 @@ export class Decisions {
       // What was to be kept first and could not be is another thing than what they were understood to ask for.
       if (!made || 'backup' in made || 'nothing' in made)
         return letRun(false, goes, made && 'backup' in made ? made.backup : null, asked.words)
+      this.#words?.goesNot(turn, detail)
     } else if (asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     if (goes) this.#taken.set(id, { goes, taking })
     // What Vecdo Bot may do about it. Only files, and a database that is a file of the project, which the engine would
@@ -1463,6 +1475,7 @@ export class Decisions {
       ...step,
       kinds,
       titles: [...step.titles, read ? 'Copy files out of the folder of the task' : OUTSIDE],
+      title: OUTSIDE,
       facts: [...(step.facts ?? []), read ? copiesInWords(read) : takes ? KEPT_FIRST : ONLY_MINIMUM],
       outside: beyond,
     })
@@ -1471,9 +1484,9 @@ export class Decisions {
     if ('why' in asked) return { why: read ? `${why} ${asked.why}` : asked.why, by, ...(read ? { instead: true } : {}) }
     if (takes) {
       const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked.words })
-      return 'told' in ran
-        ? { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
-        : { why: ran.why, by: 'terminal' }
+      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
+      words.goesNot(turn, detail)
+      return { why: ran.why, by: 'terminal' }
     }
     const taking = this.#taking(turn, null, detail)
     const goes: Goes | undefined = read
@@ -1482,16 +1495,19 @@ export class Decisions {
         ? open[0]?.goes
         : undefined
     const made = goes ? await backups.keep(goes, taking) : null
-    if (made && !('backup' in made) && !('nothing' in made))
+    if (made && !('backup' in made) && !('nothing' in made)) {
+      words.goesNot(turn, detail)
       return {
         ...{ why: `Vecdo could not keep first what it writes over: ${sentence(made.why)}.`, instead: true },
         by: 'terminal',
       }
+    }
     const kept = made && 'backup' in made ? made : null
     // Once more, because all of this takes a while, in which another file or a link may have come there.
     const now = read && look()
     if (read && !(now && 'files' in now && sameCopies(read, now))) {
       if (kept && !kept.again) await backups.drop(kept.backup.id)
+      words.goesNot(turn, detail)
       return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true, by }
     }
     this.#mustRun(turn)
@@ -1541,7 +1557,8 @@ export class Decisions {
     const asked =
       theirs &&
       (await this.#words?.ask(turn, {
-        ...{ line: detail, titles: [title], facts: [`They go to the ${TRASH}, from where they can be put back.`] },
+        ...{ line: detail, titles: [title], title },
+        facts: [`They go to the ${TRASH}, from where they can be put back.`],
         ...{ kinds: ['outside'], outside: { goes: [], takes: paths, runs: null } },
       }))
     const words = asked && 'words' in asked ? asked.words : undefined
@@ -1665,8 +1682,8 @@ export class Decisions {
     if (theirs && stays) theirs = keptByThem(theirs, stays)
     // As with a command: what they asked for in their own words is done.
     const facts = stays ? [`${stays} ${ONLY_THEIR_WORDS}`] : []
-    const step =
-      theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title], facts } : null
+    const step: TheirStep | null =
+      theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title], title, facts } : null
     // And no agent gets more than it has by words that were written before anybody knew that this brings it in.
     const about = whole?.slice(whole.indexOf('\n') + 1) ?? detail ?? ''
     // Neither a tool nor a button says which commit it merges, so no words let it: gh does, in one line.
@@ -1674,9 +1691,11 @@ export class Decisions {
     const merge = isMerge && this.#words?.may(turn, step) ? this.#theirMerges?.inFull(turn) : null
     if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
     const rights = step?.kinds.includes('main') ? await this.#widens?.ofTool(turn, about) : null
+    const warns = rights ? [withoutNamed(rights)] : []
     const asked =
-      merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [...facts, rights] } : step)))
+      merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [...facts, rights], warns } : step)))
     const words = asked && 'words' in asked ? asked.words : undefined
+    if (theirs && words === undefined) theirs = withWarns(theirs, warns)
     if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
     if (words !== undefined) this.#mustRun(turn)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
@@ -2030,7 +2049,8 @@ function stepOf(
     ...open.map(({ consequence }) => consequence ?? ''),
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
   ]
-  return { line, folder, kinds, titles: open.map(({ title }) => title), facts: [...new Set(facts.filter(Boolean))] }
+  const titles = open.map(({ title }) => title)
+  return { line, folder, kinds, titles, title: titles[0] ?? '', facts: [...new Set(facts.filter(Boolean))] }
 }
 
 /**
@@ -2065,6 +2085,15 @@ const keptByThem = (theirs: IsTheirs, stays: string): IsTheirs => ({
   ...theirs,
   why: theirs.kind === 'hidden' || theirs.why.startsWith('Vecdo cannot tell') ? `${theirs.why} ${stays}` : stays,
 })
+
+/** What speaks against a step the user reads with it, each once, so that their yes is one to all of that. */
+const withWarns = (theirs: IsTheirs, warns: readonly string[]): IsTheirs => ({
+  ...theirs,
+  why: [theirs.why, ...warns.filter((one) => !theirs.why.includes(one))].join(' '),
+})
+
+/** What a merge changes for agents, without what only words that they write have to do (`NAMED`). */
+const withoutNamed = (rights: string): string => rights.replace(NAMED, '').trim()
 
 /** Why something in a line stays with the user, `null` for nothing. */
 const keptIn = ({ stays }: Line): string | null => [...stays.values()][0] ?? null
