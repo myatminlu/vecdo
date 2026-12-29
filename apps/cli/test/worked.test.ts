@@ -102,6 +102,27 @@ function printed(events: TurnEvent[]): string {
   return written.join('').replace(ANSI, '')
 }
 
+// A check that lacked a service of its project, like the database in a Docker that is closed, says nothing of the code.
+test('a check that lacked a service is not told as failed, but with what it needs', () => {
+  const needs = 'shop-postgres on port 55432, where nobody answers, and Docker is closed'
+  const events: TurnEvent[] = [
+    { type: 'turn.started', accountId: 'a1', model: 'opus', text: 'Go' },
+    { type: 'check.started', name: 'lint', command: 'npm run lint' },
+    { type: 'check.finished', name: 'lint', ok: false, seconds: 2, output: 'Unused import' },
+    { type: 'check.started', name: 'test', command: 'npm test' },
+    { type: 'check.finished', name: 'test', ok: false, seconds: 9, output: 'connect ECONNREFUSED', needs },
+  ]
+  const words = `It needs ${needs}. That is no failure of the code.`
+  const screen = new Transcript(() => 'Parrot')
+  for (const event of events) screen.show({ event, at: 0 })
+  const lines = screen.render(160).map((line) => line.replace(ANSI, '').trim())
+  expect(lines).toEqual(expect.arrayContaining(['└ failed · 2 s', '└ not tested · 9 s', words, 'connect ECONNREFUSED']))
+  expect(lines).not.toContain('└ failed · 9 s')
+  const out = printed(events)
+  expect(out).toContain('  lint failed (2 s)\n    Unused import')
+  expect(out).toContain(`  test was not tested (9 s). ${words}\n    connect ECONNREFUSED`)
+})
+
 test('vecdo new says the same of a review of the fixes', () => {
   const out = printed([...reviewed(false, false), ...reviewed(true, false), ...reviewed(true, true)])
   expect(out).toContain('Review by')

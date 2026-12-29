@@ -19,6 +19,7 @@ import {
   activityLine,
   answerWords,
   type Block,
+  checksLook,
   checksWaitLine,
   currentThought,
   doingLine,
@@ -218,6 +219,33 @@ test('the line of an activity says what is still going on, and what failed', () 
   expect(doingLine(editing, nameOf)).toBe('Editing order-summary.tsx')
   expect(list(['a'])).toBe('a')
   expect(list(['a', 'b', 'c'])).toBe('a, b and c')
+})
+
+test('a check that lacked a service is not told as failed, and no more once it ran again', () => {
+  const needs = 'shop-postgres on port 55432, where nobody answers, and Docker is closed'
+  const run = (name: string, ok: boolean, more: { needs?: string } = {}): TurnEvent[] => [
+    { type: 'check.started', name, command: `npm run ${name}` },
+    { type: 'check.finished', name, ok, seconds: 9, output: ok ? '' : 'connect ECONNREFUSED', ...more },
+  ]
+  const activity = (...list: TurnEvent[]) => {
+    const [block] = transcript(events(...list))
+    if (block?.type !== 'activity') throw new Error('An activity expected')
+    return { line: activityLine(block, nameOf), look: checksLook(block), checks: block.checks }
+  }
+  const lacks = activity(...run('lint', true), ...run('test', false, { needs }))
+  expect(lacks).toMatchObject({ line: 'Test lacks a service that it needs', look: 'lacks' })
+  expect(lacks.checks[1]).toMatchObject({ ok: false, needs, output: 'connect ECONNREFUSED' })
+  const both = activity(...run('lint', false), ...run('test', false, { needs }), ...run('e2e', false, { needs }))
+  expect(both).toMatchObject({ line: 'Lint fails, and test and e2e lack a service that they need', look: 'fails' })
+  // Vecdo brought it up and ran the check once more: only that counts, and the panel shows only that.
+  const again = [...run('lint', true), ...run('test', false, { needs }), ...run('test', true)]
+  expect(activity(...again)).toMatchObject({ line: 'Lint and test pass', look: null })
+  expect(lastChecks(transcript(events(...again))).map(({ name, ok }) => [name, ok])).toEqual([
+    ['lint', true],
+    ['test', true],
+  ])
+  const fails = activity(...run('test', false, { needs }), ...run('test', false))
+  expect(fails).toMatchObject({ line: 'Test fails', look: 'fails' })
 })
 
 test('stops, failures and undoing are notes, and a finished turn says how long it worked', () => {

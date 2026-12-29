@@ -358,6 +358,8 @@ test('reviews are on at first, and only a login can review', async () => {
     ...{ decider: DECIDER_DEFAULTS },
     vecdoBot: BOT_DEFAULTS,
     voice: VOICE_DEFAULTS,
+    // Docker that is closed is opened when work needs it, and stays open, as the owner asked on 2026-12-29.
+    docker: { opens: true, closes: false },
   })
   const key = await client.request('account.add', {
     ...{ id: randomUUID(), family: 'claude', label: 'Key' },

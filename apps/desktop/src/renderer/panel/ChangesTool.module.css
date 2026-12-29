@@ -213,6 +213,12 @@
   color: var(--status-danger);
 }
 
+/* A check that lacked a service of the project: amber, because it says nothing of the change. */
+.lacks {
+  composes: ui cut from "../type.module.css";
+  color: var(--status-waiting);
+}
+
 .quiet {
   composes: meta quiet from "../type.module.css";
   padding: 6px 8px;

@@ -37,6 +37,7 @@ import {
   type LimitWindow,
   LOW_LEFT,
   type LocalCi,
+  lackWords,
   leftNow,
   letDoLine,
   loginChanged,
@@ -951,7 +952,12 @@ export class Transcript {
         break
       case 'check.finished':
         if (event.ok) this.#line(dim(`  ${event.name} passed (${event.seconds} s)`))
-        else this.#line(`${warn(`  ${event.name} failed (${event.seconds} s)`)}\n${dim(lastLines(event.output, 12))}`)
+        else {
+          // One that lacked a service of the project says nothing of the code.
+          const { name, seconds, needs, output } = event
+          const how = needs ? `was not tested (${seconds} s). ${lackWords(needs)}` : `failed (${seconds} s)`
+          this.#line(`${warn(`  ${name} ${how}`)}\n${dim(lastLines(output, 12))}`)
+        }
         break
       case 'turn.undone':
         this.#line(dim('\nUndone. The files are as they were before.'))

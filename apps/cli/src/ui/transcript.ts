@@ -6,6 +6,7 @@ import {
   type Effort,
   findStatus,
   forUser,
+  lackWords,
   letDoLine,
   pausedBy,
   pausedDetail,
@@ -308,7 +309,9 @@ export class Transcript extends Container {
         const took = `${event.seconds} s`
         if (event.ok) this.#tool(`  ${green('└ passed')}${quiet(`${name} · ${took}`)}`)
         else {
-          this.#tool(`  ${red('└ failed')}${quiet(`${name} · ${took}`)}`)
+          // One that lacked a service of the project says nothing of the code.
+          this.#tool(`  ${event.needs ? amber('└ not tested') : red('└ failed')}${quiet(`${name} · ${took}`)}`)
+          if (event.needs) this.addChild(new Text(quiet(lackWords(event.needs)), 4, 0))
           this.#tool(quiet(lastLines(event.output, 12)))
         }
         break

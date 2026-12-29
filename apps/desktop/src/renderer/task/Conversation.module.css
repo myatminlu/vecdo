@@ -870,6 +870,14 @@
   gap: 4px;
 }
 
+/* What a check lacked that could not be tested, above what it printed. */
+.lacks {
+  composes: meta soft from "../type.module.css";
+  margin: 0 8px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .output {
   composes: code soft from "../type.module.css";
   max-height: 240px;

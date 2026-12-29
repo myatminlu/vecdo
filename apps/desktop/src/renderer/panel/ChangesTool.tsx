@@ -1,4 +1,4 @@
-import type { Behind, FileChange } from '@vecdo/protocol'
+import { type Behind, type FileChange, lackWords } from '@vecdo/protocol'
 import { type RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { lastName } from '../../shared/paths.ts'
@@ -287,12 +287,17 @@ export function ChangesTool({
             // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
             <div key={`${check.name}-${index}`} className={styles.check}>
               {check.ok ? <Icon src={iconCheck} /> : <span className={styles.noIcon} />}
-              <span className={check.ok === false ? styles.failed : styles.checkName}>
+              <span
+                className={check.needs ? styles.lacks : check.ok === false ? styles.failed : styles.checkName}
+                title={check.needs && lackWords(check.needs)}
+              >
                 {check.ok === null
                   ? `${check.name} ${check.waits ? 'waits…' : 'runs…'}`
                   : check.ok
                     ? `${check.name} passes`
-                    : `${check.name} fails`}
+                    : check.needs
+                      ? `${check.name} lacks a service`
+                      : `${check.name} fails`}
               </span>
             </div>
           ))}

@@ -67,6 +67,8 @@ export interface CheckStep {
   ok: boolean | null
   /** The end of what it printed, when it failed. */
   output: string
+  /** It failed because this service was not there, as the engine found: what it needs. That says nothing of the code. */
+  needs?: string
   /** It has not started: it waits for its turn, see `ChecksWait`. */
   waits?: boolean
 }
@@ -550,8 +552,9 @@ export function transcript(events: ChatEvent[]): Block[] {
       case 'check.finished': {
         const block = activity(key)
         const check = block.checks.findLast((c) => c.name === event.name && c.ok === null)
-        if (check) Object.assign(check, { ok: event.ok, output: event.output })
-        else block.checks.push({ name: event.name, command: '', ok: event.ok, output: event.output })
+        const ended = { ok: event.ok, output: event.output, ...(event.needs ? { needs: event.needs } : {}) }
+        if (check) Object.assign(check, ended)
+        else block.checks.push({ name: event.name, command: '', ...ended })
         break
       }
       case 'review.started': {
@@ -936,6 +939,17 @@ export const notRunNote = ({ instead }: ToolStep): string | null =>
         ? 'Not run: Vecdo told the agent what to do instead, so that nobody has to be asked'
         : null
 
+/** Without those that lacked a service and ran once more, like after Vecdo had started it: only that one counts. */
+const notYetAgain = (checks: CheckStep[]): CheckStep[] =>
+  checks.filter(({ name, needs }, at) => !needs || !checks.slice(at + 1).some((later) => later.name === name))
+
+/** For the mark of an activity: whether a check of it failed, or only lacked a service, which is no failure. */
+export function checksLook({ checks }: { checks: CheckStep[] }): 'fails' | 'lacks' | null {
+  const last = notYetAgain(checks)
+  if (last.some(({ ok, needs }) => ok === false && !needs)) return 'fails'
+  return last.some(({ needs }) => needs) ? 'lacks' : null
+}
+
 /**
  * The one line of an activity, like "Read 14 files and ran 3 commands (1 failed), then test passes". `name` gives the name
  * of the account that reviews.
@@ -961,15 +975,19 @@ export function activityLine(
   ].flatMap(([times, how]) => (times > 0 ? [`${did ? times : plural(times, 'command')} ${how}`] : []))
   const sentences = [[thinks, did, ...left].filter(Boolean).join(', ')]
   if (checks.length) {
-    const names = list(checks.map((check) => check.name))
-    const done = checks.every((check) => check.ok !== null)
-    const failing = checks.filter((check) => check.ok === false).map((check) => check.name)
+    const last = notYetAgain(checks)
+    const named = (some: CheckStep[]) => list(some.map((check) => check.name))
+    const failing = last.filter((check) => check.ok === false && !check.needs)
+    const lacking = last.filter((check) => check.needs)
+    const wrong = [
+      failing.length > 0 && `${named(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`,
+      lacking.length > 0 &&
+        `${named(lacking)} ${lacking.length === 1 ? 'lacks a service that it needs' : 'lack a service that they need'}`,
+    ].filter(Boolean)
     sentences.push(
-      !done
-        ? `checking ${names}`
-        : failing.length
-          ? `${list(failing)} ${failing.length === 1 ? 'fails' : 'fail'}`
-          : `${names} ${checks.length === 1 ? 'passes' : 'pass'}`,
+      last.some((check) => check.ok === null)
+        ? `checking ${named(last)}`
+        : wrong.join(', and ') || `${named(last)} ${last.length === 1 ? 'passes' : 'pass'}`,
     )
   }
   if (waits) sentences.push(`waits to check ${list(waits.checks.map((check) => check.name))}`)
@@ -1211,8 +1229,10 @@ export function sentAt(at: number, now = Date.now()): string {
  */
 export function lastChecks(blocks: Block[]): CheckStep[] {
   const start = blocks.findLastIndex((block) => block.type === 'user')
-  return blocks.flatMap((block, n) =>
-    block.type === 'activity' ? checksIn(n > start ? block : { ...block, checks: [] }) : [],
+  return notYetAgain(
+    blocks.flatMap((block, n) =>
+      block.type === 'activity' ? checksIn(n > start ? block : { ...block, checks: [] }) : [],
+    ),
   )
 }
 

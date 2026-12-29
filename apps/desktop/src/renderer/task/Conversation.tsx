@@ -8,6 +8,7 @@ import {
   EFFORT_NAMES,
   type Job,
   type Lined,
+  lackWords,
   letDoLine,
   linedWords,
   type News,
@@ -125,6 +126,7 @@ import {
   answerWords,
   type Block,
   checksIn,
+  checksLook,
   checksWaitLine,
   currentThought,
   doingLine,
@@ -499,7 +501,8 @@ export function Conversation({
               )
             case 'activity': {
               const line = activityLine(block, (id: string) => nameOf(id).name)
-              const failed = block.tools.some(hasFailed) || block.checks.some((check) => check.ok === false)
+              const checks = checksLook(block)
+              const failed = block.tools.some(hasFailed) || checks === 'fails'
               return (
                 <div key={block.key} className={styles.activityBlock} data-copy="skip">
                   <button
@@ -508,7 +511,11 @@ export function Conversation({
                     aria-expanded={opened.has(block.key)}
                     onClick={() => toggle(block.key)}
                   >
-                    {failed && <span className={styles.markFailed} />}
+                    {failed ? (
+                      <span className={styles.markFailed} />
+                    ) : (
+                      checks === 'lacks' && <span className={styles.markSkipped} />
+                    )}
                     <span className={styles.activityText}>{line || 'Working'}</span>
                     <span className={opened.has(block.key) ? styles.chevronOpen : styles.chevron}>
                       <Icon src={iconChevronRight} size={12} />
@@ -1933,15 +1940,26 @@ function Steps({
         // biome-ignore lint/suspicious/noArrayIndexKey: a check can run more than once
         <div key={`${check.name}-${index}`} className={styles.check}>
           <div className={styles.checkRow}>
-            <span className={check.waits ? styles.markWaits : markOf(check.ok)} />
+            <span className={check.waits ? styles.markWaits : check.needs ? styles.markSkipped : markOf(check.ok)} />
             <span className={styles.stepVerb}>Check</span>
             <code className={styles.stepText}>
               {check.command ? `${check.name} · ${withoutFolder(check.command, folder)}` : check.name}
             </code>
-            <span className={check.ok === false ? styles.statusFailed : styles.status}>
-              {check.ok === null ? (check.waits ? 'waits' : 'running') : check.ok ? 'passed' : 'failed'}
+            <span
+              className={check.needs ? styles.statusSkipped : check.ok === false ? styles.statusFailed : styles.status}
+            >
+              {check.ok === null
+                ? check.waits
+                  ? 'waits'
+                  : 'running'
+                : check.ok
+                  ? 'passed'
+                  : check.needs
+                    ? 'not tested'
+                    : 'failed'}
             </span>
           </div>
+          {check.needs && <p className={styles.lacks}>{lackWords(check.needs)}</p>}
           {check.ok === false && check.output && <pre className={styles.output}>{check.output}</pre>}
         </div>
       ))}
