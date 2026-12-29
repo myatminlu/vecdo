@@ -63,6 +63,8 @@ const week = (usedPercent: number, resetsAt: number, model: string | null = null
 
 interface Login {
   windows: Window[]
+  /** Its session resets so long after the provider has first refused it, however slow this computer is until then. */
+  resetsIn?: number
   /** What its CLI says of the windows instead of what they are, like another time or another percentage. */
   says?: (windows: LimitWindow[]) => LimitWindow[]
   /** Its CLI cannot read what is left, like without the internet. */
@@ -84,6 +86,7 @@ async function world({
   settings = {} as Partial<Settings>,
   bot = null as Partial<BotSettings> | null,
   retryMs = 100,
+  tickMs = 20,
   line = { gapMs: 0, lookMs: 20 } as LineTimes,
 } = {}) {
   const real = Date.now.bind(Date)
@@ -131,6 +134,8 @@ async function world({
           return
         }
         if (refused) {
+          const { resetsIn, ...login } = known.get(label) ?? { windows: [] }
+          if (resetsIn) known.set(label, { ...login, windows: [session(100, Date.now() + resetsIn)] })
           yield { type: 'turn.failed', ...plan.refusal }
           return
         }
@@ -155,7 +160,7 @@ async function world({
       { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
       {
         ...{ guard: (command) => command, secrets: memorySecrets(), awake, online: async () => true },
-        ...{ goOnRetryMs: retryMs, goOnTickMs: 20, startLine: line, accountPauseMs: 20, retryWait: () => 1 },
+        ...{ goOnRetryMs: retryMs, goOnTickMs: tickMs, startLine: line, accountPauseMs: 20, retryWait: () => 1 },
       },
     )
   let engine = await open()
@@ -226,13 +231,18 @@ const textsOf = (events: ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'turn.started' ? [event.text] : []))
 
 test('a chat that a limit stopped goes on by itself after the reset, once', async () => {
-  const now = Date.now()
-  const { task, plan, held, idOf } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  // In real time, and by its timer alone.
+  const { task, plan, held, idOf, known } = await world({
+    logins: { Saya: { windows: [session(100, Date.now() + HOUR)], resetsIn: 1_500 } },
+    tickMs: HOUR,
+  })
   const chat = await task()
   await chat.say()
   await chat.stands()
-  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until: now + 1_500 }])
+  const until = known.get('Saya')?.windows[0]?.resetsAt
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until }])
   await chat.done()
+  expect(plan.told[1]?.at).toBeGreaterThan(until ?? Number.POSITIVE_INFINITY)
   await settled()
   expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
   expect(plan.told.map(({ refused }) => refused)).toEqual([true, false])
@@ -255,16 +265,22 @@ test('it also goes on when the computer slept past the reset, or its clock was p
 
 test('a clock that goes back starts nothing before the reset, and nothing twice after it', async () => {
   const now = Date.now()
-  const { task, clock, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const { task, clock, plan } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const chat = await task()
   await chat.say()
   await chat.stands()
-  clock.ahead -= HOUR
-  await settled(2_000)
+  // An hour back, and on until half an hour before the reset.
+  for (const by of [-HOUR, 3.5 * HOUR]) {
+    clock.ahead += by
+    await settled(300)
+  }
   expect(chat.started()).toHaveLength(1)
   clock.ahead += HOUR
   await chat.done()
-  await settled()
+  for (const by of [-HOUR, HOUR]) {
+    clock.ahead += by
+    await settled(300)
+  }
   expect(plan.told).toHaveLength(2)
 })
 
@@ -283,43 +299,48 @@ test('a limit that resets earlier than it said lets it go on then', async () => 
 
 test('a limit whose CLI said less than all is used still waits for the reset, and starts nothing before it', async () => {
   const now = Date.now()
-  const { task, plan } = await world({ logins: { Saya: { windows: [session(99.6, now + 2_000)] } } })
+  const { task, plan, clock } = await world({ logins: { Saya: { windows: [session(99.6, now + 3 * HOUR)] } } })
   const chat = await task()
   await chat.say()
   await chat.stands()
-  expect(chat.waits()[0]?.until).toBe(now + 2_000)
+  expect(chat.waits()[0]?.until).toBe(now + 3 * HOUR)
+  clock.ahead += 3 * HOUR - MINUTE
+  await settled(300)
+  clock.ahead += 2 * MINUTE
   await chat.done()
   expect(plan.told.map(({ refused }) => refused)).toEqual([true, false])
 })
 
 test('a limit of requests that all tries met waits like a limit without a time, and goes on', async () => {
   const now = Date.now()
-  const { task, plan } = await world({
-    logins: { Saya: { windows: [session(100, now + 2_500)], says: () => [session(40, now + 2_500)] } },
+  const { task, plan, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + HOUR)], says: () => [session(40, now + HOUR)] } },
   })
   plan.refusal = { reason: 'rate', message: 'API Error: 429 Too many requests' }
   const chat = await task()
   await chat.say()
   await chat.stands()
   expect(chat.types()).toContain('retry')
+  clock.ahead += HOUR
   await chat.done()
   expect(textsOf(chat.events()).at(-1)).toBe(CONTINUE)
 })
 
 test('an error in words that nobody knows is a limit when the login has nothing left', async () => {
   const now = Date.now()
-  const { task, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const { task, plan, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   plan.refusal = { reason: 'other', message: 'The allowance of this period is spent' }
   const chat = await task()
   await chat.say()
   await chat.stands()
+  clock.ahead += 3 * HOUR + MINUTE
   await chat.done()
   expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
 })
 
 test('an engine that was cut off before it had found out when the limit resets finds that out when it starts again', async () => {
   const now = Date.now()
-  const { task, restart, file } = await world({ logins: { Saya: { windows: [session(100, now + 2_000)] } } })
+  const { task, restart, file, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const chat = await task()
   await chat.say()
   await chat.stands()
@@ -331,6 +352,9 @@ test('an engine that was cut off before it had found out when the limit resets f
     data.close()
   })
   await chat.follow()
+  await chat.stands()
+  expect(chat.waits().at(-1)?.until).toBe(now + 3 * HOUR)
+  clock.ahead += 3 * HOUR + MINUTE
   await chat.done()
   expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
 })
@@ -380,13 +404,17 @@ test('the app was closed when the limit reset: the chat goes on when the engine 
 
 test('what waits for a limit while everything is held goes on when that is over, however it ends', async () => {
   const now = Date.now()
-  const { task, client } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } }, bot: {} })
+  const { task, client, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } },
+    bot: {},
+  })
   const chat = await task()
   await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
   await chat.say()
   await chat.stands()
   await client().request('bot.stop', { id: randomUUID() })
-  await settled(2_500)
+  clock.ahead += 3 * HOUR + MINUTE
+  await settled()
   expect(chat.started()).toHaveLength(1)
   // Turned off, the bot leads it no more, and with that its stop is over too.
   const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
@@ -398,13 +426,14 @@ test('what waits for a limit while everything is held goes on when that is over,
 test('a task of the bot whose week has only what is kept for the user waits for the week, not for them', async () => {
   const now = Date.now()
   const { task, client, clock, idOf } = await world({
-    logins: { Saya: { windows: [session(100, now + 1_500), week(85, now + 2 * DAY)] } },
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR), week(85, now + 2 * DAY)] } },
     bot: { keep: 20 },
   })
   const chat = await task()
   await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
   await chat.say()
   await chat.stands()
+  clock.ahead += 3 * HOUR + MINUTE
   await vi.waitFor(
     () => expect(chat.waits().at(-1)).toMatchObject({ until: now + 2 * DAY, waitsFor: 'kept' }),
     PATIENTLY,
@@ -418,16 +447,17 @@ test('a task of the bot whose week has only what is kept for the user waits for 
 
 test('with less kept for the user, or taken back from the bot, it goes on at once', async () => {
   const now = Date.now()
-  const { task, client } = await world({
-    logins: { Saya: { windows: [session(100, now + 1_000), week(85, now + 2 * DAY)] } },
+  const { task, client, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR), week(85, now + 2 * DAY)] } },
     bot: { keep: 20 },
   })
   const [first, second] = [await task('First'), await task('Second')]
-  for (const { id, workspaceId, say } of [first, second]) {
-    expect(id).toBeTruthy()
+  for (const { workspaceId, say, stands } of [first, second]) {
     await client().request('bot.hand', { workspaceId, to: true })
     await say()
+    await stands()
   }
+  clock.ahead += 3 * HOUR + MINUTE
   for (const { waits } of [first, second])
     await vi.waitFor(() => expect(waits().at(-1)).toMatchObject({ waitsFor: 'kept' }), PATIENTLY)
   await client().request('bot.hand', { workspaceId: first.workspaceId, to: false })
@@ -440,13 +470,14 @@ test('with less kept for the user, or taken back from the bot, it goes on at onc
 
 test('a login that is signed out meanwhile is said, and the chat goes on once it is signed in again', async () => {
   const now = Date.now()
-  const { task, client, becomes, idOf, held } = await world({
-    logins: { Saya: { windows: [session(100, now + 1_500)] } },
+  const { task, client, becomes, idOf, held, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } },
   })
   const chat = await task()
   await chat.say()
   await chat.stands()
   becomes('Saya', { signedOut: true })
+  clock.ahead += 3 * HOUR + MINUTE
   const signIn = { type: 'turn.waits', accountId: idOf('Saya'), until: null, waitsFor: 'signIn' }
   await vi.waitFor(() => expect(chat.waits().at(-1)).toEqual(signIn), PATIENTLY)
   expect(waitsWords(signIn as never, 'Saya')).toMatch(/^Saya is signed out\. Sign in again .* goes on by itself\.$/)
@@ -462,21 +493,22 @@ test('a login that is signed out meanwhile is said, and the chat goes on once it
 
 test('a login that was removed meanwhile is said, with what to press', async () => {
   const now = Date.now()
-  const { task, client, idOf } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const { task, client, idOf, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const chat = await task()
   await chat.say()
   await chat.stands()
   await client().request('account.remove', { id: idOf('Saya') })
   await vi.waitFor(() => expect(chat.notes().at(-1)).toMatchObject({ needsYou: true }), PATIENTLY)
   expect(chat.notes().at(-1)?.text).toMatch(/Saya was removed.*Choose another account/)
+  clock.ahead += 3 * HOUR + MINUTE
   await settled()
   expect(chat.started()).toHaveLength(1)
 })
 
 test('with going on turned off the chat says so, and what to press', async () => {
   const now = Date.now()
-  const { task, client } = await world({
-    logins: { Saya: { windows: [session(100, now + 1_000)] } },
+  const { task, client, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } },
     settings: { goOnAtReset: false },
   })
   const chat = await task()
@@ -484,7 +516,8 @@ test('with going on turned off the chat says so, and what to press', async () =>
   await chat.stands()
   expect(chat.waits()).toEqual([])
   expect(chat.notes().at(-1)?.text).toMatch(/turned off.*Continue/)
-  await settled(1_500)
+  clock.ahead += 3 * HOUR + MINUTE
+  await settled()
   expect(chat.started()).toHaveLength(1)
   // Turned on after that, it is for what a limit stops from then on: nothing old starts at once.
   await client().request('settings.set', { goOnAtReset: true })
@@ -512,8 +545,8 @@ test.each([
   const chat = await task()
   await chat.say()
   await chat.stands()
-  for (let hour = 0; hour < 48; hour += 0.5) {
-    clock.ahead += 30 * MINUTE
+  for (let hour = 0; hour < 48; hour++) {
+    clock.ahead += HOUR
     await settled(60)
   }
   // Soon again a few times, and then seldom: 48 hours of trying every minute would be 2880.
@@ -534,10 +567,10 @@ test.each([
 test.each(['before the chat goes on', 'by the time that its agent begins'])(
   'a limit that is reached again %s waits for its next reset',
   async (when) => {
-    const reset = Date.now() + 1_200
+    const reset = Date.now() + 3 * HOUR
     const next = reset + 5 * HOUR
     const early = when === 'before the chat goes on'
-    const { task, plan } = await world({
+    const { task, plan, clock } = await world({
       logins: {
         Saya: {
           // Another program has used up the new one at once.
@@ -553,6 +586,7 @@ test.each(['before the chat goes on', 'by the time that its agent begins'])(
     await chat.say()
     await chat.stands()
     expect(chat.waits().at(-1)?.until).toBe(reset)
+    clock.ahead += 3 * HOUR + MINUTE
     await vi.waitFor(() => expect(chat.waits().at(-1)?.until).toBe(next), PATIENTLY)
     await settled()
     expect(plan.told).toHaveLength(early ? 1 : 2)
@@ -562,8 +596,8 @@ test.each(['before the chat goes on', 'by the time that its agent begins'])(
 
 test('many chats that wait for the same reset go on one after the other, and stop when it is used up again', async () => {
   const now = Date.now()
-  const { task, plan, becomes } = await world({
-    logins: { Saya: { windows: [session(100, now + 2_500)] } },
+  const { task, plan, becomes, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } },
     line: { gapMs: 200, lookMs: 20 },
   })
   const chats = [await task('One'), await task('Two'), await task('Three'), await task('Four')]
@@ -571,12 +605,13 @@ test('many chats that wait for the same reset go on one after the other, and sto
   for (const { stands } of chats) await stands()
   const first = plan.told.length
   // Two of them use up what is new, as large tasks do.
-  const next = now + 5 * HOUR
+  const next = now + 8 * HOUR
   plan.works = async function* () {
     if (plan.told.length === first + 2) becomes('Saya', { windows: [session(100, next)] })
     yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   }
+  clock.ahead += 3 * HOUR + MINUTE
   await vi.waitFor(() => expect(chats.filter(({ waits }) => waits().at(-1)?.until === next)).toHaveLength(2), PATIENTLY)
   const [one, two] = plan.told.slice(first)
   expect((two?.at ?? 0) - (one?.at ?? 0)).toBeGreaterThanOrEqual(190)
@@ -587,7 +622,7 @@ test('many chats that wait for the same reset go on one after the other, and sto
 
 test('what the user paused, stopped or put away while it waited never starts by itself', async () => {
   const now = Date.now()
-  const { task, client, plan } = await world({ logins: { Saya: { windows: [session(100, now + 2_500)] } } })
+  const { task, client, plan, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const [paused, away] = [await task('Paused'), await task('Away')]
   for (const { say, stands } of [paused, away]) {
     await say()
@@ -595,7 +630,8 @@ test('what the user paused, stopped or put away while it waited never starts by 
   }
   await client().request('pause.start', { id: randomUUID(), chatIds: [paused.id] })
   await client().request('workspace.archive', { id: away.workspaceId })
-  await settled(3_500)
+  clock.ahead += 3 * HOUR + MINUTE
+  await settled()
   expect(plan.told).toHaveLength(2)
 })
 
@@ -677,7 +713,7 @@ test('the last of several limits that are full is the one that counts', async ()
 
 test('what the user wrote while its agent worked comes with it after the reset, once and in its order', async () => {
   const now = Date.now()
-  const { task, plan, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  const { task, plan, becomes, clock } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
   let meets = () => {}
   const met = new Promise<void>((resolve) => (meets = resolve))
   plan.works = async function* () {
@@ -691,9 +727,10 @@ test('what the user wrote while its agent worked comes with it after the reset, 
   await chat.say('Use tabs, please')
   await chat.say('And write a test')
   plan.works = null
-  becomes('Saya', { windows: [session(100, Date.now() + 1_500)] })
+  becomes('Saya', { windows: [session(100, now + HOUR)] })
   meets()
   await chat.stands()
+  clock.ahead += HOUR + MINUTE
   await chat.done()
   await settled()
   expect(plan.told).toHaveLength(2)
@@ -704,10 +741,11 @@ test('what the user wrote while its agent worked comes with it after the reset, 
 
 test('a limit that is met before the agent has read anything loses no word of the user', async () => {
   const now = Date.now()
-  const { task, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const { task, plan, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const chat = await task()
   await chat.say('Build the login with a passkey')
   await chat.stands()
+  clock.ahead += 3 * HOUR + MINUTE
   await chat.done()
   expect(plan.told).toHaveLength(2)
   // It has the conversation of the turn before, in which these words are, or they come again.
@@ -718,7 +756,9 @@ test('a limit that is met before the agent has read anything loses no word of th
 
 test('a question that was open when the limit was met is asked no more, and its chat goes on all the same', async () => {
   const now = Date.now()
-  const { task, plan, client, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  const { task, plan, client, becomes, clock } = await world({
+    logins: { Saya: { windows: [session(60, now + HOUR)] } },
+  })
   let meets = () => {}
   const met = new Promise<void>((resolve) => (meets = resolve))
   plan.works = async function* (input) {
@@ -732,10 +772,11 @@ test('a question that was open when the limit was met is asked no more, and its 
   const waiting = () => client().request('decision.list', { status: 'waiting' })
   await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
   plan.works = null
-  becomes('Saya', { windows: [session(100, Date.now() + 1_500)] })
+  becomes('Saya', { windows: [session(100, now + HOUR)] })
   meets()
   await chat.stands()
   expect(await waiting()).toEqual([])
+  clock.ahead += HOUR + MINUTE
   await chat.done()
   await settled()
   expect(plan.told).toHaveLength(2)
@@ -743,10 +784,12 @@ test('a question that was open when the limit was met is asked no more, and its 
 
 test('what the user took back while it waited is not done again, and the agent hears of it when they go on', async () => {
   const now = Date.now()
-  const { task, plan, client, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  const { task, plan, client, becomes, clock } = await world({
+    logins: { Saya: { windows: [session(60, now + HOUR)] } },
+  })
   plan.works = async function* () {
     yield { type: 'text.delta', text: 'I begin.' }
-    becomes('Saya', { windows: [session(100, Date.now() + 2_500)] })
+    becomes('Saya', { windows: [session(100, now + HOUR)] })
     yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
   }
   const chat = await task()
@@ -758,7 +801,8 @@ test('what the user took back while it waited is not done again, and the agent h
   await client().request('turn.undo', { id })
   await vi.waitFor(() => expect(chat.notes().at(-1)?.text).toMatch(/^You took back.* Press Continue/), PATIENTLY)
   expect(chat.notes().at(-1)).not.toHaveProperty('needsYou')
-  await settled(3_500)
+  clock.ahead += HOUR + MINUTE
+  await settled()
   expect(plan.told).toHaveLength(1)
   await chat.say(CONTINUE)
   await chat.done()
