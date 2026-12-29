@@ -167,8 +167,9 @@ interface Options {
   stopWithinMs?: number
   retryWait?: (attempt: number) => number
   networkPollMs?: number
-  /** How long a task waits for a limit to reset when the CLI says no time. Shorter in tests. */
+  /** How long a task waits for a limit to reset when the CLI says no time, and how often it looks. Shorter in tests. */
   goOnRetryMs?: number
+  goOnTickMs?: number
   /** After how long nobody has used a task it counts as unused for the storage. 30 days but in tests. */
   unusedMs?: number
   /**
@@ -530,7 +531,13 @@ export async function startEngine(
     check: (id) => runner.check(id),
     start: (params, byHand) => runner.start(params, 'vecdo', '', [], null, byHand),
     instead: (turn) => accountPauses.instead(turn),
-    retryMs: options.goOnRetryMs,
+    pausedByUser: (chatId) => {
+      const at = pauses.pausedAt(chatId)
+      // What they paused with everything goes on when they resume everything.
+      return at === pauses.pausedAt(null) ? null : at
+    },
+    pause: (turn) => void runner.pauseAtRest(turn, 'user'),
+    ...{ retryMs: options.goOnRetryMs, tickMs: options.goOnTickMs },
     line: { crowded: options.checkQueue?.crowded, ...options.startLine },
   })
   // At the time that the user set, the agents of an account stop and their tasks go on with another login.
@@ -1161,6 +1168,8 @@ export async function startEngine(
   store.onEvent((event) => moves.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
+    // At once, because only this engine knows that the user paused a chat that works on nothing, like at a limit.
+    if (change.kind === 'pause') goingOn.look()
   })
   goingOn.begin()
   accountPauses.begin()

@@ -11,6 +11,7 @@ import {
   isPaused,
   leftNow,
   loginChanged,
+  loginsBeside,
   newTaskModel,
   nextAccounts,
   type ProjectAccess,
@@ -198,6 +199,18 @@ export function goesOnWith(
   return nextAccounts(store.listAccounts(), from, model, tried).filter(
     (account) => closedFor(account, model, rules) === null,
   )
+}
+
+/**
+ * The logins that Vecdo may go on with in a chat in the place of `from`, by the same rule and whatever they have left now:
+ * for a chat that waits at a limit for the first of them that has something left again (limit-wait.ts).
+ */
+export function mayTakeOver(store: Store, chatId: string, from: Account, model: string): Account[] {
+  if (!maySwitch(store, chatId)) return []
+  const beside = loginsBeside(store.listAccounts(), from, model)
+  if (!ofBot(store, chatId)) return beside
+  const { logins } = botSettings(store.getSettings())
+  return beside.filter(({ id }) => logins.includes(id))
 }
 
 /**

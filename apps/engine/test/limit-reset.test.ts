@@ -1,0 +1,582 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import type { EngineClient } from '@vecdo/client'
+import {
+  type AccountInfo,
+  type AgentEvent,
+  type BotSettings,
+  type ChatEvent,
+  CONTINUE,
+  type FailureReason,
+  type LimitWindow,
+  type Settings,
+  waitsWords,
+} from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import type { Awake } from '../src/going-on.ts'
+import type { LineTimes } from '../src/start-line.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  memorySecrets,
+  temporaryFolder,
+  temporaryRepository,
+  timeLeft,
+} from './helpers.ts'
+
+// What becomes of a chat that a usage limit stopped: it goes on by itself soon after the reset, once, whatever happened
+// to the clock, the engine and the login meanwhile. The provider is pretended: it refuses a login for as long as one of
+// its windows is full by the clock of the test, as the real ones do, and its CLI says what is left.
+
+vi.setConfig({ testTimeout: 60_000 })
+const left = timeLeft()
+const PATIENTLY = {
+  interval: 20,
+  get timeout() {
+    return left()
+  },
+}
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+const DAY = 24 * HOUR
+const SESSION = 5 * 60
+const WEEK = 7 * 24 * 60
+/** Longer than everything waits here, so that what was not to happen would have happened. */
+const settled = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** A window of a login: how much of it is used until it resets, and nothing after that. */
+type Window = LimitWindow & { resetsAt: number }
+const session = (usedPercent: number, resetsAt: number, model: string | null = null): Window => ({
+  ...{ period: 'session', model, usedPercent, resetsAt, minutes: SESSION },
+})
+const week = (usedPercent: number, resetsAt: number, model: string | null = null): Window => ({
+  ...{ period: 'week', model, usedPercent, resetsAt, minutes: WEEK },
+})
+
+interface Login {
+  windows: Window[]
+  /** What its CLI says of the windows instead of what they are, like another time or another percentage. */
+  says?: (windows: LimitWindow[]) => LimitWindow[]
+  /** Its CLI cannot read what is left, like without the internet. */
+  silent?: boolean
+  signedOut?: boolean
+  /** Its CLI does not answer, like while it is updated. */
+  broken?: boolean
+  /** It answers only once this has come. */
+  checking?: Promise<void>
+}
+
+const MODELS = ['opus', 'sonnet'].map((id) => ({
+  ...{ id, name: id, isDefault: id === 'opus', efforts: [], defaultEffort: null },
+}))
+
+async function world({
+  folder = temporaryFolder(),
+  logins = {} as Record<string, Login>,
+  settings = {} as Partial<Settings>,
+  bot = null as Partial<BotSettings> | null,
+  retryMs = 100,
+  line = { gapMs: 0, lookMs: 20 } as LineTimes,
+} = {}) {
+  const real = Date.now.bind(Date)
+  const clock = { ahead: 0 }
+  vi.spyOn(Date, 'now').mockImplementation(() => real() + clock.ahead)
+  onTestFinished(() => void vi.restoreAllMocks())
+  const known = new Map(Object.entries(logins))
+  const plan = {
+    /** How the provider refuses, other than with a limit. */
+    refusal: { reason: 'limit' as FailureReason, message: 'You have hit your limit' },
+    /** What an agent does that is not refused. */
+    works: null as ((input: TurnInput, stopped: Promise<void>) => AsyncGenerator<AgentEvent>) | null,
+    /** What every agent was told, by its login, in order. */
+    told: [] as { account: string; text: string; refused: boolean; at: number }[],
+  }
+  const windowsOf = (label: string): LimitWindow[] =>
+    (known.get(label)?.windows ?? []).map((window) =>
+      window.resetsAt <= Date.now() ? { ...window, usedPercent: 0, resetsAt: null } : window,
+    )
+  const isFull = (label: string, model: string) =>
+    windowsOf(label).some((one) => one.usedPercent >= 99.5 && (one.model === null || model.includes(one.model)))
+  const adapter: AgentAdapter = {
+    ...echoAdapter(),
+    keyPattern: /^sk-test-/,
+    async check(account): Promise<AccountInfo> {
+      const login = known.get(account.label)
+      await login?.checking
+      if (login?.broken) throw new Error('The CLI did not answer')
+      const is = { email: null, plan: 'Max', models: MODELS }
+      if (login?.signedOut) return { ...is, signedIn: false, limits: [], limitsAt: null }
+      if (login?.silent) return { ...is, signedIn: true, limits: [], limitsAt: null }
+      const windows = windowsOf(account.label)
+      return { ...is, signedIn: true, limits: login?.says?.(windows) ?? windows, limitsAt: Date.now() }
+    },
+    run(input) {
+      const { label } = input.account
+      const refused = isFull(label, input.model)
+      plan.told.push({ account: label, text: input.text, refused, at: Date.now() })
+      let stop = () => {}
+      const stopped = new Promise<void>((resolve) => (stop = resolve))
+      const events = async function* (): AsyncGenerator<AgentEvent> {
+        yield { type: 'session.started', nativeSessionId: randomUUID() }
+        if (known.get(label)?.signedOut) {
+          yield { type: 'turn.failed', reason: 'auth', message: 'Please run /login' }
+          return
+        }
+        if (refused) {
+          yield { type: 'turn.failed', ...plan.refusal }
+          return
+        }
+        if (plan.works) {
+          yield* plan.works(input, stopped)
+          return
+        }
+        yield { type: 'text.delta', text: 'Done.' }
+        yield { type: 'turn.finished' }
+      }
+      return { events: events(), stop }
+    },
+  }
+  const held = new Set<string>()
+  const awake: Awake = {
+    ...{ hold: (key) => held.add(key), release: (key) => held.delete(key) },
+    ...{ refresh: () => {}, close: () => held.clear() },
+  }
+  const open = () =>
+    startEngine(
+      join(folder, 'data'),
+      { echo: adapter, claude: adapter, codex: adapter, antigravity: adapter },
+      {
+        ...{ guard: (command) => command, secrets: memorySecrets(), awake, online: async () => true },
+        ...{ goOnRetryMs: retryMs, goOnTickMs: 20, startLine: line, accountPauseMs: 20, retryWait: () => 1 },
+      },
+    )
+  let engine = await open()
+  onTestFinished(() => engine.close())
+  let client = await connect(engine)
+  await client.request('settings.set', { review: false, ...settings })
+  const ids = new Map<string, string>()
+  const login = async (label: string) => {
+    const id = await addAccount(client, 'claude', label, temporaryFolder())
+    await client.request('account.check', { id })
+    ids.set(label, id)
+    return id
+  }
+  for (const label of known.keys()) await login(label)
+  const idOf = (label: string) => ids.get(label) ?? ''
+  const project = await client.request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  if (bot) {
+    await client.request('settings.set', { vecdoBot: { logins: [...ids.values()], ...bot } })
+    const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+    await client.request('bot.switch', { on: true, ...places })
+  }
+
+  /** A task of the user with a chat, whose events are read from the engine that runs now. */
+  const task = async (name = 'Login') => {
+    const workspace = await client.request('workspace.create', { id: randomUUID(), projectId: project.id, name })
+    const { id } = await client.request('chat.create', { id: randomUUID(), workspaceId: workspace.id, title: name })
+    let events = await collect(client, id)
+    const types = () => events.map(({ event }) => event.type)
+    return {
+      ...{ id, workspaceId: workspace.id, types },
+      events: () => events,
+      /** After the engine was started again. */
+      follow: async () => {
+        events = await collect(client, id)
+      },
+      say: (text = 'Build the login', account = 'Saya', model = 'opus') =>
+        client.request('turn.start', { id: randomUUID(), chatId: id, accountId: idOf(account), model, text }),
+      started: () => events.flatMap(({ event }) => (event.type === 'turn.started' ? [event] : [])),
+      waits: () => events.flatMap(({ event }) => (event.type === 'turn.waits' ? [event] : [])),
+      notes: () => events.flatMap(({ event }) => (event.type === 'notice' ? [event] : [])),
+      /** Until its agent has done its work. */
+      done: () => vi.waitFor(() => expect(types().at(-1)).toBe('turn.finished'), PATIENTLY),
+      /** Until it stands at its limit and says that it waits, or that it does not. */
+      stands: () =>
+        vi.waitFor(() => {
+          const last = events.at(-1)?.event
+          expect(last?.type === 'turn.waits' || (last?.type === 'notice' && last.needsYou === true)).toBe(true)
+        }, PATIENTLY),
+    }
+  }
+  /** `between`: what happens while no engine runs. */
+  const restart = async (between = () => {}) => {
+    await engine.close()
+    between()
+    engine = await open()
+    client = await connect(engine)
+  }
+  return {
+    ...{ clock, plan, known, held, login, idOf, project, task, restart },
+    client: (): EngineClient => client,
+    /** The login that has this window from now on, as its provider and its CLI say it. */
+    becomes: (label: string, change: Partial<Login>) =>
+      void known.set(label, { ...known.get(label), ...change } as Login),
+  }
+}
+
+const textsOf = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) => (event.type === 'turn.started' ? [event.text] : []))
+
+test('a chat that a limit stopped goes on by itself after the reset, once', async () => {
+  const now = Date.now()
+  const { task, plan, held, idOf } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits()).toEqual([{ type: 'turn.waits', accountId: idOf('Saya'), until: now + 1_500 }])
+  await chat.done()
+  await settled()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+  expect(plan.told.map(({ refused }) => refused)).toEqual([true, false])
+  expect(held.size).toBe(0)
+})
+
+test('it also goes on when the computer slept past the reset, or its clock was put right', async () => {
+  const now = Date.now()
+  const { task, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  await settled(300)
+  expect(chat.started()).toHaveLength(1)
+  // The timers of the engine know nothing of this time, as after a sleep on Linux.
+  clock.ahead += 3 * HOUR + MINUTE
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('a clock that goes back starts nothing before the reset, and nothing twice after it', async () => {
+  const now = Date.now()
+  const { task, clock, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  clock.ahead -= HOUR
+  await settled(2_000)
+  expect(chat.started()).toHaveLength(1)
+  clock.ahead += HOUR
+  await chat.done()
+  await settled()
+  expect(plan.told).toHaveLength(2)
+})
+
+test('a limit that resets earlier than it said lets it go on then', async () => {
+  const now = Date.now()
+  const { task, becomes, client, idOf } = await world({ logins: { Saya: { windows: [week(100, now + 4 * DAY)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  // The provider gives everybody a new week, or the user took one that they had saved. Any check of the login tells it.
+  becomes('Saya', { windows: [week(0, now + 7 * DAY)] })
+  await client().request('account.check', { id: idOf('Saya') })
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('a limit whose CLI said less than all is used still waits for the reset, and starts nothing before it', async () => {
+  const now = Date.now()
+  const { task, plan } = await world({ logins: { Saya: { windows: [session(99.6, now + 2_000)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits()[0]?.until).toBe(now + 2_000)
+  await chat.done()
+  expect(plan.told.map(({ refused }) => refused)).toEqual([true, false])
+})
+
+test('a limit of requests that all tries met waits like a limit without a time, and goes on', async () => {
+  const now = Date.now()
+  const { task, plan } = await world({
+    logins: { Saya: { windows: [session(100, now + 2_500)], says: () => [session(40, now + 2_500)] } },
+  })
+  plan.refusal = { reason: 'rate', message: 'API Error: 429 Too many requests' }
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.types()).toContain('retry')
+  await chat.done()
+  expect(textsOf(chat.events()).at(-1)).toBe(CONTINUE)
+})
+
+test('an error in words that nobody knows is a limit when the login has nothing left', async () => {
+  const now = Date.now()
+  const { task, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  plan.refusal = { reason: 'other', message: 'The allowance of this period is spent' }
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('an engine that ended before it had found out when the limit resets finds out when it starts again', async () => {
+  const now = Date.now()
+  const { task, becomes, restart } = await world({ logins: { Saya: { windows: [session(100, now + 2_000)] } } })
+  const chat = await task()
+  let answer = () => {}
+  becomes('Saya', { checking: new Promise((resolve) => (answer = resolve)) })
+  await chat.say()
+  await vi.waitFor(() => expect(chat.types().at(-1)).toBe('turn.failed'), PATIENTLY)
+  const closing = restart(() => becomes('Saya', { checking: undefined }))
+  answer()
+  await closing
+  await chat.follow()
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('the app was closed when the limit reset: the chat goes on when the engine starts again, once', async () => {
+  const now = Date.now()
+  const { task, clock, restart } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  await restart(() => (clock.ahead += 14 * HOUR))
+  await chat.follow()
+  await chat.done()
+  await settled()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('what waits for a limit while everything is held goes on when that is over, however it ends', async () => {
+  const now = Date.now()
+  const { task, client } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } }, bot: {} })
+  const chat = await task()
+  await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
+  await chat.say()
+  await chat.stands()
+  await client().request('bot.stop', { id: randomUUID() })
+  await settled(2_500)
+  expect(chat.started()).toHaveLength(1)
+  // Turned off, the bot leads it no more, and with that its stop is over too.
+  const places = { projectId: randomUUID(), workspaceId: randomUUID(), chatId: randomUUID() }
+  await client().request('bot.switch', { on: false, ...places })
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('a task of the bot whose week has only what is kept for the user waits for the week, not for them', async () => {
+  const now = Date.now()
+  const { task, client, clock, idOf } = await world({
+    logins: { Saya: { windows: [session(100, now + 1_500), week(85, now + 2 * DAY)] } },
+    bot: { keep: 20 },
+  })
+  const chat = await task()
+  await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
+  await chat.say()
+  await chat.stands()
+  await vi.waitFor(
+    () => expect(chat.waits().at(-1)).toMatchObject({ until: now + 2 * DAY, waitsFor: 'kept' }),
+    PATIENTLY,
+  )
+  expect(chat.waits().at(-1)?.accountId).toBe(idOf('Saya'))
+  expect(chat.started()).toHaveLength(1)
+  clock.ahead += 2 * DAY + MINUTE
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('with less kept for the user, or taken back from the bot, it goes on at once', async () => {
+  const now = Date.now()
+  const { task, client } = await world({
+    logins: { Saya: { windows: [session(100, now + 1_000), week(85, now + 2 * DAY)] } },
+    bot: { keep: 20 },
+  })
+  const [first, second] = [await task('First'), await task('Second')]
+  for (const { id, workspaceId, say } of [first, second]) {
+    expect(id).toBeTruthy()
+    await client().request('bot.hand', { workspaceId, to: true })
+    await say()
+  }
+  for (const { waits } of [first, second])
+    await vi.waitFor(() => expect(waits().at(-1)).toMatchObject({ waitsFor: 'kept' }), PATIENTLY)
+  await client().request('bot.hand', { workspaceId: first.workspaceId, to: false })
+  await first.done()
+  expect(second.started()).toHaveLength(1)
+  const { vecdoBot } = await client().request('settings.get', {})
+  await client().request('settings.set', { vecdoBot: { ...vecdoBot, keep: 10 } })
+  await second.done()
+})
+
+test('a login that is signed out meanwhile is said, and the chat goes on once it is signed in again', async () => {
+  const now = Date.now()
+  const { task, client, becomes, idOf, held } = await world({
+    logins: { Saya: { windows: [session(100, now + 1_500)] } },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  becomes('Saya', { signedOut: true })
+  const signIn = { type: 'turn.waits', accountId: idOf('Saya'), until: null, waitsFor: 'signIn' }
+  await vi.waitFor(() => expect(chat.waits().at(-1)).toEqual(signIn), PATIENTLY)
+  expect(waitsWords(signIn as never, 'Saya')).toMatch(/^Saya is signed out\. Sign in again .* goes on by itself\.$/)
+  await settled()
+  expect(chat.waits()).toHaveLength(2) // said once
+  expect(held.size).toBe(0) // and the computer may sleep meanwhile
+  expect(chat.started()).toHaveLength(1)
+  becomes('Saya', { signedOut: false })
+  await client().request('account.check', { id: idOf('Saya') })
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('a login that was removed meanwhile is said, with what to press', async () => {
+  const now = Date.now()
+  const { task, client, idOf } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  await client().request('account.remove', { id: idOf('Saya') })
+  await vi.waitFor(() => expect(chat.notes().at(-1)).toMatchObject({ needsYou: true }), PATIENTLY)
+  expect(chat.notes().at(-1)?.text).toMatch(/Saya was removed.*Choose another account/)
+  await settled()
+  expect(chat.started()).toHaveLength(1)
+})
+
+test('with going on turned off the chat says so, and what to press', async () => {
+  const now = Date.now()
+  const { task, client } = await world({
+    logins: { Saya: { windows: [session(100, now + 1_000)] } },
+    settings: { goOnAtReset: false },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits()).toEqual([])
+  expect(chat.notes().at(-1)?.text).toMatch(/turned off.*Continue/)
+  await settled(1_500)
+  expect(chat.started()).toHaveLength(1)
+  // Turned on after that, it is for what a limit stops from then on: nothing old starts at once.
+  await client().request('settings.set', { goOnAtReset: true })
+  await settled()
+  expect(chat.started()).toHaveLength(1)
+})
+
+test.each([
+  ['its CLI says each time that it is full until in a moment', 100],
+  ['its CLI says that much is left, and the provider refuses it all the same', 40],
+])('a reset that never comes starts nothing again and again: %s', async (_, used) => {
+  const checks = { count: 0 }
+  const { task, clock, plan } = await world({
+    logins: {
+      Saya: {
+        windows: [week(100, Date.now() + 60 * DAY)],
+        says: () => {
+          checks.count++
+          return [session(used, Date.now() + 1_000)]
+        },
+      },
+    },
+    retryMs: 30 * MINUTE,
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  for (let hour = 0; hour < 48; hour += 0.5) {
+    clock.ahead += 30 * MINUTE
+    await settled(60)
+  }
+  // Soon again a few times, and then seldom: 48 hours of trying every minute would be 2880.
+  expect(plan.told.length).toBeLessThan(16)
+  expect(checks.count).toBeLessThan(120)
+  expect(chat.waits().length).toBeLessThan(32)
+  if (used < 100) expect(plan.told.length).toBeGreaterThan(5)
+  // After more than a week of that it stops, and says so.
+  clock.ahead += 9 * DAY
+  await vi.waitFor(() => expect(chat.notes().at(-1)).toMatchObject({ needsYou: true, stays: true }), PATIENTLY)
+  expect(chat.notes().at(-1)?.text).toMatch(/^Saya has been at its limit for more than a week.* press Continue/)
+  const told = plan.told.length
+  clock.ahead += 9 * DAY
+  await settled()
+  expect(plan.told).toHaveLength(told)
+})
+
+test.each(['before the chat goes on', 'by the time that its agent begins'])(
+  'a limit that is reached again %s waits for its next reset',
+  async (when) => {
+    const reset = Date.now() + 1_200
+    const next = reset + 5 * HOUR
+    const early = when === 'before the chat goes on'
+    const { task, plan } = await world({
+      logins: {
+        Saya: {
+          // Another program has used up the new one at once.
+          windows: [session(100, next)],
+          says: () => {
+            if (Date.now() < reset) return [session(100, reset)]
+            return [session(early || plan.told.length > 1 ? 100 : 10, next)]
+          },
+        },
+      },
+    })
+    const chat = await task()
+    await chat.say()
+    await chat.stands()
+    expect(chat.waits().at(-1)?.until).toBe(reset)
+    await vi.waitFor(() => expect(chat.waits().at(-1)?.until).toBe(next), PATIENTLY)
+    await settled()
+    expect(plan.told).toHaveLength(early ? 1 : 2)
+    expect(chat.waits()).toHaveLength(2)
+  },
+)
+
+test('many chats that wait for the same reset go on one after the other, and stop when it is used up again', async () => {
+  const now = Date.now()
+  const { task, plan, becomes } = await world({
+    logins: { Saya: { windows: [session(100, now + 2_500)] } },
+    line: { gapMs: 200, lookMs: 20 },
+  })
+  const chats = [await task('One'), await task('Two'), await task('Three'), await task('Four')]
+  for (const { say } of chats) await say()
+  for (const { stands } of chats) await stands()
+  const first = plan.told.length
+  // Two of them use up what is new, as large tasks do.
+  const next = now + 5 * HOUR
+  plan.works = async function* () {
+    if (plan.told.length === first + 2) becomes('Saya', { windows: [session(100, next)] })
+    yield { type: 'text.delta', text: 'Done.' }
+    yield { type: 'turn.finished' }
+  }
+  await vi.waitFor(() => expect(chats.filter(({ waits }) => waits().at(-1)?.until === next)).toHaveLength(2), PATIENTLY)
+  const [one, two] = plan.told.slice(first)
+  expect((two?.at ?? 0) - (one?.at ?? 0)).toBeGreaterThanOrEqual(190)
+  await settled()
+  // At most one more was refused, before its login was known to have nothing left.
+  expect(plan.told.length).toBeLessThanOrEqual(first + 3)
+})
+
+test('what the user paused, stopped or put away while it waited never starts by itself', async () => {
+  const now = Date.now()
+  const { task, client, plan } = await world({ logins: { Saya: { windows: [session(100, now + 2_500)] } } })
+  const [paused, away] = [await task('Paused'), await task('Away')]
+  for (const { say, stands } of [paused, away]) {
+    await say()
+    await stands()
+  }
+  await client().request('pause.start', { id: randomUUID(), chatIds: [paused.id] })
+  await client().request('workspace.archive', { id: away.workspaceId })
+  await settled(3_500)
+  expect(plan.told).toHaveLength(2)
+})
+
+test('with another login allowed, it goes on with the one that resets first, and never with one that is not', async () => {
+  const now = Date.now()
+  const logins = {
+    Saya: { windows: [session(100, now + 6 * HOUR)] },
+    // Its CLI had said that something is left, so the turn went on there, and met the end of its week.
+    YEC: { windows: [week(100, now + 4 * DAY)], says: () => [week(95, now + 4 * DAY)] },
+  }
+  const { task, clock, becomes, client, idOf } = await world({ logins, settings: { autoSwitch: true } })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  becomes('YEC', { says: undefined })
+  await client().request('account.check', { id: idOf('YEC') })
+  clock.ahead += 6 * HOUR + MINUTE
+  await chat.done()
+  expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya'), text: CONTINUE })
+})
