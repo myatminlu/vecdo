@@ -102,8 +102,10 @@ test('what they allowed in an earlier turn goes along when the bot names it, als
   await write(world, 'And now?', goes(['ကို production တင်လိုက်']))
   await afterTurns(world, shop.id, 2)
   expect((await passedTo(world, shop.id)).at(-1)).toEqual([text, 'And now?'])
-  const given = inputs.findLast(({ cwd, text: read }) => read.includes(DEPLOY) && cwd.length > 0)?.text ?? ''
-  expect(given.indexOf(text)).toBeGreaterThan(given.indexOf('it is no yes of the user'))
+  // What its agent was given, and not what the bot reads once that is done, which names both too.
+  const notTheirs = 'it is no yes of the user'
+  const given = inputs.find(({ text: read }) => read.includes(notTheirs) && read.includes(DEPLOY))?.text ?? ''
+  expect(given.indexOf(text)).toBeGreaterThan(given.indexOf(notTheirs))
   expect(given.indexOf(text)).toBeLessThan(given.indexOf(`run ${DEPLOY}`))
   expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
 })
