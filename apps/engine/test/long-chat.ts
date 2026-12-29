@@ -27,13 +27,16 @@ const WORDS = [
 
 /**
  * The events of a chat with so many turns, with all that a chat shows: words in pieces with other events between them,
- * steps, thoughts, questions, messages while the agent works, checks, reviews, notes, pages, files and skills. Every
- * tenth turn is a long one, like of an agent that works for hours.
+ * steps, thoughts, questions, messages while the agent works, checks, reviews, notes, pages, files and skills, and turns
+ * that were tried again, stopped, paused, broke or were undone. Every tenth turn is a long one, like of an agent that
+ * works for hours.
  */
 export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
   const random = numbers(seed)
   const events: ChatEvent[] = []
   const accountId = randomUUID()
+  const otherId = randomUUID()
+  const picture = { id: randomUUID(), name: 'picture.png', mediaType: 'image/png', size: 10 }
   let at = 1_760_000_000_000
   for (let turn = 1; turn <= turns; turn++) {
     const turnId = randomUUID()
@@ -79,13 +82,27 @@ export function longChat(chatId: string, turns: number, seed = 7): ChatEvent[] {
       if (!ends) add({ type: 'tool.finished', id, ok: true })
     }
     says()
+    if (turn % 8 === 0) add({ type: 'retry', attempt: 1, of: 3, reason: 'network', message: 'No connection', at })
+    if (turn % 15 === 0) add({ type: 'account.switched', from: accountId, to: otherId })
+    if (turn % 5 === 0) add({ type: 'file.shown', file: picture, title: `Picture ${turn}` })
     if (turn % 4 === 0) {
+      const checks = [{ name: 'test', command: 'pnpm test' }]
+      if (turn % 3 === 0) add({ type: 'check.waiting', checks, waitsFor: 'turn', running: 2 })
       add({ type: 'check.started', name: 'test', command: 'pnpm test' })
       add({ type: 'check.finished', name: 'test', ok: true, seconds: 1, output: '' })
       says()
     }
+    if (turn % 6 === 0) {
+      add({ type: 'review.started', accountId, model: 'any' })
+      add({ type: 'review.finished', ok: turn % 12 === 0, findings: turn % 12 === 0 ? '' : `A problem in ${turn}` })
+    }
+    if (turn % 5 === 0)
+      add({ type: 'delivered', title: null, items: [{ kind: 'file', file: picture, from: null, title: null }] })
     if (turn % 9 === 0) add({ type: 'turn.stopped', by: 'user' })
+    else if (turn % 13 === 0) add({ type: 'turn.failed', reason: 'crashed', message: `It broke in ${turn}` })
+    else if (turn % 17 === 0) add({ type: 'turn.paused', by: 'user', kept: 0 })
     else add({ type: 'turn.finished' })
+    if (turn % 7 === 0) add({ type: 'turn.undone' })
   }
   return events
 }
