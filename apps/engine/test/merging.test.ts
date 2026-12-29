@@ -10,6 +10,7 @@ import { startEngine } from '../src/engine.ts'
 import { GitHub, repositoryOf } from '../src/github.ts'
 import { DECIDER_INSTRUCTIONS, DECIDER_NEXT_INSTRUCTIONS, REVIEW_INSTRUCTIONS } from '../src/instructions.ts'
 import { addAccount, collect, connect, memorySecrets, temporaryFolder, temporaryRepository } from './helpers.ts'
+import { container, PretendDocker } from './pretend-docker.ts'
 
 // The Decider may merge the pull request of a task into the main branch when the user allowed it, as the owner decided
 // on 2026-12-10, and the engine merges it only when everything is green, which it verifies itself.
@@ -55,6 +56,8 @@ async function setup({
   waitMs = 3_000,
   committed = true,
   checkQueue,
+  check = 'true',
+  docker,
 }: {
   plan?: Partial<Plan>
   ci?: { name: string; command: string; container: boolean; image?: string | null }[] | null
@@ -65,6 +68,10 @@ async function setup({
   committed?: boolean
   /** When its checks wait for their turn. Never, without it. */
   checkQueue?: { crowded: () => boolean; lookMs: number }
+  /** The command of its check. */
+  check?: string
+  /** A Docker that is made up, which has the database of the project. Without it nothing is opened or started. */
+  docker?: PretendDocker
 } = {}) {
   const told: TurnInput[] = []
   const answers = {
@@ -110,6 +117,10 @@ async function setup({
   const repository = temporaryRepository()
   git(repository, 'remote', 'add', 'origin', 'https://127.0.0.1:9/me/shop.git')
   git(repository, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+  if (docker) {
+    for (const one of docker.containersNow) one.folder = repository
+    writeFileSync(join(repository, 'compose.yaml'), 'services:\n  postgres:\n    ports: ["55432:5432"]\n')
+  }
   const planFile = join(temporaryFolder(), 'plan.json')
   writeFileSync(planFile, JSON.stringify({ pr: null }))
   const engine = await startEngine(
@@ -120,6 +131,7 @@ async function setup({
       githubCommand: [process.execPath, GH, planFile],
       merging: { pollMs: 20, waitMs, noChecksMs: 300 },
       ...(checkQueue ? { checkQueue } : {}),
+      ...(docker ? { services: { hands: docker, now: () => docker.now, wait: docker.wait } } : {}),
     },
   )
   onTestFinished(() => engine.close())
@@ -128,7 +140,7 @@ async function setup({
   await client.request('settings.set', { decider: { mode: 'on', depth: 'quick', merge, dailyMax: 100 } })
   const accountId = await addAccount(client, 'claude', 'Worker', temporaryFolder())
   const project = await client.request('project.add', { id: randomUUID(), path: repository })
-  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: 'true' }] })
+  await client.request('checks.set', { projectId: project.id, checks: [{ name: 'test', command: check }] })
   if (ci)
     await client.request('ci.set', { projectId: project.id, commands: ci.map((one) => ({ image: null, ...one })) })
   const workspace = await client.request('workspace.create', {
@@ -520,6 +532,73 @@ test('it stands in for the next pull request of the task too, from a branch that
       expect(merges()).toEqual([])
     }
   }
+})
+
+/** A database in a Docker that is closed, and a command that cannot reach it before Vecdo has started its container. */
+function withDatabase() {
+  const docker = new PretendDocker([container('shop-postgres', { ports: [55_432] })])
+  const up = join(temporaryFolder(), 'up')
+  const start = docker.start.bind(docker)
+  docker.start = async (id) => {
+    await start(id)
+    writeFileSync(up, '')
+  }
+  const looks = `if (!require('fs').existsSync(${JSON.stringify(up).replaceAll('"', "'")}))`
+  const says = `{ console.error('connect ECONNREFUSED 127.0.0.1:55432'); process.exitCode = 1 }`
+  return { docker, command: `"${process.execPath}" -e "${looks} ${says}"` }
+}
+
+test('a merge gets the database that its checks need, and without it nothing is merged and nobody fixes code', async () => {
+  const { docker, command } = withDatabase()
+  const first = await setup({ docker, check: command })
+  await first.say('Build the login API')
+  expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+
+  const none = withDatabase()
+  none.docker.app = 'none'
+  const second = await setup({ docker: none.docker, check: none.command })
+  await second.say('Build the login API')
+  const left = await second.thought()
+  expect(left.merge).toMatchObject({ state: 'left' })
+  expect(left.merge?.why).toMatch(
+    /^Nothing shows that the code works: the check test needs a service of the project on port 55432, where nobody answers/,
+  )
+  expect(stepOf(left.merge, 'checks')).toMatchObject({ state: 'failed', text: 'a service that they need is not there' })
+  expect(second.merges()).toEqual([])
+  expect(second.told.map(({ text }) => text).join('\n')).not.toContain('The checks of the project failed')
+})
+
+test('the CI on this computer gets Docker and the services that it needs too, and else says what is missing', async () => {
+  const plan = {
+    checkRuns: [{ id: 7, name: 'check', status: 'completed', conclusion: 'failure', app: { slug: 'github-actions' } }],
+    jobs: { 7: { steps: [], runner_name: null } },
+    annotations: { 7: [{ annotation_level: 'failure', message: BILLING }] },
+  }
+  const { docker, command } = withDatabase()
+  const first = await setup({ plan, docker, ci: [{ name: 'ci', command, container: false }] })
+  await first.say('Build the login API')
+  expect((await first.thought()).merge).toMatchObject({ state: 'merged' })
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+
+  const none = withDatabase()
+  none.docker.app = 'none'
+  const [one, two] = await Promise.all([
+    setup({ plan, docker: none.docker, ci: [{ name: 'ci', command: none.command, container: false }] }),
+    setup({ plan, docker: none.docker, ci: [{ name: 'ci', command: 'x', container: true, image: 'node:26' }] }),
+  ])
+  await one.say('Build the login API')
+  const lacks = await one.thought()
+  expect(lacks.merge?.why).toMatch(
+    /, and its CI on this computer says nothing of the code, because the check ci \(CI here\) needs a service of the project on port 55432, where nobody answers, and Docker is closed\. Docker is not installed on this computer, and only you install it\.$/,
+  )
+  await two.say('Build the login API')
+  const closed = await two.thought()
+  expect(closed.merge?.why).toMatch(
+    /, and Docker does not run, which its CI on this computer needs\. Docker is not installed on this computer, and only you install it\.$/,
+  )
+  expect(two.events.some(({ event }) => event.type === 'check.started' && event.name === 'ci (CI here)')).toBe(false)
+  expect([...one.merges(), ...two.merges()]).toEqual([])
 })
 
 test('files that change while the checks of a merge wait for their turn are never taken for what was checked', async () => {

@@ -3091,7 +3091,8 @@ export class Runner {
       if (signal.aborted) return { ok: false, why: 'Vecdo stopped before its CI on this computer was done.' }
       if (ended.lack) {
         step({ kind: 'local', state: 'failed', text: `${name} needs ${ended.lack.text}` })
-        return { ok: false, why: `${needWords([ended])}. ${supplied?.why ?? ''}`.trim() }
+        const says = `its CI on this computer says nothing of the code, because ${needWords([ended])}.`
+        return { ok: false, why: `${says} ${supplied?.why ?? ''}`.trim() }
       }
       if (!ended.ok) {
         step({ kind: 'local', state: 'failed', text: `${name} fails on ${short}` })
