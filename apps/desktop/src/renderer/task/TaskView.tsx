@@ -61,6 +61,7 @@ import { type EngineData, type EngineState, useChat, useLines } from '../state/e
 import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
 import { sameDeep, useMembers } from '../state/same.ts'
 import { addressedIn, withTasks } from './addressed.ts'
+import { useProblemOf } from './answering.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { Conversation } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
@@ -161,6 +162,7 @@ export function TaskView({
   botAnswers = '',
   tasksOfBot = false,
   handOver,
+  onNote,
 }: {
   state: EngineState
   data: EngineData
@@ -196,6 +198,8 @@ export function TaskView({
   tasksOfBot?: boolean
   /** "Hand to Vecdo Bot" of a task, or "Take back from Vecdo Bot": none while the bot is off. */
   handOver?: ((task: Task) => MenuRow | undefined) | undefined
+  /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
+  onNote?: (note: string) => void
 }) {
   const { client } = state
   const { chat } = task
@@ -219,6 +223,7 @@ export function TaskView({
   const [about, setAbout] = useDraftAbout(draftKey)
   const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
+  const refused = useProblemOf(chat, setProblem, onNote)
   const windowWidth = useWindowWidth()
   /** The row of the chat and the panel, and how wide it is, for how wide the panel may be. */
   const row = useRef<HTMLDivElement>(null)
@@ -542,16 +547,17 @@ export function TaskView({
   }
 
   /** Answers the decision of the card, and says whether that went, so that the card keeps what is not sent yet. */
-  const answer = (words: string): Promise<boolean> =>
-    decision
-      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
-          () => true,
-          (error: unknown) => {
-            setProblem(messageOf(error))
-            return false
-          },
-        )
-      : Promise.resolve(false)
+  const answer = async (words: string): Promise<boolean> => {
+    if (!decision) return false
+    setProblem(null)
+    try {
+      await client.request('decision.answer', { id: decision.id, answer: words })
+      return true
+    } catch (error) {
+      refused(messageOf(error))
+      return false
+    }
+  }
 
   // ⌘L writes a message, also the answer of a folded card, ⌘. stops the agent, ⌘↓ goes to the latest message.
   const keys = useRef({

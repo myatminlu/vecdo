@@ -31,6 +31,7 @@ import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
+import { useProblemOf } from '../task/answering.ts'
 import { useStaysAtEnd } from '../task/at-end.ts'
 import { Conversation } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
@@ -116,6 +117,8 @@ interface PageProps {
   onSettings: () => void
   /** Shows a part of what the bot did, one by one. */
   onSeeLog?: (part: LogPart | 'done') => void
+  /** Says something over all pages, like what became of an answer here once the user is elsewhere. */
+  onNote?: (note: string) => void
 }
 
 /**
@@ -321,6 +324,7 @@ function BotChat({
   onOpenProject,
   onSettings,
   onSeeLog,
+  onNote,
   board,
   picker,
   choose,
@@ -360,6 +364,7 @@ function BotChat({
   )
   const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
+  const refused = useProblemOf({ id: chatId, title: chat?.title ?? 'Vecdo Bot' }, setProblem, onNote)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
@@ -506,16 +511,17 @@ function BotChat({
     // Not sent: they still see all of what happened.
     void went.then((sent) => sent || folded || fold(false))
   }
-  const answer = (words: string): Promise<boolean> =>
-    decision
-      ? client.request('decision.answer', { id: decision.id, answer: words }).then(
-          () => true,
-          (error: unknown) => {
-            setProblem(messageOf(error))
-            return false
-          },
-        )
-      : Promise.resolve(false)
+  const answer = async (words: string): Promise<boolean> => {
+    if (!decision) return false
+    setProblem(null)
+    try {
+      await client.request('decision.answer', { id: decision.id, answer: words })
+      return true
+    } catch (error) {
+      refused(messageOf(error))
+      return false
+    }
+  }
 
   // ⌘L writes to the bot, ⌘. stops what it does now, ⌘↓ goes to the latest message, like in a task.
   const keys = useRef({ running, stop, latest: toLatest, inChat })

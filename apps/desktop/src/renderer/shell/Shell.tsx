@@ -1363,6 +1363,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     onOpenProject={(projectId) => go({ kind: 'project', projectId })}
                     onSettings={() => go({ kind: 'settings', page: 'bot' })}
                     onSeeLog={(log) => go({ kind: 'decisions', ...(log === 'done' ? { tab: log } : { log }) })}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'bot' && everything.loaded && !bot && (
@@ -1584,6 +1585,7 @@ export function Shell({ client }: { client: EngineClient }) {
                     }
                     tasksOfBot={led.has(task.workspace.id) && managesTasksOf(bot, task.workspace)}
                     handOver={(one) => bots.taskRows(one)[0]}
+                    onNote={setNote}
                   />
                 )}
                 {route.kind === 'task' && !task && !activePending && data.loaded && (
