@@ -31,6 +31,13 @@ test('the repository of a project is that of origin, or of its only remote', () 
   expect(ownRepository(temporaryFolder())).toBeNull()
 })
 
+test('GitHub under another name of the settings of ssh is GitHub, and the server of a company is not', () => {
+  for (const host of ['github-work', 'github.com-work', 'work-github', 'work_github', 'ssh.github.com'])
+    expect(ownRepository(folderWith(remote('origin', `git@${host}:me/shop.git`))), host).toBe('me/shop')
+  for (const host of ['github.example.com', 'my-github.example.com', 'github.com.example', 'git.example.com'])
+    expect(ownRepository(folderWith(remote('origin', `git@${host}:me/shop.git`))), host).toBe(`${host}/me/shop`)
+})
+
 test('all remotes of a folder are found, also of a worktree and where only pushes go there', () => {
   const folder = folderWith(
     `${remote('origin', 'https://github.com/me/shop', '\tpushurl = "https://github.com/me/live"\n')}`,

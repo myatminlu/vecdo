@@ -13,6 +13,12 @@ export interface Remote {
   isPush: boolean
 }
 
+/**
+ * GitHub as people with more than one account call it in the settings of ssh, like git@github-work:me/shop.git, and its
+ * own other names. No server on the web has such a name, but that of a company may be github.example.com.
+ */
+const GITHUB = /^(?:github(?:\.com)?[-_][\w-]+|[\w-]+[-_]github|[\w-]+\.github\.com)\//
+
 /** The remotes of a folder. */
 export function remotesOf(path: string): Remote[] {
   let config: string
@@ -29,7 +35,7 @@ export function remotesOf(path: string): Remote[] {
     const [section, remote] = /^\s*\[(?:remote "([^"]*)"|[^\]]*)\]/i.exec(line) ?? []
     if (section !== undefined) name = remote ?? null
     const [, push, url = ''] = /^\s*(push)?url\s*=\s*"?([^\s"]+)/i.exec(line.slice(section?.length ?? 0)) ?? []
-    const repository = repositoryOf(url.toLowerCase())
+    const repository = repositoryOf(url.toLowerCase())?.replace(GITHUB, '')
     return name !== null && repository ? [{ name, repository, isPush: push !== undefined }] : []
   })
 }

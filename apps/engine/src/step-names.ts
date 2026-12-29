@@ -68,6 +68,8 @@ const WHOSE = new Set(
   registry bucket service servicename repo repository remote host hostname server url endpoint domain channel to cc
   bcc recipient recipients owner email`.split(/\s+/),
 )
+/** Of those the ones that say whose something is, where people have the same name as on the server of their repository. */
+const OWNERS = /^(?:owner|org(?:anization)?|scope|team(?:slug)?|account|namespace)$/
 /** Of those the ones of which a person never sees the value, so that no words can name it: the check is told of it. */
 const IS_ID = /id$/
 /** Folders of the system in which its programs are. */
@@ -210,11 +212,11 @@ function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Pla
   // Of a tool an id is all that it is given, and its owner never sees that: the check is told that nobody named it.
   if (program === null && IS_ID.test(name)) return []
   if (name === 'remote' && value === 'origin') return []
-  if (name === 'owner' && own.repositories.length > 0)
-    return own.repositories.some((one) => ownerOf(one).split('/').at(-1) === value.toLowerCase())
-      ? []
-      : [{ ...cut, ways: [value] }]
-  return isOwn(value, own) ? [] : [{ ...cut, ways: [value] }]
+  const owner = value.toLowerCase().replace(/^@/, '')
+  if (OWNERS.test(name) && own.repositories.some((one) => ownerOf(one).split('/').at(-1) === owner)) return []
+  // Whose repository it is says more than a name that is like that of the project, where Vecdo knows the own one.
+  const isNamedSo = isOwn(value, own) && !(name === 'owner' && own.repositories.length > 0)
+  return isNamedSo ? [] : [{ ...cut, ways: [value] }]
 }
 
 const remote = (path: string | undefined): Place[] =>

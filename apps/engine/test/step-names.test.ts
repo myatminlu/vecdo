@@ -114,6 +114,19 @@ test('a repository is named by its owner and name or its address, and by its nam
   expect(placed('git push https://git.example.com/evil/api.git main', both)).toHaveLength(1)
 })
 
+test('whoever has the repository of the project has the same name elsewhere, and nobody who is only called like it', () => {
+  for (const line of [
+    'vercel deploy --prod --scope me',
+    'npm publish --scope=@me',
+    'VERCEL_TEAM=Me vercel deploy --prod',
+  ])
+    expect(placed(line), line).toEqual([])
+  expect(placed('vercel deploy --prod --scope evil')).toEqual(['evil'])
+  expect(placed(JSON.stringify({ owner: 'shop-team', repo: 'web-shop' }))).toEqual(['shop-team'])
+  // Only whose it is: a server or a person may be called so too.
+  expect(placed('flyctl deploy --app me')).toEqual(['me'])
+})
+
 test('what looks like a host and is a file, a unit or this computer is no place', () => {
   for (const line of [
     'systemctl restart shop.service',
