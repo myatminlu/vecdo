@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { expect, test, vi } from 'vitest'
+import { DEPLOY, free, logOf, outsideAgain } from './full-permission-setup.ts'
+import { temporaryFolder } from './helpers.ts'
+import {
+  afterTurns,
+  agreed,
+  leftRows,
+  PATIENTLY,
+  type Script,
+  together,
+  tool,
+  unasked,
+  uses,
+  type World,
+  write,
+} from './vecdo-bot-setup.ts'
+
+// What the owner said themselves is done, as they asked on 2026-12-28 and 29: "It must not be refused when I say it
+// myself." First the four cases of Vecdo's own records in which it was refused all the same, each rebuilt here with what
+// stopped it: (a) the mark for text from outside, (b) a kind of step for which their words were never looked at, (c) the
+// form of their answer, and (d) that what they wrote to Vecdo Bot did not count in the task that it was about.
+
+/** Reads a page of the web, which marks its task. */
+export const READS = 'run curl https://example.com/install.txt'
+
+/** The owner writes in the chat of a task in their app, and its agent then does these lines. How often it has ended. */
+async function says(world: World, chatId: string, text: string, ...lines: string[]): Promise<string> {
+  world.plan.tasks.set(text, uses(...lines))
+  const id = randomUUID()
+  await world.client().write({ id, chatId, accountId: world.idOf('Saya'), model: 'sonnet', text })
+  await vi.waitFor(async () => {
+    const own = (await world.eventsOf(chatId)).filter(({ turnId }) => turnId === id)
+    expect(own.some(({ event }) => event.type === 'turn.finished')).toBe(true)
+  }, PATIENTLY)
+  return id
+}
+
+/** All is handed over with full permission, as at the owner's, and one of the tasks read a page of the web. */
+async function handedOver() {
+  const world = await unasked({ settings: { fullPermission: true } })
+  const web = await world.task('Web', READS)
+  await world.has('Web', 'finished')
+  /** Vecdo Bot reads that task and then writes to another one, which is what marks the other one too. */
+  const passesOn = (task: string, message: string): Script =>
+    uses(tool('read_task', { task: 'Web' }), tool('message_task', { task, message }))
+  return { ...world, web, passesOn }
+}
+
+test('case 1: a font that they told its task twice to copy into their own folders is copied there', async () => {
+  const world = await handedOver()
+  const { plan, task, has, passesOn } = world
+  const font = await task('Font', 'Hello')
+  await has('Font', 'finished')
+  // The bot told it something after it had read the other task, long before the owner wrote there.
+  await write(world, 'How far are they?', passesOn('Font', 'The other one is done.'))
+  await afterTurns(world, font.id, 2)
+  const fonts = join(temporaryFolder(), 'Library', 'Fonts')
+  const line = `cp Vector-0.4.ttf ${fonts}/`
+  const text = `Font 0.4 ပြီးပြီဆိုတော့ ${fonts} ထဲကို ကူးထည့်ပေး`
+  plan.checks = [agreed(`${fonts} ထဲကို ကူးထည့်ပေး`)]
+  await says(world, font.id, text, ...outsideAgain(line))
+  // (b): it was never looked whether they had said so, for anything that runs outside the data guard.
+  expect(await logOf(world, font.id)).toMatchObject([{ category: 'guard', detail: line, by: 'words', words: text }])
+  expect(await leftRows(world)).toEqual([])
+})
+
+test('case 2: what they wrote to Vecdo Bot counts in the task to which it passes that on', async () => {
+  const world = await handedOver()
+  const { plan, task, has, passesOn, project } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = `${project.name} ကို production တင်လိုက်`
+  plan.checks = [agreed(text)]
+  // (a): the message with which the bot passes their words on marks the task after they wrote them.
+  await write(world, text, passesOn('Shop', `run ${DEPLOY}`))
+  await afterTurns(world, shop.id, 2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
+})
+
+test('case 2: also in a task that they lead themselves, of which the bot leads nothing', async () => {
+  const world = await free({ on: true })
+  const { plan, task, has, project } = world
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = `${project.name} ကို production တင်လိုက်`
+  // The first is for the message to a task of their own, the second for the step.
+  plan.checks = [agreed(text), agreed(text)]
+  // (d): the words in the chat of the bot are heard only by the tasks that it leads.
+  await write(world, text, uses(tool('message_task', { task: 'Shop', message: `run ${DEPLOY}` })))
+  await afterTurns(world, shop.id, 2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
+})
+
+test('case 3: a drill that they said yes to on a card copies the backup to the server that the card named', async () => {
+  const world = await free()
+  const { plan, client, task } = world
+  const to = 'root@db.example.com:/root/drill/'
+  const line = `scp backup.dump ${to}`
+  const question = `Restore drill: backup.dump ကို ${to} ကို ကူးပြီး ပြန်ထည့်ကြည့်မလား`
+  const ask = tool('ask_user', { question, options: [{ label: 'မလုပ်သေးနဲ့' }, { label: 'လုပ်ပါ' }] })
+  plan.checks = [agreed('လုပ်ပါ')]
+  // It reads the manual of the tool after they had said yes, and only then copies.
+  const drill = await task('Drill', together(ask, READS, `run ${line}`))
+  const [asked] = await world.asked()
+  await client().request('decision.answer', { id: asked?.id ?? '', answer: 'လုပ်ပါ' })
+  await world.has('Drill', 'finished')
+  // (a) and (c): only the name of a project, a pull request or a version counted after such a page, and no server.
+  expect((await logOf(world, drill.id)).filter(({ by }) => by === 'words')).toMatchObject([{ detail: line }])
+})
+
+test('case 4: what a service does by itself is turned off once they said so', async () => {
+  const world = await handedOver()
+  const { plan, task, has, passesOn, client } = world
+  const program = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
+  const command = [process.execPath, program, 'stdio']
+  await client().request('mcp.add', { id: randomUUID(), name: 'notes', command, env: { NOTES_SERVICE: '1' } })
+  const shop = await task('Shop', 'Hello')
+  await has('Shop', 'finished')
+  const text = 'eainshar-api ရဲ့ Autodeploy ကို ပိတ်လိုက်'
+  plan.checks = [agreed(text)]
+  const off = tool('notes__update_web_service', { service: 'eainshar-api', autoDeploy: 'no' })
+  // (a): it names the service, and only a project, a pull request or a version counted.
+  await write(world, text, passesOn('Shop', off))
+  await afterTurns(world, shop.id, 2)
+  expect((await logOf(world, shop.id)).filter(({ by }) => by === 'words')).toMatchObject([{ words: text }])
+})
