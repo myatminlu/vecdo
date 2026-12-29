@@ -29,6 +29,7 @@ import {
   type News,
   noteOn,
   type Params,
+  type PassedOn,
   type ProjectChecks,
   problemsIn,
   type Quote,
@@ -157,6 +158,7 @@ import { NotStarted } from './not-started.ts'
 import { networkProbe, type Online } from './online.ts'
 import type { OpenHere } from './open-here.ts'
 import type { OwnBranches } from './own-branches.ts'
+import { passedText } from './passed-on.ts'
 import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
@@ -441,6 +443,8 @@ interface Said {
   files: { name: string; path: string }[]
   folders: SharedFolder[]
   by: TurnBy
+  /** What the user wrote to Vecdo Bot, which it passes on with it. */
+  passes: readonly PassedOn[]
 }
 
 /** A message that is stored already and that its agent may not have got. */
@@ -918,6 +922,7 @@ export class Runner {
    * `woke`: Vecdo wakes the chat with what it wrote about the tasks that the chat started (`wakes.ts`), as `vecdo`.
    * `letDo`: Vecdo tells the task that the user lets it do a step of their list (`let-do.ts`), with which one. They wrote
    * nothing, so nothing takes it for their words, and it may do no more than what was before it there.
+   * `passes`: which messages of the user Vecdo Bot passes on with it (`passed-on.ts`), whose words count in this chat too.
    */
   start(
     params: Params<'turn.start'>,
@@ -927,6 +932,7 @@ export class Runner {
     woke: Woke | null = null,
     byHand = by === 'user' || by === 'correction' || by === 'resume',
     letDo: LetDo | null = null,
+    passes: readonly PassedOn[] = [],
   ): Turn {
     const existing = this.#store.findTurn(params.id) ?? this.#store.findMessage(params.chatId, params.id)
     if (existing) return existing
@@ -991,7 +997,7 @@ export class Runner {
       // What was chosen from a list counts only in what the user themselves writes to Vecdo Bot (references.ts).
       bot && by === 'user',
     )
-    const message = { files, folders: shared, chips, by, note, quote, letDo }
+    const message = { files, folders: shared, chips, by, note, quote, letDo, passes }
     const added = lastTurn && working ? this.#add(lastTurn.id, params, message) : null
     if (added) {
       carries()
@@ -1050,7 +1056,7 @@ export class Runner {
       : (this.#store.findSession(params.chatId, account.family) ??
         this.#store.continued(params.chatId, account.family) ??
         null)
-    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by })
+    const told = bot ? '' : this.#toAgent(params.chatId, { ...params, quote, files, folders: shared, by, passes })
     const { before, late } = this.#before(params.chatId, { text: params.text, told, again: params.again })
     const words = bot
       ? note + this.#toBot(params, files, shared, by, quote)
@@ -1059,7 +1065,7 @@ export class Runner {
         told
     const text = before(session) + words
 
-    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo)
+    const turn = this.#store.startTurn(params, files.map(meta), by, shared, news, chips, woke, quote, letDo, passes)
     carries()
     if (goesOn) this.#store.changeFollowUp(goesOn.id, { turnId: turn.id })
     this.#warnOfSecrets(turn, params.text)
@@ -1276,11 +1282,12 @@ export class Runner {
   }
 
   /** A message as the agent of a task reads it: who writes, what it replies to, and what it names and brings. */
-  #toAgent(chatId: string, { text, about = null, quote, files, folders, by }: Said): string {
+  #toAgent(chatId: string, { text, about = null, quote, files, folders, by, passes }: Said): string {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     return (
       this.#asidesNote(chatId, by) +
       whoWrites(by) +
+      passedText(this.#store, by === 'bot' ? passes : []) +
       (quote ? repliesTo(quote) : '') +
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
@@ -1295,13 +1302,14 @@ export class Runner {
    * chat anew (wakes.ts). What the user lets the task do is said again only while they still let it.
    */
   #toAgentAgain(chatId: string, event: Stored): string | null {
-    const { text, about, quote = null, folders = [], letDo } = event
+    const { text, about, quote = null, folders = [], letDo, passes = [] } = event
     const files = this.#filesOf(event)
     if (text === CONTINUE && !about && !quote && files.length === 0 && folders.length === 0) return null
     if (event.type === 'turn.started' && event.woke) return null
     if (letDo && this.#store.findDecision(letDo.decisionId)?.aside?.state !== 'allowed') return null
     return (
-      this.#noteAgain(chatId, event) + this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event) })
+      this.#noteAgain(chatId, event) +
+      this.#toAgent(chatId, { text, about, quote, folders, files, by: byOf(event), passes })
     )
   }
 
@@ -1354,6 +1362,7 @@ export class Runner {
       note,
       quote,
       letDo,
+      passes,
     }: {
       files: Kept[]
       folders: SharedFolder[]
@@ -1362,18 +1371,19 @@ export class Runner {
       note: string
       quote: Quote | null
       letDo: LetDo | null
+      passes: readonly PassedOn[]
     },
   ): Turn | null {
     const { id, text, about = null } = params
     const running = this.#running.get(turnId)
-    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo }
+    const message = { id, text, about, quote, attachments: files.map(meta), folders, chips, by, letDo, passes }
     const turn = running && this.#store.addMessage(turnId, message)
     if (!running || !turn) return null
     this.#warnOfSecrets(turn, text)
     const bot = this.#isBot(turn.chatId)
     const said = bot
       ? note + this.#toBot(params, files, folders, by, quote)
-      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by })
+      : this.#toAgent(turn.chatId, { text, about, quote, files, folders, by, passes })
     // An agent that opens no files sees the pictures only when they come with the message.
     const attachments = bot ? files.map(({ name, mediaType, path, size }) => ({ name, mediaType, path, size })) : []
     running.messages.push({ id, text: said, attachments, given: false, read: false })

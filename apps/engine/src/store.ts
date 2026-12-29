@@ -3119,6 +3119,7 @@ export class Store {
     woke: Woke | null = null,
     quote: Quote | null = null,
     letDo: LetDo | null = null,
+    passes: readonly PassedOn[] = [],
   ): Turn {
     const byDecider = by === 'decider'
     const { workspaceId, lastTurn: before } = this.getChat(chatId)
@@ -3154,6 +3155,8 @@ export class Store {
         // for words that the user wrote.
         ...(by === 'task' || by === 'bot' || by === 'voice' ? { byTask: true } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        // Only the bot passes on what they wrote to it, and only where that stands is kept as such.
+        ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(by === 'automation' && automationId ? { automationId } : {}),
@@ -3189,6 +3192,7 @@ export class Store {
       chips = [],
       by = 'user',
       letDo = null,
+      passes = [],
     }: {
       id: string
       text: string
@@ -3199,6 +3203,7 @@ export class Store {
       chips?: TextChip[]
       by?: TurnBy
       letDo?: LetDo | null
+      passes?: readonly PassedOn[]
     },
   ): Turn | null {
     const record = this.#db.transaction((tx) => {
@@ -3214,6 +3219,7 @@ export class Store {
         ...(by === 'letDo' ? { byVecdo: true } : {}),
         ...(by === 'letDo' && letDo ? { letDo } : {}),
         ...(by === 'bot' ? { byBot: true } : {}),
+        ...(by === 'bot' && passes.length > 0 ? { passes: [...passes] } : {}),
         ...(by === 'voice' ? { byVoice: true } : {}),
         ...(by === 'correction' ? { byCorrection: true } : {}),
         ...(about ? { about } : {}),

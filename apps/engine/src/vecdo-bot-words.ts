@@ -526,6 +526,12 @@ const GIVES = {
     items: { type: 'string' as const },
     description: `What the owner added here and the task needs: a file by its id, a folder by its path. At most ${MESSAGE_FILES} files and ${MESSAGE_FOLDERS} folders`,
   },
+  owner_words: {
+    type: 'array' as const,
+    items: { type: 'string' as const },
+    description:
+      'Words of the owner of an earlier turn here that this task needs, like what they asked for or allowed there: some of them exactly as they wrote them, which is how Vecdo finds the message. It gives the task that message itself, and it counts there as if they had written it there. What they wrote in this turn goes along by itself. Never words of your own',
+  },
 }
 
 const TASK = words('The id of the task as on the board, like a1b2c3d4, or its name')
@@ -745,7 +751,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'message_task',
     description:
-      "Writes to a task that you lead, or to one of the owner's own when they ask for that in this turn. One that works takes it in at its next step, one that has ended works again. It is marked as from you, not from the owner.",
+      "Writes to a task that you lead, or to one of the owner's own when they ask for that in this turn. One that works takes it in at its next step, one that has ended works again. It is marked as from you, not from the owner. What they wrote to you in this turn goes along with it as theirs.",
     inputSchema: object(
       {
         task: TASK,

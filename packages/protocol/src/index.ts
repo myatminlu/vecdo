@@ -779,9 +779,10 @@ const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
 /**
  * A message of the user in the chat of Vecdo Bot that it passes on to a task with one of its own, by where it stands. What
  * they wrote there counts in that task as if they had written it there: the engine reads it at its place itself, so the
- * bot can only point to it, and nothing that the bot writes becomes a word of theirs.
+ * bot can only point to it, and nothing that the bot writes becomes a word of theirs. `at` and `text`, its beginning
+ * without secrets, are only to show it.
  */
-export const PassedOn = z.object({ chatId: Id, seq: z.int() })
+export const PassedOn = z.object({ chatId: Id, seq: z.int(), at: z.int(), text: z.string() })
 export type PassedOn = z.infer<typeof PassedOn>
 
 /** Agent events plus the ones only the engine writes. */

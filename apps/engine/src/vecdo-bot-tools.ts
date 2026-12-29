@@ -11,6 +11,8 @@ import {
   MOST_HANDED_MS,
   methods,
   nextAccounts,
+  type Params,
+  type PassedOn,
   type Project,
   type Turn,
   type Workspace,
@@ -29,6 +31,7 @@ import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
+import { eachOnce, messageWith, writtenIn } from './passed-on.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
@@ -68,11 +71,8 @@ const FOUND = 8
 /** How many open things `list_open` shows at most. */
 const LISTED_OPEN = 60
 
-/** For how long words of the owner count for a new task, how many messages, and how many letters say which they are. */
-const THEIR_WORDS_MS = 7 * 24 * 60 * 60_000
-const THEIR_LAST = 200
-const QUOTE_LETTERS = 12
-const sameLetters = (text: string): string => text.replace(/\s+/g, ' ').trim().toLowerCase()
+/** How many earlier messages of the owner the bot may name at once for one task. */
+const MOST_WORDS = 6
 
 /** A task that was put away so long ago is told no more as one that may have done the same work. */
 const PUT_AWAY_MS = 14 * 24 * 60 * 60_000
@@ -187,7 +187,7 @@ export class BotTools {
 
   async #call(caller: Caller, name: string, args: Record<string, unknown>): Promise<string> {
     const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '')
-    const gives = { skills: listed(args.skills), files: listed(args.files) }
+    const gives = { skills: listed(args.skills), files: listed(args.files), words: listed(args.owner_words) }
     switch (name) {
       case 'list_projects':
         return this.#read(caller, name, {})
@@ -368,9 +368,7 @@ export class BotTools {
       goesOn: string
       /** The main chat that it belongs to, or a task of it. */
       under: string
-      skills: string[]
-      files: string[]
-    },
+    } & Gives,
   ): Promise<string> {
     if (!asked.task) throw new BotRefused('Say what the new task should do.')
     hasNoKeys(asked.task, asked.name)
@@ -380,6 +378,7 @@ export class BotTools {
     const given = this.#handsOn(asked.files)
     const main = asked.under ? this.#mainFor(asked.under) : null
     const goesOn = this.#goesOn(turn, asked.goesOn, main)
+    const passes = this.#passes(turn, asked.words, goesOn.words)
     const work = { projectId: project.id, name: asked.name, text: asked.task }
     this.#looksNew(turn, work, asked.besides, main)
     // Taken before anything waits, so that several calls at the same moment never pass the same brake together.
@@ -410,12 +409,12 @@ export class BotTools {
         }
         this.#bot.noteAction(
           'start',
-          `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.${goesOn && ` It goes on with ${goesOn}.`}`,
+          `Started "${inLine(name, 80)}" in ${project.name}, with ${account.label}.${goesOn.with && ` It goes on with ${goesOn.with}.`}`,
           chat.id,
         )
         this.#tells(chat.id)
         const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: task }
-        this.#runner.start({ ...params, ...given }, 'bot')
+        this.#start({ ...params, ...given }, passes)
       } catch (error) {
         // Nothing has worked in it, so nothing is lost with it.
         await this.#workspaces.delete(workspace.id).catch(() => {})
@@ -436,27 +435,44 @@ export class BotTools {
    * What of the owner's a new task goes on with, in words for the log, when they wrote nothing in this turn. Vecdo wakes
    * the bot for more and more by itself, and that must not become work that nobody asked for: what goes on with nothing of
    * theirs is an idea, which it tells them. Their words of before count too, exactly as they wrote them, like when the turn
-   * in which they asked was cut off. `''`: they wrote in this turn, so these words count.
+   * in which they asked was cut off, and then go along with it. `''`: they wrote in this turn, so these words count.
    */
-  #goesOn(turn: Turn, which: string, main: Main | null): string {
-    if (this.#store.userWroteIn(turn.id) !== null) return ''
-    if (main) return `"${inLine(main.workspace.name, 80)}"`
+  #goesOn(turn: Turn, which: string, main: Main | null): { with: string; words?: PassedOn | undefined } {
+    if (this.#store.userWroteIn(turn.id) !== null) return { with: '' }
+    if (main) return { with: `"${inLine(main.workspace.name, 80)}"` }
     const step = which && this.#bot.stepBefore(turn.id, which)
-    if (step) return `the step "${inLine(step, 100)}"`
-    const quote = sameLetters(which).replace(/^["“]|["”]$/g, '')
-    const since = this.#now() - THEIR_WORDS_MS
-    const said =
-      quote.length >= QUOTE_LETTERS &&
-      this.#store
-        .ownerWords(turn.chatId, THEIR_LAST)
-        .find(({ at, text }) => at >= since && sameLetters(text).includes(quote))
-    if (said) return `what you wrote on ${clock(said.at)}: "${inLine(quote, 100)}"`
+    if (step) return { with: `the step "${inLine(step, 100)}"` }
+    const said = messageWith(this.#store, turn.chatId, which, this.#now())
+    if (said)
+      return { with: `what you wrote on ${clock(said.at)}: "${inLine(which, 100)}"`, words: said.passes ?? undefined }
     const all = this.#everyTask()
     const task = which && all.find((one) => isIt(one, which) && !this.#isTheirs(one))
-    if (task) return `"${inLine(task.workspace.name, 80)}"`
+    if (task) return { with: `"${inLine(task.workspace.name, 80)}"` }
     throw new BotRefused(
       `The owner wrote nothing in this turn, so a new task has to go on with something of theirs${which && ', and Vecdo finds nothing of theirs that is what you gave'}. Say in goes_on one of these: a task that you lead, by its id; an open step of your todo list that stood there before this turn, in its words; or words of the owner in this chat, exactly as they wrote them. What goes on with none of them is an idea of your own: tell it to them in your answer, and they decide.`,
     )
+  }
+
+  /**
+   * What of the owner's words goes along with what the bot tells a task: all that they wrote in this turn, and the earlier
+   * messages that it names with words of theirs, each found by Vecdo itself (passed-on.ts).
+   */
+  #passes(turn: Turn, words: readonly string[], besides?: PassedOn): PassedOn[] {
+    if (words.length > MOST_WORDS)
+      throw new BotRefused(`At most ${MOST_WORDS} messages of the owner at once: those that this task needs.`)
+    const before = words.map((one) => {
+      const found = messageWith(this.#store, turn.chatId, one, this.#now())?.passes
+      if (found) return found
+      throw new BotRefused(
+        `Vecdo finds no message of the owner here of the last seven days that has these words: "${inLine(one, 120)}". Give them exactly as they wrote them, or leave them out. What nobody but you wrote is no word of theirs, also when it says the same.`,
+      )
+    })
+    return eachOnce([...before, ...(besides ? [besides] : []), ...writtenIn(this.#store, turn)])
+  }
+
+  /** Starts or goes on with the agent of a task, with what the owner wrote to the bot about it. */
+  #start(params: Params<'turn.start'>, passes: readonly PassedOn[]): void {
+    this.#runner.start(params, 'bot', '', [], null, false, null, passes)
   }
 
   /** Throws once when another task of the project looks like the same work (same-work.ts), with which ones these are. */
@@ -981,10 +997,11 @@ export class BotTools {
     turn: Turn,
     { workspace, chat }: Task,
     words: string,
-    { skills, files }: Gives,
+    gives: Gives,
     answers: number[] | null,
     found: string | null = null,
   ): Promise<string> {
+    const { skills, files } = gives
     const told = words && this.#withSkills(words, skills, workspace.path)
     if (!told) throw new BotRefused('Say what to tell the task.')
     hasNoKeys(told)
@@ -1007,7 +1024,7 @@ export class BotTools {
     if (asked && asked.theirs.length > 0) {
       const now = JSON.stringify([asked.turnId, asked.asks])
       // Looking at their words took a while, so all of it is looked at anew before it is sent.
-      const again = () => this.#message(turn, this.#task(chat.id), words, { skills, files }, answers, now)
+      const again = () => this.#message(turn, this.#task(chat.id), words, gives, answers, now)
       if (found === null) return this.#answersFor(turn, asked, told, again)
       if (found !== now)
         throw new BotRefused(`"${workspace.name}" asks something else now. Look at it again with read_task.`)
@@ -1017,6 +1034,7 @@ export class BotTools {
     const last = chat.lastTurn
     const said = `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
+    const passes = this.#passes(turn, gives.words)
     const isTheirs = this.#isTheirs({ workspace, chat })
     const fails = last?.status === 'running' ? '' : this.#bot.failsNote(chat.id)
     if (isTheirs) {
@@ -1035,7 +1053,7 @@ export class BotTools {
       const work = () => {
         // It takes a place of nobody: the owner wants it now, as if they had written there.
         this.#tells(chat.id)
-        this.#runner.start(params, 'bot')
+        this.#start(params, passes)
       }
       // The check reads all that the task would be told, and of a file only what it is called.
       const { attachments = [], ...told } = params
@@ -1054,10 +1072,8 @@ export class BotTools {
       if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)
       const { accountId, model, effort } = last
-      this.#runner.start(
-        { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given },
-        'bot',
-      )
+      const params = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given }
+      this.#start(params, passes)
       tellMain()
       return `Sent. "${workspace.name}" works now and takes it in at its next step.${this.#bot.wrote(null, chat.id)}`
     }
@@ -1075,10 +1091,8 @@ export class BotTools {
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
       this.#tells(chat.id)
-      this.#runner.start(
-        { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort, text: message, ...given },
-        'bot',
-      )
+      const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort }
+      this.#start({ ...params, text: message, ...given }, passes)
       tellMain()
       return `Sent. "${workspace.name}" works on it now, with ${account.label}.${fails}${this.#bot.wrote(null, chat.id)}`
     } finally {
@@ -1228,6 +1242,8 @@ const unguardedNote = (name: string) =>
 interface Gives {
   skills: string[]
   files: string[]
+  /** Words of the owner of earlier turns, which say which messages of theirs go along. */
+  words: string[]
 }
 
 /** The numbers that a tool got, `null` when it was given none, not even an empty list. */
