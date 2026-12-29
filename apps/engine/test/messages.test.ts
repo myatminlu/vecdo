@@ -120,11 +120,18 @@ test('what an agent cannot take in while it works goes to it after its run, stil
   )
 })
 
+const { settleEnv } = Backups.prototype
+
 /** In the moment in which the next turn ends: its agent is done, and Vecdo still looks what became of the env files. */
-function asItEnds(does: (turnId: string) => Promise<unknown>) {
-  const { settleEnv } = Backups.prototype
-  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
-    await does(id)
+function asItEnds(events: ChatEvent[], does: (turnId: string) => Promise<unknown>) {
+  // Vecdo looks once more after a turn has ended, which on a slow computer comes only now for the turn before.
+  const before = new Set(events.map(({ turnId }) => turnId))
+  let next = true
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementation(async function (this: Backups, id) {
+    if (next && !before.has(id)) {
+      next = false
+      await does(id)
+    }
     return settleEnv.call(this, id)
   })
   onTestFinished(() => settles.mockRestore())
@@ -134,7 +141,7 @@ test('what the user writes in the moment in which a turn ends is read in it too,
   const { account, events, send } = await setup()
   const echo = await account('echo')
   const message = randomUUID()
-  asItEnds(() => send(echo, 'And use tabs', message))
+  asItEnds(events, () => send(echo, 'And use tabs', message))
   const turn = await send(echo, 'Use pnpm')
   await ended(events)
 
@@ -160,7 +167,7 @@ test.each([
       stops.push(client.request('turn.stop', { id }))
       await client.request('pause.look', { chatIds: null })
     }
-    asItEnds(async (id) => {
+    asItEnds(events, async (id) => {
       await send(echo, 'And use tabs')
       await presses(id)
     })
@@ -176,7 +183,7 @@ test.each([
     expect(textOf(events.slice(from))).toContain('And use tabs')
 
     // With nothing left to read it is done, whatever they press then, and Resume does not start it again.
-    asItEnds(presses)
+    asItEnds(events, presses)
     await send(echo, 'Thanks')
     await ended(events, 3)
     expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
