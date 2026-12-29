@@ -197,6 +197,33 @@ test('Pause all waits for the step that runs, and Resume all goes on where the t
   await ended(events, 2)
 })
 
+test('two windows that resume at once start one turn, also when the user writes in a third one in that moment', async () => {
+  const { accountId, engine, inputs, task, pause } = await setup()
+  const { chat, events, start, turns, has } = await task('Build')
+  const { script, release } = step()
+  await start('Build it', script)
+  await has('tool.started')
+  await pause([chat.id])
+  release()
+  await ended(events)
+
+  const windows = await Promise.all([connect(engine()), connect(engine()), connect(engine())])
+  const message = { id: randomUUID(), chatId: chat.id, accountId, model: 'echo', text: 'And the tests' }
+  await Promise.all([
+    windows[0].request('pause.resume', { id: randomUUID(), chatIds: [chat.id] }),
+    windows[1].request('pause.resume', { id: randomUUID(), chatIds: null }),
+    windows[2].request('turn.start', message),
+  ])
+  await vi.waitFor(() => expect(inputs).toHaveLength(2), PATIENTLY)
+  await moment()
+  // Whatever came first began it, and what the user wrote is in it, once.
+  expect(turns()).toHaveLength(2)
+  expect(inputs).toHaveLength(2)
+  expect(events.filter(({ event }) => 'text' in event && event.text === message.text)).toHaveLength(1)
+  await pause([chat.id])
+  await ended(events, 2)
+})
+
 test('a step that does not end in time is cut off, and the agent is told that nobody knows how it ended', async () => {
   const { inputs, task, pause, resume } = await setup({ pauseGraceMs: 150 })
   const { chat, events, start } = await task('Deploy')

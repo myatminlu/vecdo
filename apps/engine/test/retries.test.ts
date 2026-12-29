@@ -15,6 +15,7 @@ import { echoAdapter } from '../src/adapters/echo.ts'
 import { kindOf } from '../src/adapters/failures.ts'
 import { startEngine } from '../src/engine.ts'
 import { NoGuard } from '../src/guard.ts'
+import { SILENT_END } from '../src/instructions.ts'
 import { notStarted } from '../src/not-started.ts'
 import { probeOf } from '../src/online.ts'
 import {
@@ -565,6 +566,14 @@ test('the chat says a try in words, and the network is asked only where the CLI 
   expect(retryLine({ ...event, at: 300_000 }, 0)).toContain('Trying again in 5 min, try 3 of 10.')
   expect(retryLine({ ...event, attempt: 2, at: null }, 0)).toBe(
     'The connection to the provider was lost: fetch failed. There is no internet now, so Vecdo waits for it and tries then. That uses none of the 10 tries.',
+  )
+  // Of no known kind: an error, or what Vecdo saw of the agent, which is none.
+  expect(retryLine({ ...event, reason: 'other', message: 'spawn EIO' }, 0)).toBe(
+    'An error stopped the agent: spawn EIO. Trying again in 20 s, try 3 of 10.',
+  )
+  expect(retryLine({ ...event, reason: 'other', message: '' }, 0)).toContain('An error stopped the agent. Trying')
+  expect(retryLine({ ...event, reason: 'other', message: SILENT_END, attempt: 1, of: 2 }, 0)).toBe(
+    'The agent ended without saying or doing anything. Trying again in 20 s, try 1 of 2.',
   )
   expect(probeOf('api.anthropic.com', {})).toEqual({ host: 'api.anthropic.com', port: 443 })
   expect(probeOf('api.anthropic.com', { HTTPS_PROXY: 'http://proxy.local:3128' })).toEqual({
