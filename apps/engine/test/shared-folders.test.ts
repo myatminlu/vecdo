@@ -166,7 +166,7 @@ test('by its place no agent gets a file that it may not read there, and the user
   // What can hold passwords or keys goes only whole, as the user decides, because no agent reads it there.
   const secret = write(folder, 'privkey.pem')
   expect(await why(secret)).toBe(
-    'privkey.pem can hold passwords or keys, which agents do not read where they are. Send it in a message with fewer files.',
+    'privkey.pem can hold passwords or keys, so no agent reads it where it is. It can only come whole: up to 10 MB, in a message with fewer files.',
   )
   await expect(send('Read it', [secret])).rejects.toMatchObject({ code: 'invalid' })
   expect(inputs).toEqual([])

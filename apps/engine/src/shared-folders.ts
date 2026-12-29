@@ -121,7 +121,7 @@ function fileAt(given: string, there: Stats, dataDir: string): SharedFolder {
   if (isSecretFile(given)) {
     throw new RequestError(
       'invalid',
-      `${name} can hold passwords or keys, which agents do not read where they are. Send it in a message with fewer files.`,
+      `${name} can hold passwords or keys, so no agent reads it where it is. It can only come whole: up to 10 MB, in a message with fewer files.`,
     )
   }
   try {

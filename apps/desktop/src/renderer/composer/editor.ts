@@ -38,15 +38,25 @@ function titleOf(chip: Chip, detail: string | null): string {
   return detail ? `${what}\n${detail}` : what
 }
 
+/** Whether a name can be cut here, and not inside a letter, like in front of its vowel in Burmese or in an emoji. */
+const canCut = (name: string, at: number) =>
+  !/[\p{M}\udc00-\udfff]/u.test(name.charAt(at)) && name.charAt(at - 1) !== '\u1039'
+
+/** A name of at most `most` letters, with its middle left out, so that its end, like ".zip", still shows. */
+function withoutMiddle(name: string, most: number): string {
+  if (name.length <= most) return name
+  const half = Math.floor((most - 1) / 2)
+  let start = half
+  while (start > 0 && !canCut(name, start)) start--
+  let end = name.length - half
+  while (end < name.length && !canCut(name, end)) end++
+  return `${name.slice(0, start)}…${name.slice(end)}`
+}
+
 /** At most this many letters of a name show on a chip; its title has all of it. */
 const SHOWN_NAME = 48
 
-/** A long name with its middle left out, so that its end, like ".zip", still shows. */
-export function shortName(name: string): string {
-  if (name.length <= SHOWN_NAME) return name
-  const half = Math.floor((SHOWN_NAME - 1) / 2)
-  return `${name.slice(0, half)}…${name.slice(name.length - half)}`
-}
+export const shortName = (name: string): string => withoutMiddle(name, SHOWN_NAME)
 
 /** The names that macOS gives its screenshots, of which only the time tells one from another. */
 const SCREENSHOT = /^Screen ?shot \d{4}-\d{2}-\d{2} at (.+)\.[a-z0-9]+$/i
@@ -58,12 +68,8 @@ const SHOWN_PICTURE_NAME = 24
  * The name on the chip of a picture: the time of a screenshot, like "9.46.38 AM", since a row of them all starting with
  * "Screenshot 2026-12-17 at" says nothing; the start and end of any other. The whole name is in its large picture.
  */
-export function pictureName(name: string): string {
-  const short = SCREENSHOT.exec(name)?.[1] ?? name
-  if (short.length <= SHOWN_PICTURE_NAME) return short
-  const half = Math.floor((SHOWN_PICTURE_NAME - 1) / 2)
-  return `${short.slice(0, half)}…${short.slice(short.length - half)}`
-}
+export const pictureName = (name: string): string =>
+  withoutMiddle(SCREENSHOT.exec(name)?.[1] ?? name, SHOWN_PICTURE_NAME)
 
 /** The element of a chip: its icon or picture, its name, and ✕ to remove it under the pointer. */
 export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLElement {

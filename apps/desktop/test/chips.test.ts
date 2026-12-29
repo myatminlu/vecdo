@@ -157,6 +157,24 @@ test('a long name keeps its start and its end on a chip', () => {
   expect(short.startsWith('brand-guidelines-')).toBe(true)
   expect(short.endsWith('final.pdf')).toBe(true)
   expect(short).toContain('…')
+
+  // A letter stays whole: in Burmese its vowels and signs are letters of their own, which would stand there alone.
+  const film = 'မြန်မာ့ရိုးရာ သီချင်းဗီဒီယို - ရန်ကုန်မြို့ ဖျော်ဖြေပွဲ အပြည့်အစုံ မှတ်တမ်း ၂၀၂၆.mov'
+  for (const words of [
+    film,
+    `x${film}`,
+    `xx${film}`,
+    `xxx${film}`,
+    `${film}x`,
+    `${'ဗုဒ္ဓ'.repeat(20)}.mov`,
+    '🎬'.repeat(40),
+  ]) {
+    const [start = '', end = ''] = shortName(words).split('…')
+    expect(words.startsWith(start) && words.endsWith(end) && start.length > 15 && end.length > 15).toBe(true)
+    expect(/^[\p{M}\udc00-\udfff]/u.test(end), end).toBe(false)
+    expect(/^[\p{M}\udc00-\udfff]/u.test(words.slice(start.length)), start).toBe(false)
+    expect(start.endsWith('\u1039')).toBe(false)
+  }
 })
 
 test('a secret is a chip of its name: the agent reads where its file is, and the value is never in the words', () => {

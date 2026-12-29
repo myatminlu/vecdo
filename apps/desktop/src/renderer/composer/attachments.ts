@@ -59,3 +59,13 @@ export function folderSummary({
   const count = `${files}${more ? '+' : ''} ${files === 1 && !more ? 'file' : 'files'}`
   return `${count} · ${sizeOf(Math.max(1024, bytes))}`
 }
+
+/**
+ * The line under the name on the card of a folder, or of a file that stayed where it is, from its `path` as the user
+ * reads it. A file says its size first and then the folder that it is in: its own name stands above already, and a long
+ * one would push the size out of sight.
+ */
+export function placeFacts(shared: SharedFolder, path: string): string {
+  if (!shared.file) return `${path} · ${folderSummary(shared)}`
+  return `${folderSummary(shared)} · ${path.slice(0, -shared.name.length - 1) || '/'}`
+}

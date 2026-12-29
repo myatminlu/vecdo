@@ -64,7 +64,7 @@ import { PreparedCard } from '../bot/PreparedCard.tsx'
 import { BOT_NAME, BY_THE_BOT } from '../bot/plan.ts'
 import { RenamedLine } from '../bot/RenamedLine.tsx'
 import { SwitchedLine } from '../bot/SwitchedLine.tsx'
-import { folderSummary, sizeOf } from '../composer/attachments.ts'
+import { placeFacts, sizeOf } from '../composer/attachments.ts'
 import { keptFile, shownOf } from '../composer/chips.ts'
 import { DeciderAnswer, DeciderMessage } from '../decider/DeciderAnswer.tsx'
 import { MergeCard } from '../decider/MergeCard.tsx'
@@ -2112,7 +2112,7 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
         <span className={styles.folderText}>
           <span className={styles.folderName}>{folder.name}</span>
           <span className={styles.folderFacts} title={folder.path}>
-            {path} · {folderSummary(folder)}
+            {placeFacts(folder, path)}
           </span>
         </span>
         {folder.entries.length > 0 && (
