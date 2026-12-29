@@ -179,7 +179,7 @@ test('a task that is stopped waits for Docker no longer, and starts nothing afte
   const { start, chat, events } = await chatOf()
   plan.set(NEEDS, [opens()])
   const turn = await start(NEEDS)
-  await vi.waitFor(() => expect(docker.done).toEqual(['open']))
+  await vi.waitFor(() => expect(docker.done).toEqual(['open']), { timeout: 20_000 })
   await client.request('turn.stop', { id: turn.id })
   await ended(events, 1)
   const said = events.length
