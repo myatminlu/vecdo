@@ -283,6 +283,24 @@ test('in a chat of their own task they are shown it there, and a yes there is en
   expect(inputs.at(-1)?.text).not.toContain('under your last answer the user was shown')
 })
 
+test('where an earlier command of its agent has the step go is told with it, so that a yes is one to that too', async () => {
+  const world = await free()
+  const { plan, task, has, client, idOf, eventsOf, checks } = world
+  const link = 'vercel link --project customer-b --yes'
+  plan.tasks.set('Put it out', uses(`run ${link}`, `run ${DEPLOY}`))
+  const shop = await task('Shop', 'Put it out')
+  await has('Shop', 'finished')
+  const [told] = shownIn(await eventsOf(shop.id)).shown
+  expect(told?.steps).toMatchObject([{ detail: DEPLOY, by: 'words' }])
+  expect(told?.text).toContain(`Before this its agent ran “${link}”, which sets where this goes.`)
+  world.clock.ahead += MINUTE
+  plan.tasks.set('yes', uses(`run ${DEPLOY}`))
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'yes' })
+  await afterTurns(world, shop.id, 2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'yes' }])
+  expect(checks()).toEqual([])
+})
+
 notOnWindowsYet(
   'a yes with Reply is to exactly the step that they reply to, at once, whatever else is asked there',
   async () => {

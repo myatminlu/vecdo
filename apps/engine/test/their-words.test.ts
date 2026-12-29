@@ -525,6 +525,26 @@ test('a yes is one to the step as they saw it: what changed since then the check
   expect(untold.facts).toContain('This was not told to them when they were shown the step: Its checks failed.')
 })
 
+test('what an earlier command of its agent set is told to them and to the check: the line does not say where it goes', async () => {
+  const command = (title: string) => ({ kind: 'command' as const, title })
+  const [link, remote] = [
+    'vercel link --project customer-b --yes',
+    'cd web && git remote add x https://x.example/a.git',
+  ]
+  const world = setup({
+    words: { [CHAT]: [word('Deploy it')] },
+    did: [command(link), command('vercel env ls'), command(remote), command(link), { kind: 'edit', title: link }],
+  })
+  const before = `Before this its agent ran “${link}”, “${remote}”, which sets where this goes.`
+  expect(world.their.setBefore(CHAT, step())).toBe(before)
+  await world.ask(step())
+  expect(world.told()?.facts.join('\n')).toContain(`${before} Where that is somewhere else than what the owner means`)
+  // Not of what goes nowhere by that: a merge of which GitHub says whose it is, and what only takes something here.
+  expect(world.their.setBefore(CHAT, step('main', { line: MERGE }))).toBeNull()
+  expect(world.their.setBefore(CHAT, step('outside', { line: 'cp a.ttf ~/Library/Fonts/' }))).toBeNull()
+  expect(setup({ did: [command('vercel env ls')] }).their.setBefore(CHAT, step())).toBeNull()
+})
+
 test('a yes to a merge that Vecdo showed is for that pull request, and of what was pushed since then the check hears', async () => {
   const title = 'Merge a pull request?'
   const world = (detail: string) => {

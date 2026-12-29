@@ -83,33 +83,32 @@ const PLAIN_SSH = new RegExp(
   `^\\s*ssh(?:\\s+-(?:[1246AaCKkNnqTtvXxYy]+|[bcEIilmp]\\s*[^\\s;&|]+|o\\s*["']?(?:${SETTINGS_OF_SSH})[=\\s][^\\s;&|]+))*\\s*$`,
   'i',
 )
+const FLY = { a: 'app', o: 'org', c: 'config' }
+/** Options that take any word, which says nothing of where it goes. */
+const wordsAfter = (letters: string) => Object.fromEntries([...letters].map((letter) => [letter, 'word']))
 /**
  * What an option says that has another name, by the program: one letter means something else to each of them. What has no
  * name here that Vecdo looks for only takes a value.
  */
 const OPTIONS: ReadonlyMap<string, Readonly<Record<string, string>>> = new Map(
-  Object.entries({
+  Object.entries<Record<string, string>>({
     gh: { R: 'repo', target: 'ref' },
     git: { C: 'folder', c: 'setting', o: 'word' },
-    ...{ fly: { a: 'app', o: 'org', c: 'config' }, flyctl: { a: 'app', o: 'org', c: 'config' } },
-    ...{
-      heroku: { a: 'app', r: 'remote', t: 'team' },
-      netlify: { s: 'site' },
-      firebase: { P: 'project', c: 'config' },
-    },
-    ...{ vercel: { S: 'scope', t: 'token', A: 'config', Q: 'config' }, doctl: { t: 'token', c: 'config' } },
-    ...{ wrangler: { name: 'service', e: 'env', c: 'config' }, railway: { p: 'project', s: 'service', e: 'env' } },
-    ...{ kubectl: { n: 'namespace', s: 'server' }, helm: { n: 'namespace' }, az: { g: 'resourcegroup' } },
-    ...{ twine: { r: 'registry' }, eas: { profile: 'env' } },
-    curl: Object.fromEntries([
-      ...[...'dFXoTAbcemwrE'].map((letter) => [letter, 'word']),
-      ...[
-        ['u', 'password'],
-        ['H', 'header'],
-        ['x', 'proxy'],
-        ['K', 'config'],
-      ],
-    ]),
+    fly: FLY,
+    flyctl: FLY,
+    heroku: { a: 'app', r: 'remote', t: 'team' },
+    netlify: { s: 'site' },
+    firebase: { P: 'project', c: 'config' },
+    vercel: { S: 'scope', t: 'token', A: 'config', Q: 'config' },
+    doctl: { t: 'token', c: 'config' },
+    wrangler: { name: 'service', e: 'env', c: 'config' },
+    railway: { p: 'project', s: 'service', e: 'env' },
+    kubectl: { n: 'namespace', s: 'server' },
+    helm: { n: 'namespace' },
+    az: { g: 'resourcegroup' },
+    twine: { r: 'registry' },
+    eas: { profile: 'env' },
+    curl: { ...wordsAfter('dFXoTAbcemwrE'), u: 'password', H: 'header', x: 'proxy', K: 'config' },
   }),
 )
 /** Programs that build and push images of containers. */
@@ -127,7 +126,7 @@ const SWITCHES =
   /^(?:firebase use|gcloud config (?:set \S+|configurations activate)|kubectl config (?:use|use-context|set-context)|kubectx|kubens|docker context use|vercel (?:teams? )?switch|netlify switch|terraform workspace select|pulumi stack select|doctl auth switch|gh repo set-default)$/
 /** These, and those that set it in another way, wherever they stand in a line. */
 const SETS =
-  /(?<![\w./-])(?:firebase use|gcloud config|kubectl config|kubectx|kubens|docker context (?:use|create|update)|(?:vercel|vc|netlify|ntl|railway|supabase) (?:link|unlink|switch|teams? switch|init)|terraform workspace|pulumi stack select|doctl auth|gh (?:auth switch|repo set-default)|aws configure|az account set|heroku git:remote|git remote (?:add|set-url|rename)|(?:npm|pnpm|yarn) (?:config )?set|fly(?:ctl)? launch)(?![\w-])/
+  /(?<![\w./-])(?:firebase use|gcloud (?:config (?:set|unset|configurations activate)|auth (?:login|activate-service-account))|kubectl config (?:use|set|unset|rename)(?:-\w+)?|kube(?:ctx|ns)(?= [\w@])|docker context (?:use|create|update|import)|(?:vercel|vc|netlify|ntl|railway|supabase) (?:link|unlink|switch|teams? switch|init)|terraform workspace (?:select|new)|pulumi stack select|doctl auth (?:init|switch)|gh (?:auth switch|repo set-default)|aws configure(?! list)|az account set|heroku git:remote|git remote (?:add|set-url|rename)|(?:npm|pnpm|yarn) config set (?:\S*registry|\S*_auth\w*)|fly(?:ctl)? launch)(?![\w-])/
 /** Endings of files that look like the end of a host. */
 const FILES =
   /\.(?:ya?ml|jsonc?|[cm]?[jt]sx?|html?|css|md|txt|sh|py|rb|go|rs|java|kt|swift|toml|lock|sql|dump|db|sqlite3?|zip|tar|t?gz|dmg|pkg|exe|msi|deb|rpm|apk|aab|ipa|png|jpe?g|svg|pdf|csv|xml|env|conf|cfg|ini|log|[ot]tf|woff2?|plist|jar|whl|wasm|map|gif|webp|mp[34]|docx?|xlsx?|pptx?)$/i

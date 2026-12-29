@@ -212,7 +212,7 @@ export class Decisions {
   #backups: Backups | null = null
   #local: Pick<LocalSetup, 'before'> | null = null
   #merges: Pick<OwnMerges, 'instead' | 'asLet' | 'cancel'> | null = null
-  #words: Pick<TheirWords, 'ask' | 'may' | 'goesNot'> | null = null
+  #words: Pick<TheirWords, 'ask' | 'may' | 'goesNot' | 'setBefore'> | null = null
   #order: Pick<StandingOrder, 'look' | 'forTask' | 'cancel'> | null = null
   #theirMerges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'> | null = null
   #widens: Pick<Widens, 'ofLine' | 'ofTool'> | null = null
@@ -261,7 +261,7 @@ export class Decisions {
 
   /** Finds what the user asked for in their own words, for what only they decide with full permission. */
   useWords(
-    words: Pick<TheirWords, 'ask' | 'may' | 'goesNot'>,
+    words: Pick<TheirWords, 'ask' | 'may' | 'goesNot' | 'setBefore'>,
     merges: Pick<TheirMerges, 'look' | 'inFull' | 'cancel'>,
   ): void {
     this.#words = words
@@ -808,6 +808,7 @@ export class Decisions {
           ...(unmerged !== null && unmerged !== stays ? [unmerged] : []),
           ...(merge?.warns ?? []),
           ...(rights ? [withoutNamed(rights)] : []),
+          ...[this.#words.setBefore(turn.chatId, step) ?? []].flat(),
         ]
         asked = await this.#words.ask(turn, {
           ...{
