@@ -67,6 +67,14 @@ test('the shortcuts are those of the menu, where a model that is signed out take
   expect(again.inMenu).toEqual(['Sonnet 5.6', 'GPT-6 Sol'])
 })
 
+test('without a model that works it says whether to add an account or to sign in again', async () => {
+  const none = await show([], [])
+  expect(none.holder.textContent).toContain('Add an account first.')
+  const out = await show(['claude:opus'], [claude])
+  expect(out.holder.textContent).toContain('Sign in to one again first.')
+  expect(out.places[0]).toBe('Opus 5.6Account signed out')
+})
+
 test('a model that is signed out keeps its place when another one is put in or taken out', async () => {
   const { holder, request } = await show(['claude:sonnet', 'codex:gpt'], [claude, codex])
   const press = (name: string) =>

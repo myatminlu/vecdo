@@ -262,6 +262,18 @@ test('without an account the box offers to connect one of the three agents, and 
   expect(openAccounts).toHaveBeenCalledWith(true)
 })
 
+test('the shortcut of a model opens that menu too while there is no account, and chooses nothing', async () => {
+  const one = engine()
+  await conversation(one, 'Ship it')
+  const pressed = new KeyboardEvent('keydown', { key: '2', ctrlKey: true, metaKey: true, cancelable: true })
+  await act(async () => void window.dispatchEvent(pressed))
+  expect(pressed.defaultPrevented).toBe(true)
+  expect(rows()).toHaveLength(4)
+  expect(rows()[0]).toMatch(/^Claude/)
+  expect(one.asked('account.add')).toEqual([])
+  expect(words()).toBe('Ship it')
+})
+
 test('Send without an account opens that menu, sends nothing and keeps the words', async () => {
   const one = engine()
   const { started } = await conversation(one, 'ဈေးဆိုင် စာမျက်နှာကို ပြင်ပေးပါ')
