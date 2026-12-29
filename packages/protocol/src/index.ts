@@ -253,6 +253,9 @@ export function retriesOf(reason: FailureReason): number {
   return reason === 'other' ? RETRIES_UNKNOWN : 0
 }
 
+/** Whether "Continue" can help after a turn failed this way: with an error that passes, and once a limit has reset. */
+export const mayContinue = (reason: FailureReason): boolean => reason === 'limit' || retriesOf(reason) > 0
+
 /** Why Vecdo tries a turn again, as every client says it. */
 const RETRY_WHY: Partial<Record<FailureReason, string>> = {
   network: 'The connection to the provider was lost',
@@ -1880,6 +1883,8 @@ export const LOW_LEFT = 10
 
 /** So long after the reset of a limit a task goes on, so that the provider has reset it too. */
 export const AFTER_RESET_MS = 60_000
+/** For so long a chat whose time has come goes on "in a moment", like while others go on before it. */
+const SOON_MS = 10 * 60_000
 
 /**
  * The words of `turn.waits`, in one line and the same in every client: for which login the task waits, and when it goes on
@@ -1906,9 +1911,9 @@ const CLOCK = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-dig
 const WEEKDAY = new Intl.DateTimeFormat('en-US', { weekday: 'long' })
 const DATE = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
 
-/** Like "at 3:01 PM", "tomorrow at 3:01 PM", "on Friday at 3:01 PM" or "on Jan 8 at 3:01 PM", where the user is. */
+/** Like "at 3:01 pm", "tomorrow at 3:01 pm", "on Friday at 3:01 pm" or "on Jan 8 at 3:01 pm", where the user is. */
 export function atTime(at: number, now = Date.now()): string {
-  const time = `at ${CLOCK.format(at)}`
+  const time = `at ${CLOCK.format(at).toLowerCase()}`
   const isDay = (day: number) => new Date(at).toDateString() === new Date(day).toDateString()
   if (isDay(now)) return time
   if (isDay(now + DAY_MS)) return `tomorrow ${time}`
@@ -1916,12 +1921,13 @@ export function atTime(at: number, now = Date.now()): string {
   return `on ${at > now && at - now < 6 * DAY_MS ? WEEKDAY.format(at) : DATE.format(at)} ${time}`
 }
 
-/** Like "This chat goes on by itself at 3:01 PM.", for a limit that resets at `until`. */
+/** Like "This chat goes on by itself at 3:01 pm.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
   if (until === null)
     return 'It does not say until when, so Vecdo asks it again and again, and this chat goes on by itself once that is over.'
   const at = until + AFTER_RESET_MS
-  return `This chat goes on by itself ${at <= now ? 'in a moment' : atTime(at, now)}.`
+  // Of one that was to go on long ago, like while Vecdo was closed, the time says more.
+  return `This chat goes on by itself ${at <= now && now - at < SOON_MS ? 'in a moment' : atTime(at, now)}.`
 }
 
 /** What a task is called that waits for its turn to go on by itself (`Lined`), where there is room for a word or two. */

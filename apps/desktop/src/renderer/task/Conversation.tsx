@@ -10,16 +10,17 @@ import {
   type Lined,
   letDoLine,
   linedWords,
+  mayContinue,
   type News,
   pausedBy,
   problemsIn,
   type Quote,
   type Reference,
-  retriesOf,
   type SharedFolder,
   stoppedBy,
   type TextChip,
   type Worked,
+  waitsWords,
   workedUntil,
 } from '@vecdo/protocol'
 import {
@@ -854,12 +855,17 @@ export function Conversation({
                     ms={note.ms}
                     problem
                     // An error that may pass, after which Vecdo tried again as often as it does: it can go on when it has.
-                    action={block.key === lastKey && retriesOf(note.reason) > 0 ? onContinue : null}
+                    // After a limit a note under it says why it does not go on by itself.
+                    action={block.key === lastKey && mayContinue(note.reason) ? onContinue : null}
                     copy={copy}
                   >
-                    {`Stopped: ${note.reason === 'limit' ? `${note.message} Choose another account and send again.` : note.message}`}
+                    {`Stopped: ${note.message}`}
                   </Ended>
                 )
+              }
+              if (note.kind === 'waits') {
+                const go = block.key === lastKey ? onContinue : null
+                return <AtLimit key={block.key} note={note} name={nameOf(note.accountId).name} onGo={go} copy={copy} />
               }
               if (note.kind === 'paused') {
                 const who = `${pausedBy(note)}${note.by === 'account' ? ',' : ''}`
@@ -1167,7 +1173,10 @@ function saidByEnd(blocks: Block[]): Map<string, Said> {
     } else if (block.type === 'delivered') {
       said.push({ key: block.key, text: '', card: null, handedOver: block.handedOver })
     } else if (block.type === 'user' && !block.added) said = []
-    else if (block.type === 'worked' || (block.type === 'note' && /^(failed|stopped|paused)$/.test(block.note.kind))) {
+    else if (
+      block.type === 'worked' ||
+      (block.type === 'note' && /^(failed|waits|stopped|paused)$/.test(block.note.kind))
+    ) {
       ends.set(block.key, said)
       said = []
     }
@@ -1755,6 +1764,8 @@ function Ended({
   ms,
   problem = false,
   paused = false,
+  waits = false,
+  title,
   action = null,
   copy = null,
   children,
@@ -1763,6 +1774,10 @@ function Ended({
   problem?: boolean
   /** The user paused it: two bars, not the square of a stop. */
   paused?: boolean
+  /** It goes on by itself later: a clock. */
+  waits?: boolean
+  /** More about it, where the mouse rests on it. */
+  title?: string
   action?: (() => void) | null
   /** Copy of what the agent said in the turn. */
   copy?: ReactNode
@@ -1774,6 +1789,8 @@ function Ended({
         <span className={styles.endedIcon}>
           {problem ? (
             <Icon src={iconProblem} size={12} />
+          ) : waits ? (
+            <Icon src={iconClock} size={12} />
           ) : paused ? (
             <span className={styles.pausedMark} />
           ) : (
@@ -1781,7 +1798,7 @@ function Ended({
           )}
         </span>
         <span className={styles.endedText}>
-          <span className={styles.endedHow}>
+          <span className={styles.endedHow} title={title || undefined}>
             <Linked text={children} />
           </span>
           {ms !== undefined && ` · ${workedFor(ms)}`}
@@ -1794,6 +1811,38 @@ function Ended({
         </Button>
       )}
     </div>
+  )
+}
+
+/**
+ * The line of a chat that a limit stopped and that goes on by itself: for which login it waits and until when, and what
+ * the user can do. Once it has gone on, only that the limit was reached.
+ */
+function AtLimit({
+  note,
+  name,
+  onGo,
+  copy,
+}: {
+  note: Extract<Extract<Block, { type: 'note' }>['note'], { kind: 'waits' }>
+  name: string
+  onGo: (() => void) | null
+  copy: ReactNode
+}) {
+  const { at, said, over, waitsFor, ms } = note
+  // "Tomorrow" is another day after midnight, also in a chat that stays open.
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (over) return
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [over])
+  // Only what is kept for the user holds it then, which their own Continue takes.
+  const action = waitsFor === 'kept' && !over ? onGo : null
+  return (
+    <Ended ms={ms} waits action={action} copy={copy} title={said}>
+      {over ? `${name} reached its limit at ${timeOfDay(at)}` : waitsWords(note, name, Math.max(now, Date.now()))}
+    </Ended>
   )
 }
 
