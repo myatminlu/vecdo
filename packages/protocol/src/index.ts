@@ -1187,6 +1187,31 @@ export const ChatEvent = z.object({
 })
 export type ChatEvent = z.infer<typeof ChatEvent>
 
+/** How much of a chat a client wants, see `Wanted`. */
+export const PartWanted = z.object({
+  messages: z.int().min(1).max(500),
+  since: z.int().optional(),
+  seq: z.int().positive().optional(),
+})
+
+/** Without those that this client does not know, like of a newer engine: one of them is not all of the part. */
+const KnownEvents = z
+  .array(ChatEvent.nullable().catch(null))
+  .transform((events) => events.filter((event) => event !== null))
+
+/**
+ * A part of a chat, which begins with a message: its events in order, with the pieces of each text joined
+ * (`withTextsJoined`), so that there are gaps in their `seq` where a text was. `start`: the event before the part, 0
+ * where it has the beginning of the chat. `before`: what the turn in which it begins had before it that says something
+ * about the part (`isNeededAfter`), which a client does not show.
+ */
+export const ChatPart = z.object({
+  start: z.int().min(0),
+  events: KnownEvents,
+  before: KnownEvents,
+})
+export type ChatPart = z.infer<typeof ChatPart>
+
 // ---- Decisions ----
 
 export const DecisionOption = z.object({
@@ -5057,8 +5082,18 @@ export const methods = {
     params: z.object({ query: z.string().trim().min(1).max(200), projectId: Id.optional() }),
     result: z.array(FoundMessage),
   },
-  /** Sends every event after `afterSeq`, then keeps sending new ones. */
-  'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
+  /**
+   * Sends every event after `afterSeq`, then keeps sending new ones. With `last` a chat that has more than that after
+   * `afterSeq` is given only from its newest `part` on, in the answer, and the events after it are sent as they come. A
+   * part that starts later than `afterSeq` takes the place of what the client had, and `chat.earlier` has what is before
+   * it. An engine from before the parts sends every event, and its answer has none.
+   */
+  'chat.watch': {
+    params: z.object({ chatId: Id, afterSeq: z.int().min(0), last: PartWanted.optional() }),
+    result: z.object({ part: ChatPart.optional() }),
+  },
+  /** The part of a chat that ends with the event `until`, like before the one that a client has. */
+  'chat.earlier': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
   /**
    * Stops sending the events of a chat to this connection, also the old ones that a `chat.watch` still sends: a window
    * that does not show a chat any more does not read all that its agent writes. Nothing is lost: the events are stored,
@@ -5734,6 +5769,7 @@ export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
 export * from './memory.ts'
+export * from './part.ts'
 export * from './permission.ts'
 export * from './replies.ts'
 export * from './review.ts'

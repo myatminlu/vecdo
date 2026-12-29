@@ -2,6 +2,7 @@ import {
   type Change,
   type Chat,
   type ChatEvent,
+  type ChatPart,
   type Decision,
   type Device,
   type DeviceSigner,
@@ -18,6 +19,7 @@ import {
   ServerMessage,
   type Subject,
   type Turn,
+  type Wanted,
   WORDS,
   type Workspace,
 } from '@vecdo/protocol'
@@ -209,10 +211,18 @@ export class EngineClient {
   /**
    * Calls `listener` for every event of a chat after `afterSeq`, old and new, in order.
    * To continue after a lost connection, connect again and pass the last `seq` you handled.
+   * With `last` it gives only the newest part of a long chat, and `listener` is called for what comes after it, which may
+   * begin a moment before the part is given. An engine from before the parts gives `null`, and `listener` gets them all.
    */
-  async watch(chatId: string, afterSeq: number, listener: (event: ChatEvent) => void): Promise<void> {
+  async watch(
+    chatId: string,
+    afterSeq: number,
+    listener: (event: ChatEvent) => void,
+    last?: Wanted,
+  ): Promise<ChatPart | null> {
     this.#listeners.set(chatId, listener)
-    await this.request('chat.watch', { chatId, afterSeq })
+    const { part } = await this.request('chat.watch', { chatId, afterSeq, ...(last ? { last } : {}) })
+    return part ?? null
   }
 
   /**

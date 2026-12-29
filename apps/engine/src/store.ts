@@ -68,6 +68,7 @@ import {
   type NetworkHost,
   type News,
   OLD_BRAKES,
+  ONLY_THERE,
   type Params,
   type Passed,
   type Pause,
@@ -5186,6 +5187,28 @@ export class Store {
       .where(and(eq(events.chatId, chatId), gt(events.seq, afterSeq)))
       .orderBy(asc(events.seq))
       .limit(limit)
+      .all()
+  }
+
+  /** The newest events of a chat up to `until`, the newest first. */
+  readEventsBack(chatId: string, until: number, limit: number): ChatEvent[] {
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.chatId, chatId), lte(events.seq, until)))
+      .orderBy(desc(events.seq))
+      .limit(limit)
+      .all()
+  }
+
+  /** What a turn had up to `until` that a part of its chat needs which begins after that (`ONLY_THERE`). */
+  readNeededAfter(turnId: string, until: number): ChatEvent[] {
+    const type = sql`json_extract(${events.event}, '$.type')`
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.turnId, turnId), lte(events.seq, until), notInArray(type, [...ONLY_THERE])))
+      .orderBy(asc(events.seq))
       .all()
   }
 
