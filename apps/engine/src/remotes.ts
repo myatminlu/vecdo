@@ -17,7 +17,14 @@ export interface Remote {
  * GitHub as people with more than one account call it in the settings of ssh, like git@github-work:me/shop.git, and its
  * own other names. No server on the web has such a name, but that of a company may be github.example.com.
  */
-const GITHUB = /^(?:github(?:\.com)?[-_][\w-]+|[\w-]+[-_]github|[\w-]+\.github\.com)\//
+const GITHUB = /^(?:github\.com|github(?:\.com)?[-_][\w-]+|[\w-]+[-_]github|[\w-]+\.github\.com)\/(?=[^/]+\/[^/]+$)/
+
+/** A repository with its host, or without one where that is GitHub, as Vecdo has them: one name for each. */
+export const repositoryNamed = (name: string): string =>
+  name
+    .toLowerCase()
+    .replace(/(?:\.git)?\/*$/, '')
+    .replace(GITHUB, '')
 
 /** The remotes of a folder. */
 export function remotesOf(path: string): Remote[] {
@@ -35,7 +42,7 @@ export function remotesOf(path: string): Remote[] {
     const [section, remote] = /^\s*\[(?:remote "([^"]*)"|[^\]]*)\]/i.exec(line) ?? []
     if (section !== undefined) name = remote ?? null
     const [, push, url = ''] = /^\s*(push)?url\s*=\s*"?([^\s"]+)/i.exec(line.slice(section?.length ?? 0)) ?? []
-    const repository = repositoryOf(url.toLowerCase())?.replace(GITHUB, '')
+    const repository = repositoryNamed(repositoryOf(url) ?? '')
     return name !== null && repository ? [{ name, repository, isPush: push !== undefined }] : []
   })
 }

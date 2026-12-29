@@ -34,6 +34,8 @@ test('the repository of a project is that of origin, or of its only remote', () 
 test('GitHub under another name of the settings of ssh is GitHub, and the server of a company is not', () => {
   for (const host of ['github-work', 'github.com-work', 'work-github', 'work_github', 'ssh.github.com'])
     expect(ownRepository(folderWith(remote('origin', `git@${host}:me/shop.git`))), host).toBe('me/shop')
+  // Somebody on GitHub may be called so too.
+  expect(ownRepository(folderWith(remote('origin', 'git@github.com:github-tools/shop.git')))).toBe('github-tools/shop')
   for (const host of ['github.example.com', 'my-github.example.com', 'github.com.example', 'git.example.com'])
     expect(ownRepository(folderWith(remote('origin', `git@${host}:me/shop.git`))), host).toBe(`${host}/me/shop`)
 })

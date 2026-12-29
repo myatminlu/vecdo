@@ -3,7 +3,7 @@ import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { type Project, STAYS, type Stays } from '@vecdo/protocol'
 import { type Critical, fateOf } from './full-permission.ts'
 import type { Concern } from './policy.ts'
-import { remotesOf } from './remotes.ts'
+import { remotesOf, repositoryNamed } from './remotes.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { WebFrontends } from './web-frontend.ts'
@@ -125,7 +125,9 @@ function webIn(store: Store, chatId: string, { text = '', folder = null }: Says)
   if (by) return isOne(place, by)
   const all = new Set(known.flatMap(({ path }) => repositoriesAt(path)))
   const unknown = repositoriesIn(text).find((repository) => !all.has(repository))
-  return unknown ? `Vecdo cannot tell whether ${inLine(unknown, 100)} is one.` : null
+  if (unknown) return `Vecdo cannot tell whether ${inLine(unknown, 100)} is one.`
+  // There a pull request has only an id, which says nothing of its repository.
+  return /\bgraphql\b/i.test(text) ? 'Vecdo cannot tell which repository this is about.' : null
 }
 
 const isWithin = (path: string, folder: string): boolean => {
@@ -143,23 +145,26 @@ const placesIn = (text: string, from: string): string[] =>
     resolve(from, (double ?? single ?? plain ?? '').replace(/^~(?=\/|$)/, homedir())),
   )
 
-/** The repositories that a line or the arguments of a tool name, as `repositoryOf` gives them, in small letters. */
+/** How a line names a repository on a server. */
+const REPOSITORIES = [
+  // As gh takes it, and as the API of GitHub has it.
+  /(?:\s(?:--repo|-R)[=\s]+|\bGH_REPO=)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
+  /(?<![\w.-])repos\/(?<name>[\w.-]+\/[\w.-]+)/g,
+  // By its address, also with a name for the host that only the settings of ssh know, and by that of a page of it.
+  /(?<!\bapi\.)(?<host>github\.com|gitlab\.com|bitbucket\.org)[/:](?<name>[\w.-]+\/[\w.-]+)/gi,
+  /\bgit@(?<host>[\w.-]+)[/:](?<name>[\w.-]+\/[\w.-]+)/g,
+  /:\/\/(?:[^\s"'/@]+@)?(?<host>[\w.-]+)(?::\d+)?\/(?<name>[\w.-]+\/[\w.-]+\.git)(?![\w-])/g,
+]
+
+/** The repositories that a line or the arguments of a tool name, as `remotesOf` gives them. */
 function repositoriesIn(text: string): string[] {
-  const asGh = /(?:\s(?:--repo|-R)[=\s]+|\bGH_REPO=)["']?([\w.-]+(?:\/[\w.-]+){1,2})/g
-  const byAddress = /(github\.com|gitlab\.com|bitbucket\.org)[/:]([\w.-]+\/[\w.-]+)/g
   const [, owner] = /"(?:owner|org|organization)"\s*:\s*"([\w.-]+)"/.exec(text) ?? []
   const [, repo] = /"repo(?:sitory)?(?:_?name)?"\s*:\s*"([\w.-]+(?:\/[\w.-]+)?)"/i.exec(text) ?? []
   const given = repo && (repo.includes('/') ? repo : owner && `${owner}/${repo}`)
-  return [
-    ...[...text.matchAll(asGh)].map(([, name = '']) => name),
-    ...[...text.matchAll(byAddress)].map(([, host, name]) => `${host}/${name}`),
-    ...(given ? [given] : []),
-  ].map((name) =>
-    name
-      .replace(/\.git$/, '')
-      .replace(/^github\.com\//, '')
-      .toLowerCase(),
+  const named = REPOSITORIES.flatMap((pattern) => [...text.matchAll(pattern)]).map(({ groups = {} }) =>
+    [groups.host, groups.name].filter(Boolean).join('/'),
   )
+  return [...named, ...(given ? [given] : [])].map(repositoryNamed)
 }
 
 /** The repositories on a server that a folder has as its remotes. */

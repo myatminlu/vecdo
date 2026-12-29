@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Critical } from './full-permission.ts'
 import { repositoryOf } from './github.ts'
 import { isInside } from './platform.ts'
+import { repositoryNamed } from './remotes.ts'
 import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
 
 // What a step says of where it goes, and whether words name that. An agent that text from outside fooled wants what the
@@ -262,7 +263,8 @@ function repositoryIn(value: string): string | null {
   const [, address = value] = /^(https?:\/\/[^/]+\/[^/]+\/[^/?#]+)(?:[/?#].*)?$/i.exec(value) ?? []
   const [, name] =
     /^(?:(?:www\.)?github\.com\/)?((?:\.?[\w-][\w.-]*\/){1,2}\.?[\w-][\w.-]*?)(?:\.git)?$/i.exec(value) ?? []
-  return repositoryOf(address.toLowerCase()) ?? name?.toLowerCase() ?? null
+  const found = repositoryOf(address) ?? name
+  return found === undefined ? null : repositoryNamed(found)
 }
 
 const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }

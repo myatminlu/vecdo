@@ -4,7 +4,8 @@ import { join, relative, sep } from 'node:path'
 // Whether a project has a web frontend, for what the user said stays their own there (`Settings.fullAccess`), like
 // merging it. Vecdo finds it in the files of the project itself, never in what an agent says, and rather once too often:
 // what is not one costs the user a "yes", and what is one and was not found would go live without them. So an app of the
-// desktop or of a phone is none, although it is drawn with the same tools, and a folder that cannot be read counts as one.
+// desktop or of a phone is none, although it is drawn with the same tools, but for a site that has a package of its own
+// somewhere in it. A folder that cannot be read counts as one.
 
 /** What only a page of the web needs, as a `package.json` names it. */
 const FRAMEWORKS =
@@ -20,8 +21,10 @@ const VIEWS = ['resources/views', 'app/views', 'templates'].map((path) => path.s
 /** What is made, brought in or only there to try something says nothing of the project. */
 const PASSED = new Set(
   `node_modules bower_components dist build out target vendor coverage Pods DerivedData tmp temp test tests __tests__
-  spec e2e fixtures __fixtures__ examples example samples docs ios android macos windows linux`.split(/\s+/),
+  spec e2e fixtures __fixtures__ examples example samples ios android macos windows linux`.split(/\s+/),
 )
+/** Pages in it may be made by a program, to read about the code. A site has settings, or a package, of its own. */
+const DOCS = 'docs'
 /** How deep it looks, and in how many folders, the nearest first. */
 const DEEP = 4
 const MOST = 1_500
@@ -34,11 +37,12 @@ const KNOWN_MS = 60_000
  */
 export function webFrontendIn(folder: string, sure = false): string | null {
   let looked = 0
-  let folders = [folder]
+  // `quiet`: pages alone say nothing there, like in the folder of an app, which are of that app.
+  let folders = [{ at: folder, quiet: sure }]
   const named = (path: string) => relative(folder, path) || path
   for (let deep = 0; deep < DEEP && folders.length > 0; deep++) {
-    const next: string[] = []
-    for (const at of folders) {
+    const next: typeof folders = []
+    for (const { at, quiet } of folders) {
       if (++looked > MOST) return sure ? null : 'it has more folders than Vecdo looks through'
       let found: Dirent[]
       try {
@@ -52,19 +56,18 @@ export function webFrontendIn(folder: string, sure = false): string | null {
       const isApp = has.some((name) => APPS.test(name)) || files.includes('pubspec.yaml')
       const framework = isApp ? undefined : has.find((name) => FRAMEWORKS.test(name))
       if (framework) return `${named(join(at, 'package.json'))} names ${framework}`
-      const says = files.find((name) => SETTINGS.test(name) || (!isApp && !sure && PAGE.test(name)))
+      const isQuiet = quiet || isApp
+      const says = files.find((name) => SETTINGS.test(name) || (!isQuiet && PAGE.test(name)))
       if (says) return `it has ${named(join(at, says))}`
       const views = VIEWS.find(
         (path) =>
           at.endsWith(`${sep}${path}`) && files.some((name) => /\.(?:html?|php|erb|haml|slim|ejs|pug)$/.test(name)),
       )
-      if (views && !sure) return `it has pages in ${named(at)}`
-      // What lies in the folder of an app is of that app.
-      if (isApp) continue
+      if (views && !isQuiet) return `it has pages in ${named(at)}`
       next.push(
         ...found
           .filter((one) => one.isDirectory() && !one.name.startsWith('.') && !PASSED.has(one.name))
-          .map(({ name }) => join(at, name)),
+          .map(({ name }) => ({ at: join(at, name), quiet: isQuiet || name === DOCS })),
       )
     }
     folders = next

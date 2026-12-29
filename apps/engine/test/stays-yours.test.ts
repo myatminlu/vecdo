@@ -110,6 +110,9 @@ test('in web frontends it counts for a project that has one, and for one that a 
   for (const line of [
     'gh pr merge 3 --repo me/site',
     'gh pr merge 3 -R github.com/Me/Site',
+    'gh api -X PUT repos/me/site/pulls/3/merge',
+    'git push git@github-work:me/site.git HEAD:main',
+    'git push ssh://git@ssh.github.com:443/me/site.git HEAD:main',
     'gh pr merge https://github.com/me/site/pull/3',
     'GH_REPO=me/site gh pr merge 3',
     `cd ${at.site} && gh pr merge 3`,
@@ -120,11 +123,22 @@ test('in web frontends it counts for a project that has one, and for one that a 
     expect(why(['merge'], line), line).toBe(`${YOU_KEEP} in web frontends, and ${site}`)
   expect(why(['merge'], MERGE, at.site)).toContain(site)
   // What cannot be told is kept for them, but its own repository is known.
-  for (const line of ['gh pr merge 3 --repo me/other', 'github: merge\n{"owner":"me","repo":"other"}'])
+  for (const line of [
+    'gh pr merge 3 --repo me/other',
+    'github: merge\n{"owner":"me","repo":"other"}',
+    'gh api --method PUT /repos/me/other/pulls/3/merge',
+    'git push git@github-work:me/other.git HEAD:main',
+  ])
     expect(why(['merge'], line), line).toBe(
       `${YOU_KEEP} in web frontends, and Vecdo cannot tell whether me/other is one.`,
     )
+  expect(why(['merge'], 'git push git@git.example.com:me/api.git HEAD:main')).toContain('git.example.com/me/api is')
+  expect(why(['merge'], `gh api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'`)).toBe(
+    `${YOU_KEEP} in web frontends, and Vecdo cannot tell which repository this is about.`,
+  )
   expect(why(['merge'], 'gh pr merge 3 --repo me/api')).toBeNull()
+  expect(why(['merge'], 'gh api -X PUT repos/me/api/pulls/3/merge')).toBeNull()
+  expect(why(['merge'], 'curl -X PUT https://api.github.com/repos/me/api/pulls/3/merge')).toBeNull()
   expect(why(['merge'], 'git push https://github.com/me/api.git HEAD:main')).toBeNull()
   // A folder beside the projects says it by its files.
   expect(why(['merge'], `cd ${folder(WEB)} && ${MERGE}`)).toContain('is one: package.json names next.')

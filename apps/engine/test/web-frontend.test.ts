@@ -45,6 +45,13 @@ test('a server, an app of a phone or of the desktop, and what is only brought in
   // An app of the phone beside a site of its own does not hide that one.
   const both = { 'app/package.json': needs('expo'), 'site/package.json': needs('vue') }
   expect(webFrontendIn(folder(both))?.replaceAll('\\', '/')).toBe('site/package.json names vue')
+  // Nor does one that names its tools at the top of all: a site in it has a package of its own.
+  const inside = { 'package.json': needs('expo'), 'index.html': '', 'apps/web/package.json': needs('next') }
+  expect(webFrontendIn(folder(inside))?.replaceAll('\\', '/')).toBe('apps/web/package.json names next')
+  // What a program writes to read about the code is none, but a site for it is.
+  const docs = { 'docs/index.html': '', 'docs/site/package.json': needs('@docusaurus/core') }
+  expect(webFrontendIn(folder(docs))).toContain('names @docusaurus/core')
+  expect(webFrontendIn(folder({ 'docs/_config.yml': '' }))).toContain('_config.yml')
 })
 
 test('what cannot be looked at counts as one, but not where only what is sure counts', () => {
