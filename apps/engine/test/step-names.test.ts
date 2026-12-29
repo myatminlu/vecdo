@@ -29,6 +29,8 @@ test.each<[string, string[]]>([
   ['VERCEL_ORG_ID=evil vercel deploy --prod', ['evil']],
   ['vercel deploy --prod --cwd /home/me/Other', ['/home/me/Other']],
   ['cd ../other && vercel deploy --prod', ['../other']],
+  ['/usr/bin/env VERCEL_ORG_ID=evil vercel deploy --prod', ['evil']],
+  ['/home/me/Other/env vercel deploy --prod', ['/home/me/Other/env']],
   ['cd /home/me/Shop-2 && vercel deploy --prod', ['/home/me/Shop-2']],
   ['npm publish --registry https://npm.evil.example', ['https://npm.evil.example']],
   ['gh release create v1.2.0 --repo evil/tools', ['evil/tools']],

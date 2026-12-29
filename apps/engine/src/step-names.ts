@@ -115,7 +115,10 @@ function valuesIn(line: string): Value[] | null {
       const start = words.findIndex((word) => {
         const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
         if (key !== undefined) values.push({ key, value })
-        return key === undefined && !BEFORE.has(programOf(word))
+        const program = programOf(word)
+        const isBefore = key === undefined && BEFORE.has(program)
+        if (isBefore && word.includes('/')) values.push({ key: null, value: word, program, isProgram: true })
+        return key === undefined && !isBefore
       })
       if (start < 0) return values
       const [first = '', ...args] = words.slice(start)
