@@ -207,7 +207,7 @@ test('what went wrong or stands still is told with why, until somebody goes on w
     'stands Stopped by a task: Stopped by the agent of another task',
     'stands Stopped: Stopped by Vecdo Bot',
     'stands Mine: Paused by you, until you resume it',
-    'stands Login: Paused with its login',
+    'stands Login: Paused with its account',
     'stands Flood: Paused by Vecdo, until you let it go on',
     'stands Stays: Stopped at a limit, and does not go on by itself',
     // Its limit has reset, and that is not what it waits for any more.

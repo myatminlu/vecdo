@@ -224,7 +224,7 @@ export function serverStatus(server: McpServer): { text: string; tone: 'done' | 
 
 /**
  * A server that the CLIs connect to themselves, like Figma: how many of the logins that can are signed in to it, like
- * "1 of 6 logins". Amber while some are not, so that it is seen before an agent needs it.
+ * "1 of 6 accounts". Amber while some are not, so that it is seen before an agent needs it.
  */
 export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' | 'waiting' | 'off' } {
   const able = logins.filter(({ state }) => state !== 'unsupported')
@@ -233,7 +233,8 @@ export function directStatus(logins: McpLogin[]): { text: string; tone: 'done' |
   if (able.every(({ state }) => state === 'unknown')) return { text: 'Not checked yet', tone: 'off' }
   const signedIn = able.filter(({ state }) => state === 'signedIn').length
   return {
-    text: able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} logins`,
+    text:
+      able.length === 1 ? (signedIn === 1 ? 'Signed in' : 'Not signed in') : `${signedIn} of ${able.length} accounts`,
     tone: signedIn === able.length ? 'done' : 'waiting',
   }
 }

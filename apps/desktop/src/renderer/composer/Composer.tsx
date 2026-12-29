@@ -634,7 +634,12 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [bounces])
 
-  const openMenu = useEffectEvent(() => (here.missing ? here.open() : setMenuOpen(true)))
+  /** What a shortcut opens where it can choose nothing: the way to an account while there is none, or the menu, with why. */
+  const opened = useEffectEvent((barred: boolean) => {
+    if (here.missing) here.open()
+    else if (barred) setMenuOpen(true)
+    return here.missing || barred
+  })
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
   useEffect(() => {
     if (!picker) return
@@ -642,11 +647,8 @@ export function Composer({
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
       const { accounts, own } = picker
       const model = shownModels(accounts, picker.settings, own?.offered)[Number(event.key) - 1]
-      // The same places as in every menu. The menu says why this one cannot be used here.
-      if (model?.barred) {
-        event.preventDefault()
-        return openMenu()
-      }
+      // The same places as in every menu, also of one that cannot be used here.
+      if (opened(model?.barred === true)) return event.preventDefault()
       const next =
         model &&
         pickModel(picker.choice, own?.offered ?? accounts, model, own ? undefined : rememberedEffort(model.key))

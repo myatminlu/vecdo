@@ -1657,7 +1657,7 @@ export class Runner {
     if (this.#isBot(turn.chatId))
       throw new RequestError(
         'invalid',
-        'The app chooses the login of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
+        'The app chooses the account of Vecdo Bot, among those ticked in Settings › Vecdo Bot',
       )
     if (!running || running.stoppedBy)
       throw new RequestError('invalid', 'The agent has ended its answer. The next message goes to what you chose.')
@@ -3448,9 +3448,9 @@ export class Runner {
         if (checked?.info?.signedIn) {
           this.#notice(
             turn,
-            `The login of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
+            `The sign-in of ${account.label} could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.`,
           )
-          again('the login had to be renewed', { account: checked })
+          again('the sign-in had to be renewed', { account: checked })
           continue
         }
       }

@@ -2,7 +2,7 @@ import { EFFORT_NAMES, type Effort, FAMILY_NAMES, type Family, MENU_MODELS, type
 import { useRef, useState } from 'react'
 import iconCheck from '../assets/icon-check-16.svg'
 import iconRemove from '../assets/icon-close-12.svg'
-import { effortFor, listedModels, type ModelChoice, modelChoices, shortcutOf } from '../composer/choice.ts'
+import { effortFor, listedModels, type ModelChoice, modelChoices, noAccount, shortcutOf } from '../composer/choice.ts'
 import { rememberedEffort } from '../composer/efforts.ts'
 import { MODEL_LOGOS } from '../composer/ModelMenu.tsx'
 import { Menu } from '../parts/Menu.tsx'
@@ -42,6 +42,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
   const sortable = useSortable({ axis: 'x', keys: chosen.map(({ key }) => key), onMove: (order) => save(order) })
   const shown = sortable.order.flatMap((key) => chosen.find((model) => model.key === key) ?? [])
   const families = [...new Set(models.map(({ family }) => family))]
+  /** The shortcut of a place, as in the menu, where the next one has the place of one that is signed out. */
+  const shortcutAt = (index: number) => {
+    const out = shown.slice(0, index).filter((model) => !models.includes(model))
+    return shortcutOf(index - out.length, onMac)
+  }
 
   return (
     <div className={page.page}>
@@ -59,7 +64,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 // biome-ignore lint/suspicious/noArrayIndexKey: an empty place is its number
                 <li key={index} className={styles.empty}>
                   <span className={styles.emptyText}>Empty</span>
-                  <span className={styles.shortcut}>{shortcutOf(index, onMac)}</span>
+                  <span className={styles.shortcut}>{shortcutAt(index)}</span>
                 </li>
               )
             }
@@ -92,9 +97,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                   <span className={styles.cardName}>{model.model.name}</span>
                   <span className={styles.cardDetail}>
                     {works
-                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutOf(index, onMac)]
-                          .filter(Boolean)
-                          .join(' · ')
+                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutAt(index)].filter(Boolean).join(' · ')
                       : 'Account signed out'}
                   </span>
                 </div>
@@ -108,7 +111,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
           note={full ? 'The menu is full. Take one out to add another.' : 'Click one to put it in the menu.'}
         />
         {models.length === 0 ? (
-          <p className={page.intro}>The models come from the accounts. Add an account first.</p>
+          <p className={page.intro}>
+            {noAccount(data.accounts) === 'out'
+              ? 'The models come from the accounts, and none is signed in now. Sign in to one again first.'
+              : 'The models come from the accounts. Add an account first.'}
+          </p>
         ) : (
           <div className={styles.agents}>
             {families.map((family) => (
