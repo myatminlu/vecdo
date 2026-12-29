@@ -184,6 +184,8 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop restart off               a task that a shutdown cut off waits for you. On: it goes on when Vecdo runs again
   vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
+  vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
+                                          starts the containers of that project. Close: it also closes it again after the work
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays
@@ -612,12 +614,19 @@ const commands: Record<string, (client: EngineClient, args: string[]) => Promise
     console.log(describeReview(settings, await client.request('account.list', {})))
   },
 
-  async nonstop(client, [what, value]) {
+  async nonstop(client, [what, value = '']) {
     const keys = { reset: 'goOnAtReset', restart: 'goOnAfterRestart', awake: 'keepAwake', tell: 'wakeLeads' } as const
-    if (what) {
+    const docker = {
+      on: { opens: true, closes: false },
+      off: { opens: false, closes: false },
+      close: { opens: true, closes: true },
+    }
+    if (what === 'docker' && Object.hasOwn(docker, value)) {
+      await client.request('settings.set', { docker: docker[value as keyof typeof docker] })
+    } else if (what) {
       if (!(Object.hasOwn(keys, what) || what === 'login') || (value !== 'on' && value !== 'off'))
         throw new Error(
-          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off" or "login on", or the other.',
+          'Say "vecdo nonstop reset off", "restart off", "awake off", "tell off", "docker off" or "login on", or the other.',
         )
       if (what === 'login') await client.request('service.set', { on: value === 'on' })
       else await client.request('settings.set', { [keys[what as keyof typeof keys]]: value === 'on' })

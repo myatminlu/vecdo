@@ -610,7 +610,7 @@ ${change}`
 
 /** What goes on while the user is away, one line each. */
 export function describeNonstop(
-  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads }: Settings,
+  { goOnAtReset, goOnAfterRestart, keepAwake, wakeLeads, docker }: Settings,
   service: { supported: boolean; on: boolean },
 ): string[] {
   return [
@@ -626,6 +626,13 @@ export function describeNonstop(
     keepAwake
       ? 'The computer stays awake while agents work or wait for a limit, unless its lid is closed.'
       : 'The computer may go to sleep while agents work.',
+    ...(docker
+      ? [
+          docker.opens
+            ? `Docker that is closed is opened when work needs it, with the containers of that project${docker.closes ? ', and closed again after the work' : ''}.`
+            : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
+        ]
+      : []),
     ...(service.supported
       ? [
           service.on
@@ -633,7 +640,7 @@ export function describeNonstop(
             : 'Vecdo starts when you open it or use vecdo. To start it with the computer: vecdo nonstop login on',
         ]
       : []),
-    dim('Change it: vecdo nonstop reset, restart, tell, awake or login, with on or off'),
+    dim('Change it: vecdo nonstop reset, restart, tell, awake, docker or login, with on or off, or "docker close"'),
   ]
 }
 
