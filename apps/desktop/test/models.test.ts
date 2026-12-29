@@ -13,6 +13,7 @@ import {
   menuOf,
   modelChoices,
   modelForAccount,
+  modelsFor,
   modelsOfAccount,
   moved,
   noAccount,
@@ -152,6 +153,32 @@ test('the menu has only models that an account can run now, and keeps the place 
   // Nothing was kept yet, or something new is among them.
   expect(reordered([], ['a', 'b'])).toEqual(['a', 'b'])
   expect(reordered(['x', 'a'], ['b', 'a'])).toEqual(['x', 'b', 'a'])
+})
+
+test('a menu for what uses only some of the accounts has the same places, and what it cannot use is barred', () => {
+  const modelOrder = ['codex:gpt', 'claude:sonnet']
+  // Like Vecdo Bot itself: one account, and of it one model with fewer efforts.
+  const offered = [
+    { ...personal, info: personal.info && { ...personal.info, models: [{ ...opus, efforts: ['high'] }] } },
+  ]
+  const models = modelsFor(accounts, modelOrder, offered as Account[])
+  expect(models.map(({ key, barred }) => [key, barred ?? false])).toEqual([
+    ['codex:gpt', true],
+    ['claude:sonnet', true],
+    ['claude:opus', false],
+  ])
+  expect(models[2]?.model.efforts).toEqual(['high'])
+  for (const menuModels of [[], ['claude:opus', 'codex:gpt']]) {
+    const keys = (only?: Account[]) => shownModels(accounts, { modelOrder, menuModels }, only).map(({ key }) => key)
+    expect(keys(offered as Account[])).toEqual(keys())
+  }
+  // It is seen and never picked, also where the account would run it.
+  const [barred, , free] = models
+  if (!barred || !free) throw new Error('Models expected')
+  expect(pickModel(null, accounts, barred, undefined)).toBeNull()
+  expect(pickModel(null, offered as Account[], free, undefined)).toMatchObject({ account: { id: personal.id } })
+  // Nothing is barred in a chat.
+  expect(modelsFor(accounts, modelOrder)).toEqual(modelChoices(accounts, modelOrder))
 })
 
 test('no account is not the same as one that is signed out, paused or has nothing left', () => {

@@ -37,7 +37,7 @@ function card(login: Partial<BotLogin> | null, more: { on?: boolean; fails?: boo
 test('it says what is left, what is kept and until when, and lends exactly that', async () => {
   const { holder, asked, press } = card({})
   expect(holder.textContent).toContain('Let Vecdo Bot use what is kept for you on YEC (Claude)?')
-  expect(holder.textContent).toContain('9% · you keep 20% of every login')
+  expect(holder.textContent).toContain('9% · you keep 20% of every account')
   expect(holder.textContent).toContain('never an API key')
   await press('Use it until')
   expect(asked).toEqual([['a', UNTIL]])

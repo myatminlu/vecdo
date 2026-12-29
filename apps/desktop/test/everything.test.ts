@@ -258,9 +258,9 @@ test('before the press the card says what is in the way now, and that a bot whic
   // Both are so, and the press takes only the first of them away.
   await says({ stopped: { at: EVENING, by: 'user', tasks: 2, kept: 0, events: 0 } })
   expect(said()).toContain(`${again} The bot is stopped. Until you resume it, its tasks ask you as always.What`)
-  await says({ stopped: null, halted: null, problem: 'It has no login to work on now: Saya is used up.' })
+  await says({ stopped: null, halted: null, problem: 'It has no account to work on now: Saya is used up.' })
   expect(said()).toContain(
-    'Right nowThe bot has no login to work on. Until it has one, Vecdo answers what its tasks ask',
+    'Right nowThe bot has no account to work on. Until it has one, Vecdo answers what its tasks ask',
   )
   await says({ problem: null })
   expect(said()).not.toContain('Right now')
@@ -743,7 +743,7 @@ test('the banner is true when the bot is stopped, paused, answers nothing any mo
   await says({ stopped: null, halted: { at: EVENING, why: 'It allowed 15 things within 10 minutes.' } })
   expect(said()).toContain(`Everything is still handed over ${left}`)
   expect(said()).not.toContain('does not ask you')
-  await says({ halted: null, problem: 'No Claude login is ticked for it.' })
+  await says({ halted: null, problem: 'No Claude account is ticked for it.' })
   expect(said()).toContain(
     'Vecdo Bot leads everything, but cannot work now You are not asked: Vecdo answers what its tasks ask, or leaves it undone',
   )

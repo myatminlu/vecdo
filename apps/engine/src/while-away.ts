@@ -537,7 +537,7 @@ function botStands(store: Store, known: KnownNow, time: AwayTime): BotAway['bot'
   const at = then?.endedAt ?? from
   const problem = to === null ? known.problem : time.problem
   if (problem) {
-    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no login to work on`
+    const what = `Vecdo Bot ${to === null ? 'has' : 'had'} no account to work on`
     return { what, detail: inLine(problem, 300), at }
   }
   // It works again.

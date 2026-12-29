@@ -10,7 +10,17 @@ import {
   type Settings,
   type SharedFolder,
 } from '@vecdo/protocol'
-import { Fragment, type KeyboardEvent, type ReactNode, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { folderOf, namesIn, shortPath } from '../../shared/paths.ts'
 import iconArrowUp from '../assets/icon-arrow-up.svg'
 import iconChat from '../assets/icon-chat.svg'
@@ -353,6 +363,7 @@ export function Composer({
   const flat = flatOf(text)
   const here = useConnectHere({
     asks: !instead && !account,
+    only: picker?.own?.only,
     written: flat.trim() !== '',
     focus: () => editor.current?.focus(),
     onConnected: (connected) => {
@@ -695,14 +706,22 @@ export function Composer({
     return () => clearTimeout(timer)
   }, [bounces])
 
+  const openMenu = useEffectEvent(() => (here.missing ? here.open() : setMenuOpen(true)))
   // ⌃⌘1 to ⌃⌘9 choose the model at that place of the menu. The order is the user's, so it never chooses by itself.
   useEffect(() => {
     if (!picker) return
     const shortcut = (event: globalThis.KeyboardEvent) => {
       if (!event.ctrlKey || !event.metaKey || !/^[1-9]$/.test(event.key)) return
-      const model = shownModels(picker.accounts, picker.settings)[Number(event.key) - 1]
+      const { accounts, own } = picker
+      const model = shownModels(accounts, picker.settings, own?.offered)[Number(event.key) - 1]
+      // The same places as in every menu. The menu says why this one cannot be used here.
+      if (model?.barred) {
+        event.preventDefault()
+        return openMenu()
+      }
       const next =
-        model && pickModel(picker.choice, picker.accounts, model, picker.own ? undefined : rememberedEffort(model.key))
+        model &&
+        pickModel(picker.choice, own?.offered ?? accounts, model, own ? undefined : rememberedEffort(model.key))
       if (!next) return
       event.preventDefault()
       picker.onChoose(next)

@@ -428,7 +428,7 @@ export class VecdoBot implements BotWakes {
     return {
       ...{ pulls: this.#pulls.known(), askedAt: (id) => this.#pulls.askedAt(id), brakes, held },
       ...{ stands: (turnId) => this.#stands(turnId, now), waitsToCheck: (id) => this.#runner.waitsToCheck(id) },
-      problem: problem === null ? null : { what: 'Vecdo Bot has no login to work on', until: this.#nextReset(now) },
+      problem: problem === null ? null : { what: 'Vecdo Bot has no account to work on', until: this.#nextReset(now) },
       // Without a login it stays woken and does nothing.
       busy: status === 'running' || status === 'waiting' || (problem === null && isWoken()),
       awakeSince: Math.max(this.#awakeSince, this.#heldAt),

@@ -33,7 +33,7 @@ import { Button, Icon, logoColour, Tile } from '../parts/parts.tsx'
 import { useMeant } from '../parts/useMeant.ts'
 import styles from './ConnectAccount.module.css'
 import { noAccount, signedOut } from './choice.ts'
-import { MODEL_LOGOS } from './ModelMenu.tsx'
+import { MODEL_LOGOS, type OwnChoice } from './ModelMenu.tsx'
 
 /** What every message box of the window connects an account with. */
 export interface ConnectWith {
@@ -46,8 +46,7 @@ export interface ConnectWith {
 /** `null` where the screens around a box connect none, like in a test of one. */
 export const Connecting = createContext<ConnectWith | null>(null)
 
-/** Why a box has no account to choose, see `noAccount`. */
-type Missing = 'none' | 'out'
+type Only = OwnChoice['only']
 
 /**
  * Connects an account in the message box itself, as the owner asked on 2026-12-28: who has none yet sees no models that
@@ -56,12 +55,15 @@ type Missing = 'none' | 'out'
  */
 export function useConnectHere({
   asks,
+  only,
   written,
   focus,
   onConnected,
 }: {
   /** The box shows an account and has none now. */
   asks: boolean
+  /** The one agent whose accounts work here, and why not the others, like for Vecdo Bot itself. */
+  only: Only | undefined
   /** There are words in the box. */
   written: boolean
   /** Gives the keys back to the words. */
@@ -81,7 +83,10 @@ export function useConnectHere({
   strip: ReactNode
 } {
   const connecting = useContext(Connecting)
-  const missing = asks && connecting ? noAccount(connecting.accounts) : null
+  const accounts = (connecting?.accounts ?? []).filter(
+    ({ family, kind }) => !only || (family === only.family && kind === 'login'),
+  )
+  const missing = asks && connecting ? noAccount(accounts) : null
   const connect = useConnect(connecting?.client ?? null)
   const signIns = useSignIns(connecting?.client ?? null)
   const button = useRef<HTMLButtonElement>(null)
@@ -120,17 +125,19 @@ export function useConnectHere({
   }, [done])
 
   const waits = (connect !== null && connect.step !== 'failed' && !done) || (!connect && signIns.length > 0)
+  const out = missing === 'out' ? signedOut(accounts) : []
   return {
     missing: missing !== null,
     open: () => setOpen(true),
     send: () => (waits ? setNudges(nudges + 1) : setOpen(true)),
     button: missing && (
       <>
-        <ConnectButton ref={button} missing={missing} open={open} onClick={() => setOpen(!open)} />
+        <ConnectButton ref={button} out={out} only={only} open={open} onClick={() => setOpen(!open)} />
         {open && (
           <ConnectMenu
             anchor={button}
-            missing={missing}
+            out={out}
+            only={only}
             written={written}
             onBegin={onBegin}
             onClose={() => {
@@ -157,16 +164,18 @@ const Logo = ({ family }: { family: Family }) => (
 /** That there is no account, with the agents that one can be connected of, or whose account is signed out. */
 function ConnectButton({
   ref,
-  missing,
+  out,
+  only,
   open,
   onClick,
 }: {
   ref: Ref<HTMLButtonElement>
-  missing: Missing
+  /** The accounts that are signed out, when there are some. */
+  out: Account[]
+  only: Only | undefined
   open: boolean
   onClick: () => void
 }) {
-  const out = signedOut(useContext(Connecting)?.accounts ?? [])
   const [first] = out
   return (
     <button
@@ -177,7 +186,7 @@ function ConnectButton({
       aria-expanded={open}
       onClick={onClick}
     >
-      {missing === 'out' && first ? (
+      {first ? (
         <>
           <Tile name={first.label} family={first.family} />
           <span className={styles.name}>{out.length === 1 ? first.label : `${out.length} accounts`}</span>
@@ -186,7 +195,7 @@ function ConnectButton({
       ) : (
         <>
           <span className={styles.logos}>
-            {AGENTS.map((family) => (
+            {AGENTS.filter((family) => !only || family === only.family).map((family) => (
               <Logo key={family} family={family} />
             ))}
           </span>
@@ -204,13 +213,16 @@ function ConnectButton({
  */
 function ConnectMenu({
   anchor,
-  missing,
+  out,
+  only,
   written,
   onBegin,
   onClose,
 }: {
   anchor: RefObject<HTMLElement | null>
-  missing: Missing
+  /** The accounts that are signed out, when there are some. */
+  out: Account[]
+  only: Only | undefined
   written: boolean
   /** An account is connected from here, by the id of the connect. */
   onBegin: (id: string) => void
@@ -249,11 +261,10 @@ function ConnectMenu({
   const agentRow = (family: AgentFamily): MenuRow => {
     const agent = agents?.find((one) => one.family === family)
     const login = takesOwnLogin(accounts, family) ? agent?.defaultLogin : null
+    const row = { key: family, icon: MODEL_LOGOS[family], iconColour: logoColour(family), name: FAMILY_NAMES[family] }
+    if (only && only.family !== family) return { ...row, disabled: true, note: only.why }
     return {
-      key: family,
-      icon: MODEL_LOGOS[family],
-      iconColour: logoColour(family),
-      name: FAMILY_NAMES[family],
+      ...row,
       note: login?.signedIn
         ? `Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`
         : [NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`]
@@ -262,7 +273,6 @@ function ConnectMenu({
       onPick: () => connect(family),
     }
   }
-  const out = missing === 'out' ? signedOut(accounts) : []
   // Antigravity has one login for the whole computer, so there is never another one beside it.
   const offered = AGENTS.filter((family) => family !== 'antigravity' || !out.some((a) => a.family === family))
   const sections: MenuSection[] = [
@@ -272,18 +282,21 @@ function ConnectMenu({
       heading:
         out.length > 0
           ? 'Or connect another account'
-          : written
-            ? 'Connect an account to send your message. It stays in the box.'
-            : 'Connect an account that you have. One is enough.',
+          : only
+            ? 'Connect an account. Then tick it in Settings › Vecdo Bot.'
+            : written
+              ? 'Connect an account to send your message. It stays in the box.'
+              : 'Connect an account that you have. One is enough.',
       searched: false,
       rows: offered.map(agentRow),
     },
-    {
+  ]
+  if (!only)
+    sections.push({
       key: 'key',
       searched: false,
       rows: [{ key: 'key', icon: iconKey, name: 'Use an API key…', onPick: () => openAccounts(true) }],
-    },
-  ]
+    })
   return <Menu anchor={anchor} width={340} sections={sections} onClose={onClose} />
 }
 
@@ -340,7 +353,8 @@ function Steps({
       <div className={styles.line}>
         <Icon src={iconDone} size={12} colour="var(--status-done)" />
         <p className={styles.words}>
-          <strong className={styles.strong}>{name} is connected.</strong> {written && 'Your message is ready to send.'}
+          <strong className={styles.strong}>{name} is connected.</strong>{' '}
+          {written && !missing && 'Your message is ready to send.'}
         </p>
       </div>
     )

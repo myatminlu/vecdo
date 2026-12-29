@@ -81,6 +81,8 @@ export interface ModelChoice {
   key: string
   family: Family
   model: Model
+  /** What the menu is for cannot use it, like Vecdo Bot itself one that is no Opus: it is seen there, and not chosen. */
+  barred?: true
 }
 
 const FAMILIES: Family[] = ['claude', 'codex', 'antigravity', 'echo']
@@ -129,9 +131,23 @@ export function menuOf(
   return { main, more: models.filter((model) => !main.includes(model)) }
 }
 
+/**
+ * The models of a menu for something that can use only some of them (`offered`), like Vecdo Bot itself: the same list in
+ * the same order as in a chat, each with the efforts that it can work with there, and the others barred.
+ */
+export function modelsFor(accounts: Account[], order: string[], offered?: Account[]): ModelChoice[] {
+  const all = modelChoices(accounts, order)
+  if (!offered) return all
+  const able = new Map(modelChoices(offered, order).map((model) => [model.key, model]))
+  return all.map((model) => able.get(model.key) ?? { ...model, barred: true })
+}
+
 /** The models of the menu, for its shortcuts and its order. */
-export const shownModels = (accounts: Account[], settings: Pick<Settings, 'modelOrder' | 'menuModels'>) =>
-  menuOf(modelChoices(accounts, settings.modelOrder), settings.menuModels, undefined).main
+export const shownModels = (
+  accounts: Account[],
+  settings: Pick<Settings, 'modelOrder' | 'menuModels'>,
+  offered?: Account[],
+) => menuOf(modelsFor(accounts, settings.modelOrder, offered), settings.menuModels, undefined).main
 
 /**
  * The shortcut of a place in the menu. The first nine have one on a Mac, and it never chooses a model by itself. Elsewhere
@@ -219,7 +235,7 @@ export function effortFor(model: Model, remembered: Effort | undefined): Effort 
 /**
  * The choice when the user picks a model: the same account while it runs the model, else the login of its agent with
  * the most left. Never an API key, which costs money and is only used when the user picks it. `null` when no login of
- * the agent can run it, so that the user picks an account first.
+ * the agent can run it, so that the user picks an account first, and for one that is barred.
  */
 export function pickModel(
   current: Choice | null,
@@ -227,6 +243,7 @@ export function pickModel(
   choice: ModelChoice,
   remembered: Effort | undefined,
 ): Choice | null {
+  if (choice.barred) return null
   const effort = effortFor(choice.model, remembered)
   if (current && offers(current.account, choice)) return { account: current.account, model: choice.model.id, effort }
   const [login] = loginsByLeft(accounts, choice.family, choice.model.id).filter((a) => offers(a, choice))
