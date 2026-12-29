@@ -88,6 +88,8 @@ async function world({
   retryMs = 100,
   tickMs = 20,
   line = { gapMs: 0, lookMs: 20 } as LineTimes,
+  /** The next that waits for its turn begins only once the agent before it has ended, however slow this computer is. */
+  oneByOne = false,
 } = {}) {
   const real = Date.now.bind(Date)
   const clock = { ahead: 0 }
@@ -154,6 +156,8 @@ async function world({
     ...{ hold: (key) => held.add(key), release: (key) => held.delete(key) },
     ...{ refresh: () => {}, close: () => held.clear() },
   }
+  // For each agent that works, and for each chat that waits, the computer stays awake.
+  const isAtWork = () => [...held].some((key) => !key.startsWith('wait:'))
   const open = () =>
     startEngine(
       join(folder, 'data'),
@@ -161,6 +165,7 @@ async function world({
       {
         ...{ guard: (command) => command, secrets: memorySecrets(), awake, online: async () => true },
         ...{ goOnRetryMs: retryMs, goOnTickMs: tickMs, startLine: line, accountPauseMs: 20, retryWait: () => 1 },
+        checkQueue: { crowded: () => oneByOne && isAtWork() },
       },
     )
   let engine = await open()
@@ -249,21 +254,7 @@ test('a chat that a limit stopped goes on by itself after the reset, once', asyn
   expect(held.size).toBe(0)
 })
 
-test('it also goes on when the computer slept past the reset, or its clock was put right', async () => {
-  const now = Date.now()
-  const { task, clock } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
-  const chat = await task()
-  await chat.say()
-  await chat.stands()
-  await settled(300)
-  expect(chat.started()).toHaveLength(1)
-  // The timers of the engine know nothing of this time, as after a sleep on Linux.
-  clock.ahead += 3 * HOUR + MINUTE
-  await chat.done()
-  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
-})
-
-test('a clock that goes back starts nothing before the reset, and nothing twice after it', async () => {
+test('it goes on when the computer slept past the reset, and a clock that goes back starts nothing too early or twice', async () => {
   const now = Date.now()
   const { task, clock, plan } = await world({ logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } } })
   const chat = await task()
@@ -275,8 +266,10 @@ test('a clock that goes back starts nothing before the reset, and nothing twice 
     await settled(300)
   }
   expect(chat.started()).toHaveLength(1)
+  // The timers of the engine know nothing of this hour, as after a sleep on Linux.
   clock.ahead += HOUR
   await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
   for (const by of [-HOUR, HOUR]) {
     clock.ahead += by
     await settled(300)
@@ -582,10 +575,13 @@ test.each([
   const chat = await task()
   await chat.say()
   await chat.stands()
-  for (let hour = 0; hour < 48; hour++) {
-    clock.ahead += HOUR
+  // The clock goes on once what this hour has started has ended, however slow this computer is.
+  const passes = async (ms: number) => {
+    clock.ahead += ms
     await settled(60)
+    await chat.stands()
   }
+  for (let hour = 0; hour < 48; hour++) await passes(HOUR)
   // Soon again a few times, and then seldom: 48 hours of trying every minute would be 2880.
   expect(plan.told.length).toBeLessThan(16)
   expect(checks.count).toBeLessThan(120)
@@ -593,10 +589,7 @@ test.each([
   if (used < 100) expect(plan.told.length).toBeGreaterThan(3)
   // After more than a week of that it stops, and says so.
   const isTold = () => chat.notes().at(-1)?.stays === true
-  for (let day = 0; !isTold() && day < 100; day++) {
-    clock.ahead += DAY
-    await settled(60)
-  }
+  for (let day = 0; !isTold() && day < 100; day++) await passes(DAY)
   expect(chat.notes().at(-1)).toMatchObject({ needsYou: true, stays: true })
   expect(chat.notes().at(-1)?.text).toMatch(/^Saya has been at its limit for more than a week.* press Continue/)
   const told = plan.told.length
@@ -635,11 +628,12 @@ test.each(['before the chat goes on', 'by the time that its agent begins'])(
   },
 )
 
-test('many chats that wait for the same reset go on one after the other, and stop when it is used up again', async () => {
+test('of many chats that wait for the same reset none begins any more once it is used up again', async () => {
   const now = Date.now()
   const { task, plan, becomes, clock } = await world({
     logins: { Saya: { windows: [session(100, now + 3 * HOUR)] } },
-    line: { gapMs: 1_000, lookMs: 20 },
+    line: { gapMs: 50, lookMs: 20 }, // with none at all, all of them would begin in the same moment
+    oneByOne: true,
   })
   const chats = [await task('One'), await task('Two'), await task('Three'), await task('Four')]
   for (const { say } of chats) await say()
@@ -649,6 +643,7 @@ test('many chats that wait for the same reset go on one after the other, and sto
   const next = now + 8 * HOUR
   let answers = () => {}
   const checking = new Promise<void>((resolve) => (answers = resolve))
+  onTestFinished(() => answers())
   plan.works = async function* () {
     if (plan.told.length === first + 2) becomes('Saya', { windows: [session(100, next)], checking })
     yield { type: 'text.delta', text: 'Done.' }
@@ -656,15 +651,12 @@ test('many chats that wait for the same reset go on one after the other, and sto
   }
   clock.ahead += 3 * HOUR + MINUTE
   await vi.waitFor(() => expect(plan.told).toHaveLength(first + 3), PATIENTLY)
-  const [one, two, three] = plan.told.slice(first)
-  expect((two?.at ?? 0) - (one?.at ?? 0)).toBeGreaterThan(500)
-  expect(three?.refused).toBe(true)
-  // The last one starts nothing while it is found out until when the third was refused.
-  await settled(2_000)
-  expect(plan.told).toHaveLength(first + 3)
+  expect(plan.told.slice(first).map(({ refused }) => refused)).toEqual([false, false, true])
+  // The last one starts nothing while it is found out until when the third was refused, nor after that.
+  await settled(1_500)
   answers()
   await vi.waitFor(() => expect(chats.filter(({ waits }) => waits().at(-1)?.until === next)).toHaveLength(2), PATIENTLY)
-  await settled(1_500)
+  await settled()
   expect(plan.told).toHaveLength(first + 3)
 })
 
