@@ -87,10 +87,13 @@ export interface ReviewStep {
   unseen?: string
 }
 
-/** A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. */
+/**
+ * A message that the user wrote while the agent worked. `unread`: the turn ended before the agent took it in. `sending`:
+ * any message, before the engine has it.
+ */
 export interface Added {
   id: string
-  state: 'waiting' | 'read' | 'unread'
+  state: 'waiting' | 'read' | 'unread' | 'sending'
 }
 
 /** One thing in the chat, in the order it happened. */

@@ -13,8 +13,11 @@ import { type Block, seqOf } from './transcript.ts'
 export type FamilyEvent =
   /** What it said at the end of a turn. */
   | { kind: 'said'; text: string }
-  /** A message to it, from the user or from the agent of the main chat, with the one that it replies to. */
-  | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote }
+  /**
+   * A message to it, from the user or from the agent of the main chat, with the one that it replies to. `sending`: the
+   * engine does not have it yet.
+   */
+  | { kind: 'to'; text: string; by: Quote['who']; quote?: Quote; sending?: boolean }
   /** What Vecdo told it that the user lets it do from their list of what was set aside, see `letDoLine`. */
   | { kind: 'letDo'; text: string }
   /** A question that waits for the user, with its place among all that wait in the main chat. */

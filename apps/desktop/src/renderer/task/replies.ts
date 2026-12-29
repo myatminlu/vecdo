@@ -8,8 +8,15 @@ import type { Block } from './transcript.ts'
 /** How much of a message the composer keeps to show. The engine quotes it from its own database, all of it. */
 const SHOWN = 1_000
 
+/** Whether it is a message that the engine does not have yet. */
+const isSending = (block: Block): boolean =>
+  block.type === 'user'
+    ? block.added?.state === 'sending'
+    : block.type === 'member' && block.line.kind === 'to' && block.line.sending === true
+
 /** A message, from the block that shows it. `null`: nobody said anything there that one could reply to. */
 export function quoteOfBlock(block: Block, chatId: string): Quote | null {
+  if (isSending(block)) return null
   if (block.type === 'text') {
     const text = wordsOfAnswer(block.text)
     return text ? { chatId, seq: Number(block.key), who: 'agent', at: block.at ?? 0, text: text.slice(0, SHOWN) } : null

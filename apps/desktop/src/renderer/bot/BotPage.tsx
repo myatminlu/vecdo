@@ -15,9 +15,10 @@ import { isLow } from '../accounts/plan.ts'
 import { lessMotion } from '../appearance/prefs.ts'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer, type Picker } from '../composer/Composer.tsx'
-import { outgoing } from '../composer/chips.ts'
+import { keptFile, outgoing } from '../composer/chips.ts'
 import { useDraft, useDraftReply } from '../composer/drafts.ts'
 import { focusComposer, hasWords } from '../composer/MessageEditor.tsx'
+import { hasMessage, send as sendAway, usePressOnce, useSending } from '../composer/sending.ts'
 import { adviceForDecision } from '../decider/plan.ts'
 import type { LogPart } from '../decisions/plan.ts'
 import { bridge } from '../engine.ts'
@@ -39,6 +40,7 @@ import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../ta
 import { LatestTab } from '../task/LatestTab.tsx'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
 import { useNames } from '../task/names.ts'
+import { sendingBlocks } from '../task/on-its-way.ts'
 import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
@@ -346,12 +348,18 @@ function BotChat({
   const blocks = useMemo(() => blocksAfter(transcript(known), start), [known, start])
   const worked = useMemo(() => workOf(known), [known])
 
-  const [text, setText] = useDraft(`chat:${chatId}`)
+  const draftKey = `chat:${chatId}`
+  const [text, setText] = useDraft(draftKey)
   /** The message that the next one replies to. */
-  const [reply, setReply] = useDraftReply(`chat:${chatId}`)
+  const [reply, setReply] = useDraftReply(draftKey)
+  // What the user sent and the engine does not have yet stands at the end already.
+  const { sending, problem: notSent } = useSending(draftKey, ({ id }) => (read.opened ? hasMessage(events, id) : null))
+  const withSending = useMemo(
+    () => (sending.length > 0 ? [...blocks, ...sendingBlocks(sending)] : blocks),
+    [blocks, sending],
+  )
+  const pressOnce = usePressOnce()
   const [problem, setProblem] = useState<string | null>(null)
-  const [sending, setSending] = useState(false)
-  const turnId = useRef<string | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
@@ -430,7 +438,7 @@ function BotChat({
     if (box && following.current) box.scrollTop = box.scrollHeight
     readAhead()
     if (following.current) state.cut(chatId)
-  }, [blocks, decision?.id, showedFor, folded, asides])
+  }, [withSending, decision?.id, showedFor, folded, asides])
   /** The user decided something of the list here, which then says what became of it. */
   const [decidedHere, setDecidedHere] = useState(false)
   const listed = asides > 0 || decidedHere
@@ -441,7 +449,7 @@ function BotChat({
   const card = useRef<HTMLElement>(null)
   useBeginsAt(scroller, following, card, { ...happened, ready: blocks.length > 0 || chat?.lastSeq === 0 })
   useReportBegins(scroller, following, lastReportOf(blocks), happened.away !== null && !happened.folded)
-  const nothing = blocks.length === 0 && events.length === 0 && chat?.lastSeq === 0
+  const nothing = withSending.length === 0 && events.length === 0 && chat?.lastSeq === 0
   const empty = nothing && !listed && !happened.away && goals.length === 0
 
   const toLatest = () => {
@@ -480,26 +488,23 @@ function BotChat({
     following.current = true
     happened.fold(true)
   }
-  const send = async () => {
+  const send = () => {
     const message = outgoing(text)
-    if (!message.words || sending) return
+    if (!message.words) return
     const [gone] = goneIn(text, mentions.find)
     if (gone) return setProblem(`“${gone}” is not in Vecdo any more. Take it out of the message, or pick another one.`)
     setProblem(null)
-    setSending(true)
-    turnId.current ??= crypto.randomUUID()
-    try {
+    if (!pressOnce()) return
+    following.current = true
+    const { folded, fold } = happened
+    fold(true)
+    const went = sendAway(draftKey, { text, reply, about: null, to: null }, async (id) => {
       // A choice that was just made counts for this message already.
       await choosing.current
-      await say(turnId.current, message, null, reply, true)
-      turnId.current = null
-      setText('')
-      setReply(null)
-    } catch (error) {
-      setProblem(messageOf(error))
-    } finally {
-      setSending(false)
-    }
+      await say(id, message, null, reply, true)
+    })
+    // Not sent: they still see all of what happened.
+    void went.then((sent) => sent || folded || fold(false))
   }
   const answer = (words: string): Promise<boolean> =>
     decision
@@ -545,7 +550,11 @@ function BotChat({
     if (chat) onOpenTask(chat.workspaceId)
   }
   const openRef = useCallback((ref: Reference) => opens.current(ref), [])
-  const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  const readAttachment = useCallback(
+    // Of a message on its way the engine does not have the files yet.
+    async (id: string) => keptFile(id) ?? (await client.request('attachment.read', { id })),
+    [client],
+  )
   // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
   const beginReply = useSteady((quote: Quote) => {
@@ -642,7 +651,7 @@ function BotChat({
           <Earlier more={start > 0} {...earlier} onRead={() => void state.earlier(chatId)} />
           <KeepsPlace box={scroller} of={chatId} first={blocks[0]?.key}>
             <Conversation
-              blocks={blocks}
+              blocks={withSending}
               nameOf={nameOf}
               turn={turn}
               onStop={stop}
@@ -724,7 +733,7 @@ function BotChat({
             <Composer
               text={text}
               onText={setText}
-              draftKey={`chat:${chatId}`}
+              draftKey={draftKey}
               placeholder={
                 running
                   ? 'Tell it more while it works'
@@ -736,8 +745,7 @@ function BotChat({
               left={next ? leftNow(next.account, next.model).left : null}
               low={next ? isLow(next.account, next.model) : false}
               running={running}
-              sending={sending}
-              onSend={() => void send()}
+              onSend={send}
               onStop={stop}
               chips={chips}
               mentions={mentions}
@@ -749,7 +757,7 @@ function BotChat({
                       ...{ model: next.model, context: null, accounts: picker.accounts, settings: picker.settings },
                       onSendWith: (account) => {
                         choose({ accountId: account.id, model: next.model, effort: next.effort })
-                        void send()
+                        send()
                       },
                     }
                   : undefined
@@ -778,7 +786,11 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {(problem ?? choiceProblem) && <p className={styles.problem}>{problem ?? choiceProblem}</p>}
+        {(problem ?? choiceProblem ?? notSent) && (
+          <p className={styles.problem} role="alert">
+            {problem ?? choiceProblem ?? notSent}
+          </p>
+        )}
       </div>
     </div>
   )
