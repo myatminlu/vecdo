@@ -7,7 +7,7 @@ import type { DockerHands, DockerNow } from '../src/project-services.ts'
 export const container = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
-  ...{ rights: null, sees: [] },
+  ...{ rights: null, sees: [], built: false, known: false },
   ...more,
 })
 

@@ -9,6 +9,7 @@ import {
   type ProjectFolder,
   type ServiceContainer,
   serviceContainersIn,
+  type Wanted,
 } from '../src/project-containers.ts'
 import { keepFromAgents } from '../src/secret-paths.ts'
 import { temporaryFolder } from './helpers.ts'
@@ -27,12 +28,14 @@ const FOLDERS: ProjectFolder[] = [
 const made = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
-  ...{ rights: null, sees: [] },
+  ...{ rights: null, sees: [], built: false, known: false },
   ...more,
 })
 const running = { status: 'running' }
+/** All services of the shop, for no task. */
+const SHOP: Wanted = { project: 'shop', task: null, ports: null, code: [] }
 const pick = (all: ServiceContainer[], task: string | null = 'cart', ports: number[] | null = null) => {
-  const { start, running: up, taken } = choose(all, FOLDERS, { project: 'shop', task, ports })
+  const { start, running: up, taken } = choose(all, FOLDERS, { project: 'shop', task, ports, code: [] })
   return {
     start: start.map(({ name }) => name),
     running: up.map(({ name }) => name),
@@ -91,7 +94,7 @@ test('one that reaches more than its project only the user starts, and the other
     made('proxy', { rights: 'a privileged container' }),
   ]
   expect(pick(all).start).toEqual(['postgres', 'api'])
-  const { left, start } = choose(all, FOLDERS, { project: 'shop', task: 'cart', ports: [4566] })
+  const { left, start } = choose(all, FOLDERS, { ...SHOP, task: 'cart', ports: [4566] })
   expect(left.map(({ name, why }) => `${name}: ${why}`)).toEqual([
     'localstack: a container with the socket of Docker, which reaches everything of this computer',
     'proxy: a privileged container',
@@ -102,11 +105,42 @@ test('one that reaches more than its project only the user starts, and the other
   expect(pick(on).running).toEqual(['localstack'])
 })
 
+test('one that runs the code of the project itself is not started, so that no check tests that one', () => {
+  const search = { folder: '/work/shop/search/infra', compose: { project: 'search', service: 'web' } }
+  const all = [
+    // Built here too, and a database all the same.
+    made('postgres', { ports: [55432], built: true, known: true }),
+    made('web', { ports: [3000], built: true }),
+    // Its image has another name, so only its compose file tells it.
+    made('api', { ports: [4000] }),
+    made('docs', { ports: [5000], sees: ['/dev/shop'] }),
+    made('proxy', { ports: [8080], needs: ['web'] }),
+    made('mail', { ports: [51025], sees: ['/dev/shop/infra/mail.conf'] }),
+    made('admin', { ports: [3001], built: true, ...running }),
+    // It waits for the code, and is a cache all the same, which starts without that.
+    made('cache', { ports: [56379], needs: ['web'], known: true }),
+    // Of another task, which nobody asked for.
+    made('search-web', { ports: [3002], built: true, ...search }),
+    // It has the whole computer in it, which is another reason.
+    made('watcher', { ports: [9100], sees: ['/'] }),
+  ]
+  const of = (ports: number[] | null, containers = all) => {
+    const { start, left, code } = choose(containers, FOLDERS, { ...SHOP, ports, code: ['api', 'postgres'] })
+    return [start, left, code].map((some) => some.map(({ name }) => name))
+  }
+  expect(of(null)).toEqual([['postgres', 'mail', 'cache'], ['watcher'], ['web', 'api', 'docs', 'proxy', 'admin']])
+  // A check hears nothing of them, and a port of theirs is none of a service that is missing.
+  expect(of([55432])).toEqual([['postgres', 'mail', 'cache'], ['watcher'], []])
+  for (const port of [3000, 3001, 4000, 5000, 8080]) expect(of([port]), String(port)).toEqual([[], [], []])
+  // Where the user's own folder has nothing else, the services count that another task brought.
+  const others = [made('web', { ports: [3000], built: true }), made('search-db', { ports: [5432], ...search })]
+  expect(of(null, others)).toEqual([['search-db'], [], ['web']])
+})
+
 test('of this computer it sees only its project, ordinary folders of the user and the clock', () => {
   const home = homedir()
   const why = (path: string) =>
-    choose([made('db', { ports: [5432], sees: [path] })], FOLDERS, { project: 'shop', task: null, ports: null }).left[0]
-      ?.why
+    choose([made('db', { ports: [5432], sees: [path], known: true })], FOLDERS, SHOP).left[0]?.why
   for (const path of ['/dev/shop', '/dev/shop/data/pg', '/work/shop/search', '/etc/localtime', join(home, 'pgdata')]) {
     expect(why(path), path).toBeUndefined()
   }
@@ -130,7 +164,7 @@ test('a link in the folder of a task that leads out of it counts by where it lea
   const own: ProjectFolder[] = [{ project: 'shop', task: 'cart', path: folder }]
   const left = (name: string) =>
     choose([made('db', { ports: [5432], folder, sees: [join(folder, name)] })], own, {
-      ...{ project: 'shop', task: 'cart', ports: null },
+      ...{ ...SHOP, task: 'cart' },
     }).left.length
   expect([left('data'), left('not-there-yet'), left('out'), left('out/more')]).toEqual([0, 0, 1, 1])
 })
@@ -182,7 +216,7 @@ test('the services that the worktrees of a project share are found, whichever of
 })
 
 test('it reads what Docker says, and asks for no settings of what runs inside', () => {
-  expect(CONTAINER_FIELDS).not.toMatch(/Env|Cmd|Args|\.Config}}/)
+  expect(CONTAINER_FIELDS).not.toMatch(/Env|Cmd|Args|Entrypoint|\.Config}}/)
   const id = 'a'.repeat(64)
   const line = JSON.stringify([
     id,
@@ -214,13 +248,31 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
       ...{ id, name: 'shop-postgres-1', status: 'exited', health: 'unhealthy', exitCode: 255 },
       ...{ finishedAt: Date.parse('2026-12-29T16:40:00.5Z'), ports: [55432], task: 'cart', project: 'shop' },
       ...{ folder: '/dev/shop/infra', compose: { project: 'shop', service: 'postgres' }, once: false, needs: ['disk'] },
-      ...{ rights: null, sees: [] },
+      ...{ rights: null, sees: [], built: false, known: true },
     },
     {
       ...{ id: 'b'.repeat(64), name: 'x', status: '', health: null, exitCode: 0, finishedAt: 0, ports: [] },
       ...{ task: null, project: null, folder: null, compose: null, once: false, needs: [], rights: null, sees: [] },
+      ...{ built: false, known: false },
     },
   ])
+})
+
+test('it reads whether compose built the image of a container, and whether something known listens in it', () => {
+  const read = (image: string, ports: string[] = [], exposed: string[] = []) => {
+    const labels = { 'com.docker.compose.project': 'shop', 'com.docker.compose.service': 'web' }
+    const of = (all: string[], to: unknown) => Object.fromEntries(all.map((port) => [port, to]))
+    const host = { PortBindings: of(ports, [{ HostPort: '8000' }]) }
+    const line = ['a'.repeat(64), '/x', null, host, labels, [], image, of(exposed, {})]
+    const [one] = serviceContainersIn(JSON.stringify(line))
+    return [one?.built, one?.known]
+  }
+  for (const image of ['shop-web', 'shop_web', 'shop-web:latest']) expect(read(image), image).toEqual([true, false])
+  for (const image of ['nginx:1', 'shop-web-base', 'ghcr.io/me/shop-web', '']) expect(read(image)[0], image).toBe(false)
+  expect(read('shop-web', ['3000/tcp'], ['3000/tcp'])).toEqual([true, false])
+  expect(read('shop-web', ['5432/tcp'])).toEqual([true, true])
+  // One that no port of this computer leads to, but another service of its group.
+  expect(read('shop-web', [], ['6379/tcp'])).toEqual([true, true])
 })
 
 test('it reads which rights of the system a container has, and what it sees of this computer', () => {

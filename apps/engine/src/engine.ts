@@ -614,7 +614,10 @@ export async function startEngine(
         files: async (projectId) => {
           const { path, repositories } = store.getProject(projectId)
           const all = await Promise.all([path, ...repositories].map((folder) => serviceFiles(folder)))
-          return { ports: all.flatMap(({ ports }) => ports), compose: all.some(({ compose }) => compose) }
+          return {
+            ...{ ports: all.flatMap(({ ports }) => ports), code: all.flatMap(({ code }) => code) },
+            compose: all.some(({ compose }) => compose),
+          }
         },
       })
     : null

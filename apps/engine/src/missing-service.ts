@@ -91,19 +91,55 @@ function publishedIn(entry: unknown): number[] {
   return Array.from({ length: last - first + 1 }, (_, n) => first + n)
 }
 
-/** The ports of this computer that a compose file gives to its services. Only read: nothing in it runs. */
-export function composePortsIn(text: string): number[] {
+/**
+ * The ports in a container by which it is known as something that a project uses, whoever made its image: mail (1025),
+ * SQL Server, Oracle, MySQL, NATS, Postgres, RabbitMQ, Redis, Neo4j, ClickHouse, Cassandra, Kafka, Elasticsearch,
+ * memcached, CockroachDB and MongoDB.
+ */
+const KNOWN = [1025, 1433, 1521, 3306, 4222, 5432, 5672, 6379, 7687, 8123, 9042, 9092, 9200, 11211, 26257, 27017]
+/** Whether one of these ports is known, as Docker and compose write them: 5432, "5432/tcp" or "55432:5432". */
+export const isKnownInside = (ports: readonly unknown[]): boolean =>
+  ports.some((port) => KNOWN.includes(Number(/(\d+)(?:\/\w+)?$/.exec(String(port).slice(-20))?.[1])))
+
+/** A service in a compose file. */
+export interface ComposeService {
+  name: string
+  /** The ports of this computer that lead to it. */
+  ports: number[]
+  /**
+   * It runs the code of the project itself, or needs one that does, like a proxy before it: its image is built here, or
+   * a whole folder is in it from where the file is. What is known by its port is none, like a database with more in it.
+   */
+  code: boolean
+}
+
+/** A whole folder in `volumes`: the one of the file or one above it, like ".:/app" or "../..". */
+const WHOLE = /^(?:\$\{?PWD\}?\/?|(?:\.{1,2}(?:\/|(?=:|$)))+)(?=:|$)/
+const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : [])
+
+/** The services in a compose file. Only read: nothing in it runs. */
+export function composeServicesIn(text: string): ComposeService[] {
   let file: unknown
   try {
-    file = parse(text, { maxAliasCount: 50 })
+    file = parse(text, { maxAliasCount: 50, merge: true })
   } catch {
     return []
   }
   const services = (file as { services?: unknown } | null)?.services
   if (!services || typeof services !== 'object') return []
-  const entries = Object.values(services).flatMap((service) => {
-    const ports = (service as { ports?: unknown } | null)?.ports
-    return Array.isArray(ports) ? (ports as unknown[]) : []
+  const all = Object.entries(services).map(([name, service]) => {
+    const { build, depends_on, expose, ports, volumes } = (service ?? {}) as Record<string, unknown>
+    const inside = listOf(ports).map((entry) => (entry as { target?: unknown } | null)?.target ?? entry)
+    const from = listOf(volumes).map((entry) => (entry as { source?: unknown } | null)?.source ?? entry)
+    return {
+      ...{ name, ports: [...new Set(listOf(ports).flatMap(publishedIn))] },
+      known: isKnownInside([...inside, ...listOf(expose)]),
+      built: build != null || from.some((entry) => WHOLE.test(String(entry))),
+      needs: Array.isArray(depends_on) ? depends_on : Object.keys(depends_on ?? {}),
+    }
   })
-  return [...new Set(entries.flatMap(publishedIn))].sort((a, b) => a - b)
+  const code = new Set(all.filter(({ built, known }) => built && !known))
+  // Those that are added on the way are looked at too.
+  for (const { name } of code) for (const one of all) if (!one.known && one.needs.includes(name)) code.add(one)
+  return all.map((one) => ({ name: one.name, ports: one.ports, code: code.has(one) }))
 }

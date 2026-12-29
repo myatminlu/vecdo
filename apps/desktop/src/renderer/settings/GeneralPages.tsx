@@ -218,7 +218,7 @@ export function GeneralPage({
               <SettingsRow
                 wrap
                 name="Open Docker when work needs it"
-                detail="When a check or a task needs it and it is closed, Vecdo opens it and starts the containers of that project that are stopped. It installs, updates and removes nothing. Off: such a check counts as not tested."
+                detail="When a check or a task needs it and it is closed, Vecdo opens it and starts what the project uses in it, like its database. It installs, updates and removes nothing. Off: such a check counts as not tested."
                 control={
                   <Toggle
                     on={docker.opens}

@@ -225,14 +225,18 @@ test('the files of a project say which ports its services have, and nothing of a
     ].join('\n'),
   )
   writeFileSync(join(root, '.env.example'), 'DATABASE_URL=postgres://localhost:1234/x')
-  const { ports, compose: inDocker } = await serviceFiles(root)
+  // The code of the project itself, whose port is of no service in whatever file it stands.
+  const web = (what: string) => `services:\n  web:\n    ${what}\n    ports: ['3000:3000']\n`
+  writeFileSync(join(root, 'compose.yaml'), web('build: .'))
+  writeFileSync(join(root, 'compose.prod.yaml'), web('image: shop/web'))
+  const { ports, compose: inDocker, code } = await serviceFiles(root)
   expect(ports.toSorted((a, b) => a - b)).toEqual([6379, 7000, 27017, 55432, 55433])
-  expect(inDocker).toBe(true)
-  expect(await serviceFiles(join(root, 'nothing'))).toEqual({ ports: [], compose: false })
+  expect([inDocker, code]).toEqual([true, ['web']])
+  expect(await serviceFiles(join(root, 'nothing'))).toEqual({ ports: [], compose: false, code: [] })
   // A database that runs without Docker. The compose file of a package says nothing of the project.
   const other = temporaryFolder()
   mkdirSync(join(other, 'node_modules', 'other'), { recursive: true })
   writeFileSync(join(other, 'node_modules', 'other', 'compose.yml'), compose('7001'))
   writeFileSync(join(other, '.env'), 'REDIS_URL=redis://localhost')
-  expect(await serviceFiles(other)).toEqual({ ports: [6379], compose: false })
+  expect(await serviceFiles(other)).toEqual({ ports: [6379], compose: false, code: [] })
 })

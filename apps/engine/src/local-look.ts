@@ -11,7 +11,7 @@ import {
 } from './databases.ts'
 import { type DatabaseAt, takenByTool } from './databases-taken.ts'
 import { PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
-import { composePortsIn } from './missing-service.ts'
+import { composeServicesIn } from './missing-service.ts'
 import { isInside, program, systemProgram } from './platform.ts'
 import { execFile } from './processes.ts'
 
@@ -255,6 +255,8 @@ export interface ServiceFiles {
   ports: number[]
   /** It has a compose file, so what is missing can be in Docker. */
   compose: boolean
+  /** The services in these files that run the code of the project itself, whose ports are not among the others. */
+  code: string[]
 }
 
 /** Looks through the first folders of a project for its services. Of its env files nothing but ports leaves this module. */
@@ -270,8 +272,11 @@ export async function serviceFiles(root: string): Promise<ServiceFiles> {
       return port ? [port] : []
     }),
   )
-  const ofCompose = compose.flatMap((file) => composePortsIn(readSmall(join(root, file)) ?? ''))
-  return { ports: [...new Set([...ofDatabases, ...ofCompose])], compose: compose.length > 0 }
+  const services = compose.flatMap((file) => composeServicesIn(readSmall(join(root, file)) ?? ''))
+  // By the name: another file of the same project can take the image that the first one builds.
+  const code = new Set(services.filter((one) => one.code).map(({ name }) => name))
+  const ofCompose = services.filter(({ name }) => !code.has(name)).flatMap(({ ports }) => ports)
+  return { ports: [...new Set([...ofDatabases, ...ofCompose])], compose: compose.length > 0, code: [...code] }
 }
 
 /**

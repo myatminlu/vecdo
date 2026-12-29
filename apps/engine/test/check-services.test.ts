@@ -61,8 +61,8 @@ async function setup({
   write: (turn: number) => string | null
   /** Whether the container of the database is one of the project, and not of another one. */
   own?: boolean
-  /** Whether a file of the project names its port: one of compose, or only its env file, as an address. */
-  named?: boolean | 'env'
+  /** Whether a file of the project names its port: one of compose, for the code itself too, or its env file alone. */
+  named?: boolean | 'code' | 'env'
   /** How it waits, instead of the clock of the made up Docker. */
   wait?: () => Promise<unknown>
 }) {
@@ -89,7 +89,9 @@ async function setup({
     mkdirSync(join(repository, 'infra'))
     writeFileSync(
       join(repository, 'infra', 'docker-compose.yml'),
-      `services:\n  postgres:\n    image: postgres:16\n    ports:\n      - "${PORT}:5432"\n`,
+      named === 'code'
+        ? `services:\n  web:\n    build: ..\n    ports:\n      - "${PORT}:3000"\n`
+        : `services:\n  postgres:\n    image: postgres:16\n    ports:\n      - "${PORT}:5432"\n`,
     )
   }
   const docker = new PretendDocker([
@@ -223,6 +225,15 @@ test('a port that is of no service of the project stays a failure of the code, a
 test('a port that no file of the project names opens no Docker', async () => {
   // Like the server of the code itself, which did not start: only Docker knows its containers, and it is closed.
   const { docker, told, events, say } = await setup({ named: false, write: (turn) => `try ${turn}` })
+  await say()
+  await vi.waitFor(() => expect(told.length).toBeGreaterThan(1), { timeout: 20_000 })
+  expect(told[1]?.text).toContain('ECONNREFUSED')
+  expect(docker.done).toEqual([])
+  expect(checksIn(events)).not.toContain('test needs')
+})
+
+test('a server of the code that does not start is fixed, and never replaced by an old one in Docker', async () => {
+  const { docker, told, events, say } = await setup({ named: 'code', write: (turn) => `try ${turn}` })
   await say()
   await vi.waitFor(() => expect(told.length).toBeGreaterThan(1), { timeout: 20_000 })
   expect(told[1]?.text).toContain('ECONNREFUSED')

@@ -13,10 +13,11 @@ import {
 import type { Store } from './store.ts'
 
 // Docker for the work of tasks, as the owner asked on 2026-12-29: when a check or a task needs it and it is closed, Vecdo
-// opens the app that brings it, waits until it is ready, starts the stopped containers of this one project, and goes on
-// without a question. What it does to the computer is in `docker-hands.ts` and is all of this: open one app of a fixed
-// list, start a container that is there, and close again what it opened itself. A task gets none of it, only words: no
-// socket, no name of an app that it could choose, and nothing that makes, changes, stops or removes a container.
+// opens the app that brings it, waits until it is ready, starts the stopped containers of this one project, but none with
+// its own code, and goes on without a question. What it does to the computer is in `docker-hands.ts` and is all of this:
+// open one app of a fixed list, start a container that is there, and close again what it opened itself. A task gets none
+// of it, only words: no socket, no name of an app that it could choose, and nothing that makes, changes, stops or removes
+// a container.
 
 /** How Docker is now. `other`: it is on another computer, or not one of the apps that Vecdo opens. */
 export type DockerNow = { is: 'ready' } | { is: 'none' } | { is: 'other' } | { is: 'closed' | 'starting'; app: string }
@@ -262,10 +263,10 @@ export class ProjectServices {
     if (unreached.ports.size > 0) {
       const ports = [...unreached.ports]
       const containers = ready ? ((await this.#hands.containers()) ?? []) : []
-      const own = choose(containers, this.#folders(), { project, task, ports })
+      const files = await this.#files(project)
+      const own = choose(containers, this.#folders(), { project, task, ports, code: files.code })
       const services = [...own.start, ...own.running, ...own.left]
       const has = (port: number) => services.filter((one) => one.ports.includes(port))
-      const files = await this.#files(project)
       const missing: number[] = []
       const back: number[] = []
       for (const port of ports) {
@@ -548,7 +549,8 @@ export class ProjectServices {
     const { project, task, ports, why, tell } = need
     const all = await this.#hands.containers()
     if (all === null) return null
-    const choice = choose(all, this.#folders(), { project, task, ports })
+    const { code } = await this.#files(project)
+    const choice = choose(all, this.#folders(), { project, task, ports, code })
     const wrong = new Map<string, string>()
     const started: ServiceContainer[] = []
     const open = choice.start.length > 0 ? await this.#hands.openPort() : null
@@ -620,13 +622,14 @@ export class ProjectServices {
   }
 
   #told(
-    { running, start, taken, left }: Choice,
+    { running, start, taken, left, code }: Choice,
     started: ServiceContainer[],
     wrong: ReadonlyMap<string, string>,
     need: Need,
   ): Brought {
     const { ports } = need
-    const up = [...running, ...started].filter(({ id }) => !wrong.has(id))
+    const up = [...running, ...started, ...code.filter(runs)].filter(({ id }) => !wrong.has(id))
+    const old = code.filter((one) => !runs(one)).map(({ name }) => name)
     const said: string[] = []
     if (up.length > 0) said.push(`Of ${nameOf(need)} run now: ${list(up.map(portsOf))}.`)
     if (started.length > 0) said.push(`Vecdo started ${list(started.map(({ name }) => name))}.`)
@@ -637,8 +640,13 @@ export class ProjectServices {
     for (const { name, why } of left) {
       said.push(`${name} was not started, because it is ${why}. Only you start such a one.`)
     }
+    if (old.length > 0) {
+      said.push(
+        `${list(old)} ${old.length === 1 ? 'was' : 'were'} not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.`,
+      )
+    }
     for (const why of new Set(wrong.values())) said.push(`${why}.`)
-    if (running.length + start.length + taken.length + left.length === 0) {
+    if (running.length + start.length + taken.length + left.length + code.length === 0) {
       const which = ports === null ? '' : ` with port ${list(ports)}`
       said.push(
         `Docker is ready, but ${nameOf(need)} has no container${which} that is there already. Vecdo starts only those, and makes none.`,

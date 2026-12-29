@@ -185,7 +185,7 @@ ${bold('vecdo')}: run coding agents on all your accounts
   vecdo nonstop tell off                  a chat is not told about the tasks it split off. On: Vecdo wakes it when one finishes, asks or fails
   vecdo nonstop awake off                 the computer may sleep while agents work or wait. On: it stays awake
   vecdo nonstop docker off                Docker that is closed stays closed. On: Vecdo opens it when work needs it, and
-                                          starts the containers of that project. Close: it also closes it again after the work
+                                          starts what the project uses in it. Close: it also closes it again after the work
   vecdo nonstop login on                  Vecdo starts when you log in, and again after a crash. Off: when you use it
   vecdo automations                       the tasks that Vecdo starts by itself at the times you set. Made in the app
   vecdo automations run <name>            start one now, also while it is off. Its next time stays

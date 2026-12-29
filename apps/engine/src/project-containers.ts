@@ -3,6 +3,7 @@ import { relative, resolve, sep } from 'node:path'
 import { hostRefusal, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
 import { realAsFar } from './guard.ts'
 import { COMPOSE_FOLDER, folderOf } from './local-look.ts'
+import { isKnownInside } from './missing-service.ts'
 import { isInside } from './platform.ts'
 import { holdsSecrets } from './secret-paths.ts'
 
@@ -36,10 +37,16 @@ export interface ServiceContainer {
   rights: string | null
   /** The folders and files of this computer that it sees. */
   sees: string[]
+  /** Compose built its image for it, by the name of that: what runs in it is of the project. */
+  built: boolean
+  /** Something known listens in it, like a database, whoever made its image. */
+  known: boolean
 }
 
 /** What `docker inspect` is asked for: never the settings of what runs inside, where passwords are. */
-export const CONTAINER_FIELDS = `[${['.Id', '.Name', '.State', '.HostConfig', '.Config.Labels', '.Mounts']
+export const CONTAINER_FIELDS = `[${[
+  ...['.Id', '.Name', '.State', '.HostConfig', '.Config.Labels', '.Mounts', '.Config.Image', '.Config.ExposedPorts'],
+]
   .map((field) => `{{json ${field}}}`)
   .join(',')}]`
 
@@ -51,6 +58,8 @@ type Fields = [
   host: { PortBindings?: Record<string, { HostPort?: string }[] | null> | null; Annotations?: Labels } | null,
   labels: Labels,
   mounts?: Mount[] | null,
+  image?: string | null,
+  exposed?: Record<string, unknown> | null,
 ]
 interface Mount {
   Type?: string
@@ -110,7 +119,7 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
     } catch {
       return []
     }
-    const [id, name, state, host, labels, mounts] = fields
+    const [id, name, state, host, labels, mounts, image, exposed] = fields
     if (!/^[0-9a-f]{64}$/.test(id)) return []
     const of = (label: string) => labels?.[`com.docker.compose.${label}`] || null
     const [project, service] = [of('project'), of('service')]
@@ -135,6 +144,9 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
         sees: (mounts ?? [])
           .filter(({ Type = '' }) => !['volume', 'tmpfs', 'image'].includes(Type))
           .map(({ Source = '' }) => calledHere(Source)),
+        // As compose calls what it builds where the file gives it no name, today and before.
+        built: [`${project}-${service}`, `${project}_${service}`].includes(image?.replace(/:latest$/, '') ?? ''),
+        known: isKnownInside([...Object.keys(host?.PortBindings ?? {}), ...Object.keys(exposed ?? {})]),
       },
     ]
   })
@@ -174,6 +186,8 @@ export interface Wanted {
   project: string
   task: string | null
   ports: readonly number[] | null
+  /** The services that run the code of the project itself, by its compose files. */
+  code: readonly string[]
 }
 
 export interface Choice {
@@ -185,6 +199,11 @@ export interface Choice {
   taken: { name: string; port: number; by: string; ofProject: boolean }[]
   /** What only the user starts, with why: it reaches more than its project (`reachOf`). */
   left: (ServiceContainer & { why: string })[]
+  /**
+   * Those that run the code of the project itself, or need one that does, whether they run or not. None of them is
+   * started: it would have the port of what a check tests, or be tested in its place, with code of another day.
+   */
+  code: ServiceContainer[]
 }
 
 /**
@@ -196,7 +215,7 @@ export interface Choice {
 export function choose(
   all: readonly ServiceContainer[],
   folders: readonly ProjectFolder[],
-  { project, task, ports }: Wanted,
+  { project, task, ports, code: byFiles }: Wanted,
 ): Choice {
   const places = new Map(all.map((one) => [one.id, placesOf(one, folders).filter((of) => of.project === project)]))
   const placeOf = (one: ServiceContainer) => places.get(one.id) ?? []
@@ -206,7 +225,25 @@ export function choose(
   }
   const groupOf = ({ id, compose, folder }: ServiceContainer) => (compose ? `${compose.project}\0${folder}` : id)
   const own = all.filter((one) => placeOf(one).length > 0 && !one.once)
-  const services = own.filter((one) => one.ports.length > 0)
+  const neededBy = (one: ServiceContainer, service: string) =>
+    own.find((other) => other.compose?.service === service && groupOf(other) === groupOf(one))
+  /** Its compose file stands in a folder that is in it as a whole. */
+  const hasAll = ({ folder, sees }: ServiceContainer) =>
+    folder !== null &&
+    sees.some(
+      (path) => isInside(path, folder) && folders.some((of) => of.project === project && isInside(of.path, path)),
+    )
+  const code = new Set(
+    own.filter((one) => !one.known && (one.built || byFiles.includes(one.compose?.service ?? '') || hasAll(one))),
+  )
+  // Those that are added on the way are looked at too.
+  for (const one of code) {
+    for (const other of own) {
+      if (!other.known && other.needs.some((service) => neededBy(other, service) === one)) code.add(other)
+    }
+  }
+  const reached = own.filter((one) => one.ports.length > 0)
+  const services = reached.filter((one) => !code.has(one))
   const wanted = ports === null ? services : services.filter((one) => one.ports.some((port) => ports.includes(port)))
   const newest = (a: ServiceContainer, b: ServiceContainer) => b.finishedAt - a.finishedAt
   const near = wanted.filter((one) => rank(one) < 2)
@@ -225,7 +262,10 @@ export function choose(
     return real
   }
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))
-  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [] }
+  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [], code: [] }
+  // For the port of a service nobody has to hear of them.
+  if (ports === null)
+    choice.code = reached.filter((one) => code.has(one) && (rank(one) < 2 || groups.has(groupOf(one))))
   const add = (one: ServiceContainer, above: ReadonlySet<string>): void => {
     if (runs(one) || choice.start.includes(one) || choice.left.some(({ id }) => id === one.id) || above.has(one.id))
       return
@@ -242,8 +282,8 @@ export function choose(
     }
     const next = new Set([...above, one.id])
     for (const service of one.needs) {
-      const needed = own.find((other) => other.compose?.service === service && groupOf(other) === groupOf(one))
-      if (needed) add(needed, next)
+      const needed = neededBy(one, service)
+      if (needed && !code.has(needed)) add(needed, next)
     }
     choice.start.push(one)
     for (const each of one.ports) holder.set(each, one)

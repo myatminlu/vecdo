@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { composePortsIn, Unreached } from '../src/missing-service.ts'
+import { composeServicesIn, Unreached } from '../src/missing-service.ts'
 
 // What a check says that it could not reach. Whether that is really missing, the engine finds out itself
 // (project-services.test.ts): these words alone never excuse a failure.
@@ -88,6 +88,12 @@ test('a check that names very many ports is not kept as a list without an end', 
   expect(saidBy(many).ports.length).toBeLessThanOrEqual(20)
 })
 
+/** The ports that a compose file gives to its services. */
+const portsIn = (text: string) =>
+  composeServicesIn(text)
+    .flatMap(({ ports }) => ports)
+    .sort((a, b) => a - b)
+
 test('the ports of this computer that a compose file gives to its services', () => {
   const text = `
 name: shop
@@ -110,7 +116,58 @@ services:
     ports: ["8080", "\${PORT}:80"]
     expose: ["9999"]
 `
-  expect(composePortsIn(text)).toEqual([7000, 7001, 7002, 51025, 55432, 58025, 59200])
+  expect(portsIn(text)).toEqual([7000, 7001, 7002, 51025, 55432, 58025, 59200])
+})
+
+test('it finds which services of a compose file run the code of the project itself', () => {
+  const text = `
+x-app: &app
+  build: .
+  ports: ["4000:4000"]
+services:
+  postgres:
+    build: ./postgres
+    ports: ["55432:5432"]
+  queue:
+    build: ./queue
+    expose: [5672]
+  search:
+    build: ./search
+    ports: [{ target: 9200, published: "59200" }]
+  mail:
+    image: axllent/mailpit
+    volumes: ["./mail.conf:/mail.conf", "./data/:/data", "mail:/var"]
+  web:
+    build: { context: ../web }
+    ports: ["3000:3000"]
+  worker:
+    <<: *app
+  dev:
+    image: node:24
+    volumes: [".:/app"]
+  whole:
+    image: node:24
+    volumes: [{ type: bind, source: ../.., target: /app }]
+  here:
+    image: node:24
+    volumes: ["\${PWD}/:/app:ro"]
+  proxy:
+    image: nginx:1
+    ports: ["8080:80"]
+    depends_on: [web]
+  before-the-proxy:
+    image: varnish
+    depends_on: { proxy: { condition: service_started } }
+  # It waits for the code, and is a database all the same.
+  cache:
+    image: valkey/valkey
+    ports: ["56379:6379"]
+    depends_on: [web]
+`
+  const all = composeServicesIn(text)
+  const code = ['web', 'worker', 'dev', 'whole', 'here', 'proxy', 'before-the-proxy']
+  expect(all.filter((one) => one.code).map(({ name }) => name)).toEqual(code)
+  expect(all.find(({ name }) => name === 'worker')?.ports).toEqual([4000])
 })
 
 test.each([
@@ -119,6 +176,8 @@ test.each([
   'services:\n  a: 5\n  b:\n    ports: 12\n',
   '[]',
   'services:\n  a:\n    ports: [{}, null]\n',
-])('a compose file that says no ports has none: %j', (text) => {
-  expect(composePortsIn(text)).toEqual([])
+  // One that was made to keep whoever reads it busy.
+  `services:\n  a:\n    volumes: ["${'.'.repeat(80)}x"]\n    expose: ["${'1'.repeat(200_000)}x"]\n`,
+])('a compose file that says no ports has none, and is read at once: %#', (text) => {
+  expect(portsIn(text)).toEqual([])
 })

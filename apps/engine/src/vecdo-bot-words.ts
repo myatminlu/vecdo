@@ -773,7 +773,7 @@ export const BOT_TOOLS: Tool[] = [
   {
     name: 'open_docker',
     description:
-      'Opens Docker on this computer when it is closed, waits until it is ready, and starts the stopped containers of one project, like its test database. Vecdo does the same by itself when a check needs it, and the agent of a task has this tool too. So it is for a task of yours that failed or stands still for want of it, to which you then write that it can go on, and for when the owner asks for it. It starts only containers that are there already: it makes, stops, changes and removes none, and those of other projects stay as they are. When Docker waits for its terms, a sign-in or a password, only the owner can give that: tell them once.',
+      'Opens Docker on this computer when it is closed, waits until it is ready, and starts the stopped containers of one project, like its test database. Vecdo does the same by itself when a check needs it, and the agent of a task has this tool too. So it is for a task of yours that failed or stands still for want of it, to which you then write that it can go on, and for when the owner asks for it. It starts only containers that are there already, and none that runs the code of the project itself: it makes, stops, changes and removes none, and those of other projects stay as they are. When Docker waits for its terms, a sign-in or a password, only the owner can give that: tell them once.',
     inputSchema: object(
       {
         task: words('The task that needs it, by its id as on the board or its name'),

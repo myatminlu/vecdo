@@ -21,6 +21,8 @@ const mail = () => container('shop-mail', { ports: [51025] })
 const blog = (more: Parameters<typeof container>[1] = {}) =>
   container('blog-db', { ports: [5433], folder: '/dev/blog', compose: { project: 'blog', service: 'db' }, ...more })
 
+const NO_FILES: ServiceFiles = { ports: [], compose: false, code: [] }
+
 function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const store = new Store(join(temporaryFolder(), 'vecdo.db'))
   onTestFinished(() => store.close())
@@ -29,7 +31,7 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   } as never)
   const folders: ProjectFolder[] = []
   /** What the files of a project say of its services, by its id. */
-  const files = new Map<string, ServiceFiles>()
+  const files = new Map<string, Partial<ServiceFiles>>()
   const task = (name: string, folder = `/dev/${name}`) => {
     const known = store.listProjects().find(({ path }) => path === folder)
     const project = { id: randomUUID(), name, path: folder, git: true, branch: 'main', computer: false }
@@ -58,7 +60,7 @@ function setup(docker = new PretendDocker([postgres(), mail(), blog()])) {
   const make = () => {
     const services = new ProjectServices({
       ...{ hands: docker, store, folders: () => folders },
-      files: async (project) => files.get(project) ?? { ports: [], compose: false },
+      files: async (project) => ({ ...NO_FILES, ...files.get(project) }),
       ...{ now: () => docker.now, wait: docker.wait, usesDocker: (id) => inDocker.has(id) },
     })
     onTestFinished(() => services.end())
@@ -160,6 +162,44 @@ test('a container that reaches the whole computer only the user starts, so that 
   expect((await only.services.bringUp(only.task('shop').need())).text).toBe(
     `${why}, which reaches everything of this computer. Only you start such a one.`,
   )
+})
+
+test('the code of the project itself is not started with its services, because a check would test that one', async () => {
+  const web = container('shop-web', { ports: [3000], built: true })
+  const api = container('shop-api', { ports: [4000] })
+  const { docker, services, task, files } = setup(new PretendDocker([postgres(), web, api]))
+  const { need, told, projectId } = task('shop')
+  files.set(projectId, { code: ['shop-api'] })
+  // A check hears nothing of them: they are none of what it needs.
+  const check = await services.bringUp(need({ ports: [55432] }))
+  expect(check).toEqual({
+    ok: true,
+    text: 'Of this project run now: shop-postgres (localhost:55432). Vecdo started shop-postgres.',
+  })
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(told.at(-1)).toMatch(/^Vecdo started shop-postgres of this project,/)
+  // Who asks for all of the project is told why they are missing, and that is nothing wrong.
+  const { ok, text } = await services.bringUp(need())
+  expect(docker.done).toHaveLength(2)
+  expect(ok).toBe(true)
+  expect(text).toBe(
+    'Of this project run now: shop-postgres (localhost:55432). shop-web and shop-api were not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.',
+  )
+  // One that the user started stays, and is told as what it is: there.
+  docker.of('shop-web').status = 'running'
+  await docker.wait(MINUTE)
+  expect((await services.bringUp(need())).text).toMatch(
+    /^Of this project run now: shop-postgres \(localhost:55432\) and shop-web \(localhost:3000\)\. shop-api was not started: /,
+  )
+})
+
+test('a project that has nothing but its own code in Docker is told that, and gets nothing started', async () => {
+  const { docker, services, task } = setup(new PretendDocker([container('shop-web', { ports: [3000], built: true })]))
+  expect(await services.bringUp(task('shop').need())).toEqual({
+    ok: false,
+    text: 'shop-web was not started: Vecdo starts no container that runs the code of the project itself, because a check would then test that one instead of the work of its task.',
+  })
+  expect(docker.done).toEqual(['open'])
 })
 
 test('while Docker also answers on a port of this computer nothing is started, because a container reaches that', async () => {
@@ -732,6 +772,25 @@ test('words of a check never make a failure of the code a missing service', asyn
   // Something that is no container of this project answers there: the code talks to it in a wrong way.
   docker.outside.add(55432)
   expect(await lacks(REFUSED)).toBeNull()
+})
+
+test('the server of the code that did not start is no missing service, also where the project has it in Docker', async () => {
+  const web = container('shop-web', { ports: [3000] })
+  const { docker, services, task, files } = setup(new PretendDocker([postgres(), web]))
+  const shop = task('shop')
+  const ofWeb = failed(shop, 'connect ECONNREFUSED 127.0.0.1:3000')
+  files.set(shop.projectId, { ports: [55432], compose: true, code: ['shop-web'] })
+  expect(await services.lacking(ofWeb)).toBeNull()
+  docker.opens()
+  await docker.wait(MINUTE)
+  expect(await services.lacking(ofWeb)).toBeNull()
+  // Not even where the old one runs by now, which would let the check pass with whatever the task wrote.
+  docker.of('shop-web').status = 'running'
+  await docker.wait(MINUTE)
+  expect(await services.lacking(ofWeb)).toBeNull()
+  // The database beside it is missing as ever.
+  const both = failed(shop, `connect ECONNREFUSED 127.0.0.1:3000\n${REFUSED}`)
+  expect(await services.lacking(both)).toMatchObject({ ports: [55432], helps: true })
 })
 
 test('a service that came back meanwhile only needs the check to run once more', async () => {
