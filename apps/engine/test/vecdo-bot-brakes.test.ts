@@ -422,6 +422,7 @@ test('turned off while tasks run: they work on as the user’s own, and it is wo
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Long', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   await tell('Go', newTask(project, 'Long'))
@@ -615,6 +616,7 @@ test('a task that the user handed over while it works without a guard takes noth
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Mine', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   const mine = await task('Mine', 'Mine works')
@@ -786,6 +788,7 @@ test('a follow-up of a task that it leads waits while as many agents work as the
   const released = new Promise<void>((resolve) => (release = resolve))
   plan.tasks.set('Long', async function* () {
     await released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   await tell('Go', newTask(project, 'Long'))

@@ -534,6 +534,7 @@ test('it stops itself when they ask, and nothing that it read stops or starts it
   await start(own.id, 'Work on it')
   await has('Own', 'running')
   const ends: Script = async function* () {
+    yield { type: 'text.delta', text: 'It is.' }
     yield { type: 'turn.finished' }
   }
   await tell('Is it well?', ends)
