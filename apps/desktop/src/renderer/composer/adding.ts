@@ -6,7 +6,7 @@ import {
   type SharedFolder,
 } from '@vecdo/protocol'
 import { lastName } from '../../shared/paths.ts'
-import { draftOf } from './attachments.ts'
+import { type Draft, draftOf } from './attachments.ts'
 import {
   type Chip,
   chipsIn,
@@ -110,6 +110,30 @@ function said(problems: string[]): string | null {
   return `${first}${/[.!?]$/.test(first) ? '' : '.'} ${more} more ${more === 1 ? 'was' : 'were'} not added.`
 }
 
+/** With one space between a chip at the start or the end of the parts and the words beside it, like between two words. */
+export function apart(parts: Part[], before: string | undefined, after: string): Part[] {
+  return [
+    ...(typeof parts[0] !== 'string' && before && !/\s/.test(before) ? [' '] : []),
+    ...parts,
+    ...(typeof parts.at(-1) !== 'string' && !/\s/.test(after) ? [' '] : []),
+  ]
+}
+
+/** How long files are read. One that is only in a cloud takes longer: it goes by its place too, and holds nothing up. */
+const READ_MS = 5_000
+
+/** The files that come whole, read all at once, and why each of the others does not. */
+function readWhole(files: File[], room: ReturnType<typeof roomIn>) {
+  const late = new Promise<null>((resolve) => setTimeout(resolve, READ_MS, null))
+  return files.map((file): { file: File; draft: Promise<Draft | null>; against: Why | null } => {
+    const against = room.against(file.size)
+    if (against) return { file, against, draft: Promise.resolve(null) }
+    room.took(file.size)
+    // One that changes while it is read, like a log, cannot come whole either.
+    return { file, against, draft: Promise.race([draftOf(file).catch(() => null), late]) }
+  })
+}
+
 /** The chips of files and folders that are added to `text`, in their order and with a space between them. */
 export async function partsOfAdded({ files, folders }: Added, text: string, reads: Reads): Promise<Taken> {
   const room = roomIn(text)
@@ -122,13 +146,10 @@ export async function partsOfAdded({ files, folders }: Added, text: string, read
       problems.push(messageOf(error))
     }
   }
-  for (const file of files) {
+  for (const { file, draft: reading, against } of readWhole(files, room)) {
     const from = reads.pathOf(file)
-    const against = room.against(file.size)
-    // One that changes while it is read, like a log, cannot come whole either.
-    const draft = against ? null : await draftOf(file).catch(() => null)
+    const draft = await reading
     if (draft) {
-      room.took(draft.size)
       keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
       chips.push({ k: 'file', id: draft.id, name: draft.name })
     } else if (from) await place(from)

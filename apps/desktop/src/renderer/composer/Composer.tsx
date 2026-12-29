@@ -47,7 +47,7 @@ import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
 import { onScreen } from '../voice/seen.ts'
 import { useTalk } from '../voice/Talk.tsx'
-import { type Added, hasRoomFor, partsOfAdded, partsOfCopied, type Reads } from './adding.ts'
+import { type Added, apart, hasRoomFor, partsOfAdded, partsOfCopied, type Reads, type Taken } from './adding.ts'
 import { folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
@@ -433,24 +433,13 @@ export function Composer({
   const words = useRef(text)
   words.current = text
 
-  /**
-   * Puts parts in where they were dropped or pasted, or where the cursor is, with one space between a chip and the
-   * words on each side of it, like between two words.
-   */
+  /** Puts parts in where they were dropped or pasted, or where the cursor is. */
   const place = (parts: Part[], range: Range | null) => {
     if (parts.length === 0) return
     const at = range ?? editor.current?.selection() ?? null
     const flatNow = flatOf(words.current)
     const before = at ? flatNow.charAt(at.from - 1) : flatNow.at(-1)
-    const after = at ? flatNow.charAt(at.to) : ''
-    const first = parts[0]
-    const last = parts.at(-1)
-    const spaced = [
-      ...(typeof first !== 'string' && before && !/\s/.test(before) ? [' '] : []),
-      ...parts,
-      ...(typeof last !== 'string' && !/\s/.test(after || '') ? [' '] : []),
-    ]
-    editor.current?.insert(spaced, at)
+    editor.current?.insert(apart(parts, before, at ? flatNow.charAt(at.to) : ''), at)
   }
 
   /**
@@ -491,20 +480,33 @@ export function Composer({
     onSend()
   }
 
-  /** What comes in goes one after the other: reading files takes a moment, and the next has to know what room is left. */
+  // The same box shows one chat after the other: whose message it has now.
+  const shown = useRef(draftKey)
+  shown.current = draftKey
   const coming = useRef<Promise<void>>(Promise.resolve())
-  const inTurn = (work: () => Promise<void>) => {
+  /**
+   * What comes in goes one after the other: reading files takes a moment, and the next has to know what room is left. It
+   * goes into the message that it was added to, also when the box shows another one by then, or is gone.
+   */
+  const bring = (take: (text: string) => Promise<Taken>, range: Range | null) => {
+    const elsewhere = () => (draftKey && (shown.current !== draftKey || !editor.current) ? draftKey : null)
+    const work = async () => {
+      const away = elsewhere()
+      const { parts, problem } = await take(away ? readDraft(away) : words.current)
+      if (problem) chips?.onProblem(problem)
+      const left = elsewhere()
+      if (!left) return place(parts, range)
+      const before = readDraft(left)
+      if (parts.length > 0) saveDraft(left, before + textOf(apart(parts, flatOf(before).at(-1), '')))
+    }
     coming.current = coming.current.then(work, work)
   }
 
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
   const add = (added: Added, range: Range | null) => {
     if (!chips || (added.files.length === 0 && added.folders.length === 0)) return
-    inTurn(async () => {
-      const { parts, problem } = await partsOfAdded(added, words.current, { ...chips, pathOf: pathOfFile })
-      chips.onProblem(problem)
-      place(parts, range)
-    })
+    chips.onProblem(null)
+    bring((has) => partsOfAdded(added, has, { ...chips, pathOf: pathOfFile }), range)
   }
 
   /** Puts in parts that were copied from a composer or from a sent message of Vecdo. */
@@ -512,11 +514,7 @@ export function Composer({
     if (!chips) return
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
     const mine = forChat(copied, secrets?.chatId ?? null, mentions?.find)
-    inTurn(async () => {
-      const { parts, problem } = await partsOfCopied(mine, words.current, { ...chips, pathOf: pathOfFile })
-      if (problem) chips.onProblem(problem)
-      place(parts, range)
-    })
+    bring((has) => partsOfCopied(mine, has, { ...chips, pathOf: pathOfFile }), range)
   }
 
   /** The chip of a secret that the engine keeps for the task. */

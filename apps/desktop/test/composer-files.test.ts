@@ -6,7 +6,8 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import chipStyles from '../src/renderer/composer/Chip.module.css'
 import { Composer } from '../src/renderer/composer/Composer.tsx'
-import { chipsIn, keepFolder, outgoing, textOf } from '../src/renderer/composer/chips.ts'
+import { chipsIn, keepFolder, nameOf, outgoing, textOf } from '../src/renderer/composer/chips.ts'
+import { readDraft, saveDraft, useDraft } from '../src/renderer/composer/drafts.ts'
 import { LONG_PASTE_CHARS } from '../src/renderer/composer/paste.ts'
 import { type PendingTask, StartingTaskView } from '../src/renderer/task/StartingTaskView.tsx'
 import { edit } from './editing.ts'
@@ -78,24 +79,26 @@ function Screen({ describe, now }: { describe: Describe; now: { text: string; pr
   })
 }
 
+/** The same box for one chat after the other, as the screen of the tasks has it. `null`: another page. */
+function Chats({ screen }: { screen: { show: (chat: string | null) => void } }) {
+  const [chat, setChat] = useState<string | null>('chat:a')
+  screen.show = setChat
+  return chat && createElement(ChatBox, { chat })
+}
+function ChatBox({ chat }: { chat: string }) {
+  const [text, onText] = useDraft(chat)
+  return createElement(Composer, {
+    ...{ text, onText, draftKey: chat, placeholder: 'Message', account: null, model: null, left: null, onSend() {} },
+    chips: { describe: async () => film, readSent: async () => null as never, onProblem() {} },
+  })
+}
+
 /** The box of a message, and what is pasted into it. */
 async function composer(describe: Describe) {
   const now = { text: '', problem: null as string | null }
-  const holder = await draw(createElement(Screen, { describe, now }))
-  const box = holder.querySelector('[data-composer]') as HTMLElement
+  const box = boxIn(await draw(createElement(Screen, { describe, now })))
   /** ⌘V with these files, or these words, on the clipboard. */
-  const press = (files: File[], words = '') => {
-    box.focus()
-    const event = new Event('paste', { bubbles: true, cancelable: true })
-    const items = files.map((file) => ({
-      kind: 'file',
-      getAsFile: () => file,
-      webkitGetAsEntry: () => ({ isDirectory: false }),
-    }))
-    const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
-    Object.defineProperty(event, 'clipboardData', { value: data })
-    box.dispatchEvent(event)
-  }
+  const press = (files: File[], words = '') => pasteInto(box, files, words)
   /** Until all of it is in the box. */
   const after = (work: () => void) =>
     act(async () => {
@@ -104,6 +107,21 @@ async function composer(describe: Describe) {
     })
   const paste = (files: File[], words = '') => after(() => press(files, words))
   return { now, box, press, after, paste }
+}
+
+const boxIn = (holder: HTMLElement) => holder.querySelector('[data-composer]') as HTMLElement
+
+function pasteInto(box: HTMLElement, files: File[], words = '') {
+  box.focus()
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  const items = files.map((file) => ({
+    kind: 'file',
+    getAsFile: () => file,
+    webkitGetAsEntry: () => ({ isDirectory: false }),
+  }))
+  const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  box.dispatchEvent(event)
 }
 
 test('a file too large for a message is a chip like any other, which says that it is read where it is', async () => {
@@ -162,6 +180,39 @@ test('files that come within a moment count together, so that the message never 
     30 - MESSAGE_FILES,
   ])
   expect(now.problem).toBeNull()
+})
+
+test('a file goes into the message that it was added to, also when the box shows another chat or is gone by then', async () => {
+  /** A file that is read when the test says so. */
+  const slow = (name: string) => {
+    const file = new File(['x'], name)
+    let read = () => {}
+    const bytes = new Promise<ArrayBuffer>((resolve) => {
+      read = () => resolve(new ArrayBuffer(1))
+    })
+    Object.defineProperty(file, 'arrayBuffer', { value: () => bytes })
+    return { file, read: () => act(async () => read()) }
+  }
+  saveDraft('chat:a', 'Look at')
+  const screen = { show: (_: string | null) => {} }
+  const holder = await draw(createElement(Chats, { screen }))
+  const has = (chat: string) => [readDraft(chat).startsWith('Look at '), chipsIn(readDraft(chat)).map(nameOf)]
+
+  const first = slow('a.heic')
+  await act(async () => pasteInto(boxIn(holder), [first.file]))
+  await act(async () => screen.show('chat:b'))
+  await first.read()
+  expect([has('chat:a'), readDraft('chat:b')]).toEqual([[true, ['a.heic']], ''])
+  await act(async () => screen.show('chat:a'))
+  expect(boxIn(holder).textContent).toContain('a.heic')
+
+  // The user has gone to another page.
+  const second = slow('b.heic')
+  await act(async () => pasteInto(boxIn(holder), [second.file]))
+  await act(async () => screen.show(null))
+  await second.read()
+  expect(has('chat:a')).toEqual([true, ['a.heic', 'b.heic']])
+  saveDraft('chat:a', '')
 })
 
 test('a long text that is pasted becomes a file while there is room for one, and else it stays words', async () => {

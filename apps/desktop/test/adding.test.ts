@@ -1,5 +1,5 @@
 import { ATTACHMENT_BYTES, MESSAGE_FILES, MESSAGE_PLACES, type SharedFolder } from '@vecdo/protocol'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { hasRoomFor, partsOfAdded, partsOfCopied, type Reads } from '../src/renderer/composer/adding.ts'
 import {
   type Chip,
@@ -115,6 +115,19 @@ test('a file that cannot be read as a whole goes by its place, like a log that i
   expect([names(parts), problem]).toEqual([['@live.log', 'Talk.key'], null])
   const nowhere = await add([file('live.log', 3, neverRead)], engine({ pathOf: () => '' }).reads)
   expect(nowhere.problem).toBe('Vecdo cannot read live.log. Save live.log in a folder and add it from there.')
+})
+
+test('a file that takes long to read, like one that is only in a cloud, goes by its place and holds nothing up', async () => {
+  vi.useFakeTimers()
+  try {
+    const slow = () => new Promise<ArrayBuffer>(() => {})
+    const added = add([file('1.heic', 3, slow), file('here.txt'), file('2.heic', 3, slow)], engine().reads)
+    // All of them together, and not each of them, wait for so long.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(names((await added).parts)).toEqual(['@1.heic', 'here.txt', '@2.heic'])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('a message takes many places, and what does not fit any more says that its folder does', async () => {
