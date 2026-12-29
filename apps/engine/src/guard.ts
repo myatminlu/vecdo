@@ -2454,7 +2454,7 @@ const WINDOWS_LOOSE_OBJECTS = 2048
 const WINDOWS_REFS = 1024
 
 /** A path by the long names of the folders of it that are there, for a file that is not there yet. */
-function realAsFar(path: string): string {
+export function realAsFar(path: string): string {
   try {
     return realPath(path)
   } catch {

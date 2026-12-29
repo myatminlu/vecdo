@@ -5,6 +5,7 @@ import type { ComputerLook, ComputerNow } from '@vecdo/protocol'
 import { type ComputerEyes, computerEyes, type Running } from './computer-look.ts'
 import { engineWhere } from './databases.ts'
 import { appHere, appRuns, closeApp, HERE, type Here, openApp } from './docker-app.ts'
+import { openDockerPort } from './docker-filter.ts'
 import { said } from './local-look.ts'
 import { foundProgram, program, systemProgram } from './platform.ts'
 import { CONTAINER_FIELDS, serviceContainersIn } from './project-containers.ts'
@@ -112,6 +113,8 @@ export interface HandsParts {
   /** Whether there is a docker command at all. */
   isThere?: () => boolean
   docker?: (args: string[], ms: number) => Promise<string>
+  /** The ports of this computer on which a Docker may answer, instead of the usual ones. */
+  ports?: () => number[]
 }
 
 export function dockerHands({
@@ -120,6 +123,7 @@ export function dockerHands({
   isHere = () => engineWhere('docker', [], {}) === 'here',
   isThere = () => foundProgram('docker') !== null,
   docker = (args, ms) => said(program('docker'), args, { ms }),
+  ports,
 }: HandsParts = {}): DockerHands {
   /** The programs of the user, `null` when the system does not say them. */
   const programs = async (): Promise<Running[] | null> => {
@@ -184,10 +188,11 @@ export function dockerHands({
       }
     },
     answers: answersOn,
-    async used(ports) {
-      if (ports.length === 0) return false
+    openPort: () => openDockerPort(ports?.()),
+    async used(asked) {
+      if (asked.length === 0) return false
       const now = await connected().catch(() => null)
-      return now && ports.some((port) => now.has(port))
+      return now && asked.some((port) => now.has(port))
     },
     async room() {
       const [memory, battery] = await Promise.all([eyes.memory().catch(() => null), eyes.battery().catch(() => null)])

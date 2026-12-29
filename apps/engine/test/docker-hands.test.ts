@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
+import { type AddressInfo, createServer } from 'node:net'
 import { join } from 'node:path'
 import { expect, onTestFinished, test } from 'vitest'
 import type { Running } from '../src/computer-look.ts'
@@ -116,6 +117,19 @@ test('of docker it uses four commands: three that look, and one that starts a co
   // Nor a name, which another container could have by now, or more words for docker.
   for (const id of ['shop-db', '--help', `${ID} other`, '']) await expect(some.start(id)).rejects.toThrow()
   expect(asked).toHaveLength(4)
+})
+
+test('it finds a Docker that answers on a port to everyone', async () => {
+  const listens = async (headers: Record<string, string>) => {
+    const server = createHttpServer((_, answer) => answer.writeHead(200, headers).end('OK'))
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+    onTestFinished(() => void server.close())
+    return (server.address() as AddressInfo).port
+  }
+  const other = await listens({})
+  const docker = await listens({ 'Api-Version': '1.51' })
+  expect(await dockerHands({ ports: () => [other] }).openPort()).toBeNull()
+  expect(await dockerHands({ ports: () => [other, docker] }).openPort()).toBe(docker)
 })
 
 test('it opens and closes the app itself, and nothing else runs', async () => {

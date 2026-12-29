@@ -32,6 +32,8 @@ export interface DockerHands {
   start(id: string): Promise<void>
   /** Whether somebody answers on a port of this computer. */
   answers(port: number): Promise<boolean>
+  /** A port of this computer on which Docker itself answers to everyone, which a container reaches. `null`: none. */
+  openPort(): Promise<number | null>
   /** Whether a program of this computer is connected to one of these ports. `null`: nobody can tell. */
   used(ports: number[]): Promise<boolean | null>
   /** Whether the computer has room for it now: what is short otherwise. */
@@ -162,6 +164,9 @@ const OTHER =
   'The Docker of this computer does not answer, and it is not one that Vecdo opens: it opens only Docker Desktop, OrbStack and Rancher Desktop, and never a Docker of another computer.'
 const OFF = 'You turned off in Settings that Vecdo opens Docker and starts the containers of a project'
 const NOBODY = 'Nothing needs Docker any more.'
+/** As the filter of Docker says it to a task (docker-rules.ts), which starts no container then either. */
+const openText = (port: number) =>
+  `Vecdo starts no container while Docker also answers on the port ${port} of this computer, through which a container reaches every file. You can turn that off in the settings of Docker`
 /** What only the user can do, once an app is open and Docker does not get ready. */
 const waitsText = (app: string) =>
   `${app} is open, but Docker does not get ready in it. It may wait for you, for its terms, a sign-in or a password, which only you give: look at its window. Vecdo goes on with the next check or task that needs it, once Docker is ready.`
@@ -184,6 +189,8 @@ export class ProjectServices {
   readonly #waiting = new Set<Need>()
   /** Its closing, which whoever needs it next waits for. */
   #closing: Promise<void> | null = null
+  /** What is done for these is in the log already, with its opening of Docker. */
+  readonly #logged = new WeakSet<Need>()
   /** The starts of containers, one after the other: two tasks of a project start each of them once. */
   #starting: Promise<unknown> = Promise.resolve()
   /** How many need something right now, so that nothing is closed under them, and when the last one did. */
@@ -255,7 +262,7 @@ export class ProjectServices {
       const ports = [...unreached.ports]
       const containers = ready ? ((await this.#hands.containers()) ?? []) : []
       const own = choose(containers, this.#folders(), { project, task, ports })
-      const services = [...own.start, ...own.running]
+      const services = [...own.start, ...own.running, ...own.left]
       const has = (port: number) => services.filter((one) => one.ports.includes(port))
       const files = new Set(await this.#ports(project))
       const missing: number[] = []
@@ -433,6 +440,7 @@ export class ProjectServices {
       const detail = `${app} was closed, and ${need.why}.`
       const what = { category: 'tool' as const, title: `Open ${app}?`, detail, by: 'settings' as const }
       this.#store.pass(need.turn, what, { type: 'notice', text })
+      this.#logged.add(need)
       const at = this.#now()
       this.#keep({
         opened: { app, at, program: null, turns: [need.turn.id], usedAt: at, came: [], started: [] },
@@ -537,10 +545,13 @@ export class ProjectServices {
     const choice = choose(all, this.#folders(), { project, task, ports })
     const wrong = new Map<string, string>()
     const started: ServiceContainer[] = []
+    const open = choice.start.length > 0 ? await this.#hands.openPort() : null
     for (const one of choice.start) {
       if (isOver(need) || this.#ended) wrong.set(one.id, `${one.name} was not started, because the task was stopped`)
       else if (!this.opens) wrong.set(one.id, `${one.name} is stopped. ${OFF}`)
+      else if (open !== null) wrong.set(one.id, openText(open))
       else {
+        this.#writeDown(need, choice.start)
         try {
           await this.#hands.start(one.id)
           started.push(one)
@@ -556,6 +567,15 @@ export class ProjectServices {
       tell(`Vecdo started ${list(started.map(({ name }) => name))} of ${nameOf(need)}, because ${why}.`)
     }
     return { choice, started, wrong }
+  }
+
+  /** One line in the log for what is done for a need, before it is done: when, for which task and why. */
+  #writeDown(need: Need, starts: readonly ServiceContainer[]): void {
+    if (this.#logged.has(need)) return
+    this.#logged.add(need)
+    const detail = `${starts.length === 1 ? 'It was' : 'They were'} stopped, and ${need.why}.`
+    const title = `Start ${list(starts.map(({ name }) => name))}?`
+    this.#store.pass(need.turn, { category: 'tool', title, detail, by: 'settings' }, null)
   }
 
   /** Waits until these containers run and answer, or are healthy where they say it. Gives what is wrong with the others. */
@@ -594,7 +614,7 @@ export class ProjectServices {
   }
 
   #told(
-    { running, start, taken }: Choice,
+    { running, start, taken, left }: Choice,
     started: ServiceContainer[],
     wrong: ReadonlyMap<string, string>,
     need: Need,
@@ -608,8 +628,11 @@ export class ProjectServices {
     for (const { name, port, by } of taken) {
       said.push(`${name} was not started, because the container ${by}, which is not of this project, has port ${port}.`)
     }
-    for (const why of wrong.values()) said.push(`${why}.`)
-    if (running.length + start.length + taken.length === 0) {
+    for (const { name, why } of left) {
+      said.push(`${name} was not started, because it is ${why}. Only you start such a one.`)
+    }
+    for (const why of new Set(wrong.values())) said.push(`${why}.`)
+    if (running.length + start.length + taken.length + left.length === 0) {
       const which = ports === null ? '' : ` with port ${list(ports)}`
       said.push(
         `Docker is ready, but ${nameOf(need)} has no container${which} that is there already. Vecdo starts only those, and makes none.`,
@@ -617,7 +640,7 @@ export class ProjectServices {
     }
     const ok =
       ports === null
-        ? wrong.size + taken.length === 0 && up.length > 0
+        ? wrong.size + taken.length + left.length === 0 && up.length > 0
         : ports.every((port) => up.some((one) => one.ports.includes(port)))
     return { ok, text: said.join(' ') }
   }

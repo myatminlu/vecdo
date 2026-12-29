@@ -516,7 +516,7 @@ const HOST = new Set([...HOST_FREE, ...RESOURCES, ...Object.keys(HOST_CHECKS), .
 for (const name of ['Annotations', 'Binds', 'Mounts', 'VolumesFrom']) HOST.add(name)
 
 /** Why a container of these settings reaches what it should not, `null` when it does not. Its folders are looked at apart. */
-function hostRefusal(host: Json): string | null {
+export function hostRefusal(host: Json): string | null {
   for (const [name, check] of Object.entries(HOST_CHECKS)) {
     const why = check(host[name])
     if (why) return why

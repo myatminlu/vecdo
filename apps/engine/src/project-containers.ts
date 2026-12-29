@@ -1,5 +1,10 @@
-import { PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
+import { homedir } from 'node:os'
+import { relative, resolve, sep } from 'node:path'
+import { hostRefusal, PROJECT_LABEL, TASK_LABEL } from './docker-rules.ts'
+import { realAsFar } from './guard.ts'
 import { COMPOSE_FOLDER, folderOf } from './local-look.ts'
+import { isInside } from './platform.ts'
+import { holdsSecrets } from './secret-paths.ts'
 
 // Which containers are the services of a project, and which of them Vecdo starts when its work needs them
 // (`project-services.ts`). Only ones that are there already: Vecdo never makes, pulls or builds one, because what a
@@ -27,10 +32,14 @@ export interface ServiceContainer {
   once: boolean
   /** The services that have to run before it. Not the ones that had to end first, like a migration, which have run. */
   needs: string[]
+  /** What it is by its rights of the system of this computer, like "a privileged container". `null`: it has none. */
+  rights: string | null
+  /** The folders and files of this computer that it sees. */
+  sees: string[]
 }
 
 /** What `docker inspect` is asked for: never the settings of what runs inside, where passwords are. */
-export const CONTAINER_FIELDS = `[${['.Id', '.Name', '.State', '.HostConfig', '.Config.Labels']
+export const CONTAINER_FIELDS = `[${['.Id', '.Name', '.State', '.HostConfig', '.Config.Labels', '.Mounts']
   .map((field) => `{{json ${field}}}`)
   .join(',')}]`
 
@@ -41,7 +50,55 @@ type Fields = [
   state: { Status?: string; ExitCode?: number; FinishedAt?: string; Health?: { Status?: string } | null } | null,
   host: { PortBindings?: Record<string, { HostPort?: string }[] | null> | null; Annotations?: Labels } | null,
   labels: Labels,
+  mounts?: Mount[] | null,
 ]
+interface Mount {
+  Type?: string
+  Source?: string
+}
+
+/** The socket of a container engine by its name, wherever it is, and its pipe on Windows. */
+const ENGINE_SOCKET = /(^|[\\/])((docker|podman|containerd|crio|buildkitd)[\w.-]*\.sock|docker_?engine\w*)$/i
+
+/** A folder of this computer as it is called here. Docker Desktop names it as it is in its own machine. */
+const calledHere = (path: string) =>
+  path.replace(/^\/run\/desktop\/mnt\/host\/([a-z])(?=\/|$)/i, '$1:').replace(/^\/host_mnt(?=\/|$)/, '') || '/'
+
+/** Rights by which a container reaches the system of this computer. What it logs to, and its memory, are none. */
+const rightsOf = (host: object | null) => hostRefusal({ ...host, LogConfig: null, Tmpfs: null })
+
+/** The clock of this computer, which many containers get to show the same time. */
+const CLOCK = ['/etc/localtime', '/etc/timezone']
+
+/** Whether it is a folder that the user made in their home folder: not one of the system, of apps or with keys. */
+function isOrdinary(path: string): boolean {
+  const home = realAsFar(homedir())
+  if (!isInside(home, path) || holdsSecrets(path, '/')) return false
+  const [first = '', ...others] = relative(home, path).split(sep)
+  return !/^(library|appdata)$/i.test(first) && ![first, ...others].some((name) => name.startsWith('.'))
+}
+
+/**
+ * Why only the user starts a container, `null` when Vecdo may. Who reaches its port may reach what it reaches: a database
+ * whose user may run a program is enough for that, and what the guard of a task closes would be open again. So it has no
+ * rights of the system under it, and of this computer it sees only the folders of its project (`own`), ordinary ones of
+ * the user, like one for its data, and the clock: a list of what is harmless, never of what is not. A volume that is
+ * another folder by its options is not found here. The filter of Docker lets no task make one.
+ */
+function reachOf({ rights, sees }: ServiceContainer, own: readonly string[]): string | null {
+  if (rights !== null) return rights
+  if (sees.some((path) => ENGINE_SOCKET.test(path))) {
+    return 'a container with the socket of Docker, which reaches everything of this computer'
+  }
+  const folders = own.map((folder) => realAsFar(resolve(folder)))
+  const other = sees.find((path) => {
+    // Where it leads: a link in the folder of a task can have changed since.
+    const real = realAsFar(resolve(path))
+    return !CLOCK.includes(path) && !folders.some((folder) => isInside(folder, real)) && !isOrdinary(real)
+  })
+  if (other === undefined) return null
+  return `a container that sees ${other}, which is neither in its project nor in an ordinary folder of yours`
+}
 
 const HEALTH = ['starting', 'healthy', 'unhealthy'] as const
 
@@ -54,7 +111,7 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
     } catch {
       return []
     }
-    const [id, name, state, host, labels] = fields
+    const [id, name, state, host, labels, mounts] = fields
     if (!/^[0-9a-f]{64}$/.test(id)) return []
     const of = (label: string) => labels?.[`com.docker.compose.${label}`] || null
     const [project, service] = [of('project'), of('service')]
@@ -75,6 +132,10 @@ export function serviceContainersIn(out: string): ServiceContainer[] {
           const [needed = '', condition = ''] = each.split(':')
           return needed && condition !== 'service_completed_successfully' ? [needed] : []
         }),
+        rights: rightsOf(host),
+        sees: (mounts ?? [])
+          .filter(({ Type = '' }) => !['volume', 'tmpfs', 'image'].includes(Type))
+          .map(({ Source = '' }) => calledHere(Source)),
       },
     ]
   })
@@ -123,6 +184,8 @@ export interface Choice {
   running: ServiceContainer[]
   /** What does not start, because another container has a port of it, which Vecdo leaves alone. */
   taken: { name: string; port: number; by: string; ofProject: boolean }[]
+  /** What only the user starts, with why: it reaches more than its project (`reachOf`). */
+  left: (ServiceContainer & { why: string })[]
 }
 
 /**
@@ -156,10 +219,17 @@ export function choose(
     .filter((one) => groups.has(groupOf(one)))
     .sort((a, b) => rank(a) - rank(b) || newest(a, b))
 
+  const inProject = folders.filter((of) => of.project === project).map(({ path }) => path)
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))
-  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [] }
+  const choice: Choice = { start: [], running: candidates.filter(runs), taken: [], left: [] }
   const add = (one: ServiceContainer, above: ReadonlySet<string>): void => {
-    if (runs(one) || choice.start.includes(one) || above.has(one.id)) return
+    if (runs(one) || choice.start.includes(one) || choice.left.some(({ id }) => id === one.id) || above.has(one.id))
+      return
+    const why = reachOf(one, inProject)
+    if (why !== null) {
+      choice.left.push({ ...one, why })
+      return
+    }
     const port = one.ports.find((each) => holder.has(each))
     const by = port === undefined ? undefined : holder.get(port)
     if (port !== undefined && by) {

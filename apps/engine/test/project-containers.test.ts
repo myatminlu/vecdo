@@ -1,4 +1,8 @@
+import { mkdirSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { expect, test } from 'vitest'
+import { linkFolder } from '../src/platform.ts'
 import {
   CONTAINER_FIELDS,
   choose,
@@ -6,6 +10,8 @@ import {
   type ServiceContainer,
   serviceContainersIn,
 } from '../src/project-containers.ts'
+import { keepFromAgents } from '../src/secret-paths.ts'
+import { temporaryFolder } from './helpers.ts'
 
 // Which containers Vecdo starts for a project, from what Docker says of all of them. Nothing here talks to a Docker.
 
@@ -21,6 +27,7 @@ const FOLDERS: ProjectFolder[] = [
 const made = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
+  ...{ rights: null, sees: [] },
   ...more,
 })
 const running = { status: 'running' }
@@ -74,6 +81,58 @@ test('what a service needs starts before it, also through others, and never with
     made('unrelated'),
   ]
   expect(pick(all).start).toEqual(['disk', 'queue', 'api'])
+})
+
+test('one that reaches more than its project only the user starts, and the others start without it', () => {
+  const all = [
+    made('postgres', { ports: [55432], sees: ['/dev/shop/infra/init', '/etc/localtime'] }),
+    made('localstack', { ports: [4566], sees: ['/var/run/docker.sock'] }),
+    made('api', { ports: [8080], needs: ['proxy', 'localstack'], sees: ['/work/shop/cart'] }),
+    made('proxy', { rights: 'a privileged container' }),
+  ]
+  expect(pick(all).start).toEqual(['postgres', 'api'])
+  const { left, start } = choose(all, FOLDERS, { project: 'shop', task: 'cart', ports: [4566] })
+  expect(left.map(({ name, why }) => `${name}: ${why}`)).toEqual([
+    'localstack: a container with the socket of Docker, which reaches everything of this computer',
+    'proxy: a privileged container',
+  ])
+  expect(start.map(({ name }) => name)).toEqual(['postgres', 'api'])
+  // What the user started themselves is theirs, and stays as it is.
+  const on = all.map((one) => (one.name === 'localstack' ? { ...one, ...running } : one))
+  expect(pick(on).running).toEqual(['localstack'])
+})
+
+test('of this computer it sees only its project, ordinary folders of the user and the clock', () => {
+  const home = homedir()
+  const why = (path: string) =>
+    choose([made('db', { ports: [5432], sees: [path] })], FOLDERS, { project: 'shop', task: null, ports: null }).left[0]
+      ?.why
+  for (const path of ['/dev/shop', '/dev/shop/data/pg', '/work/shop/search', '/etc/localtime', join(home, 'pgdata')]) {
+    expect(why(path), path).toBeUndefined()
+  }
+  const sockets = ['/var/run/docker.sock', '/run/host-services/docker.proxy.sock', '//./pipe/docker_engine']
+  for (const path of [...sockets, join(home, '.orbstack/run/docker.sock'), '/run/podman/podman.sock']) {
+    expect(why(path), path).toContain('with the socket of Docker')
+  }
+  // The computer, the folders around a socket, the home folder, those of apps, of keys and of Vecdo, and another project.
+  const system = ['/', '/etc', '/var/run', '/var/lib/docker', '/dev/shop-old', '/dev/blog', dirname(home), home]
+  const hidden = ['.ssh', '.aws', '.config', '.npmrc', 'Library', 'Library/Keychains', 'AppData/Roaming', 'dev/.git']
+  keepFromAgents(join(home, 'vecdo-of-this-test', 'backups'))
+  for (const path of [...system, ...[...hidden, 'vecdo-of-this-test'].map((name) => join(home, name))]) {
+    expect(why(path), path).toContain(`sees ${path}, which is neither in its project nor`)
+  }
+})
+
+test('a link in the folder of a task that leads out of it counts by where it leads', () => {
+  const [folder, elsewhere] = [temporaryFolder(), temporaryFolder()]
+  mkdirSync(join(folder, 'data'))
+  linkFolder(elsewhere, join(folder, 'out'))
+  const own: ProjectFolder[] = [{ project: 'shop', task: 'cart', path: folder }]
+  const left = (name: string) =>
+    choose([made('db', { ports: [5432], folder, sees: [join(folder, name)] })], own, {
+      ...{ project: 'shop', task: 'cart', ports: null },
+    }).left.length
+  expect([left('data'), left('not-there-yet'), left('out'), left('out/more')]).toEqual([0, 0, 1, 1])
 })
 
 test('a command that somebody ran once is never run again, like a reset of the data', () => {
@@ -155,10 +214,43 @@ test('it reads what Docker says, and asks for no settings of what runs inside', 
       ...{ id, name: 'shop-postgres-1', status: 'exited', health: 'unhealthy', exitCode: 255 },
       ...{ finishedAt: Date.parse('2026-12-29T16:40:00.5Z'), ports: [55432], task: 'cart', project: 'shop' },
       ...{ folder: '/dev/shop/infra', compose: { project: 'shop', service: 'postgres' }, once: false, needs: ['disk'] },
+      ...{ rights: null, sees: [] },
     },
     {
       ...{ id: 'b'.repeat(64), name: 'x', status: '', health: null, exitCode: 0, finishedAt: 0, ports: [] },
-      ...{ task: null, project: null, folder: null, compose: null, once: false, needs: [] },
+      ...{ task: null, project: null, folder: null, compose: null, once: false, needs: [], rights: null, sees: [] },
     },
+  ])
+})
+
+test('it reads which rights of the system a container has, and what it sees of this computer', () => {
+  const read = (host: object | null, ...mounts: object[]) => {
+    const [one] = serviceContainersIn(JSON.stringify(['a'.repeat(64), '/x', null, host, null, mounts]))
+    return { rights: one?.rights, sees: one?.sees }
+  }
+  expect(read({ Privileged: true }).rights).toContain('a privileged container')
+  expect(read({ CapAdd: ['SYS_ADMIN'] }).rights).toContain('rights that reach the system')
+  expect(read({ PidMode: 'host' }).rights).toContain('the processes of this computer')
+  // What Docker fills in for every one, more memory, and logs that go elsewhere are no such rights.
+  const usual = {
+    Privileged: false,
+    CapAdd: ['SYS_NICE'],
+    IpcMode: 'private',
+    Runtime: 'runc',
+    NetworkMode: 'shop_default',
+  }
+  expect(read({ ...usual, LogConfig: { Type: 'fluentd', Config: {} }, Tmpfs: { '/run': 'size=1g' } }).rights).toBeNull()
+  // Docker Desktop names a folder of this computer also as it is in its own machine.
+  const mounts = [
+    { Type: 'bind', Source: '/host_mnt/Users/me/dev/shop/init' },
+    { Type: 'bind', Source: '/host_mnt' },
+    { Type: 'bind', Source: '/run/desktop/mnt/host/c/Users/me/shop' },
+    { Type: 'volume', Name: 'shop_pg', Source: '/var/lib/docker/volumes/shop_pg/_data' },
+    { Type: 'tmpfs', Source: '' },
+    { Type: 'npipe', Source: '\\\\.\\pipe\\docker_engine' },
+  ]
+  expect(read(null, ...mounts).sees).toEqual([
+    ...['/Users/me/dev/shop/init', '/', 'c:/Users/me/shop'],
+    '\\\\.\\pipe\\docker_engine',
   ])
 })

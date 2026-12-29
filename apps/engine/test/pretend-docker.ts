@@ -7,6 +7,7 @@ import type { DockerHands, DockerNow } from '../src/project-services.ts'
 export const container = (name: string, more: Partial<ServiceContainer> = {}): ServiceContainer => ({
   ...{ id: name, name, status: 'exited', health: null, exitCode: 0, finishedAt: 1, ports: [], task: null },
   ...{ project: null, folder: '/dev/shop/infra', compose: { project: 'shop', service: name }, once: false, needs: [] },
+  ...{ rights: null, sees: [] },
   ...more,
 })
 
@@ -27,6 +28,8 @@ export class PretendDocker implements DockerHands {
   readonly outside = new Set<number>()
   readonly connected = new Set<number>()
   short: 'free' | 'memory' | 'battery' = 'free'
+  /** The port on which Docker answers to everyone too. */
+  openOn: number | null = null
   startedUp = 0
   /** Why the app does not open. */
   refuses: string | null = null
@@ -140,6 +143,10 @@ export class PretendDocker implements DockerHands {
   async answers(port: number): Promise<boolean> {
     if (this.outside.has(port)) return true
     return this.#isReady && this.containersNow.some((one) => one.ports.includes(port) && this.#answers(one))
+  }
+
+  async openPort(): Promise<number | null> {
+    return this.openOn
   }
 
   async used(ports: number[]): Promise<boolean | null> {

@@ -291,10 +291,7 @@ export class DockerFilter {
       network: (id) => look(`/networks/${named(id)}`),
       image: (name) => look(`/images/${name.split('/').map(named).join('/')}/json`),
       version: async () => ((await look('/version')) as { ApiVersion?: string } | null)?.ApiVersion ?? '0.0',
-      openPort: async () => {
-        const open = await Promise.all(this.#ports().map(async (port) => ((await isDocker(port)) ? port : null)))
-        return open.find((port) => port !== null) ?? null
-      },
+      openPort: () => openDockerPort(this.#ports()),
       folderVolume: (folder, task) => folderVolume(upstream, folder, task),
       makeFolder: async (path, folder) => {
         // As Docker makes them, but never through a link that came since.
@@ -550,6 +547,12 @@ function askDocker(
     asking.on('error', fail)
     asking.end(sent)
   })
+}
+
+/** The first of `ports` of this computer on which a Docker answers to everyone, `null` for none. */
+export async function openDockerPort(ports: number[] = containerEngines().ports): Promise<number | null> {
+  const open = await Promise.all(ports.map(async (port) => ((await isDocker(port)) ? port : null)))
+  return open.find((port) => port !== null) ?? null
 }
 
 /** Whether a Docker answers on a port of this computer to everyone, without the keys that TLS would ask for. */
