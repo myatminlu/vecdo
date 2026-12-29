@@ -25,6 +25,8 @@ export interface Row<P = unknown> {
   place: Place | ((params: P) => Place)
   /** What it does, for the bot, the log and the check, like "Archive a task". */
   does: string
+  /** What else is in it, for the bot that looks for that in the list. */
+  has?: string
   /** How it is taken back, for the log and the report. */
   back?: string
   /** Where in the app only the user does it. */
@@ -95,6 +97,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'settings.set': {
     place: (params) => (Object.keys(params).some(isGoverning) ? 'askedNow' : 'asked'),
     does: 'Change settings',
+    has: 'fullAccess: Full access for every project at once, also those added later, and what stays the owner’s own',
     back: 'the values from before, which the log has',
   },
   'permission.begin': inside('Turn full permission on once after an update, and tell the user'),
@@ -147,6 +150,7 @@ export const REQUESTS: { [M in Method]: Row<Params<M>> } = {
   'branch.switch': askedNow("Switch the branch of the owner's own folder", 'the branch from before'),
   'project.connectGit': asked('Connect a project with its repository'),
   'project.access': askedNow('Give a project Full access, or take it away', 'the same switch'),
+  'project.frontends': looks('Say which projects have a web frontend, where some steps can stay the owner’s own'),
   // Off only takes something away.
   'project.fullPermission': {
     place: ({ on }) => (on === false ? 'asked' : 'askedNow'),

@@ -82,6 +82,17 @@ export function staysTheirs(store: Store, chatId: string, kinds: readonly Stays[
   return web ? `You keep ${STAYS[kind]} for yourself in web frontends, and ${web}` : null
 }
 
+/** The projects that have a web frontend, with what says so. After each the engine goes on with what waits meanwhile. */
+export async function webProjects(store: Store): Promise<{ projectId: string; name: string; by: string }[]> {
+  const found: { projectId: string; name: string; by: string }[] = []
+  for (const { id, name, path, computer } of store.listProjects()) {
+    const by = computer ? null : frontends.of(path)
+    if (by) found.push({ projectId: id, name, by })
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  return found
+}
+
 /** What of it stays theirs in the task of a chat, for its agent before it begins (instructions.ts), `null` for nothing. */
 export function staysTold(store: Store, chatId: string): string | null {
   const kinds = EVERY.filter((kind) => staysTheirs(store, chatId, [kind]) !== null)

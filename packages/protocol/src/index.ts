@@ -4791,6 +4791,11 @@ export const methods = {
    */
   'project.access': { params: z.object({ id: Id, access: ProjectAccess }), result: Project },
   /**
+   * The projects that have a web frontend, for what the user keeps for themselves there (`Settings.fullAccess`), each
+   * with what says so, like "it has index.html". The engine finds it in their files, which takes a moment the first time.
+   */
+  'project.frontends': { params: z.object({}), result: z.array(z.object({ projectId: Id, by: z.string() })) },
+  /**
    * Turns full permission on or off in one project (`Settings.fullPermission`), or takes it from the settings again with
    * `null`. It counts at once, also in a turn that runs: the next permission goes by it. A question that waits already
    * stays, until someone answers it. Turning it off grants nothing, so a terminal may do it without a yes in an app.

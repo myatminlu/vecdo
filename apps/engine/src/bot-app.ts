@@ -6,6 +6,8 @@ import {
   type AppPlace,
   AppSettings,
   type Chat,
+  fullAccessWords,
+  getsFullAccess,
   type Method,
   memoryDayOfName,
   methods,
@@ -15,8 +17,10 @@ import {
   type Result,
   SETTINGS_PLACES,
   type SettingsPlace,
+  staysWords,
   type Turn,
   type Workspace,
+  whoHasFullAccess,
 } from '@vecdo/protocol'
 import { z } from 'zod'
 import { isSecretFile } from './attachments.ts'
@@ -27,6 +31,7 @@ import { APP, type AppThing, type Does, REQUESTS } from './in-their-place-table.
 import { safeJson, withoutSecrets } from './masking.ts'
 import type { Pauses } from './pauses.ts'
 import type { Runner } from './runner.ts'
+import { webProjects } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -201,16 +206,44 @@ export class BotApp {
       : this.#given(does as Method, params, task)
     const work = this.#works[does] as ((turn: Turn, params: unknown) => unknown) | undefined
     const before = await this.#before(turn, does, given)
+    const access = isAccess(does, given) ? await this.#access(given as Params<'settings.set'>) : null
     const { result, because } = await this.#refusing(() =>
       this.#place.do(turn, does, given as never, {
         ...(work ? { work: () => work(turn, given) } : {}),
         ...(before ? { before } : {}),
+        ...(access ? { known: access.known } : {}),
       }),
     )
+    const told = access ? await this.#tellsAccess(turn, access.was) : ''
     const said = safeJson(result ?? {}, cut)
     const why = because.by === 'words' ? ' It is done because the owner asked for it.' : ''
     const what = said === '{}' ? '' : `\nWhat Vecdo has now:\n${untrusted(inLine(said, DID_LETTERS))}`
-    return `Done.${why}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
+    return `Done.${why}${told}${before ? ` Before it was: ${inLine(before, 400)}.` : ''}${what}`
+  }
+
+  /** How freely agents work in the projects now, in words, and what a change of it brings, for the check. */
+  async #access({ fullAccess }: Params<'settings.set'>): Promise<{ was: string; known: string[] }> {
+    const web = (await webProjects(this.#store)).map(({ name }) => name)
+    const [projects, now] = [this.#store.listProjects(), this.#store.fullAccess()]
+    const gives = fullAccess?.all && !now.all ? getsFullAccess(projects) : ''
+    const brings = fullAccess ? [gives, staysWords({ ...now, ...fullAccess }, web)].filter(Boolean).join(' ') : ''
+    return {
+      was: [whoHasFullAccess(projects, now.all), staysWords(now, web)].filter(Boolean).join(' '),
+      known: brings ? [`Vecdo tells the owner of it: ${JSON.stringify(brings)}`] : [],
+    }
+  }
+
+  /** Writes into the chat how it was and what it means now, so that nobody has to believe the bot. For the bot, that it did. */
+  async #tellsAccess(turn: Turn, was: string): Promise<string> {
+    const web = (await webProjects(this.#store)).map(({ name }) => name)
+    const projects = this.#store.listProjects()
+    const now = fullAccessWords(this.#store.fullAccess(), projects, web).replace(/^Full access: /, '')
+    const back = projects.some(({ access, computer }) => access === 'full' && !computer)
+      ? ' To take it back, say so here, or turn it off in Settings › When to ask.'
+      : ''
+    const text = `Full access is as you asked for it now. Before: ${was} Now: ${now}${back}`
+    this.#store.append(turn, { type: 'notice', text })
+    return ' Vecdo wrote into this chat itself how it was and what it means now, so do not say it again.'
   }
 
   /** Opens a place of the app for the user. It changes nothing, and while they do something else it is only a button. */
@@ -461,6 +494,10 @@ export class BotApp {
     }
   }
 }
+
+/** Whether it says how freely agents work in the projects, which Vecdo tells the user itself, before and after. */
+const isAccess = (does: Does, given: unknown): boolean =>
+  does === 'project.access' || (does === 'settings.set' && Object.hasOwn(given as Args, 'fullAccess'))
 
 const SECRET_FILE = 'This file holds passwords, keys or tokens, which you never read.'
 

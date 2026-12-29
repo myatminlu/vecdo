@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Change, type FullAccess, fullAccessWords, getsFullAccess, whoHasFullAccess } from '@vecdo/protocol'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { terminalSigner } from '../src/device-key.ts'
 import { type Engine, startEngine } from '../src/engine.ts'
-import { connect, memorySecrets, newChat, temporaryFolder, writeDatabase } from './helpers.ts'
+import { DEPLOY, logOf } from './full-permission-setup.ts'
+import { connect, memorySecrets, newChat, temporaryFolder, temporaryRepository, writeDatabase } from './helpers.ts'
+import { agreed, says, setup, tool, type World, windowOf, write } from './vecdo-bot-setup.ts'
 
 // Full access for every project with one switch or one sentence, as the owner asked on 2026-12-29, also for those that
 // they add later, and what they left out of it.
@@ -165,4 +168,86 @@ test('a row without their signature gives nothing, and takes back nothing of wha
   const third = await start(first.dataDir)
   app = await connect(third.engine)
   expect(await accesses(app)).toEqual({ [project.name]: 'full' })
+})
+
+// ---- By one sentence to Vecdo Bot ----
+
+const asks = (fullAccess: Partial<FullAccess>) =>
+  tool('do_in_vecdo', { request: 'settings.set', params: { fullAccess } })
+/** What the engine wrote itself into the chat of the bot. */
+const noticesOf = (world: World) =>
+  world.chat.events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+
+test('one sentence to Vecdo Bot gives it, and the chat says how it was and what it means now', async () => {
+  const repository = temporaryFolder()
+  writeFileSync(join(repository, 'index.html'), '')
+  const world = await setup({ settings: { fullPermission: true }, repository })
+  const { client, plan, checks, task, has, project } = world
+  const cards = await windowOf(client())
+  await client().request('project.rename', { id: project.id, name: 'Shop' })
+  const words = 'project အားလုံးကို Full access ပေး၊ web frontend တွေရဲ့ merge ကိုတော့ ငါပဲ လုပ်မယ်'
+  plan.checks = [agreed(words)]
+  const said = await write(world, words, asks({ all: true, merge: 'web' }))
+  expect(said).toContain('Vecdo wrote into this chat itself how it was and what it means now')
+  // Their app signed it because they wrote it there, and nobody pressed anything.
+  expect(cards.map(({ method, asked }) => [method, asked?.words])).toEqual([['settings.set', words]])
+  expect(await accesses(client())).toMatchObject({ Shop: 'full' })
+  // The check read what it brings, by the names of the projects.
+  expect(checks().at(-1)?.text).toContain('Shop gets it too, and so does each project that you add later.')
+  expect(checks().at(-1)?.text).toContain('merging into the main branch in web frontends (Shop)')
+  const [told] = noticesOf(world)
+  expect(told).toMatch(
+    /^Full access is as you asked for it now\. Before: No project has it: agents work in the data guard\. Now: Every project has it/,
+  )
+  for (const part of [
+    'No data guard holds agents there',
+    'Still yours, unless you ask for it in your own words each time: merging into the main branch in web frontends (Shop).',
+    'To take it back, say so here',
+  ])
+    expect(told).toContain(part)
+
+  // A project that comes later has it from its first task.
+  const later = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  await task('Later', `run ${DEPLOY}`, { in: later.id })
+  const made = await has('Later', 'finished')
+  expect(await logOf(world, made.id)).toMatchObject([{ detail: DEPLOY, by: 'fullAccess' }])
+
+  // Taken back with a sentence too.
+  const back = 'Take Full access back everywhere.'
+  plan.checks = [agreed(back)]
+  await write(world, back, asks({ all: false }))
+  expect(Object.values(await accesses(client()))).not.toContain('full')
+  expect(noticesOf(world).at(-1)).toMatch(
+    /Before: Every project has it.*Now: No project has it: agents work in the data guard\. Still yours/s,
+  )
+})
+
+test('nobody else gives it: neither the bot by itself nor words that do not ask for it', async () => {
+  const world = await setup({ settings: { fullPermission: true } })
+  const { client, plan } = world
+  await windowOf(client())
+  plan.checks = [says('no', 'They spoke of one project.')]
+  expect(await write(world, 'Give the shop what it needs.', asks({ all: true }))).toContain(
+    'They spoke of one project.',
+  )
+  // Words that no app of theirs signed.
+  expect(await world.tell('Give every project Full access.', asks({ all: true }))).toContain(
+    'This is done only when the owner asks for it in the message of this turn',
+  )
+  expect((await client().request('settings.get', {})).fullAccess?.all).toBe(false)
+  expect(noticesOf(world)).toEqual([])
+  // The bot finds it, by the words that the app has for it.
+  const found = await world.tell('What can you do?', tool('what_vecdo_can', { find: 'full access every' }))
+  expect(found).toContain('settings.set: Change settings (fullAccess: Full access for every project at once')
+})
+
+test('a client can ask which projects have a web frontend, and by which file', async () => {
+  const { engine } = await start()
+  const app = await connect(engine)
+  const site = temporaryFolder()
+  writeFileSync(join(site, 'index.html'), '')
+  await newChat(app)
+  const { project } = await newChat(app, temporaryRepository(site))
+  await app.request('project.computer', { id: randomUUID() })
+  expect(await app.request('project.frontends', {})).toEqual([{ projectId: project.id, by: 'it has index.html' }])
 })

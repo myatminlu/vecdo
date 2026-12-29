@@ -81,6 +81,7 @@ const NEED: { [M in Method]: Need | ((params: Params<M>) => Need) } = {
   'branch.switch': 'work',
   'project.connectGit': 'work',
   'project.access': 'authority',
+  'project.frontends': 'read',
   // Off grants nothing. As in the settings may be on.
   'project.fullPermission': ({ on }) => (on === false ? 'work' : 'authority'),
   'project.hide': 'work',

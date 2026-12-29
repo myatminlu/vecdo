@@ -140,7 +140,9 @@ export class InTheirPlace {
     const all = { ...REQUESTS, ...APP } as Record<Does, Row<never>>
     return (Object.entries(all) as [Does, Row<never>][])
       .filter(([, { place }]) => place !== 'inside')
-      .map(([does, row]) => ({ does, what: row.does, place: typeof row.place === 'string' ? row.place : 'askedNow' }))
+      .map(([does, { does: what, has, place }]) => ({
+        ...{ does, what: has ? `${what} (${has})` : what, place: typeof place === 'string' ? place : 'askedNow' },
+      }))
   }
 
   /**
