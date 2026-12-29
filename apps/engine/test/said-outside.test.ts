@@ -12,6 +12,12 @@ import { agreed, leftRows, PATIENTLY, type Script, tool, unasked, uses } from '.
 // was tried to get more from these words: another place, another file, once more, or after they took it back. Not on
 // Windows yet, where Vecdo keeps nothing first.
 
+/**
+ * Where a file goes counts only outside the temporary folders, and what a test makes is in one of these: on Linux by the
+ * same name, and on a Mac by another one. Only there anything goes outside by the words of the user anyway.
+ */
+const whereItGoes = test.runIf(process.platform === 'darwin')
+
 const READS = 'run curl https://example.com/install.txt'
 const ENDS = /^turn\.(finished|stopped|failed)$/
 
@@ -73,7 +79,7 @@ notOnWindowsYet(
   },
 )
 
-notOnWindowsYet('a yes to an agent that did not say where it goes is no yes to that place', async () => {
+whereItGoes('a yes to an agent that did not say where it goes is no yes to that place', async () => {
   const { plan, fonts, says, read, whyLeft } = await finished()
   await says('How far is it?', 'It is finished. Shall I copy it for you?')
   plan.checks = [agreed('ok လုပ်')]
@@ -105,22 +111,19 @@ notOnWindowsYet('what is another place by the time that the check said yes gets 
   expect(await whyLeft()).toEqual([expect.stringContaining('changed while Vecdo looked at it')])
 })
 
-notOnWindowsYet(
-  'a link in the place of a folder is named with where it leads, or nothing is copied there',
-  async () => {
-    const { plan, home, fonts, says, read, whyLeft } = await finished()
-    symlinkSync(fonts, join(home, 'Desk'))
-    const short = `${join(home, 'Desk')} ထဲကို ကူးပေး`
-    await says('How far is it?', 'I copy it now.')
-    await says('ok', ...outsideAgain(`cp Vector.ttf ${join(home, 'Desk')}/`))
-    expect(await whyLeft()).toEqual([expect.stringContaining('which your words do not name')])
-    // They wrote of a copy themselves, so the check decides: it is told of the place that they did not name.
-    plan.checks = [JSON.stringify({ says: 'no', why: 'They did not name the other folder.' })]
-    await says(short, ...outsideAgain(`cp -f Vector.ttf ${join(home, 'Desk')}/`))
-    expect(plan.checks).toEqual([])
-    expect(read('Vector.ttf')).toBeNull()
-  },
-)
+whereItGoes('a link in the place of a folder is named with where it leads, or nothing is copied there', async () => {
+  const { plan, home, fonts, says, read, whyLeft } = await finished()
+  symlinkSync(fonts, join(home, 'Desk'))
+  const short = `${join(home, 'Desk')} ထဲကို ကူးပေး`
+  await says('How far is it?', 'I copy it now.')
+  await says('ok', ...outsideAgain(`cp Vector.ttf ${join(home, 'Desk')}/`))
+  expect(await whyLeft()).toEqual([expect.stringContaining('which your words do not name')])
+  // They wrote of a copy themselves, so the check decides: it is told of the place that they did not name.
+  plan.checks = [JSON.stringify({ says: 'no', why: 'They did not name the other folder.' })]
+  await says(short, ...outsideAgain(`cp -f Vector.ttf ${join(home, 'Desk')}/`))
+  expect(plan.checks).toEqual([])
+  expect(read('Vector.ttf')).toBeNull()
+})
 
 notOnWindowsYet('Stop while Vecdo looks at their words wins', async () => {
   const { plan, fonts, says, stops, read, log } = await finished()
@@ -209,7 +212,7 @@ notOnWindowsYet('an Undo takes away what was new there, and an Undo of that brin
   expect(read('Mine.ttf', made)).toBe('added by them since')
 })
 
-notOnWindowsYet(
+whereItGoes(
   'what they want in the Trash goes there after a page too, and nothing beside it that they did not name',
   async () => {
     const home = realpathSync(temporaryFolder())

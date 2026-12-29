@@ -158,6 +158,12 @@ notOnWindowsYet('a place from where something would run later stays closed', () 
   ])
     expect(read(line), line).toMatchObject({ isTheirs: true })
   expect(read(`cp Vector.ttf ${join(fonts, 'HEAD')}`)).toMatchObject({ isTheirs: true })
+  // Whatever else is to say of a file there, like that it is a link or has another name.
+  writeFileSync(join(home, 'tool'), 'x')
+  linkSync(join(home, 'tool'), join(home, '.linked'))
+  symlinkSync(join(home, 'tool'), join(home, '.followed'))
+  for (const line of ['cp Vector.ttf ~/.linked', 'cp Vector.ttf ~/.followed'])
+    expect(read(line), line).toMatchObject({ isTheirs: true })
   expect(home).not.toBe(homedir())
 })
 

@@ -215,6 +215,7 @@ function readCopies(
     const source = lookAt(from)
     if (!source) throw new Unfit(`${called(from)} is not there. Vecdo reads what a line copies before it runs.`)
     if (source.isSymbolicLink()) throw new Unfit(`${called(from)} is a link, which leads elsewhere.`)
+    mayWrite(to)
     const there = kindAt(to)
     if (!isOwn(to) && (RUNS.test(basename(from)) || (source.isFile() && isRun(from, source)))) runs ??= basename(from)
     if (source.isDirectory()) {
@@ -227,11 +228,8 @@ function readCopies(
     if (!source.isFile()) throw new Unfit(`${called(from)} is neither a file nor a folder.`)
     if (there === 'folder') throw new Unfit(`${called(to)} is a folder, and no file.`)
     if (there === null) make(to, 'file')
-    else {
-      mayWrite(to)
-      // One that the line itself made is not there yet, so nothing of it goes.
-      if (!isOwn(to) && !kinds.has(to)) over.add(to)
-    }
+    // One that the line itself made is not there yet, so nothing of it goes.
+    else if (!isOwn(to) && !kinds.has(to)) over.add(to)
     if (!isOwn(to)) files.push({ from, to })
   }
 
@@ -269,8 +267,11 @@ function readCopies(
     if (to === undefined || paths.length === 0) return null
     const named = whole(to)
     let target = found(named)
+    const stands = kinds.has(target) ? undefined : lookAt(target)
+    // That it is a program, or is followed, says more than what else is to say of a file.
+    if (stands && !stands.isDirectory()) mayWrite(target)
     // Into a folder that is a link cp goes, and into a file that is one too.
-    if (!kinds.has(target) && lookAt(target)?.isSymbolicLink()) {
+    if (stands?.isSymbolicLink()) {
       target = realpathSync.native(target)
       if (kindAt(target) !== 'folder') throw new Unfit(`${called(named)} is a link to the file ${called(target)}.`)
     }
