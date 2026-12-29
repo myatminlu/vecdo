@@ -99,7 +99,7 @@ test('one step shows its whole command and why, and the button replies to exactl
   expect(text()).toContain(long)
   expect(text()).toContain('Run outside the data guard')
   expect(text()).toContain('Why: Its agent read a page.')
-  expect(text()).toContain('Exactly this, once. Or write “yes” here.')
+  expect(text()).toContain('Exactly this, once. Or write “yes to this step” here.')
   expect(names()).toContain('Yes, do it')
   // A press that was meant for what stood there before reaches nothing.
   await pressNow('Yes, do it')
@@ -121,13 +121,12 @@ test('of several each has its own yes, and one that no yes gets done has none', 
   const sent: unknown[] = []
   const secret = step('c', { by: 'secret', title: 'Show a password?', detail: 'gh auth token', why: 'It shows a key.' })
   const other = step('b', { folder: 'app', chatId: 'site', task: 'Site' })
-  const blocks = transcript(events(left([step('a'), other, secret], { askedToo: true })))
+  const blocks = transcript(events(left([step('a'), other, secret])))
   const { text, names, press } = drawn(blocks, { onYes: async (yes) => void sent.push(yes) })
   expect(text()).toContain('3 steps are not done')
   expect(text()).toContain('It runs in the folder app.')
   expect(text()).toContain('No agent gets to see a password')
-  // Something else was asked beside it, so a "yes" alone would not say to what.
-  expect(text()).toContain('Or write “yes to these steps” here.')
+  expect(text()).toContain('Exactly these, each once. Or write “yes to these steps” here.')
   expect(names().filter((name) => name?.startsWith('Yes'))).toEqual([
     'Yes to this one',
     'Yes to this one',
@@ -161,6 +160,25 @@ test('all of a card is one press, and what did not go is tried again as it was, 
   const both = drawn(blocks, { onYes })
   await both.press('Yes to all 2')
   expect(sent.at(-1)).toEqual({ words: 'yes to these steps', to: { seq: 1 } })
+})
+
+test('what they can write is told only on the newest card, because the engine takes it for the steps of that one', () => {
+  const secret = step('c', { by: 'secret', title: 'Show a password?', detail: 'gh auth token', why: 'It shows a key.' })
+  const [first, second, third] = transcript(events(left([step('a')]), left([step('b'), step('d')]), left([secret])))
+  const beside = (block?: Block) => {
+    const { text, names } = drawn(block ? [block] : [], { onYes: async () => {} })
+    // The button says itself which steps it is for, so it stays.
+    return {
+      words: /Exactly .*? once\.(?: Or write “.*?” here\.)?/.exec(text())?.[0],
+      yes: names().includes('Yes, do it'),
+    }
+  }
+  expect(beside(first)).toEqual({ words: 'Exactly this, once.', yes: true })
+  expect(beside(second)).toMatchObject({ words: 'Exactly these, each once. Or write “yes to these steps” here.' })
+  expect(beside(third)).toEqual({ words: undefined, yes: false })
+  // Of two, one was done since: these words are to both, and nothing is done twice.
+  const [one] = transcript(events(left([step('a'), step('b')]), { type: 'notice', text: 'Done', did: [did('b')] }))
+  expect(beside(one).words).toBe('Exactly this, once. Or write “yes to these steps” here.')
 })
 
 test('what went on since stands on the card and in a line, and what is shown again is asked only there', () => {

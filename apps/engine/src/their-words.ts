@@ -20,6 +20,7 @@ import {
   answersTo,
   asShown,
   isToAnother,
+  lastShown,
   ownWords,
   quoted,
   TO_ANOTHER,
@@ -630,12 +631,15 @@ export class TheirWords {
     shown: readonly Shown[],
   ): Pick<Said, 'isShown' | 'yesTo' | 'saw' | 'repliesTo'> {
     const before = shown.filter((step) => step.chatId === chatId && step.seq < seq)
-    const replied = this.#store.quoteAt(chatId, seq)?.steps
+    const quote = this.#store.quoteAt(chatId, seq)
+    const replied = quote?.steps
     // What they reply to they had before them, however short a time it stood there.
     const isRead = ({ id, at: shownAt }: Shown) => replied?.includes(id) === true || at - shownAt >= READ_MS
     const repliesTo = replied && (before.some(({ id }) => replied.includes(id)) ? 'this' : 'others')
     const isShown = repliesTo === undefined ? before.some(isRead) : repliesTo === 'this'
-    const steps = plainYes(text) === null ? [] : yesTo(answersTo(this.#store, { chatId, seq, at }), text)
+    if (plainYes(text) === null) return { isShown, repliesTo }
+    const newest = quote ? (replied ?? []) : lastShown(this.#store.wroteBefore(chatId, seq))
+    const steps = yesTo(newest, text, answersTo(this.#store, { chatId, seq, at }))
     if (steps.length === 0) return { isShown, repliesTo }
     const those = before.filter(({ id }) => steps.includes(id))
     if (those.length === 0) return { isShown, repliesTo, yesTo: 'others' }

@@ -58,27 +58,18 @@ const HOW: Record<Exclude<DoneBy, 'words'>, string> = {
 }
 
 /**
- * What says yes to steps that Vecdo shows, where an agent asks the user something right beside them, so that a “yes” alone
- * may be to that: to one step, and to more of them. The engine knows these words by themselves (plain-yes.ts).
+ * What says yes to steps that Vecdo shows, to one and to more of them. The engine knows these words by themselves
+ * (plain-yes.ts), and they are for the newest that it showed, whatever an agent wrote or asked there since. A “yes” alone
+ * is enough only while nothing else stands there, which nobody can promise: agents write on.
  */
 export const SAY_STEPS = { one: 'yes to this step', more: 'yes to these steps' } as const
 
-/**
- * What gets a step done, for the user. `say`: what they answer, which is “yes” unless something else is asked there too
- * (`askedToo` of a notice).
- */
-export const howDone = (by: DoneBy, say = 'yes'): string =>
-  by === 'words' ? `Answer “${say}” here, and Vecdo lets exactly this run, once.` : HOW[by]
+/** What the user answers where so many steps ask for a yes. */
+export const sayYes = (asks: number): string => (asks === 1 ? SAY_STEPS.one : SAY_STEPS.more)
 
-/** What the user answers to such a message, and what that is about. `askedToo`: an agent asks them something beside it. */
-export function yesTo(steps: readonly LeftStep[], askedToo = false): { say: string; about: string } {
-  const asks = steps.filter(({ by }) => by === 'words').length
-  const say = askedToo ? (asks === 1 ? SAY_STEPS.one : SAY_STEPS.more) : 'yes'
-  if (asks === 0) return { say, about: '' }
-  const these = asks === 1 ? 'this one' : asks === steps.length ? `all ${asks}` : `the ${asks} that ask for it`
-  const why = askedToo ? 'Something else is asked above too, so a “yes” alone is not clear. ' : ''
-  return { say, about: `${why}“${say}” is for ${these}, unless something newer stands below.` }
-}
+/** What gets a step done, for the user. `asks`: how many steps beside it a yes gets done, with itself. */
+export const howDone = (by: DoneBy, asks = 1): string =>
+  by === 'words' ? `Answer “${sayYes(asks)}” here, and Vecdo lets exactly this run, once.` : HOW[by]
 
 /** What stands above the steps. */
 export const leftOutTitle = ({ length }: readonly LeftStep[]): string =>
@@ -109,10 +100,12 @@ function wentOn(step: DidStep): string {
 const indented = (text: string, by: string) => text.replaceAll('\n', `\n${by}`)
 
 /** All of it in words, for a terminal and for clients that do not know `steps`. */
-export function leftOutText(steps: readonly LeftStep[], askedToo = false): string {
+export function leftOutText(steps: readonly LeftStep[]): string {
   const [first] = steps
   const isOfOne = steps.every(({ chatId }) => chatId === first?.chatId)
-  const { say, about } = yesTo(steps, askedToo)
+  const asks = steps.filter(({ by }) => by === 'words').length
+  const these = asks === 1 ? 'this one' : asks === steps.length ? `all ${asks}` : `the ${asks} that ask for it`
+  const about = asks > 0 && `“${sayYes(asks)}” is for ${these}, unless Vecdo shows newer ones below.`
   const whose = ({ task, project }: LeftStep) => `“${task}” of ${project}`
   const each = steps.map((step, n) => {
     const { title, detail, folder, why, by } = step
@@ -123,8 +116,8 @@ export function leftOutText(steps: readonly LeftStep[], askedToo = false): strin
       ...(detail === null ? [] : [`${indent}  ${indented(detail, `${indent}  `)}`]),
       ...(folder === undefined ? [] : [`${indent}It runs in the folder ${folder}.`]),
       `${indent}Why: ${why}`,
-      `${indent}${howDone(by, say)}`,
+      `${indent}${howDone(by, asks)}`,
     ].join('\n')
   })
-  return `${leftOutTitle(steps)}${isOfOne && first ? `, in ${whose(first)}` : ''}.\n\n${each.join('\n\n')}${about && `\n\n${about}`}`
+  return `${leftOutTitle(steps)}${isOfOne && first ? `, in ${whose(first)}` : ''}.\n\n${each.join('\n\n')}${about ? `\n\n${about}` : ''}`
 }

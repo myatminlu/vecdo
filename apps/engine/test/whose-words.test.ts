@@ -1,5 +1,14 @@
 import { expect, test } from 'vitest'
-import { answeredFor, asShown, ownWords, saidLast, type Wrote, whoseWords as whose, yesTo } from '../src/whose-words.ts'
+import {
+  answeredFor,
+  asShown,
+  lastShown,
+  ownWords,
+  saidLast,
+  type Wrote,
+  whoseWords as whose,
+  yesTo,
+} from '../src/whose-words.ts'
 
 // What an agent wrote stands in many messages of the user: before an answer that a card or Reply puts together, and where
 // they copy it. It asks for nothing by itself.
@@ -74,7 +83,7 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   const agent = (text: string): Wrote => ({ seq: ++seq, by: 'agent', text })
   const user = (text: string): Wrote => ({ seq: ++seq, by: 'user', text })
   const shows = (...steps: string[]): Wrote => ({ ...agent('Not done: cp a b'), steps })
-  const about = (own: string, ...before: Wrote[]) => yesTo(saidLast(before), own)
+  const about = (own: string, ...before: Wrote[]) => yesTo(lastShown(before), own, saidLast(before))
   const [done, asked] = ['It is finished.', 'Shall I paint it blue?']
   expect(about('yes', agent(done), shows('a', 'b'))).toEqual(['a', 'b'])
   // What an agent asks before it may be what they answer, and so may be whatever stands after it, because no list of
@@ -92,12 +101,23 @@ test('a yes without more is to the steps that Vecdo showed last, where nothing e
   expect(about('yes', shows(), shows('a'))).toEqual(['a'])
   expect(about('yes', shows('a'), { ...agent('Add the project?'), asked: true })).toEqual([])
   expect(about('yes', shows('a'), user('What is that?'), agent(done))).toEqual([])
-  // What says itself that it is to these steps needs none of that.
+  // What says itself that it is to these steps needs none of that, also where an agent waits for another answer: this is
+  // what Vecdo tells them to write.
+  const waits = { ...agent('Which colour?'), asked: true as const, waits: { id: 'q', until: null, theirs: false } }
   for (const before of [
     [agent(asked), shows('a')],
+    [shows('a'), agent(done)],
     [shows('a'), user('What is that?'), agent(asked)],
+    [waits, shows('a')],
+    [shows('a'), waits],
   ])
     expect(about('yes to this step', ...before)).toEqual(['a'])
+  expect(about('yes', waits, shows('a'))).toEqual([])
+  // To "this step" it is only where there was one, and always to the newest.
+  expect(about('yes to this step', shows('a', 'b'))).toEqual([])
+  expect(about('yes to these steps', shows('a', 'b'), agent(done))).toEqual(['a', 'b'])
+  expect(about('yes to this step', shows('a'), shows('b'), agent(done))).toEqual(['b'])
+  expect(about('yes to this step', agent(done))).toEqual([])
   expect(about('not yet', shows('a'))).toEqual([])
   expect(about('yes', agent(done))).toEqual([])
   // The check of anything else never sees such a yes beside what an agent wrote.

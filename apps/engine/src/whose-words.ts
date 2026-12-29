@@ -157,7 +157,8 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
   if (!shown?.steps) return { text }
   const isAsked = asks(since.slice(0, Math.max(n, 0)).findLast(isAgents)?.text)
   // Whatever stands after it may be what a "yes" is to, like 'Write "yes" and I show it to you' in any language, and an
-  // "ok" may only take note of the next message of Vecdo. No list of words tells that, so then the check reads all of it.
+  // "ok" may only take note of the next message of Vecdo. No list of words tells that, so then the check reads all of it,
+  // and what Vecdo tells them to write for the steps is not a "yes" alone but one that names them (`yesTo`).
   const isLast = all.at(-1) === shown
   return { text, shown: { steps: shown.steps, isNew: n >= 0, isClear: isLast && !isAsked } }
 }
@@ -168,10 +169,19 @@ export function saidLast(all: readonly Wrote[]): SaidLast | null {
  */
 const asks = (text = ''): boolean => asksUser(text.replace(/[?？؟](?=\S)/g, '$& '), null) || asksIn(text).length > 0
 
-/** The steps that words of the user say yes to and nothing else, of those that Vecdo had shown them last. */
-export function yesTo(said: SaidLast | null, own: string): readonly string[] {
-  const yes = said?.shown ? plainYes(own) : null
-  return said?.shown && (yes === 'steps' || (yes === 'yes' && said.shown.isClear)) ? said.shown.steps : []
+/** The steps that Vecdo had shown last in a chat and that a yes gets done, whatever stands or was asked there since. */
+export const lastShown = (all: readonly Wrote[]): readonly string[] =>
+  all.findLast(({ steps }) => steps?.length)?.steps ?? []
+
+/**
+ * Those of the steps `shown` that words of the user say yes to and nothing else. What says itself that it is to these is a
+ * yes to them, which Vecdo tells them to write, but to "this step" only where it was one. A "yes" alone is one only where
+ * nothing else can be meant, by what stood there last (`said`).
+ */
+export function yesTo(shown: readonly string[], own: string, said: SaidLast | null): readonly string[] {
+  const yes = plainYes(own)
+  const isTo = yes === 'yes' ? said?.shown?.isClear : yes === 'steps' || (yes === 'step' && shown.length === 1)
+  return isTo ? shown : []
 }
 
 /**
@@ -205,7 +215,8 @@ const OF_STEPS =
  */
 export function answeredFor(said: SaidLast | null, own: string): { text: string | null; facts: string[] } {
   if (!said) return { text: null, facts: [NOBODY_KNOWS] }
-  const text = yesTo(said, own).length > 0 || said.text === undefined ? null : asShown(said.text)
+  const isYes = yesTo(said.shown?.steps ?? [], own, said).length > 0
+  const text = isYes || said.text === undefined ? null : asShown(said.text)
   return { text, facts: said.shown?.isNew ? [OF_STEPS] : [] }
 }
 

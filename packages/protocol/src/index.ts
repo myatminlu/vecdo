@@ -368,9 +368,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // why the task did not go on with another login when its account was paused, or that the user paused it themselves
   // before it did. It is said once, and the task then waits for the user. `steps`: what was left out with full permission,
   // each with its real command, why, and what gets it done (`LeftStep`). `asks`: those of them that a yes of the user in
-  // this chat lets go on, by the ids of their questions: what they answer here counts for exactly these. `askedToo`: an
-  // agent asks them something beside it, so a "yes" has to say what it is for (`yesTo`). `did`: what went on because they
-  // asked for it, as the engine saw it itself (`DidStep`).
+  // this chat lets go on, by the ids of their questions: what they answer here counts for exactly these. `did`: what went
+  // on because they asked for it, as the engine saw it itself (`DidStep`).
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -380,7 +379,6 @@ export const AgentEvent = z.discriminatedUnion('type', [
     stays: z.literal(true).optional().catch(undefined),
     steps: z.array(LeftStep).optional().catch(undefined),
     asks: z.array(Id).optional().catch(undefined),
-    askedToo: z.literal(true).optional().catch(undefined),
     did: z.array(DidStep).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).

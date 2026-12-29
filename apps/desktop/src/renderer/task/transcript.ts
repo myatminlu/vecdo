@@ -615,8 +615,9 @@ export function transcript(events: ChatEvent[]): Block[] {
             // The same step once more: how it stands is on the newest card.
             const again = block.steps.filter((step) => steps.some((one) => isSameStep(one, step)))
             block.again.push(...again.map(({ id }) => id))
+            if (asks.length > 0) block.isOlder = true
           }
-          const shown = { seq, steps, asks, askedToo: event.askedToo === true, did: {}, again: [] }
+          const shown = { seq, steps, asks, did: {}, again: [], isOlder: false }
           blocks.push({ type: 'steps', key, at, text, ...shown })
         } else if (event.did?.length) {
           const steps = event.did

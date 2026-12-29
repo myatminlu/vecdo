@@ -98,11 +98,11 @@ notOnWindowsYet(
     expect(told?.asks).toEqual([step?.id])
     // The whole command, the real reason, and the one way that works, also for a terminal.
     expect(told?.text).toContain(line)
-    expect(told?.text).toContain('Answer “yes” here, and Vecdo lets exactly this run, once.')
+    expect(told?.text).toContain('Answer “yes to this step” here, and Vecdo lets exactly this run, once.')
     // The task itself says nothing of it to them.
     expect(shownIn(await world.eventsOf(font.id)).shown).toEqual([])
 
-    // No check is asked: Vecdo had said that this is enough.
+    // No check is asked for a yes without more either, while nothing else stands below.
     await answers('yes', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
     const [done] = await did()
     expect(read()).toBe('of Font')
@@ -115,6 +115,29 @@ notOnWindowsYet(
     expect(read()).toBe('as it was')
   },
 )
+
+notOnWindowsYet('what Vecdo tells them to write counts at once, whatever was written there since', async () => {
+  const world = await led()
+  const { line, fonts, wants, shown, did, answers, read, tell, checks } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  // Vecdo Bot answers after it, like to a wake-up, so a "yes" alone may be to that: the check reads all of it.
+  await tell('How far is it?', 'Nothing to do.')
+  const before = checks().length
+  await answers('လုပ်ပါ', told?.steps ?? [], ...outsideAgain(line))
+  await afterTurns(world, font.id, 3)
+  expect(checks()).toHaveLength(before + 1)
+  expect(read()).toBeNull()
+  // It is shown again, and the words that it names need nobody who thinks about them.
+  const [, again] = await shown(2)
+  expect(again?.text).toContain('Answer “yes to this step” here')
+  await tell('And now?', 'Nothing to do.')
+  await answers('yes to this step', again?.steps ?? [], ...outsideAgain(line))
+  expect(await did()).toMatchObject([{ detail: line, ended: 'well', byWords: true }])
+  expect(checks()).toHaveLength(before + 1)
+  expect(read()).toBe('of Font')
+  expect(existsSync(join(fonts, 'Vector.ttf'))).toBe(true)
+})
 
 notOnWindowsYet(
   'a yes to what was shown counts by itself for a day, and after that only as the check reads it',
@@ -254,7 +277,7 @@ notOnWindowsYet('what no yes gets done says what does, and never asks for one', 
   const [told] = await shown()
   expect(told?.steps.map(({ by }) => by)).toEqual(['terminal', 'secret', 'agent', 'agent'])
   expect(told?.asks).toEqual([])
-  expect(told?.text).not.toContain('Answer “yes”')
+  expect(told?.text).not.toContain('Answer “yes')
   expect(told?.text).toContain('run it yourself in the terminal of the task')
   expect(told?.text).toContain('No agent gets to see a password')
   // A yes to one of them is taken by nobody.
@@ -333,6 +356,7 @@ test('what a script in the line runs is told with it, and once that is something
   const [told] = await shown()
   expect(told?.steps).toMatchObject([{ detail: line, by: 'words' }])
   expect(told?.text).toContain('It runs “FLY_APP=customer-b; fly deploy”.')
+  expect(told?.text).toContain('The same line does more: “By its name it deploys or publishes”.')
   // The same line does something else by now, which they have not seen.
   await ships('fly deploy -a customer-c')
   plan.checks = [says('no', 'They did not see that.')]

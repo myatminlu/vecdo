@@ -1102,13 +1102,13 @@ test('a "yes" to what an agent asked is no yes to the step that was left out aft
   expect(answered).not.toContain(DEPLOY)
   expect(answered).not.toContain('Allow')
   expect(await logOf(world, shop.id)).toEqual([])
-  // Vecdo had shown the step below that question, and said what is clear there. It says it again, now that they wrote.
+  // Vecdo had shown the step below that question, and said what is a yes to it. It says it again, now that they wrote.
   const shown = (await world.eventsOf(shop.id)).flatMap(({ event }) =>
     event.type === 'notice' && event.steps ? [event] : [],
   )
-  expect(shown).toMatchObject([{ askedToo: true }, {}])
-  expect(shown[0]?.text).toContain('Answer “yes to this step” here, and Vecdo lets exactly this run, once.')
-  expect(shown[1]?.askedToo).toBeUndefined()
+  expect(shown).toHaveLength(2)
+  for (const { text } of shown)
+    expect(text).toContain('Answer “yes to this step” here, and Vecdo lets exactly this run, once.')
   world.clock.ahead += MINUTE
   plan.tasks.set('yes to this step', uses(`run ${DEPLOY}`))
   const text = 'yes to this step'

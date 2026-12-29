@@ -40,9 +40,13 @@ test('anything more, a no, a "not yet", a question or half a word is none', () =
   for (const text of [...others, ...burmese, ...more]) expect(plainYes(text), text).toBeNull()
 })
 
-test('what Vecdo tells them to write where something else is asked too is a yes to its steps', () => {
-  for (const text of [...Object.values(SAY_STEPS), 'Yes, do this step.', 'yes to all steps'])
+test('what Vecdo tells them to write is a yes to its steps, to one of them or to all, and so it is in Burmese', () => {
+  const [one, all] = ['ဒီအဆင့်ကို လုပ်ပါ', 'ဒီအဆင့်တွေကို လုပ်ပါ']
+  for (const text of [SAY_STEPS.one, 'Yes, do this step.', one, 'ဒီအဆင့် ခွင့်ပြုတယ်။'])
+    expect(plainYes(text), text).toBe('step')
+  for (const text of [SAY_STEPS.more, 'yes to all steps', all, 'ဒီအဆင့်တွေ အားလုံးကို လုပ်လိုက်ပါ'])
     expect(plainYes(text), text).toBe('steps')
-  for (const text of ['this step', 'no to this step', 'yes to this step?', 'yes to the first step'])
-    expect(plainYes(text), text).toBeNull()
+  const none = ['this step', 'no to this step', 'yes to this step?', 'yes to the first step', 'ဒီအဆင့်']
+  const burmese = ['ဒီအဆင့်ကို မလုပ်နဲ့', 'ဒီအဆင့်ကို လုပ်ရမလား', 'ဒီအဆင့်ကို နောက်မှ လုပ်ပါ', 'ပထမ အဆင့်ကို လုပ်ပါ']
+  for (const text of [...none, ...burmese]) expect(plainYes(text), text).toBeNull()
 })

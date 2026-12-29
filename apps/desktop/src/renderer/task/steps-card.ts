@@ -1,4 +1,4 @@
-import { type Decision, type DidStep, type LeftStep, type ReplyTo, SAY_STEPS, yesTo } from '@vecdo/protocol'
+import { type Decision, type DidStep, type LeftStep, type ReplyTo, sayYes } from '@vecdo/protocol'
 
 // The card of what was left out, as Vecdo itself shows it once: the whole command, the real reason, and one way that gets
 // it done. As the owner asked on 2026-12-29, one answer there is enough. No React here, so that tests can check it.
@@ -10,12 +10,12 @@ export interface StepsShown {
   steps: LeftStep[]
   /** The steps that a yes gets done, by their ids. */
   asks: string[]
-  /** An agent asked something beside it, so that a “yes” without more is not clear. */
-  askedToo: boolean
   /** What went on since, by the ids of the steps. */
   did: Record<string, DidStep>
   /** The steps that a later message shows once more. */
   again: string[]
+  /** A later message shows steps that a yes gets done, so what the user writes is for those. */
+  isOlder: boolean
 }
 
 /** How a step stands now. */
@@ -67,7 +67,7 @@ export type SendsYes = (yes: SaysYes, id: string) => Promise<void>
 
 /** The yes to one of several: they reply to its command alone. */
 export const yesToOne = ({ seq }: Pick<StepsShown, 'seq'>, { detail, title }: LeftStep): SaysYes => ({
-  words: SAY_STEPS.one,
+  words: sayYes(1),
   to: { seq, words: detail ?? title },
 })
 
@@ -78,7 +78,7 @@ export const yesToOne = ({ seq }: Pick<StepsShown, 'seq'>, { detail, title }: Le
 export function yesToAll(shown: Pick<StepsShown, 'seq' | 'steps'>, these: readonly LeftStep[]): SaysYes {
   const [only] = these
   if (these.length === 1 && only && shown.steps.length > 1) return yesToOne(shown, only)
-  return { words: these.length === 1 ? SAY_STEPS.one : SAY_STEPS.more, to: { seq: shown.seq } }
+  return { words: sayYes(these.length), to: { seq: shown.seq } }
 }
 
 /** What the button for that says: which steps these are, by their numbers, where the card has others too. */
@@ -96,10 +96,13 @@ export function notDone(open: number, steps: number): string {
   return `${open} of ${steps} steps ${open === 1 ? 'is' : 'are'} not done`
 }
 
-/** What stands beside the button: that it is this alone, once, and what they can write in its place. */
-export function besideYes({ steps, askedToo }: Pick<StepsShown, 'steps' | 'askedToo'>, open: number): string {
-  const { say } = yesTo(steps, askedToo)
-  return `${open === 1 ? 'Exactly this, once.' : 'Exactly these, each once.'} Or write “${say}” here.`
+/**
+ * What stands beside the button: that it is this alone, once, and what they can write in its place, which always counts.
+ * On an older card there is nothing to write, only the button, which replies to exactly this one.
+ */
+export function besideYes({ asks, isOlder }: Pick<StepsShown, 'asks' | 'isOlder'>, open: number): string {
+  const exactly = open === 1 ? 'Exactly this, once.' : 'Exactly these, each once.'
+  return isOlder ? exactly : `${exactly} Or write “${sayYes(asks.length)}” here.`
 }
 
 /** The first line of a command, for a line that says what was done. */

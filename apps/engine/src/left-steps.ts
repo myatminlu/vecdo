@@ -12,7 +12,7 @@ import { MOST_SHOWN, saysUnseen, TOO_LONG, unseenIn } from './seen-lines.ts'
 import type { ShownStep, Store } from './store.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine, shortId } from './vecdo-bot-lines.ts'
-import { isOwners, saidLast } from './whose-words.ts'
+import { isOwners } from './whose-words.ts'
 
 // What was left out with full permission, told to the user once, by Vecdo itself, as they asked on 2026-12-29: they had
 // said yes to an agent, and to Vecdo Bot, and in the chat of a task, and each time heard another reason. So Vecdo shows
@@ -104,9 +104,7 @@ export class LeftSteps {
     if (!where) return
     const steps = left.map((decision) => this.#stepOf(decision))
     const asks = steps.flatMap(({ id, by }) => (by === 'words' ? [id] : []))
-    const askedToo = asks.length > 0 && this.#isAskedToo(where.chatId, asks)
-    const text = leftOutText(steps, askedToo)
-    this.#store.append(where, { type: 'notice', text, steps, asks, ...(askedToo ? { askedToo } : {}) })
+    this.#store.append(where, { type: 'notice', text: leftOutText(steps), steps, asks })
   }
 
   /**
@@ -133,13 +131,6 @@ export class LeftSteps {
         }
       })
     if (did.length > 0) this.#store.append(where, { type: 'notice', text: didText(did), did })
-  }
-
-  /** Whether an agent asks the user something there that a "yes" alone may answer as well. */
-  #isAskedToo(chatId: string, asks: string[]): boolean {
-    const seq = Number.MAX_SAFE_INTEGER
-    const then = [...this.#store.wroteBefore(chatId, seq), { seq, by: 'agent' as const, text: '', steps: asks }]
-    return saidLast(then)?.shown?.isClear !== true
   }
 
   /** Where the user leads this work: with Vecdo Bot, unless they wrote in the chat of the task in this turn themselves. */
@@ -169,7 +160,7 @@ export class LeftSteps {
       unseenIn([title, aside?.folder, detail].filter(Boolean).join('\n')) ??
       (isCut ? (saysUnseen(reason) ? '' : TOO_LONG) : null)
     const takesNoYes = doneBy === 'words' && unseen !== null
-    const more = also.map((one) => `“${inLine(one.title.replace(/\?$/, ''), 120)}”`).join(', ')
+    const more = also.map((one) => `“${inLine(bare(one.title), 120)}”`).join(', ')
     const why = [reason, more && `The same line does more: ${more}.`, takesNoYes && unseen]
     const isLong = (detail?.length ?? 0) > MOST_SHOWN
     return {
@@ -208,6 +199,8 @@ export class LeftSteps {
   }
 }
 
+/** What a question about a step says that it is, to stand in a sentence, like “Deploy” of “Deploy?”. */
+const bare = (title: string) => title.replace(/^Run this\? |[?.]$/g, '')
 /** The log keeps only the beginning of a long command. */
 const beginOf = (detail: string | null) => (detail ?? '').slice(0, 1_000)
 
