@@ -42,6 +42,11 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
   const sortable = useSortable({ axis: 'x', keys: chosen.map(({ key }) => key), onMove: (order) => save(order) })
   const shown = sortable.order.flatMap((key) => chosen.find((model) => model.key === key) ?? [])
   const families = [...new Set(models.map(({ family }) => family))]
+  /** The shortcut of a place, as in the menu, where the next one has the place of one that is signed out. */
+  const shortcutAt = (index: number) => {
+    const out = shown.slice(0, index).filter((model) => !models.includes(model))
+    return shortcutOf(index - out.length, onMac)
+  }
 
   return (
     <div className={page.page}>
@@ -59,7 +64,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                 // biome-ignore lint/suspicious/noArrayIndexKey: an empty place is its number
                 <li key={index} className={styles.empty}>
                   <span className={styles.emptyText}>Empty</span>
-                  <span className={styles.shortcut}>{shortcutOf(index, onMac)}</span>
+                  <span className={styles.shortcut}>{shortcutAt(index)}</span>
                 </li>
               )
             }
@@ -92,9 +97,7 @@ export function DefaultModelsPage({ state, data }: { state: EngineState; data: E
                   <span className={styles.cardName}>{model.model.name}</span>
                   <span className={styles.cardDetail}>
                     {works
-                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutOf(index, onMac)]
-                          .filter(Boolean)
-                          .join(' · ')
+                      ? [effort ? EFFORT_NAMES[effort] : 'Automatic', shortcutAt(index)].filter(Boolean).join(' · ')
                       : 'Account signed out'}
                   </span>
                 </div>
