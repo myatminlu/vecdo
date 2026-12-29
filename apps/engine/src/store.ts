@@ -70,6 +70,7 @@ import {
   OLD_BRAKES,
   type Params,
   type Passed,
+  type PassedOn,
   type Pause,
   type PauseState,
   PERMISSION,
@@ -496,6 +497,17 @@ const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'de
   [title, detail, about, ...options.flatMap(({ label, description }) => [label, description])]
     .filter(Boolean)
     .join('\n')
+
+/** A step that was left out, as Vecdo itself showed it to the user, and where in which chat (`Store.shownSteps`). */
+export interface ShownStep {
+  id: string
+  chatId: string
+  seq: number
+  at: number
+  title: string
+  detail: string | null
+  folder: string | undefined
+}
 
 /** What was written in a chat until its event `last`. `goesOn`: the text to which what an agent writes next belongs. */
 interface WroteIn {
@@ -4143,6 +4155,64 @@ export class Store {
         return event.byCorrection ? [] : [{ id, seq, at, text, chips, byVoice: byVoice === true }]
       })
       .toReversed()
+  }
+
+  /** One message of the user by its place in a chat, as `ownerWords` has it. `null`: what stands there is none of theirs. */
+  ownerWordAt(chatId: string, seq: number): ReturnType<Store['ownerWords']>[number] | null {
+    const row = this.eventAt(chatId, seq)
+    if (!row || (row.event.type !== 'turn.started' && row.event.type !== 'message.added') || !isOwners(row.event))
+      return null
+    const { event, at, turnId } = row
+    const { text, chips, byVoice } = event
+    return {
+      ...{ id: event.type === 'message.added' ? event.id : turnId, seq, at, text, chips },
+      byVoice: byVoice === true,
+    }
+  }
+
+  /** What Vecdo Bot passed on to a task of what the user wrote to it, since a time (`PassedOn`). */
+  passedOn(chatId: string, since: number): PassedOn[] {
+    const passes = sql`json_extract(${events.event}, '$.passes') is not null`
+    const kinds = ['turn.started', 'message.added'].map((kind) => sql`${events.event} like ${`{"type":"${kind}"%`}`)
+    return this.#db
+      .select({ event: events.event })
+      .from(events)
+      .where(and(eq(events.chatId, chatId), gte(events.at, since), or(...kinds), passes))
+      .all()
+      .flatMap(({ event }) =>
+        (event.type === 'turn.started' || event.type === 'message.added') && event.byBot ? (event.passes ?? []) : [],
+      )
+  }
+
+  /**
+   * The steps of a task that Vecdo itself showed the user since a time, because they were left out although words of
+   * theirs may let them go on (`asks` of a notice): what each is, and where it was shown.
+   */
+  shownSteps(chatId: string, since: number): ShownStep[] {
+    const { chatId: bot } = this.getBot()
+    const places = [...new Set([chatId, bot])].filter((id) => id !== null)
+    const rows = this.#db
+      .select({ chatId: events.chatId, seq: events.seq, at: events.at, event: events.event })
+      .from(events)
+      .where(
+        and(
+          inArray(events.chatId, places),
+          gte(events.at, since),
+          sql`${events.event} like ${'{"type":"notice"%'}`,
+          sql`json_extract(${events.event}, '$.asks') is not null`,
+        ),
+      )
+      .orderBy(asc(events.seq))
+      .all()
+    return rows.flatMap(({ event, ...place }) =>
+      event.type !== 'notice'
+        ? []
+        : (event.asks ?? []).flatMap((id) => {
+            const step = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
+            if (step?.chatId !== chatId) return []
+            return [{ ...place, id, title: step.title, detail: step.detail, folder: step.aside?.folder }]
+          }),
+    )
   }
 
   /** While the Decider thinks about a question that waits. */

@@ -359,7 +359,9 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
   // why the task did not go on with another login when its account was paused, or that the user paused it themselves
-  // before it did. It is said once, and the task then waits for the user.
+  // before it did. It is said once, and the task then waits for the user. `asks`: steps that were left out although words
+  // of the user may let them go on, by the ids of their questions: `text` has each with its real command and places, and
+  // what they answer in this chat counts for exactly these.
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -367,6 +369,7 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    asks: z.array(Id).optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -773,6 +776,14 @@ export type AppAsk = z.infer<typeof AppAsk>
 /** A chat that got another title, see `tasks.renamed`. */
 const Renamed = z.object({ chatId: Id, from: z.string(), to: z.string() })
 
+/**
+ * A message of the user in the chat of Vecdo Bot that it passes on to a task with one of its own, by where it stands. What
+ * they wrote there counts in that task as if they had written it there: the engine reads it at its place itself, so the
+ * bot can only point to it, and nothing that the bot writes becomes a word of theirs.
+ */
+export const PassedOn = z.object({ chatId: Id, seq: z.int() })
+export type PassedOn = z.infer<typeof PassedOn>
+
 /** Agent events plus the ones only the engine writes. */
 export const TurnEvent = z.discriminatedUnion('type', [
   ...AgentEvent.options,
@@ -804,6 +815,8 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task. `byTask` is set then too: these are not the words of the user. */
     byBot: z.boolean().optional(),
+    /** With `byBot`: the messages of the user that it passes on with it. */
+    passes: z.array(PassedOn).optional().catch(undefined),
     /**
      * What the user said to Talk (`voice.start`), as Google heard it. `byTask` is set then too, because a word of it may be
      * wrong: nothing takes it for words that the user wrote.
@@ -1006,6 +1019,7 @@ export const TurnEvent = z.discriminatedUnion('type', [
     byTask: z.boolean().optional(),
     /** Written by Vecdo Bot, which leads this task, see `turn.started`. */
     byBot: z.boolean().optional(),
+    passes: z.array(PassedOn).optional().catch(undefined),
     /** What the user said to Talk, see `turn.started`. */
     byVoice: z.boolean().optional(),
     /** Written by Vecdo, with what the user lets the task do. `byTask` is set then too: these are not their words. */
