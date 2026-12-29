@@ -8,7 +8,7 @@ import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { plainYes } from './plain-yes.ts'
-import { ownRepository } from './remotes.ts'
+import { ownRepository, repositoryNamed } from './remotes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
@@ -849,7 +849,7 @@ function mergeOf(line: string): { number: number; repo: string | null } | null {
   const [, address] = /^gh pr merge (https?:\/\/\S+)\/pull\//.exec(line.trim()) ?? []
   const [, option] = /\s(?:--repo|-R)(?:=|\s+)["']?([^\s"']+)/.exec(line) ?? []
   const of = address ?? option
-  return { number, repo: of === undefined ? null : (repositoryOf(of) ?? of).toLowerCase() }
+  return { number, repo: of === undefined ? null : repositoryNamed(repositoryOf(of) ?? of) }
 }
 
 /** The pull request that a line merges, by its number. */
