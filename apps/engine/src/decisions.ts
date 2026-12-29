@@ -88,6 +88,7 @@ import { reachesVecdo, withOwnSecrets } from './secret-paths.ts'
 import type { SetAside } from './set-aside.ts'
 import { callsIn, type Dialect, dialectOf, withoutShell } from './shell.ts'
 import type { StandingOrder } from './standing-order.ts'
+import { ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs } from './stays-yours.ts'
 import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
@@ -705,9 +706,10 @@ export class Decisions {
     const unread = this.#unreadOf(turn, guarded)
     const concerns = unread === 'asked' && !full ? found.map(asBefore) : found
     const line = this.#judge(turn, command, concerns, {
-      ...{ run, unreadRuns: unread === 'runs', held: full ? guarded : null, unmerged },
+      ...{ run, unreadRuns: unread === 'runs', held: full ? guarded : null, unmerged, folder: at },
     })
     const { worst, open, detail, fate } = line
+    const stays = keptIn(line)
     /** `asked`: somebody allowed it now. `goes`: what was kept of it already, as `kept`, or was not there. */
     const letRun = async (asked: boolean, goes?: Goes, kept: Backup | null = null, words?: string) => {
       // Done now, however it was allowed, it waits for the user no more.
@@ -766,13 +768,13 @@ export class Decisions {
       ...{ category: first.category, title: first.title, detail },
       about: aboutOf(about),
       also: line.also,
-      consequence: first.consequence ?? null,
+      consequence: [stays, first.consequence].filter(Boolean).join(' ') || null,
     }
     // What could be kept, but was not, is the user's too. Why it was not stands beside it, in `backup`.
     const itsFate = fate && (theirsOf(fate) ?? critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE))
-    let theirs = itsFate && withReason(itsFate, first, unmerged)
+    let theirs = itsFate && withReason(itsFate, first, line.stays, unmerged)
     // What only they decide is done when they asked for it in their own words, and nobody presses anything for it.
-    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup })
+    const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup, stays })
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
     if (theirs) theirs = { ...theirs, by: doneByOf(theirs, step, open) }
@@ -783,7 +785,7 @@ export class Decisions {
       const rights = looks ? await this.#widens?.ofLine(turn, detail, dialectOf(command, shell)) : null
       // What it merges GitHub says, and not the line: exactly that is what their words have to ask for.
       const merges = open.some(({ title }) => MERGES.has(title)) && this.#words.may(turn, step)
-      const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null }
+      const how = { folder: at, dialect: dialectOf(command, shell), isLive: unmerged === null || stays !== null }
       const merge = merges ? await this.#theirMerges?.look(turn, detail, how) : null
       if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
       // What goes out from the main branch their order to finish everything may cover, without a word of what it is.
@@ -838,8 +840,8 @@ export class Decisions {
     if (look) this.#scripts.set(id, look)
     const parts: Part[] = open.map((concern) => {
       const { category, title, own, apart } = concern
-      const part = { category, own, apart, kept, script: look?.shown }
-      const why = MERGES.has(title) ? unmerged : null
+      const part = { category, own, apart, kept, script: look?.shown, stays: line.stays.get(concern) }
+      const why = line.stays.get(concern) ?? (MERGES.has(title) ? unmerged : null)
       if (!theirs) return { ...part, way: wayOf(concern, open.length), ...(why !== null && { why }) }
       const its = theirsOf(fateOf(concern, guarded)) ?? { ...theirs, way: rest.length > 0 ? 'alone' : undefined }
       const itself = step && theirs.way === 'plain' ? { ...its, way: theirs.way } : its
@@ -851,7 +853,7 @@ export class Decisions {
     if (this.#others(taken, goes).length > 0) parts.push({ category: 'data', kept: true })
     try {
       const permission = await this.#ask(turn, { ...decision, backup }, rules, {
-        ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped },
+        ...{ afterRefusal: others, parts, folder: at, id, theirs, dropped, stays: stays !== null },
       })
       // Whoever answered for the user may have had it kept already (`keepFor`).
       const proven = await this.#provenOf(id)
@@ -868,7 +870,7 @@ export class Decisions {
           const without = { ...decision, backup: { kept: false, text: `${sentence(made.why)}.` } }
           const unkept = open.map(({ category, own }) => ({ category, own }))
           const again = await this.#ask(turn, without, rules, {
-            ...{ afterRefusal: others, parts: unkept, folder: at },
+            ...{ afterRefusal: others, parts: unkept, folder: at, stays: stays !== null },
             theirs: critical('unkept'),
           })
           if (!again.allowed) return again
@@ -961,14 +963,19 @@ export class Decisions {
     turn: Turn,
     command: string,
     concerns: readonly Concern[],
-    { run = null, unreadRuns = false, held = null, unmerged = null }: Judging = {},
+    { run = null, unreadRuns = false, held = null, unmerged = null, folder = null }: Judging = {},
   ): Line {
     const detail = withoutShell(command)
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     const passes = new Map<Concern, Pass>()
     const left: Concern[] = []
+    const stays = new Map<Concern, string>()
     for (const concern of concerns) {
-      if (unmerged !== null && MERGES.has(concern.title)) {
+      // What they keep for themselves nothing that they allowed before lets go, like Full access (stays-yours.ts).
+      const kinds = staysOfConcern(concern, held === true, detail)
+      const kept = staysTheirs(this.#store, turn.chatId, kinds, { text: detail, folder })
+      if (kept !== null) stays.set(concern, kept)
+      if (kept !== null || (unmerged !== null && MERGES.has(concern.title))) {
         left.push(concern)
         continue
       }
@@ -997,7 +1004,7 @@ export class Decisions {
         .map(({ category, title }) => ({ category, title })),
     )
     return {
-      ...{ worst: concerns[0], open, also, detail, fate, unreadRuns, full: held !== null },
+      ...{ worst: concerns[0], open, also, detail, fate, stays, unreadRuns, full: held !== null },
       own: run === 'code' && concerns.some((concern) => concern.own && this.#asks(concern)),
       passes: concerns.flatMap((concern) => passes.get(concern) ?? []),
     }
@@ -1198,18 +1205,25 @@ export class Decisions {
    * Before an agent presses something on a site that only full permission lets it use, where the user is signed in: a
    * button that says itself what nobody takes back, like "Merge pull request", is theirs, as the same is as a command.
    * `says`: all that it says of itself, like its text and its name, which are one press together: each is judged, and the
-   * most that one of them does counts. What is let through stands in the log as every step does, once.
+   * most that one of them does counts. What is let through stands in the log as every step does, once. `allowed`: the
+   * user lets it use the site, so that only what they keep for themselves is theirs (stays-yours.ts).
    */
-  async allowPress(turn: Turn, site: string, url: string, says: readonly string[]): Promise<Permission> {
+  async allowPress(
+    turn: Turn,
+    site: string,
+    url: string,
+    says: readonly string[],
+    allowed = false,
+  ): Promise<Permission> {
     const theirs = says.flatMap((words) => theirsOf(pressFate(words)) ?? [])
     const words = says.map(nameWithHiddenShown).filter(Boolean).join(' · ')
-    const decision = {
-      category: 'tool' as const,
-      title: words ? `Press "${words}" on ${site}` : `Press a button without words on ${site}`,
-      detail: url,
-      about: null,
-    }
+    const title = words ? `Press "${words}" on ${site}` : `Press a button without words on ${site}`
     const kinds = theirs.map(({ kind }) => kind)
+    const kept = staysOfKinds(kinds, title)
+    if (allowed && staysTheirs(this.#store, turn.chatId, kept, { text: `${title}\n${url}` }) === null) {
+      return { allowed: true }
+    }
+    const decision = { category: 'tool' as const, title, detail: url, about: null }
     return this.#allow(turn, decision, { reach: SITE_ACTS, fate: theirs[0] ?? OF_VECDO, kinds })
   }
 
@@ -1258,7 +1272,7 @@ export class Decisions {
     const only = kept && onlyTakes(command, workspace) !== null
     const ofGuard = outsideFate({ unguarded, minimum: this.#minimum(), outside, kept, only, noGuard: closed })
     // What the line itself does says more than where it would run.
-    const ofIt = ofLine ? withReason(ofLine, line.open[0], unmerged) : theirsOf(ofGuard)
+    const ofIt = ofLine ? withReason(ofLine, line.open[0], line.stays, unmerged) : theirsOf(ofGuard)
     let theirs = full ? ofIt : null
     if (full && !theirs) {
       const isDecided = this.#store.isOutsideDecided(turn.chatId, command)
@@ -1303,12 +1317,14 @@ export class Decisions {
       ...line.open.map((concern) => {
         const itself = full ? theirsOf(fateOf(concern, false)) : null
         const way = full ? itself?.way : wayOf(concern, line.open.length)
-        const why = (MERGES.has(concern.title) ? unmerged : null) ?? itself?.why
+        const kept = line.stays.get(concern)
+        const why = kept ?? (MERGES.has(concern.title) ? unmerged : null) ?? itself?.why
         return {
           category: concern.category,
           own: concern.own,
           way,
           why: why ?? theirs?.why,
+          stays: kept,
         }
       }),
     ]
@@ -1438,7 +1454,8 @@ export class Decisions {
     if (!read && open.some(({ unread, still, later }) => unread || still || later)) return { why: '', by: 'agent' }
     const takes = fate?.does === 'kept' && onlyTakes(command, workspace) !== null
     const why = read ? COPIES_OUT : theirs.why
-    const step = stepOf(open, false, { ...theirs, why }, { line: detail, folder: null, unmerged, backup: null })
+    const stays = keptIn(line)
+    const step = stepOf(open, false, { ...theirs, why }, { line: detail, folder: null, unmerged, backup: null, stays })
     if (!step) return { why: '', by: doneByOf(theirs, null, open) }
     const beyond = read ?? (takes ? { goes: [], takes: [], runs: null } : ('exactly' as const))
     const kinds: Critical[] = [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside']
@@ -1636,12 +1653,20 @@ export class Decisions {
     const before = this.#store.listDecisions({ status: 'answered', chatId: turn.chatId })
     // While they are not asked, only the engine merges (own-merges.ts), whatever they let this tool do before.
     const merges = this.#store.withoutAsking(turn.chatId) && mergesByTool(title)
-    const given = merges ? null : this.#given(turn, decision, null, before, alsoFull)
-    const full = this.#store.fullPermissionIn(turn.chatId)
-    let theirs = full ? (theirsOf(fate) ?? (merges ? critical('main') : null)) : null
-    // As with a command: what they asked for in their own words is done.
     const line = `${title}\n${whole ?? detail ?? ''}`.trim()
-    const step = theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title] } : null
+    // What they keep for themselves nothing that they allowed before lets go, as with a command (stays-yours.ts).
+    const own = theirsOf(fate)?.kind
+    const does = [...(own ? [own] : []), ...(mergesByTool(title) ? ['main' as const] : []), ...kinds]
+    const isOne = staysOfKinds(does, line)
+    const stays = staysTheirs(this.#store, turn.chatId, isOne, { text: line })
+    const given = merges || stays ? null : this.#given(turn, decision, null, before, alsoFull)
+    const full = this.#store.fullPermissionIn(turn.chatId)
+    let theirs = full ? (theirsOf(fate) ?? (merges || stays ? critical('main') : null)) : null
+    if (theirs && stays) theirs = keptByThem(theirs, stays)
+    // As with a command: what they asked for in their own words is done.
+    const facts = stays ? [`${stays} ${ONLY_THEIR_WORDS}`] : []
+    const step =
+      theirs && !given ? { line, kinds: [...new Set([theirs.kind, ...kinds])], titles: [title], facts } : null
     // And no agent gets more than it has by words that were written before anybody knew that this brings it in.
     const about = whole?.slice(whole.indexOf('\n') + 1) ?? detail ?? ''
     // Neither a tool nor a button says which commit it merges, so no words let it: gh does, in one line.
@@ -1649,7 +1674,8 @@ export class Decisions {
     const merge = isMerge && this.#words?.may(turn, step) ? this.#theirMerges?.inFull(turn) : null
     if (merge && 'told' in merge) return { allowed: false, message: merge.told, instead: 'way' }
     const rights = step?.kinds.includes('main') ? await this.#widens?.ofTool(turn, about) : null
-    const asked = merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [rights] } : step)))
+    const asked =
+      merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [...facts, rights] } : step)))
     const words = asked && 'words' in asked ? asked.words : undefined
     if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
     if (words !== undefined) this.#mustRun(turn)
@@ -1665,10 +1691,12 @@ export class Decisions {
       const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
       return { allowed: true, by, ...(used.length > 0 ? { used } : {}) }
     }
-    const parts = [{ category, tool: reach, why: theirs?.why }]
+    const parts = [{ category, tool: reach, why: theirs?.why, stays: stays ?? undefined }]
     const rules = [{ category, title, rule: null }]
+    const consequence = [stays, decision.consequence].filter(Boolean).join(' ')
+    const card = { ...decision, also: [], ...(consequence ? { consequence } : {}) }
     const permission = await orJudgedAgain(
-      this.#ask(turn, { ...decision, also: [] }, rules, { ...asking, parts, theirs }),
+      this.#ask(turn, card, rules, { ...asking, parts, theirs, stays: stays !== null }),
     )
     // Its id is that of the question that was taken back.
     if (!permission) return this.#allow(turn, decision, { ...how, id: undefined })
@@ -1746,7 +1774,7 @@ export class Decisions {
     asked: readonly { category: Decision['category']; title: string; rule: string | null; unread?: true }[],
     { parts, afterRefusal = '', extra = null, covering = null, folder = null, id = randomUUID(), ...more }: Asking,
   ): Promise<Permission> {
-    const { exact, cut, dropped, theirs = null } = more
+    const { exact, cut, dropped, theirs = null, stays = false } = more
     const projectId = this.#store.projectOf(turn.chatId)
     // As the store has them, without a password or a key, before anything is made of them: so a rule of the project
     // never has one, and what the app signs for "Always" is exactly the rule that is kept.
@@ -1754,10 +1782,10 @@ export class Decisions {
     decision = this.#hidden(turn, decision, place)
     asked = this.#store.quoted(turn.chatId, this.#hidden(turn, asked, place))
     // What can lose data is asked every time: only once, never for the task or for good.
-    const canAlways = asked.every((each) => !ALWAYS_ASKED.has(each.category))
+    const canAlways = !stays && asked.every((each) => !ALWAYS_ASKED.has(each.category))
     // But what Vecdo only cannot read first may go for the whole task, once the user allowed that. Only of itself: with a
     // push in the same line, the answer would also be one about pushing.
-    const onlyUnread = asked.every((each) => each.unread)
+    const onlyUnread = !stays && asked.every((each) => each.unread)
     const canForTask = canAlways || onlyUnread
     // It is what the card starts with, unless the user wants to be asked each time.
     const oncePerTask = onlyUnread && !this.#store.getSettings().askBefore.unread
@@ -1979,16 +2007,25 @@ function stepOf(
   open: readonly Concern[],
   held: boolean,
   { why, way }: IsTheirs,
-  about: { line: string; folder: string | null; unmerged: string | null; backup: Decision['backup'] },
+  about: {
+    line: string
+    folder: string | null
+    unmerged: string | null
+    backup: Decision['backup']
+    stays: string | null
+  },
 ): TheirStep | null {
-  const { line, folder, unmerged, backup } = about
+  const { line, folder, unmerged, backup, stays } = about
   if ((way && way !== 'own') || open.some(({ varies }) => varies)) return null
   if (open.some(({ title }) => MERGES.has(title)) && /\s--?(?:admin|auto)\b/.test(line)) return null
   // What Vecdo would keep first, and could not, is nothing that an Undo brings back.
   const kinds = open.map((concern) => theirsOf(fateOf(concern, held))?.kind ?? 'unkept')
   const facts = [
     why,
-    unmerged !== null ? `Vecdo merges by itself only when all is green and nothing goes live with it: ${unmerged}` : '',
+    stays === null ? '' : `${stays} ${ONLY_THEIR_WORDS}`,
+    unmerged !== null && unmerged !== stays
+      ? `Vecdo merges by itself only when all is green and nothing goes live with it: ${unmerged}`
+      : '',
     unmerged?.startsWith(CHANGES_RIGHTS) ? NAMED : '',
     ...open.map(({ consequence }) => consequence ?? ''),
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
@@ -2012,8 +2049,25 @@ const isWrittenOut = (line: string): boolean =>
   !/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1'))
 
 /** Of a merge that the engine looked into itself while nobody is asked (own-merges.ts), it says why it is the user's. */
-const withReason = (theirs: IsTheirs, first: Concern | undefined, unmerged: string | null): IsTheirs =>
-  unmerged !== null && first && MERGES.has(first.title) ? { ...theirs, why: unmerged } : theirs
+function withReason(
+  theirs: IsTheirs,
+  first: Concern | undefined,
+  stays: ReadonlyMap<Concern, string>,
+  unmerged: string | null,
+): IsTheirs {
+  const kept = first && stays.get(first)
+  if (kept) return keptByThem(theirs, kept)
+  return unmerged !== null && first && MERGES.has(first.title) ? { ...theirs, why: unmerged } : theirs
+}
+
+/** What the user keeps for themselves says so instead of why it is theirs, but where Vecdo cannot tell what it does. */
+const keptByThem = (theirs: IsTheirs, stays: string): IsTheirs => ({
+  ...theirs,
+  why: theirs.kind === 'hidden' || theirs.why.startsWith('Vecdo cannot tell') ? `${theirs.why} ${stays}` : stays,
+})
+
+/** Why something in a line stays with the user, `null` for nothing. */
+const keptIn = ({ stays }: Line): string | null => [...stays.values()][0] ?? null
 
 /** How a line is judged: see `permit`, and `held` for whether the data guard holds it, `null` without full permission. */
 interface Judging {
@@ -2023,6 +2077,8 @@ interface Judging {
   held?: boolean | null
   /** Why the merge in it is the user's, whatever they allowed before, see `#mergeOf`. */
   unmerged?: string | null
+  /** Where it would run, see `placeIn`. */
+  folder?: string | null
 }
 
 /** A part of a line that goes without a question, and what lets it. */
@@ -2058,6 +2114,8 @@ interface Line {
   passes: Pass[]
   /** What becomes of what is open, with full permission. */
   fate: Fate | null
+  /** What of it the user keeps for themselves, with why, for them to read (stays-yours.ts). */
+  stays: ReadonlyMap<Concern, string>
   full: boolean
   unreadRuns: boolean
   /** An automation that changes code does it on its own branch. */
@@ -2118,6 +2176,8 @@ interface Asking {
   theirs?: IsTheirs | null
   /** What the user took off their list already that this is too, in other words, see `Teaches`. */
   dropped?: string | undefined
+  /** The user keeps it for themselves, so that they are asked each time: no answer lasts longer than this once. */
+  stays?: boolean
 }
 
 /**

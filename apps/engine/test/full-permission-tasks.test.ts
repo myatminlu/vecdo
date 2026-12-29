@@ -378,13 +378,15 @@ function asBefore(data: string): void {
       'ALTER TABLE decision DROP COLUMN way',
       'ALTER TABLE project DROP COLUMN full_permission',
       'DROP TABLE passed',
+      // What a later version added, also to the table that is gone here, comes again with it.
+      'ALTER TABLE project DROP COLUMN kept_guarded',
+      'ALTER TABLE chat DROP COLUMN outside_by_bot',
       "DELETE FROM setting WHERE key IN ('fullPermission', 'answerAfter')",
     ])
       db.prepare(sql).run()
-    const { changes } = db
-      .prepare("DELETE FROM __drizzle_migrations WHERE name LIKE '%_full-permission' OR name LIKE '%_passed-words'")
-      .run()
-    expect(changes).toBe(2)
+    const names = ['full-permission', 'passed-words', 'full-access-everywhere']
+    const which = names.map((name) => `name LIKE '%_${name}'`).join(' OR ')
+    expect(db.prepare(`DELETE FROM __drizzle_migrations WHERE ${which}`).run().changes).toBe(3)
   })
 }
 

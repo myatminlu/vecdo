@@ -4,6 +4,7 @@ import { andList, COMMIT_FIRST, isMergedAlready, OPEN_FIRST, PUSH_FIRST, THEN_EN
 import type { OwnBranches, Stands } from './own-branches.ts'
 import { MERGE_PULL } from './policy.ts'
 import type { GreenForMerge, LocalCiResult } from './runner.ts'
+import { staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import type { Workspaces } from './workspaces.ts'
 
@@ -284,7 +285,8 @@ export class Merging {
       const files = await this.#workspaces.changedBetween(workspaceId, commit, head)
       return files.some((file) => file === '.github' || file.startsWith('.github/'))
     }
-    const ci = await this.#githubCi(repo, pr.number, head, { step, still, signal, workflowsChanged })
+    const why = () => still() ?? this.#turnedOff(turn)
+    const ci = await this.#githubCi(repo, pr.number, head, { step, still: why, signal, workflowsChanged })
     if (signal.aborted) return stopped()
     if (ci.kind === 'left') return left(ci.why)
     if (ci.kind === 'not-run') {
@@ -307,10 +309,10 @@ export class Merging {
     if (blocked !== null) return left(blocked)
 
     // The last look before what cannot be undone.
-    const late = still() ?? this.#turnedOff()
+    const late = why()
     if (late !== null) return left(late)
-    const why = await this.putIn(turn, found, card)
-    return why === null ? { kind: 'merged', merge: card.merge } : left(why)
+    const refused = await this.putIn(turn, found, card)
+    return refused === null ? { kind: 'merged', merge: card.merge } : left(refused)
   }
 
   /**
@@ -325,6 +327,12 @@ export class Merging {
     words?: string | undefined,
   ): Promise<string | null> {
     const { step } = card
+    // Nobody but the user asks for one that they keep for themselves, whoever got this far.
+    const kept = staysTheirs(this.#store, turn.chatId, ['merge'])
+    if (kept !== null) {
+      step({ kind: 'merge', state: 'failed', text: 'yours' })
+      return kept
+    }
     // A merge commit keeps every commit of the work as it is.
     const [method] = methods
     if (!method) {
@@ -370,10 +378,10 @@ export class Merging {
     return null
   }
 
-  /** Why it may not merge after the user turned merging off meanwhile, else `null`. */
-  #turnedOff(): string | null {
+  /** Why it may not merge after the user turned merging off meanwhile, or keeps it for themselves, else `null`. */
+  #turnedOff({ chatId }: Pick<Turn, 'chatId'>): string | null {
     const { mode, merge } = this.#store.getSettings().decider
-    return mode === 'on' && merge ? null : 'Merging was turned off meanwhile.'
+    return mode === 'on' && merge ? staysTheirs(this.#store, chatId, ['merge']) : 'Merging was turned off meanwhile.'
   }
 
   /**
@@ -396,7 +404,7 @@ export class Merging {
     step({ kind: 'github', state: 'running', text: 'asks GitHub' })
     for (;;) {
       if (signal.aborted) return { kind: 'left', why: '' }
-      const late = still() ?? this.#turnedOff()
+      const late = still()
       if (late !== null) {
         step({ kind: 'github', state: 'failed', text: 'not waited for' })
         return { kind: 'left', why: late }

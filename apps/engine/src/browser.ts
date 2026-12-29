@@ -6,6 +6,7 @@ import { type Authority, SITE_ACTS, SITE_LOOKS } from './authority.ts'
 import type { Decisions } from './decisions.ts'
 import { pressFate } from './full-permission.ts'
 import { BROWSER_TOOLS } from './instructions.ts'
+import { EVERY, staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 
 // The browser of the tasks: the app shows a page for each task in its panel, and agents use the same page through tools
@@ -403,13 +404,20 @@ export class BrowserTools {
     if (isWebPage(url) && url !== 'about:blank' && !isLocalPage(url)) this.#gate?.readOutside(chatId, 'the web')
   }
 
-  /** Whether the page is on a site that only full permission lets the agent use, and not the user themselves. */
-  #isWatched(turn: Turn, url: string): boolean {
-    return !isLocalPage(url) && this.#allowed.get(turn.id)?.get(new URL(url).host) === 'watched'
+  /**
+   * What of the presses on a page is looked at: `all` on a site that only full permission lets the agent use, and not the
+   * user themselves; where they allowed it, only what they keep for themselves in this task, like merging, which a button
+   * there does too (stays-yours.ts).
+   */
+  #looksAt({ id, chatId }: Turn, url: string): 'all' | 'kept' | null {
+    if (isLocalPage(url)) return null
+    const may = this.#allowed.get(id)?.get(new URL(url).host)
+    if (may === 'watched') return 'all'
+    return may !== undefined && staysTheirs(this.#store, chatId, EVERY, { text: url }) !== null ? 'kept' : null
   }
 
   /**
-   * What the browser does of a command. On a site that only full permission lets the agent use, a script only reads, and
+   * What the browser does of a command. On a site whose presses are looked at (`#looksAt`), a script only reads, and
    * before a click the app says what the element is and all that it says now: one like "Merge pull request" is the
    * user's, as the same is as a command. Then only that element is clicked, while it is what was judged. `refused`: why
    * nothing is done, or how the agent can do it so that Vecdo sees what it is.
@@ -420,7 +428,8 @@ export class BrowserTools {
     url: string,
     command: BrowserCommand,
   ): Promise<BrowserCommand | { refused: string }> {
-    if (!this.#isWatched(turn, url)) return command
+    const looks = this.#looksAt(turn, url)
+    if (!looks) return command
     if (command.action === 'run') return { action: 'read', script: command.script }
     if (command.action === 'press') return MOVES.test(command.key) ? command : { refused: PRESS_BY_CLICK }
     if (command.action !== 'click' && !(command.action === 'type' && command.submit)) return command
@@ -438,7 +447,7 @@ export class BrowserTools {
     }
     // What only holds a value, like a field without a name, does nothing when it is clicked.
     if (judged.length > 0) {
-      const permission = await this.#decisions.allowPress(turn, host, told.url, judged)
+      const permission = await this.#decisions.allowPress(turn, host, told.url, judged, looks === 'kept')
       if (!permission.allowed) return { refused: permission.message }
     }
     return { action: 'click', ref, about: told.text }

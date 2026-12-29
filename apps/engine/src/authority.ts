@@ -85,6 +85,8 @@ export interface Part {
    * not green (own-merges.ts), or as full permission says it (full-permission.ts).
    */
   why?: string | undefined
+  /** Why the user keeps it for themselves, also from what they handed over to the bot by a rule (stays-yours.ts). */
+  stays?: string | undefined
 }
 
 /**
@@ -128,6 +130,7 @@ export interface Where {
 
 /** A category of a later version, in a database that an older one opens, has no class. */
 function classOf(part: Part): Judged {
+  if (part.stays) return N(part.stays)
   const judged = CLASSES[part.category]?.(part) ?? UNKNOWN
   return judged.class === 'C' && part.why ? C(part.why) : judged
 }

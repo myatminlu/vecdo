@@ -169,6 +169,7 @@ import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
 import type { Room } from './start-line.ts'
+import { staysTold } from './stays-yours.ts'
 import { endOf } from './steps.ts'
 import type { Store, TurnBy } from './store.ts'
 import type { TaskSecrets } from './task-secrets.ts'
@@ -2393,8 +2394,10 @@ export class Runner {
     const computer = project.computer ? computerPlace(workspace.path, this.#dataDir) : null
     const folder = workspace.copy && !computer ? project.path : null
     const { access, led, unasked, free } = toldAccess(this.#store, project.id, chatId, readOnly)
+    const theirs = readOnly ? null : staysTold(this.#store, chatId)
+    const place = [access, computer, null] as const
     return {
-      instructions: instructions(null, none, checks, folder, [], access, computer, null, skills, led, unasked, free),
+      instructions: instructions(null, none, checks, folder, [], ...place, skills, led, unasked, free, theirs),
       notes: null,
       writable: [],
     }

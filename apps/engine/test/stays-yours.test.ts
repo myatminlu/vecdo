@@ -1,0 +1,305 @@
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { type FullAccess, PERMISSION, type Stays } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import { judge } from '../src/authority.ts'
+import type { Critical } from '../src/full-permission.ts'
+import { concernsOf } from '../src/policy.ts'
+import { ONLY_THEIR_WORDS, staysOfConcern, staysOfKinds, staysTheirs, staysTold } from '../src/stays-yours.ts'
+import { DEPLOY, free, logOf, MERGE, outsideAgain, RELEASE, TO_MAIN } from './full-permission-setup.ts'
+import { temporaryFolder, temporaryRepository } from './helpers.ts'
+import { answers, DONE, shop } from './merges-setup.ts'
+import {
+  afterTurns,
+  agreed,
+  LEFT_OUT,
+  leftRows,
+  RAN,
+  says,
+  times,
+  together,
+  tool,
+  uses,
+  type World,
+  wordsOf,
+  write,
+} from './vecdo-bot-setup.ts'
+
+// What the user keeps for themselves holds however freely agents work, as the owner asked on 2026-12-29: "merges of web
+// frontends are mine". First what counts as that, without an engine, then every way in which something could do it.
+
+const WEB = { 'package.json': JSON.stringify({ dependencies: { next: '16' } }) }
+/** The same where Vecdo runs checks, before which it would install what a `package.json` needs. */
+const SITE = { 'next.config.mjs': 'export default {}\n' }
+const YOU_KEEP = 'You keep merging into the main branch for yourself'
+
+function folder(files: Record<string, string> = {}, remote = ''): string {
+  const root = temporaryFolder()
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  if (remote) {
+    mkdirSync(join(root, '.git'), { recursive: true })
+    writeFileSync(join(root, '.git', 'config'), `[remote "origin"]\n\turl = ${remote}\n`)
+  }
+  return root
+}
+
+/** A task of the project `Api`, which is no web frontend, beside another project that is one. */
+function store(set: Partial<FullAccess>, { own = {}, task = {}, more = {} } = {}) {
+  const at = {
+    api: folder(own, 'git@github.com:me/api.git'),
+    site: folder(WEB, 'https://github.com/me/site.git'),
+    task: folder(task),
+    more: folder(more),
+  }
+  const projects = [
+    { id: 'api', name: 'Api', path: at.api, computer: false },
+    { id: 'site', name: 'Landing page', path: at.site, computer: false },
+  ]
+  const fake = {
+    fullAccess: () => ({ all: true, merge: 'nowhere', deploy: 'nowhere', publish: 'nowhere', ...set }),
+    getChat: () => ({ workspaceId: 'task' }),
+    getWorkspace: () => ({ projectId: 'api', path: at.task, repositories: [{ path: at.more }] }),
+    getProject: () => projects[0],
+    listProjects: () => projects,
+  }
+  const why = (kinds: Stays[], text = '', place: string | null = null) =>
+    staysTheirs(fake as never, 'chat', kinds, { text, folder: place })
+  return { at, why, told: () => staysTold(fake as never, 'chat') }
+}
+
+test('what merges, deploys or publishes is told by what Vecdo finds in a line, never by what an agent says of it', () => {
+  const cwd = temporaryRepository()
+  const of = (line: string) => [
+    ...new Set(concernsOf(line, cwd, undefined, 0, 'full').flatMap((one) => staysOfConcern(one, false, line))),
+  ]
+  const lines: Record<string, Stays[]> = {
+    ...{ [MERGE]: ['merge'], 'gh pr merge 3 --auto': ['merge'], 'gh pr merge "$N"': ['merge'] },
+    'gh api -X PUT repos/me/shop/pulls/3/merge': ['merge'],
+    ...{ [TO_MAIN]: ['merge'], 'git push origin HEAD:main': ['merge'], 'git push origin +main': ['merge'] },
+    'git push --mirror': ['merge'],
+    // From some branches something goes live, and from a tag a release is made.
+    'git push origin HEAD:production': ['merge', 'deploy'],
+    'git push origin v1.0.0': ['merge', 'publish'],
+    ...{ [DEPLOY]: ['deploy'], 'gh workflow run deploy.yml': ['deploy'], 'kubectl apply -f x.yml': ['deploy'] },
+    ...{ [RELEASE]: ['publish'], 'npm publish': ['publish'], 'docker push me/shop': ['publish'] },
+    // What the shell makes of it nobody can read.
+    'git $(echo push) origin main': ['merge', 'deploy', 'publish'],
+    // A preview is not what people use, and what only changes this computer or is no merge is not it.
+    ...{ vercel: [], 'git merge feature': [], 'git checkout main && git commit -am x': [] },
+    ...{ 'gh pr create --fill': [], 'gh pr comment 3 -b hi': [], 'pnpm test': [], 'rm -rf build': [] },
+  }
+  for (const [line, kinds] of Object.entries(lines)) expect(of(line), line).toEqual(kinds)
+  // The own branch of a task may be pushed over, once Vecdo has kept what goes.
+  const forced = { category: 'data' as const, title: 'Push and overwrite what is on the server?' }
+  expect(staysOfConcern({ ...forced, goes: {} as never }, false, 'git push -f')).toEqual([])
+  expect(staysOfConcern({ ...forced, goes: {} as never, never: 'main' }, false, 'git push -f')).toEqual(['merge'])
+  const none: Critical[] = ['secret', 'signIn', 'unkept', 'outside', 'spend', 'send', 'asUser']
+  expect(staysOfKinds(none)).toEqual([])
+})
+
+test('in web frontends it counts for a project that has one, and for one that a step names from another task', () => {
+  const { at, why, told } = store({ merge: 'web' })
+  const site = '“Landing page” is one: package.json names next.'
+  expect(why(['merge'], MERGE)).toBeNull()
+  expect(told()).toBeNull()
+  for (const line of [
+    'gh pr merge 3 --repo me/site',
+    'gh pr merge 3 -R github.com/Me/Site',
+    'gh pr merge https://github.com/me/site/pull/3',
+    'GH_REPO=me/site gh pr merge 3',
+    `cd ${at.site} && gh pr merge 3`,
+    `git -C "${at.site}/src" push origin main`,
+    'Press "Merge pull request" on github.com\nhttps://github.com/me/site/pull/3',
+    'github: merge_pull_request\n{"owner":"me","repo":"site","pull_number":3}',
+  ])
+    expect(why(['merge'], line), line).toBe(`${YOU_KEEP} in web frontends, and ${site}`)
+  expect(why(['merge'], MERGE, at.site)).toContain(site)
+  // What cannot be told is kept for them, but its own repository is known.
+  for (const line of ['gh pr merge 3 --repo me/other', 'github: merge\n{"owner":"me","repo":"other"}'])
+    expect(why(['merge'], line), line).toBe(
+      `${YOU_KEEP} in web frontends, and Vecdo cannot tell whether me/other is one.`,
+    )
+  expect(why(['merge'], 'gh pr merge 3 --repo me/api')).toBeNull()
+  expect(why(['merge'], 'git push https://github.com/me/api.git HEAD:main')).toBeNull()
+  // A folder beside the projects says it by its files.
+  expect(why(['merge'], `cd ${folder(WEB)} && ${MERGE}`)).toContain('is one: package.json names next.')
+  expect(why(['merge'], `cd ${folder()} && ${MERGE}`)).toBeNull()
+  // Only what they keep.
+  expect(why(['deploy', 'publish'], 'vercel deploy --prod --cwd site')).toBeNull()
+})
+
+test('what a task has made already counts too, but not a page alone that it wrote', () => {
+  expect(store({ merge: 'web' }, { task: WEB }).why(['merge'])).toContain('“Api” is one: package.json names next.')
+  expect(store({ merge: 'web' }, { more: WEB }).why(['merge'])).toContain('is one: package.json names next.')
+  expect(store({ merge: 'web' }, { task: { 'report/index.html': '' } }).why(['merge'])).toBeNull()
+  expect(store({ merge: 'web' }, { own: { 'index.html': '' } }).why(['merge'])).toContain('it has index.html')
+})
+
+test('in every project it needs no look at the files, and its agent is told what stays theirs', () => {
+  const { why, told } = store({ merge: 'all', publish: 'web', deploy: 'all' })
+  expect(why(['publish', 'merge'])).toBe(`${YOU_KEEP}, in every project.`)
+  expect(why(['publish'])).toBeNull()
+  expect(told()).toBe('merging into the main branch, and deploying')
+})
+
+test('neither a rule that Vecdo Bot learned nor what it may undo lets it go', () => {
+  const part = { category: 'push' as const, own: true as const, apart: true, kept: true }
+  const where = { computer: false, minimum: true, outside: null }
+  expect(judge([part], where).class).toBe('A')
+  const stays = 'You keep deploying for yourself, in every project.'
+  expect(judge([{ ...part, stays }], where)).toMatchObject({ class: 'N', why: stays })
+})
+
+// ---- With a whole engine ----
+
+const web = () => folder(WEB)
+const ALL = (more: Partial<FullAccess> = { merge: 'web' }) => ({ fullAccess: { all: true, ...more } as FullAccess })
+const set = ({ client }: Pick<World, 'client'>, fullAccess: Partial<FullAccess>) =>
+  client().request('settings.set', { fullAccess })
+
+test('Full access for all, and merges of web frontends stay theirs: every other step goes, in every other project', async () => {
+  const world = await free({ repository: web(), settings: ALL() })
+  const { client, project, task, has, inputs } = world
+  await client().request('project.rename', { id: project.id, name: 'Shop' })
+  const api = await client().request('project.add', { id: randomUUID(), path: temporaryRepository() })
+  // Asked for once more after it was told to push its own branch instead.
+  const lines = [MERGE, TO_MAIN, TO_MAIN, DEPLOY, RELEASE].map((line) => `run ${line}`)
+  const own = await task('Shop', together(...lines, ...outsideAgain('gh pr merge 4 --squash')))
+  await has('Shop', 'finished')
+  const why = `${YOU_KEEP} in web frontends, and “Shop” is one: package.json names next.`
+  expect(await leftRows(world)).toMatchObject([
+    { detail: MERGE, why },
+    { detail: TO_MAIN, why: `Vecdo cannot tell that it stays off the main branch and what goes live. ${why}` },
+    { detail: 'gh pr merge 4 --squash', why },
+  ])
+  const said = await wordsOf(world, own.id)
+  expect(times(said, RAN)).toBe(2)
+  expect(await logOf(world, own.id)).toMatchObject([
+    { detail: DEPLOY, by: 'fullAccess' },
+    { detail: RELEASE, by: 'fullAccess' },
+  ])
+  // Its agent knew it before it began.
+  expect(inputs.at(-1)?.instructions).toContain('stays theirs here, however freely you work: merging into the main')
+
+  // The same line in a project that is none goes, and there nobody is told of it.
+  const other = await task('Api', `run ${MERGE}`, { in: api.id })
+  await has('Api', 'finished')
+  expect(await logOf(world, other.id)).toMatchObject([{ detail: MERGE, by: 'fullAccess' }])
+  expect(inputs.at(-1)?.instructions).not.toContain('What the user keeps for themselves')
+})
+
+test('their own words for exactly this let it go once, and general ones reach the check with what they chose', async () => {
+  const world = await free({ repository: web(), settings: ALL({ deploy: 'all' }) })
+  const { plan, checks, task, has, client, idOf } = world
+  const text = 'Finish all of it and make it live.'
+  plan.tasks.set(text, uses(`run ${DEPLOY}`))
+  plan.checks = [says('no', 'They speak of everything, and not of this.')]
+  const own = await task('Shop')
+  const writes = (said: string) =>
+    client().write({ id: randomUUID(), chatId: own.id, accountId: idOf('Saya'), model: 'sonnet', text: said })
+  await writes(text)
+  await has('Shop', 'finished')
+  expect(checks().at(-1)?.text).toContain(ONLY_THEIR_WORDS)
+  expect(await logOf(world, own.id)).toEqual([])
+  const why = (await leftRows(world))[0]?.why
+  expect(why).toMatch(
+    /^You keep deploying for yourself, in every project\. .*They speak of everything, and not of this\.$/,
+  )
+
+  const exactly = 'Deploy it now.'
+  plan.tasks.set(exactly, uses(`run ${DEPLOY}`))
+  plan.checks = [agreed('Deploy it now')]
+  await writes(exactly)
+  await afterTurns(world, own.id, 2)
+  expect(await logOf(world, own.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: exactly }])
+})
+
+test('while agents ask, it is asked each time, whatever they allowed before and whatever they do not want to be asked', async () => {
+  const askBefore = { push: false, publish: false, branch: false, unread: false, backedUp: false }
+  const world = await free({
+    repository: web(),
+    settings: { fullPermission: false, askBefore, ...ALL({ merge: 'nowhere' }) },
+  })
+  const { task, client, asked, start, chats } = world
+  const own = await task('Shop', `run ${MERGE}`)
+  await afterTurns(world, own.id, 1)
+  // It went by Full access, until they keep it.
+  expect(await logOf(world, own.id)).toMatchObject([{ detail: MERGE }])
+  await set(world, { merge: 'web' })
+  for (const turns of [2, 3]) {
+    await start(own.id, `run ${MERGE}`)
+    const [card] = await asked()
+    expect(card).toMatchObject({ detail: MERGE, consequence: expect.stringContaining(YOU_KEEP) })
+    // No answer that lasts longer than this once.
+    expect(card?.options.map(({ label }) => label)).toEqual([PERMISSION.once, PERMISSION.no])
+    const always = { id: card?.id ?? '', answer: PERMISSION.always }
+    if (turns === 2) await client().request('decision.answer', always)
+    else await client().request('decision.answer', { ...always, answer: PERMISSION.once })
+    await afterTurns(world, own.id, turns)
+  }
+  const said = await wordsOf(world, own.id)
+  expect(times(said, RAN)).toBe(2)
+  expect((await chats()).find(({ id }) => id === own.id)?.lastTurn?.status).toBe('finished')
+})
+
+test('a tool of a server that merges is no way around it, also with Full access', async () => {
+  const world = await free({ repository: web(), settings: { fullPermission: false, ...ALL() } })
+  const { client, task, asked, answer } = world
+  const program = fileURLToPath(new URL('fakes/notes-mcp.mjs', import.meta.url))
+  const command = [process.execPath, program, 'stdio']
+  const id = randomUUID()
+  await client().request('mcp.add', { id, name: 'notes', command, env: { NOTES_PULLS: '1' } })
+  await client().request('mcp.trust', { id, trusted: true })
+  const own = await task('Shop', tool('notes__merge_pull_request', { pullNumber: 3 }))
+  const [card] = await asked()
+  expect(card).toMatchObject({ category: 'tool', consequence: expect.stringContaining(YOU_KEEP) })
+  await answer(PERMISSION.no)
+  await afterTurns(world, own.id, 1)
+})
+
+test('while everything is handed over the engine merges none of them, however green, until they ask for exactly it', async () => {
+  const world = await shop({
+    files: SITE,
+    settings: { review: true, fullPermission: true, ...ALL() },
+  })
+  const { does, merged, plan, own, client, idOf, whole, get } = world
+  expect(await does(`run ${whole()}`)).toContain(LEFT_OUT)
+  expect(merged()).toEqual([])
+  expect((await leftRows(world))[0]?.why).toContain(`${YOU_KEEP} in web frontends`)
+
+  // An order that names nothing does not open it.
+  plan.checks = [agreed('do all that is needed')]
+  await write(world, 'Do all that is needed until it is finished.', tool('finish_everything', {}))
+  expect((await get()).order).toEqual(expect.any(Number))
+  plan.checks = [says('no', 'They did not speak of this merge.')]
+  expect(await does(`run ${whole()}`)).toContain(LEFT_OUT)
+  expect(merged()).toEqual([])
+  expect((await leftRows(world)).at(-1)?.why).toContain(YOU_KEEP)
+
+  // Their own words for it do.
+  const text = 'Merge pull request #12.'
+  plan.tasks.set(text, uses(`run ${whole()}`))
+  plan.checks = [agreed('Merge pull request #12')]
+  await client().write({ id: randomUUID(), chatId: own.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await afterTurns(world, own.id, 3)
+  expect((await logOf(world, own.id)).at(-1)).toMatchObject({ by: 'words', words: text })
+})
+
+test('what they keep while it is verified holds at the moment of the merge', async () => {
+  const world = await shop({ files: SITE })
+  const { does, merged, review, plan, why, whole } = world
+  plan.checks = [says('yes'), says('yes')]
+  review(answers('VERDICT: OK', () => set(world, { merge: 'all' })))
+  expect(await does(`run ${whole()}`)).not.toContain(DONE)
+  expect(await why()).toContain(YOU_KEEP)
+  expect(merged()).toEqual([])
+  // Without it the same is merged.
+  await set(world, { merge: 'nowhere' })
+  expect(await does(`run ${whole()}`)).toContain(DONE)
+  expect(merged()).toHaveLength(1)
+})

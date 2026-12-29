@@ -472,6 +472,10 @@ function outsideThen(full: boolean, where: string): string {
     : `Nobody is asked: it is left out, and you go on with the rest. ${every}`
 }
 
+/** What the user keeps for themselves in a project, however freely its agents work (stays-yours.ts). */
+const keptNote = (kept: string, full: boolean) => `# What the user keeps for themselves
+The user chose in the settings that this stays theirs here, however freely you work: ${kept}. It happens only when they ask for exactly that themselves, as a plain command of its own in a line. ${full ? 'Else it is left out, and you go on with the rest.' : 'Else they are asked each time.'} So prepare everything up to it, and say that it is ready. Never reach it in another way, like through a script, a tool, a button of a site or a merge that GitHub does later by itself.`
+
 /** What the user is still asked where no data guard holds an agent, or what becomes of it with full permission. */
 const withoutGuardThen = (full: boolean, deletes: string) =>
   full
@@ -688,6 +692,7 @@ export interface Repository {
  * names of the skills of Vecdo that the agent has now as Vecdo wrote them, for those it is told when to read. `led`:
  * Vecdo Bot leads the task, so that with Full access it works in the minimum guard (`TurnInput.led`), not without one.
  * `unasked`: and the user is not asked there, because they handed over everything. `full`: it works with full permission.
+ * `kept`: what the user keeps for themselves there all the same.
  */
 export function instructions(
   notes: Notes | null,
@@ -702,12 +707,14 @@ export function instructions(
   led = false,
   unasked = false,
   full = false,
+  kept: string | null = null,
 ) {
   const free = full && !unasked && fullPermissionNote(!computer)
+  const keeps = kept !== null && keptNote(kept, full)
   if (computer) {
     const guard = access === 'full' ? (led ? minimumGuardNote : computerFullAccess) : computerGuard
     const parts = [
-      ...[workAnywhere(full), SHOW_FIRST, SHOW_HERE, guard(full), led && ledNote(full), free],
+      ...[workAnywhere(full), SHOW_FIRST, SHOW_HERE, guard(full), led && ledNote(full), free, keeps],
       aboutComputer(computer, full),
       ...[notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],
     ]
@@ -720,7 +727,7 @@ export function instructions(
         ? minimumGuardNote(full) + servicesInMinimum(full)
         : fullAccessNote(full)
       : guardNote(full),
-    ...[led && ledNote(full), unasked && unaskedNote(full), free],
+    ...[led && ledNote(full), unasked && unaskedNote(full), free, keeps],
     // A copy of a folder without git has no branch and no main.
     ...[folder ? aboutFolder(folder) : aboutBranchAndMain(main), aboutRepositories(repositories)],
     ...[aboutChecks(checks), notes && aboutNotes(notes), rules.noticed && aboutLearning(rules.noticed), END, RULES],

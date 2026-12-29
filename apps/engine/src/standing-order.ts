@@ -7,6 +7,7 @@ import { withoutSecrets } from './masking.ts'
 import { plainWords } from './open-here.ts'
 import { type Order, orderNow } from './order.ts'
 import type { Dialect } from './shell.ts'
+import { staysOfKinds, staysTheirs } from './stays-yours.ts'
 import type { Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
@@ -344,6 +345,9 @@ export class StandingOrder {
     if (kinds.length === 0 || !kinds.every((kind) => GOES_OUT.has(kind))) return null
     const order = this.forTask(turn.chatId)
     if (!order || 'why' in order) return order
+    // An order that names nothing opens nothing that they keep for themselves.
+    const kept = staysTheirs(this.#store, turn.chatId, staysOfKinds(kinds, line), { text: line, folder })
+    if (kept !== null) return { why: `${kept} Your word to finish everything does not cover that.` }
     const out = folder !== null && isAbsolute(folder) ? null : goesOut(line, dialect)
     const { workspaceId } = this.#store.getChat(turn.chatId)
     if (!out)

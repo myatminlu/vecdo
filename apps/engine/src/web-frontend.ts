@@ -28,20 +28,23 @@ const MOST = 1_500
 /** What stood there a moment ago stands there still. */
 const KNOWN_MS = 60_000
 
-/** The file that says it, from the folder of the project, `null` where nothing does. */
-export function webFrontendIn(folder: string): string | null {
+/**
+ * The file that says it, from the folder of the project, `null` where nothing does. `sure`: only what a framework needs
+ * counts, and neither a page alone, like a report that an agent wrote, nor what could not be looked at.
+ */
+export function webFrontendIn(folder: string, sure = false): string | null {
   let looked = 0
   let folders = [folder]
   const named = (path: string) => relative(folder, path) || path
   for (let deep = 0; deep < DEEP && folders.length > 0; deep++) {
     const next: string[] = []
     for (const at of folders) {
-      if (++looked > MOST) return 'more folders than Vecdo looks through'
+      if (++looked > MOST) return sure ? null : 'it has more folders than Vecdo looks through'
       let found: Dirent[]
       try {
         found = readdirSync(at, { withFileTypes: true })
       } catch {
-        if (at === folder) return 'its folder cannot be read'
+        if (at === folder && !sure) return 'its folder cannot be read'
         continue
       }
       const files = found.filter((one) => !one.isDirectory()).map(({ name }) => name)
@@ -49,13 +52,13 @@ export function webFrontendIn(folder: string): string | null {
       const isApp = has.some((name) => APPS.test(name)) || files.includes('pubspec.yaml')
       const framework = isApp ? undefined : has.find((name) => FRAMEWORKS.test(name))
       if (framework) return `${named(join(at, 'package.json'))} names ${framework}`
-      const says = files.find((name) => SETTINGS.test(name) || (!isApp && PAGE.test(name)))
-      if (says) return named(join(at, says))
+      const says = files.find((name) => SETTINGS.test(name) || (!isApp && !sure && PAGE.test(name)))
+      if (says) return `it has ${named(join(at, says))}`
       const views = VIEWS.find(
         (path) =>
           at.endsWith(`${sep}${path}`) && files.some((name) => /\.(?:html?|php|erb|haml|slim|ejs|pug)$/.test(name)),
       )
-      if (views) return named(at)
+      if (views && !sure) return `it has pages in ${named(at)}`
       // What lies in the folder of an app is of that app.
       if (isApp) continue
       next.push(
@@ -87,11 +90,13 @@ export class WebFrontends {
     this.#now = now
   }
 
-  of(folder: string): string | null {
-    const known = this.#known.get(folder)
+  of(folder: string, sure = false): string | null {
+    const key = `${sure} ${folder}`
+    const known = this.#known.get(key)
     if (known && this.#now() - known.at < KNOWN_MS) return known.by
-    const by = webFrontendIn(folder)
-    this.#known.set(folder, { at: this.#now(), by })
+    const by = webFrontendIn(folder, sure)
+    if (this.#known.size > 500) this.#known.clear()
+    this.#known.set(key, { at: this.#now(), by })
     return by
   }
 }
