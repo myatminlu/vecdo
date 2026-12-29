@@ -8,30 +8,31 @@ import type { Store } from './store.ts'
 export class Ideas {
   readonly #store: Store
   readonly #attachments: Attachments
-  readonly #describe: (path: string) => SharedFolder
+  readonly #look: () => (path: string) => SharedFolder
   readonly #now: () => number
 
   constructor(parts: {
     store: Store
     attachments: Attachments
-    /** Looks at a folder, which has to be there. */
-    describe: (path: string) => SharedFolder
+    /** Looks at the folders and files of one idea at their places, which have to be there (shared-folders.ts). */
+    look: () => (path: string) => SharedFolder
     now?: () => number
   }) {
     this.#store = parts.store
     this.#attachments = parts.attachments
-    this.#describe = parts.describe
+    this.#look = parts.look
     this.#now = parts.now ?? Date.now
   }
 
   /** The files come whole each time, and those that the idea had before and no longer has go. */
   save({ id, text, chips, attachments, folders, projectId }: Params<'idea.save'>): Idea {
     const before = this.#store.findIdea(id)
-    // A folder that is gone meanwhile does not hold up the words: the idea keeps what was known of it.
+    // A folder or a file that is gone meanwhile does not hold up the words: the idea keeps what was known of it.
     const known = new Map(before?.folders.map((folder) => [folder.path, folder]))
+    const look = this.#look()
     const shared = folders.map((path) => {
       try {
-        return this.#describe(path)
+        return look(path)
       } catch (error) {
         const old = known.get(path)
         if (old) return old

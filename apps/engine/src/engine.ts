@@ -89,6 +89,7 @@ import { hostSecrets, type Secrets } from './secrets.ts'
 import { startServer } from './server.ts'
 import type { Service } from './service.ts'
 import { SetAside } from './set-aside.ts'
+import { sharedWith } from './shared-folders.ts'
 import type { Asker } from './sign-ins.ts'
 import { SkillInstaller } from './skill-install.ts'
 import { Skills } from './skills.ts'
@@ -521,7 +522,7 @@ export async function startEngine(
   })
   const pauses = new Pauses({ store, runner, adapters, online })
   const preferences = new Preferences(store)
-  const ideas = new Ideas({ store, attachments, describe: (path) => runner.describeFolder(path) })
+  const ideas = new Ideas({ store, attachments, look: () => sharedWith(dataDir) })
   const followUps = new FollowUps({ store, workspaces, runner, ...options.automations })
   // Work goes on while the user is away, with the same login: after a limit has reset and after a shutdown.
   const goingOn = new GoingOn({

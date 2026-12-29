@@ -134,7 +134,7 @@ import {
   STILL_THERE,
   sameAgain,
   secretsNotice,
-  sharedFolders,
+  sharedPlaces,
   spendAside,
   startedByAutomation,
   startedByNews,
@@ -161,7 +161,7 @@ import { isInside } from './platform.ts'
 import { quoteFor } from './replies.ts'
 import { soFar } from './reports.ts'
 import type { Secrets } from './secrets.ts'
-import { sharedFolder } from './shared-folders.ts'
+import { sharedWith } from './shared-folders.ts'
 import { type Dialect, withoutShell } from './shell.ts'
 import { type Asker, SignIns } from './sign-ins.ts'
 import type { Skills } from './skills.ts'
@@ -972,8 +972,9 @@ export class Runner {
       // They are there, and say how it goes on.
       if (by === 'user') this.#store.asksNoMore(params.chatId)
     }
-    // The folders are looked at and the files kept before the message is stored.
-    const shared = (params.folders ?? []).map((path) => this.describeFolder(path))
+    // The places are looked at and the files kept before the message is stored.
+    const lookAt = sharedWith(this.#dataDir)
+    const shared = (params.folders ?? []).map((path) => lookAt(path))
     const files = this.#attachments.keep(params.attachments ?? [])
     const chips = textChips(
       params.text,
@@ -1285,7 +1286,7 @@ export class Runner {
       askedAbout({ text, about }) +
       this.#mentions(text, cwd, by) +
       attachedFiles(files) +
-      sharedFolders(folders)
+      sharedPlaces(folders)
     )
   }
 
@@ -1917,9 +1918,9 @@ export class Runner {
     return turn
   }
 
-  /** A folder that the user adds to a message, which its agent reads where it is. */
+  /** A folder or a file that the user adds to a message by its place, which its agent reads where it is. */
   describeFolder(path: string): SharedFolder {
-    return sharedFolder(path, this.#dataDir)
+    return sharedWith(this.#dataDir)(path)
   }
 
   /**

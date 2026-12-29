@@ -22,12 +22,12 @@ export { isOwners, typedBy } from './whose-words.ts'
 // - Something else writes in their place. What an agent, an automation or Vecdo wrote is no word of theirs, and what came
 //   from a terminal, whose key every program outside a guard can read, does nothing that only an app may do (levels.ts).
 
-/** All that the user wrote themselves in a turn, and the paths of the folders that they put into it. */
+/** All that the user wrote themselves in a turn, and the paths of the folders that they put into it, not of files. */
 export function ownersWords(events: readonly TurnEvent[]): { words: string; folders: string[] } {
   const own = events.filter(isOwners)
   return {
     words: own.map((message) => typed(message, () => '\n')).join('\n\n'),
-    folders: own.flatMap(({ folders = [] }) => folders.map(({ path }) => path)),
+    folders: own.flatMap(({ folders = [] }) => folders.flatMap(({ path, file }) => (file ? [] : [path]))),
   }
 }
 
