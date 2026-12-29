@@ -1,13 +1,15 @@
 import { writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { expect, test } from 'vitest'
 import { concernsOf } from '../src/policy.ts'
 import { namesPlace, type Own, placesAt, placesOf, ranIn, setsPlace, speaksOf } from '../src/step-names.ts'
 import { temporaryFolder } from './helpers.ts'
 
+// As the engine has them, which on Windows is with their drive.
+const [WORK, HOME] = [resolve('/work/shop'), resolve('/home/me/Shop')]
 const OWN: Own = {
-  ...{ folders: ['/work/shop', '/home/me/Shop'], folder: '/work/shop', names: ['Shop'] },
+  ...{ folders: [WORK, HOME], folder: WORK, names: ['Shop'] },
   repositories: ['me/web-shop'],
 }
 const placed = (line: string, own = OWN) => placesOf(line, own).map(({ text }) => text)
@@ -370,7 +372,7 @@ test('of whole paths, as Vecdo found them, only the ones that words name are mea
   expect(unnamedOf('~/Fonts ထဲကို', { goes: [one, other] })).toEqual([])
   // A folder is not named by one file in it.
   expect(unnamedOf('~/Fonts/one.ttf', { takes: [join(homedir(), 'Fonts')] })).toHaveLength(1)
-  expect(unnamedOf('anything', { goes: ['/work/shop/a.ttf'] })).toEqual([])
+  expect(unnamedOf('anything', { goes: [join(WORK, 'a.ttf')] })).toEqual([])
 })
 
 test('only words that speak of the step may still mean it, and none that would fit everything', () => {

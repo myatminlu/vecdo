@@ -384,8 +384,8 @@ export function ranIn(line: string, open: readonly Concern[]): { all: string[]; 
   return { all: each(ran), hidden: each(ran.filter(({ isSeen }) => !isSeen)) }
 }
 
-/** The folders in which what Vecdo or a program puts away for a moment lies. */
-const passing = () => [tmpdir(), '/tmp', '/private/tmp', '/var/tmp']
+/** The folders in which what Vecdo or a program puts away for a moment lies, on the drive of a folder. */
+const passing = (from: string) => [tmpdir(), '/tmp', '/private/tmp', '/var/tmp'].map((folder) => resolve(from, folder))
 
 /** How people write a path: as a whole one, or from the home folder. */
 export function waysOf(path: string, home = homedir()): string[] {
@@ -406,7 +406,7 @@ function pathOf(value: string, own: Own, isSetting = false): Place[] {
   const plain = value.replace(HOME_WORD, '~')
   if (/^\/dev\/(?:null|std(?:in|out|err)|tty)$/.test(plain)) return []
   const path = plain.startsWith('~') ? join(homedir(), plain.slice(1)) : resolve(own.folder, plain)
-  const known = [...own.folders, own.folder, ...(isSetting ? [] : passing())]
+  const known = [...own.folders, own.folder, ...(isSetting ? [] : passing(own.folder))]
   if (known.some((folder) => isInside(folder, path))) return []
   return [{ text: value, ways: waysOf(path) }]
 }

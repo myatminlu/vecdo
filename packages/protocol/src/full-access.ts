@@ -126,7 +126,7 @@ export const mergeGoesLive = ({ merge, deploy }: FullAccess): string =>
 
 /** What stays theirs holds only for what Vecdo sees. */
 export const STAYS_SEEN =
-  'Vecdo goes by the command that an agent runs, the tool that it uses and the button that it presses. A merge or a deploy that a script does inside it, Vecdo does not see.'
+  'Vecdo goes by the command that an agent runs, the tool that it uses and the button that it presses. A merge or a deploy inside a script or a program that it cannot read, Vecdo does not see.'
 
 /** How it is now, all of it in words, for the chat of Vecdo Bot and the terminal. */
 export const fullAccessWords = (fullAccess: FullAccess, projects: readonly Named[], web: readonly string[]): string =>
