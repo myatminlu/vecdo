@@ -1,0 +1,265 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { ChatEvent, Check, TurnEvent } from '@vecdo/protocol'
+import { expect, onTestFinished, test, vi } from 'vitest'
+import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
+import { echoAdapter } from '../src/adapters/echo.ts'
+import { startEngine } from '../src/engine.ts'
+import {
+  addAccount,
+  collect,
+  connect,
+  ended,
+  memorySecrets,
+  newChat,
+  temporaryFolder,
+  temporaryRepository,
+  withServer,
+} from './helpers.ts'
+import { container, PretendDocker } from './pretend-docker.ts'
+
+// What becomes of a check that fails because a service of its project is not there, as the owner asked on 2026-12-29,
+// after a test database that was only stopped had an agent change right code three times. The Docker is a made up one.
+
+const PORT = 55_432
+/**
+ * A program that stands for the tests of a project with a database: it cannot reach it while the file `up` is not there,
+ * and with it finds the bug in `code.txt`. Each run leaves a letter in `runs`.
+ */
+const testsOf = (folder: string, port = PORT): Check => {
+  const file = join(folder, 'tests.cjs')
+  const [up, runs] = [join(folder, 'up'), join(folder, 'runs')].map((path) => JSON.stringify(path))
+  writeFileSync(
+    file,
+    `const { appendFileSync, existsSync, readFileSync } = require('node:fs')
+appendFileSync(${runs}, '.')
+const code = existsSync('code.txt') ? readFileSync('code.txt', 'utf8') : ''
+if (!existsSync(${up})) {
+  console.error('Error: connect ECONNREFUSED 127.0.0.1:${port}\\n  2 tests, 2 failed')
+  process.exitCode = 1
+} else if (code.includes('bug')) {
+  console.error('expected 1 to be 2')
+  process.exitCode = 1
+}`,
+  )
+  return { name: 'test', command: `"${process.execPath}" "${file}"` }
+}
+const LINT: Check = {
+  name: 'lint',
+  command: `"${process.execPath}" -e "if (require('fs').readFileSync('code.txt', 'utf8').includes('untidy')) { console.error('code.txt is untidy'); process.exitCode = 1 }"`,
+}
+
+/** An engine with a project that has its database in a Docker that is closed, and an agent that writes `code.txt`. */
+async function setup({
+  write,
+  own = true,
+  named = true,
+  wait,
+}: {
+  write: (turn: number) => string | null
+  /** Whether the container of the database is one of the project, and not of another one. */
+  own?: boolean
+  /** Whether a compose file of the project names its port. */
+  named?: boolean
+  /** How it waits, instead of the clock of the made up Docker. */
+  wait?: () => Promise<unknown>
+}) {
+  const told: TurnInput[] = []
+  const adapter: AgentAdapter = {
+    ...echoAdapter({ delayMs: 0 }),
+    run(input) {
+      told.push(input)
+      const code = write(told.length)
+      if (code !== null) writeFileSync(join(input.cwd, 'code.txt'), code)
+      return {
+        stop() {},
+        events: (async function* () {
+          yield { type: 'text.delta' as const, text: 'I wrote it' }
+          yield { type: 'turn.finished' as const }
+        })(),
+      }
+    },
+  }
+  const folder = temporaryFolder()
+  const repository = withServer(temporaryRepository())
+  if (named) {
+    mkdirSync(join(repository, 'infra'))
+    writeFileSync(
+      join(repository, 'infra', 'docker-compose.yml'),
+      `services:\n  postgres:\n    image: postgres:16\n    ports:\n      - "${PORT}:5432"\n`,
+    )
+  }
+  const docker = new PretendDocker([
+    container('shop-postgres', { ports: [PORT], folder: own ? join(repository, 'infra') : '/dev/other/infra' }),
+  ])
+  /** The tests see the database as long as its container answers. */
+  const up = join(folder, 'up')
+  const start = docker.start.bind(docker)
+  docker.start = async (id) => {
+    await start(id)
+    if (docker.of(id).status === 'running') writeFileSync(up, '')
+  }
+  const dataDir = join(temporaryFolder(), 'data')
+  const engine = await startEngine(
+    dataDir,
+    { claude: adapter, echo: adapter, codex: adapter, antigravity: adapter },
+    {
+      ...{ guard: (command: string[]) => command, secrets: memorySecrets(), docker: null },
+      services: { hands: docker, now: () => docker.now, wait: wait ?? docker.wait },
+    },
+  )
+  onTestFinished(() => engine.close())
+  const client = await connect(engine)
+  await client.request('settings.set', { review: false })
+  const accountId = await addAccount(client, 'claude', 'Writer', temporaryFolder())
+  const { chat, project, workspace } = await newChat(client, repository)
+  await client.request('checks.set', { projectId: project.id, checks: [LINT, testsOf(folder)] })
+  const events = await collect(client, chat.id)
+  const say = (text = 'Write the code') =>
+    client.request('turn.start', { id: randomUUID(), chatId: chat.id, accountId, model: 'm1', text })
+  const runs = () => (existsSync(join(folder, 'runs')) ? readFileSync(join(folder, 'runs'), 'utf8').length : 0)
+  return { client, engine, docker, told, chat, project, repository, workspace, events, say, runs, up, dataDir }
+}
+
+const checksIn = (events: ChatEvent[]) =>
+  events.flatMap(({ event }) =>
+    event.type === 'check.finished' ? [`${event.name} ${event.ok ? 'passed' : event.needs ? 'needs' : 'failed'}`] : [],
+  )
+const noticesIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+const endIn = (events: ChatEvent[]) => events.at(-1)?.event as TurnEvent
+
+test('a test that cannot reach the database of the project has Docker opened, its container started, and runs again', async () => {
+  const { client, chat, docker, told, events, say, runs } = await setup({ write: () => 'right' })
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  // Only the check that lacked it runs again, and no agent was asked to change anything.
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test passed'])
+  expect(runs()).toBe(2)
+  expect(told).toHaveLength(1)
+  expect(endIn(events)).toEqual({ type: 'turn.finished' })
+  expect(noticesIn(events)).toEqual([
+    'Vecdo opens Docker Desktop, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed.',
+    'Vecdo started shop-postgres of this project, because the check test needs a service of the project on port 55432, where nobody answers, and Docker is closed.',
+  ])
+  // One line in the log: when, for which task and why.
+  const { passed } = await client.request('passed.list', { chatId: chat.id })
+  expect(passed.map(({ title, by }) => [title, by])).toEqual([['Open Docker Desktop?', 'settings']])
+  expect(passed[0]?.detail).toContain('the check test needs')
+})
+
+test('with Docker open again its container that is still stopped starts, and what the code does wrong is fixed as ever', async () => {
+  const { docker, told, events, say } = await setup({ write: (turn) => (turn === 1 ? 'a bug' : 'right') })
+  docker.opens()
+  docker.now += 60_000
+  await say()
+  await ended(events)
+  expect(docker.done).toEqual(['start shop-postgres'])
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs', 'test failed'],
+    ...['lint passed', 'test passed'], // after the fix, with the database that runs now
+  ])
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain('expected 1 to be 2')
+  expect(told[1]?.text).not.toContain('ECONNREFUSED')
+})
+
+test('without its service a check is no failure of the code: nobody fixes it, the chat says what is missing, and it is not green', async () => {
+  const { docker, told, events, say, runs } = await setup({ write: () => 'right' })
+  docker.app = 'none'
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(1)
+  expect(runs()).toBe(1)
+  expect(docker.done).toEqual([])
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs'])
+  expect(endIn(events)).toEqual({ type: 'turn.finished' })
+  const [said, ...more] = noticesIn(events)
+  expect(more).toEqual([])
+  expect(said).toContain('The check test needs a service of the project on port 55432, where nobody answers')
+  expect(said).toContain('Docker is not installed on this computer, and only you install it.')
+  expect(said).toContain('no agent changes it for this, and the work counts as not tested')
+  const failed = events.flatMap(({ event }) => (event.type === 'check.finished' && !event.ok ? [event] : []))
+  expect(failed[0]).toMatchObject({ needs: expect.stringContaining('port 55432'), output: expect.any(String) })
+})
+
+test('of two checks that fail the agent hears of the one that its code fails, and leaves the other one', async () => {
+  const { docker, told, events, say } = await setup({ write: (turn) => (turn === 1 ? 'untidy' : 'right') })
+  docker.app = 'none'
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(2)
+  expect(told[1]?.text).toContain('code.txt is untidy')
+  expect(told[1]?.text).not.toContain('ECONNREFUSED')
+  expect(told[1]?.text).toContain('That is no failure of your work: change no code for it.')
+  expect(checksIn(events)).toEqual(['lint failed', 'test needs', 'lint passed', 'test needs'])
+  expect(noticesIn(events)).toContain('A check failed (lint), so the agent fixes it.')
+  expect(endIn(events)).toEqual({ type: 'turn.finished' })
+})
+
+test('a port that is of no service of the project stays a failure of the code, also with a container of another project on it', async () => {
+  const { docker, told, events, say } = await setup({ own: false, named: false, write: (turn) => `try ${turn}` })
+  docker.opens()
+  docker.now += 60_000
+  await say()
+  await vi.waitFor(() => expect(told.length).toBeGreaterThan(1), { timeout: 20_000 })
+  expect(told[1]?.text).toContain('ECONNREFUSED')
+  expect(docker.done).toEqual([])
+  expect(docker.of('shop-postgres').status).toBe('exited')
+  expect(checksIn(events)).not.toContain('test needs')
+})
+
+test('a port that no file of the project names opens no Docker', async () => {
+  // Like the server of the code itself, which did not start: only Docker knows its containers, and it is closed.
+  const { docker, told, events, say } = await setup({ named: false, write: (turn) => `try ${turn}` })
+  await say()
+  await vi.waitFor(() => expect(told.length).toBeGreaterThan(1), { timeout: 20_000 })
+  expect(told[1]?.text).toContain('ECONNREFUSED')
+  expect(docker.done).toEqual([])
+  expect(checksIn(events)).not.toContain('test needs')
+})
+
+test('files that the user changes while Docker opens are seen by all checks', async () => {
+  const { docker, workspace, events, say } = await setup({ write: (turn) => (turn === 1 ? 'right' : 'right again') })
+  docker.after(5_000, () => writeFileSync(join(workspace.path, 'code.txt'), 'untidy'))
+  await say()
+  await ended(events)
+  expect(checksIn(events)).toEqual([
+    ...['lint passed', 'test needs'],
+    ...['lint failed', 'test passed'],
+    ...['lint passed', 'test passed'],
+  ])
+})
+
+test('a stop ends the waiting for Docker at once, and nothing starts later', async () => {
+  // Real time for once, so that the stop comes while it waits.
+  const wait = () => new Promise((done) => setTimeout(done, 20))
+  const { client, docker, events, say, runs } = await setup({ write: () => 'right', wait })
+  docker.readyAfterMs = Number.POSITIVE_INFINITY
+  const turn = await say()
+  await vi.waitFor(() => expect(docker.done).toEqual(['open']), { timeout: 20_000 })
+  await client.request('turn.stop', { id: turn.id })
+  await ended(events)
+  expect(endIn(events)).toEqual({ type: 'turn.stopped', by: 'user' })
+  expect(docker.done).toEqual(['open'])
+  expect(runs()).toBe(1)
+})
+
+test('a service that goes away again during the fixes is not brought up a second time in the turn', async () => {
+  const { docker, told, events, say, up } = await setup({
+    write(turn) {
+      if (turn === 1) return 'a bug'
+      // The user closes Docker while the agent fixes the bug.
+      docker.closes()
+      rmSync(up)
+      return 'right'
+    },
+  })
+  await say()
+  await ended(events)
+  expect(told).toHaveLength(2)
+  expect(checksIn(events)).toEqual(['lint passed', 'test needs', 'test failed', 'lint passed', 'test needs'])
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  expect(endIn(events)).toEqual({ type: 'turn.finished' })
+})

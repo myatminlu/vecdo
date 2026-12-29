@@ -65,7 +65,7 @@ import { InTheirPlace } from './in-their-place.ts'
 import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
-import type { LocalEyes } from './local-look.ts'
+import { type LocalEyes, servicePorts } from './local-look.ts'
 import { LocalSetup } from './local-setup.ts'
 import { McpServers } from './mcp-servers.ts'
 import { Merging } from './merging.ts'
@@ -82,6 +82,7 @@ import { realPath, systemProgram, withLongPaths, withoutModulesOfPowerShell7 } f
 import { byTurns, setupFiles } from './policy.ts'
 import { Preferences } from './preferences.ts'
 import { execFile } from './processes.ts'
+import { type DockerHands, ProjectServices, type ServiceTimes } from './project-services.ts'
 import { followPath } from './registered-path.ts'
 import { type Adapters, Runner } from './runner.ts'
 import { keepFromAgents } from './secret-paths.ts'
@@ -217,6 +218,16 @@ interface Options {
    */
   computer?: ComputerEyes
   computerGapMs?: number
+  /**
+   * How it opens Docker and starts the containers of a project when a check or a task needs them (project-services.ts),
+   * with a clock and times that are others in tests. Without it nothing is opened or started.
+   */
+  services?: {
+    hands: DockerHands
+    now?: () => number
+    wait?: (ms: number) => Promise<unknown>
+    times?: Partial<ServiceTimes>
+  }
   /**
    * Gets what says for a waiting question whether the engine kept what its command takes away and proved it
    * (`Decisions.keepFor`), which whoever answers for the user asks first. Tests ask it.
@@ -595,6 +606,17 @@ export async function startEngine(
     ...{ store, backups, eyes: options.local ?? null, find: options.keeping?.servers ?? findServer },
     ...{ foldersOf: (projectId) => workspaces.keptFolders(projectId), now: options.keeping?.now },
   })
+  // Docker for the checks and the tasks of a project, which Vecdo opens itself when it is closed.
+  const services = options.services
+    ? new ProjectServices({
+        ...{ ...options.services, store, folders: () => workspaces.foldersOfProjects() },
+        ports: async (projectId) => {
+          const { path, repositories } = store.getProject(projectId)
+          return (await Promise.all([path, ...repositories].map((folder) => servicePorts(folder)))).flat()
+        },
+      })
+    : null
+  if (services) runner.useServices(services)
   // What Vecdo Bot may answer for the user, and the independent check before what it lets go on in some cases.
   const checker = new Checker({
     ...{ store, adapters, dataDir, folder: join(dataDir, 'check') },
@@ -1292,6 +1314,7 @@ export async function startEngine(
       await end('a merge', ownMerges.close())
       await end('the independent check', checker.close())
       await end('the Decider', decider.close())
+      services?.end()
       await end('the agents', runner.close())
       await end('an installer', Promise.allSettled(installing.values()))
       docker?.closeAll()
