@@ -31,6 +31,11 @@ test('anything more, a no, a "not yet", a question or half a word is none', () =
     'I would say yes',
     'do it later',
     '1',
+    // These also say to go on with the rest, and that nothing is needed.
+    'go on',
+    'ok, go on',
+    'ရတယ်',
+    'ရပါတယ်။',
   ]
   for (const text of [...others, ...burmese, ...more]) expect(plainYes(text), text).toBeNull()
 })
