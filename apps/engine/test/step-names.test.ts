@@ -48,6 +48,11 @@ test.each<[string, string[]]>([
   ['vercel deploy --prod --scope "$TEAM"', ['$TEAM']],
   ['scp backup.dump `cat where`', ['what another command prints']],
   ['scp backup.dump "$(cat where)"', ['what another command prints']],
+  ['copy a.zip %TARGET%', ['%TARGET%']],
+  // Of Windows, also where a \ would take the next letter from a reader of sh.
+  ['Copy-Item dist/a.ttf -Destination "X:\\Other Fonts\\new"', ['X:/Other Fonts/new']],
+  ['copy dist/a.ttf X:\\Other\\a.ttf', ['X:/Other/a.ttf']],
+  ['copy dist/a.ttf \\\\server\\share\\a.ttf', ['//server/share/a.ttf']],
 ])('what %s names that is not of the task', (line, places) => {
   expect(placed(line)).toEqual(places)
 })
@@ -165,9 +170,19 @@ test('words name a place as it is, or the folder that it lies in, and nothing th
   expect(unnamed('as ~/Library/Fonts/a.ttf', fonts)).toEqual([])
   for (const words of ['~/Library/FontsOld', '~/Library/Fonts/old/', 'the fonts folder', '~/', '/Users', '/'])
     expect(unnamed(words, fonts), words).toHaveLength(1)
+  // Of the home folder itself everything is a part.
+  expect(unnamed(`into ${homedir()}`, fonts)).toHaveLength(1)
   // Another file in the same folder is not the one that goes there, nor the folder with all that is in it.
   expect(unnamed('as ~/Library/Fonts/Vector.ttf', fonts)).toHaveLength(1)
   expect(unnamed('~/Old/a.txt ကို ဖျက်', `rm -rf ${join(homedir(), 'Old')}`)).toHaveLength(1)
+})
+
+test('a path of Windows is named with \\ as with /, and by the folder that it lies in', () => {
+  const copy = 'copy dist/a.ttf X:\\Shared\\Fonts\\a.ttf'
+  for (const words of ['X:\\Shared\\Fonts ထဲထည့်', 'X:/Shared/Fonts/a.ttf', '"X:\\Shared\\Fonts\\" ထဲ'])
+    expect(unnamed(words, copy), words).toEqual([])
+  for (const words of ['X:\\Shared\\FontsOld', 'X:\\', 'Y:\\Shared\\Fonts', 'Fonts'])
+    expect(unnamed(words, copy), words).toHaveLength(1)
 })
 
 test('of whole paths, as Vecdo found them, only the ones that words name are meant', () => {

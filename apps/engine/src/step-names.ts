@@ -99,6 +99,11 @@ function fieldsOf(value: unknown, key: string | null, depth = 0): Value[] {
   return Object.entries(value).flatMap(([name, one]) => fieldsOf(one, name, depth + 1))
 }
 
+/** Paths of Windows with / as all others, in a line and in words: there a \ takes nothing from the sign after it. */
+const slashed = (text: string): string =>
+  text.replace(/(?<!\w)(?:[a-z]:\\|\\\\(?=[\w.-]+\\))[^"'|;&<>\n]*/gi, (path) => path.replaceAll('\\', '/'))
+const DRIVE = /^[a-z]:(?=\/|$)/i
+
 /** The values in a line. `null`: Vecdo cannot read it. */
 function valuesIn(line: string): Value[] | null {
   // Of a tool its name stands before what it is given, in a line of its own.
@@ -111,7 +116,7 @@ function valuesIn(line: string): Value[] | null {
     }
   }
   try {
-    return callsIn(line).flatMap(({ words }) => {
+    return callsIn(slashed(line)).flatMap(({ words }) => {
       const values: Value[] = []
       const start = words.findIndex((word) => {
         const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
@@ -150,11 +155,14 @@ const passing = () => [tmpdir(), '/tmp', '/private/tmp', '/var/tmp']
 
 /** How people write a path: as a whole one, or from the home folder. */
 export function waysOf(path: string, home = homedir()): string[] {
-  const ways = [path]
+  const ways = [path.split(sep).join('/')]
   if (path !== home && isInside(home, path)) {
-    const rest = path.slice(home.length + 1)
+    const rest = path
+      .slice(home.length + 1)
+      .split(sep)
+      .join('/')
     ways.push(`~/${rest}`, `$HOME/${rest}`, `\${HOME}/${rest}`)
-    if (rest.includes(sep)) ways.push(rest)
+    if (rest.includes('/')) ways.push(rest)
   }
   return ways
 }
@@ -174,7 +182,7 @@ const isOwn = (value: string, { names }: Own) =>
 function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Place[] {
   if (value === '') return []
   if (isProgram) return PROGRAMS.includes(dirname(value)) ? [] : /^[/~$]|\.\./.test(value) ? pathOf(value, own) : []
-  if (/[$`]/.test(value.replace(HOME_WORD, '')) && program !== null)
+  if (/[$`]|%[a-z_]{4,}%/i.test(value.replace(HOME_WORD, '')) && program !== null)
     return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
   const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
   // Anybody can have a host with the name of the project in it, so none is the project's own by that.
@@ -211,7 +219,9 @@ function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Pla
   const isHost = ADDRESS.test(bare) || (HOST.test(bare) && !FILES.test(bare) && !existsSync(join(own.folder, bare)))
   if ((isHost || HERE.test(bare)) && (after !== undefined || ONLINE.has(program ?? '') || !isOwn(bare, own)))
     return online(bare)
-  if (/^(?:\/|~|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/.test(value)) return pathOf(value, own)
+  // Of Windows, and nowhere else is there such a path.
+  if (DRIVE.test(value) && sep === '/') return [{ ...cut, ways: [value] }]
+  if (/^(?:\/|~|[a-z]:\/|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/i.test(value)) return pathOf(value, own)
   if (!WHOSE.has(name)) return []
   // Of a tool an id is all that it is given, and its owner never sees that: the check is told that nobody named it.
   if (program === null && IS_ID.test(name)) return []
@@ -291,19 +301,21 @@ const DEEP = 2
  * Whether words name a place: as it is, or the folder in which it lies. Who names another file of that folder names
  * neither.
  */
-export function namesPlace(text: string, { ways, within = [], repository }: Place): boolean {
+export function namesPlace(said: string, { ways, within = [], repository }: Place): boolean {
+  const text = slashed(said)
   const words = repository === undefined ? [] : (text.match(/[\w.+:@/?#=&~-]+/g) ?? [])
   // Also as me/shop#12, and at the end of a sentence.
   if (words.some((word) => repositoryIn(word.replace(/#\d+$|[.,:?]+$/, '')) === repository)) return true
   return ways.some((way) => {
     if (!/[/\\]/.test(way)) return standsIn(text, way)
     const home = /^(?:~|\$HOME|\$\{HOME\})\//.exec(way)?.[0] ?? null
-    const isWhole = home !== null || way.startsWith('/')
+    const isWhole = home !== null || way.startsWith('/') || DRIVE.test(way)
     const itself = way.replace(/[/\\]+$/, '')
     if (within.some((name) => standsIn(text, `${itself}/${name}`, true))) return true
     for (let up = itself; ; up = dirname(up)) {
-      const parts = (home === null ? up : up.slice(home.length)).split('/').filter(Boolean)
-      if (parts.length < (home !== null || isInHome(up) ? 1 : DEEP) || up === home?.slice(0, -1)) return false
+      const parts = (home === null ? up.replace(DRIVE, '') : up.slice(home.length)).split('/').filter(Boolean)
+      const isHome = up === home?.slice(0, -1) || resolve(up) === homedir()
+      if (isHome || parts.length < (home !== null || isInHome(up) ? 1 : DEEP)) return false
       if (standsIn(text, up, true)) return true
       // A path that does not say from where it goes is only that one.
       if (!isWhole) return false

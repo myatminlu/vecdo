@@ -32,7 +32,9 @@ export function remotesOf(path: string): Remote[] {
   try {
     const git = join(path, '.git')
     // In a worktree it is a file that says where the repository keeps its own.
-    const [, own] = statSync(git).isFile() ? (/^gitdir:\s*(.+)\/worktrees\//.exec(readFileSync(git, 'utf8')) ?? []) : []
+    const [, own] = statSync(git).isFile()
+      ? (/^gitdir:\s*(.+)[\\/]worktrees[\\/]/.exec(readFileSync(git, 'utf8')) ?? [])
+      : []
     config = readFileSync(join(own ?? git, 'config'), 'utf8')
   } catch {
     return []
