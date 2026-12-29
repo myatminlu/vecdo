@@ -137,7 +137,7 @@ test('it opens and closes the app itself, and nothing else runs', async () => {
   await some.open()
   expect(ran.map((line) => line.replace(/ -R=.* (?=\/)/, ' … '))).toEqual([
     expect.stringMatching(/codesign --verify --strict … \/Applications\/Docker\.app$/),
-    expect.stringMatching(/\/open -g -j \/Applications\/Docker\.app$/),
+    expect.stringMatching(/[\\/]open -g -j \/Applications\/Docker\.app$/),
   ])
   ran.length = 0
   await some.close()
