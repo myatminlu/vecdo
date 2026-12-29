@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { type ChatEvent, type ChatPart, PART_EVENTS, withTextsJoined } from '@vecdo/protocol'
+import type { EngineClient } from '@vecdo/client'
+import { type ChatEvent, type ChatPart, methods, PART_EVENTS, type Wanted, withTextsJoined } from '@vecdo/protocol'
 import { expect, onTestFinished, test } from 'vitest'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
-import { addAccount, collect, connect, ended, newChat, temporaryFolder } from './helpers.ts'
+import { addAccount, collect, connect, newChat, temporaryFolder } from './helpers.ts'
 import { counted, longChat, writeChat } from './long-chat.ts'
 
 const adapters = () => {
@@ -35,6 +36,8 @@ async function setup(...turns: number[]) {
   return { engine, client, chats, say }
 }
 
+const partOf = (client: EngineClient, chatId: string, until: number, wanted: Wanted = { messages: 50 }) =>
+  client.request('chat.part', { chatId, until, wanted })
 const isMessage = ({ event }: ChatEvent) => ['turn.started', 'message.added', 'text.delta'].includes(event.type)
 const wordsOf = (events: readonly ChatEvent[]) =>
   events.flatMap(({ event }) => (event.type === 'text.delta' ? [event.text] : [])).join('')
@@ -44,19 +47,13 @@ const others = (events: readonly ChatEvent[]) => events.filter(({ event }) => ev
 test('a long chat opens with its last part, and the parts before it have all the rest, once and in order', async () => {
   const { client, chats } = await setup(120)
   const { id, events } = chats[0] as (typeof chats)[number]
-  const live: ChatEvent[] = []
-  const newest = (await client.watch(id, 0, (event) => live.push(event), { messages: 50 })) as ChatPart
-  // Only the answer has it: nothing is sent beside it.
-  expect(live).toEqual([])
+  const newest = await partOf(client, id, events.length)
   expect(newest.start).toBeGreaterThan(0)
   expect(newest.events.at(-1)?.seq).toBe(events.length)
   expect(newest.events.length).toBeLessThan(events.length / 4)
 
   const parts = [newest]
-  while ((parts[0]?.start ?? 0) > 0) {
-    const until = parts[0]?.start ?? 0
-    parts.unshift(await client.request('chat.earlier', { chatId: id, until, wanted: { messages: 50 } }))
-  }
+  while ((parts[0]?.start ?? 0) > 0) parts.unshift(await partOf(client, id, parts[0]?.start ?? 0))
   expect(parts.length).toBeGreaterThan(3)
   for (const part of parts) {
     // It begins with a message, and never in the words of one: the event before them ended them.
@@ -81,43 +78,24 @@ test('opening a chat costs the same however long it is', async () => {
   const [short, long] = chats
   if (!short || !long) throw new Error('Two chats were made')
   expect(long.events.length).toBeGreaterThan(20 * short.events.length)
-  const open = (chatId: string) => counted(() => client.watch(chatId, 0, () => {}, { messages: 50 }))
-  const [one, other] = [await open(short.id), await open(long.id)]
+  const open = ({ id, events }: (typeof chats)[number]) =>
+    counted(async () => {
+      const [part] = await Promise.all([
+        partOf(client, id, events.length),
+        client.watch(id, events.length, () => {
+          throw new Error('An event was sent that nobody needs')
+        }),
+      ])
+      return part
+    })
+  const [one, other] = [await open(short), await open(long)]
   // By what the database gives and what is sent, never by time: a page more or less is where the parts begin.
   expect(Math.abs(other.work.statements - one.work.statements)).toBeLessThanOrEqual(2)
   expect(other.work.rows).toBeLessThan(3_000)
-  expect(other.result?.events.length).toBeLessThan(1_500)
+  expect(other.result.events.length).toBeLessThan(1_500)
   // Nor does reading what is before it depend on how much there is.
-  const before = await counted(() =>
-    client.request('chat.earlier', { chatId: long.id, until: other.result?.start ?? 0, wanted: { messages: 50 } }),
-  )
+  const before = await counted(() => partOf(client, long.id, other.result.start))
   expect(before.work.rows).toBeLessThan(3_000)
-})
-
-test('a client that was away goes on without a gap, or gets the last part when it missed more than that', async () => {
-  const { client, chats, say } = await setup(80)
-  const { id, events } = chats[0] as (typeof chats)[number]
-  const near = events.length - 5
-  const little = await client.watch(id, near, () => {}, { messages: 50 })
-  expect(little).toMatchObject({ start: near, before: [] })
-  expect(little?.events).toEqual(withTextsJoined(events.slice(near)))
-  // Nothing new is an empty part.
-  expect(await client.watch(id, events.length, () => {}, { messages: 50 })).toMatchObject({
-    ...{ start: events.length, events: [], before: [] },
-  })
-  const much = await client.watch(id, 10, () => {}, { messages: 50 })
-  expect(much?.start).toBeGreaterThan(10)
-
-  // What happens from now on comes as before, after the part and without a gap to it.
-  const live: ChatEvent[] = []
-  const part = await client.watch(id, 0, (event) => live.push(event), { messages: 50 })
-  await say(id, 'one two')
-  await ended(live)
-  expect(live.map(({ seq }) => seq)).toEqual(live.map((_, n) => (part?.events.at(-1)?.seq ?? 0) + 1 + n))
-  // A client from before the parts still gets every event, as it was stored.
-  const old = await collect(client, id)
-  expect(old).toHaveLength(events.length + live.length)
-  expect(old.slice(0, events.length)).toEqual(events)
 })
 
 test('a part that comes while the agent writes and older ones that are read meanwhile lose and double nothing', async () => {
@@ -126,41 +104,45 @@ test('a part that comes while the agent writes and older ones that are read mean
   const words = Array.from({ length: 300 }, (_, n) => `w${n}`).join(' ')
   await say(id, words)
   const live: ChatEvent[] = []
-  const part = await client.watch(id, 0, (event) => live.push(event), { messages: 20 })
+  // As far as the window knows of the chat: more may be stored by now, which the watch sends.
+  const until = (await client.request('chat.list', {})).find((chat) => chat.id === id)?.lastSeq ?? 0
+  const [part] = await Promise.all([
+    partOf(client, id, until, { messages: 20 }),
+    client.watch(id, until, (event) => live.push(event)),
+  ])
   const older: ChatPart[] = []
-  for (let until = part?.start ?? 0; until > 0; until = older[0]?.start ?? 0)
-    older.unshift(await client.request('chat.earlier', { chatId: id, until, wanted: { messages: 20 } }))
-  const after = part?.events.at(-1)?.seq ?? 0
-  const isOver = () => [...(part?.events ?? []), ...live].filter(({ event }) => event.type === 'turn.finished')
+  for (let start = part.start; start > 0; start = older[0]?.start ?? 0)
+    older.unshift(await partOf(client, id, start, { messages: 20 }))
+  const isOver = () => [...part.events, ...live].filter(({ event }) => event.type === 'turn.finished')
   await expect.poll(() => isOver().some(({ seq }) => seq > events.length), { timeout: 20_000 }).toBe(true)
-  const fresh = live.filter(({ seq }) => seq > after)
-  expect(fresh.map(({ seq }) => seq)).toEqual(fresh.map((_, n) => after + 1 + n))
-  const all = [...older.flatMap((one) => one.events), ...(part?.events ?? []), ...fresh]
+  expect(live.map(({ seq }) => seq)).toEqual(live.map((_, n) => until + 1 + n))
+  const all = [...older.flatMap((one) => one.events), ...part.events, ...live]
   const stored = await collect(client, id)
   expect(others(all)).toEqual(others(stored))
   expect(wordsOf(all)).toBe(wordsOf(stored))
   expect(wordsOf(all).endsWith(words)).toBe(true)
 })
 
-test('a part reaches back to a time or to an event, and ends at the next message when it has too much', async () => {
+test('a part reaches back to an event, and ends at the next message when it has too much', async () => {
   const { client, chats } = await setup(200)
   const { id, events } = chats[0] as (typeof chats)[number]
   const old = events[Math.floor(events.length / 2)] as ChatEvent
-  const earlier = (wanted: { messages: number; since?: number; seq?: number }) =>
-    client.request('chat.earlier', { chatId: id, until: events.length, wanted })
-  const toEvent = await earlier({ messages: 1, seq: old.seq })
+  const toEvent = await partOf(client, id, events.length, { messages: 1, seq: old.seq })
   expect(toEvent.start).toBeLessThan(old.seq)
   expect(toEvent.start).toBeGreaterThan(old.seq - 500)
-  const since = await earlier({ messages: 1, since: old.at })
-  expect(since.events[0]?.at).toBeLessThanOrEqual(old.at)
-  expect(since.start).toBeGreaterThan(old.seq - 500)
   // One message is the least that a part has, and it is whole.
-  const one = await earlier({ messages: 1 })
+  const one = await partOf(client, id, events.length, { messages: 1 })
   expect(one.events.filter(isMessage).length).toBeGreaterThan(0)
   expect(one.events.length).toBeLessThan(20)
-  const most = await earlier({ messages: 500 })
+  const most = await partOf(client, id, events.length, { messages: 500 })
   expect(most.events.length).toBeLessThan(PART_EVENTS + 500)
-  // A chat that is not there says so, as for every other request.
-  const nowhere = { chatId: randomUUID(), until: 5, wanted: { messages: 1 } }
-  await expect(client.request('chat.earlier', nowhere)).rejects.toThrow()
+  // A chat that is not there says so, as for every other request, and one without events is an empty part.
+  await expect(partOf(client, randomUUID(), 5)).rejects.toThrow()
+  expect(await partOf(client, id, 0)).toEqual({ start: 0, events: [], before: [] })
+})
+
+test('a client of an engine that knows more events reads the others of a part', () => {
+  const [known] = longChat(randomUUID(), 1)
+  const part = { start: 0, events: [known, { ...known, seq: 2, event: { type: 'of.tomorrow' } }], before: [] }
+  expect(methods['chat.part'].result.parse(part)).toEqual({ start: 0, events: [known], before: [] })
 })

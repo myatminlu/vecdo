@@ -1190,8 +1190,8 @@ export type ChatEvent = z.infer<typeof ChatEvent>
 /** How much of a chat a client wants, see `Wanted`. */
 export const PartWanted = z.object({
   messages: z.int().min(1).max(500),
-  since: z.int().optional(),
   seq: z.int().positive().optional(),
+  lines: z.boolean().optional(),
 })
 
 /** Without those that this client does not know, like of a newer engine: one of them is not all of the part. */
@@ -5083,17 +5083,12 @@ export const methods = {
     result: z.array(FoundMessage),
   },
   /**
-   * Sends every event after `afterSeq`, then keeps sending new ones. With `last` a chat that has more than that after
-   * `afterSeq` is given only from its newest `part` on, in the answer, and the events after it are sent as they come. A
-   * part that starts later than `afterSeq` takes the place of what the client had, and `chat.earlier` has what is before
-   * it. An engine from before the parts sends every event, and its answer has none.
+   * The part of a chat that ends with the event `until`: its newest one with the `lastSeq` of the chat, which
+   * `chat.watch` after that event goes on with, and what is before a part with its `start`.
    */
-  'chat.watch': {
-    params: z.object({ chatId: Id, afterSeq: z.int().min(0), last: PartWanted.optional() }),
-    result: z.object({ part: ChatPart.optional() }),
-  },
-  /** The part of a chat that ends with the event `until`, like before the one that a client has. */
-  'chat.earlier': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
+  'chat.part': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
+  /** Sends every event after `afterSeq`, then keeps sending new ones. */
+  'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**
    * Stops sending the events of a chat to this connection, also the old ones that a `chat.watch` still sends: a window
    * that does not show a chat any more does not read all that its agent writes. Nothing is lost: the events are stored,

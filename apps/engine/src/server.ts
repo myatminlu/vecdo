@@ -505,11 +505,8 @@ class Connection implements Viewer, Speaker {
             ...{ chatId, workspaceId, what, at },
             text: excerpt(text, searchWords(query)),
           })),
+      'chat.part': ({ chatId, until, wanted }) => chatPart(store, chatId, until, wanted),
       'chat.watch': (params) => this.#watch(params),
-      'chat.earlier': ({ chatId, until, wanted }) => {
-        store.getChat(chatId)
-        return chatPart(store, chatId, 0, until, wanted)
-      },
       'chat.unwatch': ({ chatId }) => {
         // Also for a chat that is gone: there is nothing to send of it.
         this.#live.delete(chatId)
@@ -878,18 +875,11 @@ class Connection implements Viewer, Speaker {
     return this.#devices.keeping(deviceId, proof, method, raw, subjects, () => handler(params))
   }
 
-  async #watch({ chatId, afterSeq, last: wanted }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
-    const { lastSeq } = this.#store.getChat(chatId)
+  async #watch({ chatId, afterSeq }: Params<'chat.watch'>): Promise<Result<'chat.watch'>> {
+    this.#store.getChat(chatId)
     this.#live.delete(chatId)
     const watch = (this.#watches.get(chatId) ?? 0) + 1
     this.#watches.set(chatId, watch)
-    if (wanted) {
-      // No event can be added between the read and the next line, so none is missed. One that is sent before this answer
-      // is newer than the part.
-      const part = chatPart(this.#store, chatId, afterSeq, lastSeq, wanted)
-      this.#live.add(chatId)
-      return { part }
-    }
     let seq = afterSeq
     for (;;) {
       // Unwatched, or watched again, while the last page was sent: that one decides now.
