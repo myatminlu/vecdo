@@ -50,8 +50,9 @@ export const APART_MS = 5_000
 /** Whether two of these work with the same login, model and effort. */
 export const isSameWork = (one: WorksWith, other: WorksWith): boolean =>
   one.accountId === other.accountId && one.model === other.model && (one.effort ?? null) === (other.effort ?? null)
-/** A turn that a shutdown cut off longer ago than this is the user's to go on with. */
+/** A turn that a shutdown cut off longer ago than this is the user's to go on with, and nothing new is said of older ones. */
 const RECENT_MS = 12 * 60 * 60_000
+const isRecent = ({ endedAt, createdAt }: Turn) => Date.now() - (endedAt ?? createdAt) <= RECENT_MS
 /** How often in a row a task goes on after a shutdown before it waits for the user, in case it brings the engine down. */
 const RESTARTS = 2
 
@@ -147,7 +148,8 @@ export class GoingOn {
     for (const { id, lastTurn } of this.#store.listChats()) {
       // Vecdo Bot is woken anew.
       if (this.#isBot(id)) continue
-      if (lastTurn?.status === 'failed' && goOnAtReset) this.#waitsAgain(lastTurn)
+      // Where that was turned off meanwhile, what a limit stopped a while ago says so.
+      if (lastTurn?.status === 'failed' && (goOnAtReset || isRecent(lastTurn))) this.#waitsAgain(lastTurn)
       // Its tasks go on with it after the user has stopped it.
       if (this.#store.heldWithBot(id)) continue
       if (lastTurn?.status === 'interrupted' && goOnAfterRestart && this.#maySoon(id, lastTurn)) cutOff.push(lastTurn)
@@ -177,7 +179,7 @@ export class GoingOn {
     if (last?.type === 'turn.waits') {
       const { type, ...told } = last
       this.#waits(failed, new LimitWait(this.#store, failed, this.#times), told)
-    } else if (!last && failed.failure?.reason === 'limit' && Date.now() - (failed.endedAt ?? 0) < RECENT_MS) {
+    } else if (!last && failed.failure?.reason === 'limit' && isRecent(failed)) {
       // Nor where an older engine has said that it waits for the user.
       if (!events.some((event) => event.type === 'notice' && event.needsYou)) this.#stoppedAtLimit(failed)
     }
@@ -414,6 +416,9 @@ export class GoingOn {
     if (this.#finding.has(chatId) || this.#line.has(chatId)) return
     if (!this.#stillWaits(chatId, waiting)) return
     const now = Date.now()
+    // None of these is farther ahead than when it was set, or the clock was put back since.
+    waiting.quietUntil = Math.min(waiting.quietUntil, now + this.#retryMs)
+    waiting.asksAt = Math.min(waiting.asksAt, now + LOOK_MS)
     if (now < waiting.quietUntil) return
     const { wait } = waiting.limit.stands(now)
     if (wait && now < waiting.asksAt) {
@@ -519,10 +524,24 @@ export class GoingOn {
           this.#plan(chatId, waiting)
           return false
         }
+        // One of them was refused a moment ago: what its login says now counts for this one too.
+        if (this.#isFindingOut(turn.accountId)) {
+          waiting.quietUntil = Date.now() + this.#retryMs / 600
+          this.#plan(chatId, waiting)
+          return false
+        }
         this.#goOn(turn)
         // Also while it still looks for another login, in the place of a paused one, with which it starts then.
         return this.#finding.has(chatId) || !this.#isLast(failed)
       },
+    })
+  }
+
+  /** Whether a limit has just stopped another chat with this login, whose CLI is asked now until when. */
+  #isFindingOut(accountId: string): boolean {
+    return [...this.#finding].some((chatId) => {
+      const turn = this.#store.findChat(chatId)?.lastTurn
+      return turn?.failure?.reason === 'limit' && turn.accountId === accountId
     })
   }
 
@@ -548,7 +567,7 @@ export class GoingOn {
    */
   #maySoon(chatId: string, stopped: Turn): boolean {
     const turn = this.#store.goesOnAs(stopped)
-    if (Date.now() - (turn.endedAt ?? turn.createdAt) > RECENT_MS) return false
+    if (!isRecent(turn)) return false
     const account = this.#store.listAccounts().find(({ id }) => id === turn.accountId)
     if (!account || account.kind === 'key') return false
     const { workspaceId } = this.#store.getChat(chatId)

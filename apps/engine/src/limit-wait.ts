@@ -124,6 +124,7 @@ export class LimitWait {
    * for the one that can go on first. `wait` is `null` once it may go on, by what is known of that login.
    */
   stands(now = Date.now()): { turn: Turn; wait: Wait | null } {
+    this.#putRight(now)
     const turn = this.#store.goesOnAs(this.#failed)
     const own = this.#store.getAccount(turn.accountId)
     const others = mayTakeOver(this.#store, turn.chatId, own, turn.model)
@@ -144,6 +145,14 @@ export class LimitWait {
     if (wait === null && isFull(this.#store, turn.chatId))
       return { turn: goesOn, wait: { accountId: account.id, until: null, waitsFor: 'agents' } }
     return { turn: goesOn, wait }
+  }
+
+  /** A clock that was ahead when the limit stopped the chat, and is right again, makes it wait no longer than it would. */
+  #putRight(now: number): void {
+    this.#notBefore = Math.min(this.#notBefore, now + this.#longer())
+    for (const refusal of this.#refused.values()) {
+      if (refusal.until === null) refusal.over = Math.min(refusal.over, now + this.#times.retryMs)
+    }
   }
 
   /** The CLI of a login has just said how it stands, which counts more than what was known when it refused. */
