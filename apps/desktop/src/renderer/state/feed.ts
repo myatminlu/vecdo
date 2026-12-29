@@ -1,5 +1,5 @@
 import type { EngineClient } from '@vecdo/client'
-import { type ChatEvent, newestPart, onlyLines, PART_EVENTS, type Wanted } from '@vecdo/protocol'
+import { type ChatEvent, isLine, newestPart, onlyLines, PART_EVENTS, type Wanted } from '@vecdo/protocol'
 
 /** Events that come close together are drawn together, so that a long chat is not copied for each of them. */
 const DRAW_EVERY_MS = 16
@@ -67,9 +67,11 @@ class View {
   draw(): void {
     // What comes while the first part is read is drawn after it.
     if (this.waiting.length === 0 || !this.read.opened) return
+    // A main chat is not drawn for each letter that its tasks write, which it only shows once they are an answer.
+    if (this.lines && this.waiting.length < PART_EVENTS && !this.waiting.some(isLine)) return
     const events = [...this.read.events, ...this.waiting]
     this.waiting = []
-    this.set({ events })
+    this.set({ events: this.lines ? onlyLines(events) : events })
   }
 
   wants(more: More = {}): Wanted {
@@ -135,7 +137,7 @@ export class Feed {
       await view.opening
       this.#draw()
     } catch (error) {
-      view.set({ problem: messageOf(error) })
+      this.#views[shows].set({ problem: messageOf(error) })
     }
     // A chat that was only read early, and then never shown, rests too.
     this.#restLater()
@@ -147,7 +149,11 @@ export class Feed {
       throw error
     })
     await this.#followed
-    if (!view.read.opened) await this.#readNewest(view)
+    if (this.#isWhole() || view.read.opened || (await this.#readNewest(view))) return
+    // The chat had no events yet when the window began to follow it. Now all of them come once more.
+    await this.#client.unwatch(this.#chatId)
+    this.#showWhole()
+    await this.#client.watch(this.#chatId, 0, (event) => this.#take(event))
   }
 
   async #follow(view: View): Promise<void> {
@@ -158,23 +164,29 @@ export class Feed {
       this.#newest = last
       for (const one of this.#each()) one.read = { ...one.read, opened: false }
     }
-    if (!view.read.opened) await this.#readNewest(view)
+    if (!view.read.opened && !(await this.#readNewest(view))) this.#showWhole()
     await this.#client.watch(this.#chatId, this.#newest, (event) => this.#take(event))
   }
 
-  /** Reads the part that ends with the last event that came. What comes meanwhile waits, and is drawn after it. */
-  async #readNewest(view: View): Promise<void> {
+  /**
+   * Reads the part that ends with the last event that came. What comes meanwhile waits, and is drawn after it. `false`:
+   * the engine is from before the parts.
+   */
+  async #readNewest(view: View): Promise<boolean> {
     view.waiting = []
     // A chat without events yet has no parts.
-    if (!this.#newest) return view.set({ ...NOT_READ, opened: true })
-    const part = await this.#client.part(this.#chatId, this.#newest, view.wants())
-    if (part) return view.set({ ...part, opened: true, earlier: RESTING })
-    // An engine from before the parts gives a chat only with all of its events, which then both ways to show it have.
-    const whole = this.#each().find(({ read }) => read.opened) ?? view
+    const part = this.#newest ? await this.#client.part(this.#chatId, this.#newest, view.wants()) : NOT_READ
+    if (part) view.set({ ...part, opened: true, earlier: RESTING })
+    return part !== null
+  }
+
+  /** An engine from before the parts gives a chat only with all of its events, which then both ways to show it have. */
+  #showWhole(): void {
+    const whole = new View(false)
     for (const { listeners } of this.#each()) for (const listener of listeners) whole.listeners.add(listener)
     this.#views = { all: whole, lines: whole }
-    if (whole === view) this.#newest = 0
-    whole.set(whole === view ? { ...NOT_READ, opened: true } : {})
+    this.#newest = 0
+    whole.set({ opened: true })
   }
 
   /** The engine is from before the parts, see above. */
@@ -216,9 +228,8 @@ export class Feed {
   cut(shows: Shows): void {
     const view = this.#views[shows]
     if (view.read.events.length <= MOST_EVENTS || view.earlier) return
-    const { before } = view.read
-    const events = view.lines ? onlyLines(view.read.events) : view.read.events
-    view.set(newestPart({ events, before }, view.wants()) ?? { events })
+    const part = newestPart(view.read, view.wants())
+    if (part) view.set(part)
   }
 
   #each(): View[] {

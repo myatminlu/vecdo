@@ -168,8 +168,11 @@ type RunningTurn = {
   todo?: boolean
 }
 
-/** The blocks of a chat, as screen 1 draws them. */
-export function Conversation({
+/**
+ * The blocks of a chat, as screen 1 draws them. All that it is given stays the same while nothing of the chat changes, so
+ * that a letter in the composer, or news of another task, draws nothing of it (`chat-redraws.test.ts`).
+ */
+export const Conversation = memo(function Conversation({
   blocks,
   nameOf,
   turn,
@@ -201,7 +204,7 @@ export function Conversation({
   onAnswerQuestion,
   onSignIn,
   secrets = null,
-  skills = [],
+  skills = null,
   onOpenSkill,
   onRef,
   chatId = '',
@@ -274,7 +277,7 @@ export function Conversation({
   /** What the chat does with the secrets of its task: shows or copies one for a moment. */
   secrets?: SecretActions | null
   /** The skills of the user, whose description shows on the line of a skill that the agent used. */
-  skills?: { name: string; description: string }[]
+  skills?: { name: string; description: string }[] | null
   /** Opens a skill that the agent used in Settings › MCP and skills. */
   onOpenSkill?: (name: string) => void
   /** Opens what the user picked with "@" or "/" in a message to Vecdo Bot. */
@@ -519,7 +522,7 @@ export function Conversation({
               )
             }
             case 'skill': {
-              const { before, times, description, known, failed } = skillLine(block, skills)
+              const { before, times, description, known, failed } = skillLine(block, skills ?? [])
               // As the owner chose on 2026-12-10 (7C): their icon in the colour of the words, and the name a little stronger.
               const parts = (
                 <>
@@ -905,7 +908,7 @@ export function Conversation({
       {onReplyTo && <SelectionReply root={root} onReply={reply} />}
     </StepPlaces.Provider>
   )
-}
+})
 
 /** The folders of the task and what a click on a file or a folder of a step does, for the steps deep in the chat. */
 const StepPlaces = createContext<{

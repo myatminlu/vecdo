@@ -26,17 +26,19 @@ import { attachmentTab, NO_PAGES, openPage } from '../panel/pages.ts'
 import { keepPanelWidth, keptPanelWidth, panelMost, panelWidth } from '../panel/tools.ts'
 import { useWindowWidth } from '../panel/width.ts'
 import { accountColour, Button } from '../parts/parts.tsx'
+import { useSteady } from '../parts/steady.ts'
 import { tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { type EngineData, type EngineState, useChat } from '../state/engine-state.ts'
 import { useStaysAtEnd } from '../task/at-end.ts'
-import { Conversation, type NameOf } from '../task/Conversation.tsx'
+import { Conversation } from '../task/Conversation.tsx'
 import { DecisionCard } from '../task/DecisionCard.tsx'
 import { Earlier, KeepsPlace, nearsStart } from '../task/Earlier.tsx'
 import { type ChatPreview, OpenPreview } from '../task/file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from '../task/fold.ts'
 import { LatestTab } from '../task/LatestTab.tsx'
 import { answeredSince, useAllKept } from '../task/left-answers.ts'
+import { useNames } from '../task/names.ts'
 import { Locator } from '../task/paths.ts'
 import { replyToOf, showLater } from '../task/replies.ts'
 import { pageOfQuestion, type ShownFor, type ShownPage, shownFor } from '../task/shown.ts'
@@ -358,14 +360,17 @@ function BotChat({
   /** The last block of the chat when the user went up. */
   const seen = useRef<string | undefined>(undefined)
 
-  const nameOf: NameOf = (id) => {
-    const account = data.allAccounts.find((one) => one.id === id) ?? null
-    return { account, name: account?.label ?? 'An account that was removed' }
-  }
+  const nameOf = useNames(data.allAccounts)
   const last = chat?.lastTurn ?? null
   const running = last?.status === 'running'
   const worker = data.allAccounts.find(({ id }) => id === last?.accountId)
   const colour = worker ? accountColour(worker) : 'var(--status-running)'
+  const since = running ? last.createdAt : null
+  /** The turn that runs now, for the line at the end of the chat. */
+  const turn = useMemo(
+    () => (since === null ? null : { worked: worked ?? { ms: 0, since }, waiting: false, colour }),
+    [since, worked, colour],
+  )
 
   // The questions of its tasks, also of those that these split off, the one asked first first.
   const { projects, workspaces, chats } = data
@@ -445,9 +450,9 @@ function BotChat({
     following.current = true
     box.scrollTo({ top: box.scrollHeight, behavior: lessMotion() ? 'auto' : 'smooth' })
   }
-  const stop = () => {
+  const stop = useSteady(() => {
     if (last) client.request('turn.stop', { id: last.id }).catch((error: unknown) => setProblem(messageOf(error)))
-  }
+  })
 
   /**
    * Words of the user to the bot. The engine takes the login and the model from its settings, where the choice of the
@@ -541,17 +546,27 @@ function BotChat({
   }
   const openRef = useCallback((ref: Reference) => opens.current(ref), [])
   const readAttachment = useCallback((id: string) => client.request('attachment.read', { id }), [client])
+  // What the chat is given stays the same, so that a letter in the composer draws nothing of it.
   /** Begins a reply to a message of the chat. The words that are typed already stay. */
-  const beginReply = (quote: Quote) => {
+  const beginReply = useSteady((quote: Quote) => {
     setReply(quote)
     requestAnimationFrame(() => focusComposer(false))
-  }
+  })
   /** Reads the chat back to a quoted message that is not read yet, which then shows. */
-  const readQuote = (quote: Quote) => {
+  const readQuote = useSteady((quote: Quote) => {
     if (quote.chatId !== chatId || quote.seq > start) return
     showLater(quote)
     void state.earlier(chatId, 'all', { seq: quote.seq })
-  }
+  })
+  /** Sends the answers given in a card of what was left to the user, as one message with the id of the card. */
+  const answerLeft = useSteady((words: string, id: string, isTheirs: boolean) =>
+    say(id, { words, files: [], folders: [], chips: [] }, null, null, isTheirs),
+  )
+  const openTask = useSteady(onOpenTask)
+  const openSkill = useSteady(onOpenSkill)
+  const followNoMore = useCallback(() => {
+    following.current = false
+  }, [])
   const chips = useMemo(
     () => ({
       describe: (path: string) => client.request('folder.describe', { path }),
@@ -629,28 +644,22 @@ function BotChat({
             <Conversation
               blocks={blocks}
               nameOf={nameOf}
-              turn={
-                running && last ? { worked: worked ?? { ms: 0, since: last.createdAt }, waiting: false, colour } : null
-              }
+              turn={turn}
               onStop={stop}
               folder={null}
               computer
               onContinue={null}
               readAttachment={readAttachment}
-              onOpenTask={onOpenTask}
-              onAnswers={(reply, id, isTheirs) =>
-                say(id, { words: reply, files: [], folders: [], chips: [] }, null, null, isTheirs)
-              }
-              skills={data.skills ?? []}
-              onOpenSkill={onOpenSkill}
+              onOpenTask={openTask}
+              onAnswers={answerLeft}
+              skills={data.skills}
+              onOpenSkill={openSkill}
               onRef={openRef}
               chatId={chatId}
               agent="Vecdo Bot"
               onReplyTo={bot.on ? beginReply : undefined}
               onQuote={readQuote}
-              onJump={() => {
-                following.current = false
-              }}
+              onJump={followNoMore}
             />
           </KeepsPlace>
           {happened.away && (

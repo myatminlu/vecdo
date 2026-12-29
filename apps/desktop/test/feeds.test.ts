@@ -1,14 +1,6 @@
 import { join } from 'node:path'
 import { createTask, type EngineClient } from '@vecdo/client'
-import {
-  type ChatEvent,
-  type ChatPart,
-  newestPart,
-  onlyLines,
-  type TurnEvent,
-  type Wanted,
-  withTextsJoined,
-} from '@vecdo/protocol'
+import { type ChatEvent, onlyLines, type TurnEvent, type Wanted, withTextsJoined } from '@vecdo/protocol'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import { echoAdapter } from '../../engine/src/adapters/echo.ts'
 import { startEngine } from '../../engine/src/engine.ts'
@@ -16,6 +8,7 @@ import { addAccount, connect, memorySecrets, temporaryFolder, temporaryRepositor
 import { longChat } from '../../engine/test/long-chat.ts'
 import { EngineState } from '../src/renderer/state/engine-state.ts'
 import { Feed, MESSAGES, MOST_EVENTS, REST_AFTER_MS } from '../src/renderer/state/feed.ts'
+import { partOf } from './chat-window.ts'
 
 // A chat that the window does not show is not followed: before, every chat that was opened once went on streaming every
 // letter of its agent into the window, where each one was parsed and the whole chat copied, while the user typed.
@@ -110,13 +103,8 @@ function fakeEngine(stored: ChatEvent[] = [], parts = true) {
   let listener: ((event: ChatEvent) => void) | null = null
   /** When it has stopped, after it was told to. */
   const stopping = { until: Promise.resolve() }
-  const partOf = (until: number, wanted: Wanted): ChatPart => {
-    const events = stored.filter(({ seq }) => seq <= until)
-    const part = newestPart({ events, before: [] }, wanted) ?? { start: 0, events: withTextsJoined(events), before: [] }
-    return wanted.lines ? { ...part, events: onlyLines(part.events) } : part
-  }
   const client = {
-    part: vi.fn(async (_: string, until: number, wanted: Wanted) => (parts ? partOf(until, wanted) : null)),
+    part: vi.fn(async (_: string, until: number, wanted: Wanted) => (parts ? partOf(stored, until, wanted) : null)),
     watch: vi.fn(async (_: string, after: number, to: (event: ChatEvent) => void) => {
       listener = to
       for (const event of stored) if (event.seq > after) to(event)
@@ -135,7 +123,7 @@ function fakeEngine(stored: ChatEvent[] = [], parts = true) {
   }
   const says = (words: number) => add(...Array.from({ length: words }, (_, n) => word(n)))
   const feed = new Feed(client as unknown as EngineClient, 'a', () => stored.length, REST_AFTER_MS)
-  return { ...client, feed, stored, stopping, add, says, partOf }
+  return { ...client, feed, stored, stopping, add, says }
 }
 const word = (n: number): TurnEvent => ({ type: 'text.delta', text: `${n} ` })
 const passes = (ms: number) => vi.advanceTimersByTimeAsync(ms)
@@ -206,10 +194,9 @@ test('a long chat opens with its newest part, and what is before it comes once a
 
   // More is said while what is before it is read, and asked for twice, like by a long turn of the wheel.
   let bring = () => {}
-  const { partOf } = fakeEngine(stored)
   part.mockImplementationOnce(async (_, until, wanted) => {
     await new Promise<void>((resolve) => (bring = resolve))
-    return partOf(until, wanted)
+    return partOf(stored, until, wanted)
   })
   const read = [feed.earlier('all'), feed.earlier('all')]
   expect(feed.read('all').earlier.reading).toBe(true)
@@ -304,6 +291,35 @@ test('a task that its main chat and its own tab show is followed once, each with
   }
 })
 
+test('a main chat is not drawn for what its tasks write and do, only for what it shows of them', async () => {
+  vi.useFakeTimers()
+  const { feed, stored, says, add } = fakeEngine(longChat('a', 30))
+  const [ofMain, ofItself] = [vi.fn(), vi.fn()]
+  feed.subscribe('lines', ofMain)
+  feed.subscribe('all', ofItself)
+  await passes(0)
+  for (const draw of [ofMain, ofItself]) draw.mockClear()
+  for (let step = 0; step < 50; step++) {
+    says(20)
+    add({ type: 'tool.started', id: `${step}`, kind: 'read', title: 'one' })
+    add({ type: 'tool.finished', id: `${step}`, ok: true, output: 'one' })
+    await passes(20)
+  }
+  expect(ofItself).toHaveBeenCalledTimes(50)
+  expect(ofMain).not.toHaveBeenCalled()
+  // Its question shows at once, and so does its answer, which is all that is kept of what came before.
+  add({ type: 'decision.asked', decisionId: 'which', title: 'Which one?' })
+  await passes(20)
+  expect(ofMain).toHaveBeenCalledTimes(1)
+  says(20)
+  add({ type: 'turn.finished' })
+  await passes(20)
+  expect(ofMain).toHaveBeenCalledTimes(2)
+  const { start, events } = feed.read('lines')
+  expect(withTextsJoined(events)).toEqual(withTextsJoined(onlyLines(stored.slice(start))))
+  expect(events.length).toBeLessThan(stored.length / 5)
+})
+
 test('a chat that stays open for days keeps its newest part, and the rest comes again when it is asked for', async () => {
   vi.useFakeTimers()
   const { feed, stored, says, add } = fakeEngine(longChat('a', 3))
@@ -343,4 +359,23 @@ test('an engine from before the parts gives a chat with all of its events, also 
   for (const shows of ['all', 'lines'] as const)
     expect(feed.read(shows)).toMatchObject({ start: 0, events: stored, opened: true })
   for (const draw of drawn) expect(draw).toHaveBeenCalled()
+})
+
+test('such an engine gives all of a chat that had nothing yet when its main chat showed it, once it is shown itself', async () => {
+  vi.useFakeTimers()
+  const { feed, stored, says, add } = fakeEngine([], false)
+  feed.subscribe('lines', () => {})
+  await passes(20)
+  for (let step = 0; step < 5; step++) {
+    says(4)
+    add({ type: 'tool.started', id: `${step}`, kind: 'read', title: 'one' })
+  }
+  add({ type: 'turn.finished' })
+  await passes(20)
+  feed.subscribe('all', () => {})
+  says(2)
+  await passes(20)
+  says(2)
+  await passes(20)
+  for (const shows of ['all', 'lines'] as const) expect(feed.read(shows)).toMatchObject({ start: 0, events: stored })
 })

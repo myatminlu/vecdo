@@ -137,6 +137,12 @@ export function onlyLines(events: readonly ChatEvent[]): ChatEvent[] {
 }
 
 /**
+ * Whether a main chat shows something new with this event of one of its tasks. What a task writes and does besides, which
+ * is hundreds of events a minute, is nothing to it until an answer comes of it.
+ */
+export const isLine = ({ event: { type } }: ChatEvent): boolean => LINES.has(type) || type === 'delivered'
+
+/**
  * The newest part of what a client has read of a chat, like for one that stays open for days and shows its end. `before`
  * is that of what it has read, whose first event begins with a message.
  */
