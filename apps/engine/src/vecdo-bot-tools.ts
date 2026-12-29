@@ -29,6 +29,8 @@ import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
+import { asksForDocker, inItsWords, openDocker } from './open-docker.ts'
+import type { ProjectServices } from './project-services.ts'
 import { loginName } from './references.ts'
 import type { Runner } from './runner.ts'
 import { numbersOther, sameWork, type Work } from './same-work.ts'
@@ -42,10 +44,11 @@ import { computerText } from './vecdo-bot-computer.ts'
 import { handedOn } from './vecdo-bot-files.ts'
 import { count, inLine, shortId, upperFirst } from './vecdo-bot-lines.ts'
 import { alike, automationNamed, loginNamed, projectNamed } from './vecdo-bot-named.ts'
-import { afterOwner } from './vecdo-bot-owner.ts'
+import { afterOwner, ownersWords } from './vecdo-bot-owner.ts'
 import { agentsMore, BOT_FAMILY, botRules, closedFor, lendable, openLogins, taskModelOf } from './vecdo-bot-rules.ts'
 import type { BotSwitches } from './vecdo-bot-switch.ts'
 import { ANSWER_TOOL, BOT_TOOLS, CARD_TOOL, COMPUTER_TOOL, pausedNote, untrusted } from './vecdo-bot-words.ts'
+import { ownWords } from './whose-words.ts'
 import type { Workspaces } from './workspaces.ts'
 
 // The tools of Vecdo Bot, which are all that it has: the hub gives it no other, and refuses every other name. They
@@ -125,6 +128,7 @@ export class BotTools {
   readonly #app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
   readonly #place: Pick<InTheirPlace, 'do'>
   readonly #order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
+  readonly #services: Pick<ProjectServices, 'bringUp'> | null
   readonly #now: () => number
   readonly #making = new Set<Making>()
 
@@ -146,6 +150,8 @@ export class BotTools {
     place: Pick<InTheirPlace, 'do'>
     /** Their order to finish everything. */
     order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
+    /** What opens Docker and starts the containers of a project. `null`: nothing does. */
+    services?: Pick<ProjectServices, 'bringUp'> | null
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -162,6 +168,7 @@ export class BotTools {
     this.#app = parts.app
     this.#place = parts.place
     this.#order = parts.order
+    this.#services = parts.services ?? null
     this.#now = parts.now ?? Date.now
   }
 
@@ -250,6 +257,8 @@ export class BotTools {
         return this.#message(caller.turn, this.#task(text('task')), text('message'), gives, numbersIn(args.answers))
       case 'stop_task':
         return this.#stop(caller.turn, this.#task(text('task')), text('why'))
+      case 'open_docker':
+        return this.#openDocker(caller.turn, { task: text('task'), project: text('project') }, text('why'))
       case 'switch_tasks':
         return args.back === true
           ? this.#switches.back(caller.turn)
@@ -1136,6 +1145,35 @@ export class BotTools {
     if (!main) return `Stopped "${workspace.name}". What it has done stays.`
     this.#bot.tellMain(main, `Vecdo Bot stopped "${inLine(workspace.name, 80)}", a task of this chat.`)
     return `Stopped "${workspace.name}". What it has done stays. Its main chat "${inLine(main.workspace.name, 70)}" is not woken by that: write to it when it has to go on without this task.`
+  }
+
+  /**
+   * Docker, and the services of the project of a task (open-docker.ts). It is nothing that the owner has to do: Vecdo does
+   * the same by itself when a check needs it, as long as they leave that on. For a task that the bot leads it may ask for
+   * it any time, and for all else in a turn in which they wrote.
+   */
+  async #openDocker(turn: Turn, which: { task: string; project: string }, why: string): Promise<string> {
+    if (!why) throw new BotRefused('Say why it is needed.')
+    this.#bot.mayAct()
+    const task = which.task ? this.#task(which.task) : null
+    const ofIt = task ? this.#store.getProject(task.workspace.projectId) : null
+    const project = ofIt ?? (which.project ? projectNamed(this.#store, which.project) : null)
+    if (this.#store.userWroteIn(turn.id) === null && (!task || this.#isTheirs(task))) {
+      throw task
+        ? notLed(task.workspace.name)
+        : new BotRefused('The owner wrote nothing in this turn, so name the task that you lead and that needs it.')
+    }
+    const called = task
+      ? `the task "${inLine(task.workspace.name, 80)}"`
+      : project && `the project "${inLine(project.name, 80)}"`
+    const said = inItsWords(why)
+    this.#bot.noteAction('docker', `Asked for Docker${called ? ` for ${called}` : ''}: ${said}`, task?.chat.id)
+    return openDocker(this.#services, this.#store, {
+      ...{ turn, project: project && !project.computer ? project.id : null, task: task?.workspace.id ?? null },
+      ...(project ? { called: `the project "${inLine(project.name, 80)}"` } : {}),
+      why: `Vecdo Bot needs it${called ? ` for ${called}` : ''}: ${said}`,
+      byUser: asksForDocker(ownWords(ownersWords(this.#store.readTurn(turn.id)).words)),
+    })
   }
 
   #suggest({ workspace, chat }: Task, answer: string, why: string): string {

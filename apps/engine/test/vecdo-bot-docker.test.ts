@@ -1,0 +1,73 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import type { ChatEvent } from '@vecdo/protocol'
+import { expect, test } from 'vitest'
+import { container, PretendDocker } from './pretend-docker.ts'
+import { setup, tool, uses } from './vecdo-bot-setup.ts'
+
+// Vecdo Bot and Docker, as the owner asked on 2026-12-29: it can have Vecdo open it and start the containers of a project
+// for a task that needs them (open-docker.ts). The Docker is a made up one.
+
+const WHY = 'The tests need the database'
+const opens = (args: object = {}) => tool('open_docker', { why: WHY, ...args })
+const noticesIn = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
+
+/** A bot in a project whose database is stopped, in a Docker that is closed, beside the one of another project. */
+async function withDocker() {
+  const docker = new PretendDocker()
+  const world = await setup({ services: { hands: docker, now: () => docker.now, wait: docker.wait } })
+  docker.containersNow = [
+    container('shop-postgres', { ports: [55_432], folder: join(world.project.path, 'infra') }),
+    container('salon-postgres', { ports: [5433], folder: '/dev/salon', compose: { project: 'salon', service: 'db' } }),
+  ]
+  return { ...world, docker }
+}
+
+test('for a task that it leads it has Docker opened and the database of its project started, also when nobody wrote', async () => {
+  const { led, plan, woken, docker, chat, client, log, project } = await withDocker()
+  plan.bot = [opens({ task: 'The API' })]
+  const task = await led('The API', 'Hello')
+  await woken(1)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  const why = `Vecdo Bot needs it for the task "The API": "${WHY}"`
+  expect(noticesIn(chat.events)).toEqual([
+    `Vecdo opens Docker Desktop, because ${why}.`,
+    `Vecdo started shop-postgres of the project "${project.name}", because ${why}.`,
+  ])
+  // One line in the log of what went on without a question, and one of what the bot did.
+  const { passed } = await client().request('passed.list', { chatId: chat.id })
+  expect(passed).toMatchObject([{ title: 'Open Docker Desktop?', by: 'settings' }])
+  expect(passed[0]?.detail).toContain(why)
+  expect(await log('docker')).toMatchObject([
+    { text: `Asked for Docker for the task "The API": "${WHY}"`, chatId: task.id },
+  ])
+})
+
+test('for a task of the owner, a project or Docker alone it needs a word of theirs in that turn', async () => {
+  const { task, led, tell, plan, woken, docker, project, botInputs } = await withDocker()
+  await task('Their own', 'Hello')
+  // Woken by a task of its own, it wants it for others.
+  plan.bot = [uses(opens({ task: 'Their own' }), opens({ project: project.name }), opens())]
+  await led('The API', 'Hello')
+  await woken(1)
+  expect(docker.done).toEqual([])
+  expect(await tell('Which project?', opens({ project: 'No such one' }))).toContain('There is no project "No such one"')
+  expect(await tell('What about it?', opens({ why: '' }))).toContain('Failed: Say why')
+  expect(docker.done).toEqual([])
+  // They wrote, so it may, and what starts is only of the project that is meant.
+  const said = await tell('Open Docker for the shop', opens({ project: project.name }))
+  expect(said).toContain(`Of the project "${project.name}" run now: shop-postgres (localhost:55432).`)
+  expect(docker.done).toEqual(['open', 'start shop-postgres'])
+  docker.closes()
+  expect(await tell('Docker ကို ဖွင့်ပေးပါ', opens())).toContain('Docker is ready.')
+  expect(docker.done).toEqual(['open', 'start shop-postgres', 'open'])
+  expect(docker.of('salon-postgres').status).toBe('exited')
+  expect(botInputs().at(-1)?.instructions).toContain('open_docker does it for you')
+})
+
+test('while the owner has stopped it, it opens nothing', async () => {
+  const { tell, client, docker } = await withDocker()
+  await client().request('bot.stop', { id: randomUUID() })
+  expect(await tell('Open Docker', opens())).toContain('The owner has stopped you and all your tasks')
+  expect(docker.done).toEqual([])
+})

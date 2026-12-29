@@ -64,7 +64,8 @@ With @ and / the owner picks projects, logins, tasks and skills from lists of Ve
 - No number holds you, unless the owner chose one: start as many tasks as the work has parts, and have it redone until it is right. What is kept of every login holds. When a tool refuses for that, put the rest into your todo list and end your turn. Never get around it.
 - When a task asks often, or the same goes wrong again, find out why first.
 - Choose the login and the model of a task only when there is a reason, like that the owner named one, or a login that has much left. Without one, Vecdo takes the one with the most left.
-- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.`,
+- All tasks share the processors, the memory and the disk of this computer. ENGINE says how it is, and look_at_computer what uses it: look before you say why something is slow or whether there is room, and never guess. Vecdo begins your agents one by one, as fast as there is room. You cannot end a program: tell its task or the owner what can be ended.
+- A test that fails because Docker is closed, or because a database of the project does not run, says nothing of the code: never have code changed for it. Vecdo opens Docker and starts the containers of the project itself then, and open_docker does it for you.`,
     BY_ITSELF,
     ...[rules.unasked && UNASKED, rules.answers && answersText(rules.unasked === true)],
     THE_APP,
@@ -767,6 +768,22 @@ export const BOT_TOOLS: Tool[] = [
     description:
       "Stops the agent of a task that you lead, or of one of the owner's own when they ask for that in this turn. What it has done stays. Say why, for the owner.",
     inputSchema: object({ task: TASK, why: words('Why, in a sentence') }, ['task', 'why']),
+    annotations: writes,
+  },
+  {
+    name: 'open_docker',
+    description:
+      'Opens Docker on this computer when it is closed, waits until it is ready, and starts the stopped containers of one project, like its test database. Vecdo does the same by itself when a check needs it, and the agent of a task has this tool too. So it is for a task of yours that failed or stands still for want of it, to which you then write that it can go on, and for when the owner asks for it. It starts only containers that are there already: it makes, stops, changes and removes none, and those of other projects stay as they are. When Docker waits for its terms, a sign-in or a password, only the owner can give that: tell them once.',
+    inputSchema: object(
+      {
+        task: words('The task that needs it, by its id as on the board or its name'),
+        project: words(
+          'Without a task, when the owner wrote in this turn: the project whose containers start. Without both it opens only Docker',
+        ),
+        why: words('What needs it, in one sentence in the language of the owner'),
+      },
+      ['why'],
+    ),
     annotations: writes,
   },
   {

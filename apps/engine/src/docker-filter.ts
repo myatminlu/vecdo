@@ -507,10 +507,10 @@ function headersBack(answer: IncomingMessage): OutgoingHttpHeaders {
 }
 
 const NOT_RUNNING =
-  'Docker does not run on this computer. Ask the user to start it, like Docker Desktop, and then try again.'
+  'Docker does not run on this computer. Call open_docker of vecdo, with which Vecdo opens it and starts the containers of this project, and then try again.'
 
 const SILENT =
-  'it takes requests and says nothing, like while it starts. Try again in a minute, then ask the user to look'
+  'it takes requests and says nothing, like while it starts. Try again in a minute, or call open_docker of vecdo, which waits for it, then ask the user to look'
 
 /** What an agent hears when Docker does not answer, like while it starts or after it was quit. */
 const notRunning = (error: Error) =>

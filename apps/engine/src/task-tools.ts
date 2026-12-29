@@ -46,10 +46,12 @@ import { namedByAgent } from './locate.ts'
 import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
+import { asksForDocker, inItsWords, openDocker } from './open-docker.ts'
 import type { OpenHere } from './open-here.ts'
 import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
+import type { ProjectServices } from './project-services.ts'
 import { conversation } from './reports.ts'
 import type { Runner } from './runner.ts'
 import { endOf } from './steps.ts'
@@ -70,9 +72,10 @@ import {
 import { asTheUserLet } from './turn-git.ts'
 import type { VecdoBot } from './vecdo-bot.ts'
 import { shortId } from './vecdo-bot-lines.ts'
-import { isOwners } from './vecdo-bot-owner.ts'
+import { isOwners, ownersWords } from './vecdo-bot-owner.ts'
 import { accessOf, agentsMore, botRules, closedFor, goesOnWith } from './vecdo-bot-rules.ts'
 import type { Wakes } from './wakes.ts'
+import { ownWords } from './whose-words.ts'
 import { jobbed } from './windows-helper.ts'
 import { gitCommonDir, slug, type Workspaces } from './workspaces.ts'
 
@@ -338,6 +341,15 @@ const DEFINED: (Omit<Tool, 'description'> & { name: keyof typeof TASK_TOOLS })[]
     annotations: CHANGES,
   },
   {
+    name: 'open_docker',
+    inputSchema: {
+      type: 'object',
+      properties: { why: words('What needs it, in one sentence, in the language of the user') },
+      required: ['why'],
+    },
+    annotations: CHANGES,
+  },
+  {
     name: 'add_project',
     inputSchema: {
       type: 'object',
@@ -518,6 +530,8 @@ export class TaskTools {
   readonly #followUps: FollowUps
   readonly #preferences: Preferences
   readonly #wakes: Pick<Wakes, 'tells'>
+  /** What opens Docker and starts the containers of a project. `null`: nothing does. */
+  readonly #services: Pick<ProjectServices, 'bringUp'> | null
   /** Whose brakes also hold for the agents of the tasks that it leads, so that a task never starts what it may not. */
   readonly #bot: Brakes
   #gate: Pick<Authority, 'spreads'> | null = null
@@ -540,6 +554,7 @@ export class TaskTools {
     bot: Brakes
     preferences: Preferences
     network?: Network | undefined
+    services?: Pick<ProjectServices, 'bringUp'> | null
   }) {
     this.#network = parts.network ?? null
     this.tools = this.#network ? TOOLS : TOOLS.filter(({ name }) => name !== 'forward')
@@ -555,6 +570,7 @@ export class TaskTools {
     this.#followUps = parts.followUps
     this.#preferences = parts.preferences
     this.#wakes = parts.wakes
+    this.#services = parts.services ?? null
     this.#bot = parts.bot
     this.#trashCan = parts.trash ?? hostTrash()
   }
@@ -637,6 +653,8 @@ export class TaskTools {
           throw error instanceof RequestError ? new Refused(`${error.message}.`) : error
         })
       }
+      case 'open_docker':
+        return this.#openDocker(caller, told('why'))
       case 'stop_task':
         return this.#stop(caller, this.#other(caller, text('task')))
       case 'add_project':
@@ -686,6 +704,23 @@ export class TaskTools {
       if (error instanceof SecretRefused) throw new Refused(error.message)
       throw error
     }
+  }
+
+  /**
+   * Docker and the stopped services of the project of this task, for which nobody is asked (project-services.ts). A chat
+   * of This computer has none, so there it is only Docker itself, and only by a word of the user.
+   */
+  async #openDocker({ turn, projectId }: Caller, why: string): Promise<string> {
+    if (!why) throw new Refused('Say why the work needs it.')
+    const { computer } = this.#store.getProject(projectId)
+    const byUser = asksForDocker(ownWords(ownersWords(this.#store.readTurn(turn.id)).words))
+    if (computer && !byUser)
+      throw new Refused('In a chat of This computer Vecdo opens Docker only when the user asks for it in this turn.')
+    return openDocker(this.#services, this.#store, {
+      ...{ turn, project: computer ? null : projectId, byUser },
+      task: this.#store.getChat(turn.chatId).workspaceId,
+      why: `the agent of this task needs it: ${inItsWords(why)}`,
+    })
   }
 
   #listProjects(): string {

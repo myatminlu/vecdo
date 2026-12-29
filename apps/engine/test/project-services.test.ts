@@ -334,6 +334,30 @@ test('a task that is stopped waits no longer, and nothing opens when nobody else
   expect(log()).toEqual([])
 })
 
+test('what nobody needs any more by then is neither opened nor started, though no signal has said so yet', async () => {
+  const { docker, services, task, log } = setup()
+  let isOver = false
+  const over = () => isOver
+  const { need } = task('shop')
+  docker.short = 'memory'
+  docker.after(MINUTE, () => {
+    docker.short = 'free'
+    isOver = true
+  })
+  expect((await services.bringUp(need({ over }))).text).toBe('Nothing needs Docker any more.')
+  expect(docker.done).toEqual([])
+  expect(log()).toEqual([])
+  // It ends while Docker gets ready.
+  isOver = false
+  docker.after(5_000, () => {
+    isOver = true
+  })
+  const { ok, text } = await services.bringUp(need({ over }))
+  expect(ok).toBe(false)
+  expect(text).toContain('shop-postgres was not started, because the task was stopped')
+  expect(docker.done).toEqual(['open'])
+})
+
 test('a stop of one task leaves the other one what it waits for, and the log names that one', async () => {
   const { docker, services, task, log } = setup()
   docker.short = 'memory'

@@ -4395,7 +4395,7 @@ export const BotAction = z.object({
    * while the user is not asked `chose` for an answer of Vecdo itself, `way`, `aside`, `flood` when a task was paused for
    * wanting too much and `merged` for a pull request that Vecdo merged, of what was set aside for them `letDo`, `done`,
    * `notDone`, `dropped` and `unwanted` when its task wanted that once more, and of what it learned: `learned`, `offered`,
-   * `handedOver`, `kept`, `takenBack`, `week`. Open, for more to come.
+   * `handedOver`, `kept`, `takenBack`, `week`. `docker` when it asked for Docker. Open, for more to come.
    */
   kind: z.string(),
   /**

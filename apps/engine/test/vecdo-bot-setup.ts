@@ -217,6 +217,8 @@ export async function setup({
   merging = undefined as { pollMs: number; waitMs: number; noChecksMs: number } | undefined,
   /** The folder with the skills of the user for every project, where a test adds one. */
   userSkills = undefined as string | undefined,
+  /** The Docker that Vecdo opens for the work of a project, a made up one. Without it nothing is opened. */
+  services = undefined as NonNullable<Parameters<typeof startEngine>[2]>['services'],
 } = {}) {
   const real = Date.now.bind(Date)
   // It begins at the next noon, whenever the tests run: at midnight a day of the bot is over, with what it counts and
@@ -331,6 +333,7 @@ export async function setup({
         ...(roomMs === undefined ? {} : { roomMs }),
         ...(merging ? { merging } : {}),
         ...(userSkills ? { userSkills } : {}),
+        ...(services ? { services } : {}),
       },
     )
   let engine = await open()

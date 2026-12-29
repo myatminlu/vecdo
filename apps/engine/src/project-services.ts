@@ -108,9 +108,13 @@ export interface Need {
   onlyDocker?: boolean
   /** Like "the check test needs the database of the project". */
   why: string
+  /** How a chat that is not of this project names it, like `the project "Shop"`. */
+  called?: string
   /** The user asked for Docker themselves just now, so it counts no more that they closed it before. */
   asked?: boolean
   signal: AbortSignal
+  /** Whether nobody needs it any more, where the signal comes a moment later. Asked right before something is done. */
+  over?: () => boolean
   /** Tells the chat something. `needsYou`: only the user can do what comes next. */
   tell(text: string, needsYou?: boolean): void
 }
@@ -145,6 +149,9 @@ export interface Failed {
 
 const list = (all: readonly (string | number)[]) =>
   all.length < 2 ? String(all[0] ?? '') : `${all.slice(0, -1).join(', ')} and ${all.at(-1)}`
+const isOver = ({ signal, over }: Need) => signal.aborted || over?.() === true
+/** The project as the chat names it for which this is done. */
+const nameOf = ({ called = 'this project' }: Need) => called
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 const portsOf = ({ name, ports }: ServiceContainer) =>
   ports.length === 0 ? name : `${name} (localhost:${ports.join(', localhost:')})`
@@ -419,7 +426,7 @@ export class ProjectServices {
     if (now.is === 'ready') return null
     if (now.is === 'closed') {
       if (!this.opens) return `Docker is closed. ${OFF}.`
-      const [need] = this.#waiting
+      const need = [...this.#waiting].find((one) => !isOver(one))
       if (!need || this.#ended) return NOBODY
       // The one line of the log: when, for which task and why. It is written before it is done.
       const text = `Vecdo opens ${app}, because ${need.why}.`
@@ -515,22 +522,23 @@ export class ProjectServices {
     const { choice, started, wrong } = done
     const asked = choice.running.filter((one) => need.ports?.some((port) => one.ports.includes(port)) ?? true)
     for (const [id, why] of await this.#untilHealthy([...asked, ...started], started, need.signal)) wrong.set(id, why)
-    return this.#told(choice, started, wrong, need.ports)
+    return this.#told(choice, started, wrong, need)
   }
 
-  async #startStopped({ project, task, ports, signal, why, tell }: Need): Promise<{
+  async #startStopped(need: Need): Promise<{
     choice: Choice
     started: ServiceContainer[]
     /** What is wrong with a container, by its id. */
     wrong: Map<string, string>
   } | null> {
+    const { project, task, ports, why, tell } = need
     const all = await this.#hands.containers()
     if (all === null) return null
     const choice = choose(all, this.#folders(), { project, task, ports })
     const wrong = new Map<string, string>()
     const started: ServiceContainer[] = []
     for (const one of choice.start) {
-      if (signal.aborted || this.#ended) wrong.set(one.id, `${one.name} was not started, because the task was stopped`)
+      if (isOver(need) || this.#ended) wrong.set(one.id, `${one.name} was not started, because the task was stopped`)
       else if (!this.opens) wrong.set(one.id, `${one.name} is stopped. ${OFF}`)
       else {
         try {
@@ -545,7 +553,7 @@ export class ProjectServices {
     if (started.length > 0) {
       const ids = [...(this.#kept.opened?.started ?? []), ...started.map(({ id }) => id)]
       this.#keepOpened({ started: [...new Set(ids)].slice(-MOST_KEPT) })
-      tell(`Vecdo started ${list(started.map(({ name }) => name))} of this project, because ${why}.`)
+      tell(`Vecdo started ${list(started.map(({ name }) => name))} of ${nameOf(need)}, because ${why}.`)
     }
     return { choice, started, wrong }
   }
@@ -589,11 +597,12 @@ export class ProjectServices {
     { running, start, taken }: Choice,
     started: ServiceContainer[],
     wrong: ReadonlyMap<string, string>,
-    ports: readonly number[] | null,
+    need: Need,
   ): Brought {
+    const { ports } = need
     const up = [...running, ...started].filter(({ id }) => !wrong.has(id))
     const said: string[] = []
-    if (up.length > 0) said.push(`Of this project run now: ${list(up.map(portsOf))}.`)
+    if (up.length > 0) said.push(`Of ${nameOf(need)} run now: ${list(up.map(portsOf))}.`)
     if (started.length > 0) said.push(`Vecdo started ${list(started.map(({ name }) => name))}.`)
     // Never stopped for it: they are somebody else's.
     for (const { name, port, by } of taken) {
@@ -603,7 +612,7 @@ export class ProjectServices {
     if (running.length + start.length + taken.length === 0) {
       const which = ports === null ? '' : ` with port ${list(ports)}`
       said.push(
-        `Docker is ready, but this project has no container${which} that is there already. Vecdo starts only those, and makes none.`,
+        `Docker is ready, but ${nameOf(need)} has no container${which} that is there already. Vecdo starts only those, and makes none.`,
       )
     }
     const ok =
