@@ -136,8 +136,10 @@ let busy = false
 // the next process reports them as stopped, all in one round of its own without a model, and answers the message in the
 // round after. With a login that round is over before it has read the message, which stands behind "get_usage", for which
 // it asks Anthropic (2.1.354 to 2.1.358). Where that answer is there at once, like with a key, the message is in its
-// queue by then, as it was in 2.1.339: "read first" at the end of the list.
+// queue by then, as it was in 2.1.339: "read first" at the end of the list. "no answer" there: Anthropic does not answer
+// before Vecdo gives up on a CLI that it stopped, which reads nothing until then.
 const READ_FIRST = 'read first'
+const NO_ANSWER = 'no answer'
 const left = `${transcript}.background`
 let unfinished = option('--resume') && existsSync(left) ? readFileSync(left, 'utf8') : null
 /** `queued`: the message that it has read before. */
@@ -378,7 +380,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         say({ type: 'control_response', response: { request_id: message.request_id, ...answer } }),
       )
     } else {
-      if (subtype === 'get_usage' && unfinished !== null && !unfinished.endsWith(READ_FIRST)) reportUnfinished()
+      if (subtype === 'get_usage' && unfinished !== null && !unfinished.endsWith(READ_FIRST)) {
+        const waits = unfinished.endsWith(NO_ANSWER)
+        reportUnfinished()
+        if (waits) await new Promise((resolve) => setTimeout(resolve, 60_000))
+      }
       say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
     }
     continue

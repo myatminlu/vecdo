@@ -986,7 +986,17 @@ export class Inbox {
     const id = this.#waiting.get(frame.command_uuid) ?? null
     this.#waiting.delete(frame.command_uuid)
     // Also "cancelled", "discarded" and "refused": then it never got it, and the engine gives it after the run.
-    return frame.state === 'started' || frame.state === 'completed' ? id : null
+    const isTaken = frame.state === 'started' || frame.state === 'completed'
+    this.#begun ||= isTaken && id === null
+    return isTaken ? id : null
+  }
+
+  /** The CLI has taken in the message that starts the run. */
+  #begun = false
+
+  /** Whether that message is in the conversation. An older CLI, which does not say it, is taken to begin with it. */
+  get begun(): boolean {
+    return this.#begun || !this.#reports
   }
 
   /** Whether the CLI still answers a message after the end of this round. */
@@ -1168,6 +1178,8 @@ async function* follow(
     keychain = true
     return [{ type: 'notice', text: KEYCHAIN_CLOSED }]
   }
+  /** The start of the conversation, which the CLI said before it had read the message of the run. */
+  let early: AgentEvent | null = null
   /** The end of an answer after which the run waits for another round of the CLI. */
   let answered: AgentEvent | null = null
   /** The CLI has begun none and is not idle: its input is ended, so that it ends too. */
@@ -1233,6 +1245,10 @@ async function* follow(
       }
     }
     const taken = inbox.read(line)
+    if (early && inbox.begun) {
+      yield early
+      early = null
+    }
     if (taken) {
       yield { type: 'message.read', id: taken }
       continue
@@ -1243,6 +1259,12 @@ async function* follow(
     watchTheClock()
     for (const { tool, ok, printed } of claudeResults(line)) input.ended?.(tool, ok, printed)
     for (const event of parse(line)) {
+      // From this event on the engine takes the message for read. A task that is paused, stopped or cut off in the round
+      // of the CLI before that would lose it: the agent has no word of it, and nothing would say it again.
+      if (event.type === 'session.started' && !inbox.begun) {
+        early = event
+        continue
+      }
       // Another round answers what came at the end, or the message of the run after the CLI reported what was left.
       if (event.type === 'turn.finished' && inbox.pending) continue
       // The CLI wakes the agent when one of them ends, in another round of the same process.

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { type ChatEvent, CONTINUE, type Family, type Turn } from '@vecdo/protocol'
@@ -70,7 +70,12 @@ async function setup({
     client.request('turn.start', { id, chatId: chat.id, accountId, model: 'any', text })
   const seen = (test: (event: ChatEvent['event']) => boolean) =>
     vi.waitFor(() => expect(events.some(({ event }) => test(event))).toBe(true), { timeout: 10_000 })
-  return { client, account, chat, events, send, seen }
+  /** What the CLIs said, as the engine keeps it. */
+  const heard = () => {
+    const logs = join(folder, 'data/logs')
+    return readdirSync(logs).map((name) => readFileSync(join(logs, name), 'utf8'))
+  }
+  return { client, account, chat, events, send, seen, heard }
 }
 
 const added = (events: ChatEvent[]) => events.flatMap(({ event }) => (event.type === 'message.added' ? [event] : []))
@@ -420,6 +425,27 @@ test.each([
   expect(second.some(({ event }) => event.type === 'retry')).toBe(false)
 })
 
+test('claude: what it had not read yet when the task was paused comes again, also after that round of the CLI', async () => {
+  const { account, client, chat, events, send, heard } = await setup()
+  const claude = await account('claude')
+  await send(claude, 'background Render the frames, no answer')
+  await ended(events)
+  // The CLI has reported the command, and waits for Anthropic before it reads the message.
+  await send(claude, 'Use pnpm, not npm')
+  await vi.waitFor(() => expect(heard().join('\n')).toContain('unfinished_at_resume'), { timeout: 10_000 })
+  await client.request('pause.start', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events, 2)
+  expect(events.at(-1)?.event.type).toBe('turn.paused')
+
+  const from = events.length
+  await client.request('pause.resume', { id: randomUUID(), chatIds: [chat.id] })
+  await ended(events, 3)
+  const words = textOf(events.slice(from))
+  expect(words).toContain('Use pnpm, not npm')
+  expect(words).toContain('cut off before any agent had begun with it')
+  expect(words).toContain(CONTINUE)
+})
+
 test('claude: the turn waits for a command the agent left running in the background, and the agent goes on after it', async () => {
   const { account, events, send, seen } = await setup()
   const claude = await account('claude')
@@ -671,12 +697,12 @@ test('claude: a CLI that names what it can do has a message from the moment it w
   expect(inbox.read(JSON.stringify({ type: 'system', subtype: 'task_notification', summary }))).toBeNull()
   expect(inbox.pending).toBe(false)
   expect(inbox.read(start)).toBeNull()
-  expect(inbox.pending).toBe(true)
+  expect([inbox.pending, inbox.begun]).toEqual([true, false])
   const frame = (state: string) => JSON.stringify({ type: 'command_lifecycle', command_uuid: 'u1', state })
   inbox.read(frame('queued'))
-  expect(inbox.pending).toBe(true)
+  expect([inbox.pending, inbox.begun]).toEqual([true, false])
   inbox.read(frame('started'))
-  expect(inbox.pending).toBe(false)
+  expect([inbox.pending, inbox.begun]).toEqual([false, true])
   // The next round names it again, and nothing waits any more.
   inbox.read(start)
   expect(inbox.pending).toBe(false)
