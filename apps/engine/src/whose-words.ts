@@ -1,4 +1,5 @@
-import { findStatus, type TextChip, type TurnEvent } from '@vecdo/protocol'
+import { asksIn, asksUser, findStatus, type TextChip, type TurnEvent } from '@vecdo/protocol'
+import { plainYes } from './plain-yes.ts'
 import type { Store } from './store.ts'
 
 // What a message of the user has of an agent's words. Their app signs all that they send, but not all of it is theirs: an
@@ -78,8 +79,22 @@ export interface Wrote {
   text: string
   /** What an agent asked with an answer of its own, or a step that it wanted: no text that a message answers. */
   asked?: true
+  /** Vecdo showed them steps that were left out, with commands of agents: the ids of those that a yes counts for. */
+  steps?: readonly string[]
   /** What of that waited for an answer: its id, until which event, where that is known, and whether the user gave it. */
   waits?: { id: string; until: number | null; theirs: boolean }
+}
+
+/** What stood last in a chat when the user wrote there. */
+export interface SaidLast {
+  /** What an agent had written last, which their "yes" may be about. */
+  text: string | undefined
+  /**
+   * The steps that Vecdo had shown them last there and asked them about (left-steps.ts), however long before. `isNew`:
+   * since the message that they wrote before this one. `isClear`: and nothing else asked them anything since that, so a
+   * "yes" without more is about exactly these.
+   */
+  shown?: { steps: readonly string[]; isNew: boolean; isClear: boolean }
 }
 
 /**
@@ -87,15 +102,40 @@ export interface Wrote {
  * because an agent asked something meanwhile that they never answered themselves, however that ended: by a pause, after
  * its time or by somebody in their place. Only what an agent wrote after that is what they had read last.
  */
-export function saidLast(before: readonly Wrote[]): { text: string | undefined } | null {
-  const at = before.findLastIndex(({ by, asked }) => by === 'agent' && !asked)
+export function saidLast(all: readonly Wrote[]): SaidLast | null {
+  // A message of Vecdo with steps that no yes gets done asks them nothing.
+  const before = all.filter(({ steps }) => steps?.length !== 0)
+  const isText = ({ by, asked }: Wrote) => by === 'agent' && !asked
+  const at = before.findLastIndex(isText)
   const from = before[at]?.seq ?? 0
   // One of which nobody wrote down when it was over counts until they wrote something, and an agent after that.
   const wrote = before.slice(0, Math.max(at, 0)).findLastIndex(({ by }) => by === 'user')
   const isOpen = before.some(
     ({ waits }, n) => waits && !waits.theirs && (waits.until === null ? n > wrote : waits.until > from),
   )
-  return isOpen ? null : { text: before[at]?.text }
+  if (isOpen) return null
+  const since = before.slice(wrote + 1)
+  const n = since.findLastIndex(({ steps }) => steps)
+  const isAgents = (one: Wrote) => isText(one) && !one.steps
+  // What an agent wrote before Vecdo showed these, but not what they had answered by then.
+  const { text } = (before[at]?.steps ? since.findLast(isAgents) : before[at]) ?? {}
+  const { steps } = before.findLast((one) => one.steps) ?? {}
+  if (!steps) return { text }
+  const isAsked = asks(since.slice(0, Math.max(n, 0)).findLast(isAgents)?.text)
+  const isAskedSince = since.slice(n + 1).some((one) => one.by === 'user' || one.asked || asks(one.text))
+  return { text, shown: { steps, isNew: n >= 0, isClear: n >= 0 && !isAsked && !isAskedSince } }
+}
+
+/**
+ * Whether a text of an agent asks them something, in a sentence or in the block at its end. What it wrote before and after
+ * a tool stands in one text without a gap.
+ */
+const asks = (text = ''): boolean => asksUser(text.replace(/[?？؟](?=\S)/g, '$& '), null) || asksIn(text).length > 0
+
+/** The steps that words of the user say yes to and nothing else, of those that Vecdo had shown them last. */
+export function yesTo(said: SaidLast | null, own: string): readonly string[] {
+  const yes = said?.shown ? plainYes(own) : null
+  return said?.shown && (yes === 'steps' || (yes === 'yes' && said.shown.isClear)) ? said.shown.steps : []
 }
 
 /**
@@ -106,7 +146,7 @@ export function saidLast(before: readonly Wrote[]): { text: string | undefined }
 export function answersTo(
   store: Pick<Store, 'quoteAt' | 'wroteBefore' | 'waitedAt'>,
   { chatId, seq, at }: { chatId: string; seq: number; at: number },
-): { text: string | undefined; chatId: string } | null {
+): (SaidLast & { chatId: string }) | null {
   const quote = store.quoteAt(chatId, seq)
   if (quote) return { text: quote.text, chatId: quote.chatId }
   const said = saidLast(store.wroteBefore(chatId, seq))
@@ -114,8 +154,22 @@ export function answersTo(
 }
 
 /** What a check is told where `answersTo` knows nothing. */
-export const NOBODY_KNOWS =
+const NOBODY_KNOWS =
   'An agent asked something in that chat before the owner wrote their newest words, and they never answered that itself. Whether these words answer it, or something else, nobody knows: a "yes" alone, or words that do not name this step themselves, ask for nothing here.'
+
+/** What a check is told of anything else where Vecdo had shown them steps before their newest words. */
+const OF_STEPS =
+  'Before their newest words, and after what they had written before, Vecdo, the app, showed the owner other steps that were left out, each with its command, and asked them to answer there. A "yes" that may be about those asks for nothing here.'
+
+/**
+ * What a check is told of what words of the user answer, which it reads beside them: nothing where these only say yes to
+ * steps that Vecdo showed them, because it would look as if they had answered the agent.
+ */
+export function answeredFor(said: SaidLast | null, own: string): { text: string | null; facts: string[] } {
+  if (!said) return { text: null, facts: [NOBODY_KNOWS] }
+  const text = yesTo(said, own).length > 0 ? null : (said.text ?? null)
+  return { text, facts: said.shown?.isNew ? [OF_STEPS] : [] }
+}
 
 /**
  * Whether a message replies to one in another task than `ofTask`: it is about that one and asks for nothing here by

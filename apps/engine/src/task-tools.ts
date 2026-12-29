@@ -1287,6 +1287,7 @@ export class TaskTools {
     const answer = await this.#decisions.moveToTrash(caller.turn, items, why, home)
     if ('refused' in answer) throw new Refused(answer.refused)
     const failed = await move(answer.chosen)
+    this.#store.endAside(answer.used ?? [], failed.length === 0 ? 'well' : 'failed')
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
     const moved = largestFirst.filter(
       ({ path }) => answer.chosen.includes(path) && !failed.some((one) => one.path === path),

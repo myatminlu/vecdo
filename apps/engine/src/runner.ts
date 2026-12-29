@@ -150,6 +150,7 @@ import {
   withoutConversation,
   writtenMeanwhile,
 } from './instructions.ts'
+import { type LeftSteps, stepsForAgent } from './left-steps.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { managedNote } from './managing.ts'
 import { hideSecrets, withoutSecrets } from './masking.ts'
@@ -520,6 +521,7 @@ export class Runner {
   readonly signIns: SignIns
   readonly #titles: boolean
   #bot: { instructions(): string } | null = null
+  #steps: Pick<LeftSteps, 'open'> | null = null
   #authority: Pick<Authority, 'spreads'> | null = null
   #local: Pick<LocalSetup, 'after' | 'tell'> | null = null
   /** The turns that run now without any guard. */
@@ -1286,6 +1288,7 @@ export class Runner {
     const { path: cwd } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     return (
       this.#asidesNote(chatId, by) +
+      (by === 'user' ? this.#stepsNote(chatId) : '') +
       whoWrites(by) +
       passedText(this.#store, by === 'bot' ? passes : []) +
       (quote ? repliesTo(quote) : '') +
@@ -1420,6 +1423,16 @@ export class Runner {
     return waitsElsewhere(this.#store, turn, command, folder)
   }
 
+  /**
+   * What Vecdo showed the user under the last answer of a task, which their message may say yes to: once, with the first
+   * one that they write after that. It is stored by now, or in a moment.
+   */
+  #stepsNote(chatId: string): string {
+    const written = this.#store.ownerWords(chatId, 2).map(({ at }) => at)
+    const isNew = (shownAt: number) => written.filter((at) => at > shownAt).length <= 1
+    return stepsForAgent((this.#steps?.open(chatId) ?? []).filter(({ at }) => isNew(at)))
+  }
+
   /** What another agent that writes to a task cannot change: its steps that wait for the user. */
   #asidesNote(chatId: string, by: TurnBy): string {
     return by === 'task' || by === 'bot' ? asidesNote(asidesOfTask(this.#store, chatId)) : ''
@@ -1453,6 +1466,11 @@ export class Runner {
   /** Whether the checks of a turn wait for their turn now, whatever else is stored of it meanwhile, like a message. */
   waitsToCheck(turnId: string): boolean {
     return this.#waitToCheck.has(turnId)
+  }
+
+  /** What was left out and shown to the user in the chat of a task, to which they may say yes there (left-steps.ts). */
+  useSteps(steps: Pick<LeftSteps, 'open'>): void {
+    this.#steps = steps
   }
 
   /** What tells the agent of Vecdo Bot who it is (vecdo-bot.ts). */

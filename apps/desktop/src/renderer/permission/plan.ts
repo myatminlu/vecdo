@@ -136,7 +136,7 @@ export const withFullPermission = (
   },
   {
     look: 'words',
-    title: 'Only when you asked for it in your own words, else left out and told at the end',
+    title: 'Only when you asked for it in your own words, else left out and shown to you once',
     items: [
       ...(ask.push
         ? [

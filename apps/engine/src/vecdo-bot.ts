@@ -48,6 +48,7 @@ import type { Cards } from './cards.ts'
 import type { Computer } from './computer.ts'
 import type { GitHub } from './github.ts'
 import { ownerRepliedTo } from './instructions.ts'
+import { type LeftSteps, stepsForBot } from './left-steps.ts'
 import type { LetDo } from './let-do.ts'
 import { isUnderWay, type Main, type Member, mainOf, managesOf, membersOf, notWoken } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
@@ -211,6 +212,7 @@ export class VecdoBot implements BotWakes {
   #letDo: Pick<LetDo, 'tick'> | null = null
   #gate: GateHere | null = null
   #cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'> | null = null
+  #steps: Pick<LeftSteps, 'open'> | null = null
   #timer: NodeJS.Timeout | null = null
   #telling: NodeJS.Timeout | null = null
   /** The last state that clients were told, without its time, so that they are told only what changed. */
@@ -309,6 +311,11 @@ export class VecdoBot implements BotWakes {
   /** The cards that it prepares for the user (cards.ts), which end when it is turned off. */
   useCards(cards: Pick<Cards, 'tool' | 'tick' | 'endAll' | 'told'>): void {
     this.#cards = cards
+  }
+
+  /** What was left out and shown to the user in its chat, to which they may say yes (left-steps.ts). */
+  useSteps(steps: Pick<LeftSteps, 'open'>): void {
+    this.#steps = steps
   }
 
   /** When the engine has started, before the wake queue does. */
@@ -1875,6 +1882,7 @@ export class VecdoBot implements BotWakes {
         answeringText(bot, bot.order ? clock(bot.order) : null),
         handedText(this.#handed()),
         this.#cards?.told(),
+        stepsForBot(this.#store, bot.chatId ? (this.#steps?.open(bot.chatId) ?? []) : []),
         waitsText(this.#waits.list()),
         computer && computerLine(computer),
       ]

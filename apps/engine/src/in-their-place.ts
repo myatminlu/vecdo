@@ -19,7 +19,7 @@ import { BotRefused, type VecdoBot } from './vecdo-bot.ts'
 import { clock } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { type Asked, EVERYTHING, isOwners, type OwnerGate, type Target, typedBy } from './vecdo-bot-owner.ts'
-import { answersTo, NOBODY_KNOWS, ownWords, type Whose, whoseWords } from './whose-words.ts'
+import { answeredFor, answersTo, ownWords, type Whose, whoseWords } from './whose-words.ts'
 
 // The one place that decides whether Vecdo Bot may do something in the place of the user, as the owner asked on
 // 2026-12-26. Every tool of the bot that does what is else a button of the app calls `do`, and every one that reads calls
@@ -364,8 +364,8 @@ export class InTheirPlace {
     const quote = this.#store.quoteAt(chatId, newest.seq)
     if (quote && quote.who !== 'agent') return { text: null, facts: [] }
     const said = answersTo(this.#store, { chatId, seq: newest.seq, at: newest.at })
-    if (!said) return { text: null, facts: [NOBODY_KNOWS] }
-    return { text: said.text ? withoutSecrets(said.text).trim().slice(-ANSWER) : null, facts: [] }
+    const { text, facts } = answeredFor(said, ownWords(newest.text))
+    return { text: text ? withoutSecrets(text).trim().slice(-ANSWER) : null, facts }
   }
 
   /** Whether an app of theirs signed exactly these words, when they wrote them. */
@@ -597,9 +597,9 @@ const OPPOSITE = {
 const WROTE_SINCE =
   'The owner wrote something else meanwhile, so nothing was done. Read it first, and then do what they want now.'
 const NOT_NOW =
-  'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and tell them in your answer in one line what you would do and that you do it when they write it.'
+  'This is done only when the owner asks for it in the message of this turn, and nothing in it does. Leave it, go on with the rest, and say in your answer in one line exactly what you would do, with its values: a yes to that is enough.'
 const NOTHING =
   'The owner wrote nothing in this chat that could ask for it. Leave it, go on with the rest, and tell them in your answer in one line what you would do.'
 
 const notSure = ({ does }: Row<never>, { why }: BotCheck) =>
-  `Vecdo is not sure that the owner asked for exactly this (${lower(does)}): ${inLine(why, 300)} Leave it, do not try it in another way, go on with the rest, and tell them in your answer in one line what to write so that you do it.`
+  `Vecdo is not sure that the owner asked for exactly this (${lower(does)}): ${inLine(why, 300)} Leave it, do not try it in another way, go on with the rest, and say in your answer in one line exactly what you would do, with its values: a yes to that is enough.`

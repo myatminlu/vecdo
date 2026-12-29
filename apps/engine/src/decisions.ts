@@ -11,6 +11,7 @@ import {
   type Decision,
   type DecisionOption,
   DONT_SPEND,
+  type DoneBy,
   dollars,
   FULL_ACCESS,
   nameWithHiddenShown,
@@ -38,6 +39,8 @@ import {
   type Critical,
   closedInEveryGuard,
   critical,
+  DONE_BY,
+  doneBy,
   type Fate,
   fateOf,
   fateOfLine,
@@ -88,7 +91,7 @@ import { stopsTooMuch } from './stops-processes.ts'
 import { type AnsweredBy, eachText, type Store } from './store.ts'
 import type { TheirMerges } from './their-merges.ts'
 import { hasRefused } from './their-no.ts'
-import type { TheirStep, TheirWords } from './their-words.ts'
+import { mayGo, type TheirStep, type TheirWords } from './their-words.ts'
 import { bytesInWords, TRASH, totalOf, trashLines } from './trash.ts'
 import { accessOf } from './vecdo-bot-rules.ts'
 import { CHANGES_RIGHTS, NAMED, type Widens } from './widens.ts'
@@ -771,6 +774,7 @@ export class Decisions {
     const step = theirs && stepOf(open, guarded, theirs, { line: detail, folder: at, unmerged, backup })
     // What stands in a variable neither the check nor the log can say: written out, their words may ask for it.
     if (step && theirs && !isWrittenOut(detail)) theirs = { ...theirs, way: 'plain' }
+    if (theirs) theirs = { ...theirs, by: doneByOf(theirs, step, open) }
     let asked: Awaited<ReturnType<TheirWords['ask']>> = null
     if (step && this.#words && isWrittenOut(detail)) {
       // No agent gets more than it has by words that were written before anybody knew that this brings it in.
@@ -787,8 +791,11 @@ export class Decisions {
         : await this.#order?.look(turn, { line: detail, kinds: step.kinds, folder: at }, dialectOf(command, shell))
       if (out && 'told' in out) return { allowed: false, message: out.told, instead: 'way' }
       const covers = out && 'order' in out ? out : null
-      if (merge && 'why' in merge) asked = merge
-      else {
+      if (merge && 'why' in merge) {
+        asked = merge
+        // It merges nothing as it stands, whatever they say to it.
+        if (theirs) theirs = { ...theirs, by: 'agent' }
+      } else {
         const more = [...(merge?.facts ?? []), ...(covers?.facts ?? []), ...(rights ? [rights] : [])]
         asked = await this.#words.ask(turn, {
           ...{
@@ -806,6 +813,9 @@ export class Decisions {
           asked = { why: still?.why ?? 'Your word to finish everything does not count any more.' }
         if (out && 'why' in out && !(asked && 'words' in asked))
           asked = { why: [out.why, asked?.why ?? ''].join(' ').trim() }
+        // What GitHub says against the merge they have to know before they say yes to it.
+        if (merge?.bad && theirs && !(asked && 'words' in asked))
+          theirs = { ...theirs, why: `${theirs.why} ${merge.bad.why}`, ...(merge.bad.stops ? { by: 'agent' } : {}) }
       }
     }
     if (asked && 'words' in asked) {
@@ -1254,14 +1264,18 @@ export class Decisions {
       const ran = isDecided
         ? critical('outside')
         : await this.#runsOutside(turn, command, workspace, line, { taken, reached })
-      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: [] }
+      if ('told' in ran) return { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
       theirs = ran
     }
     // What the user asked for in their own words is done there too, unless no guard at all would hold it.
-    if (theirs && !unguarded && !closed) {
-      const asked = await this.#outsideByWords(turn, command, workspace, line, { theirs, unmerged, taken, reached })
+    if (theirs) {
+      const about = { theirs, unmerged, taken, reached }
+      const asked = unguarded || closed ? null : await this.#outsideByWords(turn, command, workspace, line, about)
       if (asked && 'told' in asked) return asked
-      if (asked) theirs = { ...theirs, why: asked.instead ? asked.why : `${theirs.why} ${asked.why}` }
+      const itself = doneBy(theirs)
+      theirs = asked
+        ? { ...theirs, why: asked.instead ? asked.why : `${theirs.why} ${asked.why}`.trim(), by: asked.by }
+        : { ...theirs, by: itself === 'words' ? 'terminal' : itself }
     }
     const also = distinct(line.open.map(({ category, title }) => ({ category, title })))
     const fullAccess = {
@@ -1362,7 +1376,7 @@ export class Decisions {
     workspace: readonly string[],
     line: Line,
     { taken, reached, words }: { taken: Taken[]; reached: Reached[]; words?: string },
-  ): Promise<{ told: string[]; folder: string } | IsTheirs> {
+  ): Promise<{ told: string[]; folder: string; used: string[] } | IsTheirs> {
     const goes = line.open[0]?.goes
     const backups = this.#backups
     if (!goes || !backups || !PASSES_HERE) return critical('unkept', PASSES_HERE ? undefined : NOT_KEPT_HERE)
@@ -1385,7 +1399,14 @@ export class Decisions {
     const outside: Pass = { concern: { category: 'guard', title: OUTSIDE }, by, unread: undefined }
     const about = { asked: false, folder: null, backup: kept ?? databases.first, words }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, about)
-    return { told: databases.tell(toldOf(line.passes)), folder }
+    return { told: databases.tell(toldOf(line.passes)), folder, used: this.#goesOutside(turn, command) }
+  }
+
+  /** What was left out of this line runs outside the guard now: their ids, for how that ends (`Store.endAside`). */
+  #goesOutside({ chatId }: Turn, command: string): string[] {
+    const now = Date.now()
+    this.#store.settleRun(chatId, command, null, true)
+    return this.#store.usedSince({ chatId, detail: command, folder: null }, now, 'guard')
   }
 
   /**
@@ -1394,7 +1415,8 @@ export class Decisions {
    * (copies.ts) runs in the data guard with nothing more open than what it writes, once Vecdo has kept what it writes
    * over; one that only takes away what Vecdo keeps runs as it does without such a text; and of all else only words that
    * have the very command count, because nobody can tell what it changes there. `why`: it is not done, for them, and
-   * `instead` when that says more than why it is asked at all. `null`: their words have no say here.
+   * `instead` when that says more than why it is asked at all, with what gets it done (`by`). `null`: their words have
+   * no say here.
    */
   async #outsideByWords(
     turn: Turn,
@@ -1402,32 +1424,38 @@ export class Decisions {
     workspace: readonly string[],
     line: Line,
     about: { theirs: IsTheirs; unmerged: string | null; taken: Taken[]; reached: Reached[] },
-  ): Promise<Outside | { why: string; instead?: true } | null> {
+  ): Promise<Outside | { why: string; instead?: true; by: DoneBy } | null> {
     const { theirs, unmerged, taken, reached } = about
     const { detail, open, fate } = line
     const [words, backups] = [this.#words, this.#backups]
-    if (!words || !backups || !this.#minimum() || !PASSES_HERE || !isWrittenOut(detail)) return null
+    if (!words || !backups || !this.#minimum() || !PASSES_HERE) return null
+    if (!isWrittenOut(detail)) return { why: '', by: 'agent' }
     const look = () => copiesOf(detail, { folder: workspace[0] ?? '', own: workspace })
     const read = look()
-    if (read && 'why' in read) return { why: read.why, instead: true }
+    if (read && 'why' in read) return { why: read.why, instead: true, by: read.isTheirs ? 'terminal' : 'agent' }
     // What Vecdo cannot read nobody can ask for by the words of its line.
-    if (!read && open.some(({ unread, still, later }) => unread || still || later)) return null
+    if (!read && open.some(({ unread, still, later }) => unread || still || later)) return { why: '', by: 'agent' }
     const takes = fate?.does === 'kept' && onlyTakes(command, workspace) !== null
     const why = read ? COPIES_OUT : theirs.why
     const step = stepOf(open, false, { ...theirs, why }, { line: detail, folder: null, unmerged, backup: null })
-    if (!step) return null
+    if (!step) return { why: '', by: doneByOf(theirs, null, open) }
+    const beyond = read ?? (takes ? { goes: [], takes: [], runs: null } : ('exactly' as const))
+    const kinds: Critical[] = [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside']
     const asked = await words.ask(turn, {
       ...step,
-      kinds: [...step.kinds.filter((kind) => !takes || kind !== 'unkept'), 'outside'],
+      kinds,
       titles: [...step.titles, read ? 'Copy files out of the folder of the task' : OUTSIDE],
       facts: [...(step.facts ?? []), read ? copiesInWords(read) : takes ? KEPT_FIRST : ONLY_MINIMUM],
-      outside: read ?? (takes ? { goes: [], takes: [], runs: null } : 'exactly'),
+      outside: beyond,
     })
-    if (!asked) return read ? { why, instead: true } : null
-    if ('why' in asked) return read ? { why: `${why} ${asked.why}`, instead: true } : asked
+    const by = mayGo({ kinds, outside: beyond }) ? 'words' : doneByOf(theirs, { ...step, kinds }, open)
+    if (!asked) return { why: read ? why : '', by, ...(read ? { instead: true } : {}) }
+    if ('why' in asked) return { why: read ? `${why} ${asked.why}` : asked.why, by, ...(read ? { instead: true } : {}) }
     if (takes) {
       const ran = await this.#runsOutside(turn, command, workspace, line, { taken, reached, words: asked.words })
-      return 'told' in ran ? { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: [] } : ran
+      return 'told' in ran
+        ? { ran: 'once', minimum: true, noHooks: ran.folder, told: ran.told, used: ran.used }
+        : { why: ran.why, by: 'terminal' }
     }
     const taking = this.#taking(turn, null, detail)
     const goes: Goes | undefined = read
@@ -1437,13 +1465,16 @@ export class Decisions {
         : undefined
     const made = goes ? await backups.keep(goes, taking) : null
     if (made && !('backup' in made) && !('nothing' in made))
-      return { why: `Vecdo could not keep first what it writes over: ${sentence(made.why)}.`, instead: true }
+      return {
+        ...{ why: `Vecdo could not keep first what it writes over: ${sentence(made.why)}.`, instead: true },
+        by: 'terminal',
+      }
     const kept = made && 'backup' in made ? made : null
     // Once more, because all of this takes a while, in which another file or a link may have come there.
     const now = read && look()
     if (read && !(now && 'files' in now && sameCopies(read, now))) {
       if (kept && !kept.again) await backups.drop(kept.backup.id)
-      return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true }
+      return { why: 'What is there changed while Vecdo looked at it, so nothing was copied.', instead: true, by }
     }
     this.#mustRun(turn)
     if (kept) this.#kept(turn, kept.backup, false)
@@ -1454,7 +1485,8 @@ export class Decisions {
     const row = { asked: false, folder: null, backup: kept?.backup ?? databases.first, words: asked.words }
     this.#passed(turn, { ...line, open: [], passes: [outside] }, row)
     const opens = read ? [...read.over, ...read.made] : undefined
-    return { ran: 'once', minimum: true, told: databases.tell(toldOf(line.passes)), used: [], opens }
+    const used = this.#goesOutside(turn, command)
+    return { ran: 'once', minimum: true, told: databases.tell(toldOf(line.passes)), used, opens }
   }
 
   /** A turn that ended while something was made ready, like after Stop, does nothing any more. */
@@ -1472,7 +1504,7 @@ export class Decisions {
     items: TrashItem[],
     why: string,
     home?: string,
-  ): Promise<{ chosen: string[] } | { refused: string }> {
+  ): Promise<{ chosen: string[]; used?: string[] } | { refused: string }> {
     const total = totalOf(items)
     const count = items.length === 1 ? 'one item' : `${items.length} items`
     const options: DecisionOption[] = [
@@ -1500,9 +1532,13 @@ export class Decisions {
       this.#mustRun(turn)
       const by = words === undefined ? 'fullPermission' : 'words'
       this.#store.pass(turn, { category: 'data', title, detail, by, words }, 'passed')
-      return { chosen: paths }
+      const now = Date.now()
+      this.#store.settleRun(turn.chatId, detail, null)
+      return { chosen: paths, used: this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, now, 'data') }
     }
-    if (theirs && asked && 'why' in asked) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
+    if (theirs)
+      theirs = { ...theirs, why: [theirs.why, asked && 'why' in asked && asked.why].filter(Boolean).join(' ') }
+    if (theirs) theirs = { ...theirs, by: 'words' }
     const decision = { category: 'data' as const, title, detail, about: aboutOf(why), trash: largestFirst }
     const id = randomUUID()
     const parts: Part[] = [{ category: 'data', why: theirs?.why }]
@@ -1614,6 +1650,7 @@ export class Decisions {
     const rights = step?.kinds.includes('main') ? await this.#widens?.ofTool(turn, about) : null
     const asked = merge ?? (step && (await this.#words?.ask(turn, rights ? { ...step, facts: [rights] } : step)))
     const words = asked && 'words' in asked ? asked.words : undefined
+    if (theirs && step) theirs = { ...theirs, by: merge || how.cut ? 'agent' : doneByOf(theirs, step, []) }
     if (words !== undefined) this.#mustRun(turn)
     else if (asked && 'why' in asked && theirs) theirs = { ...theirs, why: `${theirs.why} ${asked.why}` }
     if (given || (full && (!theirs || words !== undefined))) {
@@ -1623,7 +1660,9 @@ export class Decisions {
       const text = given && noticeOf(given, this.#hidden(turn, title, IN_SHELL))
       const said = full ? 'passed' : text ? { type: 'notice' as const, text } : null
       this.#store.pass(turn, { category, title, detail: all, by, words }, said)
-      return { allowed: true, by }
+      this.#store.settleTool(turn.chatId, title, detail)
+      const used = this.#store.usedSince({ chatId: turn.chatId, detail, folder: null }, since, category)
+      return { allowed: true, by, ...(used.length > 0 ? { used } : {}) }
     }
     const parts = [{ category, tool: reach, why: theirs?.why }]
     const rules = [{ category, title, rule: null }]
@@ -1873,13 +1912,14 @@ export class Decisions {
       const line = decision.detail ?? null
       const { asked, folder, exact, cut, tried, dropped } = lesson ?? { asked: [], folder: null }
       const learned = lesson && this.#gate?.teaches(chatId, { asked, folder, parts, line }, authority)
+      const by = theirs ? { doneBy: doneBy(theirs) } : null
       const teaches: Teaches | null = learned
         ? {
             ...{ ...learned, folder },
             ...{ ...(exact ? { exact } : {}), ...(cut ? { cut } : {}) },
-            ...{ ...(tried ? { tried } : {}), ...(dropped ? { dropped } : {}) },
+            ...{ ...(tried ? { tried } : {}), ...(dropped ? { dropped } : {}), ...by },
           }
-        : null
+        : by && { parts: [], learns: null, ...by }
       // As the store has them, so that a command with a secret of the task is the same command again.
       const step = this.#store.quoted(chatId, { ...decision, detail: line })
       const aside = this.#letDo?.take({ ...step, chatId, teaches }) ?? null
@@ -1953,6 +1993,17 @@ function stepOf(
     backup ? `${backup.kept ? 'Vecdo keeps it first.' : 'Vecdo keeps nothing of it first.'} ${backup.text}` : '',
   ]
   return { line, folder, kinds, titles: open.map(({ title }) => title), facts: [...new Set(facts.filter(Boolean))] }
+}
+
+/**
+ * What gets something done that only they decide, by all that it does: their words, unless a part of it needs a person, or
+ * has to be written out first so that anybody can say yes to it. `step`: as their words may ask for it (`stepOf`).
+ */
+function doneByOf(theirs: IsTheirs, step: Pick<TheirStep, 'kinds'> | null, open: readonly Concern[]): DoneBy {
+  const itself = doneBy(theirs)
+  if (itself !== 'words') return itself
+  if (step) return step.kinds.map((kind) => DONE_BY[kind]).find((by) => by !== 'words') ?? 'words'
+  return open.some(({ varies }) => varies) ? 'agent' : 'terminal'
 }
 
 /** Whether a line says all that it does: without a variable or another command in it, but one that is a token's value. */

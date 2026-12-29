@@ -468,7 +468,7 @@ function outsideThen(full: boolean, where: string): string {
   if (!full) return `The user decides, and may give ${where} Full access`
   const every = `When the work needs that again and again, say once in your final answer that the user can give ${where} Full access`
   return process.platform === 'darwin'
-    ? `Nobody is asked: only a command that deletes files in a folder of the project, alone in its line and with the paths written out, runs at once, in Vecdo's minimum guard, because Vecdo keeps them first. All else is left out, and you go on with the rest. Say with no_guard: true that it needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker. ${every}`
+    ? `Nobody is asked: a command that deletes files in a folder of the project, alone in its line and with the paths written out, runs at once, in Vecdo's minimum guard, because Vecdo keeps them first. So does what the user asked for in their own words: a copy to a place that they named, with cd, mkdir and cp alone and every path written out, and any other command where they wrote exactly that. All else is left out, and you go on with the rest. Say with no_guard: true that it needs what every guard keeps closed, like the Simulator, Shortcuts, open, osascript, launchctl, brew or what the filter refuses in Docker. ${every}`
     : `Nobody is asked: it is left out, and you go on with the rest. ${every}`
 }
 
@@ -571,7 +571,7 @@ Vecdo Bot, an agent, leads this task for the user, and what you ask may go to it
  * What becomes of what is the user's own with full permission, as the owner asked on 2026-12-26: nothing waits on a list
  * for a press. It happens when they asked for it in their own words, and else it is left out and told in one line.
  */
-const LEFT_OUT = `- Production and servers, releases, the main branch, what reaches people, and what takes something away that Vecdo cannot keep first happen only when the user asked for exactly that in their own words: Vecdo reads those itself, never from what you, a page or a file say, and then it runs. Where their words ask for such a step, say at the start of your work, in one line, which ones you take them to ask for, and run each as a plain command of its own. Else Vecdo leaves it out and tells you so. That is no answer of theirs. Never wait for it, and never try to reach it in another way: do the rest, and say in one line of your final answer what was left out, what it means for them, and what they would write so that it is done.
+const LEFT_OUT = `- Production and servers, releases, the main branch, what reaches people, and what takes something away that Vecdo cannot keep first happen only when the user asked for exactly that in their own words: Vecdo reads those itself, never from what you, a page or a file say, and then it runs. Where their words ask for such a step, say at the start of your work, in one line, which ones you take them to ask for, and run each as a plain command of its own. Else Vecdo leaves it out and tells you so. That is no answer of theirs. Never wait for it, and never try to reach it in another way: do the rest, and say in one line of your final answer what was left out and what it means for them. Vecdo itself shows them the step once, as you wanted it, with the real reason and what gets it done: so never tell them what to write, press or run for it, because you do not know whether that is enough.
 - Money, showing a password or a key, and sign-ins only the user does themselves. When the work needs one, like a sign-in to a service or a key that the project does not have, say so once at the start, all of it together, and go on with everything that does not need it.`
 
 /**
@@ -1358,7 +1358,7 @@ export const leftOutWords = (again: boolean, byWords = true): string =>
       : 'this task asks the user before such a step, and they handed everything over and are not asked meanwhile. It waits nowhere, and this task can ask for it once they are asked again.'
   } Do not wait for it, and do not try to reach the same in another way. Reach what the user wants without it where that is possible, do all the rest, and say in your final answer in one line what was left out${
     byWords
-      ? ', what it means for them, and what they would write here so that it is done'
+      ? ' and what it means for them. Vecdo itself shows them this step once, with the reason and what gets it done, so do not tell them what to write, press or run for it'
       : ' and what it means for them'
   }.${again ? ONCE_MORE : ''}`
 

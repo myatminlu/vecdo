@@ -362,7 +362,7 @@ test('while it is on nothing is listed in a project that asks first either, and 
   expect([times(said, RAN), times(said, LEFT_OUT)]).toEqual([0, 2])
   // Its agent hears that it may ask again, and not that words of the user let it: here only their answer does.
   expect(said).toContain('this task can ask for it once they are asked again')
-  expect(said).not.toContain('what they would write here so that it is done')
+  expect(said).not.toContain('Vecdo itself shows them this step once')
   expect(await listOf(world)).toEqual([])
   expect((await client().request('passed.list', {})).passed).toEqual([])
   // Once they are asked again, this project asks as they chose for it.
@@ -599,7 +599,7 @@ test('a task that wants too much of what is the user’s is paused by itself, an
   const loop = await task('Loop', 'Go on')
   await has('Loop', 'paused')
   const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await wordsOf(world, loop.id)).not.toContain('The rest.')
   // Nothing of it is lost, and nothing waits.
   const left = await leftOutOf(world)
@@ -623,8 +623,8 @@ test('the same step again and again pauses its task too, while work of which nob
   const same = Array.from({ length: 8 }, () => `run ${DEPLOY}`)
   const loop = await task('Loop', together(...same, 'The rest.'))
   await has('Loop', 'paused')
-  const last = (await eventsOf(loop.id)).at(-1)?.event
-  expect(last).toMatchObject({ type: 'turn.paused', by: 'user', why: expect.stringContaining('more than 5 times') })
+  const why = expect.stringContaining('more than 5 times')
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await leftOutOf(world)).toMatchObject([{ detail: DEPLOY }])
   const many = Array.from({ length: 20 }, (_, n) => `run ${SCRIPT} --part ${n}`)
   await task('Busy', together(...many, 'The rest.'))
@@ -735,8 +735,13 @@ test('in a project with Full access nothing is asked either: what it let through
   ])
   // Without full permission these two are asked there: showing a key, and history that no Undo brings back.
   expect((await leftRows(world)).map(({ detail }) => detail)).toEqual([TOKEN, history])
-  // The chat says each of them in its list, and nothing twice.
-  expect(ofType(await world.eventsOf(shop.id), 'notice')).toEqual([])
+  // The chat says once what was not done, with what gets it done, and nothing of what went on.
+  expect(ofType(await world.eventsOf(shop.id), 'notice').map(({ steps }) => steps)).toMatchObject([
+    [
+      { detail: TOKEN, by: 'secret' },
+      { detail: history, by: 'words' },
+    ],
+  ])
 })
 
 // The agent of these tests runs nothing itself: it only says that it would.

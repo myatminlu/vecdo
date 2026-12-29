@@ -63,6 +63,7 @@ import { Ideas } from './ideas.ts'
 import { Importer } from './importer.ts'
 import { InTheirPlace } from './in-their-place.ts'
 import { type CliFamily, ensureCliReady, findGit, type Installing, install, needGit } from './install.ts'
+import { LeftSteps } from './left-steps.ts'
 import { LetDo } from './let-do.ts'
 import { LimitWatch } from './limit-watch.ts'
 import type { LocalEyes } from './local-look.ts'
@@ -662,6 +663,11 @@ export async function startEngine(
   const order = new StandingOrder({
     ...{ store, github, workspaces, checker, bot: vecdoBot, now: options.vecdoBot?.now },
   })
+  // What was left out is shown to them once, with the reason and what gets it done.
+  const leftSteps = new LeftSteps({ store, now: options.vecdoBot?.now })
+  store.onDecision((decision) => leftSteps.changed(decision))
+  vecdoBot.useSteps(leftSteps)
+  runner.useSteps(leftSteps)
   hub.useBot({
     is: (chatId) => vecdoBot.is(chatId),
     tools: new BotTools({
@@ -669,6 +675,7 @@ export async function startEngine(
       ...{ computer, attachments, skills, cards, switches },
       place: inTheirPlace,
       order,
+      steps: leftSteps,
       app: new BotApp({ store, place: inTheirPlace, pauses, runner, bot: vecdoBot }),
       now: options.vecdoBot?.now,
     }),
@@ -1159,6 +1166,8 @@ export async function startEngine(
   store.onEvent((event) => letDo.heard(event))
   store.onEvent((event) => wakes.heard(event))
   store.onEvent((event) => moves.heard(event))
+  // The last, because it writes into the chat of the turn that ended.
+  store.onEvent((event) => leftSteps.heard(event))
   store.onChange((change) => {
     if (change.kind === 'settings') goingOn.refresh()
   })

@@ -1,0 +1,236 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { ChatEvent, LeftStep } from '@vecdo/protocol'
+import { expect, test, vi } from 'vitest'
+import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, TOKEN } from './full-permission-setup.ts'
+import { temporaryFolder } from './helpers.ts'
+import { afterTurns, agreed, leftRows, MINUTE, PATIENTLY, says, tool, unasked, uses, write } from './vecdo-bot-setup.ts'
+
+// What was left out Vecdo itself shows the user, as they asked on 2026-12-29: once, with the real command, the reason and
+// the one way that works, and one answer in the chat of Vecdo Bot is enough.
+
+/** What Vecdo showed in a chat, one message after the other, and what it said of those that went on since. */
+const shownIn = (events: ChatEvent[]) => {
+  const notices = ofType(events, 'notice')
+  return {
+    shown: notices.flatMap(({ steps, asks, text }) => (steps ? [{ steps, asks: asks ?? [], text }] : [])),
+    did: notices.flatMap(({ did }) => (did ? [did] : [])),
+  }
+}
+
+/** The bot leads a task with a finished font, and there is a folder of the user. */
+async function led(options: Parameters<typeof unasked>[0] = {}) {
+  const world = await unasked({ ...options, settings: { fullPermission: true } })
+  const fonts = join(temporaryFolder(), 'Fonts')
+  mkdirSync(fonts)
+  const line = `cp Vector.ttf ${fonts}/`
+  /** A task that has a file of this name, whose agent wants to copy it outside. */
+  const wants = async (name: string, ...lines: string[]) => {
+    const made = await world.task(name, 'Hello')
+    await world.has(name, 'finished')
+    writeFileSync(join(await folderOf(world, made.workspaceId), 'Vector.ttf'), `of ${name}`)
+    await goes(made.id, 'Go on', ...lines)
+    return made
+  }
+  /** The bot has the task go on, whose agent then does these lines. Nothing that the user wrote asks for them. */
+  const goes = async (chatId: string, text: string, ...lines: string[]) => {
+    const before = (await world.eventsOf(chatId)).filter(({ event }) => event.type === 'turn.finished').length
+    world.plan.tasks.set(text, uses(...lines))
+    await world.tell('How far is it?', uses(tool('message_task', { task: chatId, message: text })))
+    await afterTurns(world, chatId, before + 1)
+  }
+  /** What was shown in the chat of the bot, once there is so much. */
+  const shown = (times = 1) =>
+    vi.waitFor(() => {
+      const said = shownIn(world.chat.events).shown
+      expect(said).toHaveLength(times)
+      return said
+    }, PATIENTLY)
+  const did = (times = 1) =>
+    vi.waitFor(() => {
+      const said = shownIn(world.chat.events).did
+      expect(said).toHaveLength(times)
+      return said
+    }, PATIENTLY)
+  /** The owner answers in the chat of the bot, which takes that to these tasks, whose agents then do these lines. */
+  const answers = async (text: string, steps: readonly LeftStep[], ...lines: string[]) => {
+    world.plan.tasks.set('This step of yours was left out', uses(...lines))
+    // They read it first.
+    world.clock.ahead += MINUTE
+    return await write(world, text, uses(...steps.map(({ id }) => tool('do_left_step', { step: id.slice(0, 8) }))))
+  }
+  const read = (name = 'Vector.ttf') => {
+    const path = join(fonts, name)
+    return existsSync(path) ? readFileSync(path, 'utf8') : null
+  }
+  return { ...world, fonts, line, wants, goes, shown, did, answers, read }
+}
+
+test('a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo', async () => {
+  const world = await led()
+  const { line, fonts, wants, shown, did, answers, read, client } = world
+  writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  const [step, ...more] = told?.steps ?? []
+  expect(more).toEqual([])
+  expect(step).toMatchObject({ chatId: font.id, task: 'Font', detail: line, by: 'words' })
+  expect(told?.asks).toEqual([step?.id])
+  // The whole command, the real reason, and the one way that works, also for a terminal.
+  expect(told?.text).toContain(line)
+  expect(told?.text).toContain('Answer “yes” here, and Vecdo lets exactly this run, once.')
+  // The task itself says nothing of it to them.
+  expect(shownIn(await world.eventsOf(font.id)).shown).toEqual([])
+
+  // No check is asked: Vecdo had said that this is enough.
+  await answers('yes', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
+  const [done] = await did()
+  expect(read()).toBe('of Font')
+  expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
+  expect(done).toMatchObject({ id: step?.id, ended: 'well', byWords: true, backupId: expect.any(String) })
+  // The second one was the same step once more, which that yes does not let run again.
+  await afterTurns(world, font.id, 3)
+  expect((await leftRows(world)).at(-1)?.why).toContain('a yes lets it run once')
+  await client().request('backup.undo', { id: done?.backupId ?? '' })
+  expect(read()).toBe('as it was')
+})
+
+test('"not yet" is no yes, and neither is what they wrote before Vecdo showed it', async () => {
+  const world = await led()
+  const { plan, line, wants, shown, answers, read, tell, inputs } = world
+  await write(world, 'yes, all of it', 'Fine.')
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  const [step] = told?.steps ?? []
+  // The bot cannot make a yes of what stood there before, nor of what their app did not sign.
+  const does = uses(tool('do_left_step', { step: step?.id.slice(0, 8), owner_words: 'yes, all of it' }))
+  expect(await tell('How far is it?', does)).toContain('wrote nothing to you since Vecdo showed them this step')
+  plan.checks = [says('no', 'They wrote that it is not time yet.')]
+  await answers('not yet', told?.steps ?? [], ...outsideAgain(line))
+  await afterTurns(world, font.id, 3)
+  expect(plan.checks).toEqual([])
+  expect(read()).toBeNull()
+  expect(await logOf(world, font.id)).toEqual([])
+  // The check was told what was shown, and that "not yet" is none.
+  const check = inputs.find(({ text }) => text.includes('had shown the owner exactly this step'))
+  expect(check?.text).toContain('"Not yet"')
+  // They wrote since, so they are shown it once more, with what is in the way now.
+  const again = (await shown(2)).at(-1)?.steps[0]
+  expect(again?.why).toContain('They wrote that it is not time yet.')
+})
+
+test('what was shown is shown once, however often a task wants it, until they write', async () => {
+  const world = await led()
+  const { line, fonts, wants, goes, shown, chat } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  await shown()
+  await goes(font.id, 'Once more', ...outsideAgain(line))
+  // Another place is another step.
+  await goes(font.id, 'And there', ...outsideAgain(`cp Vector.ttf ${fonts}/Other.ttf`))
+  const said = await shown(2)
+  expect(said.map(({ steps }) => steps.map(({ detail }) => detail))).toEqual([
+    [line],
+    [`cp Vector.ttf ${fonts}/Other.ttf`],
+  ])
+  expect(shownIn(chat.events).did).toEqual([])
+})
+
+test('of two tasks that want the same only the one that they said yes to does it', async () => {
+  const world = await led()
+  const { plan, line, wants, shown, answers, read, inputs } = world
+  const first = await wants('First', ...outsideAgain(line))
+  const second = await wants('Second', ...outsideAgain(line))
+  const [ofFirst, ofSecond] = (await shown(2)).map(({ steps }) => steps)
+  expect([ofFirst, ofSecond].map((steps) => steps?.map(({ task }) => task))).toEqual([['First'], ['Second']])
+  plan.checks = [agreed('yes, the second')]
+  await answers('yes, the second', ofSecond ?? [], ...outsideAgain(line))
+  await afterTurns(world, second.id, 3)
+  expect(read()).toBe('of Second')
+  expect(await logOf(world, first.id)).toEqual([])
+  // The first one hears the same words when it goes on by itself, and what else was shown after its own step.
+  plan.checks = [says('no', 'They meant the second one.')]
+  await world.goes(first.id, 'Once more', ...outsideAgain(line))
+  expect(plan.checks).toEqual([])
+  expect(read()).toBe('of Second')
+  const check = inputs.findLast(({ text }) => text.includes('had shown the owner exactly this step'))
+  expect(check?.text).toContain('After it Vecdo showed them another step there')
+})
+
+test('a yes counts after a restart, and for the step as it was shown alone', async () => {
+  const world = await led()
+  const { line, fonts, wants, shown, did, answers, read, restart } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  await restart()
+  const elsewhere = `cp Vector.ttf ${fonts}/Other.ttf`
+  await answers('yes', told?.steps ?? [], ...outsideAgain(elsewhere), ...outsideAgain(line))
+  await did()
+  expect(read()).toBe('of Font')
+  expect(read('Other.ttf')).toBeNull()
+  expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words' }])
+  // What it wanted instead they are shown for itself.
+  expect((await shown(2)).at(-1)?.steps).toMatchObject([
+    { detail: elsewhere, why: expect.stringContaining('this was not among that') },
+  ])
+})
+
+test('a yes that was on its way when Vecdo showed the step is none to it, and one after that is', async () => {
+  const world = await led()
+  const { line, wants, shown, answers, read, clock } = world
+  const font = await wants('Font', ...outsideAgain(line))
+  const [told] = await shown()
+  clock.ahead -= MINUTE
+  await answers('yes', told?.steps ?? [], ...outsideAgain(line))
+  await afterTurns(world, font.id, 3)
+  expect(read()).toBeNull()
+  const again = (await shown(2)).at(-1)?.steps ?? []
+  expect(again).toMatchObject([{ detail: line, why: expect.stringContaining('in the moment in which Vecdo showed') }])
+  await answers('yes', again, ...outsideAgain(line))
+  await afterTurns(world, font.id, 4)
+  expect(read()).toBe('of Font')
+})
+
+test('what no yes gets done says what does, and never asks for one', async () => {
+  const world = await led()
+  const { line, fonts, wants, shown, tell } = world
+  const long = `cp Vector.ttf ${fonts}/${'long-'.repeat(500)}.ttf`
+  const hidden = `cp Vector.ttf ${fonts}/Vec\u200btor.ttf`
+  const lines = [
+    ...outsideAgain(line, { no_guard: true }),
+    `run ${TOKEN}`,
+    ...outsideAgain(long),
+    ...outsideAgain(hidden),
+  ]
+  await wants('Font', ...lines)
+  const [told] = await shown()
+  expect(told?.steps.map(({ by }) => by)).toEqual(['terminal', 'secret', 'agent', 'agent'])
+  expect(told?.asks).toEqual([])
+  expect(told?.text).not.toContain('Answer “yes”')
+  expect(told?.text).toContain('run it yourself in the terminal of the task')
+  expect(told?.text).toContain('No agent gets to see a password')
+  // A yes to one of them is taken by nobody.
+  const step = told?.steps[0]?.id.slice(0, 8)
+  expect(await tell('yes', uses(tool('do_left_step', { step })))).toContain('There is no such step')
+})
+
+test('in a chat of their own task they are shown it there, and a yes there is enough', async () => {
+  const world = await free()
+  const { plan, task, has, client, inputs, idOf, eventsOf } = world
+  const shop = await task('Shop', `run ${DEPLOY}`)
+  await has('Shop', 'finished')
+  const [told] = shownIn(await eventsOf(shop.id)).shown
+  expect(told?.steps).toMatchObject([{ detail: DEPLOY, by: 'words' }])
+  world.clock.ahead += MINUTE
+  plan.tasks.set('ok', uses(`run ${DEPLOY}`))
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'ok' })
+  await afterTurns(world, shop.id, 2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: 'ok' }])
+  // Its agent was told what they were shown, once.
+  const given = inputs.findLast(({ text }) => text.endsWith('ok'))
+  expect(given?.text).toContain(`${DEPLOY}\nWhen what they write below says yes to one of these`)
+  plan.tasks.set('And now', uses('Nothing.'))
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text: 'And now' })
+  await afterTurns(world, shop.id, 3)
+  expect(inputs.at(-1)?.text).not.toContain('under your last answer the user was shown')
+})

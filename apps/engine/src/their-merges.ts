@@ -34,6 +34,8 @@ export type MergeLook =
       facts: string[]
       /** How words have to name it, where it is not the task's own. */
       named: { number: number; repo: string | null } | null
+      /** What GitHub says against it, for the user before they say yes. `stops`: it cannot be merged whatever they say. */
+      bad: { why: string; stops: boolean } | null
       /** Why it is not what was looked at any more, else `null`. */
       still: () => Promise<string | null>
     }
@@ -66,6 +68,20 @@ function checksOf({ checks, more, mergeable }: PullNow): string {
       : []),
     ...(mergeable === 'CONFLICTING' ? ['It conflicts with the branch that it goes into.'] : []),
   ].join(' ')
+}
+
+/** The same for the user, in short: only what they have to know before they say yes. */
+function againstIt({ checks, mergeable }: PullNow): { why: string; stops: boolean } | null {
+  if (mergeable === 'CONFLICTING')
+    return { why: 'It conflicts with the branch that it goes into, so its task has to solve that first.', stops: true }
+  const [failed, waiting, never] = [only(checks, 'failed'), only(checks, 'waiting'), only(checks, 'not-run')]
+  const said = [
+    failed && `These of its checks failed on GitHub: ${failed}.`,
+    waiting && `These have not ended yet: ${waiting}.`,
+    never && `These could not run: ${never}.`,
+    checks.length === 0 && 'It has no checks on GitHub.',
+  ].filter(Boolean)
+  return said.length > 0 ? { why: said.join(' '), stops: false } : null
 }
 
 type Asks = Pick<
@@ -189,7 +205,8 @@ export class TheirMerges {
       const [worse] = [...failed(then)].filter((name) => !before.has(name))
       return worse === undefined ? null : `${worse} failed on GitHub meanwhile.`
     }
-    return { facts, named: own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }, still }
+    const named = own ? null : { number: pr.number, repo: repo === ofProject ? null : repo }
+    return { facts, named, bad: againstIt(now), still }
   }
 
   /** Whether a pull request of the repository of the project is that of the task, also while its folder has more. */

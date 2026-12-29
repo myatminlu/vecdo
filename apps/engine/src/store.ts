@@ -498,15 +498,20 @@ const askedIn = ({ title, detail, about, options }: Pick<Decision, 'title' | 'de
     .filter(Boolean)
     .join('\n')
 
-/** A step that was left out, as Vecdo itself showed it to the user, and where in which chat (`Store.shownSteps`). */
+/**
+ * A step that was left out, as Vecdo itself showed it to the user, and where in which chat (`Store.shownSteps`). `ofChat`:
+ * of the task whose step it is. `asks`: a yes of theirs in that chat counts for it.
+ */
 export interface ShownStep {
   id: string
+  ofChat: string
   chatId: string
   seq: number
   at: number
   title: string
   detail: string | null
   folder: string | undefined
+  asks: boolean
 }
 
 /** What was written in a chat until its event `last`. `goesOn`: the text to which what an agent writes next belongs. */
@@ -3639,6 +3644,7 @@ export class Store {
     return {
       ...decision,
       ...(teaches?.tried && { tried: teaches.tried }),
+      ...(teaches?.doneBy && { doneBy: teaches.doneBy }),
       accountId: accountId ?? found('turn', decision.turnId, this.findTurn(decision.turnId)).accountId,
     }
   }
@@ -3828,8 +3834,16 @@ export class Store {
    */
   asideAgain(decision: Decision, why: string | null, at: number): Decision | undefined {
     const first = this.#sameAside(decision)
-    if (first?.aside)
-      this.#setAside(first.id, { ...first.aside, at, times: first.aside.times + 1, ...(why ? { why } : {}) })
+    if (!first?.aside) return first
+    // And what gets it done now, which may be another thing than the last time.
+    const { doneBy } = decision
+    if (doneBy && doneBy !== first.doneBy)
+      this.#db
+        .update(decisions)
+        .set({ teaches: sql`json_set(${decisions.teaches}, '$.doneBy', ${doneBy})` })
+        .where(and(eq(decisions.id, first.id), isNotNull(decisions.teaches)))
+        .run()
+    this.#setAside(first.id, { ...first.aside, at, times: first.aside.times + 1, ...(why ? { why } : {}) })
     return first
   }
 
@@ -4016,6 +4030,14 @@ export class Store {
       if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now(), ...(ended ? { ended } : {}) })
   }
 
+  /** The same of a tool, with what it is given, which has no line that says it. */
+  settleTool(chatId: string, title: string, detail: string | null): void {
+    const of = [eq(decisions.category, 'tool'), eq(decisions.title, title)]
+    const given = detail === null ? null : this.hides(chatId, detail)
+    for (const { id, aside } of this.#asideIn(chatId, given, null, ['open', 'left', 'allowed'], of))
+      if (aside) this.#setAside(id, { ...aside, state: 'used', at: Date.now() })
+  }
+
   /**
    * What stood on the list of the user, or was let by them, and goes on with this command or tool, which was let pass
    * since then: their ids, for `endAside` once it ended. `category`: only of this one, or, with `not`, of every other.
@@ -4191,34 +4213,54 @@ export class Store {
   }
 
   /**
-   * The steps of a task that Vecdo itself showed the user since a time, because they were left out although words of
-   * theirs may let them go on (`asks` of a notice): what each is, and where it was shown.
+   * The steps that Vecdo itself showed the user since a time, because they were left out (left-steps.ts), the oldest
+   * first: what each is, and where it was shown. `chatId`: those of this task, wherever they were shown. `shownIn`: those
+   * that were shown in this chat, of whichever task.
    */
-  shownSteps(chatId: string, since: number): ShownStep[] {
+  shownSteps(which: { chatId: string } | { shownIn: string }, since: number): ShownStep[] {
     const { chatId: bot } = this.getBot()
-    const places = [...new Set([chatId, bot])].filter((id) => id !== null)
+    const places = 'shownIn' in which ? [which.shownIn] : [which.chatId, bot].filter((id) => id !== null)
     const rows = this.#db
       .select({ chatId: events.chatId, seq: events.seq, at: events.at, event: events.event })
       .from(events)
       .where(
         and(
-          inArray(events.chatId, places),
+          inArray(events.chatId, [...new Set(places)]),
           gte(events.at, since),
           sql`${events.event} like ${'{"type":"notice"%'}`,
-          sql`json_extract(${events.event}, '$.asks') is not null`,
+          sql`(json_extract(${events.event}, '$.asks') is not null or json_extract(${events.event}, '$.steps') is not null)`,
         ),
       )
-      .orderBy(asc(events.seq))
+      .orderBy(asc(events.at), asc(events.seq))
       .all()
-    return rows.flatMap(({ event, ...place }) =>
-      event.type !== 'notice'
-        ? []
-        : (event.asks ?? []).flatMap((id) => {
-            const step = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
-            if (step?.chatId !== chatId) return []
-            return [{ ...place, id, title: step.title, detail: step.detail, folder: step.aside?.folder }]
-          }),
-    )
+    return rows.flatMap(({ event, ...place }) => {
+      if (event.type !== 'notice') return []
+      const { asks = [], steps = [] } = event
+      return [...new Set([...steps.map(({ id }) => id), ...asks])].flatMap((id) => {
+        const step = this.#db.select().from(decisions).where(eq(decisions.id, id)).get()
+        if (!step || ('chatId' in which && step.chatId !== which.chatId)) return []
+        const { chatId: ofChat, title, detail, aside } = step
+        return [{ ...place, id, ofChat, title, detail, folder: aside?.folder, asks: asks.includes(id) }]
+      })
+    })
+  }
+
+  /** Whether a chat says already that a step which it showed went on since (`did` of a notice). `after`: since this event. */
+  isToldDone(chatId: string, id: string, after: number): boolean {
+    const row = this.#db
+      .select({ seq: events.seq })
+      .from(events)
+      .where(
+        and(
+          eq(events.chatId, chatId),
+          gt(events.seq, after),
+          sql`${events.event} like ${'{"type":"notice"%'}`,
+          sql`${events.event} ->> '$.did.id' = ${id}`,
+        ),
+      )
+      .limit(1)
+      .get()
+    return row !== undefined
   }
 
   /** While the Decider thinks about a question that waits. */
@@ -5387,7 +5429,7 @@ export class Store {
       if (this.#wrote.size <= WROTE_CHATS) break
       this.#wrote.delete(old)
     }
-    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked', 'decision.answered']
+    const kinds = ['text.delta', 'turn.started', 'message.added', 'decision.asked', 'decision.answered', 'notice']
     const rows = this.#db
       .select({ seq: events.seq, turnId: events.turnId, event: events.event })
       .from(events)
@@ -5428,6 +5470,13 @@ export class Store {
       known.all = known.all.map((one) => (one.waits?.id === id ? { ...one, waits: { id, until: seq, theirs } } : one))
       // What an agent writes after it is told apart from what it wrote before it.
       known.goesOn = null
+      return
+    }
+    // What Vecdo shows them with a command of an agent in it is no word of theirs, and what they write next may answer it.
+    if (event.type === 'notice') {
+      if (!event.steps?.length && !event.asks?.length) return
+      known.goesOn = null
+      known.all.push({ seq, by: 'agent', text: event.text, steps: event.asks ?? [] })
       return
     }
     if (event.type !== 'turn.started' && event.type !== 'message.added') return

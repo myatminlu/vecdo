@@ -66,7 +66,7 @@ export function unguardedWords(projects: readonly Pick<Project, 'name' | 'access
  * words let it happen, and else it is left out.
  */
 export const LEFT_OUT_THEN =
-  'What cannot be undone happens only when you asked for it in your own words: production, releases, the main branch, and deleting what Vecdo cannot keep first. Else the agent leaves it out, goes on with the rest and tells you at the end. There is nothing to press. Passwords, sign-ins and money stay yours.'
+  'What cannot be undone happens only when you asked for it in your own words: production, releases, the main branch, and deleting what Vecdo cannot keep first. Else it is left out, the agent goes on with the rest, and Vecdo shows you the step once, with why. Mostly a “yes” is enough then. There is nothing to press. Passwords, sign-ins and money stay yours.'
 
 /**
  * What of it is done all the same, because the user does not want to be asked about it either way, like before a deploy
@@ -104,7 +104,7 @@ export const ON_NOW = {
   },
   words: {
     lead: 'Only when you write it yourself:',
-    text: 'production, releases, the main branch, and deleting what nothing brings back. Else the agent leaves it out, goes on and tells you at the end.',
+    text: 'production, releases, the main branch, and deleting what nothing brings back. Else it is left out, the agent goes on, and Vecdo shows you the step once, with why. Mostly a “yes” is enough then.',
   },
   yours: {
     lead: 'Still yours:',

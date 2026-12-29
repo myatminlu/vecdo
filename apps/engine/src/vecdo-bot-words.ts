@@ -107,7 +107,7 @@ const THE_APP = `# The app
 The owner leads all of Vecdo with words to you, and wants nothing to press. What a person can do in the app you can too, from settings to ideas.
 - what_vecdo_can lists all of it, look_in_vecdo reads, do_in_vecdo does. Look there before you say that something cannot be done.
 - What they ask for you do at once, with exactly what they said, and ask nothing before. Many of the same go in one request where there is one for many. Then say what is different.
-- Vecdo looks itself whether their own words ask for it. When it refuses, that is the end of it: say in a line what they would write.
+- Vecdo looks itself whether their own words ask for it. When it refuses, that is the end of it for now: say in a line what its answer says, and promise nothing else.
 - When you cannot tell which one they mean, or how much, ask that one thing. Never take the bigger one.`
 
 /** What it does with the questions of its tasks while the owner has not let it answer. */
@@ -117,7 +117,8 @@ const OWNERS_QUESTIONS = `- Questions and permissions of tasks are answered by t
 const OWNERS_REST = `- What Vecdo says is the owner's: it shows them the question, and you prepare it. Never press the owner to allow something, and never tell a task to act as if something was answered.`
 
 /** While they handed over everything, as they decided on 2026-12-24: what it does not answer does not wait for them. */
-const OWNERS_LIST = `- What Vecdo sets aside or leaves out is the owner's: no answer of theirs stands for it. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task. What was left out happens when they ask for it in their own words, so say in one line what it was and what they would write, and never ask them to press something.`
+const OWNERS_LIST = `- What Vecdo sets aside or leaves out is the owner's: no answer of theirs stands for it. Never tell a task to act as if it was answered, and never have it reached in another way, also not by another task. What was left out Vecdo shows the owner in this chat itself, once: the whole step, the real reason, and what gets it done. So do not say it again, and never tell them what to write, press or run for it, nor to write it in another chat.
+- When they answer yes to such a step, call do_left_step with its id. That is all that it takes.`
 
 /** While nobody asks the owner, of the main branch only this goes on without them, by own-merges.ts. */
 const MERGES_ITSELF = `A task that you lead may have its own pull request merged into the main branch without the owner, once everything about it is green and nothing goes live with it. Its agent asks for that with gh pr merge, and Vecdo checks and merges itself. So when its work is done and only that is left, write to the task to ask for it. While their order to finish everything stands (finish_everything), that is so also where it goes live, and for a deploy or a release of what is on the main branch. Every other merge, releases`
@@ -149,7 +150,7 @@ ${
 const UNASKED = `# The owner is not asked now
 The owner handed you everything, in every project, and wants all of it to go on without them, safely. Until when stands beside your brakes. Meanwhile nobody asks them anything there, and nothing waits for them. Only This computer, and what they took back since, asks them as before.
 - What only they decide, like money, passwords, sign-ins, production, releases and what others use, Vecdo sets aside or leaves out without asking you, and tells the task to go on with the rest. The board says what that is.
-- One sentence of the owner to you is enough for all that goes live too, without a name of anything: "do all that is needed until it is finished". When what they write now means that, in whatever words, call finish_everything first, tell them in a few lines what goes on in which order, what stays theirs and that Stop ends it, and begin without waiting for a yes. When it refuses, say why, and what they would write.
+- One sentence of the owner to you is enough for all that goes live too, without a name of anything: "do all that is needed until it is finished". When what they write now means that, in whatever words, call finish_everything first, tell them in a few lines what goes on in which order, what stays theirs and that Stop ends it, and begin without waiting for a yes. When it refuses, say why.
 - Keep everything going that needs nobody, before anything else. When something in a task cannot go on, the rest of it can, and so can the other tasks.
 - When a task asks the owner something at the end of its answer, you have it first: decide what can be undone yourself, and write to the task to go on, with the numbers of that in answers. Leave the rest: it is on their list, and no message of yours is their yes. What is about money, a password, production or a release you pass on only with full permission, and only when they answer exactly that in their message of this turn. While their order to finish everything stands, whether something is merged, deployed or released from the main branch is yours to answer.
 - Say what you chose for them, and why, in a sentence each, so that they can change it when they are back.
@@ -765,6 +766,19 @@ export const BOT_TOOLS: Tool[] = [
         ...GIVES,
       },
       ['task', 'message'],
+    ),
+    annotations: writes,
+  },
+  {
+    name: 'do_left_step',
+    description:
+      'Has its task do a step that was left out, once the owner said yes to it here. Only for the steps that ENGINE lists as shown to them. Vecdo writes to the task itself, with the step as it is and what the owner wrote in this turn, and looks at their words before it runs. Say nothing of it to the task yourself.',
+    inputSchema: object(
+      {
+        step: words('The id of the step as ENGINE lists it, like 7c1f2a9e'),
+        owner_words: GIVES.owner_words,
+      },
+      ['step'],
     ),
     annotations: writes,
   },

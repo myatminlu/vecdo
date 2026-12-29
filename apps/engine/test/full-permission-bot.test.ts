@@ -93,7 +93,7 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   await vi.waitFor(() => expect(wokenFor(world)).toEqual(['task.handed', 'task.finished']), PATIENTLY)
   // It reads that something was left out, of which kind, and no word of its agent.
   const told = world.botInputs().at(-1)?.text
-  expect(told).toMatch(new RegExp(`Left out this week, .* nobody is asked \\(${theirs.length}\\):`))
+  expect(told).toMatch(new RegExp(`Left out this week, .* \\(${theirs.length}\\)\\.`))
   expect(told).not.toContain(RELEASE)
 })
 
@@ -202,7 +202,7 @@ test('one that wants too much is paused by itself, and the bot works on with the
   const loop = await led('Loop', 'Go on')
   await has('Loop', 'paused')
   const why = expect.stringContaining('wanted more than 5 things in ten minutes that it may not do now')
-  expect((await eventsOf(loop.id)).at(-1)?.event).toMatchObject({ type: 'turn.paused', by: 'user', why })
+  expect(ofType(await eventsOf(loop.id), 'turn.paused')).toMatchObject([{ by: 'user', why }])
   expect(await decisions()).toEqual([])
   expect(await log('flood')).toHaveLength(1)
   // No trip wire of the bot itself: it did nothing wrong.
@@ -279,6 +279,12 @@ test('in a project with Full access it gets nothing outside the guard that it wo
   expect(existsSync(join(await folderOf(world, shop.workspaceId), 'report.txt'))).toBe(false)
   expect(ofType(await world.eventsOf(shop.id), 'notice')).toMatchObject([
     { text: expect.stringContaining('its agent tries it there first: echo made') },
+    {
+      steps: [
+        { detail: TOKEN, by: 'secret' },
+        { detail: command, by: 'terminal' },
+      ],
+    },
   ])
 })
 

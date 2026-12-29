@@ -693,7 +693,7 @@ export class OwnMerges {
       textAt: (path, side) => this.#github.textAt(repo, path, side === 'head' ? head : commit),
     })
     if (taken === null) return { live: why, tip, why: null, from, needed }
-    const takes = `${why} And ${taken} changes a database, and Vecdo cannot tell that it only adds something: data that is gone or written over no revert brings back, so your word to finish everything does not cover it. Write in its chat that you want exactly this.`
+    const takes = `${why} And ${taken} changes a database, and Vecdo cannot tell that it only adds something: data that is gone or written over no revert brings back, so your word to finish everything does not cover it.`
     return { live: null, tip, why: takes, from, needed }
   }
 

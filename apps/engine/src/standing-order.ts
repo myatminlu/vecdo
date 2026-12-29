@@ -122,12 +122,12 @@ export class StandingOrder {
       const no = this.#stoppedIn(chats)
       if (no !== null)
         return {
-          why: `You pressed Stop or said no there at ${clock(no)}, and your word for everything does not open that again. Name it to Vecdo Bot, or write in its chat, and it goes on.`,
+          why: `You pressed Stop or said no there at ${clock(no)}, and your word for everything does not open that again.`,
         }
     }
     if (!this.#isRead(order))
       return {
-        why: `You have written so much to Vecdo Bot since ${clock(order.at)} that Vecdo cannot be sure any more what of it still counts. Write once more that it finishes everything.`,
+        why: `You have written so much to Vecdo Bot since ${clock(order.at)} that Vecdo cannot be sure any more what of it still counts.`,
       }
     return order
   }
@@ -350,7 +350,7 @@ export class StandingOrder {
       return this.#first(
         turn.id,
         'The owner ordered that everything is finished, and that covers what goes out from the main branch alone, in a line of its own: a workflow of the repository without inputs, as "gh workflow run <its file> --repo <owner/name>", or a release, as "gh release create <version> --repo <owner/name> --target <the newest commit of the main branch> --notes …", which makes the tag too. When one of these does what is needed here, ask for that. When none does, leave this step out, go on with the rest and say so at the end.',
-        'Your word to finish everything covers a workflow or a release of the main branch, and this is another way. For this one write in its chat, or to Vecdo Bot, that you want it, with the name of the project.',
+        'Your word to finish everything covers only a workflow or a release of the main branch, and this is another way.',
       )
     try {
       const remote = await this.#workspaces.origin(workspaceId)

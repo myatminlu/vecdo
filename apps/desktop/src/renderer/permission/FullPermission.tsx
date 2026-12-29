@@ -146,8 +146,8 @@ export function TurnOn({
         </Point>
         <Point look="words">
           <b>Nothing to press.</b> Production, releases, the main branch and what nothing brings back happen only when
-          you asked for it in your own words. Else the agent leaves it out, goes on and tells you at the end.{' '}
-          {done && <b>{done}</b>}
+          you asked for it in your own words. Else the agent leaves it out and goes on, and Vecdo shows you the step
+          once, with why. Mostly a “yes” is enough then. {done && <b>{done}</b>}
         </Point>
         <Point look="done">
           <b>Everything is written down</b> in the Decision Box: what was done without asking, when and by which task.

@@ -1,0 +1,223 @@
+import {
+  type ChatEvent,
+  type Decision,
+  type DoneStep,
+  doneText,
+  type LeftStep,
+  leftOutText,
+  type Turn,
+} from '@vecdo/protocol'
+import type { ShownStep, Store } from './store.ts'
+import { clock } from './vecdo-bot-board.ts'
+import { inLine, shortId } from './vecdo-bot-lines.ts'
+import { isOwners, saidLast } from './whose-words.ts'
+
+// What was left out with full permission, told to the user once, by Vecdo itself, as they asked on 2026-12-29: they had
+// said yes to an agent, and to Vecdo Bot, and in the chat of a task, and each time heard another reason. So Vecdo shows
+// them the step itself, at the end of the turn that wanted it: the whole command as the engine read it, the real reason,
+// and the one way that gets it done (`DoneBy`). It shows it where they lead the work: in the chat of Vecdo Bot, for what
+// that leads, and else in the chat of the task. What they answer there counts for exactly that step, once
+// (`TheirWords.#shownTo`), and Vecdo Bot takes their yes to its task without a word of its own. What an attack on it would
+// try, and what stands against it:
+//
+// - An agent words what they say yes to. Nothing here is of an agent but the command itself, which is what would run: the
+//   title, the reason and the way are the engine's. What is too long to show whole, or has letters that nobody sees, takes
+//   no yes (`agent`).
+// - A yes to one step lets another one go on. Only the same line in the same folder of the same task counts, or the same
+//   pull request, whose commit is looked at anew.
+// - It asks again and again until they press on. Each step is shown once, and again only when words of theirs reached its
+//   task since, and it was left out all the same: then the reason is another one.
+// - Nothing of it calls them: while they handed over everything, it stands there until they come.
+
+/** How long a step that was shown counts, as the words of the user do in their-words.ts. */
+const SHOWN_MS = 7 * 24 * 60 * 60_000
+/** How many steps one message shows at most, the newest. The others the log has. */
+const MOST = 8
+/** How much of a command one message shows. A yes needs all of it. */
+const MOST_LETTERS = 2_000
+/** Letters that nobody sees, or that turn the others around. */
+const UNSEEN = /[\p{Cf}\p{Co}\p{Cn}\u2800\u3164\uffa0]|[^\P{Cc}\n\t]/u
+const TOO_LONG = 'It is too long to show you all of it.'
+const NOT_SEEN = 'It has letters that nobody sees.'
+
+/** With these an agent works no more in a turn. What the user stopped they know. */
+const ENDS: ReadonlySet<ChatEvent['event']['type']> = new Set(['turn.finished', 'turn.failed', 'turn.paused'])
+
+export class LeftSteps {
+  readonly #store: Store
+  readonly #now: () => number
+
+  constructor({ store, now = Date.now }: { store: Store; now?: (() => number) | undefined }) {
+    this.#store = store
+    this.#now = now
+  }
+
+  /** Every event that the engine has stored: at the end of a turn the user is shown what was left out in it. */
+  heard({ chatId, turnId, event }: ChatEvent): void {
+    if (!ENDS.has(event.type) || this.#store.getBot().chatId === chatId) return
+    const turn = this.#store.findTurn(turnId)
+    if (!turn) return
+    // Of what went on and hides how it ended nobody hears more than now.
+    for (const step of this.#store.shownSteps({ chatId }, this.#since())) this.#done(step, true)
+    this.#show(turn)
+  }
+
+  /** How something that was left out stands now: once it went on and has ended, the user hears it where they said yes. */
+  changed({ id, chatId, aside }: Decision): void {
+    if (aside?.state !== 'used' || aside.ended === undefined) return
+    const step = this.#store.shownSteps({ chatId }, this.#since()).findLast((one) => one.id === id)
+    if (step) this.#done(step, false)
+  }
+
+  /**
+   * The steps that were shown in a chat, that a yes there still counts for, and that were not done, the oldest first:
+   * each once, where it was shown last.
+   */
+  open(shownIn: string): ShownStep[] {
+    const those = this.#store
+      .shownSteps({ shownIn }, this.#since())
+      .filter(({ id, ofChat, asks }) => asks && this.#store.isLeftOut(id) && this.#store.fullPermissionIn(ofChat))
+    return those.filter((step, n) => !those.slice(n + 1).some((later) => isSame(later, step)))
+  }
+
+  #since(): number {
+    return this.#now() - SHOWN_MS
+  }
+
+  #show(turn: Turn): void {
+    const { chatId } = turn
+    if (!this.#store.fullPermissionIn(chatId)) return
+    const shown = this.#store.shownSteps({ chatId }, this.#since())
+    const left = this.#store
+      .asidesOf(chatId, ['left'])
+      .filter(({ aside }) => aside && aside.at >= turn.createdAt)
+      .filter((decision) => !this.#isTold(decision, shown))
+      .slice(-MOST)
+    const where = left.length > 0 ? this.#where(turn) : null
+    if (!where) return
+    const steps = left.map((decision) => this.#stepOf(decision))
+    const asks = steps.flatMap(({ id, by }) => (by === 'words' ? [id] : []))
+    const askedToo = asks.length > 0 && this.#isAskedToo(where.chatId, asks)
+    const text = leftOutText(steps, askedToo)
+    this.#store.append(where, { type: 'notice', text, steps, asks, ...(askedToo ? { askedToo } : {}) })
+  }
+
+  /** Whether an agent asks the user something there that a "yes" alone may answer as well. */
+  #isAskedToo(chatId: string, asks: string[]): boolean {
+    const seq = Number.MAX_SAFE_INTEGER
+    const then = [...this.#store.wroteBefore(chatId, seq), { seq, by: 'agent' as const, text: '', steps: asks }]
+    return saidLast(then)?.shown?.isClear !== true
+  }
+
+  /** Where the user leads this work: with Vecdo Bot, unless they wrote in the chat of the task in this turn themselves. */
+  #where(turn: Turn): Turn | null {
+    const { chatId: bot } = this.#store.getBot()
+    const isHere = this.#store.eventsOf(turn.id).some(({ event }) => isOwners(event))
+    if (isHere || bot === null || !this.#store.ledByBot(turn.chatId)) return turn
+    return this.#store.findChat(bot)?.lastTurn ?? turn
+  }
+
+  /** Whether the user was shown this already, and nothing that they wrote reached its task since then and before it. */
+  #isTold({ chatId, title, detail, aside }: Decision, shown: readonly ShownStep[]): boolean {
+    const last = shown.findLast((one) => isSame(one, { ofChat: chatId, title, detail, folder: aside?.folder }))
+    if (!last || !aside) return false
+    const written = [
+      ...this.#store.ownerWords(chatId, 1),
+      ...this.#store.passedOn(chatId, last.at).filter(({ at }) => at > last.at),
+    ].map(({ at }) => at)
+    return !written.some((at) => at > last.at && at <= aside.at)
+  }
+
+  #stepOf({ id, chatId, title, detail, aside, bot, doneBy }: Decision): LeftStep {
+    const isLong = (detail?.length ?? 0) > MOST_LETTERS
+    const isUnseen = UNSEEN.test(detail ?? title)
+    // All of it has to be seen by who says yes to it.
+    const takesNoYes = doneBy === 'words' && (isLong || isUnseen || this.#store.teachesOf(id)?.cut === true)
+    const why = [aside?.why ?? bot?.left ?? '', takesNoYes && (isUnseen ? NOT_SEEN : TOO_LONG)].filter(Boolean)
+    return {
+      ...{ id, chatId, ...this.#whose(chatId), title: inLine(title, 200) },
+      detail:
+        detail && isLong ? `${detail.slice(0, MOST_LETTERS)}… (${detail.length - MOST_LETTERS} more letters)` : detail,
+      ...(aside?.folder ? { folder: aside.folder } : {}),
+      why: why.join(' '),
+      by: takesNoYes ? 'agent' : (doneBy ?? 'agent'),
+    }
+  }
+
+  #whose(chatId: string): Pick<LeftStep, 'workspaceId' | 'task' | 'project'> {
+    const { id: workspaceId, name, projectId } = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
+    const project = this.#store.getProject(projectId).name
+    return { workspaceId, task: inLine(name, 80), project: inLine(project, 80) }
+  }
+
+  /** Tells what became of a step that was shown, once, in the chat where it was. `isOver`: its turn has ended. */
+  #done({ id, ofChat, chatId, seq, at, title, detail }: ShownStep, isOver: boolean): void {
+    const { aside } = this.#store.getDecision(id)
+    if (aside?.state !== 'used' || (aside.ended === undefined && !isOver)) return
+    const { lastTurn } = this.#store.getChat(chatId)
+    if (!lastTurn || this.#store.isToldDone(chatId, id, seq)) return
+    // As the log has it: by whose word it went on, and what was kept of it first.
+    const ran = this.#store
+      .passedByWords(at)
+      .find((one) => one.chatId === ofChat && one.title === title && (one.detail ?? '').startsWith(beginOf(detail)))
+    const did: DoneStep = {
+      ...{ id, chatId: ofChat, ...this.#whose(ofChat), title: inLine(title, 200), detail },
+      ...{ ended: aside.ended ?? null, byWords: ran !== undefined },
+      ...(ran?.backupId ? { backupId: ran.backupId } : {}),
+    }
+    this.#store.append(lastTurn, { type: 'notice', text: doneText(did), did })
+  }
+}
+
+/** The log keeps only the beginning of a long command. */
+const beginOf = (detail: string | null) => (detail ?? '').slice(0, 1_000)
+
+const isSame = (
+  one: Pick<ShownStep, 'ofChat' | 'title' | 'detail' | 'folder'>,
+  other: Pick<ShownStep, 'ofChat' | 'title' | 'detail' | 'folder'>,
+): boolean =>
+  one.ofChat === other.ofChat &&
+  one.title === other.title &&
+  one.detail === other.detail &&
+  (one.folder ?? null) === (other.folder ?? null)
+
+/**
+ * The steps that the user may say yes to, for Vecdo Bot: which there are and how it hands their yes on, without a word of
+ * what they do. That is the text of an agent, and the bot reads it with read_task where it has to.
+ */
+export function stepsForBot(store: Store, steps: readonly ShownStep[]): string {
+  if (steps.length === 0) return ''
+  const newest = Math.max(...steps.map(({ seq }) => seq))
+  const lines = steps.map(({ id, ofChat, seq, at, title }) => {
+    const { name, projectId } = store.getWorkspace(store.getChat(ofChat).workspaceId)
+    const project = store.getProject(projectId).name
+    return `- step ${shortId(id)}, shown at ${clock(at)}: "${inLine(title.replace(/\?$/, ''), 120)}" in ${shortId(ofChat)} "${inLine(name, 70)}" · ${inLine(project, 40)}${seq === newest ? ' (in the newest message)' : ''}`
+  })
+  return [
+    'Vecdo showed the owner in this chat what these tasks could not do without them, each with its whole command, the reason, and that a yes here is enough. When what they write now, or wrote since then, says yes to one, call do_left_step with its id, for each that they mean, and with nothing else: Vecdo tells its task, with their words and none of yours. A yes that says nothing more is one to all steps of the newest message, and to no other, unless you asked them something else beside it. "Not yet", a question, or a yes to something else is no yes. When you cannot tell which one they mean, ask that.',
+    ...lines,
+  ].join('\n')
+}
+
+/** What the task is told when the user said yes to a step of it, in the name of Vecdo Bot and in words of the engine. */
+export function stepWords({ title, detail, folder }: Pick<ShownStep, 'title' | 'detail' | 'folder'>): string {
+  const what = [title, ...(detail ? [detail] : [])].join('\n').replace(/\r\n?|\n/g, '\n> ')
+  return `This step of yours was left out, and Vecdo, the app, showed it to the user in the chat of Vecdo Bot as it stands here. What stands above is their answer to it:
+
+> ${what}
+${folder ? `\nIt was to run in the folder ${folder} of the task.` : ''}
+Where their words say yes to it, do exactly this again now, in the same way as you wanted it then: the same tool, the same command, the same folder, and nothing else in the line. Vecdo reads their words itself and lets it go on once. Where they do not mean it, or it does not fit any more, leave it and say so. Then go on with what is left.`
+}
+
+/** The same for the agent of a task in whose own chat Vecdo showed the steps, before what the user writes there. */
+export function stepsForAgent(steps: readonly ShownStep[]): string {
+  if (steps.length === 0) return ''
+  const lines = steps.map(
+    ({ title, detail }) => `- ${title}${detail ? `: ${detail.replace(/\r\n?|\n/g, '\n  ')}` : ''}`,
+  )
+  return `(Vecdo, the app: under your last answer the user was shown what was left out, each step with its command as it stands here, and that a yes in this chat is enough for it:
+${lines.join('\n')}
+When what they write below says yes to one of these, do exactly that again first, as it stands: Vecdo reads their words itself and lets it go on once. When it says no, not yet, or something else, leave it.)
+
+`
+}

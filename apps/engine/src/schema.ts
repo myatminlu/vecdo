@@ -14,6 +14,7 @@ import type {
   Decision,
   DecisionCategory,
   DecisionOption,
+  DoneBy,
   FailureReason,
   FoundChat,
   News,
@@ -491,7 +492,8 @@ export const passed = sqliteTable(
  * long, so they do not say all of it. By both the engine tells what the user let its task do from their list (let-do.ts),
  * and Vecdo Bot allows nothing that is cut. `tried`: how a command ended in the guard before it was asked to run outside
  * of it (tried.ts), which teaches nothing and is told with the question. `dropped`: the step that the user took off their
- * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts).
+ * list and that this is too, in other words, by its id, as the engine found it (own-merges.ts). `doneBy`: what gets it
+ * done that is left out with full permission (left-steps.ts), which teaches nothing either.
  */
 export interface Teaches {
   parts: { category: DecisionCategory; title: string; covers: string }[]
@@ -501,6 +503,7 @@ export interface Teaches {
   cut?: true
   tried?: TriedInGuard
   dropped?: string
+  doneBy?: DoneBy
 }
 
 /**

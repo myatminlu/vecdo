@@ -95,7 +95,7 @@ export const CLASSES: Record<DecisionCategory, (part: Part) => Judged> = {
   tool: ({ tool }) => tool ?? C('Vecdo cannot tell what this tool changes.'),
   guard: ({ unguarded }) =>
     unguarded
-      ? C('The task works in the minimum guard already, and only you let something run without any.')
+      ? C('The task works in the minimum guard already, and Vecdo Bot lets nothing run without a guard.')
       : A('One command, once, in the minimum guard.'),
   push: ({ own, why }) =>
     own

@@ -29,6 +29,7 @@ import type { Computer } from './computer.ts'
 import { timeOf } from './follow-ups.ts'
 import { repositoryOf } from './github.ts'
 import { type InTheirPlace, NotInTheirPlace } from './in-their-place.ts'
+import { type LeftSteps, stepWords } from './left-steps.ts'
 import { type Main, mainOf, managesOf, membersOf, notByBot } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import { eachOnce, messageWith, writtenIn } from './passed-on.ts'
@@ -125,6 +126,7 @@ export class BotTools {
   readonly #app: Pick<BotApp, 'list' | 'look' | 'do' | 'open'>
   readonly #place: Pick<InTheirPlace, 'do'>
   readonly #order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
+  readonly #steps: Pick<LeftSteps, 'open'>
   readonly #now: () => number
   readonly #making = new Set<Making>()
 
@@ -146,6 +148,8 @@ export class BotTools {
     place: Pick<InTheirPlace, 'do'>
     /** Their order to finish everything. */
     order: Pick<StandingOrder, 'give' | 'end' | 'forTask'>
+    /** What was left out and shown to them, to which they may say yes. */
+    steps: Pick<LeftSteps, 'open'>
     now?: (() => number) | undefined
   }) {
     this.#bot = parts.bot
@@ -162,6 +166,7 @@ export class BotTools {
     this.#app = parts.app
     this.#place = parts.place
     this.#order = parts.order
+    this.#steps = parts.steps
     this.#now = parts.now ?? Date.now
   }
 
@@ -248,6 +253,8 @@ export class BotTools {
         return this.#cards.prepare(caller.turn, text('kind'), args.values)
       case 'message_task':
         return this.#message(caller.turn, this.#task(text('task')), text('message'), gives, numbersIn(args.answers))
+      case 'do_left_step':
+        return this.#doLeftStep(caller.turn, text('step'), gives.words)
       case 'stop_task':
         return this.#stop(caller.turn, this.#task(text('task')), text('why'))
       case 'switch_tasks':
@@ -993,6 +1000,28 @@ export class BotTools {
    */
   #isTheirs = ({ chat }: Task): boolean => !this.#bot.leads(chat.id)
 
+  /**
+   * Takes the yes of the user to a step that Vecdo showed them (left-steps.ts) to the task that wanted it, as the owner
+   * asked on 2026-12-29: they answer once, here. The message is one of the engine, with the step as it is and the words of
+   * the user, and has no word of the bot in it, so nothing that the bot read comes with it. Whether these words let the
+   * step go on is looked at when the task comes to it (their-words.ts).
+   */
+  #doLeftStep(turn: Turn, which: string, words: readonly string[]): Promise<string> {
+    const id = which.trim().toLowerCase()
+    const [step, another] = id.length < 8 ? [] : this.#steps.open(turn.chatId).filter((one) => one.id.startsWith(id))
+    if (!step || another)
+      throw new BotRefused(
+        'There is no such step that the owner was shown here and that still waits for a yes. ENGINE lists those that there are, each with its id.',
+      )
+    if (!this.#passes(turn, words).some(({ at }) => at > step.at))
+      throw new BotRefused(
+        'The owner wrote nothing to you since Vecdo showed them this step, so there is no yes of theirs to it yet.',
+      )
+    const gives = { skills: [], files: [], words: [...words] }
+    return this.#message(turn, this.#task(step.ofChat), stepWords(step), gives, [], null, true)
+  }
+
+  /** `ofVecdo`: the engine wrote it, and it has nothing in it that the bot read. */
   async #message(
     turn: Turn,
     { workspace, chat }: Task,
@@ -1000,6 +1029,7 @@ export class BotTools {
     gives: Gives,
     answers: number[] | null,
     found: string | null = null,
+    ofVecdo = false,
   ): Promise<string> {
     const { skills, files } = gives
     const told = words && this.#withSkills(words, skills, workspace.path)
@@ -1024,7 +1054,7 @@ export class BotTools {
     if (asked && asked.theirs.length > 0) {
       const now = JSON.stringify([asked.turnId, asked.asks])
       // Looking at their words took a while, so all of it is looked at anew before it is sent.
-      const again = () => this.#message(turn, this.#task(chat.id), words, gives, answers, now)
+      const again = () => this.#message(turn, this.#task(chat.id), words, gives, answers, now, ofVecdo)
       if (found === null) return this.#answersFor(turn, asked, told, again)
       if (found !== now)
         throw new BotRefused(`"${workspace.name}" asks something else now. Look at it again with read_task.`)
@@ -1032,7 +1062,7 @@ export class BotTools {
     const isOpen = (n: number) => !asked?.answered.has(n) && !asked?.dropped.has(n)
     const message = told + (asked ? staysNote(asked.asks.filter((_, n) => isOpen(n + 1))) : '')
     const last = chat.lastTurn
-    const said = `"${inLine(words, 100)}"`
+    const said = ofVecdo ? 'what the owner answered to a step that was left out' : `"${inLine(words, 100)}"`
     const given = this.#handsOn(files)
     const passes = this.#passes(turn, gives.words)
     const isTheirs = this.#isTheirs({ workspace, chat })
@@ -1052,7 +1082,7 @@ export class BotTools {
       }
       const work = () => {
         // It takes a place of nobody: the owner wants it now, as if they had written there.
-        this.#tells(chat.id)
+        if (!ofVecdo) this.#tells(chat.id)
         this.#start(params, passes)
       }
       // The check reads all that the task would be told, and of a file only what it is called.
@@ -1070,7 +1100,7 @@ export class BotTools {
       }
       this.#bot.noteAction('tell', `Wrote to "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
-      this.#tells(chat.id)
+      if (!ofVecdo) this.#tells(chat.id)
       const { accountId, model, effort } = last
       const params = { id: randomUUID(), chatId: chat.id, accountId, model, effort, text: message, ...given }
       this.#start(params, passes)
@@ -1090,7 +1120,7 @@ export class BotTools {
         throw new BotRefused(pausedNote(`"${workspace.name}"`))
       this.#bot.noteAction('again', `Went on with "${inLine(workspace.name, 80)}": ${said}`, chat.id)
       if (asked) this.#bot.noteAsks(chat.id, asked)
-      this.#tells(chat.id)
+      if (!ofVecdo) this.#tells(chat.id)
       const params = { id: randomUUID(), chatId: chat.id, accountId: account.id, model, effort }
       this.#start({ ...params, text: message, ...given }, passes)
       tellMain()

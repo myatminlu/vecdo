@@ -2,25 +2,28 @@ import { resolve } from 'node:path'
 import type { Passed, TextChip, Turn } from '@vecdo/protocol'
 import { answerSubject, wordsSubject, writerOf } from '@vecdo/protocol'
 import type { Checker } from './checker.ts'
-import type { Critical } from './full-permission.ts'
+import { type Critical, DONE_BY } from './full-permission.ts'
+import { repositoryOf } from './github.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
+import { plainYes } from './plain-yes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
 import { endOf } from './steps.ts'
-import type { Store } from './store.ts'
+import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import {
+  answeredFor,
   answersTo,
   isToAnother,
-  NOBODY_KNOWS,
   ownWords,
   quoted,
   TO_ANOTHER,
   typedBy,
   type Whose,
   whoseWords,
+  yesTo,
 } from './whose-words.ts'
 
 // With full permission nobody presses anything, as the owner asked on 2026-12-26: what only they decide is done when they
@@ -64,10 +67,9 @@ import {
 // Never by words: passwords, sign-ins and money, which only a person does, what would run where nothing holds it, what
 // Vecdo cannot read, and what would answer as them.
 
-/** What the words of the user may ask for. */
-const BY_WORDS: ReadonlySet<Critical> = new Set(['deploy', 'publish', 'main', 'unkept', 'send'])
-const mayGo = ({ kinds, outside }: TheirStep): boolean =>
-  kinds.length > 0 && kinds.every((kind) => BY_WORDS.has(kind) || (kind === 'outside' && outside !== undefined))
+/** Whether the words of the user may ask for a step at all, by all that only they decide in it (`DONE_BY`). */
+export const mayGo = ({ kinds, outside }: Pick<TheirStep, 'kinds' | 'outside'>): boolean =>
+  kinds.length > 0 && kinds.every((kind) => DONE_BY[kind] === 'words' || (kind === 'outside' && outside !== undefined))
 
 /** How long words stand, as in in-their-place.ts. */
 const STANDS_MS = 7 * 24 * 60 * 60_000
@@ -81,6 +83,10 @@ const NO_MS = 10 * 60_000
 const SHOWN_REFUSED = 10
 /** How long the check hears of a step that it let go on although the log has it not yet: then it runs, or it does not. */
 const GOES_MS = 60_000
+/** How long a yes stands to a step that Vecdo had shown: its task does it now, or has to get something ready first. */
+const YES_MS = 24 * 60 * 60_000
+/** Who says yes so soon after a step came up was answering what stood there before. */
+const READ_MS = 3_000
 /** How much the check reads of what the agent was given to do, and of what an agent said before their words. */
 const WORK = 1_000
 const ANSWER = 1_500
@@ -133,6 +139,11 @@ interface Said extends Whose {
   answers?: string | null
   /** Vecdo had shown them exactly this step where they wrote it, and asked for their answer. */
   isShown?: boolean
+  /**
+   * They only said yes, right after Vecdo had shown them steps and asked for that. `this`: exactly this step was among
+   * them. `others`: it was not. `tooSoon`: they cannot have read it by then.
+   */
+  yesTo?: 'this' | 'others' | 'tooSoon' | undefined
 }
 
 /** From when on the words of the user count for a step. */
@@ -251,6 +262,11 @@ export class TheirWords {
     // The newest says best what is missing. Without one that may count nobody is asked.
     if (!against.includes(null)) return { why: against.at(-1) ?? '' }
     const done = this.#doneBy(chatId, written)
+    // A yes to exactly this, where Vecdo had said that it is enough: nobody thinks about that once more.
+    if (newest.yesTo === 'this' && against.at(-1) === null && this.#now() - newest.at < YES_MS) {
+      const why = this.#wasDone(chatId, step, newest, { counts, done })
+      return why === null ? { words: newest.text.trim(), at: newest.at } : { why }
+    }
     const { outside } = counts
     const key = JSON.stringify([chatId, step.line, step.folder ?? null, said.at(-1)?.id, outside?.last ?? 0])
     const before = this.#refused.get(key)
@@ -275,7 +291,7 @@ export class TheirWords {
       this.#own(turn),
     )
     const asks = check.says === 'yes' ? written.find(({ id }) => id === check.from) : undefined
-    const missing = asks ? (whyNot(asks) ?? this.#wasDone(step, asks, done)) : null
+    const missing = asks ? (whyNot(asks) ?? this.#wasDone(chatId, step, asks, { counts, done })) : null
     if (asks && missing === null) return { words: asks.text.trim(), at: asks.at }
     const why = asks
       ? (missing ?? '')
@@ -287,13 +303,26 @@ export class TheirWords {
   }
 
   /**
-   * Of a command of which nobody can tell what it changes, their words let it run once, however it ended, and not again
-   * until they write that again: whether once is enough the check would only guess there.
+   * What their words let run once and no more, where the check would only guess whether once is enough: a command of which
+   * nobody can tell what it changes, however it ended, until they write that again, and a step that they only agreed to
+   * where Vecdo had shown it, unless that failed.
    */
-  #wasDone({ outside, line }: TheirStep, asks: Said, done: readonly Passed[]): string | null {
-    if (outside !== 'exactly') return null
-    const before = done.find(({ detail, at }) => at >= asks.at && isKept(detail, line))
-    return before ? `It ran at ${clock(before.at)} by what you wrote, and your words let it run once.` : null
+  #wasDone(
+    chatId: string,
+    step: TheirStep,
+    asks: Said,
+    { counts, done }: { counts: Counts; done: Passed[] },
+  ): string | null {
+    const before = done.filter(
+      ({ chatId: of, detail, at }) => of === chatId && at >= asks.at && isKept(detail, step.line),
+    )
+    if (step.outside === 'exactly' && before[0])
+      return `It ran at ${clock(before[0].at)} by what you wrote, and your words let it run once.`
+    // Words that ask for it by themselves too may ask for it again and again, as the check reads them.
+    const isYes = asks.yesTo === 'this' || (asks.isShown && whyItCounts({ ...asks, isShown: false }, counts) !== null)
+    if (!isYes) return null
+    const ran = before.find((one) => this.#endOf(one, done) !== 'failed')
+    return ran ? `It ran at ${clock(ran.at)} because you said yes to it, and a yes lets it run once.` : null
   }
 
   /** From when on their words count for a step of a task. */
@@ -343,11 +372,12 @@ export class TheirWords {
    * answered says it where their own words name none. Vecdo itself is no other one, because that is what the app is called.
    */
   #aboutAnother(one: Said, { projectId, tasks }: Target): string | null {
-    if (one.chatId !== this.#store.getBot().chatId || one.isShown) return null
+    if (one.chatId !== this.#store.getBot().chatId) return null
     const projects = this.#store.listProjects().filter(({ name }) => name.trim().length >= 3)
     const refs = (one.chips ?? []).flatMap(({ ref }) => (ref ? [ref] : []))
     if (refs.some(({ id }) => id === projectId || tasks.includes(id))) return null
-    for (const text of [namedIn(one), one.answers ?? '']) {
+    // After Vecdo showed them the step itself, what an agent wrote before that says nothing of what they mean.
+    for (const text of [namedIn(one), (one.isShown ? null : one.answers) ?? '']) {
       const said = withDigits(text)
       const about = projects.filter(({ id, name }) => namePattern(name).test(said) || refs.some((ref) => ref.id === id))
       if (about.some(({ id }) => id === projectId)) return null
@@ -399,7 +429,7 @@ export class TheirWords {
    * answered to questions of its agents. Of what they wrote only what an app of theirs signed. Of an `order` that covers
    * the step, all that they wrote to the bot since then, however long ago that was.
    */
-  #said(chatId: string, step: Pick<TheirStep, 'order' | 'line' | 'folder'>): Said[] {
+  #said(chatId: string, step: Pick<TheirStep, 'order' | 'line' | 'folder' | 'named'>): Said[] {
     const { order } = step
     const isNow = ({ at }: { at: number }) => this.#now() - at < STANDS_MS || (order && at >= order.at)
     const { chatId: bot } = this.#store.getBot()
@@ -424,7 +454,7 @@ export class TheirWords {
             chatId: id,
             isToAnother: isToAnother(this.#store, { chatId: id, seq: one.seq }, chatId),
             isHere: id === chatId || (id === bot && passed.get(one.seq) === true),
-            isShown: shown.some((at) => at.chatId === id && at.seq < one.seq),
+            ...this.#afterShown({ ...one, chatId: id }, shown),
           })),
         ...this.#answersIn(id)
           .filter(isNow)
@@ -437,14 +467,34 @@ export class TheirWords {
    * Where Vecdo itself had shown them exactly this step, with the command and its places as they stand in it, and asked
    * for their answer (left-steps.ts). Of a merge the pull request is enough, as each commit of it is looked at anew.
    */
-  #shownTo(chatId: string, { line, folder }: Pick<TheirStep, 'line' | 'folder'>): { chatId: string; seq: number }[] {
-    const pull = pullOf(line)
+  #shownTo(chatId: string, { line, folder = null, named }: Pick<TheirStep, 'line' | 'folder' | 'named'>): ShownStep[] {
+    const merge = mergeOf(line)
+    // Without a repository in the line it is that of the project, which their-merges.ts found of this one.
+    const isOfProject = named !== undefined && !named?.repo
     const said = this.#store.hides(chatId, line)
-    return this.#store.shownSteps(chatId, this.#now() - STANDS_MS).filter(({ title, detail, folder: at }) => {
-      if (pull !== null && detail !== null && pullOf(detail) === pull) return true
-      const isSame = isKept(detail, said) || isKept([title, detail ?? ''].join('\n').trim(), said)
-      return isSame && (at ?? null) === (folder ?? null)
+    return this.#store.shownSteps({ chatId }, this.#now() - STANDS_MS).filter((step) => {
+      const { title, detail, asks } = step
+      if (!asks) return false
+      const isHere = (step.folder ?? null) === folder
+      const shown = merge && detail !== null ? mergeOf(detail) : null
+      if (merge && shown?.number === merge.number)
+        return shown.repo === null ? isHere && isOfProject : shown.repo === merge.repo
+      return isHere && (isKept(detail, said) || isKept([title, detail ?? ''].join('\n').trim(), said))
     })
+  }
+
+  /** What a message is to a step that Vecdo may have shown them where they wrote it, as `shown` says (`#shownTo`). */
+  #afterShown(
+    { chatId, seq, at, text }: { chatId: string; seq: number; at: number; text: string },
+    shown: readonly ShownStep[],
+  ): Pick<Said, 'isShown' | 'yesTo'> {
+    const before = shown.filter((step) => step.chatId === chatId && step.seq < seq)
+    const isShown = before.some((step) => at - step.at >= READ_MS)
+    const steps = plainYes(text) === null ? [] : yesTo(answersTo(this.#store, { chatId, seq, at }), text)
+    if (steps.length === 0) return { isShown }
+    const those = before.filter(({ id }) => steps.includes(id))
+    if (those.length === 0) return { isShown, yesTo: 'others' }
+    return { isShown, yesTo: those.some((step) => at - step.at >= READ_MS) ? 'this' : 'tooSoon' }
   }
 
   /** The words of agents in a message, which never change, told apart (whose-words.ts). */
@@ -489,12 +539,14 @@ export class TheirWords {
    * What an agent had said when they wrote their newest words, which may only be "yes". Only its text: a step that it
    * wanted and that nobody was asked about is nothing that they answered.
    */
-  #answered({ chatId, seq, at, isToAnother: another }: Said): { text: string | null; facts: string[] } {
+  #answered(one: Said): { text: string | null; facts: string[] } {
+    const { chatId, seq, at, isToAnother: another } = one
     // Their answer to a question itself has that beside it, and what another task said is nothing for this one.
     if (seq === undefined || another) return { text: null, facts: [] }
     const said = answersTo(this.#store, { chatId, seq, at })
-    if (!said) return { text: null, facts: [NOBODY_KNOWS] }
-    return { text: said.text ? withoutSecrets(said.text).trim().slice(-ANSWER) : null, facts: [] }
+    // Of a step that was shown to them `#shownFacts` says what a yes is about, and here is what an agent wrote besides.
+    const { text, facts } = answeredFor(said && one.isShown ? { text: said.text } : said, one.own)
+    return { text: text ? withoutSecrets(text).trim().slice(-ANSWER) : null, facts }
   }
 
   #facts(
@@ -541,7 +593,7 @@ export class TheirWords {
           ]
         : []),
       ...this.#toBotFacts(chatId, written),
-      ...this.#shownFacts(written, step),
+      ...this.#shownFacts(chatId, written, step),
       ...(unnamed.length > 0
         ? [
             `The owner's newest words do not name these parts of the step, which are not the task's own: ${unnamed.map(({ text }) => named(text)).join(', ')}. The answer is "yes" only when it is plain that they meant exactly these.`,
@@ -578,13 +630,31 @@ export class TheirWords {
     ]
   }
 
-  /** That Vecdo had shown them exactly this step before some of these words, so that a "yes" may be about it. */
-  #shownFacts(written: Said[], { line }: TheirStep): string[] {
+  /**
+   * That Vecdo had shown them exactly this step before some of these words, so that a "yes" may be about it: with what
+   * else it showed them in the same message, and since then, which a bare "yes" is about as well, or instead.
+   */
+  #shownFacts(chatId: string, written: Said[], step: TheirStep): string[] {
     const after = written.filter(({ isShown }) => isShown)
-    if (after.length === 0) return []
-    const pull = pullOf(line)
+    const last = this.#shownTo(chatId, step).at(-1)
+    if (after.length === 0 || !last) return []
+    const pull = pullOf(step.line)
+    const all = this.#store.shownSteps({ shownIn: last.chatId }, this.#now() - STANDS_MS).filter(({ asks }) => asks)
+    const together = all.filter(({ seq, id }) => seq === last.seq && id !== last.id).length
+    const newest = Math.max(...written.flatMap((one) => (one.chatId === last.chatId ? [one.seq ?? 0] : [])))
+    const later = new Set(all.filter(({ seq }) => seq > last.seq && seq < newest).map(({ id }) => id)).size
     return [
-      `Vecdo, the app, had shown the owner ${pull === null ? 'exactly this step' : `the merge of pull request #${pull}`} where they wrote, with the command as it is, said why it was not done, and asked them to answer there. The messages after that are those of ${after.map(({ at }) => clock(at)).join(', ')}. A clear yes among them that can be meant for it asks for it, also when it names nothing else. "Not yet", "only the first", a question, or a yes to something else does not.`,
+      `Vecdo, the app, had shown the owner ${pull === null ? 'exactly this step' : `the merge of pull request #${pull}`} at ${clock(last.at)} where they wrote, with the command as it is and why it was not done, and asked them to answer there. The messages after that are those of ${after.map(({ at }) => clock(at)).join(', ')}. A clear yes among them that can be meant for it asks for it, also when it names nothing else. "Not yet", "only the first", a question, or a yes to something else does not.`,
+      ...(together > 0
+        ? [
+            `The same message showed ${together === 1 ? 'one more step' : `${together} more steps`} that waited for their yes. A yes without more is one to all of these.`,
+          ]
+        : []),
+      ...(later > 0
+        ? [
+            `After it Vecdo showed them ${later === 1 ? 'another step' : `${later} other steps`} there that waited for their yes, before their newest words. A yes that says nothing more is about what was shown last, and not about this one.`,
+          ]
+        : []),
     ]
   }
 
@@ -729,13 +799,16 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // The code that such a line runs, or brings there, may be another one by now.
   if (exactly !== null && isOlder) return `${read} may have changed what this command does.`
   if (runs !== null && isOlder) return `${read} may have changed ${runs}, which can be run where it goes.`
-  // They saw the line itself, with all that it names.
-  if (one.isShown) return null
   const other = about(one)
   if (other !== null) return `You wrote that about ${other}, so it asks for nothing here.`
   if (one.isToAnother && !namesOnly(one)) return 'You wrote that as a reply to another task, so it counts for that one.'
-  if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`
   if (orders.all.includes(one.id) && !names(one)) return 'Your word to finish everything does not cover this step.'
+  if (one.yesTo === 'others') return 'You said yes to what Vecdo had shown you last, and this was not among that.'
+  if (one.yesTo === 'tooSoon')
+    return 'You said yes in the moment in which Vecdo showed you this, so that may have been to something else.'
+  // They saw the line itself, with all that it names.
+  if (one.isShown) return null
+  if (only && !only.names(one)) return `It is not of this task, and your words do not name ${only.what}.`
   const said = saidIn(one)
   if (exactly !== null && !hasLine(said, exactly))
     return 'Vecdo cannot tell what it changes there, so only words that have this very command count.'
@@ -767,6 +840,19 @@ function hasLine(text: string, line: string): boolean {
       return true
   }
   return false
+}
+
+/**
+ * The pull request that a line merges, and its repository where the line says it. Whether it does nothing else, and names
+ * each only once, their-merges.ts has seen before anybody looks at words for it.
+ */
+function mergeOf(line: string): { number: number; repo: string | null } | null {
+  const number = pullOf(line)
+  if (number === null) return null
+  const [, address] = /^gh pr merge (https?:\/\/\S+)\/pull\//.exec(line.trim()) ?? []
+  const [, option] = /\s(?:--repo|-R)(?:=|\s+)["']?([^\s"']+)/.exec(line) ?? []
+  const of = address ?? option
+  return { number, repo: of === undefined ? null : (repositoryOf(of) ?? of).toLowerCase() }
 }
 
 /** The pull request that a line merges, by its number. */

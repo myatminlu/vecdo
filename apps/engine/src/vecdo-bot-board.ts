@@ -402,7 +402,7 @@ function leftOutLines(board: BotBoard): string[] {
     return `- ${shortId(chatId)} "${inLine(name, 70)}" · ${inLine(project, 40)}: of the kind "${category}"${often}${own ? ', in a task of their own' : ''}`
   })
   return [
-    `Left out this week, because no words of the owner ask for it, and nobody is asked (${left.length}):`,
+    `Left out this week, because no words of the owner ask for it (${left.length}). Vecdo shows them each itself, with why, so do not tell it again:`,
     ...lines,
     ...more,
   ]

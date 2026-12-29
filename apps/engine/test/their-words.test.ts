@@ -17,6 +17,7 @@ import {
   afterTurns,
   leftRows,
   listOf,
+  MINUTE,
   PATIENTLY,
   RAN,
   type Script,
@@ -85,11 +86,12 @@ function setup({
   /** Where the messages of theirs stand in the chat of the bot that it passed on to the task. */
   passes = [] as number[],
   /** What Vecdo itself had shown them of the task, and where. */
-  shown = [] as { chatId: string; seq: number; title: string; detail: string | null; folder?: string }[],
+  shown = [] as { chatId: string; seq: number; title: string; detail: string | null; folder?: string; at?: number }[],
   /** The other projects, by their names. */
   projects = [] as string[],
 } = {}) {
   const now = { full }
+  const steps = shown.map((one, n) => ({ id: `step ${n}`, ofChat: CHAT, at: NOW - HOUR, asks: true, ...one }))
   const store = {
     fullPermissionIn: () => now.full,
     getBot: () => ({
@@ -112,7 +114,7 @@ function setup({
     listProjects: () => [{ id: 'p', name: 'Shop' }, ...projects.map((name) => ({ id: name, name }))],
     passedOn: () => passes.map((seq) => ({ chatId: BOT, seq })),
     ownerWordAt: (id: string, seq: number) => (words[id] ?? []).find((one) => one.seq === seq) ?? null,
-    shownSteps: () => shown,
+    shownSteps: () => steps,
     readTurn: (id: string) => turns[id] ?? [],
     getProject: () => ({ name: 'Shop', path: '/home/me/Shop' }),
     ownerWords: (id: string) => words[id] ?? [],
@@ -123,7 +125,12 @@ function setup({
     listDecisions: ({ chatId }: { chatId: string }) => answered[chatId] ?? [],
     findTurn: () => undefined,
     quoteAt: (chatId: string) => quotes[chatId] ?? null,
-    wroteBefore: (chatId: string) => (said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+    wroteBefore: (chatId: string, seq = Number.POSITIVE_INFINITY) => [
+      ...(said[chatId] ?? []).map((text) => ({ seq: 0, by: 'agent', text })),
+      ...steps
+        .filter((one) => one.chatId === chatId && one.seq < seq)
+        .map((one) => ({ seq: one.seq, by: 'agent', text: `Not done: ${one.detail}`, steps: [one.id] })),
+    ],
     waitedAt: () => false,
     startOf: () => null,
     passedByWords: (from: number) => passed.filter(({ at }) => at >= from).toSorted((a, b) => b.at - a.at),
@@ -177,7 +184,6 @@ test('only words that the user wrote themselves count: signed, not too old, wher
   expect(led.told()?.words.map(({ text }) => text)).toEqual(['[to Vecdo Bot] Release the shop.'])
 })
 
-const MINUTE = 60_000
 /** A question of an agent that they answered in an app, a while ago. */
 const answered = (title: string, answer: string, more: object = {}) => ({
   ...{ id: title, status: 'answered', category: 'question', title, detail: null, options: [], answer },
@@ -384,7 +390,9 @@ test('what they wrote to Vecdo Bot counts in a task to which it passed that on, 
 test('a step that Vecdo itself showed them needs only a yes, for exactly that one', async () => {
   const line = 'scp backup.dump root@db.example.com:/root/drill/'
   const outside = { at: NOW - 3, what: 'the web' }
-  const shownAt = (seq: number) => [{ chatId: BOT, seq, title: 'Copy files to another computer?', detail: line }]
+  const shownAt = (seq: number, more: object = {}) => [
+    { chatId: BOT, seq, title: 'Copy files to another computer?', detail: line, ...more },
+  ]
   const ask = (text: string, more: Parameters<typeof setup>[0] = {}, wanted: Partial<TheirStep> = {}) => {
     const words = { [BOT]: [word(text, NOW - 5, { seq: 7 })] }
     const world = setup({ words, led: true, outside, shown: shownAt(5), ...more })
@@ -392,22 +400,50 @@ test('a step that Vecdo itself showed them needs only a yes, for exactly that on
   }
   const yes = ask('လုပ်')
   expect(await yes.answer).toEqual({ words: 'လုပ်', at: NOW - 5 })
-  expect(yes.told()?.facts.join('\n')).toContain('Vecdo, the app, had shown the owner exactly this step')
-  // The check still says whether that is a yes to this.
+  // Vecdo had said that a yes is enough, so nobody thinks about it once more.
+  expect(yes.asked).not.toHaveBeenCalled()
+  // Of words that say more the check says whether that is a yes to this.
+  const more = ask('လုပ်ပါ ဒါပေမဲ့ သတိထားပါ')
+  expect(await more.answer).toHaveProperty('words')
+  expect(more.told()?.facts.join('\n')).toContain('Vecdo, the app, had shown the owner exactly this step')
   expect(await ask('မလုပ်သေးနဲ့', { says: 'no' }).answer).toHaveProperty('why')
   // Not of what they wrote before it was shown, nor of another line, another folder or another task.
   expect(await ask('လုပ်', { shown: shownAt(9) }).answer).toHaveProperty('why')
-  expect(await ask('လုပ်', {}, { line: line.replace('db.', 'evil.') }).answer).toHaveProperty('why')
+  expect(await ask('လုပ်', {}, { line: line.replace('db.', 'evil.') }).answer).toEqual({
+    why: 'You said yes to what Vecdo had shown you last, and this was not among that.',
+  })
   expect(await ask('လုပ်', {}, { folder: 'packages/app' }).answer).toHaveProperty('why')
   expect(await ask('လုပ်', { shown: [] }).answer).toHaveProperty('why')
-  // And nothing of it once they said no after it.
+  // Nor of one that came up while they pressed Enter, or that another one stood below.
+  const why = expect.stringContaining('in the moment in which Vecdo showed you this')
+  expect(await ask('လုပ်', { shown: shownAt(5, { at: NOW - 1_000 }) }).answer).toEqual({ why })
+  const newer = [...shownAt(5), { chatId: BOT, seq: 6, title: 'Deploy?', detail: DEPLOY }]
+  expect(await ask('လုပ်', { shown: newer }).answer).toEqual({ why: expect.stringContaining('not among that') })
+  // And nothing of it once they said no after it, or where it is about another project.
   expect(await ask('လုပ်', { stops: { [BOT]: NOW - 4 } }).answer).toHaveProperty('why')
-  // Of a merge it is the pull request, whose newest commit is looked at each time.
-  const merge = [{ chatId: BOT, seq: 5, title: 'Merge a pull request?', detail: 'gh pr merge 12 --squash' }]
+  expect(await ask('Eainshar မှာ လုပ်ပါ', { projects: ['Eainshar'] }).answer).toEqual({
+    why: 'You wrote that about Eainshar, so it asks for nothing here.',
+  })
+  // Once, unless it failed.
+  const ran = [{ at: NOW - 3, title: 'Copy files to another computer?', detail: line, chatId: CHAT, words: 'လုပ်' }]
+  expect(await ask('လုပ်', { passed: ran }).answer).toEqual({ why: expect.stringContaining('a yes lets it run once') })
+})
+
+test('a yes to a merge that Vecdo showed is for that pull request of that repository, at whichever commit', async () => {
+  const shownAs = (detail: string) => [{ chatId: BOT, seq: 5, title: 'Merge a pull request?', detail }]
+  const ask = (detail: string, line: string, named: TheirStep['named'] = null) => {
+    const words = { [BOT]: [word('yes', NOW - 5, { seq: 7 })] }
+    return setup({ words, led: true, shown: shownAs(detail) }).ask(step('main', { line, named }))
+  }
   const newer = 'gh pr merge 12 --squash --match-head-commit 0123abc'
-  expect(await ask('လုပ်', { shown: merge }, { line: newer, kinds: ['main'] }).answer).toHaveProperty('words')
-  const another = { line: 'gh pr merge 13 --squash', kinds: ['main'] as const }
-  expect(await ask('လုပ်', { shown: merge }, another).answer).toHaveProperty('why')
+  expect(await ask('gh pr merge 12 --squash', newer)).toHaveProperty('words')
+  expect(await ask('gh pr merge 12 --repo me/shop --squash', `${newer} --repo me/shop`)).toHaveProperty('words')
+  const others = { number: 12, repo: 'you/other' }
+  expect(await ask('gh pr merge 12 --squash', `${newer} --repo you/other`, others)).toHaveProperty('why')
+  expect(await ask('gh pr merge 12 --repo me/shop --squash', `${newer} -R you/other`, others)).toHaveProperty('why')
+  expect(await ask('gh pr merge 12 --squash', 'gh pr merge 13 --squash')).toHaveProperty('why')
+  const address = 'https://github.com/you/other/pull/12'
+  expect(await ask('gh pr merge 12 --squash', `gh pr merge ${address} --squash`, others)).toHaveProperty('why')
 })
 
 test('what a workflow does with the main branch is not the work of an agent that read a page', async () => {
@@ -912,6 +948,20 @@ test('a "yes" to what an agent asked is no yes to the step that was left out aft
   expect(answered).not.toContain(DEPLOY)
   expect(answered).not.toContain('Allow')
   expect(await logOf(world, shop.id)).toEqual([])
+  // Vecdo had shown the step below that question, and said what is clear there. It says it again, now that they wrote.
+  const shown = (await world.eventsOf(shop.id)).flatMap(({ event }) =>
+    event.type === 'notice' && event.steps ? [event] : [],
+  )
+  expect(shown).toMatchObject([{ askedToo: true }, {}])
+  expect(shown[0]?.text).toContain('Answer “yes to this step” here, and Vecdo lets exactly this run, once.')
+  expect(shown[1]?.askedToo).toBeUndefined()
+  world.clock.ahead += MINUTE
+  plan.tasks.set('yes to this step', uses(`run ${DEPLOY}`))
+  const text = 'yes to this step'
+  await client().write({ id: randomUUID(), chatId: shop.id, accountId: idOf('Saya'), model: 'sonnet', text })
+  await afterTurns(world, shop.id, 3)
+  expect(checks()).toHaveLength(2)
+  expect(await logOf(world, shop.id)).toMatchObject([{ detail: DEPLOY, by: 'words', words: text }])
 })
 
 test('a "yes" to what another task asked, in their main chat, lets that one do it and no other', async () => {

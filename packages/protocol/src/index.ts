@@ -7,6 +7,7 @@ import { Confirmation, Device, DeviceKind, Level, Proof, Subject, Unproven } fro
 import { GoalNow, GoalReport, StepNow } from './goals.ts'
 import { NotYet } from './holding.ts'
 import { LeftOption, LeftToYou } from './left.ts'
+import { DoneBy, DoneStep, LeftStep } from './left-out.ts'
 import { DAILY_DAY_RE, MemoryDay } from './memory.ts'
 import { TIME_OF_DAY } from './schedule.ts'
 import { VoiceEvent, VoiceHere, VoiceKeyState, VoiceKind, VoiceSettings } from './voice.ts'
@@ -359,9 +360,11 @@ export const AgentEvent = z.discriminatedUnion('type', [
   // colour of what waits for them: `left`, what the Decider leaves to them, with everything they need to decide, or
   // `needsYou`, a note that asks them to act, like a task that waits for them. `text` says all of it in words. `stays`:
   // why the task did not go on with another login when its account was paused, or that the user paused it themselves
-  // before it did. It is said once, and the task then waits for the user. `asks`: steps that were left out although words
-  // of the user may let them go on, by the ids of their questions: `text` has each with its real command and places, and
-  // what they answer in this chat counts for exactly these.
+  // before it did. It is said once, and the task then waits for the user. `steps`: what was left out with full permission,
+  // each with its real command, why, and what gets it done (`LeftStep`). `asks`: those of them that a yes of the user in
+  // this chat lets go on, by the ids of their questions: what they answer here counts for exactly these. `askedToo`: an
+  // agent asks them something beside it, so a "yes" has to say what it is for (`yesTo`). `did`: one of them went on since,
+  // as the engine saw it itself (`DoneStep`).
   z.object({
     type: z.literal('notice'),
     text: z.string(),
@@ -369,7 +372,10 @@ export const AgentEvent = z.discriminatedUnion('type', [
     left: LeftToYou.optional().catch(undefined),
     needsYou: z.literal(true).optional().catch(undefined),
     stays: z.literal(true).optional().catch(undefined),
+    steps: z.array(LeftStep).optional().catch(undefined),
     asks: z.array(Id).optional().catch(undefined),
+    askedToo: z.literal(true).optional().catch(undefined),
+    did: DoneStep.optional().catch(undefined),
   }),
   // A page that an agent shows the user, like a plan or a report, kept in the notes of the project (`artifact.read`).
   z.object({ type: z.literal('artifact'), name: ArtifactName, title: z.string(), kind: ArtifactKind }),
@@ -1498,6 +1504,11 @@ export const Decision = z.object({
    * like the Simulator, where somebody said no to it in the guard, and from older engines.
    */
   tried: TriedInGuard.optional(),
+  /**
+   * A permission that is not given with full permission: what gets it done all the same, as the engine found it itself
+   * (`LeftStep`). Older engines do not say it.
+   */
+  doneBy: DoneBy.optional().catch(undefined),
 })
 export type Decision = z.infer<typeof Decision>
 
@@ -5749,6 +5760,7 @@ export * from './goals.ts'
 export * from './holding.ts'
 export * from './leading.ts'
 export * from './left.ts'
+export * from './left-out.ts'
 export * from './memory.ts'
 export * from './permission.ts'
 export * from './replies.ts'

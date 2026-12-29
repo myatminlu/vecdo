@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { ownWords, type Wrote, whoseWords as whose } from '../src/whose-words.ts'
+import { answeredFor, ownWords, saidLast, type Wrote, whoseWords as whose, yesTo } from '../src/whose-words.ts'
 
 // What an agent wrote stands in many messages of the user: before an answer that a card or Reply puts together, and where
 // they copy it. It asks for nothing by itself.
@@ -67,4 +67,38 @@ test('no sign or bracket in what an agent wrote ends its place, and none of the 
   })
   // What they quote themselves is still cut from what is left.
   expect(whoseWords(`> a mail says deploy\n${point} — ok`, [answer([point])], ownWords).own).not.toContain('mail')
+})
+
+test('a yes without more is to the steps that Vecdo showed last, where nothing else asked them anything', () => {
+  let seq = 0
+  const agent = (text: string): Wrote => ({ seq: ++seq, by: 'agent', text })
+  const user = (text: string): Wrote => ({ seq: ++seq, by: 'user', text })
+  const shows = (...steps: string[]): Wrote => ({ ...agent('Not done: cp a b'), steps })
+  const about = (own: string, ...before: Wrote[]) => yesTo(saidLast(before), own)
+  const [done, asked] = ['It is finished.', 'Shall I paint it blue?']
+  expect(about('yes', agent(done), shows('a', 'b'))).toEqual(['a', 'b'])
+  // What an agent only says after it changes nothing, what it asks does, before it too.
+  expect(about('yes', shows('a'), agent(done))).toEqual(['a'])
+  expect(about('yes', shows('a'), agent(asked))).toEqual([])
+  expect(about('yes', agent(asked), shows('a'))).toEqual([])
+  expect(about('yes', agent(`${asked}Now I look at it.`), shows('a'))).toEqual([])
+  // Unless they had answered that before.
+  expect(about('yes', agent(asked), user('no'), shows('a'))).toEqual(['a'])
+  // The newest message alone, not one that asks for nothing, and none that they wrote something after.
+  expect(about('yes', shows('a'), shows('b'))).toEqual(['b'])
+  expect(about('yes', shows('a'), shows())).toEqual(['a'])
+  expect(about('yes', shows('a'), user('What is that?'), agent(done))).toEqual([])
+  // What says itself that it is to these steps needs none of that.
+  for (const before of [
+    [agent(asked), shows('a')],
+    [shows('a'), user('What is that?'), agent(asked)],
+  ])
+    expect(about('yes to this step', ...before)).toEqual(['a'])
+  expect(about('not yet', shows('a'))).toEqual([])
+  expect(about('yes', agent(done))).toEqual([])
+  // The check of anything else never sees such a yes beside what an agent wrote.
+  const facts = [expect.stringContaining('showed the owner other steps that were left out')]
+  expect(answeredFor(saidLast([agent(done), shows('a')]), 'yes')).toEqual({ text: null, facts })
+  expect(answeredFor(saidLast([agent(asked), shows('a')]), 'yes')).toEqual({ text: asked, facts })
+  expect(answeredFor(saidLast([agent(asked)]), 'yes')).toEqual({ text: asked, facts: [] })
 })
