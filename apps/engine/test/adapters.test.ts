@@ -191,7 +191,7 @@ test('claude: a login that cannot be renewed in the data guard is renewed outsid
   expect(events.at(-1)?.event).toEqual({ type: 'turn.finished' })
   expect(events.find(({ event }) => event.type === 'notice')?.event).toEqual({
     type: 'notice',
-    text: 'The login of one could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.',
+    text: 'The sign-in of one could not be renewed in the data guard, which keeps the keychain closed, so Vecdo renewed it outside. The agent goes on.',
   })
   expect(text).toBe('a')
   // Once per turn, so that a login that is gone ends the turn.
@@ -527,7 +527,7 @@ test('claude: a task signs in to Figma from the chat, and Claude connects again 
   expect(asked[0]).toMatchObject({
     category: 'signIn',
     title: 'Sign in to Figma',
-    about: 'Figma needs a sign-in for this login',
+    about: 'Figma needs a sign-in for this account',
   })
   expect(asked[0]?.options.map(({ label }) => label)).toEqual(['Sign in to Figma', 'Go on without Figma'])
   // Claude's own sign-in, and then the server again in the same run.
@@ -818,7 +818,7 @@ test('only a login that shares the folder of the CLI can get one of its own', as
   await client.request('account.add', { id, family: 'antigravity', label: 'One', home: null })
   await expect(client.request('account.separate', { id })).rejects.toMatchObject({
     code: 'invalid',
-    message: 'Antigravity has one login for the whole computer',
+    message: 'Antigravity has one account for the whole computer',
   })
 })
 

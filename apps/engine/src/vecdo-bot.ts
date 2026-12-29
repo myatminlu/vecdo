@@ -2195,7 +2195,7 @@ const MOST_OFF = 200
 /** What only the bot itself is woken for, besides its tasks and the time when nothing ran. */
 const OWN_REASONS: Record<string, string> = {
   'bot.resumed': 'you resumed it',
-  'bot.lent': 'you lent it a login',
+  'bot.lent': 'you lent it an account',
   'bot.card': 'you pressed a card that it had prepared',
   'bot.cut': 'its last turn was cut off',
 }

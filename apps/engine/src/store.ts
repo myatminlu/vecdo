@@ -1455,7 +1455,8 @@ export class Store {
     for (const agent of [reviewer, decider?.thinker, decider?.second, vecdoBot?.worksOn, ...chosen]) {
       if (!agent) continue
       const account = this.usableAccount(agent.accountId)
-      if (account.kind === 'key') throw new RequestError('invalid', `"${account.label}" is an API key. Choose a login.`)
+      if (account.kind === 'key')
+        throw new RequestError('invalid', `"${account.label}" is an API key. Choose an account that you sign in to.`)
     }
     for (const [family, path] of Object.entries(cliPaths)) {
       if (!isAbsolute(path)) throw new RequestError('invalid', `Give the whole path of the program for ${family}`)
@@ -1585,7 +1586,7 @@ export class Store {
 
   addAccount({ id, family, label, home, budget, keyHint }: NewAccount): Account {
     const twin = this.listAccounts().find((a) => a.id !== id && a.family === family && a.home === home)
-    if (twin) throw new RequestError('invalid', `This login was already added as "${twin.label}"`)
+    if (twin) throw new RequestError('invalid', `This account was already added as "${twin.label}"`)
     const kind = budget === undefined ? 'login' : 'key'
     this.#db
       .insert(accounts)
