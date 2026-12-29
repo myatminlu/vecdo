@@ -250,14 +250,14 @@ function GiveAll({
       onClose={onClose}
     >
       <div className={styles.two}>
-        <p>
-          <b>Now</b>
+        <div className={styles.side}>
+          <span className={styles.sideName}>Now</span>
           {now}
-        </p>
-        <p>
-          <b>Then</b>
+        </div>
+        <div className={styles.side}>
+          <span className={styles.sideName}>Then</span>
           {then}
-        </p>
+        </div>
       </div>
       <div className={risk.risk}>
         <p>{FULL_ACCESS_MEANS}</p>

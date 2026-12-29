@@ -5,15 +5,15 @@
   gap: 8px;
 }
 
-.two p {
+.side {
   composes: ui soft from "../type.module.css";
   padding: 10px 12px;
-  border: 1px solid var(--line-soft);
+  border: 1px solid var(--line-card);
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
 
-.two b {
+.sideName {
   composes: uiStrong main from "../type.module.css";
   display: block;
   padding-bottom: 2px;
