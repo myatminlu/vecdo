@@ -3642,13 +3642,13 @@ export class Runner {
 
   /**
    * Whether the agent of a turn may end it without a word: only Vecdo Bot when Vecdo woke it, which is told to end its turn
-   * when there is nothing to do, and not once the user has written in it.
+   * when there is nothing to do, and not once it has read what the user wrote meanwhile.
    */
   #mayBeSilent(turn: Turn): boolean {
     if (!this.#isBot(turn.chatId)) return false
     const events = this.#store.readTurn(turn.id)
     const isWoken = events.some((event) => event.type === 'turn.started' && event.byVecdo)
-    return isWoken && !events.some(({ type }) => type === 'message.added')
+    return isWoken && !events.some(({ type }) => type === 'message.read')
   }
 
   /**
@@ -3808,8 +3808,13 @@ export class Runner {
           if (step && ok && state !== 'blocked')
             settleRan(this.#store, turn.chatId, step.command, step.folder, this.isUnguarded(turn.id))
         },
+        // What the agent wants here is work, and not every CLI says that it began a step for it, like Claude with its own
+        // tool for questions. Taken for an agent that did nothing, it would do the same once more.
+        useTool: (server, tool, args) => {
+          worked = true
+          return input.useTool(server, tool, args)
+        },
         ask: (question, inWords) => {
-          // Not every CLI says that it began a step for this, like Claude with its own tool for questions.
           worked = true
           const asked = wait(input.ask(question, inWords))
           // The user is asked: a pause need not wait any longer.

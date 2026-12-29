@@ -479,6 +479,13 @@ test.each<[string, AgentEvent[] | Plays]>([
       yield* SILENT
     },
   ],
+  [
+    'a tool of a server that its CLI connects to itself',
+    async function* ({ useTool }) {
+      await useTool('figma', 'create_new_file', { name: 'Shop' })
+      yield* SILENT
+    },
+  ],
 ])('an agent that did something is done, however little it said: %s', async (_, play) => {
   const { client, inputs, say } = await setup({ plays: [play] })
   client.onDecision(({ id, status }) => {

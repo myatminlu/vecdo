@@ -145,7 +145,7 @@ test('it starts a task without a question, on a ticked login, and the agent ther
 })
 
 test('woken by Vecdo it may end without a word, but the user never gets an empty answer', async () => {
-  const { tell, plan, project, has, woken, chat } = await setup()
+  const { tell, plan, project, has, woken, chat, client, idOf, start } = await setup()
   const silent: Script = async function* () {
     yield { type: 'turn.finished' }
   }
@@ -159,6 +159,24 @@ test('woken by Vecdo it may end without a word, but the user never gets an empty
   expect(tries()).toEqual([])
   expect(await tell('How is it going?', silent)).toBe('Nothing to do.')
   expect(tries()).toHaveLength(1)
+
+  // Written while it works for a wake-up: what it was woken for needs no word then either, only what they wrote.
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  plan.bot.push(async function* (input, stopped) {
+    await released
+    yield* silent(input, stopped)
+  })
+  await start((await has('One', 'finished')).id, 'Once more')
+  await vi.waitFor(() => expect(plan.bot).toEqual([]), PATIENTLY)
+  plan.signed = [silent]
+  await client().request('turn.start', {
+    ...{ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: 'Is it well?' },
+  })
+  release()
+  await woken(2)
+  expect(tries()).toHaveLength(2)
+  expect(textOf(chat.events)).toMatch(/Nothing to do\.Nothing to do\.$/)
 })
 
 test('five tasks that finish within 30 seconds wake it once', async () => {
@@ -703,6 +721,7 @@ test('its chat says whether the user asked for its last turn, so that the end of
   const part = held()
   plan.tasks.set('Part', async function* () {
     await part.released
+    yield { type: 'text.delta', text: 'Done.' }
     yield { type: 'turn.finished' }
   })
   const newTask = (name: string, task: string) => tool('new_task', { project: project.name, name, task })
