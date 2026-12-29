@@ -506,6 +506,7 @@ class Connection implements Viewer, Speaker {
             text: excerpt(text, searchWords(query)),
           })),
       'chat.part': ({ chatId, until, wanted }) => chatPart(store, chatId, until, wanted),
+      'chat.pages': ({ chatId, until }) => store.readPages(chatId, until),
       'chat.watch': (params) => this.#watch(params),
       'chat.unwatch': ({ chatId }) => {
         // Also for a chat that is gone: there is nothing to send of it.

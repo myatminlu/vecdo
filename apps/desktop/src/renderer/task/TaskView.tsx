@@ -65,12 +65,14 @@ import { familyQuestions, leadOf, type Member, membersOf } from '../shell/lead.t
 import { type Task, tasksOf } from '../shell/plan.ts'
 import { shortcutOf, taskKeyOf } from '../shell/shortcuts.ts'
 import { useAnswered } from '../state/answered.ts'
-import { type EngineData, type EngineState, useChatEvents, useChatsEvents } from '../state/engine-state.ts'
+import { type EngineData, type EngineState, useChat, useLines } from '../state/engine-state.ts'
+import { MESSAGES, NOT_READ, type Shows } from '../state/feed.ts'
 import { addressedIn, withTasks } from './addressed.ts'
 import { useStaysAtEnd } from './at-end.ts'
 import { Conversation, type NameOf } from './Conversation.tsx'
 import { DecisionCard } from './DecisionCard.tsx'
-import { familyLines, plansOf, splitsOf, withFamily } from './family.ts'
+import { Earlier, KeepsPlace, nearsStart } from './Earlier.tsx'
+import { familyLines, readSince, splitsOf, withFamily } from './family.ts'
 import { type ChatPreview, OpenPreview } from './file-preview.ts'
 import { foldsNow, isFolded, setFolds, settled, useFolds, withFold } from './fold.ts'
 import { LatestTab } from './LatestTab.tsx'
@@ -80,14 +82,14 @@ import { Moving } from './MovedLine.tsx'
 import { differs, limitMove } from './moving.ts'
 import { Locator } from './paths.ts'
 import { TaskPlaces } from './places.tsx'
-import { replyToOf, showLater } from './replies.ts'
+import { type Place, replyToOf, showLater, shownLater } from './replies.ts'
 import type { SecretActions } from './Secret.tsx'
 import { SwitchBar } from './SwitchBar.tsx'
 import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
-import { filesVersion, jobsOf, lastChecks, transcript } from './transcript.ts'
+import { blocksAfter, filesVersion, jobsOf, knownOf, lastChecks, transcript } from './transcript.ts'
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -203,12 +205,16 @@ export function TaskView({
   const { client } = state
   const { chat } = task
   const mentioned = useMentions(client, task.workspace.projectId, task.workspace.id, data.settings?.skillsOff)
-  const { events, problem: readProblem } = useChatEvents(state, chat.id)
-  const blocks = useMemo(() => transcript(events), [events])
-  const jobs = useMemo(() => jobsOf(events), [events])
+  // Its newest part, and what is before that once the user scrolls up.
+  const read = useChat(state, chat.id)
+  const { start, before, events, problem: readProblem } = read
+  const known = useMemo(() => knownOf({ before, events }), [before, events])
+  const told = useMemo(() => transcript(known), [known])
+  const blocks = useMemo(() => blocksAfter(told, start), [told, start])
+  const jobs = useMemo(() => jobsOf(known), [known])
   /** How long the last turn has really worked, from its events, so that a reload shows the same. */
-  const worked = useMemo(() => workOf(events), [events])
-  const version = useMemo(() => filesVersion(events), [events])
+  const worked = useMemo(() => workOf(known), [known])
+  const version = useMemo(() => filesVersion(known), [known])
   // What is typed and not sent yet stays with the chat, also when another one is shown or its tab is closed.
   const draftKey = `chat:${chat.id}`
   const [text, setText] = useDraft(draftKey)
@@ -235,9 +241,9 @@ export function TaskView({
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const end = useStaysAtEnd(scroller, following)
-  /** Whether the user reads higher up, and how many blocks the chat had then: those after them are new to the user. */
+  /** Whether the user reads higher up, and the last block of the chat then: those after it are new to the user. */
   const [away, setAway] = useState(false)
-  const seen = useRef(0)
+  const seen = useRef<string | undefined>(undefined)
 
   const nameOf: NameOf = (id) => {
     const account = data.allAccounts.find((a) => a.id === id) ?? null
@@ -250,7 +256,7 @@ export function TaskView({
   const membersNow = useRef(members)
   membersNow.current = members
   const mentions = useMemo(() => withTasks(mentioned, () => membersNow.current), [mentioned])
-  const memberEvents = useChatsEvents(
+  const memberReads = useLines(
     state,
     members.map(({ task: member }) => member.chat.id),
   )
@@ -260,12 +266,47 @@ export function TaskView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the questions are in their key
   const lines = useMemo(() => {
     const order = new Map(questions.map(({ decision }, n) => [decision.id, n]))
-    return members.flatMap((member) => familyLines(member, memberEvents.get(member.task.chat.id) ?? [], order))
-  }, [members, memberEvents, questionKey])
+    return members.flatMap((member) => {
+      const { start: from, ...rest } = memberReads.get(member.task.chat.id) ?? NOT_READ
+      return familyLines(member, knownOf(rest), order, from)
+    })
+  }, [members, memberReads, questionKey])
+  const since = useMemo(() => readSince([{ start, events }, ...memberReads.values()]), [start, events, memberReads])
   const shownBlocks = useMemo(
-    () => (members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members)) : blocks),
-    [members, blocks, events, lines],
+    () => (members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks),
+    [members, blocks, events, lines, since],
   )
+  // What is before that comes when the user scrolls up, or goes to a message there. Of a main chat it waits for those of
+  // it and its tasks of which the least is read (`readSince`).
+  const family = [chat.id, ...memberReads.keys()]
+  const readOf = (id: string) => (id === chat.id ? read : (memberReads.get(id) ?? NOT_READ))
+  const showsOf = (id: string): Shows => (id === chat.id ? 'all' : 'lines')
+  const behind = since === null ? [] : family.filter((id) => readOf(id).start > 0 && readOf(id).events[0]?.at === since)
+  const earlier = {
+    reading: behind.some((id) => readOf(id).earlier.reading),
+    problem: behind.map((id) => readOf(id).earlier.problem).find((why) => why !== null) ?? null,
+  }
+  const readEarlier = () => {
+    for (const id of behind) void state.earlier(id, showsOf(id))
+  }
+  /** Reads it once the user comes near to it, or where the chat does not fill its box. After a problem they say when. */
+  const readAhead = () => {
+    const box = scroller.current
+    if (box && behind.length > 0 && !earlier.reading && earlier.problem === null && nearsStart(box)) readEarlier()
+  }
+  /** Reads back to a message of the chat or of one of its tasks, which then shows (`shownLater`). */
+  const readBackTo = async ({ chatId, seq, at }: Place) => {
+    await state.earlier(chatId, showsOf(chatId), { seq })
+    // In a main chat it shows once all of it is read back to that time.
+    for (;;) {
+      const later = family.flatMap((id) => {
+        const { start: from, events: ofIt } = state.read(id, showsOf(id))
+        return from > 0 && (ofIt[0]?.at ?? 0) > at ? [{ id, from }] : []
+      })
+      await Promise.all(later.map(({ id }) => state.earlier(id, showsOf(id), { messages: 5 * MESSAGES })))
+      if (later.every(({ id, from }) => state.read(id, showsOf(id)).start === from)) return
+    }
+  }
   // A task of a main chat: the main chat, and its number there.
   const leadId = leadOf(task, data.chats)
   const lead = leadId ? (all.find(({ workspace }) => workspace.id === leadId) ?? null) : null
@@ -348,7 +389,16 @@ export function TaskView({
   useLayoutEffect(() => {
     const box = scroller.current
     if (box && following.current) box.scrollTop = box.scrollHeight
+    readAhead()
+    // One that is open for days and shows its end does not grow for ever.
+    if (following.current) for (const id of family) state.cut(id, showsOf(id))
   }, [shownBlocks, decision?.id, folded])
+  // A quote in another task opened this one, and what it quotes is before what is read of it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the chat is there
+  useEffect(() => {
+    const later = shownLater()
+    if (read.opened && later?.chatId === chat.id && later.seq <= start) void readBackTo(later)
+  }, [chat.id, read.opened])
 
   // A main chat shows its tasks in the panel, once by itself; after that the user decides.
   // biome-ignore lint/correctness/useExhaustiveDependencies: when it becomes a main chat, or another one is shown
@@ -557,9 +607,12 @@ export function TaskView({
   const memberVersions = useMemo(
     () =>
       new Map(
-        members.map(({ task: member }) => [member.workspace.id, filesVersion(memberEvents.get(member.chat.id) ?? [])]),
+        members.map(({ task: member }) => [
+          member.workspace.id,
+          filesVersion(knownOf(memberReads.get(member.chat.id) ?? NOT_READ)),
+        ]),
       ),
-    [members, memberEvents],
+    [members, memberReads],
   )
   const locatorOf = useCallback(
     (workspaceId: string) => {
@@ -575,8 +628,11 @@ export function TaskView({
     },
     [locator, task.workspace.id, memberVersions, memberLocators],
   )
-  // What was shown for the question, from the chat that asked it: this one or a task's.
-  const askedIn = decision ? (decision.chatId === chat.id ? events : (memberEvents.get(decision.chatId) ?? null)) : null
+  // What was shown for the question, from the chat that asked it: this one, or a task's, of which its lines do not say
+  // how much its agent did since.
+  const asker = useChat(state, decision && decision.chatId !== chat.id ? decision.chatId : null)
+  const askedOfTask = useMemo(() => knownOf(asker), [asker])
+  const askedIn = decision ? (decision.chatId === chat.id ? known : askedOfTask) : null
   const showedFor = useMemo<ShownFor>(
     () => (decision && askedIn ? shownFor(askedIn, decision) : { files: [], page: null }),
     [decision, askedIn],
@@ -610,11 +666,21 @@ export function TaskView({
     setReplyGoes(null)
     requestAnimationFrame(() => focusComposer(false))
   })
-  /** Shows a quoted message of another task, like of the main chat, in that task. */
-  const openQuote = useSteady((quote: Quote) => {
+  /**
+   * Shows a quoted message that is not here: from before what is read of the chat, or of another task, like of the main
+   * chat, in that task.
+   */
+  const openQuote = useSteady(async (quote: Quote) => {
     const from = data.chats.find(({ id }) => id === quote.chatId)
-    if (!from || from.id === chat.id) return
+    if (!from) return
     showLater(quote)
+    if (family.includes(from.id) && (quote.seq <= readOf(from.id).start || quote.at < (since ?? 0))) {
+      await readBackTo(quote)
+      // Drawn by then, it has shown. What a task said in the middle of its work is no line of its main chat.
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      if (shownLater()?.seq !== quote.seq) return
+    }
+    if (from.id === chat.id) return showLater(null)
     onOpenTask(from.workspaceId)
   })
 
@@ -866,76 +932,80 @@ export function TaskView({
                   if (!end.byUser(box)) return
                   const below = box.scrollHeight - box.scrollTop - box.clientHeight
                   following.current = below < FOLLOW_PX
+                  readAhead()
                   if (below > LATEST_PX === away) return
-                  if (!away) seen.current = shownBlocks.length
+                  if (!away) seen.current = shownBlocks.at(-1)?.key
                   setAway(!away)
                 }}
               >
-                <Conversation
-                  blocks={shownBlocks}
-                  nameOf={nameOf}
-                  turn={
-                    chat.lastTurn?.status === 'running'
-                      ? {
-                          id: chat.lastTurn.id,
-                          // Until its events have come, since it started.
-                          worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
-                          waiting: ownDecisions.length > 0,
-                          ...(ownDecisions.length > 0 && ownDecisions.every(botLooks) ? { waitsFor: BOT_LOOKS } : {}),
-                          colour: workingColour,
-                          todo: todoOf(chat) !== null,
-                        }
-                      : null
-                  }
-                  jobs={chat.lastTurn?.status === 'running' ? jobs : null}
-                  onStop={stop}
-                  folder={task.workspace.path}
-                  computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
-                  onContinue={goOn}
-                  lined={chat.lined ?? null}
-                  onRun={runInTerminal}
-                  onReply={replyTo}
-                  places={places}
-                  onOpenFile={openFile}
-                  onShowFolder={showFolder}
-                  locator={locator}
-                  readAttachment={readAttachment}
-                  readArtifact={readArtifact}
-                  decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
-                  fromTerminal={data.fromTerminal}
-                  byBot={data.byBot}
-                  answered={answered}
-                  onArtifact={openBeside}
-                  beside={panelOpen ? (pageBeside?.name ?? null) : null}
-                  onOpenTask={onOpenTask}
-                  tasksOfBot={tasksOfBot}
-                  onQuestion={(order) => {
-                    // The user goes to answer it: a folded card opens.
-                    setShown(order)
-                    fold(false)
-                  }}
-                  locatorOf={locatorOf}
-                  onAnswers={answerLeft}
-                  onAnswerQuestion={answerQuestion}
-                  onSignIn={signIn}
-                  secrets={secrets}
-                  skills={data.skills ?? []}
-                  onOpenSkill={onOpenSkill}
-                  chatId={chat.id}
-                  // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
-                  onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
-                  onQuote={openQuote}
-                  onJump={() => {
-                    following.current = false
-                  }}
-                />
+                <Earlier key={chat.id} more={since !== null} {...earlier} onRead={readEarlier} />
+                <KeepsPlace box={scroller} of={chat.id} first={shownBlocks[0]?.key}>
+                  <Conversation
+                    blocks={shownBlocks}
+                    nameOf={nameOf}
+                    turn={
+                      chat.lastTurn?.status === 'running'
+                        ? {
+                            id: chat.lastTurn.id,
+                            // Until its events have come, since it started.
+                            worked: worked ?? { ms: 0, since: chat.lastTurn.createdAt },
+                            waiting: ownDecisions.length > 0,
+                            ...(ownDecisions.length > 0 && ownDecisions.every(botLooks) ? { waitsFor: BOT_LOOKS } : {}),
+                            colour: workingColour,
+                            todo: todoOf(chat) !== null,
+                          }
+                        : null
+                    }
+                    jobs={chat.lastTurn?.status === 'running' ? jobs : null}
+                    onStop={stop}
+                    folder={task.workspace.path}
+                    computer={data.projects.find(({ id }) => id === task.workspace.projectId)?.computer ?? false}
+                    onContinue={goOn}
+                    lined={chat.lined ?? null}
+                    onRun={runInTerminal}
+                    onReply={replyTo}
+                    places={places}
+                    onOpenFile={openFile}
+                    onShowFolder={showFolder}
+                    locator={locator}
+                    readAttachment={readAttachment}
+                    readArtifact={readArtifact}
+                    decider={{ chatId: chat.id, runs: data.deciderRuns, onRate: rate }}
+                    fromTerminal={data.fromTerminal}
+                    byBot={data.byBot}
+                    answered={answered}
+                    onArtifact={openBeside}
+                    beside={panelOpen ? (pageBeside?.name ?? null) : null}
+                    onOpenTask={onOpenTask}
+                    tasksOfBot={tasksOfBot}
+                    onQuestion={(order) => {
+                      // The user goes to answer it: a folded card opens.
+                      setShown(order)
+                      fold(false)
+                    }}
+                    locatorOf={locatorOf}
+                    onAnswers={answerLeft}
+                    onAnswerQuestion={answerQuestion}
+                    onSignIn={signIn}
+                    secrets={secrets}
+                    skills={data.skills ?? []}
+                    onOpenSkill={onOpenSkill}
+                    chatId={chat.id}
+                    // While a question waits, its card stands where the composer is, and nothing goes in an archived task.
+                    onReplyTo={decision || task.workspace.archivedAt !== null ? undefined : beginReply}
+                    onQuote={openQuote}
+                    onJump={() => {
+                      following.current = false
+                    }}
+                  />
+                </KeepsPlace>
                 {readProblem && <p className={styles.problem}>{readProblem}</p>}
               </div>
 
               <div className={shownFile === null ? styles.dockUnderChat : styles.dock}>
                 {away && shownFile === null && (
                   <LatestTab
-                    fresh={Math.max(0, shownBlocks.length - seen.current)}
+                    fresh={shownBlocks.length - 1 - shownBlocks.findLastIndex(({ key }) => key === seen.current)}
                     working={chat.lastTurn?.status === 'running'}
                     waiting={ownDecisions.length > 0 || todoOf(chat) !== null}
                     colour={workingColour}
@@ -1162,7 +1232,7 @@ export function TaskView({
             chatId={task.chat.id}
             {...{ folders, others, version, panel, onPanel, pages, onPages, mac }}
             revealed={revealed}
-            checks={lastChecks(blocks)}
+            checks={lastChecks(told)}
             opened={shownFile}
             onOpen={openDiff}
             onPreview={openFile}
@@ -1177,7 +1247,13 @@ export function TaskView({
                       <TasksTool
                         members={members}
                         questions={questions}
-                        plans={plansOf(blocks, events, lines)}
+                        pages={[
+                          { client, chatId: chat.id, member: null, start, events },
+                          ...members.map((member) => {
+                            const { start: from, events: ofIt } = memberReads.get(member.task.chat.id) ?? NOT_READ
+                            return { client, chatId: member.task.chat.id, member, start: from, events: ofIt }
+                          }),
+                        ]}
                         doing={doingOf(members, lines)}
                         onOpen={onOpenTask}
                         onMessage={(member) => {

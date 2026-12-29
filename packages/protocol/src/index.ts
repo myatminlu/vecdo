@@ -1202,8 +1202,8 @@ const KnownEvents = z
 /**
  * A part of a chat, which begins with a message: its events in order, with the pieces of each text joined
  * (`withTextsJoined`), so that there are gaps in their `seq` where a text was. `start`: the event before the part, 0
- * where it has the beginning of the chat. `before`: what the turn in which it begins had before it that says something
- * about the part (`isNeededAfter`), which a client does not show.
+ * where it has the beginning of the chat. `before`: what the turn in which it begins had before it, but for the bulk
+ * (`ONLY_THERE`), which a client does not show, but needs to say how that turn goes on.
  */
 export const ChatPart = z.object({
   start: z.int().min(0),
@@ -5087,6 +5087,8 @@ export const methods = {
    * `chat.watch` after that event goes on with, and what is before a part with its `start`.
    */
   'chat.part': { params: z.object({ chatId: Id, until: z.int().min(0), wanted: PartWanted }), result: ChatPart },
+  /** The pages that agents showed in a chat up to the event `until`, for the list of them beside a part of the chat. */
+  'chat.pages': { params: z.object({ chatId: Id, until: z.int().min(0) }), result: KnownEvents },
   /** Sends every event after `afterSeq`, then keeps sending new ones. */
   'chat.watch': { params: z.object({ chatId: Id, afterSeq: z.int().min(0) }), result: z.object({}) },
   /**

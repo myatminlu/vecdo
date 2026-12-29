@@ -34,6 +34,7 @@ import {
 import { isOfWindows, writtenAs } from '../../shared/paths.ts'
 import type { DoneStep } from '../decisions/done.ts'
 import type { Member } from '../shell/lead.ts'
+import type { Read } from '../state/feed.ts'
 import { type HandedOver, handedOverOf } from './delivered.ts'
 import type { FamilyLine } from './family.ts'
 import { agentLeft, asksAll, type CardLeft, type CardSource, type Carried } from './left.ts'
@@ -805,6 +806,20 @@ export function transcript(events: ChatEvent[]): Block[] {
   }
   return blocks
 }
+
+/** The event that a block starts with: every key begins with it. */
+export const seqOf = ({ key }: Block): number => Number.parseInt(key, 10)
+
+/**
+ * What is read of a chat, after what came before that in the turn in which it begins, for `transcript` and all else that
+ * says how that turn stands. Its blocks are not shown (`blocksAfter`).
+ */
+export const knownOf = ({ before, events }: Pick<Read, 'before' | 'events'>): ChatEvent[] =>
+  before.length > 0 ? [...before, ...events] : events
+
+/** The blocks that begin after an event. A part of a chat begins with a message, so none of them began before it. */
+export const blocksAfter = (blocks: Block[], start: number): Block[] =>
+  start === 0 ? blocks : blocks.filter((block) => seqOf(block) > start)
 
 /** The cards that each card took on, by its id, as they were drawn last. */
 const carried = new Map<string, Carried[]>()

@@ -73,10 +73,13 @@ export function placeOf(quote: Pick<Quote, 'chatId' | 'seq'>, blocks: Block[], c
 /** How long a chat may take to come before nothing is shown any more, so that it does not jump there much later. */
 const COMES_WITHIN_MS = 15_000
 
-/** The message to show once its chat is there, like one of another task that a quote opens. */
-let next: { quote: Pick<Quote, 'chatId' | 'seq'>; until: number } | null = null
+/** Where a message is, and when it was said. */
+export type Place = Pick<Quote, 'chatId' | 'seq' | 'at'>
 
-export const showLater = (quote: Pick<Quote, 'chatId' | 'seq'> | null) => {
+/** The message to show once its chat is there, like one of another task that a quote opens. */
+let next: { quote: Place; until: number } | null = null
+
+export const showLater = (quote: Place | null) => {
   next = quote && { quote, until: Date.now() + COMES_WITHIN_MS }
 }
 

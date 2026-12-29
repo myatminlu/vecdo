@@ -5212,6 +5212,19 @@ export class Store {
       .all()
   }
 
+  /**
+   * The pages that agents showed in a chat up to `until`. By how the words of an event begin, which takes 1 ms for 20,000
+   * events: to read each of them as JSON takes three times that.
+   */
+  readPages(chatId: string, until: number): ChatEvent[] {
+    return this.#db
+      .select()
+      .from(events)
+      .where(and(eq(events.chatId, chatId), lte(events.seq, until), sql`${events.event} like '{"type":"artifact"%'`))
+      .orderBy(asc(events.seq))
+      .all()
+  }
+
   /** The events of one turn. */
   readTurn(turnId: string): TurnEvent[] {
     const ofTurn = this.#db.select({ event: events.event }).from(events).where(eq(events.turnId, turnId))

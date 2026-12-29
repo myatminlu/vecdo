@@ -135,3 +135,25 @@ export function onlyLines(events: readonly ChatEvent[]): ChatEvent[] {
   // In order also where a question or a page came while the agent wrote its answer.
   return [...kept, ...words].sort((one, other) => one.seq - other.seq)
 }
+
+/**
+ * The newest part of what a client has read of a chat, like for one that stays open for days and shows its end. `before`
+ * is that of what it has read, whose first event begins with a message.
+ */
+export function newestPart(
+  { events, before }: { events: readonly ChatEvent[]; before: readonly ChatEvent[] },
+  wanted: Wanted,
+): { start: number; events: ChatEvent[]; before: ChatEvent[] } | null {
+  const from = new PartStart(wanted)
+  let first: number | null = null
+  for (let n = events.length - 1; n > 0 && first === null; n--) first = from.add(events[n] as ChatEvent)
+  if (first === null) return null
+  const at = events.findIndex(({ seq }) => seq === first)
+  const { turnId } = events[at] as ChatEvent
+  const needed = ({ turnId: of, event }: ChatEvent) => of === turnId && !ONLY_THERE.includes(event.type)
+  return {
+    start: first - 1,
+    events: withTextsJoined(events.slice(at)),
+    before: [...before, ...events.slice(0, at)].filter(needed),
+  }
+}
