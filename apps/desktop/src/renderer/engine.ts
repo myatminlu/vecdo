@@ -11,6 +11,18 @@ declare global {
 /** The app, through the preload script. `null` when the page runs in a browser, to try the screens while building them. */
 export const bridge: Bridge | null = typeof window === 'undefined' ? null : (window.vecdo ?? null)
 
+/**
+ * Where a file that the user picked, pasted or dropped is on this computer, which is that of the engine of the app. `''`
+ * for one that is in no folder, like a picture that was copied, and in a browser, which does not say it.
+ */
+export function pathOfFile(file: File): string {
+  try {
+    return bridge?.pathOf(file) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /** The engine runs another version of Vecdo, with turns that a restart would stop. `null`: it cannot say how many. */
 export class OtherVersionError extends Error {
   readonly running: number | null

@@ -8,6 +8,7 @@ import {
   forChat,
   type KeptFile,
   keepFile,
+  lookOf,
   outgoing,
   PLACE,
   partsOf,
@@ -20,6 +21,7 @@ import {
   shownOf,
   sliceOf,
   textOf,
+  titledBy,
   tokenOf,
 } from '../src/renderer/composer/chips.ts'
 import { pictureName, shortName } from '../src/renderer/composer/editor.ts'
@@ -93,6 +95,35 @@ test('a message sends its words with each chip in its place: a folder as its pat
     { at: 0, length: 4, folder: 'x' },
     { at: 6, length: 2, folder: 'y' },
   ])
+})
+
+test('a file that stays where it is sends its whole path like a folder, and looks like a file', () => {
+  const film: Chip = { k: 'folder', path: '/Users/me/Movies/match.mov', file: true }
+  expect(partsOf(textOf(['Cut ', film]))).toEqual(['Cut ', film])
+  // Only a clear yes makes it a file, wherever the chip comes from.
+  expect(partsOfClip('{"version":1,"parts":[{"k":"folder","path":"/x","file":"yes"}]}')).toEqual([
+    { k: 'folder', path: '/x' },
+  ])
+  expect([film, folder, file('a')].map(lookOf)).toEqual(['place', 'folder', 'file'])
+  expect(outgoing(textOf(['Cut ', film, ' to a minute']))).toEqual({
+    words: 'Cut /Users/me/Movies/match.mov to a minute',
+    chips: [{ at: 4, length: 26, folder: film.path }],
+    files: [],
+    folders: [film.path],
+  })
+  // Without words of its own, a message with files says that it has files, also beside a folder.
+  expect(outgoing(textOf([film]))).toMatchObject({ words: FILES_ONLY, chips: [], folders: [film.path] })
+  expect(outgoing(textOf([folder, ' ', film])).words).toBe(FILES_ONLY)
+  expect(plainOf([film], () => null, '/Users/me')).toBe('~/Movies/match.mov')
+})
+
+test('a new task is called after its words with the names of its chips, never with their whole paths', () => {
+  const film: Chip = { k: 'folder', path: '/Users/me/Movies/2026/December/match.mov', file: true }
+  expect(titledBy(textOf([' Cut ', film, ' to a minute\nand keep ', folder, ' ']))).toBe(
+    'Cut match.mov to a minute\nand keep VECDO Software',
+  )
+  expect(titledBy(textOf([film, ' ']))).toBe(FILES_ONLY)
+  expect(titledBy(textOf([folder]))).toBe(FOLDERS_ONLY)
 })
 
 test('the clipboard carries plain words for other apps and the chips for the composers of Vecdo', () => {

@@ -1,14 +1,11 @@
 import {
   type Account,
+  ATTACHMENT_BYTES,
   type Chat,
   isPaused,
   LOW_LEFT,
-  MESSAGE_ATTACHMENT_BYTES,
-  MESSAGE_FILES,
-  MESSAGE_FOLDERS,
   type Quote,
   type Settings,
-  type SharedFolder,
 } from '@vecdo/protocol'
 import {
   Fragment,
@@ -36,7 +33,7 @@ import iconProject from '../assets/icon-repository.svg'
 import iconSkill from '../assets/icon-skills.svg'
 import iconCommand from '../assets/icon-terminal-14.svg'
 import iconLogin from '../assets/icon-you.svg'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
 import { isOfShell } from '../panel/terminal-keys.ts'
 import { Menu, type MenuRow } from '../parts/Menu.tsx'
 import { Icon, PauseMark, Tile } from '../parts/parts.tsx'
@@ -50,7 +47,8 @@ import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
 import { onScreen } from '../voice/seen.ts'
 import { useTalk } from '../voice/Talk.tsx'
-import { draftsOf, folderSummary, sizeOf } from './attachments.ts'
+import { type Added, hasRoomFor, partsOfAdded, partsOfCopied, type Reads } from './adding.ts'
+import { folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
 import styles from './Composer.module.css'
@@ -58,12 +56,9 @@ import { useConnectHere } from './ConnectAccount.tsx'
 import {
   type Chip,
   chipsIn,
-  fileOfEngine,
   flatOf,
   forChat,
   type KeptFile,
-  keepFile,
-  keepFolder,
   keptFile,
   keptFolder,
   nameOf,
@@ -74,7 +69,6 @@ import {
   REF_SAYS,
   SECRET_SAYS_SHORT,
   textOf,
-  thumbOf,
   withoutSigns,
   wordOf,
 } from './chips.ts'
@@ -84,7 +78,7 @@ import { readDraft, saveDraft } from './drafts.ts'
 import type { ChipLook, ChipShown } from './editor.ts'
 import { rememberedEffort } from './efforts.ts'
 import { LimitsMenu } from './LimitsMenu.tsx'
-import { type Added, composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
+import { composing, type EditorHandle, MessageEditor, type Range } from './MessageEditor.tsx'
 import { ModelMenu, type OwnChoice } from './ModelMenu.tsx'
 import { chipParts, inserted, rowKey, type Suggestion, typedAt } from './mentions.ts'
 import { pastedTextFile, shouldAttachPastedText } from './paste.ts'
@@ -97,6 +91,7 @@ export const CHIP_LOOK: ChipLook = {
   chip: chipStyles.chip ?? '',
   file: chipStyles.chipFile ?? '',
   folder: chipStyles.chipFolder ?? '',
+  place: chipStyles.chipPlace ?? '',
   secret: chipStyles.chipSecret ?? '',
   ref: chipStyles.chipRef ?? '',
   icon: chipStyles.chipIcon ?? '',
@@ -107,7 +102,7 @@ export const CHIP_LOOK: ChipLook = {
   pictured: chipStyles.pictured ?? '',
 }
 
-/** What a chip says besides its name: the size of a file, what is in a folder. */
+/** What a chip says besides its name: the size of a file, what is in a folder, and what of them stays where it is. */
 function detailOf(chip: Chip): string | null {
   if (chip.k === 'secret') return SECRET_SAYS_SHORT
   if (chip.k === 'ref') return REF_SAYS[chip.ref.kind]
@@ -255,14 +250,11 @@ export interface ComposerProps {
   /**
    * Files and folders as chips in the words, as the owner asked on 2026-12-10: added with +, by pasting or dropping
    * them where the cursor is, and copied with the words from other composers. A folder is read where it is, as the
-   * owner chose on 2026-12-08. Without it, nothing can be added.
+   * owner chose on 2026-12-08, and so is a file that is too large, or one too many (`adding.ts`). Without it, nothing
+   * can be added.
    */
-  chips?: {
-    /** What the engine says of a folder, which it checks first. */
-    describe: (path: string) => Promise<SharedFolder>
-    /** A file of a sent message, by its id, for a chip copied from the chat. */
-    readSent: (id: string) => Promise<{ name: string; mediaType: string; data: string }>
-    /** What went wrong, like a file larger than 10 MB, `null` once all went well. */
+  chips?: Omit<Reads, 'pathOf'> & {
+    /** What could not be added, like a file that is gone, `null` once all went well. */
     onProblem: (problem: string | null) => void
   }
   /**
@@ -437,13 +429,9 @@ export function Composer({
     if (there.length !== parts.length) onText(textOf(there))
   }, [text, onText])
 
-  /** The files of the chips of the message now, for the limits of size. */
   // The words now, also while a file is read or a folder looked at, which takes a moment.
   const words = useRef(text)
   words.current = text
-  const filesNow = () =>
-    chipsIn(words.current).flatMap((chip) => (chip.k === 'file' ? [keptFile(chip.id) ?? []].flat() : []))
-  const foldersNow = () => chipsIn(words.current).filter((chip) => chip.k === 'folder').length
 
   /**
    * Puts parts in where they were dropped or pasted, or where the cursor is, with one space between a chip and the
@@ -503,90 +491,22 @@ export function Composer({
     onSend()
   }
 
-  const pathOfFile = (file: File) => {
-    try {
-      return bridge ? bridge.pathOf(file) : ''
-    } catch {
-      return ''
-    }
-  }
-
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
   const add = async (added: Added, range: Range | null) => {
-    if (!chips) return
-    const { files, folders } = added
-    if (files.length === 0 && folders.length === 0) return
-    const parts: Part[] = []
-    const room = MESSAGE_FILES - filesNow().length
-    if (files.length > room) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
-    if (files.length > 0 && room > 0) {
-      const { drafts, problem } = await draftsOf(files.slice(0, room), filesNow())
-      if (problem || files.length <= room) chips.onProblem(problem)
-      drafts.forEach((draft, index) => {
-        const file = files[index]
-        const from = file ? pathOfFile(file) : ''
-        keepFile({ ...draft, from: from || null, thumb: thumbOf(draft) })
-        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'file', id: draft.id, name: draft.name })
-      })
-    }
-    for (const path of folders) {
-      if (
-        foldersNow() + parts.filter((part) => typeof part !== 'string' && part.k === 'folder').length >=
-        MESSAGE_FOLDERS
-      ) {
-        chips.onProblem(`At most ${MESSAGE_FOLDERS} folders go with a message`)
-        break
-      }
-      try {
-        const folder = await chips.describe(path)
-        keepFolder(folder)
-        parts.push(...(parts.length > 0 ? [' '] : []), { k: 'folder', path: folder.path })
-      } catch (error) {
-        chips.onProblem(error instanceof Error ? error.message : String(error))
-      }
-    }
+    if (!chips || (added.files.length === 0 && added.folders.length === 0)) return
+    const { parts, problem } = await partsOfAdded(added, words.current, { ...chips, pathOf: pathOfFile })
+    chips.onProblem(problem)
     place(parts, range)
   }
 
-  /**
-   * Parts copied from a composer or from a sent message of Vecdo: a file becomes a copy of its own, with a new id, and a
-   * folder is looked at again. What Vecdo no longer has comes in as its name.
-   */
-  const paste = async (parts: Part[], range: Range | null) => {
+  /** Puts in parts that were copied from a composer or from a sent message of Vecdo. */
+  const paste = async (copied: Part[], range: Range | null) => {
     if (!chips) return
-    const files = filesNow()
-    let bytes = files.reduce((sum, file) => sum + file.size, 0)
-    let count = files.length
-    let folders = foldersNow()
-    const out: Part[] = []
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
-    for (const part of forChat(parts, secrets?.chatId ?? null, mentions?.find)) {
-      if (typeof part === 'string' || part.k === 'secret' || part.k === 'ref') out.push(part)
-      else if (part.k === 'folder') {
-        const folder =
-          folders < MESSAGE_FOLDERS
-            ? (keptFolder(part.path) ?? (await chips.describe(part.path).catch(() => null)))
-            : null
-        if (folder) keepFolder(folder)
-        if (folder) folders++
-        out.push(folder ? { k: 'folder', path: folder.path } : part.path)
-      } else {
-        // A file of a sent message comes from the engine, which keeps it.
-        const kept = count < MESSAGE_FILES ? (keptFile(part.id) ?? (await fileOfEngine(chips.readSent, part.id))) : null
-        if (!kept || bytes + kept.size > MESSAGE_ATTACHMENT_BYTES) {
-          if (kept) chips.onProblem('The files are larger than 25 MB together')
-          else if (count >= MESSAGE_FILES) chips.onProblem(`At most ${MESSAGE_FILES} files go with a message`)
-          out.push(part.name)
-          continue
-        }
-        bytes += kept.size
-        count++
-        const copy = { ...kept, id: crypto.randomUUID() }
-        keepFile(copy)
-        out.push({ k: 'file', id: copy.id, name: copy.name })
-      }
-    }
-    place(out, range)
+    const mine = forChat(copied, secrets?.chatId ?? null, mentions?.find)
+    const { parts, problem } = await partsOfCopied(mine, words.current, { ...chips, pathOf: pathOfFile })
+    if (problem) chips.onProblem(problem)
+    place(parts, range)
   }
 
   /** The chip of a secret that the engine keeps for the task. */
@@ -939,10 +859,10 @@ export function Composer({
                   // One with passwords or keys stays words, which the offer can take them out of: a file would go to
                   // the agent with them, and nobody would have been asked.
                   if (secrets && secretsOfPaste(words, new Set()).length > 0) return false
-                  const file = pastedTextFile(
-                    words,
-                    filesNow().map(({ name }) => name),
-                  )
+                  const names = chipsIn(text).flatMap((chip) => (chip.k === 'file' ? [chip.name] : []))
+                  const file = pastedTextFile(words, names)
+                  // Without room for one more file it stays words too, but not when it is too long even for a file.
+                  if (file.size <= ATTACHMENT_BYTES && !hasRoomFor(text, file.size)) return false
                   void add({ files: [file], folders: [] }, range)
                   return true
                 }

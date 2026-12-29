@@ -14,7 +14,7 @@ import iconPlus from '../assets/icon-plus-14.svg'
 import iconRepository from '../assets/icon-repository.svg'
 import { uploadsOf } from '../composer/attachments.ts'
 import { Composer } from '../composer/Composer.tsx'
-import { outgoing } from '../composer/chips.ts'
+import { outgoing, titledBy } from '../composer/chips.ts'
 import { activeChoice, pickedOf, startChoice } from '../composer/choice.ts'
 import { type Command, ownCommand } from '../composer/commands.ts'
 import { useDraft, useDraftPick } from '../composer/drafts.ts'
@@ -339,7 +339,7 @@ export const NewConversation = memo(function NewConversation({
       onStart({
         ...these,
         projectId: project.id,
-        title: taskTitle(words),
+        title: taskTitle(titledBy(text)),
         fromDraftId,
         storageKey,
         rawText: text,
@@ -358,7 +358,7 @@ export const NewConversation = memo(function NewConversation({
     setSending(true)
     setProblem(null)
     try {
-      const { chat, workspace } = await createTask(client, project, words, {
+      const { chat, workspace } = await createTask(client, project, titledBy(text), {
         ...placeParams(place),
         repositories,
         ids: these,

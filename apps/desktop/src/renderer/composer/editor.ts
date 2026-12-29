@@ -1,4 +1,4 @@
-import { type Chip, chipOf, nameOf, type Part, partsOf, REF_SAYS, SECRET_SAYS } from './chips.ts'
+import { type Chip, chipOf, lookOf, nameOf, type Part, partsOf, REF_SAYS, SECRET_SAYS } from './chips.ts'
 
 // The words of a composer with its chips, in a box that the user edits in place (`contenteditable`). Chromium keeps the
 // words in text nodes, with line breaks as "\n" because the box keeps its white space, and a chip is an element that
@@ -9,6 +9,8 @@ export interface ChipLook {
   chip: string
   file: string
   folder: string
+  /** A file that stays where it is. */
+  place: string
   secret: string
   /** Something that was picked from a list; `data-ref` says what, for its icon. */
   ref: string
@@ -66,7 +68,7 @@ export function pictureName(name: string): string {
 /** The element of a chip: its icon or picture, its name, and ✕ to remove it under the pointer. */
 export function chipElement(chip: Chip, look: ChipLook, shown: ChipShown): HTMLElement {
   const element = document.createElement('span')
-  element.className = `${look.chip} ${look[chip.k]} ${look.removable}`
+  element.className = `${look.chip} ${look[lookOf(chip)]} ${look.removable}`
   element.contentEditable = 'false'
   element.draggable = true
   element.dataset.chip = JSON.stringify(chip)

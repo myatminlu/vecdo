@@ -42,6 +42,7 @@ import iconClock from '../assets/icon-clock-12.svg'
 import iconCopy from '../assets/icon-copy.svg'
 import iconDone from '../assets/icon-done-12.svg'
 import iconFile from '../assets/icon-file-14.svg'
+import iconFileThere from '../assets/icon-file-linked-14.svg'
 import iconFolder from '../assets/icon-folder-14.svg'
 import iconFolderOpen from '../assets/icon-folder-open.svg'
 import iconMic from '../assets/icon-mic.svg'
@@ -2098,7 +2099,7 @@ function AgentFile({
   )
 }
 
-/** A folder of a message, which its agent read where it is, with what is at its top. */
+/** A folder of a message, which its agent read where it is, with what is at its top, or a file that stayed there. */
 function FolderCard({ folder }: { folder: SharedFolder }) {
   const [open, setOpen] = useState(false)
   const path = shortPath(folder.path, bridge?.home ?? null)
@@ -2106,7 +2107,7 @@ function FolderCard({ folder }: { folder: SharedFolder }) {
     <section className={styles.folderCard} aria-label={folder.name} data-copy-text={path}>
       <div className={styles.folderHead}>
         <span className={styles.folderIcon}>
-          <Icon src={iconFolder} size={16} />
+          <Icon src={folder.file ? iconFileThere : iconFolder} size={16} />
         </span>
         <span className={styles.folderText}>
           <span className={styles.folderName}>{folder.name}</span>

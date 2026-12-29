@@ -61,6 +61,12 @@
   mask-image: url("../assets/icon-folder-14.svg");
 }
 
+/* A file that is too large, or one too many, to come with the message: it stays where it is, as its small arrow says. */
+.chipPlace .chipIcon {
+  -webkit-mask-image: url("../assets/icon-file-linked-14.svg");
+  mask-image: url("../assets/icon-file-linked-14.svg");
+}
+
 /* A secret of the task: its name with a key, never its value. */
 .chipSecret .chipIcon {
   -webkit-mask-image: url("../assets/icon-key-18.svg");

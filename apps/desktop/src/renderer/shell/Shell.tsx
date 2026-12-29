@@ -65,7 +65,7 @@ import { readDraft, readPick, saveDraft, savePick } from '../composer/drafts.ts'
 import { EditModels } from '../composer/ModelMenu.tsx'
 import { DecisionsPage } from '../decisions/DecisionsPage.tsx'
 import { DeviceNotes } from '../devices/DeviceNotes.tsx'
-import { bridge } from '../engine.ts'
+import { bridge, pathOfFile } from '../engine.ts'
 import { IdeaBox } from '../ideas/IdeaBox.tsx'
 import { IdeasPage } from '../ideas/IdeasPage.tsx'
 import { after, type Dropped, droppedOf, NEW_IDEA, savedIdea, textOfDropped } from '../ideas/plan.ts'
@@ -814,7 +814,7 @@ export function Shell({ client }: { client: EngineClient }) {
     try {
       const target = dataRef.current.projects.find(({ id }) => id === pending.projectId)
       if (!target) throw new Error('This folder is gone.')
-      const { chat } = await createTask(client, target, pending.outgoing.words, {
+      const { chat } = await createTask(client, target, pending.title, {
         ...placeParams(pending.place),
         repositories: [...pending.repositories],
         ids: { workspaceId: pending.workspaceId, chatId: pending.chatId },
@@ -1117,6 +1117,7 @@ export function Shell({ client }: { client: EngineClient }) {
     const reads = {
       describe: (path: string) => client.request('folder.describe', { path }),
       readSent: (id: string) => client.request('attachment.read', { id }),
+      pathOf: pathOfFile,
     }
     const keep = async (dropped: Dropped) => {
       const { text, problem: wrong } = await textOfDropped(dropped, reads)
@@ -1125,7 +1126,7 @@ export function Shell({ client }: { client: EngineClient }) {
       setNote(idea ? IDEA_KEPT : null)
       if (wrong) setProblem(wrong)
     }
-    void keep(droppedOf(transfer, bridge?.pathOf ?? null)).catch((error: unknown) => setProblem(messageOf(error)))
+    void keep(droppedOf(transfer, pathOfFile)).catch((error: unknown) => setProblem(messageOf(error)))
   }
   const preferences = {
     list: data.preferences,
