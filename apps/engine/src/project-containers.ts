@@ -168,15 +168,20 @@ function placesOf({ task, project, folder }: ServiceContainer, folders: readonly
   if (project) return [{ project, task, path: folder ?? '' }]
   if (!folder) return []
   const inside = folderOf(
-    folder,
+    resolve(folder),
     folders.map(({ path }) => path),
   )
   return folders.filter(({ path }) => path === inside)
 }
 
+/** These folders as this computer writes them, for `placesOf`: Docker and compose have their own ways on Windows. */
+const writtenHere = (folders: readonly ProjectFolder[]) => folders.map((of) => ({ ...of, path: resolve(of.path) }))
+
 /** The projects that these containers are of. */
-export const projectsOf = (all: readonly ServiceContainer[], folders: readonly ProjectFolder[]): Set<string> =>
-  new Set(all.flatMap((one) => placesOf(one, folders)).map(({ project }) => project))
+export function projectsOf(all: readonly ServiceContainer[], given: readonly ProjectFolder[]): Set<string> {
+  const folders = writtenHere(given)
+  return new Set(all.flatMap((one) => placesOf(one, folders)).map(({ project }) => project))
+}
 
 const RUNS = new Set(['running', 'restarting', 'paused'])
 export const runs = ({ status }: Pick<ServiceContainer, 'status'>): boolean => RUNS.has(status)
@@ -214,9 +219,10 @@ export interface Choice {
  */
 export function choose(
   all: readonly ServiceContainer[],
-  folders: readonly ProjectFolder[],
+  given: readonly ProjectFolder[],
   { project, task, ports, code: byFiles }: Wanted,
 ): Choice {
+  const folders = writtenHere(given)
   const places = new Map(all.map((one) => [one.id, placesOf(one, folders).filter((of) => of.project === project)]))
   const placeOf = (one: ServiceContainer) => places.get(one.id) ?? []
   const rank = (one: ServiceContainer) => {
@@ -230,9 +236,10 @@ export function choose(
   /** Its compose file stands in a folder that is in it as a whole. */
   const hasAll = ({ folder, sees }: ServiceContainer) =>
     folder !== null &&
-    sees.some(
-      (path) => isInside(path, folder) && folders.some((of) => of.project === project && isInside(of.path, path)),
-    )
+    sees.some((seen) => {
+      const all = resolve(seen)
+      return isInside(all, resolve(folder)) && folders.some((of) => of.project === project && isInside(of.path, all))
+    })
   const code = new Set(
     own.filter((one) => !one.known && (one.built || byFiles.includes(one.compose?.service ?? '') || hasAll(one))),
   )
@@ -258,7 +265,7 @@ export function choose(
   let real: string[] | null = null
   // A project can have hundreds of tasks, and most containers see no folder at all.
   const inProject = () => {
-    real ??= folders.filter((of) => of.project === project).map(({ path }) => realAsFar(resolve(path)))
+    real ??= folders.filter((of) => of.project === project).map(({ path }) => realAsFar(path))
     return real
   }
   const holder = new Map(all.filter(runs).flatMap((one) => one.ports.map((port) => [port, one] as const)))

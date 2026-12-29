@@ -1,6 +1,6 @@
 import { lstatSync, readlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, win32 } from 'node:path'
+import { posix, win32 } from 'node:path'
 import type { Running } from './computer-look.ts'
 import { said } from './local-look.ts'
 import { readItself } from './own-files.ts'
@@ -107,7 +107,8 @@ const QUIT_MS = 90_000
 /** Where the app is on this computer, `null` when it is not there, or not where only its installer puts it. */
 export function placeOf(app: DockerApp, here: Here = HERE): string | null {
   if (here.system === 'darwin') {
-    const places = ['/Applications', join(here.home, 'Applications')].map((folder) => join(folder, app.mac.app))
+    const folders = ['/Applications', posix.join(here.home, 'Applications')]
+    const places = folders.map((folder) => posix.join(folder, app.mac.app))
     // Not one that is a link: what it leads to can become another one after its signature was checked.
     return places.find((place) => here.owner(place) !== null && here.link(place) === null) ?? null
   }
@@ -124,6 +125,7 @@ export function placeOf(app: DockerApp, here: Here = HERE): string | null {
 export function setTo(here: Here = HERE): DockerApp | 'any' | 'other' {
   const bySocket = (path: string) => DOCKER_APPS.find(({ socket }) => socket.test(path))
   if (here.env.DOCKER_HOST) return bySocket(here.env.DOCKER_HOST) ?? 'other'
+  const { join } = here.system === 'win32' ? win32 : posix
   const config = here.env.DOCKER_CONFIG || join(here.home, '.docker')
   const settings = orNull(
     () => JSON.parse(here.read(join(config, 'config.json')) ?? '{}') as { currentContext?: unknown },
@@ -196,7 +198,7 @@ export async function closeApp(app: DockerApp, here: Here = HERE): Promise<void>
   const own = here.system === 'darwin' ? app.mac : app.windows
   const tool =
     here.system === 'darwin'
-      ? join(place, app.mac.tool)
+      ? posix.join(place, app.mac.tool)
       : win32.join(here.env.ProgramFiles || 'C:\\Program Files', app.windows?.tool ?? '')
   if (!own || here.owner(tool) === null) throw new NotOpened(`This ${app.title} has no command with which it is closed`)
   await here.run(tool, own.quit, QUIT_MS)

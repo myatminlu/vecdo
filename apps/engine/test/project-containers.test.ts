@@ -137,6 +137,25 @@ test('one that runs the code of the project itself is not started, so that no ch
   expect(of(null, others)).toEqual([['search-db'], [], ['web']])
 })
 
+test.runIf(process.platform === 'win32')('on Windows a folder counts in each way in which Docker writes it', () => {
+  const folders: ProjectFolder[] = [{ project: 'shop', task: null, path: 'C:\\dev\\shop' }]
+  const line = (id: string, service: string, folder: string, source: string) => {
+    const of = { project: 'shop', service, 'project.working_dir': folder }
+    const labels = Object.fromEntries(Object.entries(of).map(([key, value]) => [`com.docker.compose.${key}`, value]))
+    const host = { PortBindings: { '80/tcp': [{ HostPort: '8000' }] } }
+    return JSON.stringify([id.repeat(64), `/${service}`, null, host, labels, [{ Type: 'bind', Source: source }]])
+  }
+  const all = serviceContainersIn(
+    [
+      line('a', 'web', 'C:\\dev\\shop', '/run/desktop/mnt/host/c/dev/shop'),
+      line('b', 'api', 'c:/dev/shop', 'C:\\dev\\shop'),
+      line('c', 'mail', 'C:\\dev\\shop\\infra', '/run/desktop/mnt/host/c/dev/shop/infra/mail'),
+    ].join('\n'),
+  )
+  const { start, left, code } = choose(all, folders, SHOP)
+  expect([start, left, code].map((some) => some.map(({ name }) => name))).toEqual([['mail'], [], ['web', 'api']])
+})
+
 test('of this computer it sees only its project, ordinary folders of the user and the clock', () => {
   const home = homedir()
   const why = (path: string) =>
