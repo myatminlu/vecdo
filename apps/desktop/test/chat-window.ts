@@ -134,7 +134,7 @@ export function engineOf({
 }) {
   const bot = tasks.find(({ workspace }) => workspace.projectId === computer.id)
   const stored = new Map(tasks.map(({ chat }) => [chat.id, [...(events[chat.id] ?? [])]]))
-  const chats = new Map(
+  const chats = new Map<string, Chat>(
     tasks.map(({ chat }) => {
       const last = stored.get(chat.id)?.length ?? 0
       return [chat.id, { ...chat, lastSeq: last, readSeq: last }]
@@ -259,9 +259,11 @@ export async function openWindow(engine: PlayedEngine) {
   }
   return {
     ...{ holder, button, composer, editor },
-    /** Opens a task from the sidebar, or the chat of Vecdo Bot. */
+    /** Opens a task from the sidebar, also from the Decision Box there, or the chat of Vecdo Bot. */
     open: async (title: string) => {
-      act(() => button(title).click())
+      const box = holder.querySelector('section[aria-label="Decision Box"]')
+      const waits = [...(box?.querySelectorAll('button') ?? [])].find((one) => one.textContent?.startsWith(title))
+      act(() => (waits ?? button(title)).click())
       await settle()
     },
     /** Types into the composer: these words stand there then. */

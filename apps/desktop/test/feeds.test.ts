@@ -302,7 +302,7 @@ test('a main chat is not drawn for what its tasks write and do, only for what it
   for (let step = 0; step < 50; step++) {
     says(20)
     add({ type: 'tool.started', id: `${step}`, kind: 'read', title: 'one' })
-    add({ type: 'tool.finished', id: `${step}`, ok: true, output: 'one' })
+    add({ type: 'tool.finished', id: `${step}`, ok: true })
     await passes(20)
   }
   expect(ofItself).toHaveBeenCalledTimes(50)
