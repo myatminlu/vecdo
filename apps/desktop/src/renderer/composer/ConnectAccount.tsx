@@ -14,6 +14,7 @@ import {
 import {
   AGENTS,
   type AgentFamily,
+  type Connect,
   connectAccount,
   connectAgain,
   dropConnect,
@@ -21,7 +22,7 @@ import {
   useConnect,
 } from '../accounts/connecting.ts'
 import { SigningIn, Since } from '../accounts/SigningIn.tsx'
-import { cancelSignIn, NEEDS, signInTo, useSignIns } from '../accounts/sign-ins.ts'
+import { cancelSignIn, NEEDS, type SignIn, signInTo, useSignIns } from '../accounts/sign-ins.ts'
 import iconChevronDown from '../assets/icon-chevron-down.svg'
 import iconRemove from '../assets/icon-close-12.svg'
 import iconDone from '../assets/icon-done-12.svg'
@@ -47,6 +48,34 @@ export interface ConnectWith {
 export const Connecting = createContext<ConnectWith | null>(null)
 
 type Only = OwnChoice['only']
+
+const isUnderWay = ({ step }: Connect) => step !== 'failed' && step !== 'done'
+
+/** What this window connects now, as a box shows it, and the sign-in of it or of another screen, like of the setup. */
+interface Now {
+  connect: Connect | null
+  signIn: SignIn | undefined
+  account: Account | undefined
+  /** What the window connects for another agent than the one of the box, and what the next connect of the box stops. */
+  beside: string | null
+}
+
+function useNow(connecting: ConnectWith | null, only: Only | undefined): Now {
+  const running = useConnect(connecting?.client ?? null)
+  const signIns = useSignIns(connecting?.client ?? null)
+  // The message of a box for one agent only does not wait for an account that it cannot use.
+  const isOurs = (family: Family | undefined) => family !== undefined && (!only || family === only.family)
+  const connect = running && isOurs(running.family) ? running : null
+  // One of another screen: the engine says which account it has, which can be another one than its own id.
+  const accountOf = ({ id, answer }: SignIn) => connecting?.accounts.find((a) => a.id === (answer?.accountId ?? id))
+  const signIn = connect
+    ? signIns.find(({ id }) => id === connect.id)
+    : signIns.findLast((one) => isOurs(accountOf(one)?.family))
+  return {
+    ...{ connect, signIn, account: signIn && accountOf(signIn) },
+    beside: running && !connect && isUnderWay(running) ? running.name : null,
+  }
+}
 
 /**
  * Connects an account in the message box itself, as the owner asked on 2026-12-28: who has none yet sees no models that
@@ -87,8 +116,8 @@ export function useConnectHere({
     ({ family, kind }) => !only || (family === only.family && kind === 'login'),
   )
   const missing = asks && connecting ? noAccount(accounts) : null
-  const connect = useConnect(connecting?.client ?? null)
-  const signIns = useSignIns(connecting?.client ?? null)
+  const now = useNow(connecting, only)
+  const { connect } = now
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [nudges, setNudges] = useState(0)
@@ -124,7 +153,7 @@ export function useConnectHere({
     if (done) gone()
   }, [done])
 
-  const waits = (connect !== null && connect.step !== 'failed' && !done) || (!connect && signIns.length > 0)
+  const waits = connect ? isUnderWay(connect) : now.signIn !== undefined
   const out = missing === 'out' ? signedOut(accounts) : []
   return {
     missing: missing !== null,
@@ -139,6 +168,7 @@ export function useConnectHere({
             out={out}
             only={only}
             written={written}
+            stops={now.beside}
             onBegin={onBegin}
             onClose={() => {
               setOpen(false)
@@ -151,7 +181,7 @@ export function useConnectHere({
     // It is there before it says something, so that a screen reader hears what comes into it.
     strip: connecting && (missing || (done && !asks)) && (
       <div className={styles.strip} role="status">
-        <Steps {...{ connecting, missing: missing !== null, written, nudges, onBegin, onFree: focus }} />
+        <Steps {...{ connecting, now, missing: missing !== null, written, nudges, onBegin, onFree: focus }} />
       </div>
     ),
   }
@@ -216,6 +246,7 @@ function ConnectMenu({
   out,
   only,
   written,
+  stops,
   onBegin,
   onClose,
 }: {
@@ -224,6 +255,8 @@ function ConnectMenu({
   out: Account[]
   only: Only | undefined
   written: boolean
+  /** What a press here stops, by its name, because a window connects one account at a time and this box shows no other. */
+  stops: string | null
   /** An account is connected from here, by the id of the connect. */
   onBegin: (id: string) => void
   onClose: () => void
@@ -246,6 +279,8 @@ function ConnectMenu({
   const { accounts, openAccounts } = connecting
   const connect = (family: AgentFamily, again?: Account) =>
     onBegin(connectAccount(connecting.client, accounts, family, again))
+  const noteOf = (...parts: (string | null | false | undefined)[]) =>
+    [...parts, stops && `Stops connecting ${stops}`].filter(Boolean).join('. ') || undefined
 
   const outRow = (account: Account): MenuRow => {
     const other = loginChanged(account)
@@ -254,7 +289,7 @@ function ConnectMenu({
       lead: <Tile name={account.label} family={account.family} />,
       name: account.label,
       // Whether to go on with that one is a question that Accounts asks.
-      note: other ? `Signed in as ${other} now. Open Accounts to choose` : (account.email ?? undefined),
+      note: other ? `Signed in as ${other} now. Open Accounts to choose` : noteOf(account.email),
       onPick: () => (other ? openAccounts(false) : connect(account.family as AgentFamily, account)),
     }
   }
@@ -266,10 +301,8 @@ function ConnectMenu({
     return {
       ...row,
       note: login?.signedIn
-        ? `Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`
-        : [NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`]
-            .filter(Boolean)
-            .join('. '),
+        ? noteOf(`Signed in on this computer${login.plan ? `, ${login.plan} plan` : ''}. One click, and it is ready`)
+        : noteOf(NEEDS[family], agent && !agent.path && `Vecdo installs ${AGENT_NAMES[family]} first`),
       onPick: () => connect(family),
     }
   }
@@ -306,6 +339,7 @@ function ConnectMenu({
  */
 function Steps({
   connecting: { client, accounts },
+  now: { connect, signIn, account },
   missing,
   written,
   nudges,
@@ -313,6 +347,7 @@ function Steps({
   onFree,
 }: {
   connecting: ConnectWith
+  now: Now
   missing: boolean
   written: boolean
   /** So often Send was pressed meanwhile: the line jumps and says that nothing was sent. */
@@ -322,13 +357,8 @@ function Steps({
   /** What was pressed here goes with the line: the keys go back to the words. */
   onFree: () => void
 }) {
-  const connect = useConnect(client)
-  const signIns = useSignIns(client)
   // The second press of a double click on "Try again" does not cancel what the first one began.
   const meant = useMeant(`${connect?.step} ${connect?.since}`)
-  const signIn = connect ? signIns.find(({ id }) => id === connect.id) : signIns.at(-1)
-  // One of another screen: the engine says which account it has, which can be another one than its own id.
-  const account = accounts.find(({ id }) => id === (signIn?.answer?.accountId ?? signIn?.id))
   const family = connect?.family ?? account?.family
   if (!family) return null
   const name = connect?.name ?? account?.label ?? FAMILY_NAMES[family]

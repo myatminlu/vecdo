@@ -1,11 +1,21 @@
 // @vitest-environment jsdom
 import type { EngineClient } from '@vecdo/client'
-import { type Account, type Agent, DECIDER_DEFAULTS, type Family, type Model, type Project } from '@vecdo/protocol'
+import {
+  type Account,
+  type Agent,
+  BOT_DEFAULTS,
+  DECIDER_DEFAULTS,
+  type Family,
+  type Model,
+  type Project,
+  type VecdoBot,
+} from '@vecdo/protocol'
 import { act, createElement, type ReactElement, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { connectLogin } from '../src/renderer/accounts/connect.ts'
 import { runSignIn } from '../src/renderer/accounts/sign-ins.ts'
+import { botPicker } from '../src/renderer/bot/choice.ts'
 import type { Choice } from '../src/renderer/composer/choice.ts'
 import { readDraft, saveDraft } from '../src/renderer/composer/drafts.ts'
 import { type EngineData, type EngineState, NO_DATA } from '../src/renderer/state/engine-state.ts'
@@ -465,6 +475,94 @@ test('in a task, the account that is connected in its box is the one that it goe
   await act(async () => one.signIn('codex').back())
   expect(onChoose).toHaveBeenCalledOnce()
   expect(onChoose.mock.calls[0]?.[0]).toMatchObject({ account: { family: 'codex' }, model: 'opus' })
+})
+
+/** The box of Vecdo Bot itself, which can use only an account of Claude. */
+const botBox = (accounts: Account[]) =>
+  createElement(window_.Composer, {
+    ...{ text: 'Lead it', onText: () => {}, placeholder: 'Message', account: null, model: null, left: null },
+    onSend: () => {},
+    picker: botPicker(
+      {
+        bot: { worksOn: null, next: null, problem: 'No Claude account is ticked.' } as unknown as VecdoBot,
+        accounts,
+        settings: { ...settings, vecdoBot: { ...BOT_DEFAULTS, on: true } },
+      },
+      () => {},
+    ),
+  })
+/** Presses a button of one of several boxes. */
+const pressIn = (holder: HTMLElement, name: string) =>
+  act(async () => {
+    later += MEANT_MS + 1
+    button(name, holder)?.click()
+  })
+const saysIn = (holder: HTMLElement) => holder.querySelector('[role="status"]')?.textContent
+
+test('the box of Vecdo Bot does not wait for an account of another agent, and says when it would stop that one', async () => {
+  const one = engine()
+  const { holder: chat } = await conversation(one, 'Ship it')
+  const { holder: bot } = await show(one, botBox)
+  await pressIn(chat, 'Connect an account')
+  await press('Codex')
+  expect(saysIn(chat)).toContain('Waiting for your browser')
+  expect(saysIn(bot)).toBe('')
+  // Send is about the account that it needs, not about the one that comes.
+  await pressIn(bot, 'Send')
+  expect(saysIn(bot)).toBe('')
+  expect(rows()).toEqual([
+    expect.stringMatching(/^ClaudeNeeds a paid Claude plan.*\. Stops connecting Codex$/),
+    'CodexVecdo Bot itself works only with Claude for now',
+    'AntigravityVecdo Bot itself works only with Claude for now',
+  ])
+  // What went wrong with it, and that it worked, stand in the box of the chat alone.
+  await act(async () => one.signIn('codex').fail('No plan.'))
+  expect(chat.querySelector('[role="alert"]')?.textContent).toBe('Codex is not connected. No plan.')
+  expect(saysIn(bot)).toBe('')
+  expect(rows()[0]).toMatch(/not the free plan$/)
+  await pressIn(chat, 'Try again')
+  await act(async () => one.signIn('codex').back())
+  expect(saysIn(chat)).toContain('Codex is connected.')
+  expect(saysIn(bot)).toBe('')
+
+  // One of Claude is the same in each box, and there the message waits for it.
+  await press('Claude')
+  expect(saysIn(bot)).toContain('Your message stays here.')
+  await pressIn(bot, 'Send')
+  expect(saysIn(bot)).toContain('Not sent yet. Your message waits here until Claude is connected.')
+  await act(async () => one.signIn('claude').back())
+  expect(one.kept().map(({ family }) => family)).toEqual(['codex', 'claude'])
+  expect(button('Connect an account', bot)).toBeUndefined()
+})
+
+test('picking Claude in the box of Vecdo Bot ends the connect of another agent, whose account does not stay', async () => {
+  const one = engine()
+  const { holder: chat } = await conversation(one, 'Ship it')
+  const { holder: bot } = await show(one, botBox)
+  await pressIn(chat, 'Connect an account')
+  await press('Codex')
+  await pressIn(bot, 'Connect an account')
+  await press('Claude')
+  expect(one.kept().map(({ family }) => family)).toEqual(['claude'])
+  for (const holder of [chat, bot]) expect(saysIn(holder)).toContain('Needs a paid Claude plan')
+})
+
+test('of the sign-ins of other screens the box of Vecdo Bot shows only one of Claude', async () => {
+  const one = engine([signedOut('work', 'claude', 'Work'), signedOut('other', 'codex', 'Codex')])
+  const { holder } = await show(one, botBox)
+  const begin = (id: string) =>
+    act(async () => {
+      void runSignIn(one.client, id, 'account.login', () => one.client.request('account.login', { id }))
+    })
+  await begin('other')
+  expect(saysIn(holder)).toBe('')
+  await press('Send')
+  expect(rows()[0]).toMatch(/^WWork/)
+  await begin('work')
+  await begin('other') // the last one that began is not the one of this box
+  expect(saysIn(holder)).toContain('Needs a paid Claude plan')
+  await pressIn(holder, 'Send')
+  expect(saysIn(holder)).toContain('until Work is connected.')
 })
 
 test('words that are only kept, like those of an automation, are kept without an account', async () => {
