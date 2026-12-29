@@ -84,21 +84,26 @@ async function composer(describe: Describe) {
   const holder = await draw(createElement(Screen, { describe, now }))
   const box = holder.querySelector('[data-composer]') as HTMLElement
   /** ⌘V with these files, or these words, on the clipboard. */
-  const paste = (files: File[], words = '') =>
+  const press = (files: File[], words = '') => {
+    box.focus()
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    const items = files.map((file) => ({
+      kind: 'file',
+      getAsFile: () => file,
+      webkitGetAsEntry: () => ({ isDirectory: false }),
+    }))
+    const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
+    Object.defineProperty(event, 'clipboardData', { value: data })
+    box.dispatchEvent(event)
+  }
+  /** Until all of it is in the box. */
+  const after = (work: () => void) =>
     act(async () => {
-      box.focus()
-      const event = new Event('paste', { bubbles: true, cancelable: true })
-      const items = files.map((file) => ({
-        kind: 'file',
-        getAsFile: () => file,
-        webkitGetAsEntry: () => ({ isDirectory: false }),
-      }))
-      const data = { getData: (type: string) => (type === 'text/plain' ? words : ''), items }
-      Object.defineProperty(event, 'clipboardData', { value: data })
-      box.dispatchEvent(event)
+      work()
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
-  return { now, box, paste }
+  const paste = (files: File[], words = '') => after(() => press(files, words))
+  return { now, box, press, after, paste }
 }
 
 test('a file too large for a message is a chip like any other, which says that it is read where it is', async () => {
@@ -136,6 +141,27 @@ test('one that no agent may have is no chip, and the box says why', async () => 
   })
   await paste([file])
   expect([now.text, now.problem]).toEqual(['', 'match.mov is a file of Vecdo itself'])
+})
+
+test('files that come within a moment count together, so that the message never has more than it can send', async () => {
+  const photo = (name: string) => {
+    const file = new File(['x'], name)
+    app.places.set(file, `/Users/me/Photos/${name}`)
+    return file
+  }
+  const { now, press, after } = await composer(async (path) => ({ ...film, path, name: path.slice(17), bytes: 1 }))
+  // The second comes while the first is still read.
+  const [first, second] = ['a', 'b'].map((of) => Array.from({ length: 15 }, (_, at) => photo(`${of}${at}.heic`)))
+  await after(() => {
+    press(first ?? [])
+    press(second ?? [])
+  })
+  const kinds = chipsIn(now.text).map(({ k }) => k)
+  expect([kinds.filter((k) => k === 'file').length, kinds.filter((k) => k === 'folder').length]).toEqual([
+    MESSAGE_FILES,
+    30 - MESSAGE_FILES,
+  ])
+  expect(now.problem).toBeNull()
 })
 
 test('a long text that is pasted becomes a file while there is room for one, and else it stays words', async () => {

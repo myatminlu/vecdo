@@ -491,22 +491,32 @@ export function Composer({
     onSend()
   }
 
+  /** What comes in goes one after the other: reading files takes a moment, and the next has to know what room is left. */
+  const coming = useRef<Promise<void>>(Promise.resolve())
+  const inTurn = (work: () => Promise<void>) => {
+    coming.current = coming.current.then(work, work)
+  }
+
   /** Adds files and folders as chips where they were dropped or pasted, or where the cursor is. */
-  const add = async (added: Added, range: Range | null) => {
+  const add = (added: Added, range: Range | null) => {
     if (!chips || (added.files.length === 0 && added.folders.length === 0)) return
-    const { parts, problem } = await partsOfAdded(added, words.current, { ...chips, pathOf: pathOfFile })
-    chips.onProblem(problem)
-    place(parts, range)
+    inTurn(async () => {
+      const { parts, problem } = await partsOfAdded(added, words.current, { ...chips, pathOf: pathOfFile })
+      chips.onProblem(problem)
+      place(parts, range)
+    })
   }
 
   /** Puts in parts that were copied from a composer or from a sent message of Vecdo. */
-  const paste = async (copied: Part[], range: Range | null) => {
+  const paste = (copied: Part[], range: Range | null) => {
     if (!chips) return
     // A secret only into the composer of its own task, whose agent can read it; elsewhere its name.
     const mine = forChat(copied, secrets?.chatId ?? null, mentions?.find)
-    const { parts, problem } = await partsOfCopied(mine, words.current, { ...chips, pathOf: pathOfFile })
-    if (problem) chips.onProblem(problem)
-    place(parts, range)
+    inTurn(async () => {
+      const { parts, problem } = await partsOfCopied(mine, words.current, { ...chips, pathOf: pathOfFile })
+      if (problem) chips.onProblem(problem)
+      place(parts, range)
+    })
   }
 
   /** The chip of a secret that the engine keeps for the task. */
@@ -655,7 +665,7 @@ export function Composer({
   const pickFolder = () => {
     const at = editor.current?.selection() ?? null
     void bridge?.pickFolder().then((path) => {
-      if (path) void add({ files: [], folders: [path] }, at)
+      if (path) add({ files: [], folders: [path] }, at)
     })
   }
 
@@ -758,7 +768,7 @@ export function Composer({
           if (bridge && item.webkitGetAsEntry()?.isDirectory) folders.push(bridge.pathOf(file))
           else files.push(file)
         }
-        void add({ files, folders }, null)
+        add({ files, folders }, null)
       }}
     >
       {showing && (
@@ -844,7 +854,10 @@ export function Composer({
         <MessageEditor
           ref={editor}
           value={text}
-          onChange={onText}
+          onChange={(now) => {
+            words.current = now
+            onText(now)
+          }}
           onCaret={setCursor}
           placeholder={placeholder}
           className={styles.message}
@@ -863,13 +876,13 @@ export function Composer({
                   const file = pastedTextFile(words, names)
                   // Without room for one more file it stays words too, but not when it is too long even for a file.
                   if (file.size <= ATTACHMENT_BYTES && !hasRoomFor(text, file.size)) return false
-                  void add({ files: [file], folders: [] }, range)
+                  add({ files: [file], folders: [] }, range)
                   return true
                 }
               : undefined
           }
-          onAdd={(added, range) => void add(added, range)}
-          onParts={(parts, range) => void paste(parts, range)}
+          onAdd={add}
+          onParts={paste}
           onChip={(chip, element) => {
             chipAnchor.current = element
             setChipMenu({ chip, element })
@@ -1059,7 +1072,7 @@ export function Composer({
           multiple
           hidden
           onChange={(event) => {
-            if (event.target.files) void add({ files: [...event.target.files], folders: [] }, null)
+            if (event.target.files) add({ files: [...event.target.files], folders: [] }, null)
             event.target.value = '' // the same file again
           }}
         />
