@@ -132,10 +132,31 @@ const news = []
 let plan = {}
 /** Whether the agent works for "job" or "leaves": what ends meanwhile waits for its next request or the next round. */
 let busy = false
-// A command of the last process that still ran in the background when it ended. Like the real one (2.1.339), the next
-// process reports it as stopped, in a round of its own without a model, and queues the message for the round after.
+// The commands that the last process left running in the background when it ended, one in each line. Like the real one,
+// the next process reports them as stopped, all in one round of its own without a model, and answers the message in the
+// round after. With a login that round is over before it has read the message, which stands behind "get_usage", for which
+// it asks Anthropic (2.1.354 to 2.1.358). Where that answer is there at once, like with a key, the message is in its
+// queue by then, as it was in 2.1.339: "read first" at the end of the list.
+const READ_FIRST = 'read first'
 const left = `${transcript}.background`
 let unfinished = option('--resume') && existsSync(left) ? readFileSync(left, 'utf8') : null
+/** `queued`: the message that it has read before. */
+function reportUnfinished(queued) {
+  for (const summary of unfinished.split('\n'))
+    say({ type: 'system', subtype: 'task_notification', status: 'stopped', reason: 'unfinished_at_resume', summary })
+  sayState('running')
+  if (queued) lifecycle(queued, 'queued')
+  say({
+    ...{ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() },
+    // An older one does not name what it can do.
+    ...(queued ? {} : { capabilities: ['interrupt_receipt_v1', 'msg_lifecycle_v1'] }),
+  })
+  const about = { session_id: session, total_cost_usd: bill(), origin: { kind: 'task-notification' } }
+  say({ type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0, ...about })
+  sayState('idle')
+  rmSync(left)
+  unfinished = null
+}
 const end = (result, is_error = false, num_turns = 1) => {
   lifecycle(current, 'completed')
   current = null
@@ -337,27 +358,8 @@ async function steps(count) {
 
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line)
-  if (message.type === 'user' && unfinished !== null) {
-    say({
-      type: 'system',
-      subtype: 'task_notification',
-      status: 'stopped',
-      reason: 'unfinished_at_resume',
-      summary: unfinished,
-    })
-    lifecycle(message, 'queued')
-    say({ type: 'system', subtype: 'init', session_id: session, model: option('--model'), mcp_servers: mcpServers() })
-    say({
-      type: 'result',
-      subtype: 'success',
-      is_error: false,
-      num_turns: 0,
-      session_id: session,
-      total_cost_usd: bill(),
-    })
-    rmSync(left)
-    unfinished = null
-  } else if (message.type === 'user') lifecycle(message, 'queued')
+  if (message.type === 'user' && unfinished !== null) reportUnfinished(message)
+  else if (message.type === 'user') lifecycle(message, 'queued')
   if (message.type === 'user' && working) {
     queue.push(message)
     continue
@@ -375,7 +377,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       void authenticate(message.request.serverName).then((answer) =>
         say({ type: 'control_response', response: { request_id: message.request_id, ...answer } }),
       )
-    } else say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
+    } else {
+      if (subtype === 'get_usage' && unfinished !== null && !unfinished.endsWith(READ_FIRST)) reportUnfinished()
+      say({ type: 'control_response', response: { request_id: message.request_id, response: answers[subtype]() } })
+    }
     continue
   }
   const content = message.message.content
@@ -647,7 +652,8 @@ for await (const line of createInterface({ input: process.stdin })) {
     plan = JSON.parse(request.slice(7))
     void leaves()
   } else if (request.startsWith('background ')) {
-    // "background <what>": leaves a command running in the background at the end of its answer, like a long render.
+    // "background <what>": leaves a command running in the background at the end of its answer, like a long render. How
+    // the next process reports it stands at `left`.
     writeFileSync(left, request.slice(11))
     appendFileSync(transcript, `${request}\n`)
     text('it runs in the background')

@@ -399,18 +399,25 @@ test('claude: a message goes to the queue of the CLI, which takes it in at the n
   expect(events.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
 })
 
-test('claude: the next message is answered also after a command was left running in the background', async () => {
+// The CLI first reports the commands as stopped, in a round without the message, and answers it in the next round. That
+// first round is over before it has read the message at all, or while the message is in its queue. The first is how a
+// task said "Done" after Resume and had done nothing.
+test.each([
+  ['before it has read the message', 'background Render the frames'],
+  ['of several commands', 'background Render the frames\nWatch the CI'],
+  ['while the message is in its queue', 'background Render the frames, read first'],
+])('claude: a round of the CLI for what was left in the background is not the end: %s', async (_, first) => {
   const { account, events, send } = await setup()
   const claude = await account('claude')
-  await send(claude, 'background Render the frames')
+  await send(claude, first)
   await ended(events)
   const turn = await send(claude, 'Is it done?')
   await ended(events, 2)
 
-  // The CLI first reported the command as stopped, in a round without the message, and answered it in the next round.
   const second = events.filter(({ turnId }) => turnId === turn.id)
-  expect(textOf(second)).toBe('background Render the frames|Is it done?')
+  expect(textOf(second)).toBe(`${first.replaceAll('\n', '|')}|Is it done?`)
   expect(second.filter(({ event }) => event.type === 'turn.finished')).toHaveLength(1)
+  expect(second.some(({ event }) => event.type === 'retry')).toBe(false)
 })
 
 test('claude: the turn waits for a command the agent left running in the background, and the agent goes on after it', async () => {
@@ -652,6 +659,26 @@ test('claude: what the CLI says about its queue decides whether the run waits fo
   expect(inbox.read(frame('u3', 'queued'))).toBeNull()
   expect(inbox.pending).toBe(true)
   expect(inbox.read(frame('u3', 'started'))).toBeNull()
+  expect(inbox.pending).toBe(false)
+})
+
+test('claude: a CLI that names what it can do has a message from the moment it was sent, also before it has read it', () => {
+  const start = JSON.stringify({ type: 'system', subtype: 'init', capabilities: ['x', 'msg_lifecycle_v1'], tools: [] })
+  const inbox = new Inbox()
+  inbox.sent('u1', null)
+  // Words of a command that only name it are no such line.
+  const summary = 'grep "msg_lifecycle_v1" src'
+  expect(inbox.read(JSON.stringify({ type: 'system', subtype: 'task_notification', summary }))).toBeNull()
+  expect(inbox.pending).toBe(false)
+  expect(inbox.read(start)).toBeNull()
+  expect(inbox.pending).toBe(true)
+  const frame = (state: string) => JSON.stringify({ type: 'command_lifecycle', command_uuid: 'u1', state })
+  inbox.read(frame('queued'))
+  expect(inbox.pending).toBe(true)
+  inbox.read(frame('started'))
+  expect(inbox.pending).toBe(false)
+  // The next round names it again, and nothing waits any more.
+  inbox.read(start)
   expect(inbox.pending).toBe(false)
 })
 

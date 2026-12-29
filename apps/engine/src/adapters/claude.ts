@@ -898,10 +898,16 @@ const userMessage = (uuid: string, content: string | object[]) => ({
 
 /**
  * The messages of a run in the queue of the CLI. It takes the user's messages that come while Claude works in at its
- * next step, and answers those that came too late for that in another round of the same process. The message that starts
- * the run can wait in the queue too: a conversation that goes on first reports the commands that the run before left
- * running in the background, in a round of its own without the message (seen with 2.1.339). The CLI says what becomes of
- * each message with `command_lifecycle`.
+ * next step, and answers those that came too late for that in another round of the same process. The CLI says what becomes
+ * of each message with `command_lifecycle`.
+ *
+ * The message that starts the run may have to wait too: a conversation that goes on first reports the commands that the
+ * run before left running in the background, like one that was stopped or paused, in a round of its own without the
+ * message. That round can be over before the CLI has read the message and said anything of it, because the message stands
+ * behind `get_usage`, for which the CLI asks Anthropic with a login, and that takes seconds (measured with 2.1.354 to
+ * 2.1.358). A run that took the end of that round for its own closed the input of an agent that had not begun, and after
+ * Resume the task said "Done" and had done nothing (seen from 2026-12-23 on). So once the CLI has named
+ * `msg_lifecycle_v1`, which it does at the start of each round, a message counts from the moment in which it was sent.
  */
 export class Inbox {
   /** After the end, a message would come too late. */
@@ -965,6 +971,7 @@ export class Inbox {
 
   /** The id of a message of the user that the CLI has taken in, from one of its lines. */
   read(line: string): string | null {
+    if (line.startsWith('{"type":"system"') && line.includes('"msg_lifecycle_v1"')) this.#reports = true
     if (!line.includes('"command_lifecycle"')) return null
     // biome-ignore lint/suspicious/noExplicitAny: the format belongs to the CLI and changes between versions
     let frame: any
