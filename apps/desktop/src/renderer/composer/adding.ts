@@ -11,6 +11,7 @@ import {
   type Chip,
   chipsIn,
   fileOfEngine,
+  flatOf,
   keepFile,
   keepFolder,
   keptFile,
@@ -19,6 +20,7 @@ import {
   placeChip,
   thumbOf,
 } from './chips.ts'
+import type { Range } from './MessageEditor.tsx'
 
 // Files and folders on their way into a message, and into an idea. A file comes with it whole while it fits. One that is
 // too large, or one too many, is no error, as the owner asked on 2026-12-28: like a folder it goes by its place on the
@@ -117,6 +119,26 @@ export function apart(parts: Part[], before: string | undefined, after: string):
     ...parts,
     ...(typeof parts.at(-1) !== 'string' && !/\s/.test(after) ? [' '] : []),
   ]
+}
+
+/**
+ * Where a range of the words is once the files for it are read, because the user writes on meanwhile: `before` is the
+ * text of the composer when they came. What the user changed in the range stays, and the files go behind it.
+ */
+export function rangeIn(now: string, { from, to }: Range, before: string): Range {
+  const [was, is] = [flatOf(before), flatOf(now)]
+  const [by, most] = [is.length - was.length, Math.min(was.length, is.length)]
+  // How much is the same at the start, and at the end.
+  let start = 0
+  while (start < most && was[start] === is[start]) start++
+  let end = 0
+  while (end < most && was.at(-1 - end) === is.at(-1 - end)) end++
+  if (to <= start) return { from, to }
+  if (from >= was.length - end) return { from: from + by, to: to + by }
+  // Of words that start or end alike, like "two" and "three", what changed begins where the range does.
+  end = Math.min(end, most - Math.min(start, Math.max(most - end, from)))
+  const at = to >= was.length - end ? to + by : is.length - end
+  return { from: at, to: at }
 }
 
 /** How long files are read. One that is only in a cloud takes longer: it goes by its place too, and holds nothing up. */

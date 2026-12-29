@@ -1,6 +1,6 @@
 import { ATTACHMENT_BYTES, MESSAGE_FILES, MESSAGE_PLACES, type SharedFolder } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
-import { hasRoomFor, partsOfAdded, partsOfCopied, type Reads } from '../src/renderer/composer/adding.ts'
+import { hasRoomFor, partsOfAdded, partsOfCopied, type Reads, rangeIn } from '../src/renderer/composer/adding.ts'
 import {
   type Chip,
   chipsIn,
@@ -143,6 +143,33 @@ test('a message takes many places, and what does not fit any more says that its 
   const again = await partsOfAdded({ files: [], folders: ['/Users/me/in/20.txt', '/Users/me/more'] }, text, reads)
   expect(names(again.parts)).toEqual(['@20.txt'])
   expect(again.problem).toBe('more does not fit any more. Add the folder that it is in instead.')
+})
+
+test('files go where the user put them, also when they write on before the files are read', () => {
+  const before = 'one two three'
+  const [two, point] = [
+    { from: 4, to: 7 },
+    { from: 4, to: 4 },
+  ]
+  /** What the range has in the words of now, and what is before it. */
+  const has = (now: string, range = two) => {
+    const { from, to } = rangeIn(now, range, before)
+    return [now.slice(0, from), now.slice(from, to)]
+  }
+  expect(has(before)).toEqual(['one ', 'two'])
+  // Words before it, behind it and right beside it.
+  expect(has('and one two three')).toEqual(['and one ', 'two'])
+  expect(has('one two three four')).toEqual(['one ', 'two'])
+  expect(has('one a two three')).toEqual(['one a ', 'two'])
+  expect(has('one twoo three')).toEqual(['one ', 'two'])
+  expect(has('one a two three', point)).toEqual(['one ', ''])
+  // What the user changed in it stays, all of it or a part.
+  expect(has('one zwei three')).toEqual(['one zwei', ''])
+  expect(has('one tao three')).toEqual(['one tao', ''])
+  expect(has('one three')).toEqual(['one ', ''])
+  expect(has('on hree')).toEqual(['on ', ''])
+  // The message was sent meanwhile.
+  expect(has('')).toEqual(['', ''])
 })
 
 test('what is copied from another message comes whole while it fits, else by the place that it came from', async () => {

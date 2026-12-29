@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import chipStyles from '../src/renderer/composer/Chip.module.css'
 import { Composer } from '../src/renderer/composer/Composer.tsx'
-import { chipsIn, keepFolder, nameOf, outgoing, textOf } from '../src/renderer/composer/chips.ts'
+import { chipsIn, keepFolder, nameOf, outgoing, partsOf, textOf } from '../src/renderer/composer/chips.ts'
 import { readDraft, saveDraft, useDraft } from '../src/renderer/composer/drafts.ts'
 import { LONG_PASTE_CHARS } from '../src/renderer/composer/paste.ts'
 import { type PendingTask, StartingTaskView } from '../src/renderer/task/StartingTaskView.tsx'
@@ -182,17 +182,48 @@ test('files that come within a moment count together, so that the message never 
   expect(now.problem).toBeNull()
 })
 
-test('a file goes into the message that it was added to, also when the box shows another chat or is gone by then', async () => {
-  /** A file that is read when the test says so. */
-  const slow = (name: string) => {
-    const file = new File(['x'], name)
-    let read = () => {}
-    const bytes = new Promise<ArrayBuffer>((resolve) => {
-      read = () => resolve(new ArrayBuffer(1))
-    })
-    Object.defineProperty(file, 'arrayBuffer', { value: () => bytes })
-    return { file, read: () => act(async () => read()) }
+/** A file that is read when the test says so. */
+function slow(name: string) {
+  const file = new File(['x'], name)
+  let read = () => {}
+  const bytes = new Promise<ArrayBuffer>((resolve) => {
+    read = () => resolve(new ArrayBuffer(1))
+  })
+  Object.defineProperty(file, 'arrayBuffer', { value: () => bytes })
+  return { file, read: () => act(async () => read()) }
+}
+
+test('what the user writes while a file is read stays, also where the file was to go', async () => {
+  const { now, box, press, paste } = await composer(async () => film)
+  const shown = () => partsOf(now.text).map((part) => (typeof part === 'string' ? part : `[${nameOf(part)}]`))
+  const select = (word: string) => {
+    const node = [...box.childNodes].find((child) => child.textContent?.includes(word)) as Text
+    const from = node.data.indexOf(word)
+    getSelection()?.setBaseAndExtent(node, from, node, from + word.length)
   }
+  await paste([], 'one two three')
+  const files = ['a', 'b', 'c'].map(slow)
+  const add = (at: number) => act(async () => press([files[at]?.file as File]))
+
+  // Over a word that is still selected they write another one.
+  select('two')
+  await add(0)
+  await paste([], 'zwei')
+  await files[0]?.read()
+  expect(shown().join('')).toBe('one zwei [a] three')
+
+  // Two at the same place, and words before it: the second takes nothing of the first.
+  select('three')
+  await add(1)
+  await add(2)
+  select('one')
+  await paste([], 'eins')
+  await files[2]?.read()
+  await files[1]?.read()
+  expect(shown().join('')).toBe('eins zwei [a] [b] [c] ')
+})
+
+test('a file goes into the message that it was added to, also when the box shows another chat or is gone by then', async () => {
   saveDraft('chat:a', 'Look at')
   const screen = { show: (_: string | null) => {} }
   const holder = await draw(createElement(Chats, { screen }))

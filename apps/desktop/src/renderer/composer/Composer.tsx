@@ -47,7 +47,16 @@ import { spaced } from '../voice/plan.ts'
 import { showSaid, writesElsewhere } from '../voice/said.ts'
 import { onScreen } from '../voice/seen.ts'
 import { useTalk } from '../voice/Talk.tsx'
-import { type Added, apart, hasRoomFor, partsOfAdded, partsOfCopied, type Reads, type Taken } from './adding.ts'
+import {
+  type Added,
+  apart,
+  hasRoomFor,
+  partsOfAdded,
+  partsOfCopied,
+  type Reads,
+  rangeIn,
+  type Taken,
+} from './adding.ts'
 import { folderSummary, sizeOf } from './attachments.ts'
 import chipStyles from './Chip.module.css'
 import { ChipPeek } from './ChipPeek.tsx'
@@ -489,13 +498,14 @@ export function Composer({
    * goes into the message that it was added to, also when the box shows another one by then, or is gone.
    */
   const bring = (take: (text: string) => Promise<Taken>, range: Range | null) => {
+    const had = words.current
     const elsewhere = () => (draftKey && (shown.current !== draftKey || !editor.current) ? draftKey : null)
     const work = async () => {
       const away = elsewhere()
       const { parts, problem } = await take(away ? readDraft(away) : words.current)
       if (problem) chips?.onProblem(problem)
       const left = elsewhere()
-      if (!left) return place(parts, range)
+      if (!left) return place(parts, range && rangeIn(words.current, range, had))
       const before = readDraft(left)
       if (parts.length > 0) saveDraft(left, before + textOf(apart(parts, flatOf(before).at(-1), '')))
     }
