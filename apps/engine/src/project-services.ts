@@ -495,8 +495,9 @@ export class ProjectServices {
       const waited = this.#now() - from
       if (now.is !== 'starting' && (shown || waited >= this.#times.showsMs)) {
         // The user closed it, like when they do not accept its terms, or it ended by itself. Neither is tried again.
-        this.#keep({ opened: null, waits: false, leftUntil: this.#now() + this.#times.leftMs })
-        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until you open it yourself.`
+        const leftUntil = this.#now() + this.#times.leftMs
+        this.#keep({ opened: null, waits: false, leftUntil })
+        return `${app} closed again before Docker was ready, so Vecdo leaves it closed until ${clock(leftUntil)}, or until you open it yourself.`
       }
       if (waited >= patience) {
         this.#keep({ waits: true })

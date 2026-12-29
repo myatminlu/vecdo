@@ -460,7 +460,9 @@ test('an app that closes again before Docker is ready, like when nobody accepts 
   docker.readyAfterMs = Number.POSITIVE_INFINITY
   docker.after(30_000, () => docker.closes())
   const { need } = task('shop')
-  expect((await services.bringUp(need())).text).toContain('Docker Desktop closed again before Docker was ready')
+  expect((await services.bringUp(need())).text).toMatch(
+    /^Docker Desktop closed again before Docker was ready, so Vecdo leaves it closed until \d\d?:\d\d [AP]M, or until you/,
+  )
   expect((await services.bringUp(need())).ok).toBe(false)
   expect(docker.done).toEqual(['open'])
 })

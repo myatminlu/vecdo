@@ -231,7 +231,7 @@ export function GeneralPage({
                 <SettingsRow
                   wrap
                   name="Close it again after the work"
-                  detail="Only when Vecdo opened it itself, nothing has needed it for 10 minutes, and nothing else runs in it."
+                  detail="Only when Vecdo opened it itself, nothing has needed it for 10 minutes, and nothing that you started runs in it."
                   control={
                     <Toggle
                       on={docker.closes}
