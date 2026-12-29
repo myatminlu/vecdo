@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'
-import { PERMISSION } from '@vecdo/protocol'
+import { CONTINUE, PERMISSION } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import { expect, test, vi } from 'vitest'
 import { hasMinimumGuard } from '../src/guard.ts'
@@ -721,8 +721,8 @@ test('the bot itself writes to one task more than thirty times in a day, and hea
   expect(wakesOf().flatMap(({ tasks }) => tasks.map(({ kind }) => kind))).not.toContain('task.round')
 })
 
-test('a limit that resets takes nothing of what the user keeps', async () => {
-  const { tell, plan, project, has, client, idOf, eventsOf } = await setup({
+test('a limit that resets takes nothing of what the user keeps, and the task goes on once more is left', async () => {
+  const { tell, plan, project, has, client, clock, idOf, eventsOf } = await setup({
     ...{ goOnRetryMs: 30, bot: { keep: 50 } },
   })
   // What is left changes with the failure itself, so that no look of the engine in between finds enough and goes on.
@@ -734,13 +734,17 @@ test('a limit that resets takes nothing of what the user keeps', async () => {
   await client().request('account.check', { id: idOf('YEC') })
   await tell('Go', tool('new_task', { project: project.name, name: 'One', task: 'Build one', login: 'Saya' }))
   const one = await has('One', 'failed')
+  const kept = { type: 'turn.waits', accountId: idOf('Saya'), until: plan.resetsAt, waitsFor: 'kept' }
   await vi.waitFor(async () => {
-    const notes = (await eventsOf(one.id)).flatMap(({ event }) => (event.type === 'notice' ? [event.text] : []))
-    expect(notes).toContainEqual(
-      'Saya has 40% left, and 50% are kept for you in Settings › Vecdo Bot. So the task waits for you.',
-    )
+    expect((await eventsOf(one.id)).findLast(({ event }) => event.type === 'turn.waits')?.event).toEqual(kept)
   }, PATIENTLY)
   expect((await has('One', 'failed')).lastTurn.text).toBe('Build one')
+  // Its week resets, with nobody there to press anything.
+  plan.tasks.delete('Build')
+  plan.used.set('Saya', 0)
+  clock.ahead += 3 * DAY + MINUTE
+  await has('One', 'finished')
+  expect((await has('One', 'finished')).lastTurn.text).toBe(CONTINUE)
 })
 
 test('a task whose limit has reset says that it waits for a place among the agents, and goes on once there is one', async () => {

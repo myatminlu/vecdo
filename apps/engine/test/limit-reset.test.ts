@@ -12,12 +12,16 @@ import {
   type Settings,
   waitsWords,
 } from '@vecdo/protocol'
+import Database from 'better-sqlite3'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import type { AgentAdapter, TurnInput } from '../src/adapter.ts'
 import { echoAdapter } from '../src/adapters/echo.ts'
 import { startEngine } from '../src/engine.ts'
 import type { Awake } from '../src/going-on.ts'
+import { UNDONE } from '../src/instructions.ts'
 import type { LineTimes } from '../src/start-line.ts'
+import { Store } from '../src/store.ts'
+import { Workspaces } from '../src/workspaces.ts'
 import {
   addAccount,
   collect,
@@ -210,7 +214,7 @@ async function world({
     client = await connect(engine)
   }
   return {
-    ...{ clock, plan, known, held, login, idOf, project, task, restart },
+    ...{ clock, plan, known, held, login, idOf, project, task, restart, file: join(folder, 'data', 'data.db') },
     client: (): EngineClient => client,
     /** The login that has this window from now on, as its provider and its CLI say it. */
     becomes: (label: string, change: Partial<Login>) =>
@@ -313,18 +317,50 @@ test('an error in words that nobody knows is a limit when the login has nothing 
   expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
 })
 
-test('an engine that ended before it had found out when the limit resets finds out when it starts again', async () => {
+test('an engine that was cut off before it had found out when the limit resets finds that out when it starts again', async () => {
   const now = Date.now()
-  const { task, becomes, restart } = await world({ logins: { Saya: { windows: [session(100, now + 2_000)] } } })
+  const { task, restart, file } = await world({ logins: { Saya: { windows: [session(100, now + 2_000)] } } })
   const chat = await task()
-  let answer = () => {}
-  becomes('Saya', { checking: new Promise((resolve) => (answer = resolve)) })
   await chat.say()
-  await vi.waitFor(() => expect(chat.types().at(-1)).toBe('turn.failed'), PATIENTLY)
-  const closing = restart(() => becomes('Saya', { checking: undefined }))
-  answer()
-  await closing
+  await chat.stands()
+  // The last that it had written was that the turn failed, like after a crash or without power.
+  await restart(() => {
+    const data = new Database(file)
+    const waits = data.prepare(`delete from event where chat_id = ? and event like '{"type":"turn.waits"%'`)
+    expect(waits.run(chat.id).changes).toBe(1)
+    data.close()
+  })
   await chat.follow()
+  await chat.done()
+  expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
+})
+
+test('a task that a Vecdo before this one left standing with what is kept for the user goes on after the update', async () => {
+  const now = Date.now()
+  const { task, client, clock, restart, file } = await world({
+    logins: { Saya: { windows: [session(100, now + HOUR), week(85, now + 2 * DAY)] } },
+    bot: { keep: 20 },
+  })
+  const chat = await task()
+  await client().request('bot.hand', { workspaceId: chat.workspaceId, to: true })
+  await chat.say()
+  await chat.stands()
+  // Its limit of 5 hours had reset, and version 0.1.10 wrote this once and never looked again.
+  await restart(() => {
+    clock.ahead += 2 * HOUR
+    const store = new Store(file)
+    const turn = store.findChat(chat.id)?.lastTurn
+    const text = 'Saya has 15% left, and 20% are kept for you in Settings › Vecdo Bot. So the task waits for you.'
+    if (turn) store.append(turn, { type: 'notice', text, needsYou: true })
+    store.close()
+  })
+  await chat.follow()
+  await vi.waitFor(
+    () => expect(chat.waits().at(-1)).toMatchObject({ until: now + 2 * DAY, waitsFor: 'kept' }),
+    PATIENTLY,
+  )
+  expect(chat.started()).toHaveLength(1)
+  clock.ahead += 2 * DAY
   await chat.done()
   expect(textsOf(chat.events())).toEqual(['Build the login', CONTINUE])
 })
@@ -579,4 +615,152 @@ test('with another login allowed, it goes on with the one that resets first, and
   clock.ahead += 6 * HOUR + MINUTE
   await chat.done()
   expect(chat.started().at(-1)).toMatchObject({ accountId: idOf('Saya'), text: CONTINUE })
+  expect(chat.notes().at(-1)?.text).toBe('Saya has something left before YEC, so this chat goes on with it.')
+})
+
+test('it never goes on with an API key or a login that the user did not allow', async () => {
+  const now = Date.now()
+  const { task, client, plan, idOf, becomes } = await world({
+    logins: { Saya: { windows: [session(100, now + 5 * HOUR)] }, YEC: { windows: [session(0, now + HOUR)] } },
+  })
+  const key = { secret: 'sk-test-0123456789', budget: 50 }
+  await client().request('account.add', { id: randomUUID(), family: 'claude', label: 'Paid', key })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits().at(-1)).toMatchObject({ accountId: idOf('Saya'), until: now + 5 * HOUR })
+  await settled()
+  expect(plan.told).toHaveLength(1) // going on with another login is off
+  // Once the user turns that on, only the login counts, and only one with something left.
+  becomes('YEC', { windows: [session(100, now + HOUR)] })
+  await client().request('account.check', { id: idOf('YEC') })
+  await client().request('settings.set', { autoSwitch: true })
+  await settled()
+  expect(plan.told.map(({ account }) => account)).toEqual(['Saya'])
+  expect(chat.waits().at(-1)).toMatchObject({ accountId: idOf('YEC'), until: now + HOUR })
+})
+
+test('the limit of one model holds up only what works with that model', async () => {
+  const now = Date.now()
+  const reset = now + 2 * DAY
+  const { task, clock } = await world({
+    logins: { Saya: { windows: [session(20, now + HOUR), week(30, now + 5 * DAY), week(100, reset, 'opus')] } },
+  })
+  const [large, small] = [await task('Large'), await task('Small')]
+  await large.say()
+  await large.stands()
+  expect(large.waits().at(-1)?.until).toBe(reset)
+  await small.say('Build it', 'Saya', 'sonnet')
+  await small.done()
+  await settled()
+  expect(large.started()).toHaveLength(1)
+  clock.ahead += 2 * DAY + MINUTE
+  await large.done()
+  expect(large.started().at(-1)).toMatchObject({ model: 'opus', text: CONTINUE })
+})
+
+test('the last of several limits that are full is the one that counts', async () => {
+  const now = Date.now()
+  const { task, clock } = await world({
+    logins: { Saya: { windows: [session(100, now + 3 * HOUR), week(100, now + 3 * DAY)] } },
+  })
+  const chat = await task()
+  await chat.say()
+  await chat.stands()
+  expect(chat.waits().at(-1)?.until).toBe(now + 3 * DAY)
+  clock.ahead += 3 * HOUR + MINUTE
+  await settled()
+  expect(chat.started()).toHaveLength(1)
+  clock.ahead += 3 * DAY
+  await chat.done()
+})
+
+test('what the user wrote while its agent worked comes with it after the reset, once and in its order', async () => {
+  const now = Date.now()
+  const { task, plan, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  let meets = () => {}
+  const met = new Promise<void>((resolve) => (meets = resolve))
+  plan.works = async function* () {
+    yield { type: 'text.delta', text: 'I begin.' }
+    await met
+    yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
+  }
+  const chat = await task()
+  await chat.say()
+  await vi.waitFor(() => expect(chat.types()).toContain('text.delta'), PATIENTLY)
+  await chat.say('Use tabs, please')
+  await chat.say('And write a test')
+  plan.works = null
+  becomes('Saya', { windows: [session(100, Date.now() + 1_500)] })
+  meets()
+  await chat.stands()
+  await chat.done()
+  await settled()
+  expect(plan.told).toHaveLength(2)
+  const text = plan.told[1]?.text ?? ''
+  for (const words of ['Use tabs, please', 'And write a test', CONTINUE]) expect(text.split(words)).toHaveLength(2)
+  expect(text.indexOf('Use tabs')).toBeLessThan(text.indexOf('And write'))
+})
+
+test('a limit that is met before the agent has read anything loses no word of the user', async () => {
+  const now = Date.now()
+  const { task, plan } = await world({ logins: { Saya: { windows: [session(100, now + 1_500)] } } })
+  const chat = await task()
+  await chat.say('Build the login with a passkey')
+  await chat.stands()
+  await chat.done()
+  expect(plan.told).toHaveLength(2)
+  // It has the conversation of the turn before, in which these words are, or they come again.
+  const [first, again] = plan.told
+  expect(first?.text).toContain('Build the login with a passkey')
+  expect(again?.text).toContain(CONTINUE)
+})
+
+test('a question that was open when the limit was met is asked no more, and its chat goes on all the same', async () => {
+  const now = Date.now()
+  const { task, plan, client, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  let meets = () => {}
+  const met = new Promise<void>((resolve) => (meets = resolve))
+  plan.works = async function* (input) {
+    const options = ['Vitest', 'Jest'].map((label) => ({ label, description: null }))
+    input.ask({ title: 'Which runner?', detail: null, options, multiple: false }).catch(() => {})
+    await met
+    yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
+  }
+  const chat = await task()
+  await chat.say()
+  const waiting = () => client().request('decision.list', { status: 'waiting' })
+  await vi.waitFor(async () => expect(await waiting()).toHaveLength(1), PATIENTLY)
+  plan.works = null
+  becomes('Saya', { windows: [session(100, Date.now() + 1_500)] })
+  meets()
+  await chat.stands()
+  expect(await waiting()).toEqual([])
+  await chat.done()
+  await settled()
+  expect(plan.told).toHaveLength(2)
+})
+
+test('what the user took back while it waited is not done again, and the agent hears of it when they go on', async () => {
+  const now = Date.now()
+  const { task, plan, client, becomes } = await world({ logins: { Saya: { windows: [session(60, now + HOUR)] } } })
+  plan.works = async function* () {
+    yield { type: 'text.delta', text: 'I begin.' }
+    becomes('Saya', { windows: [session(100, Date.now() + 2_500)] })
+    yield { type: 'turn.failed', reason: 'limit', message: 'You have hit your limit' }
+  }
+  const chat = await task()
+  const { id } = await chat.say()
+  await chat.stands()
+  plan.works = null
+  // What git does then is tested in backups.test.ts.
+  vi.spyOn(Workspaces.prototype, 'undo').mockResolvedValue(undefined)
+  await client().request('turn.undo', { id })
+  await vi.waitFor(() => expect(chat.notes().at(-1)?.text).toMatch(/^You took back.* Press Continue/), PATIENTLY)
+  expect(chat.notes().at(-1)).not.toHaveProperty('needsYou')
+  await settled(3_500)
+  expect(plan.told).toHaveLength(1)
+  await chat.say(CONTINUE)
+  await chat.done()
+  expect(plan.told.at(-1)?.text).toContain(UNDONE.trim().slice(0, 60))
 })

@@ -579,7 +579,7 @@ export async function startEngine(
       return new BotPulls({ store, github, ended, ...folders })
     },
     github,
-    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no',
+    goesOn: (chatId) => goingOn.goesOn(chatId) !== 'no' && !goingOn.waitsForUser(chatId),
     ...{ delays: options.vecdoBot, now: options.vecdoBot?.now },
   })
   // A chat that split off tasks is told when one of them finishes, asks or fails, with the login that worked there.
@@ -592,7 +592,7 @@ export async function startEngine(
       for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
-    goesOn: (chatId) => goingOn.goesOn(chatId),
+    goesOn: (chatId) => (goingOn.waitsForUser(chatId) ? 'no' : goingOn.goesOn(chatId)),
     held: (chatId) => store.held(chatId) || options.wakes?.held?.(chatId) === true,
     ...{ delays: options.wakes, now: options.wakes?.now, bot: vecdoBot },
   })

@@ -1919,7 +1919,7 @@ export function atTime(at: number, now = Date.now()): string {
 /** Like "This chat goes on by itself at 3:01 PM.", for a limit that resets at `until`. */
 export function goesOnAt(until: number | null, now = Date.now()): string {
   if (until === null)
-    return 'It did not say when that resets, so Vecdo asks again and again, and this chat goes on by itself then.'
+    return 'It does not say until when, so Vecdo asks it again and again, and this chat goes on by itself once that is over.'
   const at = until + AFTER_RESET_MS
   return `This chat goes on by itself ${at <= now ? 'in a moment' : atTime(at, now)}.`
 }

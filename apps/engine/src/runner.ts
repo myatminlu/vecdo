@@ -1547,7 +1547,8 @@ export class Runner {
     // The last one that an agent had begun with: that is as far as it knows.
     const lastTurn = own.findLast(({ id }) => !neverRan.has(id))
     const events = lastTurn ? this.#store.readTurn(lastTurn.id) : []
-    const undone = this.#store.wasUndone(chatId) || events.at(-1)?.type === 'turn.undone'
+    const undone =
+      this.#store.wasUndone(chatId) || events.findLast(({ type }) => type !== 'notice')?.type === 'turn.undone'
     const unread = unreadIn(events).flatMap((event) => this.#toAgentAgain(chatId, event) ?? [])
     const late = missed.flatMap(({ turn, events, said }) => {
       const texts = said.map(({ told }) => told)

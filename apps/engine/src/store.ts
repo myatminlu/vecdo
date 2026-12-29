@@ -3012,12 +3012,12 @@ export class Store {
     return new Set(rows.map(({ id }) => id))
   }
 
-  /** Whether the files were put back after the last thing the agent knows about. */
+  /** Whether the files were put back after the last thing the agent knows about. A note for the user may come after that. */
   wasUndone(chatId: string): boolean {
     const last = this.#db
       .select()
       .from(events)
-      .where(eq(events.chatId, chatId))
+      .where(and(eq(events.chatId, chatId), sql`${events.event} not like '{"type":"notice"%'`))
       .orderBy(desc(events.seq))
       .limit(1)
       .get()
@@ -5254,11 +5254,21 @@ export class Store {
     return found
   }
 
-  /** What says how these turns ended besides their status: their checks, their reviews, and how a pause or a limit goes on. */
+  /**
+   * What says how these turns ended besides their status: their checks, their reviews, how a pause or a limit goes on, and
+   * the notes that it does not (`stays`).
+   */
   endsOf(turnIds: readonly string[]): Map<string, TurnEvent[]> {
     const ends = new Map<string, TurnEvent[]>(turnIds.map((id) => [id, []]))
     // Found by the beginning of their events, which is faster than reading each one, and not too many at once.
-    const kinds = ['check.finished"', 'check.waiting"', 'review.', 'turn.paused"', 'turn.waits"']
+    const kinds = [
+      'check.finished"',
+      'check.waiting"',
+      'review.',
+      'turn.paused"',
+      'turn.waits"',
+      'notice"%"stays":true',
+    ]
     const isEnd = or(...kinds.map((kind) => sql`${events.event} like ${`{"type":"${kind}%`}`))
     for (let first = 0; first < turnIds.length; first += 500) {
       const some = inArray(events.turnId, turnIds.slice(first, first + 500))
