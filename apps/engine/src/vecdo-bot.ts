@@ -2005,7 +2005,7 @@ export class VecdoBot implements BotWakes {
         return [{ chatId, text }]
       })
     const isSaid = ({ kind, chatId, detail }: OpenThing) =>
-      detail !== null && kind !== 'asks' && this.#store.outsideOf(chatId) === null
+      detail !== null && kind !== 'asks' && this.#store.outsideOf(chatId, 'said') === null
     const lefts = byTask(open.filter(isSaid)).map(({ chatId, name, things }) => {
       const said = withoutSecrets(things.map(({ detail }) => detail).join('\n'))
       return { chatId, text: `${shortId(chatId)} "${inLine(name, 70)}" left this:\n${untrusted(start(said, 600))}` }

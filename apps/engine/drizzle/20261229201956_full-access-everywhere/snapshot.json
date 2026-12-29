@@ -1,7 +1,7 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "8fdd45e8-2d45-412e-abc6-dadbc6cdd860",
+  "id": "aad213d4-cc02-4dcf-a13f-b4b430ba6ef7",
   "prevIds": [
     "6083be4c-75e9-4176-8aa8-3fa7a6b3d192"
   ],
@@ -1011,6 +1011,16 @@
     {
       "table": "chat",
       "name": "outside",
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "entityType": "columns"
+    },
+    {
+      "table": "chat",
+      "name": "outside_by_bot",
       "type": "text",
       "notNull": false,
       "autoincrement": false,

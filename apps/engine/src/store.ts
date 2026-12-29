@@ -106,6 +106,7 @@ import {
   type WorksWith,
   weekResetsAt,
   wordsSubject,
+  writerOf,
 } from '@vecdo/protocol'
 import Database from 'better-sqlite3'
 import {
@@ -142,6 +143,17 @@ import { isLeftToAgent } from './instructions.ts'
 import { isKept } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
+import {
+  isNews,
+  type Marks,
+  markedAt,
+  newestOf,
+  type OutsideNow,
+  OWN,
+  readersOf,
+  together,
+  wasByBot,
+} from './outside-mark.ts'
 import { notTheirs } from './reports.ts'
 import {
   accounts,
@@ -172,7 +184,6 @@ import {
   mcpServers,
   nativeSessions,
   networkHosts,
-  type Outside,
   ownBranches,
   passed,
   pauseRequests,
@@ -260,10 +271,8 @@ const VOICE_DAY = 'voiceDay'
 /** The setting that says how full permission began after an update (`beginPermission`), which only the engine changes. */
 const BEGAN = 'fullPermissionBegan'
 
-/** In `Outside.from`: what the agent of a chat read itself. */
-const OWN = ''
-/** When each brought a chat text from outside last. What an older version marked counts as read by itself. */
-const heardIn = ({ at, last, from }: Outside): Record<string, number> => from ?? { [OWN]: last ?? at }
+/** Whose message is another piece of work for an agent. What Vecdo or the Decider writes goes on with the same. */
+const WRITES: ReadonlySet<Quote['who']> = new Set(['user', 'bot', 'task'])
 type Began = NonNullable<Settings['fullPermissionBegan']>
 
 /**
@@ -2870,32 +2879,110 @@ export class Store {
 
   /**
    * When the agent of a chat first read text from outside, and what, and when it did so last. `null`: it has not, as far
-   * as Vecdo can tell.
+   * as Vecdo can tell. What it read itself, or got from another task, holds for good. What came only with words of Vecdo
+   * Bot holds while it works on these, as the owner asked on 2026-12-29: until it has finished an answer and gets the next
+   * message that brings none, whoever writes that. `of`: for what it `wants` to do now; for what it `said` last, which may
+   * be from before that was over; for all that it `ever` said, and for what was written before it read that; or only what
+   * is its `own` for good.
    */
-  outsideOf(chatId: string): Outside | null {
-    return this.#db.select({ outside: chats.outside }).from(chats).where(eq(chats.id, chatId)).get()?.outside ?? null
+  outsideOf(chatId: string, of: 'wants' | 'said' | 'ever' | 'own' = 'wants'): OutsideNow | null {
+    const { own, byBot } = this.#marksOf(chatId)
+    if (!byBot || of === 'own') return own
+    const { after, ...mark } = byBot
+    if (of !== 'ever' && !this.#worksOn(chatId, after, of)) return own
+    return own ? together(own, mark) : { ...mark, passes: true }
+  }
+
+  #marksOf(chatId: string): Marks {
+    const { outside, outsideByBot } = chats
+    const row = this.#db.select({ outside, outsideByBot }).from(chats).where(eq(chats.id, chatId)).get()
+    const own = row?.outside ?? null
+    const byBot = row?.outsideByBot ?? null
+    if (!own || byBot || !wasByBot(own)) return { own, byBot }
+    const before = and(eq(events.chatId, chatId), lt(events.at, own.last ?? own.at))
+    const after =
+      this.#db
+        .select({ seq: max(events.seq) })
+        .from(events)
+        .where(before)
+        .get()?.seq ?? 0
+    return { own: null, byBot: { ...own, after } }
   }
 
   /**
-   * Marks a chat whose agent read text from outside now. The mark stays from the first time on and is never taken back,
-   * and the last time stands beside it. `from`: the chats whose words brought it. They bring nothing new until they have
-   * read something else since, nor when all that they read came from this chat itself.
+   * Whether the agent of a chat still works on what came after this event: it finished no answer since, or got no message
+   * of anybody after that. What Vecdo itself starts there goes on with the same work. `said`: or it finished no other
+   * answer since that was over.
    */
-  markOutside(chatId: string, what: string, from: readonly string[] = [OWN]): void {
-    const before = this.outsideOf(chatId)
-    const at = Date.now()
-    const heard = before && heardIn(before)
-    const isNew = (id: string) => {
-      const source = id === OWN ? null : this.outsideOf(id)
-      if (!source) return true
-      const read = Object.entries(heardIn(source)).flatMap(([of, time]) => (of === chatId ? [] : [time]))
-      return read.length > 0 && Math.max(...read) >= (heard?.[id] ?? 0)
+  #worksOn(chatId: string, after: number, of: 'wants' | 'said'): boolean {
+    const finished = (from: number) => this.#eventsAfter(chatId, 'turn.finished', from).next().value?.seq ?? null
+    const first = finished(after)
+    if (first === null) return true
+    for (const { seq, event } of this.#eventsAfter(chatId, 'turn.started', first)) {
+      if (event.type !== 'turn.started' || event.woke || !WRITES.has(writerOf(event))) continue
+      return of === 'said' && finished(seq) === null
     }
-    if (before && !from.some(isNew)) return
+    return true
+  }
+
+  /** The events of one kind in a chat after that one, in their order, a few at a time, because a message can be long. */
+  *#eventsAfter(chatId: string, type: TurnEvent['type'], after: number): Generator<{ seq: number; event: TurnEvent }> {
+    const { seq, event } = events
+    const few = 5
+    for (let from = after; ; ) {
+      const rows = this.#db
+        .select({ seq, event })
+        .from(events)
+        .where(and(eq(events.chatId, chatId), gt(seq, from), sql`${event} like ${`{"type":"${type}"%`}`))
+        .orderBy(asc(seq))
+        .limit(few)
+        .all()
+      yield* rows
+      from = rows.at(-1)?.seq ?? from
+      if (rows.length < few) return
+    }
+  }
+
+  /**
+   * Marks a chat whose agent read text from outside now. `from`: the chats whose words brought it, which bring nothing
+   * new until somebody has read something else since, nor what they have of this chat itself. `byBot`: they came with
+   * words of Vecdo Bot. Such a mark holds only for a while (`outsideOf`), and so does what comes from a chat that has no
+   * other one.
+   */
+  markOutside(chatId: string, what: string, from: readonly string[] = [OWN], byBot = false): void {
+    const { own, byBot: passing } = this.#marksOf(chatId)
+    const at = Date.now()
+    const marks = from.map((id) => ({ id, ...(id === OWN ? { own: null, byBot: null } : this.#marksOf(id)) }))
+    const { [chatId]: _, ...brought } = newestOf(
+      ...marks.map(({ id, own: of, byBot: through }) => {
+        const { [OWN]: itself, ...others } = newestOf(readersOf(of), readersOf(through))
+        // Of one without a mark nobody knows more than that it brings something now, like a skill that the bot read.
+        if (!of && !through) return { [id]: at }
+        return itself === undefined ? others : { ...others, [id]: itself }
+      }),
+    )
     const said = withoutSecrets(this.hides(chatId, what)).slice(0, 200)
-    const now = { ...heard, ...Object.fromEntries(from.map((id) => [id, at])) }
-    const outside = before ? { ...before, last: at, lastWhat: said, from: now } : { at, what: said, from: now }
-    this.#db.update(chats).set({ outside }).where(eq(chats.id, chatId)).run()
+    const passes = byBot || marks.every(({ own: of, byBot: through }) => !of && through)
+    if (!passes) {
+      if (!isNews(brought, readersOf(own))) return
+      const outside = markedAt(own, at, said, brought)
+      this.#db.update(chats).set({ outside }).where(eq(chats.id, chatId)).run()
+      return
+    }
+    const holds = passing !== null && this.#worksOn(chatId, passing.after, 'wants')
+    const isNew = isNews(brought, newestOf(readersOf(own), readersOf(passing)))
+    // The same once more is no new mark, but it is not over either while such words still come.
+    if (!isNew && !holds) return
+    const { after: __, ...mark } = passing ?? { after: 0, at, what: said, from: {} }
+    const now = isNew ? markedAt(holds ? mark : null, at, said, newestOf(mark.from ?? {}, brought)) : mark
+    const last = this.#db
+      .select({ seq: max(events.seq) })
+      .from(events)
+      .where(eq(events.chatId, chatId))
+      .get()?.seq
+    const outsideByBot = { ...now, after: last ?? 0 }
+    // What an older version kept as if it stayed is among it now.
+    this.#db.update(chats).set({ outside: own, outsideByBot }).where(eq(chats.id, chatId)).run()
   }
 
   /** When the user last stopped the agent of a chat themselves. 0: never. */
@@ -2934,7 +3021,7 @@ export class Store {
   }
 
   #withActivity(
-    { continues, titledAt: _, context: own, outside: _outside, ...chat }: typeof chats.$inferSelect,
+    { continues, titledAt: _, context: own, outside: _o, outsideByBot: _b, ...chat }: typeof chats.$inferSelect,
     isLed?: (chatId: string) => boolean,
   ): Chat {
     const context = own && { usedTokens: own.usedTokens, windowTokens: own.windowTokens, at: own.at }

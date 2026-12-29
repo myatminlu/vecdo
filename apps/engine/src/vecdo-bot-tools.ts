@@ -329,7 +329,9 @@ export class BotTools {
     return computerText(look, (workspaceId) => {
       const own = chats.filter((chat) => chat.workspaceId === workspaceId)
       const id = own.at(-1)?.id
-      return id ? { id: shortId(id), marked: own.some((chat) => this.#store.outsideOf(chat.id) !== null) } : null
+      return id
+        ? { id: shortId(id), marked: own.some((chat) => this.#store.outsideOf(chat.id, 'ever') !== null) }
+        : null
     })
   }
 

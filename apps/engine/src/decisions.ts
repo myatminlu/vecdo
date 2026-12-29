@@ -69,6 +69,7 @@ import { isKeptByUser, type Lesson } from './learned.ts'
 import type { LetDo } from './let-do.ts'
 import type { LocalSetup } from './local-setup.ts'
 import { maskedIn } from './masking.ts'
+import { outsideTold } from './outside-mark.ts'
 import type { Answer as Merged, OwnMerges } from './own-merges.ts'
 import {
   type Concern,
@@ -1250,7 +1251,7 @@ export class Decisions {
     // Before anything runs outside or anybody is asked: it was tried in the guard, or its agent does that now.
     const tried = tries(line.open.length > 0)
     if (typeof tried === 'string') return { refused: tried }
-    const outside = this.#store.outsideOf(turn.chatId)?.what ?? null
+    const outside = outsideTold(this.#store.outsideOf(turn.chatId))
     const closed = full && (noGuard || closedInEveryGuard(command))
     const ofLine = line.fate && theirsOf(line.fate)
     const kept = line.fate?.does === 'kept'
@@ -1518,7 +1519,7 @@ export class Decisions {
     const largestFirst = [...items].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1))
     const detail = trashLines(largestFirst, home)
     const full = this.#store.fullPermissionIn(turn.chatId)
-    let theirs = full ? theirsOf(trashFate(this.#store.outsideOf(turn.chatId)?.what ?? null)) : null
+    let theirs = full ? theirsOf(trashFate(outsideTold(this.#store.outsideOf(turn.chatId)))) : null
     const paths = items.map(({ path }) => path)
     const asked =
       theirs &&

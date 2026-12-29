@@ -21,6 +21,7 @@ import { hasMinimumGuard } from './guard.ts'
 import { HUB, whyItAsks } from './instructions.ts'
 import { Learned, type Lesson, teachesOf } from './learned.ts'
 import { withoutSecrets } from './masking.ts'
+import { BY_BOT, outsideTold } from './outside-mark.ts'
 import { readsOutside } from './outside-text.ts'
 import { CARRIED_SURE, type Teaches } from './schema.ts'
 import type { LearnedRow, Store } from './store.ts'
@@ -351,7 +352,7 @@ export class Authority {
   /** What Vecdo Bot may do about what a chat asks now, for every question, whoever leads the task. */
   judge(chatId: string, parts: readonly Part[]): Judged {
     const { computer } = this.#store.getProject(this.#store.projectOf(chatId))
-    const outside = this.#store.outsideOf(chatId)?.what ?? null
+    const outside = outsideTold(this.#store.outsideOf(chatId))
     const judged = judge(parts, { computer: computer === true, minimum: this.#minimum(), outside })
     const theirs = parts.find(({ why }) => why)?.why
     return theirs && (judged.class === 'A' || judged.class === 'B') ? { ...judged, theirs } : judged
@@ -652,13 +653,13 @@ export class Authority {
     if (!authority) return UNKNOWN
     if (authority.class !== 'A' && authority.class !== 'B') return authority
     if (isScript({ category, authority })) {
-      const read = AFTER_OUTSIDE_TEXT ? null : this.#store.outsideOf(chatId)
-      if (read) return C(readFromOutside(read.what))
+      const read = AFTER_OUTSIDE_TEXT ? null : outsideTold(this.#store.outsideOf(chatId))
+      if (read) return C(readFromOutside(read))
       return this.#decisions.scriptOf(id) ? authority : C(FORGOTTEN)
     }
     const guard = category === 'guard' || also.some((one) => one.category === 'guard')
-    const outside = guard ? this.#store.outsideOf(chatId) : null
-    return outside ? C(readFromOutside(outside.what)) : authority
+    const outside = guard ? outsideTold(this.#store.outsideOf(chatId)) : null
+    return outside ? C(readFromOutside(outside)) : authority
   }
 
   /** What is no longer so since it began to look, `null` when the answer may be given. */
@@ -982,10 +983,10 @@ export class Authority {
 
   /**
    * The agent of a chat reads text from outside, which may want something of it. `from`: the chats whose words brought it,
-   * where it did not read it itself.
+   * where it did not read it itself, and `byBot`: with words of Vecdo Bot, so that it holds only for a while.
    */
-  readOutside(chatId: string, what: string, from?: readonly string[]): void {
-    this.#store.markOutside(chatId, what, from)
+  readOutside(chatId: string, what: string, from?: readonly string[], byBot?: boolean): void {
+    this.#store.markOutside(chatId, what, from, byBot)
   }
 
   /**
@@ -996,12 +997,13 @@ export class Authority {
    * itself, in its notes and its own last words, carries no mark, but for a card that brings its words to agents
    * (`stands`). `turnId`: in which turn it was said, when these are words of an older one, like those that a search finds
    * or that the user replies to (`answered`). They may be from outside only maybe, which its turn says then; a task has no
-   * maybe, so it is marked.
+   * maybe, so it is marked. What comes with words of the bot marks a task only while that works on them (`outsideOf` of the
+   * store), so that a message which only names another task is no mark for ever.
    */
   spreads(from: string, to: string, turnId: string | null = null, answered = false): void {
     const byBot = this.#bot.is(from)
     if (from === to && !(byBot && turnId)) return
-    const outside = this.#store.outsideOf(from) ? { chatId: from, sure: 'always' as const } : null
+    const outside = this.#store.outsideOf(from, 'ever') ? { chatId: from, sure: 'always' as const } : null
     const isAsked = () => answered && turnId !== null && this.#store.readTurn(turnId).some(isOwners)
     const carried = !byBot ? outside : turnId ? this.said(turnId, isAsked()) : this.#carriedIn(from)
     if (!carried) return
@@ -1014,7 +1016,8 @@ export class Authority {
     const turn = byBot && !turnId ? this.#store.findChat(from)?.lastTurn : null
     const all = [...((turn && this.#carrying.get(turn.id)) ?? [carried.chatId])].filter((id) => id !== to)
     const [first] = all
-    if (first) this.readOutside(to, `through ${byBot ? 'Vecdo Bot, from ' : ''}the task ${shortId(first)}`, all)
+    const what = `${byBot ? `${BY_BOT}, from` : 'through'} the task ${first ? shortId(first) : ''}`
+    if (first) this.readOutside(to, what, all, byBot)
   }
 
   #carry(turnId: string, carried: { chatId: string; sure: (typeof CARRIED_SURE)[number] }): void {
@@ -1030,7 +1033,7 @@ export class Authority {
   /** A turn of the bot begins with words of these chats before it, like what a task that finished said last. */
   reads(turnId: string, chatIds: readonly string[]): void {
     for (const chatId of chatIds)
-      if (this.#store.outsideOf(chatId) !== null) this.#carry(turnId, { chatId, sure: 'always' })
+      if (this.#store.outsideOf(chatId, 'said') !== null) this.#carry(turnId, { chatId, sure: 'always' })
   }
 
   /** The bot read a text from outside itself in this turn, like a skill before it is added. */

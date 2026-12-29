@@ -329,8 +329,9 @@ export class TheirWords {
 
   /** From when on their words count for a step of a task. */
   #from(chatId: string, step: TheirStep): Counts {
-    // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it.
-    const outside = isOnMain(step) || step.order ? null : this.#store.outsideOf(chatId)
+    // What goes out by their order the engine found itself, on the main branch, so no text that was read chose it. What
+    // they wrote before such text was read stays older than it, also when that came through the bot and holds no more.
+    const outside = isOnMain(step) || step.order ? null : this.#store.outsideOf(chatId, 'ever')
     const workspace = this.#store.getWorkspace(this.#store.getChat(chatId).workspaceId)
     const { projectId } = workspace
     const project = this.#store.getProject(projectId)
@@ -696,7 +697,7 @@ export class TheirWords {
 
   /** That the agent of a step that their order covers read text from outside: no wall there, but the check has to know. */
   #mayBeOutside(chatId: string): string[] {
-    const outside = this.#store.outsideOf(chatId)
+    const outside = this.#store.outsideOf(chatId, 'ever')
     if (!outside) return []
     const what = inLine(outside.lastWhat ?? outside.what, 200)
     return [

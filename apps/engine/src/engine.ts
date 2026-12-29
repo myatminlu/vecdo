@@ -583,7 +583,7 @@ export async function startEngine(
     store,
     start: (params, woke) => {
       // What it is told has words of its tasks, also of one that read text from outside.
-      for (const { chatId } of woke.tasks) authority.spreads(chatId, params.chatId)
+      for (const { chatId } of woke.tasks) if (store.outsideOf(chatId, 'said')) authority.spreads(chatId, params.chatId)
       runner.start(params, 'vecdo', '', [], woke)
     },
     goesOn: (chatId) => goingOn.goesOn(chatId),

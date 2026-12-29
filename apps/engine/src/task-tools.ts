@@ -47,6 +47,7 @@ import { GOES_ON_ITSELF, notByMain } from './managing.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Network } from './network.ts'
 import type { OpenHere } from './open-here.ts'
+import { outsideTold } from './outside-mark.ts'
 import { gitAsksNobody, inPowerShell, inShell, isWindows, killTree, sameIn, samePath } from './platform.ts'
 import type { Preferences } from './preferences.ts'
 import { spawn } from './processes.ts'
@@ -713,7 +714,7 @@ export class TaskTools {
     const careful = this.#careful(caller)
     const lines = tasks.map(({ workspace, chat }) => {
       const turn = this.#store.quoted(chat.id, chat.lastTurn)
-      const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id) !== null
+      const quiet = careful && chat.id !== asks && this.#store.outsideOf(chat.id, 'said') !== null
       const start = turn && this.#store.startOf(turn.id)
       const { woke, letDo } = start ?? {}
       const who = turn ? `, ${this.#accountName(turn.accountId)} ${turn.model}` : ''
@@ -738,10 +739,10 @@ export class TaskTools {
 
   /**
    * Whether who looks at a list gets no words of a task that read text from outside: Vecdo Bot and what it leads look often,
-   * and looking alone should not mark them (`Authority.spreads`).
+   * and looking alone should not mark them (`Authority.spreads`). One that has such text for good is marked already.
    */
   #careful({ turn: { chatId } }: Caller): boolean {
-    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId) === null
+    return (this.#bot.is(chatId) || this.#bot.leads(chatId)) && this.#store.outsideOf(chatId, 'own') === null
   }
 
   #readTask(caller: Caller, { workspace, chat }: Task): string {
@@ -1346,7 +1347,7 @@ export class TaskTools {
         const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ')
         const what = kind === 'html' ? 'a page' : 'Markdown'
         const isBot = this.#bot.is(caller.turn.chatId)
-        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId) !== null
+        const marked = careful && chatId !== caller.turn.chatId && this.#store.outsideOf(chatId, 'ever') !== null
         // The bot needs the titles to know which page is meant. It has these words before it then, but only in this turn,
         // while a task that it leads would carry them from now on.
         if (marked && isBot) this.#gate?.spreads(chatId, caller.turn.chatId)
@@ -1512,7 +1513,7 @@ export class TaskTools {
 
   /** What the task that asks read from outside, like a page of the web. */
   #readOutside({ turn }: Caller): string | null {
-    return this.#store.outsideOf(turn.chatId)?.what ?? null
+    return outsideTold(this.#store.outsideOf(turn.chatId))
   }
 
   /** What becomes of giving work to another task with full permission: `unguarded` says how that one works. */

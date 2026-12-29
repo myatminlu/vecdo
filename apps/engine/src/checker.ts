@@ -5,6 +5,7 @@ import { filesText, type Script } from './bot-scripts.ts'
 import { run } from './decider.ts'
 import { cliMaintenance } from './install.ts'
 import { withoutSecrets } from './masking.ts'
+import { outsideTold } from './outside-mark.ts'
 import type { Store } from './store.ts'
 import { clock, cutTo } from './vecdo-bot-board.ts'
 import { inLine } from './vecdo-bot-lines.ts'
@@ -352,7 +353,7 @@ export class Checker {
       access,
       // Where Vecdo keeps nothing, its words only say why.
       backup: decision.backup?.kept ? decision.backup.text : null,
-      outside: this.#store.outsideOf(decision.chatId)?.what ?? null,
+      outside: outsideTold(this.#store.outsideOf(decision.chatId)),
       rule,
       script: script && {
         work: this.#work(decision, words.written),

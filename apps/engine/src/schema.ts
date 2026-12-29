@@ -45,8 +45,14 @@ export interface Outside {
   /** The same of the last time, where that was another one. */
   last?: number
   lastWhat?: string
-  /** When each brought it last: the other chats by their ids, and "" for what it read itself. Older versions kept none. */
+  /** Who read it from outside, each with when that was last: other chats by their ids, and "" for this one itself. */
   from?: Record<string, number>
+}
+
+/** What came only with words of Vecdo Bot, which holds while the agent works on these (outside-mark.ts). */
+export interface OutsideByBot extends Outside {
+  /** The last event of the chat before the newest of them. */
+  after: number
 }
 
 export interface WatchState {
@@ -257,6 +263,8 @@ export const chats = sqliteTable(
     readSeq: integer('read_seq').notNull().default(0),
     /** Since when what its agent asks for may be what a text from outside wanted, like a page of the web (authority.ts). */
     outside: text({ mode: 'json' }).$type<Outside>(),
+    /** The same of what came only with words of Vecdo Bot, which holds while its agent works on these. */
+    outsideByBot: text('outside_by_bot', { mode: 'json' }).$type<OutsideByBot>(),
   },
   (t) => [index('chat_workspace').on(t.workspaceId)],
 )
