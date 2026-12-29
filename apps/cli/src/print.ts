@@ -629,7 +629,7 @@ export function describeNonstop(
     ...(docker
       ? [
           docker.opens
-            ? `Docker that is closed is opened when work needs it, with the containers of that project${docker.closes ? ', and closed again after the work' : ''}.`
+            ? `Docker that is closed is opened when work needs it, with what the project uses in it${docker.closes ? ', and closed again after the work' : ''}.`
             : 'Docker that is closed stays closed, and a check that needs it counts as not tested.',
         ]
       : []),
