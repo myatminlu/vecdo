@@ -14,7 +14,11 @@ const nothing = { docker: false, closed: false, ports: [] }
 test.each([
   ['Node', 'Error: connect ECONNREFUSED 127.0.0.1:55432', 55432],
   ['Node over IPv6', 'Error: connect ECONNREFUSED ::1:5432', 5432],
-  ['Node, both at once', "  code: 'ECONNREFUSED',\n  syscall: 'connect',\n  address: '127.0.0.1',\n  port: 55432\n", 55432],
+  [
+    'Node, both at once',
+    "  code: 'ECONNREFUSED',\n  syscall: 'connect',\n  address: '127.0.0.1',\n  port: 55432\n",
+    55432,
+  ],
   [
     'libpq',
     'connection to server at "localhost" (127.0.0.1), port 5433 failed: Connection refused\n\tIs the server running on that host and accepting TCP/IP connections?',
@@ -35,7 +39,11 @@ test.each([
     'dial tcp 127.0.0.1:6379: connectex: No connection could be made because the target machine actively refused it.',
     6379,
   ],
-  ['Redis of Python', 'redis.exceptions.ConnectionError: Error 61 connecting to localhost:6380. Connection refused.', 6380],
+  [
+    'Redis of Python',
+    'redis.exceptions.ConnectionError: Error 61 connecting to localhost:6380. Connection refused.',
+    6380,
+  ],
   ['Java', 'org.postgresql.util.PSQLException: Connection to localhost:5432 refused. Check that the hostname', 5432],
   ['with colours', '\u001b[31mError: connect ECONNREFUSED \u001b[1m127.0.0.1:55432\u001b[22m\u001b[39m', 55432],
 ])('it finds the port of this computer that %s could not reach', (_who, text, port) => {
@@ -105,9 +113,12 @@ services:
   expect(composePortsIn(text)).toEqual([7000, 7001, 7002, 51025, 55432, 58025, 59200])
 })
 
-test.each(['', 'services: [', 'services:\n  a: 5\n  b:\n    ports: 12\n', '[]', 'services:\n  a:\n    ports: [{}, null]\n'])(
-  'a compose file that says no ports has none: %j',
-  (text) => {
-    expect(composePortsIn(text)).toEqual([])
-  },
-)
+test.each([
+  '',
+  'services: [',
+  'services:\n  a: 5\n  b:\n    ports: 12\n',
+  '[]',
+  'services:\n  a:\n    ports: [{}, null]\n',
+])('a compose file that says no ports has none: %j', (text) => {
+  expect(composePortsIn(text)).toEqual([])
+})

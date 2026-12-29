@@ -23,10 +23,7 @@ const PORTS: RegExp[] = [
   ),
   // libpq: connection to server at "localhost" (127.0.0.1), port 5432 failed: Connection refused
   new RegExp(String.raw`server at ['"]${HERE}['"][^\n]{0,60}?, port (\d{1,5}) failed: ${REFUSED}`, 'gi'),
-  new RegExp(
-    String.raw`${REFUSED}[^]{0,40}?server running on host ['"]${HERE}['"][^]{0,80}?on port (\d{1,5})\b`,
-    'gi',
-  ),
+  new RegExp(String.raw`${REFUSED}[^]{0,40}?server running on host ['"]${HERE}['"][^]{0,80}?on port (\d{1,5})\b`, 'gi'),
   // Prisma: Can't reach database server at `localhost:5432`
   new RegExp(String.raw`can't reach database server at [\`'"]?${HERE}${TO_PORT}(\d{1,5})\b`, 'gi'),
   // MySQL: Can't connect to MySQL server on '127.0.0.1:3306' (61)
@@ -86,7 +83,8 @@ const withDefaults = (text: string): string => text.replace(/\$\{\w+:?-([^{}]*)\
 /** The ports of this computer in one entry of `ports`: "5432:5432", "127.0.0.1:5432:5432/tcp" or the long form. */
 function publishedIn(entry: unknown): number[] {
   const long = entry && typeof entry === 'object' ? (entry as { published?: unknown }).published : undefined
-  const said = long ?? (typeof entry === 'string' ? /^(?:.*:)?([^:]+):[^:]+$/.exec(withDefaults(entry))?.[1] : undefined)
+  const said =
+    long ?? (typeof entry === 'string' ? /^(?:.*:)?([^:]+):[^:]+$/.exec(withDefaults(entry))?.[1] : undefined)
   const [, from, to = from] = /^(\d{1,5})(?:-(\d{1,5}))?$/.exec(withDefaults(String(said ?? '')).trim()) ?? []
   const [first, last] = [Number(from), Number(to)]
   if (!(first > 0) || last >= 65_536 || last < first || last - first > MOST_OF_A_RANGE) return []
