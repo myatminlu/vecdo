@@ -9,7 +9,7 @@ import { hidesOnlyValues, withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { plainYes } from './plain-yes.ts'
 import { readsOnly } from './policy.ts'
-import { ownRepository, repositoryNamed } from './remotes.ts'
+import { ownRepository, remotesOf, repositoryNamed } from './remotes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
@@ -448,6 +448,7 @@ export class TheirWords {
       repositories: [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap(
         (path) => ownRepository(path) ?? [],
       ),
+      remotes: folders.flatMap((path) => remotesOf(path)),
     }
     return {
       names,
@@ -927,10 +928,12 @@ function whyItCounts(one: Said, counts: Counts): string | null {
   // Not what an agent wrote, or asked them, and they only agreed to: they get to see such a command from Vecdo itself.
   if (exactly !== null && !hasLine(one.wrote, exactly))
     return 'Vecdo cannot tell what it changes there, so only words that have this very command count.'
-  if (isOlder && !names(said, one) && !(one.isHere && speaks(said)) && !places.some((place) => namesPlace(said, place)))
+  const isNamed = places.some((place) => !place.isMild && namesPlace(said, place))
+  if (isOlder && !names(said, one) && !(one.isHere && speaks(said)) && !isNamed)
     return `${read} may be what wants this, and your words do not say that they mean exactly this step.`
   // Of a "yes" they have to have seen where it goes, however new it is.
-  const unnamed = isOlder || !speaks(one.typed) ? places.find((place) => !namesPlace(said, place)) : undefined
+  const isUnnamed = (place: Place) => !place.isMild && !namesPlace(said, place)
+  const unnamed = isOlder || !speaks(one.typed) ? places.find(isUnnamed) : undefined
   if (!unnamed) return null
   if (unnamed.ways.length === 0)
     return `Vecdo cannot read a part of it (${inLine(unnamed.text, 120)}), so nobody can tell whether you meant that.`
@@ -960,7 +963,7 @@ function mergeOf(line: string): { number: number; repo: string | null } | null {
   const number = pullOf(line)
   if (number === null) return null
   const [, address] = /^gh pr merge (https?:\/\/\S+)\/pull\//.exec(line.trim()) ?? []
-  const [, option] = /\s(?:--repo|-R)(?:=|\s+)["']?([^\s"']+)/.exec(line) ?? []
+  const [, option] = /\s(?:--repo(?:=|\s+)|-[a-z]*R(?:=|\s*))["']?([^\s"']+)/.exec(line) ?? []
   const of = address ?? option
   return { number, repo: of === undefined ? null : repositoryNamed(repositoryOf(of) ?? of) }
 }

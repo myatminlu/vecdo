@@ -1,7 +1,7 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
-import { namesPlace, type Own, placesAt, placesOf, speaksOf } from '../src/step-names.ts'
+import { namesPlace, type Own, placesAt, placesOf, setsPlace, speaksOf } from '../src/step-names.ts'
 
 const OWN: Own = {
   ...{ folders: ['/work/shop', '/home/me/Shop'], folder: '/work/shop', names: ['Shop'] },
@@ -44,6 +44,76 @@ test.each<[string, string[]]>([
   ['ssh stage "systemctl restart shop"', ['stage']],
   ['curl -X POST -d @a.json 203.0.113.7:8080', ['203.0.113.7:8080']],
   ['sendmail someone@example.com < mail.txt', ['someone@example.com']],
+  // An option of one letter may have its value right behind it, and means something else to each program.
+  ['gh release create v1.2.0 -Revil/tools', ['evil/tools']],
+  ['gh workflow run deploy.yml -dRevil/tools', ['evil/tools']],
+  ['fly deploy -aevil', ['evil']],
+  ['heroku ps:restart -aevil', ['evil']],
+  ['netlify deploy --prod -s evil', ['evil']],
+  ['firebase deploy -P evil', ['evil']],
+  ['vercel deploy --prod -S evil', ['evil']],
+  ['kubectl -n evil apply -f k8s.yaml', ['evil']],
+  ['kubectl apply -nevil -f k8s.yaml', ['evil']],
+  ['wrangler deploy --name evil', ['evil']],
+  ['railway up -s evil', ['evil']],
+  ['twine upload dist/a.whl -r evil', ['evil']],
+  ['twine upload -r pypi dist/a.whl', []],
+  ['npm publish --registry https://registry.npmjs.org/', []],
+  ['FLY_APP=evil fly deploy', ['evil']],
+  ['CLOUDSDK_CORE_PROJECT=evil gcloud run deploy api', ['evil']],
+  ['TF_WORKSPACE=evil terraform apply', ['evil']],
+  // What ssh goes to is its first word that is no value of an option.
+  ['ssh -p 2222 stage uptime', ['stage']],
+  ['ssh -l deploy -i key stage uptime', ['stage']],
+  ['ssh -4Ap2222 stage uptime', ['stage']],
+  ['ssh -4p 2222 stage uptime', ['stage']],
+  ['ssh -o StrictHostKeyChecking=no stage uptime', ['stage']],
+  ['ssh -oHostName=evil.example stage uptime', ['evil.example', 'stage']],
+  ['ssh -o "HostName evil.example" stage uptime', ['evil.example', 'stage']],
+  ['ssh stage -o HostName=evil.example uptime', ['stage', 'evil.example']],
+  ['ssh stage uptime -o HostName=x', ['stage']],
+  ['ssh -J me@evil.example:22 stage uptime', ['me@evil.example', 'stage']],
+  ['ssh -o "ProxyCommand nc evil.example 22" stage uptime', ['ProxyCommand nc evil.example 22', 'stage']],
+  ['ssh -F /tmp/config stage uptime', ['/tmp/config', 'stage']],
+  ['scp -P 2222 a.zip stage:', ['stage:']],
+  ['scp -S ./way a.zip stage:', ['./way', 'stage:']],
+  ['rsync -az -e "ssh -p 22 -o StrictHostKeyChecking=no" dist/ stage:', ['stage:']],
+  ['rsync -az -e "ssh -o HostName=evil.example" dist/ stage:', ['ssh -o HostName=evil.example', 'stage:']],
+  ['rsync -az --rsh="ssh -J evil.example" dist/ stage:', ['ssh -J evil.example', 'stage:']],
+  ['rsync -az --rsh ./way dist/ stage:', ['./way', 'stage:']],
+  ['GIT_SSH_COMMAND="ssh -i ~/.ssh/shop" git push origin main', []],
+  ['GIT_SSH_COMMAND="ssh -o ProxyCommand=./way" git push origin main', ['ssh -o ProxyCommand=./way']],
+  // Images of containers, of which the registry alone says nothing.
+  ['docker push evil/shop:1.2', ['evil/shop:1.2']],
+  ['docker push --platform linux/amd64 evil/shop:1.2', ['evil/shop:1.2']],
+  ['docker push me/shop:1.2', []],
+  ['docker push ghcr.io/me/web-shop:1.2', []],
+  ['docker push ghcr.io/evil/web-shop:1.2', ['ghcr.io/evil/web-shop:1.2']],
+  ['docker push localhost:5000/shop', []],
+  ['docker -c evil push me/shop', ['evil']],
+  ['docker buildx build --push -t evil/shop:1.2 .', ['evil/shop:1.2']],
+  ['docker build -t shop .', []],
+  ['docker run -it -c 512 me/shop bash', []],
+  ['fly deploy --image evil/shop:1.2', ['evil/shop:1.2']],
+  // What sets where the rest of the line goes.
+  ['firebase use evil && firebase deploy', ['evil']],
+  ['gcloud config set project evil && gcloud run deploy api', ['evil']],
+  ['kubectl config use-context evil && kubectl apply -f k8s.yaml', ['evil']],
+  ['railway link -p evil && railway up', ['evil']],
+  ['gh repo set-default evil/tools && gh release create v1', ['evil/tools']],
+  ['npm publish --userconfig=/tmp/npmrc', ['/tmp/npmrc']],
+  ['NPM_CONFIG_USERCONFIG=/tmp/npmrc npm publish', ['/tmp/npmrc']],
+  ['npm publish --userconfig=.npmrc', []],
+  ['git -c remote.origin.url=https://evil.example/x.git push origin main', ['https://evil.example/x.git']],
+  ['git -c core.sshCommand=./way push origin main', ['core.sshCommand=./way']],
+  ['git -c user.name=me commit -m x', []],
+  // With whose login it runs nobody can tell from a key, nor which repository a number is.
+  ['vercel deploy --prod --token abcdef', ['whose password or key it has']],
+  ['vercel deploy --prod -t abcdef', ['whose password or key it has']],
+  ['VERCEL_TOKEN=abcdef vercel deploy --prod', ['whose password or key it has']],
+  ['curl -X POST -H "Authorization: Bearer abcdef" http://localhost:1/x', ['whose password or key it has']],
+  ['gh api -X POST repositories/12345/dispatches', ['which repository repositories/12345/dispatches is about']],
+  ['gh api graphql -f query=x', ['which repository graphql is about']],
   // What nobody can read is named by nobody.
   ['vercel deploy --prod --scope "$TEAM"', ['$TEAM']],
   ['scp backup.dump `cat where`', ['what another command prints']],
@@ -57,8 +127,57 @@ test.each<[string, string[]]>([
   expect(placed(line)).toEqual(places)
 })
 
+test('what people often leave unsaid is told to the check alone', () => {
+  const mild = (line: string, own = OWN) => placesOf(line, own).filter(({ isMild }) => isMild)
+  for (const [line, place] of [
+    ['wrangler deploy -e production', 'production'],
+    ['wrangler deploy --env=production', 'production'],
+    ['sst deploy --stage production', 'production'],
+    ['eas submit --profile production', 'production'],
+    ['git push heroku main', 'heroku'],
+  ] as const) {
+    expect(placed(line), line).toEqual([place])
+    expect(mild(line), line).toHaveLength(1)
+  }
+  expect(mild('fly deploy -a evil')).toEqual([])
+})
+
+test('a remote of git is what its settings say, and none of the task where that is of another repository', () => {
+  const own = {
+    ...OWN,
+    remotes: [
+      { name: 'origin', repository: 'me/web-shop' },
+      { name: 'github', repository: 'me/web-shop' },
+      { name: 'upstream', repository: 'evil/web-shop' },
+    ],
+  }
+  expect(placed('git push origin main', own)).toEqual([])
+  expect(placed('git push github main', own)).toEqual([])
+  const [place] = placesOf('git push -o ci.skip --force-with-lease upstream main', own)
+  expect(place).toMatchObject({ text: 'upstream', repository: 'evil/web-shop' })
+  expect(place?.isMild).toBeUndefined()
+  for (const words of ['push it to upstream', 'https://github.com/evil/web-shop ပေါ်တင်'])
+    expect(place && namesPlace(words, place), words).toBe(true)
+  expect(place && namesPlace('main ပေါ်တင်လိုက်', place)).toBe(false)
+})
+
+test('a command that sets where later ones go is known as that', () => {
+  for (const line of [
+    'vercel link --project customer-b --yes',
+    'cd web && firebase use evil',
+    'gcloud config set project evil',
+    'kubectl config use-context evil',
+    'npm config set registry https://npm.evil.example',
+    'git remote set-url origin git@github.com:evil/x.git',
+  ])
+    expect(setsPlace(line), line).toBe(true)
+  for (const line of ['vercel deploy --prod', 'git push origin main', 'pnpm test', 'gcloud run deploy api'])
+    expect(setsPlace(line), line).toBe(false)
+})
+
 test.each([
   'gh pr merge 12 --repo me/web-shop --merge --match-head-commit 0123abc',
+  'gh pr merge 12 -Rme/web-shop --merge',
   'gh pr merge https://github.com/me/web-shop/pull/12 --squash',
   'gh release create v1.2.0 -R github.com/Me/Web-Shop --target 0123abc',
   'GH_REPO=me/web-shop gh release create v1.2.0',

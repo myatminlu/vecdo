@@ -24,6 +24,8 @@ export interface Place {
   within?: readonly string[]
   /** It is what the step takes from there, or away, and not where it goes. */
   isTaken?: true
+  /** People often leave it unsaid, like production or a remote of git, so only the check is told of it. */
+  isMild?: true
 }
 
 /** What belongs to a task, so that nobody has to name it. */
@@ -39,6 +41,8 @@ export interface Own {
    * letters. Only as Vecdo found them in the settings of git itself (remotes.ts), and none where it cannot tell.
    */
   repositories: readonly string[]
+  /** What git calls the repositories to which its folders push, like upstream. */
+  remotes?: readonly { name: string; repository: string }[]
 }
 
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i
@@ -53,12 +57,77 @@ const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'te
 const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
 /** What stands before the program of a call, with the variables that it sets for it. */
 const BEFORE = new Set(['env', 'export', 'declare', 'typeset', 'readonly', 'command', 'exec', 'nohup', 'time', 'sudo'])
-/** Where everybody has repositories, so that the host alone names nothing. */
-const FORGES = /^(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)$/i
+/** Where everybody has repositories, or images of containers, so that the host alone names nothing. */
+const FORGES =
+  /^(?:(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)|ghcr\.io|docker\.io|quay\.io|registry\.gitlab\.com|public\.ecr\.aws|(?:[\w-]+\.)?gcr\.io|[\w-]+\.pkg\.dev)$/i
+/** Where a package goes when nobody says it. */
+const USUAL =
+  /^(?:pypi|(?:https:\/\/)?(?:registry\.npmjs\.org|upload\.pypi\.org\/legacy|crates\.io|rubygems\.org)\/?)$/i
 const HERE = /^(?:localhost|127\.0\.0\.1|\[?::1\]?|0\.0\.0\.0)$/i
-/** Programs whose words name another computer, by an address or by a name of the settings of ssh. */
-const REMOTE = new Set(['ssh', 'scp', 'sftp', 'rsync', 'ssh-copy-id', 'mosh'])
-const APPS = new Set(['fly', 'flyctl', 'heroku'])
+/**
+ * Programs whose words name another computer, by an address or by a name of the settings of ssh, each with its options of
+ * one letter that take a value, so that this is not read as the computer.
+ */
+const REMOTE: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    ...{ ssh: 'BbcDEeFIiJLlmOoPpQRSWw', scp: 'cDFiJloPSX', sftp: 'BbcDFiJloPRSsX' },
+    ...{ rsync: 'BefMT', 'ssh-copy-id': 'Fiopt', mosh: 'p' },
+  }),
+)
+/** Settings of ssh that change neither where it goes nor what runs on the way. */
+const SETTINGS_OF_SSH =
+  'StrictHostKeyChecking|(?:User|Global)KnownHostsFile|BatchMode|Connect(?:Timeout|ionAttempts)|ServerAlive\\w+|Identit(?:iesOnly|yFile)|LogLevel|Port|User|\\w*Authentications?|Compression|Control\\w+|RequestTTY|ForwardAgent|AddKeysToAgent|\\w*Algorithms|Pubkey\\w+|Ciphers|MACs|TCPKeepAlive|AddressFamily|UpdateHostKeys'
+const HARMLESS = new RegExp(`^\\s*(?:${SETTINGS_OF_SSH})\\s*[=\\s]`, 'i')
+/** The shell that a program is told to use, where that is ssh as it is. */
+const PLAIN_SSH = new RegExp(
+  `^\\s*ssh(?:\\s+-(?:[1246AaCKkNnqTtvXxYy]+|[bcEIilmp]\\s*[^\\s;&|]+|o\\s*["']?(?:${SETTINGS_OF_SSH})[=\\s][^\\s;&|]+))*\\s*$`,
+  'i',
+)
+/**
+ * What an option says that has another name, by the program: one letter means something else to each of them. What has no
+ * name here that Vecdo looks for only takes a value.
+ */
+const OPTIONS: ReadonlyMap<string, Readonly<Record<string, string>>> = new Map(
+  Object.entries({
+    gh: { R: 'repo', target: 'ref' },
+    git: { C: 'folder', c: 'setting', o: 'word' },
+    ...{ fly: { a: 'app', o: 'org', c: 'config' }, flyctl: { a: 'app', o: 'org', c: 'config' } },
+    ...{
+      heroku: { a: 'app', r: 'remote', t: 'team' },
+      netlify: { s: 'site' },
+      firebase: { P: 'project', c: 'config' },
+    },
+    ...{ vercel: { S: 'scope', t: 'token', A: 'config', Q: 'config' }, doctl: { t: 'token', c: 'config' } },
+    ...{ wrangler: { name: 'service', e: 'env', c: 'config' }, railway: { p: 'project', s: 'service', e: 'env' } },
+    ...{ kubectl: { n: 'namespace', s: 'server' }, helm: { n: 'namespace' }, az: { g: 'resourcegroup' } },
+    ...{ twine: { r: 'registry' }, eas: { profile: 'env' } },
+    curl: Object.fromEntries([
+      ...[...'dFXoTAbcemwrE'].map((letter) => [letter, 'word']),
+      ...[
+        ['u', 'password'],
+        ['H', 'header'],
+        ['x', 'proxy'],
+        ['K', 'config'],
+      ],
+    ]),
+  }),
+)
+/** Programs that build and push images of containers. */
+const CONTAINERS = /^(?:docker|podman|nerdctl)$/
+/** Before a name of a variable stands to which service it belongs, like FLY_APP. */
+const SERVICE =
+  /^(?:vercel|netlify|cloudflare|cf|aws|npm(?:config)?|gcloud|google(?:cloud)?|gcp|cloudsdk(?:core)?|fly|render|gh|github|gitlab|docker|heroku|railway|firebase|supabase|azure|helm|tf|sentry)/
+/** What a program is told of its own settings, which say where it goes and with which login. */
+const SETTINGS = /config(?:file|dir|global|system)?$|^(?:dot)?envfile$|credentials(?:file)?$/
+/** What signs in to an account, of which nobody can tell whose it is. */
+const SIGNS_IN = /(?:token|apikey|accesskey(?:id)?|secretkey|password)$/
+const LOGIN_IN = /^\s*(?:proxy-)?authorization\s*:|^\s*[\w-]*(?:token|api-?key)\s*:|_(?:authToken|password|auth)=/i
+/** Commands that set where later ones go, up to the word that says it. */
+const SWITCHES =
+  /^(?:firebase use|gcloud config (?:set \S+|configurations activate)|kubectl config (?:use|use-context|set-context)|kubectx|kubens|docker context use|vercel (?:teams? )?switch|netlify switch|terraform workspace select|pulumi stack select|doctl auth switch|gh repo set-default)$/
+/** These, and those that set it in another way, wherever they stand in a line. */
+const SETS =
+  /(?<![\w./-])(?:firebase use|gcloud config|kubectl config|kubectx|kubens|docker context (?:use|create|update)|(?:vercel|vc|netlify|ntl|railway|supabase) (?:link|unlink|switch|teams? switch|init)|terraform workspace|pulumi stack select|doctl auth|gh (?:auth switch|repo set-default)|aws configure|az account set|heroku git:remote|git remote (?:add|set-url|rename)|(?:npm|pnpm|yarn) (?:config )?set|fly(?:ctl)? launch)(?![\w-])/
 /** Endings of files that look like the end of a host. */
 const FILES =
   /\.(?:ya?ml|jsonc?|[cm]?[jt]sx?|html?|css|md|txt|sh|py|rb|go|rs|java|kt|swift|toml|lock|sql|dump|db|sqlite3?|zip|tar|t?gz|dmg|pkg|exe|msi|deb|rpm|apk|aab|ipa|png|jpe?g|svg|pdf|csv|xml|env|conf|cfg|ini|log|[ot]tf|woff2?|plist|jar|whl|wasm|map|gif|webp|mp[34]|docx?|xlsx?|pptx?)$/i
@@ -67,8 +136,10 @@ const WHOSE = new Set(
   `scope team teamid teamslug org orgid organization organizationid account accountid tenant tenantid project projectid
   projectname projectref site siteid app appid appname context kubecontext cluster namespace profile subscription
   registry bucket service servicename repo repository remote host hostname server url endpoint domain channel to cc
-  bcc recipient recipients owner email`.split(/\s+/),
+  bcc recipient recipients owner email resourcegroup workspace proxy`.split(/\s+/),
 )
+/** What people often do not say, and the check has to know. */
+const MILD = new Set(['env', 'environment', 'stage', 'target'])
 /** Of those the ones that say whose something is, where people have the same name as on the server of their repository. */
 const OWNERS = /^(?:owner|org(?:anization)?|scope|team(?:slug)?|account|namespace)$/
 /** Of those the ones of which a person never sees the value, so that no words can name it: the check is told of it. */
@@ -86,8 +157,10 @@ interface Value {
   program?: string | null
   /** The value is that program itself. */
   isProgram?: true
-  /** Of an argument without an option: which it is, from 0. */
-  nth?: number
+  /** It says where the program goes in a way that nobody can read, like a command of its own for that. */
+  isUnread?: true
+  /** Of an argument: the words before it that are no options, which say what command of the program it is for. */
+  after?: string
 }
 
 /** The fields of what a tool is given, however deep. */
@@ -130,25 +203,109 @@ function valuesIn(line: string): Value[] | null {
       const [first = '', ...args] = words.slice(start)
       const program = programOf(first)
       if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
-      let option: string | null = null
-      let nth = 0
-      for (const word of args) {
-        const [, name, value] = /^--?([\w-]+)(?:=(.*))?$/s.exec(word) ?? []
-        if (name !== undefined) {
-          if (value !== undefined) values.push({ key: name, value, program })
-          option = value === undefined ? name : null
-          continue
-        }
-        // Whether an option takes a value nobody here knows, so the word after one counts as both.
-        values.push({ key: option, value: word, program, nth: nth++ })
-        option = null
-      }
-      return values
+      return [...values, ...argumentsIn(args, program)]
     })
   } catch {
     return null
   }
 }
+
+/** What a program is given, each value with its option. */
+function argumentsIn(args: readonly string[], program: string): Value[] {
+  const values: Value[] = []
+  const before: string[] = []
+  const remote = REMOTE.get(program)
+  const letters = remote ?? lettersOf(program)
+  const add = (key: string, value: string) =>
+    values.push(
+      ...(remote === undefined ? [{ key, value, program, after: before.join(' ') }] : ofSsh(key, value, program)),
+    )
+  let option: string | null = null
+  /** Whether the option is known to take a value. Else the word after it counts as both. */
+  let takes = false
+  for (const word of args) {
+    // After the computer and the first word of a command come only words of that command, which runs there.
+    const isThere = /^(?:ssh|mosh)$/.test(program) && before.length > 1
+    if (option !== null && takes && (remote !== undefined || !word.startsWith('-'))) {
+      add(option, word)
+      option = null
+      continue
+    }
+    const stuck = isThere ? null : stuckIn(word, letters)
+    const [, name, value] = stuck ?? /^--?([\w-]+)(?:=(.*))?$/s.exec(word) ?? []
+    if (name === undefined) {
+      values.push({ key: option, value: word, program, after: before.join(' ') })
+      before.push(word)
+      option = null
+      continue
+    }
+    if (value !== undefined) add(name, value)
+    option = value === undefined ? name : null
+    takes = !isThere && (stuck !== null || (remote === undefined ? saysWhere(name, program) : name in LONG_OF_SSH))
+  }
+  return values
+}
+
+/** An option of one letter, alone or with its value right behind it, like -Rme/shop, also after others without one. */
+function stuckIn(word: string, letters: string): [string, string, string | undefined] | null {
+  if (letters === '' || !/^-[A-Za-z0-9]/.test(word)) return null
+  for (let at = 1; /[A-Za-z0-9]/.test(word[at] ?? ''); at++) {
+    const letter = word[at] ?? ''
+    if (letters.includes(letter)) return [word, letter, word.slice(at + 1).replace(/^=/, '') || undefined]
+  }
+  return null
+}
+
+const lettersOf = (program: string) =>
+  CONTAINERS.test(program)
+    ? 'cHt'
+    : Object.keys(OPTIONS.get(program) ?? {})
+        .join(' ')
+        .replace(/\S{2,}|\s/g, '')
+
+/** Whether the value of an option, by its long name, is one that Vecdo looks for. */
+function saysWhere(option: string, program: string): boolean {
+  const name = nameOf(option, program)
+  return WHOSE.has(name) || MILD.has(name) || SETTINGS.test(name) || SIGNS_IN.test(name)
+}
+
+/** What an option, a variable or a field is called, whatever service it belongs to. `after`: as in `Value`. */
+function nameOf(key: string, program?: string | null, after = ''): string {
+  // Before the command of docker they say where it goes, and of a build the image, but else -t is a terminal.
+  if (CONTAINERS.test(program ?? '')) {
+    if (/^(?:t|tag)$/.test(key)) return /\bbuild\b/.test(after) ? 'image' : key
+    if (/^[cH]$/.test(key)) return after !== '' ? key : key === 'c' ? 'context' : 'host'
+  }
+  const named = OPTIONS.get(program ?? '')?.[key]
+  return named ?? key.toLowerCase().replace(/[_-]/g, '').replace(SERVICE, '')
+}
+
+/** The long options of programs like ssh that name another program for the way there, or what is started there. */
+const LONG_OF_SSH: Readonly<Record<string, 'way' | 'there'>> = {
+  rsh: 'way',
+  ssh: 'way',
+  'rsync-path': 'there',
+  server: 'there',
+}
+
+/** What an option of ssh, or of a program that uses it, says of where it goes. */
+function ofSsh(key: string, value: string, program: string): Value[] {
+  const unread: Value[] = [{ key, value, program, isUnread: true }]
+  const hosts = (text: string): Value[] =>
+    text.split(',').map((host) => ({ key: 'host', value: host.replace(/:\d+$/, ''), program }))
+  if (LONG_OF_SSH[key] === 'there') return unread
+  if (LONG_OF_SSH[key] === 'way' || (key === 'e' && program === 'rsync')) return PLAIN_SSH.test(value) ? [] : unread
+  if (key === 'J' || key === 'W') return hosts(value)
+  if (key === 'F') return [{ key: 'config', value, program }]
+  // Another program in the place of ssh, and of ssh itself only the socket of a connection.
+  if (key === 'S') return program === 'ssh' ? [] : unread
+  if (key !== 'o') return []
+  const [, to] = /^\s*(?:HostName|ProxyJump)\s*[=\s]\s*(.+)$/is.exec(value) ?? []
+  return to !== undefined ? hosts(to) : HARMLESS.test(value) ? [] : unread
+}
+
+/** Whether a command sets where later ones go, like `vercel link` for a deploy. */
+export const setsPlace = (line: string): boolean => SETS.test(line)
 
 /** The folders in which what Vecdo or a program puts away for a moment lies. */
 const passing = () => [tmpdir(), '/tmp', '/private/tmp', '/var/tmp']
@@ -167,11 +324,13 @@ export function waysOf(path: string, home = homedir()): string[] {
   return ways
 }
 
-function pathOf(value: string, own: Own): Place[] {
+/** `isSetting`: a program reads there where it goes, so that a folder for a moment is no less a place than any other. */
+function pathOf(value: string, own: Own, isSetting = false): Place[] {
   const plain = value.replace(HOME_WORD, '~')
   if (/^\/dev\/(?:null|std(?:in|out|err)|tty)$/.test(plain)) return []
   const path = plain.startsWith('~') ? join(homedir(), plain.slice(1)) : resolve(own.folder, plain)
-  if ([...own.folders, own.folder, ...passing()].some((folder) => isInside(folder, path))) return []
+  const known = [...own.folders, own.folder, ...(isSetting ? [] : passing())]
+  if (known.some((folder) => isInside(folder, path))) return []
   return [{ text: value, ways: waysOf(path) }]
 }
 
@@ -179,12 +338,23 @@ function pathOf(value: string, own: Own): Place[] {
 const isOwn = (value: string, { names }: Own) =>
   names.some((name) => name.trim().length >= 3 && namePattern(name).test(value.replace(/[_/.:-]+/g, ' ')))
 
-function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Place[] {
+function placesIn({ key, value, program, isProgram, isUnread, after = '' }: Value, own: Own): Place[] {
   if (value === '') return []
+  const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
+  if (isUnread) return [{ ...cut, ways: [] }]
   if (isProgram) return PROGRAMS.includes(dirname(value)) ? [] : /^[/~$]|\.\./.test(value) ? pathOf(value, own) : []
   if (/[$`]|%[a-z_]{4,}%/i.test(value.replace(HOME_WORD, '')) && program !== null)
     return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
-  const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
+  const name = nameOf(key ?? '', program, after)
+  // The account of a password or a key nobody can tell from it. A tool has none in what it is given.
+  if (program !== null && ((SIGNS_IN.test(name) && !name.startsWith('no')) || LOGIN_IN.test(value)))
+    return [{ text: 'whose password or key it has', ways: [] }]
+  if (/^(?:git_ssh(?:_command)?|rsync_rsh)$/i.test(key ?? ''))
+    return PLAIN_SSH.test(value) ? [] : [{ ...cut, ways: [] }]
+  if (program === 'git' && name === 'setting') return ofSetting(value, own)
+  const isOfWindows = DRIVE.test(value) && sep === '/'
+  if (SETTINGS.test(name) && /[/~.]/.test(value) && !isOfWindows) return pathOf(value, own, true)
+  if (USUAL.test(value)) return []
   // Anybody can have a host with the name of the project in it, so none is the project's own by that.
   const online = (host: string): Place[] =>
     HERE.test(host)
@@ -204,24 +374,30 @@ function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Pla
   if (isRemote) {
     const [, alias, path] = /^([\w.-]+):(?!\/\/)(.*)$/s.exec(value) ?? []
     if (alias !== undefined) return [{ ...cut, ways: [value, alias] }, ...remote(path)]
-    if (program === 'ssh' && nth === 0) return [{ ...cut, ways: [value] }]
+    if (/^(?:ssh|mosh|sftp|ssh-copy-id)$/.test(program ?? '') && after === '') return [{ ...cut, ways: [value] }]
   }
-  // One letter means something else to each program: these are gh, and those that start an app.
-  const short = key === 'R' && program === 'gh' ? 'repo' : key === 'a' && APPS.has(program ?? '') ? 'app' : null
-  const plain = (key ?? '').toLowerCase().replace(/[_-]/g, '')
-  const name = short ?? plain.replace(/^(?:vercel|netlify|cloudflare|aws|npm|gcloud|google|fly|render|gh)/, '')
+  const isPushed = CONTAINERS.test(program ?? '') && /^(?:image )?push\b/.test(after) && key !== 'platform'
+  if (isPushed || name === 'image') return ofImage(value, cut.text, own)
+  if (program === 'git' && after === 'push' && name !== 'word' && /^[\w.-]+$/.test(value)) return ofRemote(value, own)
   if (/^repo(?:sitory)?$/.test(name) && (repositoryIn(value) !== null || /^[\w.-]+$/.test(value)))
     return ofRepository(value, cut.text, own)
-  // Of gh api repos/me/shop/pages too.
+  if (SWITCHES.test(`${program} ${after}`)) {
+    if (value.includes('/') && repositoryIn(value) !== null) return ofRepository(value, cut.text, own)
+    return isOwn(value, own) ? [] : [{ ...cut, ways: [value] }]
+  }
+  // Of gh api repos/me/shop/pages too. Where that has only a number or an id, nobody can tell which repository it is.
   const [, api] = (program === 'gh' && /^\/?repos\/([\w.-]+\/[\w.-]+)/.exec(value)) || []
   if (api !== undefined) return ofRepository(isPlain(value) ? api : value, cut.text, own)
-  const [, bare = '', after] = LOCAL.has(program ?? '') ? [] : (BARE.exec(value) ?? [])
+  if (program === 'gh' && /^api\b/.test(after) && /^\/?(?:graphql$|repositories\/)/.test(value))
+    return [{ text: `which repository ${cut.text} is about`, ways: [] }]
+  const [, bare = '', rest] = LOCAL.has(program ?? '') || name === 'word' ? [] : (BARE.exec(value) ?? [])
   const isHost = ADDRESS.test(bare) || (HOST.test(bare) && !FILES.test(bare) && !existsSync(join(own.folder, bare)))
-  if ((isHost || HERE.test(bare)) && (after !== undefined || ONLINE.has(program ?? '') || !isOwn(bare, own)))
+  if ((isHost || HERE.test(bare)) && (rest !== undefined || ONLINE.has(program ?? '') || !isOwn(bare, own)))
     return online(bare)
   // Of Windows, and nowhere else is there such a path.
-  if (DRIVE.test(value) && sep === '/') return [{ ...cut, ways: [value] }]
+  if (isOfWindows) return [{ ...cut, ways: [value] }]
   if (/^(?:\/|~|[a-z]:\/|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/i.test(value)) return pathOf(value, own)
+  if (MILD.has(name) && program !== null && /^[\w.-]+$/.test(value)) return [{ ...cut, ways: [value], isMild: true }]
   if (!WHOSE.has(name)) return []
   // Of a tool an id is all that it is given, and its owner never sees that: the check is told that nobody named it.
   if (program === null && IS_ID.test(name)) return []
@@ -259,6 +435,35 @@ function ofRepository(value: string, text: string, own: Own): Place[] {
   if (isOfOthers) return [{ text, ways: [value], ...(repository !== null && { repository }) }]
   if (isOwn(name, own) || own.repositories.some((one) => one.endsWith(`/${name.toLowerCase()}`))) return []
   return [{ text, ways: [value, name], ...(repository !== null && { repository }) }]
+}
+
+/** A remote of git by its name. What it is may have been set by anybody, where the settings of git do not say it. */
+function ofRemote(name: string, own: Own): Place[] {
+  if (name === 'origin') return []
+  const found = own.remotes?.filter((one) => one.name === name) ?? []
+  const other = found.find(({ repository }) => !own.repositories.includes(repository))
+  if (other) return [{ text: name, ways: [name, other.repository], repository: other.repository }]
+  return found.length > 0 ? [] : [{ text: name, ways: [name], isMild: true }]
+}
+
+/** A setting that git gets in the line itself, like -c remote.origin.url=…, with which it may go anywhere. */
+function ofSetting(value: string, own: Own): Place[] {
+  const [, address] = /^remote\.[^=]*url=(.+)$/is.exec(value) ?? []
+  if (address !== undefined) return placesIn({ key: 'url', value: address, program: 'git' }, own)
+  const isWay = /^(?:url|include(?:if)?|remote|credential)\.|^core\.(?:sshcommand|gitproxy)|^http\..*proxy/i.test(value)
+  return isWay ? [{ text: value, ways: [] }] : []
+}
+
+/** An image of a container, as host/me/shop:tag. One that names neither a host nor whose it is stays here. */
+function ofImage(value: string, text: string, own: Own): Place[] {
+  const plain = value.replace(/@sha256:.*$/, '').replace(/:[\w.-]+$/, '')
+  const parts = plain.split('/')
+  const host = parts.length > 1 && /[.:]|^localhost$/.test(parts[0] ?? '') ? (parts.shift() ?? '') : ''
+  if ((parts.length < 2 && host === '') || HERE.test(host.replace(/:\d+$/, ''))) return []
+  const isForges = host === '' || FORGES.test(host)
+  const owner = parts.slice(0, -1).join('/').toLowerCase()
+  if (isForges && own.repositories.some((one) => ownerOf(one).split('/').at(-1) === owner)) return []
+  return [{ text, ways: [value, plain, isForges ? parts.join('/') : host] }]
 }
 
 /** Whether an address goes where it looks: with one of these a program may read another one in it. */

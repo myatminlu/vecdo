@@ -111,6 +111,8 @@ test('in web frontends it counts for a project that has one, and for one that a 
   for (const line of [
     'gh pr merge 3 --repo me/site',
     'gh pr merge 3 -R github.com/Me/Site',
+    'gh pr merge 3 -Rme/site',
+    'gh pr merge 3 -dR=me/site',
     'gh api -X PUT repos/me/site/pulls/3/merge',
     'git push git@github-work:me/site.git HEAD:main',
     'git push ssh://git@ssh.github.com:443/me/site.git HEAD:main',
@@ -134,10 +136,15 @@ test('in web frontends it counts for a project that has one, and for one that a 
       `${YOU_KEEP} in web frontends, and Vecdo cannot tell whether me/other is one.`,
     )
   expect(why(['merge'], 'git push git@git.example.com:me/api.git HEAD:main')).toContain('git.example.com/me/api is')
-  expect(why(['merge'], `gh api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'`)).toBe(
-    `${YOU_KEEP} in web frontends, and Vecdo cannot tell which repository this is about.`,
-  )
+  for (const line of [
+    `gh api graphql -f query='mutation { mergePullRequest(input: {}) { id } }'`,
+    'gh api -X PUT repositories/12345/pulls/3/merge',
+  ])
+    expect(why(['merge'], line), line).toBe(
+      `${YOU_KEEP} in web frontends, and Vecdo cannot tell which repository this is about.`,
+    )
   expect(why(['merge'], 'gh pr merge 3 --repo me/api')).toBeNull()
+  expect(why(['merge'], 'cp -R dist/a out/b && gh pr merge 3 -Rme/api')).toBeNull()
   expect(why(['merge'], 'gh api -X PUT repos/me/api/pulls/3/merge')).toBeNull()
   expect(why(['merge'], 'curl -X PUT https://api.github.com/repos/me/api/pulls/3/merge')).toBeNull()
   expect(why(['merge'], 'git push https://github.com/me/api.git HEAD:main')).toBeNull()

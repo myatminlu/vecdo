@@ -128,8 +128,10 @@ function webIn(store: Store, chatId: string, { text = '', folder = null }: Says)
   const all = new Set(known.flatMap(({ path }) => repositoriesAt(path)))
   const unknown = repositoriesIn(text).find((repository) => !all.has(repository))
   if (unknown) return `Vecdo cannot tell whether ${inLine(unknown, 100)} is one.`
-  // There a pull request has only an id, which says nothing of its repository.
-  return /\bgraphql\b/i.test(text) ? 'Vecdo cannot tell which repository this is about.' : null
+  // There a pull request has only an id, which says nothing of its repository, and so has a repository its number.
+  return /\bgraphql\b|(?<![\w.-])repositories\/\d/i.test(text)
+    ? 'Vecdo cannot tell which repository this is about.'
+    : null
 }
 
 const isWithin = (path: string, folder: string): boolean => {
@@ -149,8 +151,9 @@ const placesIn = (text: string, from: string): string[] =>
 
 /** How a line names a repository on a server. */
 const REPOSITORIES = [
-  // As gh takes it, and as the API of GitHub has it.
-  /(?:\s(?:--repo|-R)[=\s]+|\bGH_REPO=)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
+  // As gh takes it, also right behind its option, where -R of cp and the like is about folders, and as the API of GitHub
+  // has it.
+  /(?:(?<!\b(?:cp|scp|rsync|ls|chmod|chown|chgrp|grep|diff)\b[^\n;|&]*)\s(?:--repo[=\s]+|-[a-z]*R[=\s]*)|\bGH_REPO=)["']?(?:(?<host>[\w-]+(?:\.[\w-]+)+)\/)?(?<name>[\w.-]+\/[\w.-]+)/g,
   /(?<![\w.-])repos\/(?<name>[\w.-]+\/[\w.-]+)/g,
   // By its address, also with a name for the host that only the settings of ssh know, and by that of a page of it.
   /(?<!\bapi\.)(?<host>github\.com|gitlab\.com|bitbucket\.org)[/:](?<name>[\w.-]+\/[\w.-]+)/gi,
