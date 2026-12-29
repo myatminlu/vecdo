@@ -68,6 +68,27 @@ test('a chat of thousands of events opens with no more of it than one of some hu
   expect(thousands.drawings.length).toBe(some.drawings.length)
 })
 
+test('a main chat opens at once with all of its tasks, and with about as much however many they are', async () => {
+  const members = Array.from({ length: 8 }, (_, n) => `task ${n + 1}`)
+  /** What was drawn until the main chat with some of these tasks stood there. */
+  const open = async (some: string[]) => {
+    const tasks = [taskOf('main', 'main'), ...some.map((id) => taskOf(id, id, {}, 'main'))]
+    const events = Object.fromEntries(['main', ...some].map((id) => [id, longChat(id, 60)]))
+    const window = await openWindow(engineOf({ tasks, events }))
+    onTestFinished(window.close)
+    drawings.length = 0
+    await window.open('main')
+    return { drawn: drawings.filter((blocks) => blocks > 0), holder: window.holder }
+  }
+  const [one, eight] = [await open(members.slice(0, 1)), await open(members)]
+  // Not once more for each of them.
+  expect(eight.drawn.length).toBe(one.drawn.length)
+  expect(eight.drawn.length).toBeLessThanOrEqual(2)
+  expect(Math.max(...eight.drawn)).toBeLessThan(250)
+  // Something of each is there.
+  for (let n = 1; n <= 8; n++) expect(eight.holder.textContent).toContain(`task ${n}`)
+})
+
 test('a letter in the composer draws nothing of the chat, in a task and in the chat of Vecdo Bot', async () => {
   const events = { long: longChat('long', 60), bot: longChat('bot', 60) }
   const window = await openWindow(engineOf({ tasks: [taskOf('long', 'long'), botTask()], events }))

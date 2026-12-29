@@ -85,8 +85,9 @@ import { pageOfQuestion, type ShownFor, shownFor } from './shown.ts'
 import type { TaskPlace } from './steps.ts'
 import { TasksTool } from './TasksTool.tsx'
 import styles from './TaskView.module.css'
-import { blocksAfter, filesVersion, jobsOf, knownOf, lastChecks, transcript } from './transcript.ts'
+import { type Block, blocksAfter, filesVersion, jobsOf, knownOf, lastChecks, transcript } from './transcript.ts'
 
+const NO_BLOCKS: Block[] = []
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** How close to the end the chat must be shown to follow what comes in. */
@@ -268,11 +269,18 @@ export function TaskView({
       return familyLines(member, knownOf(rest), order, from)
     })
   }, [members, memberReads, questionKey])
-  const since = useMemo(() => readSince([{ start, events }, ...memberReads.values()]), [start, events, memberReads])
-  const shownBlocks = useMemo(
-    () => (members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks),
-    [members, blocks, events, lines, since],
+  // A main chat opens once what it shows of its tasks is there too, and is not drawn anew as each of them comes.
+  const complete = useRef<string | null>(null)
+  if ([read, ...memberReads.values()].every((one) => one.opened || one.problem !== null)) complete.current = chat.id
+  const isThere = members.length === 0 || complete.current === chat.id
+  const since = useMemo(
+    () => (isThere ? readSince([{ start, events }, ...memberReads.values()]) : null),
+    [isThere, start, events, memberReads],
   )
+  const shownBlocks = useMemo(() => {
+    if (!isThere) return NO_BLOCKS
+    return members.length > 0 ? withFamily(blocks, events, lines, splitsOf(members), since) : blocks
+  }, [isThere, members, blocks, events, lines, since])
   // What the user sent and the engine does not have yet stands at the end already.
   const { sending, problem: notSent } = useSending(draftKey, (message) => {
     if (message.to !== null && !memberReads.has(message.to)) return false

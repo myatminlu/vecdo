@@ -10,6 +10,12 @@ const DRAW_EVERY_MS = 16
 export const REST_AFTER_MS = 3_000
 /** With how many messages a chat opens, and how many come each time that the user scrolls up: some screens of them. */
 export const MESSAGES = 60
+/**
+ * With how many lines each of `tasks` opens in their main chat, which shows them all together: about as much as a chat
+ * by itself, and not so much for each of them.
+ */
+export const linesOfEach = (tasks: number): number =>
+  Math.min(MESSAGES, Math.max(10, Math.ceil((2 * MESSAGES) / tasks)))
 /** A chat that stays open for days and shows its end keeps only its newest part once it has so many events. */
 export const MOST_EVENTS = 2 * PART_EVENTS
 
@@ -47,6 +53,8 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 class View {
   readonly lines: boolean
   readonly listeners = new Set<() => void>()
+  /** How many messages its newest part has. */
+  newest = MESSAGES
   read = NOT_READ
   /** Its first part is on its way. */
   opening: Promise<void> | null = null
@@ -115,8 +123,9 @@ export class Feed {
     return this.#views[shows].read
   }
 
-  /** Follows the chat while `listener` is there, and a moment longer. */
-  subscribe(shows: Shows, listener: () => void): () => void {
+  /** Follows the chat while `listener` is there, and a moment longer. `messages`: how many it opens with. */
+  subscribe(shows: Shows, listener: () => void, messages = MESSAGES): () => void {
+    this.#views[shows].newest = messages
     this.#views[shows].listeners.add(listener)
     void this.open(shows)
     return () => {
@@ -175,7 +184,8 @@ export class Feed {
   async #readNewest(view: View): Promise<boolean> {
     view.waiting = []
     // A chat without events yet has no parts.
-    const part = this.#newest ? await this.#client.part(this.#chatId, this.#newest, view.wants()) : NOT_READ
+    const wanted = view.wants({ messages: view.newest })
+    const part = this.#newest ? await this.#client.part(this.#chatId, this.#newest, wanted) : NOT_READ
     if (part) view.set({ ...part, opened: true, earlier: RESTING })
     return part !== null
   }
@@ -228,7 +238,7 @@ export class Feed {
   cut(shows: Shows): void {
     const view = this.#views[shows]
     if (view.read.events.length <= MOST_EVENTS || view.earlier) return
-    const part = newestPart(view.read, view.wants())
+    const part = newestPart(view.read, view.wants({ messages: view.newest }))
     if (part) view.set(part)
   }
 

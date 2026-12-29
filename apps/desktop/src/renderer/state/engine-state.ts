@@ -26,7 +26,7 @@ import type {
 import { useCallback, useRef, useSyncExternalStore } from 'react'
 import { bridge } from '../engine.ts'
 import { Browsed } from '../panel/browsed.ts'
-import { Feed, type More, NOT_READ, REST_AFTER_MS, type Read, type Shows } from './feed.ts'
+import { Feed, linesOfEach, MESSAGES, type More, NOT_READ, REST_AFTER_MS, type Read, type Shows } from './feed.ts'
 
 /** What the screens show of the engine. Its changes keep it up to date, so nothing is asked twice. */
 export interface EngineData {
@@ -413,9 +413,12 @@ export class EngineState {
   /** Follows `chatId` early, and resolves once what is there of it is in `read(chatId)`. */
   preload = (chatId: string): Promise<void> => this.#feed(chatId).open('all')
 
-  /** Calls `listener` when more of a chat is read, which is followed until that is stopped, and a moment longer. */
-  subscribeEvents = (chatId: string, listener: () => void, shows: Shows = 'all'): (() => void) =>
-    this.#feed(chatId).subscribe(shows, listener)
+  /**
+   * Calls `listener` when more of a chat is read, which is followed until that is stopped, and a moment longer.
+   * `messages`: with how many it opens.
+   */
+  subscribeEvents = (chatId: string, listener: () => void, shows: Shows = 'all', messages = MESSAGES): (() => void) =>
+    this.#feed(chatId).subscribe(shows, listener, messages)
 
   /** Reads what is before the part of a chat that is shown: some more messages, and with `seq` all from that event on. */
   earlier = (chatId: string, shows: Shows = 'all', more: More = {}): Promise<void> =>
@@ -524,7 +527,7 @@ export function useLines(state: EngineState, chatIds: string[]): ReadonlyMap<str
   // biome-ignore lint/correctness/useExhaustiveDependencies: the ids are in the key
   const subscribe = useCallback(
     (listener: () => void) => {
-      const stops = chatIds.map((id) => state.subscribeEvents(id, listener, 'lines'))
+      const stops = chatIds.map((id) => state.subscribeEvents(id, listener, 'lines', linesOfEach(chatIds.length)))
       return () => {
         for (const stop of stops) stop()
       }
