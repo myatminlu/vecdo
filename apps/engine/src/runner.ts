@@ -2148,6 +2148,9 @@ export class Runner {
       const meanwhile = { account, session, text: writtenMeanwhile(texts), attachments: [] }
       end = await this.#agents(turn, running, { ...this.#now(turn, ready), ...meanwhile })
     }
+    // Stopped or paused with something that its agent has not read is not done, also when the agent was: it goes on with
+    // that after Resume or a restart, or gets it with the next message.
+    if (finished() && running.stoppedBy && isUnread()) end = running.stoppedBy
     // Nothing of an ended turn may still use a tool.
     if (input.hub) this.#hub.close(input.hub.token)
     this.#baseHeads.delete(turn.id)
