@@ -1038,6 +1038,32 @@ test('a message that no app of theirs signed asks for nothing, and what goes aro
   expect((await askedOf(world, around.id)).map(({ way }) => way ?? null)).toEqual([null, null, 'plain'])
 })
 
+test('a line that makes more of its words than it says is written out first, whatever they asked for', async () => {
+  const world = await free()
+  const { plan, checks } = world
+  plan.checks = Array.from({ length: 9 }, () => agreed('deploy it'))
+  const lines = [`${DEPLOY} {--scope,evil}`, `echo evil | xargs ${DEPLOY} --scope`, `${DEPLOY} --name shop-{1..3}`]
+  const hides = await writes(
+    world,
+    'Hides',
+    'Now deploy it.',
+    lines.map((line) => `run ${line}`),
+  )
+  // Its agent is told so once in a turn, and nobody asks whether the words mean such a line.
+  expect((await askedOf(world, hides.id)).map(({ way }) => way ?? null)).toEqual(['plain', null, null])
+  expect((await leftRows(world)).map(({ detail }) => detail)).toEqual(lines.slice(1))
+  expect(checks()).toEqual([])
+  // What only stands between quotes, or has no more than one word in it, is as it is written.
+  const plain = [`${DEPLOY} --meta "a={x,y} | xargs z"`, `${DEPLOY} --meta parallel={0}`]
+  const says = await writes(
+    world,
+    'Says',
+    'Now deploy it.',
+    plain.map((line) => `run ${line}`),
+  )
+  expect(times(await wordsOf(world, says.id), RAN)).toBe(2)
+})
+
 test('a question of its agent that they answered in their app counts as what they asked for', async () => {
   const world = await free()
   const { plan, checks, client } = world

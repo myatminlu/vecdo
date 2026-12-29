@@ -64,7 +64,9 @@ test('a task of Vecdo Bot goes on until it is done, and nobody sees a card or is
   const whys = {
     [RELEASE]: 'What is public once cannot be taken back.',
     [DEPLOY]: 'It changes what runs elsewhere, and nothing takes that back.',
-    [MERGE]: 'It merges into what others use.',
+    // Without a server nobody can look at what the pull request brings in.
+    [MERGE]:
+      'It merges into what others use. Vecdo cannot tell what this merges, so maybe it changes what agents may do.',
     [TOKEN]: 'Passwords, keys and tokens are never the bot’s.',
   }
   const theirs = Object.keys(whys)

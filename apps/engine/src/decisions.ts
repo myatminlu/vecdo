@@ -2127,9 +2127,14 @@ function doneByOf(theirs: IsTheirs, step: Pick<TheirStep, 'kinds'> | null, open:
   return open.some(({ varies }) => varies) ? 'agent' : 'terminal'
 }
 
-/** Whether a line says all that it does: without a variable or another command in it, but one that is a token's value. */
+/**
+ * Whether a line says all that it does: without a variable or another command in it, but one that is a token's value, and
+ * without what makes several words of one, like {a,b}, or adds some that stand elsewhere, like xargs.
+ */
 const isWrittenOut = (line: string): boolean =>
-  !/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1'))
+  !/[$`]|%\w+%/.test(line.replace(/(\s--(?:token|auth|auth-token|api-key)[ =])"\$\{?\w+\}?"/g, '$1')) &&
+  !MAKES_WORDS.test(line.replace(/\\.|'[^']*'|"(?:\\.|[^"\\])*"/gs, '_'))
+const MAKES_WORDS = /\{\S*(?:,|\.\.)\S*\}|(?:^|[\s;|&(/])(?:xargs|parallel)\s/
 
 /** Of a merge that the engine looked into itself while nobody is asked (own-merges.ts), it says why it is the user's. */
 function withReason(
