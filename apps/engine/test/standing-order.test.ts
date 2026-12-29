@@ -762,7 +762,11 @@ test('the sentence counts too when Vecdo wakes the bot in that moment, up to the
   await given()
   // When its agent is done, and Vecdo only waits for something else before it ends the turn.
   const { settleEnv } = Backups.prototype
-  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementationOnce(async function (this: Backups, id) {
+  let wrote = false
+  const settles = vi.spyOn(Backups.prototype, 'settleEnv').mockImplementation(async function (this: Backups, id) {
+    // Vecdo looks once more after a turn has ended, which on a slow computer comes only now for the turn before.
+    if (wrote || chat.events.some((event) => event.turnId === id && isEnd(event))) return settleEnv.call(this, id)
+    wrote = true
     plan.signed = [tool('finish_everything', {})]
     await client().write({ id: randomUUID(), chatId: chat.id, accountId: idOf('Saya'), model: 'sonnet', text: ALL })
     return settleEnv.call(this, id)
