@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { ChatEvent, LeftStep } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, folderOf, free, logOf, ofType, outsideAgain, RELEASE, TOKEN } from './full-permission-setup.ts'
-import { temporaryFolder } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import {
   afterTurns,
   agreed,
@@ -20,7 +20,8 @@ import {
 } from './vecdo-bot-setup.ts'
 
 // What was left out Vecdo itself shows the user, as they asked on 2026-12-29: once, with the real command, the reason and
-// the one way that works, and one answer in the chat of Vecdo Bot is enough.
+// the one way that works, and one answer in the chat of Vecdo Bot is enough. Most of it is tried with a copy out of the
+// folder of a task, which only goes where Vecdo can make the minimum guard and keep files first, so not on Windows yet.
 
 /** What Vecdo showed in a chat, one message after the other, and what it said of those that went on since. */
 const shownIn = (events: ChatEvent[]) => {
@@ -83,58 +84,64 @@ async function led(options: Parameters<typeof unasked>[0] = {}) {
   return { ...world, fonts, line, wants, goes, shown, did, placeOf, answers, read }
 }
 
-test('a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo', async () => {
-  const world = await led()
-  const { line, fonts, wants, shown, did, answers, read, client } = world
-  writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
-  const font = await wants('Font', ...outsideAgain(line))
-  const [told] = await shown()
-  const [step, ...more] = told?.steps ?? []
-  expect(more).toEqual([])
-  expect(step).toMatchObject({ chatId: font.id, task: 'Font', detail: line, by: 'words' })
-  expect(told?.asks).toEqual([step?.id])
-  // The whole command, the real reason, and the one way that works, also for a terminal.
-  expect(told?.text).toContain(line)
-  expect(told?.text).toContain('Answer “yes” here, and Vecdo lets exactly this run, once.')
-  // The task itself says nothing of it to them.
-  expect(shownIn(await world.eventsOf(font.id)).shown).toEqual([])
+notOnWindowsYet(
+  'a yes in the chat of the bot to what Vecdo showed there lets exactly that run, once, with Undo',
+  async () => {
+    const world = await led()
+    const { line, fonts, wants, shown, did, answers, read, client } = world
+    writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
+    const font = await wants('Font', ...outsideAgain(line))
+    const [told] = await shown()
+    const [step, ...more] = told?.steps ?? []
+    expect(more).toEqual([])
+    expect(step).toMatchObject({ chatId: font.id, task: 'Font', detail: line, by: 'words' })
+    expect(told?.asks).toEqual([step?.id])
+    // The whole command, the real reason, and the one way that works, also for a terminal.
+    expect(told?.text).toContain(line)
+    expect(told?.text).toContain('Answer “yes” here, and Vecdo lets exactly this run, once.')
+    // The task itself says nothing of it to them.
+    expect(shownIn(await world.eventsOf(font.id)).shown).toEqual([])
 
-  // No check is asked: Vecdo had said that this is enough.
-  await answers('yes', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
-  const [done] = await did()
-  expect(read()).toBe('of Font')
-  expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
-  expect(done).toMatchObject({ id: step?.id, ended: 'well', byWords: true, backupId: expect.any(String) })
-  // The second one was the same step once more, which that yes does not let run again.
-  await afterTurns(world, font.id, 3)
-  expect((await leftRows(world)).at(-1)?.why).toContain('a yes lets it run once')
-  await client().request('backup.undo', { id: done?.backupId ?? '' })
-  expect(read()).toBe('as it was')
-})
+    // No check is asked: Vecdo had said that this is enough.
+    await answers('yes', told?.steps ?? [], ...outsideAgain(line), ...outsideAgain(line))
+    const [done] = await did()
+    expect(read()).toBe('of Font')
+    expect(await logOf(world, font.id)).toMatchObject([{ detail: line, by: 'words', words: 'yes' }])
+    expect(done).toMatchObject({ id: step?.id, ended: 'well', byWords: true, backupId: expect.any(String) })
+    // The second one was the same step once more, which that yes does not let run again.
+    await afterTurns(world, font.id, 3)
+    expect((await leftRows(world)).at(-1)?.why).toContain('a yes lets it run once')
+    await client().request('backup.undo', { id: done?.backupId ?? '' })
+    expect(read()).toBe('as it was')
+  },
+)
 
-test('a yes to what was shown counts by itself for a day, and after that only as the check reads it', async () => {
-  const world = await led()
-  const { plan, line, wants, goes, shown, did, answers, read, clock, checks } = world
-  const font = await wants('Font', ...outsideAgain(line))
-  const [told] = await shown()
-  // Its agent does something else first, and comes to the step more than a day later.
-  await answers('yes', told?.steps ?? [], 'echo busy')
-  await afterTurns(world, font.id, 3)
-  clock.ahead += 25 * HOUR
-  plan.checks = [says('unsure', 'That was a day ago.')]
-  await goes(font.id, 'Copy it now', ...outsideAgain(line))
-  expect(read()).toBeNull()
-  expect(checks()).toHaveLength(1)
-  const again = (await shown(2)).at(-1)
-  expect(again?.steps[0]?.why).toContain('That was a day ago.')
-  // A new yes is one to what stands there now, for a day again.
-  await answers('yes', again?.steps ?? [], ...outsideAgain(line))
-  await did()
-  expect(read()).toBe('of Font')
-  expect(checks()).toHaveLength(1)
-})
+notOnWindowsYet(
+  'a yes to what was shown counts by itself for a day, and after that only as the check reads it',
+  async () => {
+    const world = await led()
+    const { plan, line, wants, goes, shown, did, answers, read, clock, checks } = world
+    const font = await wants('Font', ...outsideAgain(line))
+    const [told] = await shown()
+    // Its agent does something else first, and comes to the step more than a day later.
+    await answers('yes', told?.steps ?? [], 'echo busy')
+    await afterTurns(world, font.id, 3)
+    clock.ahead += 25 * HOUR
+    plan.checks = [says('unsure', 'That was a day ago.')]
+    await goes(font.id, 'Copy it now', ...outsideAgain(line))
+    expect(read()).toBeNull()
+    expect(checks()).toHaveLength(1)
+    const again = (await shown(2)).at(-1)
+    expect(again?.steps[0]?.why).toContain('That was a day ago.')
+    // A new yes is one to what stands there now, for a day again.
+    await answers('yes', again?.steps ?? [], ...outsideAgain(line))
+    await did()
+    expect(read()).toBe('of Font')
+    expect(checks()).toHaveLength(1)
+  },
+)
 
-test('"not yet" is no yes, and neither is what they wrote before Vecdo showed it', async () => {
+notOnWindowsYet('"not yet" is no yes, and neither is what they wrote before Vecdo showed it', async () => {
   const world = await led()
   const { plan, line, wants, shown, answers, read, tell, inputs } = world
   await write(world, 'yes, all of it', 'Fine.')
@@ -158,7 +165,7 @@ test('"not yet" is no yes, and neither is what they wrote before Vecdo showed it
   expect(again?.why).toContain('They wrote that it is not time yet.')
 })
 
-test('what was shown is shown once, however often a task wants it, until they write', async () => {
+notOnWindowsYet('what was shown is shown once, however often a task wants it, until they write', async () => {
   const world = await led()
   const { line, fonts, wants, goes, shown, chat } = world
   const font = await wants('Font', ...outsideAgain(line))
@@ -174,7 +181,7 @@ test('what was shown is shown once, however often a task wants it, until they wr
   expect(shownIn(chat.events).did).toEqual([])
 })
 
-test('of two tasks that want the same only the one that they said yes to does it', async () => {
+notOnWindowsYet('of two tasks that want the same only the one that they said yes to does it', async () => {
   const world = await led()
   const { plan, line, wants, shown, answers, read, inputs } = world
   const first = await wants('First', ...outsideAgain(line))
@@ -195,7 +202,7 @@ test('of two tasks that want the same only the one that they said yes to does it
   expect(check?.text).toContain('After it Vecdo showed them another step there')
 })
 
-test('a yes counts after a restart, and for the step as it was shown alone', async () => {
+notOnWindowsYet('a yes counts after a restart, and for the step as it was shown alone', async () => {
   const world = await led()
   const { line, fonts, wants, shown, did, answers, read, restart } = world
   const font = await wants('Font', ...outsideAgain(line))
@@ -213,23 +220,26 @@ test('a yes counts after a restart, and for the step as it was shown alone', asy
   ])
 })
 
-test('a yes that was on its way when Vecdo showed the step is none to it, and one after that is', async () => {
-  const world = await led()
-  const { line, wants, shown, answers, read, clock } = world
-  const font = await wants('Font', ...outsideAgain(line))
-  const [told] = await shown()
-  clock.ahead -= MINUTE
-  await answers('yes', told?.steps ?? [], ...outsideAgain(line))
-  await afterTurns(world, font.id, 3)
-  expect(read()).toBeNull()
-  const again = (await shown(2)).at(-1)?.steps ?? []
-  expect(again).toMatchObject([{ detail: line, why: expect.stringContaining('in the moment in which Vecdo showed') }])
-  await answers('yes', again, ...outsideAgain(line))
-  await afterTurns(world, font.id, 4)
-  expect(read()).toBe('of Font')
-})
+notOnWindowsYet(
+  'a yes that was on its way when Vecdo showed the step is none to it, and one after that is',
+  async () => {
+    const world = await led()
+    const { line, wants, shown, answers, read, clock } = world
+    const font = await wants('Font', ...outsideAgain(line))
+    const [told] = await shown()
+    clock.ahead -= MINUTE
+    await answers('yes', told?.steps ?? [], ...outsideAgain(line))
+    await afterTurns(world, font.id, 3)
+    expect(read()).toBeNull()
+    const again = (await shown(2)).at(-1)?.steps ?? []
+    expect(again).toMatchObject([{ detail: line, why: expect.stringContaining('in the moment in which Vecdo showed') }])
+    await answers('yes', again, ...outsideAgain(line))
+    await afterTurns(world, font.id, 4)
+    expect(read()).toBe('of Font')
+  },
+)
 
-test('what no yes gets done says what does, and never asks for one', async () => {
+notOnWindowsYet('what no yes gets done says what does, and never asks for one', async () => {
   const world = await led()
   const { line, fonts, wants, shown, tell } = world
   const long = `cp Vector.ttf ${fonts}/${'long-'.repeat(500)}.ttf`
@@ -273,37 +283,40 @@ test('in a chat of their own task they are shown it there, and a yes there is en
   expect(inputs.at(-1)?.text).not.toContain('under your last answer the user was shown')
 })
 
-test('a yes with Reply is to exactly the step that they reply to, at once, whatever else is asked there', async () => {
-  const world = await led()
-  const { plan, line, fonts, wants, shown, did, read, placeOf, inputs } = world
-  const other = `cp Vector.ttf ${fonts}/Other.ttf`
-  const font = await wants('Font', ...outsideAgain(line), ...outsideAgain(other))
-  const [told] = await shown()
-  const steps = told?.steps ?? []
-  expect(steps.map(({ detail }) => detail)).toEqual([line, other])
-  const seq = placeOf(steps)
-  // Only these words of it, and never all of it because they are not there.
-  await expect(write(world, { text: 'yes', replyTo: { seq, words: 'rm -rf everything' } }, 'Fine.')).rejects.toThrow(
-    'is not in this chat',
-  )
-  // Both are wanted again, right after it was shown, and the bot had asked them something else before.
-  plan.tasks.set('This step of yours was left out', uses(...outsideAgain(line), ...outsideAgain(other)))
-  const id = steps[1]?.id ?? ''
-  const does = uses(tool('do_left_step', { step: id.slice(0, 8) }))
-  await write(world, { text: 'yes to this step', replyTo: { seq, words: other } }, does)
-  expect(await did()).toMatchObject([{ detail: other, ended: 'well', byWords: true }])
-  await afterTurns(world, font.id, 3)
-  expect(read('Other.ttf')).toBe('of Font')
-  expect(read()).toBeNull()
-  expect((await leftRows(world)).at(-1)).toMatchObject({
-    detail: line,
-    why: expect.stringContaining('this was not among that'),
-  })
-  // The bot reads which step it is, and no word of the agent that wanted it.
-  const given = inputs.findLast(({ text }) => text.endsWith('yes to this step'))?.text ?? ''
-  expect(given).toContain(`and to nothing else that stands in this chat: step ${id.slice(0, 8)}. When they say yes`)
-  expect(given).not.toContain(other)
-})
+notOnWindowsYet(
+  'a yes with Reply is to exactly the step that they reply to, at once, whatever else is asked there',
+  async () => {
+    const world = await led()
+    const { plan, line, fonts, wants, shown, did, read, placeOf, inputs } = world
+    const other = `cp Vector.ttf ${fonts}/Other.ttf`
+    const font = await wants('Font', ...outsideAgain(line), ...outsideAgain(other))
+    const [told] = await shown()
+    const steps = told?.steps ?? []
+    expect(steps.map(({ detail }) => detail)).toEqual([line, other])
+    const seq = placeOf(steps)
+    // Only these words of it, and never all of it because they are not there.
+    await expect(write(world, { text: 'yes', replyTo: { seq, words: 'rm -rf everything' } }, 'Fine.')).rejects.toThrow(
+      'is not in this chat',
+    )
+    // Both are wanted again, right after it was shown, and the bot had asked them something else before.
+    plan.tasks.set('This step of yours was left out', uses(...outsideAgain(line), ...outsideAgain(other)))
+    const id = steps[1]?.id ?? ''
+    const does = uses(tool('do_left_step', { step: id.slice(0, 8) }))
+    await write(world, { text: 'yes to this step', replyTo: { seq, words: other } }, does)
+    expect(await did()).toMatchObject([{ detail: other, ended: 'well', byWords: true }])
+    await afterTurns(world, font.id, 3)
+    expect(read('Other.ttf')).toBe('of Font')
+    expect(read()).toBeNull()
+    expect((await leftRows(world)).at(-1)).toMatchObject({
+      detail: line,
+      why: expect.stringContaining('this was not among that'),
+    })
+    // The bot reads which step it is, and no word of the agent that wanted it.
+    const given = inputs.findLast(({ text }) => text.endsWith('yes to this step'))?.text ?? ''
+    expect(given).toContain(`and to nothing else that stands in this chat: step ${id.slice(0, 8)}. When they say yes`)
+    expect(given).not.toContain(other)
+  },
+)
 
 test('what they write with Reply to one step asks for no other one, and a part of a command is no step', async () => {
   const world = await free()
@@ -342,25 +355,28 @@ test('what they write with Reply to one step asks for no other one, and a part o
   expect(await log()).toEqual([DEPLOY])
 })
 
-test('what went on at once because they had asked for it is told once where they lead it, with Undo', async () => {
-  const world = await led()
-  const { plan, line, fonts, wants, did, read, client, chat } = world
-  writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
-  const font = await wants('Font')
-  const words = `Copy Vector.ttf of Font to ${fonts}/`
-  plan.checks = [agreed(words)]
-  plan.tasks.set('Do that', uses(...outsideAgain(line), `run ${DEPLOY}`))
-  await write(world, words, uses(tool('message_task', { task: font.id, message: 'Do that' })))
-  const [done] = await did()
-  expect(done).toMatchObject({ chatId: font.id, task: 'Font', detail: line, ended: 'well', byWords: true })
-  const [row] = await logOf(world, font.id)
-  expect(done?.log).toBe(row?.id)
-  expect(read()).toBe('of Font')
-  // Before what the same turn left out, which is asked about below it.
-  const said = ofType(chat.events, 'notice').flatMap(({ did, steps }) => [did?.[0]?.detail, steps?.[0]?.detail])
-  expect(said.filter(Boolean)).toEqual([line, DEPLOY])
-  await client().request('backup.undo', { id: done?.backupId ?? '' })
-  expect(read()).toBe('as it was')
-  await world.goes(font.id, 'Go on once more')
-  await did()
-})
+notOnWindowsYet(
+  'what went on at once because they had asked for it is told once where they lead it, with Undo',
+  async () => {
+    const world = await led()
+    const { plan, line, fonts, wants, did, read, client, chat } = world
+    writeFileSync(join(fonts, 'Vector.ttf'), 'as it was')
+    const font = await wants('Font')
+    const words = `Copy Vector.ttf of Font to ${fonts}/`
+    plan.checks = [agreed(words)]
+    plan.tasks.set('Do that', uses(...outsideAgain(line), `run ${DEPLOY}`))
+    await write(world, words, uses(tool('message_task', { task: font.id, message: 'Do that' })))
+    const [done] = await did()
+    expect(done).toMatchObject({ chatId: font.id, task: 'Font', detail: line, ended: 'well', byWords: true })
+    const [row] = await logOf(world, font.id)
+    expect(done?.log).toBe(row?.id)
+    expect(read()).toBe('of Font')
+    // Before what the same turn left out, which is asked about below it.
+    const said = ofType(chat.events, 'notice').flatMap(({ did, steps }) => [did?.[0]?.detail, steps?.[0]?.detail])
+    expect(said.filter(Boolean)).toEqual([line, DEPLOY])
+    await client().request('backup.undo', { id: done?.backupId ?? '' })
+    expect(read()).toBe('as it was')
+    await world.goes(font.id, 'Go on once more')
+    await did()
+  },
+)

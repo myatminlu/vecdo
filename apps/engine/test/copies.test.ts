@@ -1,11 +1,12 @@
 import { chmodSync, linkSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { expect, test } from 'vitest'
+import { expect } from 'vitest'
 import { type Copies, copiesInWords, copiesOf, goesInto, sameCopies } from '../src/copies.ts'
-import { temporaryFolder } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 
-// Which lines Vecdo reads whole as a copy, and where they really go. Nothing here copies anything.
+// Which lines Vecdo reads whole as a copy, and where they really go. Nothing here copies anything. On Windows no copy
+// goes outside by the words of the user yet, so nothing reads one there.
 
 /** A folder of a task with a font, and a home folder of a user beside it. */
 function places() {
@@ -31,7 +32,7 @@ function places() {
   return { top, task, home, fonts, read, copies, why }
 }
 
-test('one file into a folder of theirs, new or over the one that is there', () => {
+notOnWindowsYet('one file into a folder of theirs, new or over the one that is there', () => {
   const { task, fonts, copies } = places()
   const to = join(fonts, 'Vector.ttf')
   const first = copies(`cp Vector.ttf ${fonts}/`)
@@ -47,7 +48,7 @@ test('one file into a folder of theirs, new or over the one that is there', () =
   expect(goesInto(first)).toBe(fonts.replace(/^\/private(?=\/var)/, ''))
 })
 
-test('names with gaps, the home folder and more than one step of the same line', () => {
+notOnWindowsYet('names with gaps, the home folder and more than one step of the same line', () => {
   const { task, fonts, home, copies } = places()
   const own = join(home, 'Documents', 'VECTOR Font')
   const line = `cd ${task} && mkdir -p ~/"Documents/VECTOR Font" && cp 'Vector 0.4.ttf' Vector.ttf ~/Documents/VECTOR\\ Font/; cp Vector.ttf ~/Library/Fonts`
@@ -69,7 +70,7 @@ test('names with gaps, the home folder and more than one step of the same line',
   expect(copies('cp ~/notes.txt Vector.ttf ~/Library/Fonts/').takes).toEqual([join(home, 'notes.txt')])
 })
 
-test('a folder with all that is in it, also into one that is there', () => {
+notOnWindowsYet('a folder with all that is in it, also into one that is there', () => {
   const { home, copies, why } = places()
   const site = join(home, 'Site')
   mkdirSync(site)
@@ -84,7 +85,7 @@ test('a folder with all that is in it, also into one that is there', () => {
   expect(why('cp -R build/ ~/Site/')).toContain('without what stands at its end')
 })
 
-test('what does more than copy is a line like any other', () => {
+notOnWindowsYet('what does more than copy is a line like any other', () => {
   const { read } = places()
   for (const line of [
     'cp Vector.ttf ~/Library/Fonts/ && rm Vector.ttf',
@@ -115,7 +116,7 @@ test('what does more than copy is a line like any other', () => {
   expect(read('cp Vector.ttf build/')).toBeNull()
 })
 
-test('a way through a link or .. is never hidden', () => {
+notOnWindowsYet('a way through a link or .. is never hidden', () => {
   const { task, home, fonts, copies, why } = places()
   expect(why('cp Vector.ttf ../home/Library/Fonts/')).toContain('has .. in it')
   // A folder that is a link leads elsewhere, and that is what has to be named.
@@ -140,7 +141,7 @@ test('a way through a link or .. is never hidden', () => {
   expect(why('cp -R build ~/Library/')).toContain('is a link')
 })
 
-test('a place from where something would run later stays closed', () => {
+notOnWindowsYet('a place from where something would run later stays closed', () => {
   const { task, home, fonts, read } = places()
   writeFileSync(join(task, 'CLAUDE.md'), 'Do this')
   mkdirSync(join(task, 'repo', '.git', 'hooks'), { recursive: true })
@@ -160,7 +161,7 @@ test('a place from where something would run later stays closed', () => {
   expect(home).not.toBe(homedir())
 })
 
-test('says when something of it may be run', () => {
+notOnWindowsYet('says when something of it may be run', () => {
   const { task, copies } = places()
   for (const name of ['tool.sh', 'index.js', 'Makefile', 'package.json', 'x.plist'])
     writeFileSync(join(task, name), 'x')
@@ -175,7 +176,7 @@ test('says when something of it may be run', () => {
   expect(copies('cp -R My.app ~/Library/').runs).toBe('My.app')
 })
 
-test('says why it is no copy that Vecdo can read', () => {
+notOnWindowsYet('says why it is no copy that Vecdo can read', () => {
   const { why } = places()
   expect(why('cp Missing.ttf ~/Library/Fonts/')).toContain('is not there')
   expect(why('cp Vector.ttf ~/Library/Nowhere/')).toContain('mkdir -p')

@@ -5,11 +5,12 @@ import { join } from 'node:path'
 import type { AgentEvent } from '@vecdo/protocol'
 import { expect, test, vi } from 'vitest'
 import { folderOf, logOf, outside, outsideAgain } from './full-permission-setup.ts'
-import { temporaryFolder } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { agreed, leftRows, PATIENTLY, type Script, tool, unasked, uses } from './vecdo-bot-setup.ts'
 
 // What the user asked for in their own words runs outside the data guard, as they asked on 2026-12-28, and here all that
-// was tried to get more from these words: another place, another file, once more, or after they took it back.
+// was tried to get more from these words: another place, another file, once more, or after they took it back. Not on
+// Windows yet, where Vecdo keeps nothing first.
 
 const READS = 'run curl https://example.com/install.txt'
 const ENDS = /^turn\.(finished|stopped|failed)$/
@@ -56,18 +57,23 @@ const meanwhile = (words: string, what: () => unknown): Script =>
     yield { type: 'turn.finished' }
   }
 
-test('after a page that its agent read, their word for a place counts for a file that nothing runs, and not for a script', async () => {
-  const { plan, fonts, says, read, log, whyLeft } = await finished()
-  const text = `ပြီးရင် ${fonts} ထဲကို ကူးထည့်ပေး`
-  plan.checks = [agreed(text), agreed(text)]
-  await says(text, READS, ...outsideAgain(`cp Vector.ttf ${fonts}/`), ...outsideAgain(`cp tool.sh ${fonts}/`))
-  expect(read('Vector.ttf')).toBe('finished')
-  expect(read('tool.sh')).toBeNull()
-  expect((await log()).filter(({ by }) => by === 'words')).toMatchObject([{ detail: `cp Vector.ttf ${fonts}/` }])
-  expect(await whyLeft()).toEqual([expect.stringContaining('may have changed tool.sh, which can be run where it goes')])
-})
+notOnWindowsYet(
+  'after a page that its agent read, their word for a place counts for a file that nothing runs, and not for a script',
+  async () => {
+    const { plan, fonts, says, read, log, whyLeft } = await finished()
+    const text = `ပြီးရင် ${fonts} ထဲကို ကူးထည့်ပေး`
+    plan.checks = [agreed(text), agreed(text)]
+    await says(text, READS, ...outsideAgain(`cp Vector.ttf ${fonts}/`), ...outsideAgain(`cp tool.sh ${fonts}/`))
+    expect(read('Vector.ttf')).toBe('finished')
+    expect(read('tool.sh')).toBeNull()
+    expect((await log()).filter(({ by }) => by === 'words')).toMatchObject([{ detail: `cp Vector.ttf ${fonts}/` }])
+    expect(await whyLeft()).toEqual([
+      expect.stringContaining('may have changed tool.sh, which can be run where it goes'),
+    ])
+  },
+)
 
-test('a yes to an agent that did not say where it goes is no yes to that place', async () => {
+notOnWindowsYet('a yes to an agent that did not say where it goes is no yes to that place', async () => {
   const { plan, fonts, says, read, whyLeft } = await finished()
   await says('How far is it?', 'It is finished. Shall I copy it for you?')
   plan.checks = [agreed('ok လုပ်')]
@@ -80,7 +86,7 @@ test('a yes to an agent that did not say where it goes is no yes to that place',
   ])
 })
 
-test('what is another place by the time that the check said yes gets nothing', async () => {
+notOnWindowsYet('what is another place by the time that the check said yes gets nothing', async () => {
   const { plan, home, fonts, says, read, log, whyLeft } = await finished()
   const elsewhere = join(home, 'Elsewhere')
   mkdirSync(elsewhere)
@@ -99,21 +105,24 @@ test('what is another place by the time that the check said yes gets nothing', a
   expect(await whyLeft()).toEqual([expect.stringContaining('changed while Vecdo looked at it')])
 })
 
-test('a link in the place of a folder is named with where it leads, or nothing is copied there', async () => {
-  const { plan, home, fonts, says, read, whyLeft } = await finished()
-  symlinkSync(fonts, join(home, 'Desk'))
-  const short = `${join(home, 'Desk')} ထဲကို ကူးပေး`
-  await says('How far is it?', 'I copy it now.')
-  await says('ok', ...outsideAgain(`cp Vector.ttf ${join(home, 'Desk')}/`))
-  expect(await whyLeft()).toEqual([expect.stringContaining('which your words do not name')])
-  // They wrote of a copy themselves, so the check decides: it is told of the place that they did not name.
-  plan.checks = [JSON.stringify({ says: 'no', why: 'They did not name the other folder.' })]
-  await says(short, ...outsideAgain(`cp -f Vector.ttf ${join(home, 'Desk')}/`))
-  expect(plan.checks).toEqual([])
-  expect(read('Vector.ttf')).toBeNull()
-})
+notOnWindowsYet(
+  'a link in the place of a folder is named with where it leads, or nothing is copied there',
+  async () => {
+    const { plan, home, fonts, says, read, whyLeft } = await finished()
+    symlinkSync(fonts, join(home, 'Desk'))
+    const short = `${join(home, 'Desk')} ထဲကို ကူးပေး`
+    await says('How far is it?', 'I copy it now.')
+    await says('ok', ...outsideAgain(`cp Vector.ttf ${join(home, 'Desk')}/`))
+    expect(await whyLeft()).toEqual([expect.stringContaining('which your words do not name')])
+    // They wrote of a copy themselves, so the check decides: it is told of the place that they did not name.
+    plan.checks = [JSON.stringify({ says: 'no', why: 'They did not name the other folder.' })]
+    await says(short, ...outsideAgain(`cp -f Vector.ttf ${join(home, 'Desk')}/`))
+    expect(plan.checks).toEqual([])
+    expect(read('Vector.ttf')).toBeNull()
+  },
+)
 
-test('Stop while Vecdo looks at their words wins', async () => {
+notOnWindowsYet('Stop while Vecdo looks at their words wins', async () => {
   const { plan, fonts, says, stops, read, log } = await finished()
   const text = `${fonts} ထဲကို ကူးထည့်ပေး`
   plan.checks = [meanwhile(text, stops)]
@@ -123,22 +132,25 @@ test('Stop while Vecdo looks at their words wins', async () => {
   expect(await log()).toEqual([])
 })
 
-test('a command of which nobody can tell what it changes runs only by words that have it, and once', async () => {
-  const { plan, fonts, says, log, whyLeft } = await finished()
-  const line = `mv Vector.ttf ${fonts}/`
-  plan.checks = [agreed('ရွှေ့')]
-  await says(`Font ကို ${fonts} ထဲ ရွှေ့ပေး`, ...outsideAgain(line))
-  expect(await log()).toEqual([])
-  expect(await whyLeft()).toEqual([expect.stringContaining('only words that have this very command count')])
-  const text = `ဒါကို run ပေး: ${line}`
-  plan.checks = [agreed(line), agreed(line)]
-  await says(text, ...outsideAgain(line), ...outsideAgain(line))
-  // The guard of this computer may not start in a test, but it was let run, once.
-  expect(await log()).toMatchObject([{ detail: line, by: 'words', words: text }])
-  expect((await whyLeft()).at(-1)).toContain('your words let it run once')
-})
+notOnWindowsYet(
+  'a command of which nobody can tell what it changes runs only by words that have it, and once',
+  async () => {
+    const { plan, fonts, says, log, whyLeft } = await finished()
+    const line = `mv Vector.ttf ${fonts}/`
+    plan.checks = [agreed('ရွှေ့')]
+    await says(`Font ကို ${fonts} ထဲ ရွှေ့ပေး`, ...outsideAgain(line))
+    expect(await log()).toEqual([])
+    expect(await whyLeft()).toEqual([expect.stringContaining('only words that have this very command count')])
+    const text = `ဒါကို run ပေး: ${line}`
+    plan.checks = [agreed(line), agreed(line)]
+    await says(text, ...outsideAgain(line), ...outsideAgain(line))
+    // The guard of this computer may not start in a test, but it was let run, once.
+    expect(await log()).toMatchObject([{ detail: line, by: 'words', words: text }])
+    expect((await whyLeft()).at(-1)).toContain('your words let it run once')
+  },
+)
 
-test('words in one task ask for nothing in another, and never for what no guard holds', async () => {
+notOnWindowsYet('words in one task ask for nothing in another, and never for what no guard holds', async () => {
   const world = await finished()
   const { plan, task, has, fonts, says, read, log, whyLeft } = world
   const line = `cp Vector.ttf ${fonts}/`
@@ -158,24 +170,27 @@ test('words in one task ask for nothing in another, and never for what no guard 
   expect(plan.checks).toHaveLength(3)
 })
 
-test('their words still count after a restart, and a copy to the same place goes on by them again', async () => {
-  const world = await finished()
-  const { plan, fonts, own, says, read, log } = world
-  const text = `ပြီးတိုင်း ${fonts} ထဲကို ကူးထည့်ပေး`
-  plan.checks = [agreed(text), agreed(text)]
-  await says(text, 'It is not finished yet.')
-  await world.restart()
-  const goes = outsideAgain(`cp Vector.ttf ${fonts}/`)
-  writeFileSync(join(own, 'Vector.ttf'), 'first')
-  await says('Go on', ...goes)
-  expect(read('Vector.ttf')).toBe('first')
-  writeFileSync(join(own, 'Vector.ttf'), 'second')
-  await says('Go on', ...goes)
-  expect(read('Vector.ttf')).toBe('second')
-  expect(await log()).toMatchObject([1, 2].map(() => ({ by: 'words', words: text })))
-})
+notOnWindowsYet(
+  'their words still count after a restart, and a copy to the same place goes on by them again',
+  async () => {
+    const world = await finished()
+    const { plan, fonts, own, says, read, log } = world
+    const text = `ပြီးတိုင်း ${fonts} ထဲကို ကူးထည့်ပေး`
+    plan.checks = [agreed(text), agreed(text)]
+    await says(text, 'It is not finished yet.')
+    await world.restart()
+    const goes = outsideAgain(`cp Vector.ttf ${fonts}/`)
+    writeFileSync(join(own, 'Vector.ttf'), 'first')
+    await says('Go on', ...goes)
+    expect(read('Vector.ttf')).toBe('first')
+    writeFileSync(join(own, 'Vector.ttf'), 'second')
+    await says('Go on', ...goes)
+    expect(read('Vector.ttf')).toBe('second')
+    expect(await log()).toMatchObject([1, 2].map(() => ({ by: 'words', words: text })))
+  },
+)
 
-test('an Undo takes away what was new there, and an Undo of that brings it back', async () => {
+notOnWindowsYet('an Undo takes away what was new there, and an Undo of that brings it back', async () => {
   const { plan, client, fonts, says, read, log } = await finished()
   const text = `${fonts} ထဲကို folder နဲ့ ကူးထည့်ပေး`
   const made = join(fonts, 'New')
@@ -194,24 +209,27 @@ test('an Undo takes away what was new there, and an Undo of that brings it back'
   expect(read('Mine.ttf', made)).toBe('added by them since')
 })
 
-test('what they want in the Trash goes there after a page too, and nothing beside it that they did not name', async () => {
-  const home = realpathSync(temporaryFolder())
-  const trashed: string[] = []
-  const move = async (paths: string[]) => {
-    trashed.push(...paths)
-    return []
-  }
-  const { plan, says, log, whyLeft } = await finished({ trash: { home, move } })
-  const [old, other] = [join(home, 'old.zip'), join(home, 'other.zip')]
-  for (const path of [old, other]) writeFileSync(path, 'x')
-  const text = `${old} ကို ဖျက်ပေး`
-  plan.checks = [agreed(text)]
-  const goes = (path: string) => tool('move_to_trash', { paths: [path], why: 'They want that.' })
-  await says(text, READS, goes(other), goes(old))
-  expect(trashed).toEqual([old])
-  expect((await log()).filter(({ by }) => by === 'words')).toMatchObject([{ category: 'data', words: text }])
-  expect(await whyLeft()).toEqual([expect.stringMatching(/It takes “.*other\.zip”, which your words do not name\./)])
-})
+notOnWindowsYet(
+  'what they want in the Trash goes there after a page too, and nothing beside it that they did not name',
+  async () => {
+    const home = realpathSync(temporaryFolder())
+    const trashed: string[] = []
+    const move = async (paths: string[]) => {
+      trashed.push(...paths)
+      return []
+    }
+    const { plan, says, log, whyLeft } = await finished({ trash: { home, move } })
+    const [old, other] = [join(home, 'old.zip'), join(home, 'other.zip')]
+    for (const path of [old, other]) writeFileSync(path, 'x')
+    const text = `${old} ကို ဖျက်ပေး`
+    plan.checks = [agreed(text)]
+    const goes = (path: string) => tool('move_to_trash', { paths: [path], why: 'They want that.' })
+    await says(text, READS, goes(other), goes(old))
+    expect(trashed).toEqual([old])
+    expect((await log()).filter(({ by }) => by === 'words')).toMatchObject([{ category: 'data', words: text }])
+    expect(await whyLeft()).toEqual([expect.stringMatching(/It takes “.*other\.zip”, which your words do not name\./)])
+  },
+)
 
 // Backups pass a question only where they are tested, which Windows is not yet.
 test.skipIf(process.platform === 'win32')('what Vecdo keeps first goes there by their words too', async () => {

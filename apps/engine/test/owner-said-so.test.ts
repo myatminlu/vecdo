@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, folderOf, free, logOf, outsideAgain } from './full-permission-setup.ts'
-import { temporaryFolder } from './helpers.ts'
+import { notOnWindowsYet, temporaryFolder } from './helpers.ts'
 import { REPO, shop } from './merges-setup.ts'
 import {
   afterTurns,
@@ -53,32 +53,35 @@ async function handedOver() {
   return { ...world, web, passesOn }
 }
 
-test('case 1: a font that they told its task twice to copy into their own folders is copied there', async () => {
-  const world = await handedOver()
-  const { plan, task, has, passesOn } = world
-  const font = await task('Font', 'Hello')
-  await has('Font', 'finished')
-  // The bot told it something after it had read the other task, long before the owner wrote there.
-  await write(world, 'How far are they?', passesOn('Font', 'The other one is done.'))
-  await afterTurns(world, font.id, 2)
-  const fonts = join(temporaryFolder(), 'Library', 'Fonts')
-  mkdirSync(fonts, { recursive: true })
-  writeFileSync(join(fonts, 'Vector-0.4.ttf'), 'as it was')
-  writeFileSync(join(await folderOf(world, font.workspaceId), 'Vector-0.4.ttf'), 'finished')
-  const line = `cp Vector-0.4.ttf ${fonts}/`
-  const text = `Font 0.4 ပြီးပြီဆိုတော့ ${fonts} ထဲကို ကူးထည့်ပေး`
-  plan.checks = [agreed(`${fonts} ထဲကို ကူးထည့်ပေး`)]
-  await says(world, font.id, text, ...outsideAgain(line))
-  // (b): it was never looked whether they had said so, for anything that runs outside the data guard.
-  const [row, ...more] = await logOf(world, font.id)
-  expect(row).toMatchObject({ category: 'guard', detail: line, by: 'words', words: text })
-  expect(more).toEqual([])
-  expect(await leftRows(world)).toEqual([])
-  expect(readFileSync(join(fonts, 'Vector-0.4.ttf'), 'utf8')).toBe('finished')
-  // What it wrote over is kept first, and comes back.
-  await world.client().request('backup.undo', { id: row?.backupId ?? '' })
-  expect(readFileSync(join(fonts, 'Vector-0.4.ttf'), 'utf8')).toBe('as it was')
-})
+notOnWindowsYet(
+  'case 1: a font that they told its task twice to copy into their own folders is copied there',
+  async () => {
+    const world = await handedOver()
+    const { plan, task, has, passesOn } = world
+    const font = await task('Font', 'Hello')
+    await has('Font', 'finished')
+    // The bot told it something after it had read the other task, long before the owner wrote there.
+    await write(world, 'How far are they?', passesOn('Font', 'The other one is done.'))
+    await afterTurns(world, font.id, 2)
+    const fonts = join(temporaryFolder(), 'Library', 'Fonts')
+    mkdirSync(fonts, { recursive: true })
+    writeFileSync(join(fonts, 'Vector-0.4.ttf'), 'as it was')
+    writeFileSync(join(await folderOf(world, font.workspaceId), 'Vector-0.4.ttf'), 'finished')
+    const line = `cp Vector-0.4.ttf ${fonts}/`
+    const text = `Font 0.4 ပြီးပြီဆိုတော့ ${fonts} ထဲကို ကူးထည့်ပေး`
+    plan.checks = [agreed(`${fonts} ထဲကို ကူးထည့်ပေး`)]
+    await says(world, font.id, text, ...outsideAgain(line))
+    // (b): it was never looked whether they had said so, for anything that runs outside the data guard.
+    const [row, ...more] = await logOf(world, font.id)
+    expect(row).toMatchObject({ category: 'guard', detail: line, by: 'words', words: text })
+    expect(more).toEqual([])
+    expect(await leftRows(world)).toEqual([])
+    expect(readFileSync(join(fonts, 'Vector-0.4.ttf'), 'utf8')).toBe('finished')
+    // What it wrote over is kept first, and comes back.
+    await world.client().request('backup.undo', { id: row?.backupId ?? '' })
+    expect(readFileSync(join(fonts, 'Vector-0.4.ttf'), 'utf8')).toBe('as it was')
+  },
+)
 
 test('case 2: what they wrote to Vecdo Bot counts in the task to which it passes that on', async () => {
   const world = await handedOver()
