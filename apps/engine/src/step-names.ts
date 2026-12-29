@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import type { Critical } from './full-permission.ts'
+import { repositoryOf } from './github.ts'
 import { isInside } from './platform.ts'
 import { ASSIGNMENT, callsIn, HOME_WORD, programOf } from './shell.ts'
 
@@ -16,6 +17,8 @@ export interface Place {
   text: string
   /** Empty for one that the line does not say, like a variable: no words name that. */
   ways: readonly string[]
+  /** The repository on a server that it is, which its address names too, also that of a page of it. */
+  repository?: string
   /** The names of what else stands in the line: with one of these after it, a folder is named too, because that goes there. */
   within?: readonly string[]
   /** It is what the step takes from there, or away, and not where it goes. */
@@ -30,12 +33,27 @@ export interface Own {
   folder: string
   /** The names of its project. */
   names: readonly string[]
+  /**
+   * The repositories on a server that it works in, like me/shop, or with the host where that is not github.com, in small
+   * letters. Only as Vecdo found them in the settings of git itself (remotes.ts), and none where it cannot tell.
+   */
+  repositories: readonly string[]
 }
 
 const HOST = /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/i
 const ADDRESS = /^(?:\d{1,3}\.){3}\d{1,3}$/
 const URL_OF = /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@\s]*@)?([^/:?#\s]+)/i
 const AT = /^[\w.+-]+@([\w.-]+?)(?::(.*))?$/s
+/** A host with or without its port and what comes after it, as curl takes an address without https:// too. */
+const BARE = /^([^/:]+)(?::\d+)?(\/.*)?$/s
+/** Programs that take every such word as an address. To others it may be a file or a unit, like shop.service. */
+const ONLINE = new Set(['curl', 'wget', 'http', 'https', 'xh', 'nc', 'ncat', 'telnet', 'ftp'])
+/** Programs whose words are files, also one like fonts.new/a.ttf. */
+const LOCAL = new Set('cp mv rm ln ls cd cat mkdir rmdir touch tar zip unzip ditto install chmod chown'.split(' '))
+/** What stands before the program of a call, with the variables that it sets for it. */
+const BEFORE = new Set(['env', 'export', 'declare', 'typeset', 'readonly', 'command', 'exec', 'nohup', 'time', 'sudo'])
+/** Where everybody has repositories, so that the host alone names nothing. */
+const FORGES = /^(?:www\.)?(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)$/i
 const HERE = /^(?:localhost|127\.0\.0\.1|\[?::1\]?|0\.0\.0\.0)$/i
 /** Programs whose words name another computer, by an address or by a name of the settings of ssh. */
 const REMOTE = new Set(['ssh', 'scp', 'sftp', 'rsync', 'ssh-copy-id', 'mosh'])
@@ -92,14 +110,13 @@ function valuesIn(line: string): Value[] | null {
   try {
     return callsIn(line).flatMap(({ words }) => {
       const values: Value[] = []
-      const set = words.findIndex((word) => !ASSIGNMENT.test(word))
-      const before = set < 0 ? words : words.slice(0, set)
-      for (const word of before) {
-        const [, key = '', value = ''] = ASSIGNMENT.exec(word) ?? []
-        values.push({ key, value })
-      }
-      if (set < 0) return values
-      const [first = '', ...args] = words.slice(set)
+      const start = words.findIndex((word) => {
+        const [, key, value = ''] = ASSIGNMENT.exec(word) ?? []
+        if (key !== undefined) values.push({ key, value })
+        return key === undefined && !BEFORE.has(programOf(word))
+      })
+      if (start < 0) return values
+      const [first = '', ...args] = words.slice(start)
       const program = programOf(first)
       if (first.includes('/')) values.push({ key: null, value: first, program, isProgram: true })
       let option: string | null = null
@@ -154,16 +171,20 @@ function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Pla
   if (/[$`]/.test(value.replace(HOME_WORD, '')) && program !== null)
     return [{ text: /\$\(|`/.test(value) ? 'what another command prints' : value, ways: [] }]
   const cut = { text: value.length > 120 ? `${value.slice(0, 120)}…` : value }
-  const [, scheme = '', host] = URL_OF.exec(value) ?? []
-  if (host !== undefined)
-    return HERE.test(host) || scheme.toLowerCase() === 'file' || isOwn(host, own)
+  // Anybody can have a host with the name of the project in it, so none is the project's own by that.
+  const online = (host: string): Place[] =>
+    HERE.test(host)
       ? []
-      : [{ ...cut, ways: [value, host, host.replace(/^www\./i, '')] }]
+      : isForge(host, own)
+        ? ofRepository(value, cut.text, own)
+        : [{ ...cut, ways: [value, host, host.replace(/^www\./i, '')] }]
+  const [, scheme = '', host] = URL_OF.exec(value) ?? []
+  if (host !== undefined) return scheme.toLowerCase() === 'file' ? [] : online(host)
   const isRemote = REMOTE.has(program ?? '')
   const [, at, there] = AT.exec(value) ?? []
   if (at !== undefined && (isRemote || HOST.test(at) || ADDRESS.test(at))) {
     // git@github.com:me/shop.git names a repository, and nobody writes the rest.
-    if (/^git@/.test(value) && there) return ofRepository(there.replace(/\.git$/, ''), cut.text, own)
+    if (/^git@/.test(value) && there) return ofRepository(value, cut.text, own)
     return [{ ...cut, ways: isRemote ? [value, value.split(':')[0] ?? value, at] : [value] }, ...remote(there)]
   }
   if (isRemote) {
@@ -171,28 +192,72 @@ function placesIn({ key, value, program, isProgram, nth }: Value, own: Own): Pla
     if (alias !== undefined) return [{ ...cut, ways: [value, alias] }, ...remote(path)]
     if (program === 'ssh' && nth === 0) return [{ ...cut, ways: [value] }]
   }
-  if (ADDRESS.test(value.replace(/:\d+$/, ''))) return [{ ...cut, ways: [value, value.replace(/:\d+$/, '')] }]
-  const bare = value.replace(/:\d+$/, '')
-  if (HOST.test(bare) && !FILES.test(bare) && !existsSync(join(own.folder, value)) && !isOwn(bare, own))
-    return [{ ...cut, ways: [value, bare] }]
-  if (/^(?:\/|~|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/.test(value)) return pathOf(value, own)
   // One letter means something else to each program: these are gh, and those that start an app.
   const short = key === 'R' && program === 'gh' ? 'repo' : key === 'a' && APPS.has(program ?? '') ? 'app' : null
-  const name = short ?? (key ?? '').toLowerCase().replace(/[_-]/g, '')
-  if (!WHOSE.has(name.replace(/^(?:vercel|netlify|cloudflare|aws|npm|gcloud|google|fly|render)/, ''))) return []
+  const plain = (key ?? '').toLowerCase().replace(/[_-]/g, '')
+  const name = short ?? plain.replace(/^(?:vercel|netlify|cloudflare|aws|npm|gcloud|google|fly|render|gh)/, '')
+  if (/^repo(?:sitory)?$/.test(name) && (repositoryIn(value) !== null || /^[\w.-]+$/.test(value)))
+    return ofRepository(value, cut.text, own)
+  // Of gh api repos/me/shop/pages too.
+  const [, api] = (program === 'gh' && /^\/?repos\/([\w.-]+\/[\w.-]+)/.exec(value)) || []
+  if (api !== undefined) return ofRepository(isPlain(value) ? api : value, cut.text, own)
+  const [, bare = '', after] = LOCAL.has(program ?? '') ? [] : (BARE.exec(value) ?? [])
+  const isHost = ADDRESS.test(bare) || (HOST.test(bare) && !FILES.test(bare) && !existsSync(join(own.folder, bare)))
+  if ((isHost || HERE.test(bare)) && (after !== undefined || ONLINE.has(program ?? '') || !isOwn(bare, own)))
+    return online(bare)
+  if (/^(?:\/|~|\$HOME|\$\{HOME\}|\.\.(?:\/|$))|\/\.\.(?:\/|$)/.test(value)) return pathOf(value, own)
+  if (!WHOSE.has(name)) return []
   // Of a tool an id is all that it is given, and its owner never sees that: the check is told that nobody named it.
-  if ((program === null && IS_ID.test(name)) || isOwn(value, own)) return []
+  if (program === null && IS_ID.test(name)) return []
   if (name === 'remote' && value === 'origin') return []
-  if (/^repo(?:sitory)?$/.test(name)) return ofRepository(value, cut.text, own)
-  return [{ ...cut, ways: [value] }]
+  if (name === 'owner' && own.repositories.length > 0)
+    return own.repositories.some((one) => ownerOf(one).split('/').at(-1) === value.toLowerCase())
+      ? []
+      : [{ ...cut, ways: [value] }]
+  return isOwn(value, own) ? [] : [{ ...cut, ways: [value] }]
 }
 
 const remote = (path: string | undefined): Place[] =>
   path === undefined || PASSING.test(path) ? [] : [{ text: path, ways: [path] }]
 
+const isForge = (host: string, { repositories }: Own) =>
+  FORGES.test(host) || repositories.some((one) => one.startsWith(`${host.toLowerCase()}/`))
+
+/** Whose a repository is, with its host where it has one: me of me/shop. */
+const ownerOf = (repository: string) => repository.slice(0, repository.lastIndexOf('/'))
+
+/**
+ * A repository that a line names, by its address or as gh takes it, where it is not one of the task's own. One of somebody
+ * else may be called the same, so its name alone names only one of an owner whose repositories the task works in.
+ */
 function ofRepository(value: string, text: string, own: Own): Place[] {
-  const name = value.split('/').at(-1) ?? value
-  return isOwn(name, own) ? [] : [{ text, ways: [value, name] }]
+  const repository = repositoryIn(value)
+  if (repository !== null && own.repositories.includes(repository)) return []
+  const name =
+    (repository ?? value)
+      .split(/[/:]/)
+      .at(-1)
+      ?.replace(/\.git$/i, '') ?? value
+  const isOfOthers =
+    /[/:]/.test(value) && (repository === null || !own.repositories.some((one) => ownerOf(one) === ownerOf(repository)))
+  if (isOfOthers) return [{ text, ways: [value], ...(repository !== null && { repository }) }]
+  if (isOwn(name, own) || own.repositories.some((one) => one.endsWith(`/${name.toLowerCase()}`))) return []
+  return [{ text, ways: [value, name], ...(repository !== null && { repository }) }]
+}
+
+/** Whether an address goes where it looks: with one of these a program may read another one in it. */
+const isPlain = (address: string) => !/[\\%\s]|\.\.|^https?:\/\/[^/]*@/i.test(address)
+
+/**
+ * The repository that an address or a name like me/shop is of, as `Own.repositories` has them: also the address of a page
+ * of it, like a pull request. `null` for none, and where it may be of another one than it looks.
+ */
+function repositoryIn(value: string): string | null {
+  if (!isPlain(value)) return null
+  const [, address = value] = /^(https?:\/\/[^/]+\/[^/]+\/[^/?#]+)(?:[/?#].*)?$/i.exec(value) ?? []
+  const [, name] =
+    /^(?:(?:www\.)?github\.com\/)?((?:\.?[\w-][\w.-]*\/){1,2}\.?[\w-][\w.-]*?)(?:\.git)?$/i.exec(value) ?? []
+  return repositoryOf(address.toLowerCase()) ?? name?.toLowerCase() ?? null
 }
 
 const UNREAD: Place = { text: 'a line that Vecdo cannot read', ways: [] }
@@ -219,7 +284,10 @@ const DEEP = 2
  * Whether words name a place: as it is, or the folder in which it lies. Who names another file of that folder names
  * neither.
  */
-export function namesPlace(text: string, { ways, within = [] }: Place): boolean {
+export function namesPlace(text: string, { ways, within = [], repository }: Place): boolean {
+  const words = repository === undefined ? [] : (text.match(/[\w.+:@/?#=&~-]+/g) ?? [])
+  // Also as me/shop#12, and at the end of a sentence.
+  if (words.some((word) => repositoryIn(word.replace(/#\d+$|[.,:?]+$/, '')) === repository)) return true
   return ways.some((way) => {
     if (!/[/\\]/.test(way)) return standsIn(text, way)
     const home = /^(?:~|\$HOME|\$\{HOME\})\//.exec(way)?.[0] ?? null

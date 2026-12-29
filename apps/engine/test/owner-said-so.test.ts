@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { expect, test, vi } from 'vitest'
 import { DEPLOY, folderOf, free, logOf, outsideAgain } from './full-permission-setup.ts'
 import { temporaryFolder } from './helpers.ts'
+import { REPO, shop } from './merges-setup.ts'
 import {
   afterTurns,
   agreed,
+  hands,
+  LEFT_OUT,
   leftRows,
   PATIENTLY,
   type Script,
@@ -136,4 +139,49 @@ test('case 4: what a service does by itself is turned off once they said so', as
   await write(world, text, passesOn('Shop', off))
   await afterTurns(world, shop.id, 2)
   expect((await logOf(world, shop.id)).filter(({ by }) => by === 'words')).toMatchObject([{ words: text }])
+})
+
+/** A shop whose main branch goes live by itself, so that the engine merges nothing there without their words. */
+const live = () =>
+  shop({ files: { 'render.yaml': 'services: []\n' }, settings: { review: true, fullPermission: true } })
+
+test('case 3: “Merge လုပ်ပါ” on a card of its agent merges that pull request, also after a page that it read since', async () => {
+  const world = await live()
+  const { plan, client, own, whole, inputs } = world
+  await hands(world).handEverything(false)
+  const question = 'PR #12 က အစိမ်းပါ။ main ထဲ merge လုပ်မလား'
+  const ask = tool('ask_user', { question, options: [{ label: 'မလုပ်သေးနဲ့' }, { label: 'Merge လုပ်ပါ' }] })
+  const line = whole()
+  plan.checks = [agreed('Merge လုပ်ပါ')]
+  await world.startOwn(own.id, together(ask, READS, `run ${line}`))
+  const [asked] = await world.asked()
+  await client().request('decision.answer', { id: asked?.id ?? '', answer: 'Merge လုပ်ပါ' })
+  await world.has('Shop', 'finished')
+  // (c): on a card their message is what they picked, which names nothing without the question.
+  expect(await logOf(world, own.id)).toMatchObject([
+    { detail: line, by: 'words', words: 'PR #12 က အစိမ်းပါ။ main ထဲ merge လုပ်မလား — Merge လုပ်ပါ' },
+  ])
+  // The check saw what they picked and what was asked, and from GitHub what goes live with it.
+  const check = inputs.find(({ text }) => text.includes('it merges pull request #12'))?.text
+  expect(check).toContain(question)
+  expect(check).toContain('A merge into main goes live there: it has render.yaml')
+})
+
+test('case 4: a merge that they allowed in the chat of the bot is done in the task, and none that they did not speak of', async () => {
+  const world = await live()
+  const { plan, own, whole, project, does } = world
+  const line = whole()
+  expect(await does(`run ${line}`)).toContain(LEFT_OUT)
+  const text = `${project.name} ရဲ့ PR #12 ကို merge လုပ်လိုက်`
+  plan.checks = [agreed(text)]
+  const other = `gh pr merge 11 --repo ${REPO} --merge --match-head-commit ${'a'.repeat(40)}`
+  await write(
+    world,
+    text,
+    uses(tool('message_task', { task: 'Shop', message: together(`run ${other}`, `run ${line}`) })),
+  )
+  const byWords = async () => (await logOf(world, own.id)).filter(({ by }) => by === 'words')
+  await vi.waitFor(async () => expect(await byWords()).toMatchObject([{ detail: line, words: text }]), PATIENTLY)
+  await world.has('Shop', 'finished')
+  expect((await logOf(world, own.id)).map(({ detail }) => detail)).not.toContain(other)
 })

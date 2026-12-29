@@ -1,0 +1,42 @@
+import { readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { repositoryOf } from './github.ts'
+
+// Which repositories on a server belong to a folder, from the settings of its git. They are only read, no git starts for
+// it, and what cannot be read has none.
+
+/** A remote with the repository on a server that it has, in small letters as `repositoryOf` gives it. */
+export interface Remote {
+  name: string
+  repository: string
+  /** Only what is pushed goes there. */
+  isPush: boolean
+}
+
+/** The remotes of a folder. */
+export function remotesOf(path: string): Remote[] {
+  let config: string
+  try {
+    const git = join(path, '.git')
+    // In a worktree it is a file that says where the repository keeps its own.
+    const [, own] = statSync(git).isFile() ? (/^gitdir:\s*(.+)\/worktrees\//.exec(readFileSync(git, 'utf8')) ?? []) : []
+    config = readFileSync(join(own ?? git, 'config'), 'utf8')
+  } catch {
+    return []
+  }
+  let name: string | null = null
+  return config.split('\n').flatMap((line) => {
+    const [section, remote] = /^\s*\[(?:remote "([^"]*)"|[^\]]*)\]/i.exec(line) ?? []
+    if (section !== undefined) name = remote ?? null
+    const [, push, url = ''] = /^\s*(push)?url\s*=\s*"?([^\s"]+)/i.exec(line.slice(section?.length ?? 0)) ?? []
+    const repository = repositoryOf(url.toLowerCase())
+    return name !== null && repository ? [{ name, repository, isPush: push !== undefined }] : []
+  })
+}
+
+/** The repository of a project itself: that of `origin`, or of its only remote. `null` where Vecdo cannot tell. */
+export function ownRepository(path: string): string | null {
+  const all = remotesOf(path).filter(({ isPush }) => !isPush)
+  const one = all.find(({ name }) => name === 'origin') ?? (all.length === 1 ? all[0] : undefined)
+  return one?.repository ?? null
+}

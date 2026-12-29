@@ -8,6 +8,7 @@ import { endOfPassed, isKept, isKeptOf } from './log-lines.ts'
 import { withoutSecrets } from './masking.ts'
 import type { Order } from './order.ts'
 import { plainYes } from './plain-yes.ts'
+import { ownRepository } from './remotes.ts'
 import { namePattern, namesPlace, type Place, placesAt, placesOf, speaksOf } from './step-names.ts'
 import type { ShownStep, Store } from './store.ts'
 import { lastNo } from './their-no.ts'
@@ -343,6 +344,10 @@ export class TheirWords {
       folders: [...folders, project.path],
       folder: resolve(workspace.path, step.folder ?? '.'),
       names: [project.name],
+      // As the settings of the projects themselves say it, and never those of a folder that agents write in.
+      repositories: [project.path, ...workspace.repositories.map(({ repository }) => repository)].flatMap(
+        (path) => ownRepository(path) ?? [],
+      ),
     }
     return {
       names,

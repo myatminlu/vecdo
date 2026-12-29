@@ -1,10 +1,9 @@
-import { readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, isAbsolute, relative, resolve } from 'node:path'
 import { type Project, STAYS, type Stays } from '@vecdo/protocol'
 import { type Critical, fateOf } from './full-permission.ts'
-import { repositoryOf } from './github.ts'
 import type { Concern } from './policy.ts'
+import { remotesOf } from './remotes.ts'
 import type { Store } from './store.ts'
 import { inLine } from './vecdo-bot-lines.ts'
 import { WebFrontends } from './web-frontend.ts'
@@ -124,7 +123,7 @@ function webIn(store: Store, chatId: string, { text = '', folder = null }: Says)
   const place = places.find((one) => !known.some(({ path }) => isWithin(one, path)) && !isWithin(one, task.path))
   const by = place && frontends.of(place)
   if (by) return isOne(place, by)
-  const all = new Set(known.flatMap(({ path }) => remotesOf(path)))
+  const all = new Set(known.flatMap(({ path }) => repositoriesAt(path)))
   const unknown = repositoriesIn(text).find((repository) => !all.has(repository))
   return unknown ? `Vecdo cannot tell whether ${inLine(unknown, 100)} is one.` : null
 }
@@ -163,10 +162,13 @@ function repositoriesIn(text: string): string[] {
   )
 }
 
+/** The repositories on a server that a folder has as its remotes. */
+const repositoriesAt = (path: string): string[] => remotesOf(path).map(({ repository }) => repository)
+
 /** Whether a text names a project: by its name, its folder or its repository. */
 function names(text: string, { name, path }: Project): boolean {
   const said = text.toLowerCase()
-  return [name, basename(path), ...remotesOf(path).flatMap((remote) => [remote, remote.split('/').at(-1) ?? ''])]
+  return [name, basename(path), ...repositoriesAt(path).flatMap((one) => [one, one.split('/').at(-1) ?? ''])]
     .map((one) => one.trim().toLowerCase())
     .some((one) => one.length > 2 && isWord(said, one))
 }
@@ -178,17 +180,4 @@ function isWord(text: string, word: string): boolean {
     if (!/[\p{L}\p{N}_-]/u.test(before) && !/[\p{L}\p{N}_-]/u.test(after)) return true
   }
   return false
-}
-
-/** The repositories on a server that a project has as its remotes, in small letters, from the settings of its git. */
-function remotesOf(path: string): string[] {
-  try {
-    const git = join(path, '.git')
-    // In a worktree it is a file that says where the repository keeps its own.
-    const [, own] = statSync(git).isFile() ? (/^gitdir:\s*(.+)\/worktrees\//.exec(readFileSync(git, 'utf8')) ?? []) : []
-    const urls = readFileSync(join(own ?? git, 'config'), 'utf8').matchAll(/^\s*(?:push)?url\s*=\s*(\S+)/gim)
-    return [...urls].flatMap(([, url = '']) => repositoryOf(url)?.toLowerCase() ?? [])
-  } catch {
-    return []
-  }
 }
