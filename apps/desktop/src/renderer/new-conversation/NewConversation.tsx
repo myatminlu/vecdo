@@ -724,7 +724,11 @@ export const NewConversation = memo(function NewConversation({
       <>
         {composer}
         {placeLine}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {problem && (
+          <p className={styles.problem} role="alert">
+            {problem}
+          </p>
+        )}
         {menus}
       </>
     )
@@ -736,7 +740,11 @@ export const NewConversation = memo(function NewConversation({
         <h1 className={styles.heading}>What should we work on?</h1>
         {composer}
         {placeLine}
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {problem && (
+          <p className={styles.problem} role="alert">
+            {problem}
+          </p>
+        )}
       </div>
       <div className={styles.below} />
       {menus}

@@ -183,6 +183,6 @@ test('in the message that was sent it is a chip in the words, and a card where i
   const alone = await chat(textOf([place]))
   expect(alone.querySelector('[data-words]')?.textContent).toBe('Look at the attached files.')
   const card = alone.querySelector('section[aria-label="match.mov"]')
-  expect(card?.textContent).toBe('match.mov~/Movies/match.mov · 1.3 GB')
+  expect(card?.textContent).toBe('match.mov1.3 GB · ~/Movies')
   expect(card?.querySelector('button')).toBeNull()
 })

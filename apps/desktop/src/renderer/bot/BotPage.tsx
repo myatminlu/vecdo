@@ -803,7 +803,11 @@ function BotChat({
             <Button onClick={onSettings}>Settings › Vecdo Bot</Button>
           </div>
         )}
-        {(problem ?? choiceProblem) && <p className={styles.problem}>{problem ?? choiceProblem}</p>}
+        {(problem ?? choiceProblem) && (
+          <p className={styles.problem} role="alert">
+            {problem ?? choiceProblem}
+          </p>
+        )}
       </div>
     </div>
   )

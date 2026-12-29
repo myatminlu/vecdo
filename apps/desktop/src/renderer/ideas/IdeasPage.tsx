@@ -156,7 +156,11 @@ export function IdeasPage({
           it.
         </p>
         <IdeaEditor client={client} projects={data.projects} text={text} onText={setText} />
-        {problem && <p className={styles.problem}>{problem}</p>}
+        {problem && (
+          <p className={styles.problem} role="alert">
+            {problem}
+          </p>
+        )}
         {open.length > 0 ? (
           <div className={styles.cards}>{open.map(card)}</div>
         ) : (

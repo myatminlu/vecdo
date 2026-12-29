@@ -115,7 +115,8 @@ test('one that cannot be kept stays open with why, and its words are not lost', 
   await box.write('Offline idea')
   await box.key('Escape')
   expect(box.did).toEqual([])
-  expect(document.body.textContent).toContain('The engine does not answer')
+  // A screen reader says it at once, as it does what could not be added to a message.
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('The engine does not answer')
   expect(readDraft(NEW_IDEA)).toBe('Offline idea')
   works = true
   await box.key('Escape')
